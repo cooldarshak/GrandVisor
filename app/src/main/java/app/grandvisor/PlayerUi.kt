@@ -192,7 +192,7 @@ internal fun F1PresetGallery(app: AppState) {
                     .semantics { role = Role.RadioButton; selected = chosen }
                     .pressable(selection = true, feedbackRadius = 14.dp) { app.chooseLayout(mode); app.layoutSheetOpen = false }
                     .clip(RoundedCornerShape(14.dp))
-                    .background(if (chosen) UiInk.selectedSurface else UiInk.surfaceLow)
+                    .background(if (chosen) UiInk.selectedSurface else UiInk.surfaceLow).finish(14.dp)
                     .border(1.dp, if (chosen) UiInk.selection else UiInk.outline,
                         RoundedCornerShape(14.dp)).padding(10.dp)) {
                     LayoutPreview(mode, preferred, app.canvasSize.second >= app.canvasSize.first,

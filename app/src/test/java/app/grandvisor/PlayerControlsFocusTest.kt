@@ -21,6 +21,10 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.requestFocus
+import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import org.junit.Assert.assertEquals
@@ -39,11 +43,49 @@ import org.robolectric.annotation.Config
 class PlayerControlsFocusTest {
     @get:Rule val rule = createComposeRule()
 
+    @Test fun styleSelectionKeepsRemoteFocusAndIndependentColorMode() {
+        val context = RuntimeEnvironment.getApplication()
+        val settings = Settings(context)
+        val initial = settings.appearance
+        val originalStyle = settings.style
+        try {
+            rule.setContent {
+                AppTheme(settings.appearance, settings.style) {
+                    Column {
+                        StyleChoices(settings)
+                        SwitchRow("Test switch", true) {}
+                    }
+                }
+            }
+            for (mode in AppAppearance.entries) {
+                rule.runOnIdle { settings.updateAppearance(mode) }
+                rule.onNodeWithText("Default").requestFocus()
+                for (style in AppStyle.entries) {
+                    if (style != AppStyle.DEFAULT) rule.onRoot().performKeyInput { pressKey(Key.DirectionDown) }
+                    rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
+                    rule.onNodeWithText(style.label).assertIsFocused().assertIsSelected()
+                    rule.runOnIdle {
+                        val restored = Settings(context)
+                        assertEquals(mode, restored.appearance)
+                        assertEquals(style, restored.style)
+                    }
+                }
+            }
+        } finally {
+            rule.runOnIdle {
+                settings.updateStyle(originalStyle)
+                settings.updateAppearance(initial)
+            }
+        }
+    }
+
     @Test fun compactControlsNavigateAndActivateWithTheRemote() {
         val play = FocusRequester()
         val actions = mutableListOf<String>()
+        val style = mutableStateOf(AppStyle.DEFAULT)
+        val appearance = mutableStateOf(AppAppearance.LIGHT)
         rule.setContent {
-            AppTheme(AppAppearance.LIGHT) {
+            AppTheme(appearance.value, style.value) {
                 Row {
                     PlaybackControl("Pause", Modifier.focusRequester(play), icon = Icons.Rounded.Pause) { actions += "pause" }
                     PlaybackControl("Video quality 1080p", value = "1080p") { actions += "quality" }
@@ -52,13 +94,20 @@ class PlayerControlsFocusTest {
                 }
             }
         }
-        rule.runOnIdle { play.requestFocus() }
-        for (label in listOf("Video quality 1080p", "Closed captions off", "Audio")) {
-            rule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
-            rule.onNodeWithContentDescription(label).assertIsFocused()
-            rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
+        for (mode in AppAppearance.entries) for (theme in AppStyle.entries) {
+            rule.runOnIdle {
+                style.value = theme
+                appearance.value = mode
+                actions.clear()
+            }
+            rule.runOnIdle { play.requestFocus() }
+            for (label in listOf("Video quality 1080p", "Closed captions off", "Audio")) {
+                rule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
+                rule.onNodeWithContentDescription(label).assertIsFocused()
+                rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
+            }
+            rule.runOnIdle { assertEquals(listOf("quality", "captions", "audio"), actions) }
         }
-        rule.runOnIdle { assertEquals(listOf("quality", "captions", "audio"), actions) }
     }
 
     @Test fun mapAndTowerQuickTogglesStayFocusableAndReportState() {

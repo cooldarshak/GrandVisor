@@ -260,7 +260,7 @@ private fun PickCard(app: AppState, picker: FeedPicker, channel: Channel, modifi
             }
             .pressable(scaleTo = 1f, selection = true) { app.togglePick(channel) }
             .clip(shape)
-            .background(background)
+            .background(background).finish(14.dp)
             .border(1.dp, if (picked) UiInk.selection else UiInk.outline, shape),
         contentAlignment = Alignment.Center,
     ) {
@@ -336,6 +336,7 @@ private fun SettingRow(label: String, value: String? = null, valueColor: Color =
             .clip(RoundedCornerShape(18.dp))
             .background(if (selected) UiInk.selectedSurface
                 else Color.Transparent)
+            .then(if (selected) Modifier.finish(18.dp) else Modifier)
             .heightIn(min = 60.dp)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -374,7 +375,8 @@ internal fun SwitchRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, style = UiType.body, modifier = Modifier.weight(1f))
-        Switch(
+        if (LocalAppStyle.current != AppStyle.DEFAULT) StyledSwitch(checked)
+        else Switch(
             checked = checked,
             onCheckedChange = null,
             modifier = Modifier.clearAndSetSemantics {},
@@ -387,6 +389,13 @@ internal fun SwitchRow(
                 uncheckedBorderColor = Color.Transparent,
             ),
         )
+    }
+}
+
+@Composable
+internal fun StyleChoices(settings: Settings) {
+    AppStyle.entries.forEach { style ->
+        ChoiceRow(style.label, settings.style == style) { settings.updateStyle(style) }
     }
 }
 
@@ -661,8 +670,11 @@ fun SettingsScreen(app: AppState) {
                 }
             }
             item(key = "appearance") {
-                SettingsSection("Appearance", s.appearance.label, Icons.Rounded.Palette,
+                SettingsSection("Appearance", "${s.style.label} · ${s.appearance.label}", Icons.Rounded.Palette,
                     openSection == "appearance", { toggle("appearance") }) {
+                    SettingsHint("Theme")
+                    StyleChoices(s)
+                    SettingsHint("Color mode")
                     AppAppearance.entries.forEach { appearance ->
                         ChoiceRow(appearance.label, s.appearance == appearance) { s.updateAppearance(appearance) }
                     }

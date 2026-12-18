@@ -1265,7 +1265,7 @@ private fun PlayerRail(
     returnFocus: FocusRequester? = null,
 ) {
     Column(modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
-        .padding(end = 10.dp).shadow(3.dp, CircleShape, clip = false).background(UiInk.surface, CircleShape)
+        .padding(end = 10.dp).shadow(3.dp, CircleShape, clip = false).background(UiInk.surface, CircleShape).finish(24.dp)
         .padding(3.dp).focusProperties { if (returnFocus != null) left = returnFocus }.focusGroup(),
         horizontalAlignment = Alignment.CenterHorizontally) {
         PlaybackControl("Cameras", icon = Icons.Rounded.Videocam,
@@ -1313,11 +1313,11 @@ internal fun PlaybackControl(
         ) {
             Box(
                 Modifier.height(30.dp).widthIn(min = 36.dp).clip(CircleShape)
-                    .background(background)
+                    .background(background).finish(15.dp)
                     .padding(horizontal = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                if (icon != null) Icon(icon, null, tint = foreground, modifier = Modifier.size(21.dp))
+                if (icon != null) Icon(icon, null, tint = foreground, modifier = Modifier.size(21.dp).matrixGlyph())
                 if (value != null) Text(value, style = UiType.footnote.copy(color = foreground,
                     fontWeight = FontWeight.SemiBold), maxLines = 1)
             }
@@ -1352,7 +1352,7 @@ private fun BottomChrome(
             // Keep the visual pill slim while each button gets a full remote and touch target.
             Box(Modifier.horizontalScroll(rememberScrollState())) {
                 Box(Modifier.matchParentSize().padding(vertical = 5.dp)
-                    .shadow(4.dp, CircleShape).background(UiInk.surface, CircleShape))
+                    .shadow(4.dp, CircleShape).background(UiInk.surface, CircleShape).finish(24.dp))
                 Row(Modifier.focusGroup().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     PlaybackControl("Back 10 seconds", icon = Icons.Rounded.Replay10) { app.skip(-10_000) }
                     PlaybackControl(if (app.playing) "Pause" else "Play",
@@ -2692,7 +2692,7 @@ internal fun <T> Segments(
                     .pressable(scaleTo = 1f, selection = true, feedbackRadius = 9.dp) { onPick(option) }
                     .heightIn(min = 48.dp)
                     .clip(choiceShape)
-                    .background(if (on) UiInk.selectedSurface else Color.Transparent)
+                    .background(if (on) UiInk.selectedSurface else Color.Transparent).finish(9.dp)
                     .border(1.dp, if (on) UiInk.selection else Color.Transparent, choiceShape)
                     .padding(horizontal = 18.dp, vertical = 9.dp),
                 contentAlignment = Alignment.Center,
@@ -2807,7 +2807,7 @@ private fun ClosedCaptionsSheet(app: AppState) {
                         .pressable(scaleTo = 1f, selection = true, feedbackRadius = 16.dp) { app.setCaptionLanguage(track.language) }
                         .heightIn(min = 56.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(if (isSelected) UiInk.selectedSurface else Color.Transparent)
+                        .background(if (isSelected) UiInk.selectedSurface else Color.Transparent).finish(16.dp)
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -3268,7 +3268,7 @@ private fun LayoutSheet(app: AppState) {
                             .semantics { role = Role.RadioButton; selected = app.layoutMode == mode }
                             .pressable(scaleTo = 1f, selection = true) { app.chooseLayout(mode) }
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (app.layoutMode == mode) UiInk.selectedSurface else UiInk.surfaceLow)
+                            .background(if (app.layoutMode == mode) UiInk.selectedSurface else UiInk.surfaceLow).finish(12.dp)
                             .border(1.dp, if (app.layoutMode == mode) UiInk.selection else UiInk.outline, RoundedCornerShape(12.dp))
                             .padding(8.dp)) {
                             LayoutPreview(mode, n, app.canvasSize.second >= app.canvasSize.first,

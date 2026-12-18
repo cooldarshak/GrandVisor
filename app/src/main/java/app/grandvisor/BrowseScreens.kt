@@ -173,7 +173,7 @@ fun PrimaryButton(
                 onClick()
             }, enabled = enabled,
             modifier = modifier.tvFocusRing().heightIn(min = 56.dp)
-                .controlFeedback(feedback, selection, 28.dp),
+                .controlFeedback(feedback, selection, 28.dp).finish(28.dp),
             shape = ButtonShape,
             colors = ButtonDefaults.buttonColors(
                 containerColor = UiInk.accent, contentColor = UiInk.onAccent,
@@ -183,7 +183,7 @@ fun PrimaryButton(
             elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp, pressedElevation = 0.dp),
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
+                Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp).matrixGlyph())
                 Spacer(Modifier.width(8.dp))
             }
             Text(text, style = UiType.headline.copy(color = LocalContentColor.current))
@@ -202,7 +202,7 @@ fun SecondaryButton(text: String, modifier: Modifier = Modifier, onClick: () -> 
                 feedback?.acknowledge()
                 onClick()
             },
-            modifier = modifier.tvFocusRing().heightIn(min = 56.dp).controlFeedback(feedback, radius = 28.dp),
+            modifier = modifier.tvFocusRing().heightIn(min = 56.dp).controlFeedback(feedback, radius = 28.dp).finish(28.dp),
             shape = ButtonShape,
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -246,13 +246,13 @@ fun GlyphButton(
             },
             modifier = modifier.tvFocusRing().size(48.dp)
                 .bakedVisual(role, listOf(icon, description, background, foreground))
-                .controlFeedback(feedback, selection, 24.dp),
+                .controlFeedback(feedback, selection, 24.dp).finish(24.dp),
             colors = IconButtonDefaults.filledTonalIconButtonColors(
                 containerColor = background,
                 contentColor = foreground,
             ),
         ) {
-            Icon(icon, contentDescription = description, modifier = Modifier.size(22.dp))
+            Icon(icon, contentDescription = description, modifier = Modifier.size(22.dp).matrixGlyph())
         }
     }
 }
@@ -652,7 +652,7 @@ private fun HeaderAction(label: String, onClick: () -> Unit) {
     ) {
         Text(label, style = UiType.headline)
         Icon(Icons.Rounded.ChevronRight, contentDescription = null,
-            modifier = Modifier.size(22.dp))
+            modifier = Modifier.size(22.dp).matrixGlyph())
     }
 }
 
@@ -706,7 +706,7 @@ private fun ScheduleRow(app: AppState, item: CatalogItem) {
             when {
                 item.live -> LiveMark()
                 playable -> Icon(Icons.Rounded.Replay, contentDescription = "Watch",
-                    tint = UiInk.primary, modifier = Modifier.size(22.dp))
+                    tint = UiInk.primary, modifier = Modifier.size(22.dp).matrixGlyph())
                 else -> Text(time, style = UiType.footnote.copy(color = UiInk.secondary,
                     fontWeight = FontWeight.SemiBold))
             }
@@ -1111,7 +1111,7 @@ internal fun BrowseNavigation(
         .onFocusChanged { onDockFocusChanged(it.hasFocus) }
         .focusGroup(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.weight(1f).shadow(4.dp, shape).background(UiInk.surface, shape)
+        Row(Modifier.weight(1f).shadow(4.dp, shape).background(UiInk.surface, shape).finish(30.dp)
             .border(1.dp, UiInk.outline.copy(alpha = 0.55f), shape).padding(4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             for ((label, icon, screen) in actions) {
@@ -1123,11 +1123,12 @@ internal fun BrowseNavigation(
                             if (reducedMotion) app.homeList.scrollToItem(0) else app.homeList.animateScrollToItem(0)
                         } else app.openBrowseTab(screen)
                     }.clip(shape).background(if (chosen) UiInk.selectedSurface else UiInk.surface)
+                    .then(if (chosen) Modifier.finish(26.dp) else Modifier)
                     .heightIn(min = 52.dp).padding(vertical = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center) {
                     val ink = if (chosen) UiInk.selection else UiInk.primary
-                    Icon(icon, null, tint = ink, modifier = Modifier.size(19.dp))
+                    Icon(icon, null, tint = ink, modifier = Modifier.size(19.dp).matrixGlyph())
                     Text(label, style = UiType.caption.copy(color = ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -1275,7 +1276,7 @@ private fun PickHero(app: AppState, pick: Pick) {
         fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium,
         fontSize = if (compactPortrait) 32.sp else 38.sp,
         lineHeight = if (compactPortrait) 36.sp else 43.sp),
-        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp).matrixGlyph())
     if (line.isNotEmpty()) Text(line, style = UiType.subhead, maxLines = 2, overflow = TextOverflow.Ellipsis)
     if (weekend != null) {
         if (nextSession != null) RaceDayCountdown(nextSession.startMs, "${nextSession.title} starts in")

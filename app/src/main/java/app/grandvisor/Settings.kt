@@ -47,12 +47,26 @@ enum class AppAppearance(val label: String) {
     DARK("Dark"), LIGHT("Light")
 }
 
+enum class AppStyle(val label: String) {
+    DEFAULT("Default"), DOT_MATRIX("Dot Matrix"), MERCURY("Mercury")
+}
+
 class Settings(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences("f1mv", Context.MODE_PRIVATE)
 
     // Separate phone/TV preferences; V1 remains untouched for downgrade.
     private val planJTvDevice = isTvDevice(appContext)
+    var style by mutableStateOf(
+        AppStyle.entries.firstOrNull { it.name == prefs.getString("appStyle", null) } ?: AppStyle.DEFAULT
+    )
+        private set
+
+    fun updateStyle(value: AppStyle) {
+        style = value
+        prefs.edit().putString("appStyle", value.name).apply()
+    }
+
     var appearance by mutableStateOf(
         AppAppearance.entries.firstOrNull { it.name == prefs.getString("appAppearance", null) }
             ?: AppAppearance.DARK,

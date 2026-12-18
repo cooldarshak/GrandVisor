@@ -250,7 +250,7 @@ class MainActivity : FragmentActivity() {
                     isAppearanceLightNavigationBars = appearance == AppAppearance.LIGHT
                 }
             }
-            AppTheme(appearance) { Root(app) }
+            AppTheme(appearance, app.settings.style) { Root(app) }
         }
     }
 

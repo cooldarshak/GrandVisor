@@ -290,7 +290,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         }
         CrashReports.install(applicationContext)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        setContent { AppTheme { ReceiverScreen() } }
+        setContent { AppTheme(captionSettings.appearance, captionSettings.style) { ReceiverScreen() } }
         lifecycleScope.launch {
             while (true) {
                 delay(1_000)

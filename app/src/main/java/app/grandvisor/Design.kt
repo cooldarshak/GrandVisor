@@ -97,28 +97,47 @@ object Type {
     val caption = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.01.em, color = Ink.secondary)
 }
 
+internal val LocalAppStyle = compositionLocalOf { AppStyle.DEFAULT }
 internal val LocalAppearance = compositionLocalOf { AppAppearance.DARK }
 
 /** App surfaces follow the appearance setting. Video HUD drawing keeps its own contrast. */
 internal object UiInk {
-    val background @Composable @ReadOnlyComposable get() = tone(0xFFF9F8F6, 0xFF151517)
-    val surface @Composable @ReadOnlyComposable get() = tone(0xFFFCFBF9, 0xFF171719)
-    val surfaceLow @Composable @ReadOnlyComposable get() = tone(0xFFF0EFED, 0xFF1D1D20)
-    val surfaceHigh @Composable @ReadOnlyComposable get() = tone(0xFFE9E8E6, 0xFF28282B)
-    val outline @Composable @ReadOnlyComposable get() = tone(0xFFCECDCB, 0xFF48484C)
+    val background @Composable @ReadOnlyComposable get() = tone(0xFFF9F8F6, 0xFF151517,
+        0xFFF0F3F9, 0xFF080B11, 0xFFF5F4F1, 0xFF0D0D0F)
+    val surface @Composable @ReadOnlyComposable get() = tone(0xFFFCFBF9, 0xFF171719,
+        0xFFFCFDFF, 0xFF101722, 0xFFFFFFFF, 0xFF1C1D20)
+    val surfaceLow @Composable @ReadOnlyComposable get() = tone(0xFFF0EFED, 0xFF1D1D20,
+        0xFFE5EAF3, 0xFF151D2B, 0xFFEAEAEA, 0xFF212225)
+    val surfaceHigh @Composable @ReadOnlyComposable get() = tone(0xFFE9E8E6, 0xFF28282B,
+        0xFFDCE3F0, 0xFF222E42, 0xFFDADCE0, 0xFF303136)
+    val outline @Composable @ReadOnlyComposable get() = tone(0xFFCECDCB, 0xFF48484C,
+        0xFFACB8CB, 0xFF40516C, 0xFFB9BCC1, 0xFF55575C)
     val primary @Composable @ReadOnlyComposable get() = tone(0xFF202023, 0xFFF5F5F4)
     val secondary @Composable @ReadOnlyComposable get() = tone(0xFF515157, 0xFFC6C6CA)
     val tertiary @Composable @ReadOnlyComposable get() = tone(0xFF66666C, 0xFFADADB3)
-    val accent @Composable @ReadOnlyComposable get() = tone(0xFF202023, 0xFFF1F1F3)
-    val onAccent @Composable @ReadOnlyComposable get() = tone(0xFFFFFFFF, 0xFF151518)
-    val selection @Composable @ReadOnlyComposable get() = tone(0xFF1757B5, 0xFF82B8FF)
-    val selectedSurface @Composable @ReadOnlyComposable get() = tone(0xFFF0F4FA, 0xFF292D35)
+    val accent @Composable @ReadOnlyComposable get() = tone(0xFF202023, 0xFFF1F1F3,
+        0xFF173E90, 0xFFA9CAFF, 0xFF25272C, 0xFFE1E4EB)
+    val onAccent @Composable @ReadOnlyComposable get() = tone(0xFFFFFFFF, 0xFF151518,
+        0xFFFFFFFF, 0xFF081631, 0xFFFFFFFF, 0xFF101114)
+    val selection @Composable @ReadOnlyComposable get() = tone(0xFF1757B5, 0xFF82B8FF,
+        0xFF104EB9, 0xFF96C7FF, 0xFFAD370F, 0xFFFF9368)
+    val selectedSurface @Composable @ReadOnlyComposable get() = tone(0xFFF0F4FA, 0xFF292D35,
+        0xFFD2E3FF, 0xFF1C3356, 0xFFFFE6DA, 0xFF42291F)
     val live @Composable @ReadOnlyComposable get() = tone(0xFFB42119, 0xFFFF6258)
 
     @Composable
     @ReadOnlyComposable
-    private fun tone(light: Long, dark: Long): Color =
-        Color(if (LocalAppearance.current == AppAppearance.LIGHT) light else dark)
+    private fun tone(
+        light: Long, dark: Long, matrixLight: Long = light, matrixDark: Long = dark,
+        mercuryLight: Long = light, mercuryDark: Long = dark,
+    ): Color {
+        val day = LocalAppearance.current == AppAppearance.LIGHT
+        return Color(when (LocalAppStyle.current) {
+            AppStyle.DEFAULT -> if (day) light else dark
+            AppStyle.DOT_MATRIX -> if (day) matrixLight else matrixDark
+            AppStyle.MERCURY -> if (day) mercuryLight else mercuryDark
+        })
+    }
 }
 
 internal object UiType {
@@ -160,12 +179,13 @@ internal val LocalReduceMotion = compositionLocalOf { false }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun AppTheme(appearance: AppAppearance = AppAppearance.DARK, content: @Composable () -> Unit) {
+fun AppTheme(appearance: AppAppearance = AppAppearance.DARK, style: AppStyle = AppStyle.DEFAULT, content: @Composable () -> Unit) {
     val reducedMotion = !android.animation.ValueAnimator.areAnimatorsEnabled()
     CompositionLocalProvider(
         LocalBringIntoViewSpec provides PhoneScrolling,
         LocalReduceMotion provides reducedMotion,
         LocalAppearance provides appearance,
+        LocalAppStyle provides style,
     ) { Theme(content) }
 }
 
@@ -390,7 +410,7 @@ fun AppleSlider(
                     .size(22.dp)
                     .graphicsLayer { scaleX = thumbScale; scaleY = thumbScale }
                     .shadow(3.dp, androidx.compose.foundation.shape.CircleShape)
-                    .controlFeedback(feedback, radius = 11.dp)
+                    .controlFeedback(feedback, radius = 11.dp).finish(11.dp)
                     // The playback scrim stays dark in both themes. The perimeter also
                     // distinguishes the thumb from light settings and layout panels.
                     .background(Color.White, androidx.compose.foundation.shape.CircleShape)
