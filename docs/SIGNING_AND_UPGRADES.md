@@ -1,6 +1,6 @@
 # Signing and upgrade verification
 
-The build identity is `app.grandvisor`. The first run of **GrandVisor signed
+The build identity is `app.grandvisor`. Workflow run number 1 of **GrandVisor signed
 candidate** targets `1.0.2474` and Android version code `102474`. The new
 GitHub Actions counter continues the version sequence after the last
 distributed build. It must exceed the version installed on the test device.
@@ -11,9 +11,11 @@ credentials as `APK_SIGNING_KEYSTORE_BASE64`, `APK_SIGNING_STORE_PASSWORD`,
 Use the original key backup. GitHub does not export existing repository
 secret values. Verify the previous APK with `apksigner verify --print-certs`
 and read its Android version code with `aapt dump badging`. Configure its
-public signer fingerprint and the highest previously distributed version
-code as `GRANDVISOR_BASELINE_SIGNER_SHA256` and
-`GRANDVISOR_BASELINE_VERSION_CODE` Actions variables. If a registered
+public signer fingerprint and Android version code against the workflow's
+defaults. The signing certificate from the previous signed candidates and the
+version floor from build #1236 are the defaults. If the intended upgrade
+baseline differs, set `GRANDVISOR_BASELINE_SIGNER_SHA256` and
+`GRANDVISOR_BASELINE_VERSION_CODE` to the values verified from that APK. If a registered
 Google Cast receiver is in use, copy its `PITWALL_CAST_RECEIVER_ID` variable
 and validate the receiver before changing its deployment URL.
 

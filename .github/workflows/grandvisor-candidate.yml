@@ -23,6 +23,8 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
       - uses: gradle/actions/setup-gradle@v4
       - name: Install SDK, NDK and Rust
         shell: bash
@@ -76,8 +78,8 @@ jobs:
       - name: Verify the installed app identity, signer and version
         shell: bash
         env:
-          BASELINE_SIGNER_SHA256: ${{ vars.GRANDVISOR_BASELINE_SIGNER_SHA256 }}
-          BASELINE_VERSION_CODE: ${{ vars.GRANDVISOR_BASELINE_VERSION_CODE }}
+          BASELINE_SIGNER_SHA256: ${{ vars.GRANDVISOR_BASELINE_SIGNER_SHA256 || 'c516e293e32336bb001975263e3f69665acf62b9fc674eb588fcd7e821089359' }}
+          BASELINE_VERSION_CODE: ${{ vars.GRANDVISOR_BASELINE_VERSION_CODE || '102472' }}
         run: |
           set -euo pipefail
           tools="$ANDROID_HOME/build-tools/36.0.0"
