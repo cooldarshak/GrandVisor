@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   candidate:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/rustnativev2'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
