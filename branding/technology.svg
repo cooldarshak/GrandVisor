@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="486" height="32" viewBox="0 0 486 32" role="img" aria-labelledby="title">
+  <title id="title">Rust, Kotlin, Media3, HEVC and Android TV</title>
+  <g fill="#101933" stroke="#41506B">
+    <rect x="1" y="1" width="74" height="30" rx="8"/>
+    <rect x="83" y="1" width="84" height="30" rx="8"/>
+    <rect x="175" y="1" width="94" height="30" rx="8"/>
+    <rect x="277" y="1" width="82" height="30" rx="8"/>
+    <rect x="367" y="1" width="118" height="30" rx="8"/>
+  </g>
+  <path fill="#FF635F" d="M17 11h4l-4 10h-4z M99 11h4l-4 10h-4z M191 11h4l-4 10h-4z M293 11h4l-4 10h-4z M383 11h4l-4 10h-4z"/>
+  <g fill="#FAF6EF" font-family="Arial, sans-serif" font-size="14" font-weight="bold">
+    <text x="27" y="21">Rust</text>
+    <text x="109" y="21">Kotlin</text>
+    <text x="201" y="21">Media3</text>
+    <text x="303" y="21">HEVC</text>
+    <text x="393" y="21">Android TV</text>
+  </g>
+</svg>
