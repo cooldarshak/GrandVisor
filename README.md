@@ -8,7 +8,7 @@
 Watch F1 TV on Android phones, foldables, tablets, and Android TV.</p>
 
 <p align="center">
-  <a href="#get-grandvisor">Get GrandVisor</a> ·
+  <a href="#availability">Availability</a> ·
   <a href="#build-your-race-view">MultiView</a> ·
   <a href="#follow-the-race">Race data</a> ·
   <a href="#watch-on-tv">Android TV &amp; Cast</a> ·
@@ -17,15 +17,9 @@ Watch F1 TV on Android phones, foldables, tablets, and Android TV.</p>
 
 GrandVisor puts the main broadcast, driver onboards, track map, and timing tower in one workspace. Give the race the full screen, then bring in the cameras and data you want for the next pit stop or on-track battle. Use touch on Android or a D-pad remote on Android TV.
 
-## Get GrandVisor
+## Availability
 
-**Current test build** · GrandVisor 1.0.2482 · Android 12 or newer. The public release page is reserved for approved releases. [Signed test APK ZIP](https://github.com/cooldarshak/GrandVisor/actions/runs/50232702338/artifacts/17198886311) · [Build results](https://github.com/cooldarshak/GrandVisor/actions/runs/50232702338) · [Releases](https://github.com/cooldarshak/GrandVisor/releases)
-
-1. Sign in to GitHub to download the test ZIP. Extract it and open `grandvisor-tv-1.0.2482.apk` on your Android device.
-2. If GrandVisor is already installed, choose **Update** to keep your app data. If Android refuses the update, check your installed version and the APK's signing certificate before removing anything.
-3. Sign in with an F1 TV account that has access to the video you want to watch. Feed, race, audio, and caption availability depend on your plan and F1 TV's coverage.
-
-The ZIP includes `SHA256SUMS` for checking the download. [Signing and upgrades](docs/SIGNING_AND_UPGRADES.md)
+GrandVisor is in testing and requires Android 12 or newer. There is no public APK download from this page. Video requires an F1 TV account with access to the session. Feed, race, audio, and caption availability depend on your plan and F1 TV's coverage.
 
 ## Build your race view
 
@@ -67,7 +61,7 @@ Active development and signed candidates use [`rustnativev2`](https://github.com
 | Labs and experimental players | [`experiments/`](experiments) |
 | GrandVisor artwork | [`branding/`](branding) |
 
-Use JDK 21 and the Android SDK to run unit tests with `./gradlew :app:testDebugUnitTest`. The [signed candidate workflow](https://github.com/cooldarshak/GrandVisor/actions/workflows/grandvisor-candidate.yml) handles native builds, Android regression checks, and signing verification.
+Use JDK 21 and the Android SDK to run unit tests with `./gradlew :app:testDebugUnitTest`. Candidate builds include native compilation, Android regression checks, and signing verification.
 
 **Diagnostics.** Enable local logs in **Settings → Diagnostics** when reproducing a problem. Include the build number, device, session, and steps. Review logs before sharing them. The feed-switch benchmark measures acknowledgement and first moving feed separately. Timing targets and physical-device qualification are tracked in [A4 playback qualification](docs/GRANDVISOR_PLAN_A4.md).
 
