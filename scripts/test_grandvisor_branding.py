@@ -55,4 +55,4 @@ class GrandVisorBrandingTest(unittest.TestCase):
                              "@mipmap/ic_launcher_monochrome")
         colors = ET.parse(RES / "values/ic_launcher_background.xml").getroot()
         self.assertEqual(colors.find("color[@name='ic_launcher_background']").text,
-                         "#031035")
+                         "#091630")
