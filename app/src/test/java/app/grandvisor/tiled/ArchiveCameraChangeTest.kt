@@ -8,6 +8,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+    @Test fun lowBufferProtectsIncumbentAndScalesWithPlaybackSpeed() {
+        val policy = ArchiveCameraChange
+        assertTrue(policy.needsRefill(3300, 1f, 4600, false))
+        assertTrue(policy.needsRefill(5700, 1f, 4600, false))
+        assertFalse(policy.needsRefill(8000, 1f, 4600, false))
+        assertFalse(policy.needsRefill(4100, 1f, 300, false))
+        assertTrue(policy.needsRefill(4100, 2f, 300, false))
+        assertTrue(policy.needsRefill(8000, 1f, 300, true))
+        assertFalse(policy.needsRefill(0, 0f, 300, false))
+    }
+
+    @Test fun firstProbeCanKeepDownloadingForAQueuedLaterCut() = runBlocking<Unit> {
+        for (queued in listOf(true,false)) {
+            val target = group(444)
+            val result = ArchiveCameraChange.prepare(
+                next = { target }, speed = 1f, current = {},
+                positionMs = { 444 * 5760L - 4100L }, startupMediaPreparation = true,
+                laterCutQueued = { queued }, load = { true }
+            ) { outcome, _, budget ->
+                assertEquals("READY", outcome)
+                assertEquals(if (queued) 9510L else 5760L, budget)
+            }
+            assertEquals(target, result)
+        }
+    }
+
     @Test fun changingProgrammeRequiresAnIndependentSurvivingSourceAndExactWindow() {
         val tiles=listOf(1,2,3,4)
         fun plan(remove:Set<Int>,next:Int?) =

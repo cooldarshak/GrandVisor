@@ -129,6 +129,7 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                         probedIndex = -1L
                         if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                             "CAMERA_QUEUE_CLAIM group=$index internalUs=$continuation")
+                        if (active !== candidate) active.retireVideoPrefetch()
                         active = candidate
                         current = replacement
                     }

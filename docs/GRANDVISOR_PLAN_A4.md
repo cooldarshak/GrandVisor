@@ -1,6 +1,6 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 in progress.** Candidate #9 (1.0.2490) completed three full phone runs and restored the original view. 35 of 60 actions met their timing targets. Camera addition speed and continuity remain open. The alternative player is on hold.
+**A4-01 in progress.** Candidate #10 stopped on its third addition. Candidate #9 completed three full phone runs and met 35 of 60 timing targets. Camera addition speed and continuity remain open. The alternative player is on hold.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
@@ -24,6 +24,21 @@ Ship the first focused change against real picker, per-tile, map and TV actions 
 For a cold single add, propose the same 1.5 s goal as a cold replacement. Classify **before** activation by exact authorized media availability, clock alignment, usable boundary and readiness. Always report all-action latency and the fraction prepared. A hit acquired during the action does not make it prepared. Report p50, p95, worst, failures, interruptions, rejected and superseded counts. Do not drop failures from the outcome denominator. Under 20 independent observations per class gives exploratory p95 only. Generate repeats automatically on controlled fixtures. Compare F1 TV only if measured on the same device, race, network, speed and equivalent action, with external observation. No parity claim based on appearance.
 
 ### A4-01 implementation and S22 Ultra regression · open
+
+#### Fourth camera regression · candidate #10 · 5094c5e
+
+Run 826877379 stopped with a composition failure. Two slow additions, one failed addition, 17 unattempted operations. No removal or eight-feed evidence. The following compares the opening sequence with #9 run 823163493 on the same replay. Times end at matching moving frame submission, not physical display.
+
+| Selection | #9 | #10 | #10 observation |
+|---|---:|---:|---|
+| 1 → 2 | 3.036 s | 9.011 s | 4.91 s before arming, another 4.06 s awaiting the picture |
+| 2 → 3 | 2.464 s | 19.705 s | Group 440 timed out. Group 441 switched at a verified internal cut at 2,542.080 s |
+| 3 → 4 | 5.710 s | Failed | 10.87 s before the video probe. Groups 444 and 445 timed out after 5.76 and 10 s |
+
+* Six rebuffer episodes on the programme totalled 26.497 s excluding startup and seek. Three overlapping the fourth request totalled 12.396 s, including recovery after the failure. The active layout's main lane took 5.67, 9.35 and 14.28 s for successive 5.76 s segments. The last two downloads could not sustain playback. No source cache hits or joined reads were reported for those groups.
+* Across successful mandatory reads, median first byte rose from 213 to 999 ms and median total from 328 to 2,004 ms (1,015 vs 92 samples). Different request mixes and network conditions prevent attributing the change to one build or server. One speculative socket timeout occurred later. The internal cut worked once. This run cannot validate the previous eight-camera cancellation fix.
+* Changes for the next candidate stop retired video lookahead at claim and check the buffer before metadata and the first media probe. An advancing replay keeps four seconds in reserve, eight after slow reads, with one shared eight-second maximum wait. CAMERA_REFILL reports wait and buffer separately. A first probe with a queued later cut may use the remaining parent window up to the existing ten-second cap. Continue to enforce queue checks, one retry, actual output proof and original end-to-end limits.
+* Still open. Verify no competing retired reads, no rebuffer during edits, correct fourth-camera output and normal fast-link latency. Check first-cut availability after seek, exact source reuse, eight-feed cancellation, true single-source retirement, audio and physical output. Do not count an unattempted operation as passed.
 
 #### Three complete phone runs · candidate #9 · be1c849
 

@@ -462,7 +462,8 @@ internal class HevcArchiveVodSession(
         return AutoCloseable { optionalPause.compareAndSet(pause,null) }
     }
 
-    private fun optionalDeferred(): Boolean = optionalPause.get()?.let {
+    @Volatile private var videoPrefetchRetired = false
+    private fun optionalDeferred(): Boolean = videoPrefetchRetired || optionalPause.get()?.let {
         android.os.SystemClock.elapsedRealtime() < it.untilMs
     } == true
     /** Predict at most four groups forward using measured production cost.
@@ -1154,7 +1155,12 @@ internal class HevcArchiveVodSession(
     }
 
     private val wholeArchiveGroups by lazy { groups.none { it.partIndex != null } }
-    internal fun retireVideoPrefetch() = ahead.cancel()
+    internal fun retireVideoPrefetch() {
+        // The original session may remain the audio owner. Stop scheduling
+        // its old video layout without interrupting promoted foreground reads.
+        videoPrefetchRetired = true
+        ahead.cancel()
+    }
 
     internal val adaptiveVideoEligible get() = reservedAtlasSlots == null && !localProgressiveEnabled &&
         !compactTrialActive && archiveStartTimeMs != null && wholeArchiveGroups

@@ -6448,9 +6448,38 @@ class AppState(
             }
             android.util.Log.e("GrandVisorSingleDecoder", "CAPTURE_RETIREMENT_UNVERIFIED replacementBlocked=true")
         }) {
-            val optionalPause = if (preserveProgramme && previousScene != null && host.feed.playerOrNull?.isPlaying == true)
-                previousScene.deferOptionalForCameraChange(host.feed.player.totalBufferedDuration) else null
+            var optionalPause: AutoCloseable? = null
+            var refillRemaining = app.grandvisor.tiled.ArchiveCameraChange.MAX_REFILL_MS
+            var firstMediaCheck = true
+            suspend fun protectProgramme(stage: String) {
+                if (!preserveProgramme || previousScene == null) return
+                val player = host.feed.playerOrNull ?: return
+                optionalPause?.close()
+                optionalPause = null
+                val policy = app.grandvisor.tiled.ArchiveCameraChange
+                val start = android.os.SystemClock.elapsedRealtime()
+                val initial = player.totalBufferedDuration
+                if (previousVideoGraph?.adaptiveVideoEligible == true && selected.size > 1 &&
+                    diagnosticAnchorMs == null && !bakedQualityReplacement) {
+                    while (playing && player.playWhenReady && host.feed.archiveSceneSession === previousScene &&
+                        android.os.SystemClock.elapsedRealtime() - start < refillRemaining &&
+                        (player.isPlaying || player.playbackState == androidx.media3.common.Player.STATE_BUFFERING) &&
+                        policy.needsRefill(player.totalBufferedDuration, playbackSpeed, previousScene.recentCameraReadMs(),
+                            player.playbackState == androidx.media3.common.Player.STATE_BUFFERING)) {
+                        kotlinx.coroutines.delay(100L)
+                        validateSelection()
+                    }
+                    val waited = android.os.SystemClock.elapsedRealtime() - start
+                    refillRemaining = (refillRemaining - waited).coerceAtLeast(0L)
+                    if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                        "CAMERA_REFILL stage=$stage initialMs=$initial bufferedMs=${player.totalBufferedDuration} " +
+                            "waitMs=$waited recentReadMs=${previousScene.recentCameraReadMs()}")
+                }
+                if (player.isPlaying && host.feed.archiveSceneSession === previousScene)
+                    optionalPause = previousScene.deferOptionalForCameraChange(player.totalBufferedDuration)
+            }
             try {
+                protectProgramme("metadata")
                 // Limit early ownership to ordinary local finite clear offers.
                 // No permissions for protected, experimental or remote routes.
                 if (settings.nativeRustStitching && !isLive && !inPip && !castingActive && !castBusy &&
@@ -6518,6 +6547,11 @@ class AppState(
                                 startupClock = if (!reserveAtStartup && !castingActive && !castPlaybackHandedOff) ({
                                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                                         validateSelection()
+                                        // Subsequent samples are the splice deadline watcher and must never wait.
+                                        if (firstMediaCheck && previousVideoGraph?.adaptiveVideoEligible == true) {
+                                            firstMediaCheck = false
+                                            protectProgramme("media")
+                                        }
                                         app.grandvisor.tiled.ArchiveStartupClock(
                                             diagnosticAnchorMs ?: programmeClockFeed.player.currentPosition.coerceAtLeast(0L),
                                             playbackSpeed, diagnosticAnchorMs == null && (host.feed.hasRenderedFirstFrame ||

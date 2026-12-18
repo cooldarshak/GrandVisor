@@ -15,6 +15,20 @@ def contents(path):
 
 
 class ProductionWiringTests(unittest.TestCase):
+    def test_camera_claim_retires_only_old_layout_and_refill_precedes_requests(self):
+        base = "app/src/main/java/app/grandvisor/"
+        chunks = contents(base + "tiled/AdaptiveArchiveChunks.kt")
+        claim = chunks.split("if (candidate != null) {", 1)[1].split("active = candidate", 1)[0]
+        self.assertIn("if (active !== candidate) active.retireVideoPrefetch()", claim)
+        session = contents(base + "tiled/HevcArchiveVodSession.kt")
+        retirement = session.split("fun retireVideoPrefetch()", 1)[1].split("}", 1)[0]
+        self.assertIn("videoPrefetchRetired = true", retirement)
+        self.assertIn("optionalDeferred(): Boolean = videoPrefetchRetired ||", session)
+        app = contents(base + "AppState.kt").split("suspend fun protectProgramme(", 1)[1]
+        self.assertLess(app.index('protectProgramme("metadata")'), app.index("capture.prepareVod("))
+        clock = app.split("startupClock =", 1)[1].split("app.grandvisor.tiled.ArchiveStartupClock(", 1)[0]
+        self.assertLess(clock.index("firstMediaCheck = false"), clock.index('protectProgramme("media")'))
+
     def test_picker_readd_checks_the_owned_picture_before_starting_another_graph(self):
         app = contents("app/src/main/java/app/grandvisor/AppState.kt")
         add = app.split("private fun addFeeds(", 1)[1].split("private suspend fun streamFor(", 1)[0]
