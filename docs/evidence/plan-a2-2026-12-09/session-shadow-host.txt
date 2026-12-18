@@ -1,0 +1,11 @@
+Actual native JNI functions extracted unchanged from jni_bridge.rs; actual
+session_core, session_channel, control_policy, demand_scheduler; root locked
+dependency graph. Actual production NativeSessionShadow Java class,
+NativeSelectionShadowObserver, SelectionTransitionCoordinator,
+ControlSeekBatch, PlaybackControlEffectPolicy.
+A2_SESSION_HOST_JNI_PASS events=2456 scope=ACTUAL_KOTLIN_NATIVE_SHADOW_SYNTHETIC_REORDER
+A2_SCHEDULER_HOST_JNI_PASS scope=GROUP_FORECAST_NO_WIRE_EFFECTS
+Initial test probe compile invocation corrected from useLines(::replay) to
+useLines { replay(it) }; subsequent clean run passed.
+This is actual Kotlin/JNI execution with synthetic selection, seek, and
+control inputs. Not a recording of an actual Android playback or Cast session.

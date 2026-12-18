@@ -1,0 +1,42 @@
+M75_FRAGMENT case=four fragment=0 compose_us=144 input_bytes=44999 output_bytes=51228
+M75_FRAGMENT case=four fragment=1 compose_us=119 input_bytes=48910 output_bytes=56697
+M75_ATLAS case=four feeds=4 coded=256x256 unique_pixels=57344 filler_pixels=8192 init_us=78 input_media_bytes=93909 output_media_bytes=107925 physical_memory=NOT_MEASURED
+M75_FRAGMENT case=four_wide fragment=0 compose_us=151 input_bytes=44999 output_bytes=51228
+M75_FRAGMENT case=four_wide fragment=1 compose_us=139 input_bytes=48910 output_bytes=56697
+M75_ATLAS case=four_wide feeds=4 coded=512x128 unique_pixels=57344 filler_pixels=8192 init_us=55 input_media_bytes=93909 output_media_bytes=107925 physical_memory=NOT_MEASURED
+M75_FRAGMENT case=eight_reference fragment=0 compose_us=294 input_bytes=80001 output_bytes=118115
+M75_FRAGMENT case=eight_reference fragment=1 compose_us=211 input_bytes=88102 output_bytes=132322
+M75_ATLAS case=eight_reference feeds=8 coded=512x256 unique_pixels=90112 filler_pixels=40960 init_us=91 input_media_bytes=168103 output_media_bytes=250437 physical_memory=NOT_MEASURED
+M75_FRAGMENT case=eight_compact fragment=0 compose_us=244 input_bytes=80001 output_bytes=84611
+M75_FRAGMENT case=eight_compact fragment=1 compose_us=162 input_bytes=88102 output_bytes=94478
+M75_ATLAS case=eight_compact feeds=8 coded=384x256 unique_pixels=90112 filler_pixels=8192 init_us=94 input_media_bytes=168103 output_media_bytes=179089 physical_memory=NOT_MEASURED
+M75_FRAGMENT case=eight_wide fragment=0 compose_us=220 input_bytes=80001 output_bytes=84611
+M75_FRAGMENT case=eight_wide fragment=1 compose_us=212 input_bytes=88102 output_bytes=94478
+M75_ATLAS case=eight_wide feeds=8 coded=512x192 unique_pixels=90112 filler_pixels=8192 init_us=91 input_media_bytes=168103 output_media_bytes=179089 physical_memory=NOT_MEASURED
+M75_FRAGMENT case=three_reference fragment=0 compose_us=84 input_bytes=26035 output_bytes=33120
+M75_FRAGMENT case=three_reference fragment=1 compose_us=57 input_bytes=29287 output_bytes=37663
+M75_ATLAS case=three_reference feeds=3 coded=256x128 unique_pixels=24576 filler_pixels=8192 init_us=50 input_media_bytes=55322 output_media_bytes=70783 physical_memory=NOT_MEASURED
+M75_FRAGMENT case=three_compact fragment=0 compose_us=76 input_bytes=26035 output_bytes=24771
+M75_FRAGMENT case=three_compact fragment=1 compose_us=47 input_bytes=29287 output_bytes=28278
+M75_ATLAS case=three_compact feeds=3 coded=128x192 unique_pixels=24576 filler_pixels=0 init_us=45 input_media_bytes=55322 output_media_bytes=53049 physical_memory=NOT_MEASURED
+M75_FRAGMENT case=four fragment=0 compose_us=656 input_bytes=668018 output_bytes=760437
+M75_FRAGMENT case=four fragment=1 compose_us=541 input_bytes=665492 output_bytes=757902
+M75_ATLAS case=four feeds=4 coded=1920x2048 unique_pixels=3440640 filler_pixels=491520 init_us=58 input_media_bytes=1333510 output_media_bytes=1518339 physical_memory=NOT_MEASURED
+M75_FRAGMENT case=four_wide fragment=0 compose_us=665 input_bytes=668018 output_bytes=760437
+M75_FRAGMENT case=four_wide fragment=1 compose_us=575 input_bytes=665492 output_bytes=757902
+M75_ATLAS case=four_wide feeds=4 coded=3840x1024 unique_pixels=3440640 filler_pixels=491520 init_us=56 input_media_bytes=1333510 output_media_bytes=1518339 physical_memory=NOT_MEASURED
+M75_FRAGMENT case=eight_reference fragment=0 compose_us=1304 input_bytes=1073411 output_bytes=1580357
+M75_FRAGMENT case=eight_reference fragment=1 compose_us=1135 input_bytes=1068393 output_bytes=1573973
+M75_ATLAS case=eight_reference feeds=8 coded=3840x2048 unique_pixels=5406720 filler_pixels=2457600 init_us=100 input_media_bytes=2141804 output_media_bytes=3154330 physical_memory=NOT_MEASURED
+M75_FRAGMENT case=eight_compact fragment=0 compose_us=1028 input_bytes=1073411 output_bytes=1171777
+M75_FRAGMENT case=eight_compact fragment=1 compose_us=894 input_bytes=1068393 output_bytes=1167037
+M75_ATLAS case=eight_compact feeds=8 coded=2880x2048 unique_pixels=5406720 filler_pixels=491520 init_us=92 input_media_bytes=2141804 output_media_bytes=2338814 physical_memory=NOT_MEASURED
+M75_FRAGMENT case=eight_wide fragment=0 compose_us=989 input_bytes=1073411 output_bytes=1171777
+M75_FRAGMENT case=eight_wide fragment=1 compose_us=892 input_bytes=1068393 output_bytes=1167037
+M75_ATLAS case=eight_wide feeds=8 coded=3840x1536 unique_pixels=5406720 filler_pixels=491520 init_us=94 input_media_bytes=2141804 output_media_bytes=2338814 physical_memory=NOT_MEASURED
+M75_FRAGMENT case=three_reference fragment=0 compose_us=353 input_bytes=302900 output_bytes=403798
+M75_FRAGMENT case=three_reference fragment=1 compose_us=215 input_bytes=301002 output_bytes=401412
+M75_ATLAS case=three_reference feeds=3 coded=1920x1024 unique_pixels=1474560 filler_pixels=491520 init_us=47 input_media_bytes=603902 output_media_bytes=805210 physical_memory=NOT_MEASURED
+M75_FRAGMENT case=three_compact fragment=0 compose_us=267 input_bytes=302900 output_bytes=301657
+M75_FRAGMENT case=three_compact fragment=1 compose_us=184 input_bytes=301002 output_bytes=300017
+M75_ATLAS case=three_compact feeds=3 coded=960x1536 unique_pixels=1474560 filler_pixels=0 init_us=45 input_media_bytes=603902 output_media_bytes=601674 physical_memory=NOT_MEASURED

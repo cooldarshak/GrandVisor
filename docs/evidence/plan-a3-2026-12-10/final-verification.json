@@ -1,0 +1,119 @@
+{
+  "schema": 1,
+  "plan": "GrandVisor A3 Revision 2",
+  "branch": "native-rust",
+  "codingSourceSha": "b3cc9edebfa7733a8b65147c1a7a5b00cc3a5c78",
+  "coding": {
+    "applicable": 35,
+    "implemented": 35,
+    "partial": 0,
+    "conditional": 9,
+    "physicalGates": 2,
+    "independentPromotionReviewGates": 1
+  },
+  "availableLocalTests": {
+    "gradle": {
+      "status": "PASS",
+      "duration": "14m 24s",
+      "jvmTests": 2029,
+      "jvmClasses": 387,
+      "failures": 0,
+      "errors": 0,
+      "skips": 0,
+      "androidInstrumentationSourceCompilation": "PASS",
+      "lintDebug": {
+        "errors": 0,
+        "warnings": 236,
+        "hints": 10
+      },
+      "macrobenchmarkDebugCompile": "PASS",
+      "macrobenchmarkBenchmarkCompile": "PASS",
+      "appBenchmarkCompile": "PASS"
+    },
+    "python": {
+      "status": "PASS",
+      "modules": 91,
+      "tests": 655,
+      "failures": 0
+    },
+    "android12ReviewedGuards": {
+      "expected": 20,
+      "reviewed": 20,
+      "complete": true
+    },
+    "rust": {
+      "status": "PASS",
+      "libraryTests": 190,
+      "androidOnlyTransportHostTests": 6,
+      "androidAbiLinks": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "allDeclaredHotPathExports": "PASS",
+      "sessionWorkerMutationExports": "PASS"
+    },
+    "receiver": {
+      "status": "PASS",
+      "suite": [
+        "receiver",
+        "layout",
+        "overtake",
+        "package",
+        "JS syntax"
+      ]
+    },
+    "actualHostRuntime": {
+      "scope": "SYNTHETIC_HOST_JNI_EGL_NOT_ANDROID_DISPLAY",
+      "status": "PASS",
+      "selectionReferenceCommitDecisions": 0,
+      "seekReferenceDecisions": 0,
+      "warmPolicyVectors": 4000,
+      "foregroundWorkerVectors": 4000,
+      "liveNativeRecords": 2080,
+      "livePositionRows": 2081,
+      "liveSpeedGearSamples": 2080,
+      "nativeMetadataMembershipInputs": 0,
+      "hudFullDirectBytes": 208,
+      "hudCompactDirectBytes": 8
+    }
+  },
+  "androidLocalExecution": {
+    "status": "UNAVAILABLE",
+    "reason": "No Android emulator or KVM on selected cloud executor; instrumentation source compiled; candidate CI executes packaged focused gates."
+  },
+  "qualificationWorkflow": {
+    "runId": 48719466170,
+    "buildNumber": 1178,
+    "url": "urn:grandvisor:history/actions/runs/48719466170",
+    "event": "workflow_dispatch",
+    "sourceSha": "b5a909b89a6f488adde2aafca587a51b9d2f9cbb",
+    "phase": "plan-v-phone-apk",
+    "resumeRunId": 48487756770,
+    "fullRegressionBaselineBuild": 1174,
+    "separateA3ControlBuild": 1175,
+    "separateA3ControlRunId": 48545385681,
+    "observedStatus": "completed",
+    "observedUtc": "2026-12-11T05:30:25Z",
+    "namedFocusedCases": 31,
+    "artifactStatus": "AVAILABLE_NOT_RELEASE",
+    "conclusion": "success",
+    "artifactId": 16490267485,
+    "packagedInstrumentationPassed": 31
+  },
+  "physicalQualification": "PENDING",
+  "independentPromotionReview": "PENDING",
+  "merged": false,
+  "promoted": false,
+  "recordScope": "Documentation-only receipt committed after dispatch; build source is exact tested coding SHA, no code change after dispatch.",
+  "repairVerification": {
+    "build1176": "CI test inherited wrong branch environment; isolated both branch contracts",
+    "build1177": "29/31 packaged cases passed, two obsolete assertions corrected; no production code changed",
+    "build1178": "all four required jobs successful; no acceptance gate weakened",
+    "ciHostPythonTestsWithNativeRustEnv": 128,
+    "focusedJvmTests": 26,
+    "nativeTransportHostTests": 7,
+    "actualMetadataShadowMismatchHostJni": "PASS"
+  }
+}

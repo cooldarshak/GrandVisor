@@ -1,0 +1,163 @@
+package app.grandvisor
+
+import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
+/** Correlate decisions with consumption at the caller, not an unrelated JNI count. */
+internal object PlanA31OwnerTrace {
+    private val owners = AtomicLong()
+    private val activeControls = AtomicReference<ControlCapture?>()
+    private val activeOperations = AtomicReference<OperationCapture?>()
+    val controlCapture get() = activeControls.get()
+
+    enum class Effect { COMPLETED, FAILED, SKIPPED }
+
+    fun beginControls(): ControlCapture? = ControlCapture().takeIf { activeControls.compareAndSet(null,it) }
+
+    fun beginOperations(): OperationCapture? =
+        OperationCapture().takeIf { activeOperations.compareAndSet(null, it) }
+
+    /** Retain a bounded process sample during the qualification run. This
+     * verifies sampled app effects, never native activity outside these hooks. */
+    class OperationCapture internal constructor(private val limit: Int = 8192) {
+        private data class Key(val owner: Long, val operation: String, val generation: Long, val ticket: Long)
+        private class Counts {
+            var records = 0
+            var invoked = 0
+            var accepted = 0
+            var consumed = 0
+            var reference = 0
+        }
+
+        private val routes = mutableMapOf<String, MutableMap<String, Counts>>()
+        private val consumedSelections = mutableSetOf<Key>()
+        private val referenceSelections = mutableSetOf<Key>()
+        private val controlOutcomes = mutableSetOf<Key>()
+        private val startedSelections = mutableMapOf<Key, String>()
+        private val completedSelections = mutableMapOf<String, Int>()
+        private var findings = 0
+        private var recorded = 0
+        private var discarded = 0
+        private var finished = false
+
+        @Synchronized internal fun record(owner: Long, operation: String, generation: Long, ticket: Long,
+                                          invoked: Boolean, accepted: Boolean, consumed: Boolean,
+                                          reference: Boolean, route: String, reason: String) {
+            if (finished) return
+            if (recorded >= limit) {
+                discarded++
+                return
+            }
+            recorded++
+            val key = Key(owner, operation, generation, ticket)
+            val conflict = when (operation) {
+                "selection.begin", "selection.accept", "selection.cancel" -> when {
+                    consumed -> !consumedSelections.add(key) || key in referenceSelections
+                    reference -> { referenceSelections.add(key); key in consumedSelections }
+                    else -> false
+                }
+                "session.control" -> !controlOutcomes.add(key)
+                else -> false
+            }
+            if (conflict || accepted && (!invoked || reference) || consumed && (!accepted || reason == "STALE")) {
+                findings++
+                return
+            }
+            if (consumed) when (operation) {
+                "selection.begin" -> startedSelections[key] = route
+                "selection.accept", "selection.cancel" -> {
+                    val startedRoute = startedSelections.remove(key.copy(operation = "selection.begin"))
+                    if (operation == "selection.accept" && startedRoute == route)
+                        completedSelections[route] = (completedSelections[route] ?: 0) + 1
+                }
+            }
+            val counts = routes.getOrPut(operation) { mutableMapOf() }.getOrPut(route) { Counts() }
+            counts.records++
+            if (invoked) counts.invoked++
+            if (accepted) counts.accepted++
+            if (consumed) counts.consumed++
+            if (reference) counts.reference++
+        }
+
+        @Synchronized fun finish(): JSONObject {
+            finished = true
+            activeOperations.compareAndSet(this, null)
+            val operations = JSONObject()
+            for ((operation, byRoute) in routes) {
+                val totals = JSONObject()
+                for ((route, counts) in byRoute) totals.put(route, JSONObject()
+                    .put("records", counts.records).put("invoked", counts.invoked)
+                    .put("accepted", counts.accepted).put("consumed", counts.consumed)
+                    .put("reference", counts.reference))
+                operations.put(operation, totals)
+            }
+            return JSONObject().put("scope", "SAMPLED_CALLER_RECEIPTS")
+                .put("recorded", recorded).put("discarded", discarded).put("findings", findings)
+                .put("completedSelectionsByRoute", JSONObject(completedSelections))
+                .put("operations", operations)
+        }
+    }
+
+    /** Count terminal control receipts by route. A returned platform callback
+     * does not establish frame presentation, audio output or decoder startup. */
+    class ControlCapture internal constructor() {
+        private class Counts {
+            var completed = 0L
+            var nativeCompleted = 0L
+            var failed = 0L
+            var skipped = 0L
+        }
+        private val routes = mutableMapOf<String,Counts>()
+        private var finished = false
+
+        @Synchronized internal fun record(route: String, effect: Effect, consumed: Boolean) {
+            if (finished) return
+            val counts = routes.getOrPut(route) { Counts() }
+            when (effect) {
+                Effect.COMPLETED -> {
+                    counts.completed++
+                    if (consumed) counts.nativeCompleted++
+                }
+                Effect.FAILED -> counts.failed++
+                Effect.SKIPPED -> counts.skipped++
+            }
+        }
+
+        @Synchronized fun finish(): JSONObject {
+            finished = true
+            activeControls.compareAndSet(this,null)
+            val byRoute = JSONObject()
+            for ((route,counts) in routes) byRoute.put(route,JSONObject()
+                .put("completed",counts.completed).put("nativeCompleted",counts.nativeCompleted)
+                .put("failed",counts.failed).put("skipped",counts.skipped))
+            return JSONObject().put("scope","CONTROL_CALLBACKS_ONLY").put("routes",byRoute)
+        }
+    }
+
+    class Owner {
+        private val identity by lazy { owners.incrementAndGet() }
+        private val sequence = AtomicLong()
+        private var lastRenderReceiptNs: Long? = null
+
+        /** Sample the correlated event while retaining the existing per-frame counters. */
+        fun render(operation: String, generation: Long, frame: Long) {
+            if (!DiagnosticLogs.recording) return
+            val now = System.nanoTime()
+            if (lastRenderReceiptNs?.let { now-it < 1_000_000_000L } == true) return
+            lastRenderReceiptNs = now
+            decision(operation,generation,frame,true,true,true,false,"SCREEN_RENDER_SAMPLE")
+        }
+
+        fun decision(operation:String,generation:Long,ticket:Long,invoked:Boolean,accepted:Boolean,
+                     consumed:Boolean,reference:Boolean,route:String,reason:String = "NONE", effect:Effect? = null) {
+            activeOperations.get()?.record(identity, operation, generation, ticket, invoked, accepted,
+                consumed, reference, route, reason)
+            if (!DiagnosticLogs.recording) return
+            android.util.Log.i("PitwallA31Owner","A31_OWNER session=${PlanA22Launch.processSession} operation=$operation owner=$identity " +
+                "generation=$generation ticket=$ticket sequence=${sequence.incrementAndGet()} " +
+                "invoked=$invoked accepted=$accepted consumed=$consumed reference=$reference route=$route reason=$reason" +
+                if (effect != null) " effect=$effect" else "")
+        }
+    }
+}

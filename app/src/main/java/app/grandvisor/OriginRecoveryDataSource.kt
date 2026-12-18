@@ -1,0 +1,260 @@
+package app.grandvisor
+
+import android.content.Context
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
+import java.io.EOFException
+import java.net.ProtocolException
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+
+internal class OriginTruncatedBodyException(val originKey:String) :
+    EOFException("F1 media response ended before its declared byte count")
+
+/** Only media GET/HEAD requests use this gate; license/authentication calls
+ * continue using their original independent HttpDataSource. */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal object MediaOriginRecovery {
+    private val gate = OriginRecoveryGate()
+    fun configure(context: Context?) {
+        PlanRMediaTransport.configure(context)
+        DefaultNetworkEpoch.configure(context)
+    }
+    fun networkChanged(observed:DefaultNetworkEpochReducer.Observation) {
+        gate.networkChanged(OriginRecoveryGate.Observation(observed.sequence,observed.snapshot.generation))
+        SharedOriginRetrySlots.process.networkChanged(observed.snapshot.generation,observed.sequence)
+    }
+    private fun observe(): OriginRecoveryGate.Observation {
+        val observed = DefaultNetworkEpoch.observe()
+        // Include unknown transitions as a distinct conservative generation.
+        return OriginRecoveryGate.Observation(observed.sequence, observed.snapshot.generation)
+    }
+    internal class Factory(private val upstream: DataSource.Factory,
+                           @Volatile private var priority:OriginRecoveryPriority = OriginRecoveryPriority.PROGRAMME) : DataSource.Factory {
+        fun prioritizeProgramme() {
+            if (priority != OriginRecoveryPriority.PROGRAMME) priority = OriginRecoveryPriority.PROGRAMME
+        }
+
+        override fun createDataSource(): DataSource = create(false)
+        fun create(speculative: Boolean, receipt: OptionalGroupReceipt? = null,
+                   recoveryPriority: OriginRecoveryPriority? = null, programmeSegmentGroup: Boolean = false): DataSource =
+            OriginRecoveryDataSource(upstream.createDataSource(), gate, ::observe, speculative, receipt,
+                priority = recoveryPriority ?: priority, nativeAdmission = true, programmeSegmentGroup = programmeSegmentGroup)
+    }
+}
+
+/** Admit on the actual request path, not on a retry timer. Hold a probe until
+ * a body byte proves progress, or until the request closes or fails.
+ * Delegate transfer listeners, URIs, headers, byte ranges and all DRM bytes
+ * unchanged; no new network request, body buffer or decoder is introduced. */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class OriginRecoveryDataSource(
+    private val upstream: DataSource,
+    private val gate: OriginRecoveryGate,
+    private val observation: () -> OriginRecoveryGate.Observation,
+    private val speculative: Boolean = false,
+    private val optionalReceipt: OptionalGroupReceipt? = null,
+    private val optionalSlots:SpeculativeRequestSlots=SpeculativeRequestSlots.process,
+    private val priority:OriginRecoveryPriority=OriginRecoveryPriority.PROGRAMME,
+    private val nativeAdmission:Boolean=false,
+    private val programmeSegmentGroup: Boolean = false,
+) : DataSource by upstream, PlanRHttpStatus {
+    override fun planRResponseCode():Int=(upstream as? PlanRHttpStatus)?.planRResponseCode()
+        ?: (upstream as? HttpDataSource)?.responseCode ?: -1
+    private var permit: OriginRecoveryGate.Permit? = null
+    private var optionalLease:SpeculativeRequestSlots.Lease?=null
+    private var reachable = false
+    private var terminal:OriginRecoveryGate.Outcome?=null
+    private var upstreamClosed=true
+    private var probeStartedMs = 0L
+    private var requestId=0L
+    private var requestedAt=0L
+    private var admittedAt=-1L
+    private var upstreamAt=-1L
+    private var headersAt=-1L
+    private var firstBodyAt=-1L
+    private var closeStartedAt=-1L
+    private var failure:NetworkRetryBudget.Failure?=null
+    private var bodyOrigin:String? = null
+    private var remainingBodyBytes = C.LENGTH_UNSET.toLong()
+    private var trace=false
+    private fun now()=android.os.SystemClock.elapsedRealtime()
+    private fun elapsed(at:Long)=if(at<0L)-1L else (at-requestedAt).coerceAtLeast(0L)
+    private fun emit(event:String){
+        if(!trace)return
+        android.util.Log.i("PitwallPlayback","A2_MEDIA_REQUEST id=$requestId role=${if(speculative)"SPECULATIVE" else "MANDATORY"} event=$event failure=${failure?.name ?: "NONE"} wire=${if(upstreamAt<0L||failure==NetworkRetryBudget.Failure.NATIVE_ADMISSION)"NOT_OPENED" else "PROVIDER_EVIDENCE_REQUIRED"} startElapsedMs=$requestedAt admissionMs=${elapsed(admittedAt)} upstreamInvokedMs=${elapsed(upstreamAt)} openReturnedMs=${elapsed(headersAt)} firstBodyMs=${elapsed(firstBodyAt)} closeMs=${if(closeStartedAt<0L)-1L else (now()-closeStartedAt).coerceAtLeast(0L)} elapsedMs=${elapsed(now())}")
+    }
+    private companion object { val requestIds=AtomicLong() }
+
+    private fun origin(spec: DataSpec): String? {
+        if (spec.httpMethod != DataSpec.HTTP_METHOD_GET && spec.httpMethod != DataSpec.HTTP_METHOD_HEAD) return null
+        val uri = spec.uri
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+        val port = if (uri.port != -1) uri.port else if (scheme == "https") 443 else 80
+        return "$scheme://$host:$port"
+    }
+
+    private fun finish(outcome: OriginRecoveryGate.Outcome) {
+        val owned = permit ?: return
+        permit = null
+        gate.complete(owned, outcome, observation())
+    }
+
+    private fun failed(error: Exception) {
+        val causes = generateSequence(error as Throwable) { it.cause }.take(16).toList()
+        val overload=causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+            .firstOrNull { it.responseCode == 429 || it.responseCode == 503 }
+        val owned=permit
+        if(overload!=null&&owned!=null){
+            val raw=overload.headerFields.entries.firstOrNull { it.key.equals("Retry-After",ignoreCase=true) }
+                ?.value?.firstOrNull()
+            val delay=raw?.trim()?.toLongOrNull()?.coerceIn(0L,300L)?.times(1000L)
+                ?: raw?.let { runCatching {
+                    java.time.ZonedDateTime.parse(it,java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+                        .toInstant().toEpochMilli()-System.currentTimeMillis()
+                }.getOrNull() } ?: 1000L
+            gate.overloaded(owned,delay,observation())
+        }
+        // An aborted picker body may surface as a socket reset. Do not
+        // penalize the playing programme for our own cancelled warmup.
+        val classified=if (speculative && PickerReadCancellation.cancelled() &&
+            causes.none { it is HttpDataSource.InvalidResponseCodeException })
+            NetworkRetryBudget.Failure.CANCELLED else NetworkRetryBudget.classify(error)
+        failure=classified
+        val outcome = when {
+            NetworkRetryBudget.isTransportFailure(classified) -> OriginRecoveryGate.Outcome.TRANSIENT_FAILURE
+            // An explicit HTTP response proves reachability but retains its
+            // original error and existing Media3 auth/fallback semantics.
+            causes.any { it is HttpDataSource.InvalidResponseCodeException } -> OriginRecoveryGate.Outcome.REACHABLE
+            else -> OriginRecoveryGate.Outcome.CANCELLED
+        }
+        terminal=outcome
+        // A failed read does not prove that its socket has retired. Close
+        // before releasing the elected recovery permit. Caller close is idempotent.
+        try { close() } catch(closeError:Exception){if(closeError!==error)error.addSuppressed(closeError)}
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        try {
+            return openOnce(dataSpec)
+        } catch (error: Exception) {
+            // The candidate has not exposed bytes and cannot replace the
+            // programme yet. Replay only an idempotent authorized read, once,
+            // after the failed socket and its admission permit have retired.
+            if (priority != OriginRecoveryPriority.PREPARATION || speculative || origin(dataSpec) == null ||
+                !upstreamClosed || permit != null || Thread.currentThread().isInterrupted ||
+                PlanRProduction.current?.comparison != null || !NetworkRetryBudget.isTransient(error)) throw error
+            return openOnce(dataSpec)
+        }
+    }
+
+    private fun openOnce(dataSpec: DataSpec): Long {
+        check(permit == null && optionalLease==null && upstreamClosed) { "Media origin request not closed" }
+        reachable = false;terminal=null;upstreamClosed=true
+        requestId=0L;trace=false;failure=null
+        admittedAt=-1L;upstreamAt=-1L;headersAt=-1L;firstBodyAt=-1L;closeStartedAt=-1L
+        val key=origin(dataSpec)
+        bodyOrigin=key?.takeIf { dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET }
+        remainingBodyBytes=C.LENGTH_UNSET.toLong()
+        // Only authorized HTTP media GET/HEAD is included. All diagnostics
+        // use opaque local IDs, never URLs, headers, or credentials.
+        if(key!=null && DiagnosticLogs.recording){
+            requestId=requestIds.incrementAndGet()
+            requestedAt=now()
+            trace=true
+        }
+        try {
+            if(key!=null){
+                permit=gate.acquire(key,observation,speculative,nativeAdmission=nativeAdmission,priority=priority,
+                    programmeSegmentGroup=programmeSegmentGroup)
+                if(speculative)optionalLease=optionalSlots.reserve()?:throw OriginAdmissionException(
+                    OriginAdmissionReason.SPECULATIVE_CAPACITY,"Speculative media admission capacity reached",key)
+            }
+            if(trace)admittedAt=now()
+        }catch(error:Exception){
+            failure=NetworkRetryBudget.classify(error)
+            optionalLease?.let(optionalSlots::release);optionalLease=null
+            finish(OriginRecoveryGate.Outcome.CANCELLED)
+            emit("ADMISSION_REJECTED")
+            trace=false
+            throw error
+        }
+        if (permit?.probe == true) probeStartedMs = android.os.SystemClock.elapsedRealtime()
+        try {
+            upstreamClosed=false
+            if(trace)upstreamAt=now()
+            val length = MediaRequestRole.withRole(if (speculative) PlanVRequestRole.SPECULATIVE else PlanVRequestRole.MANDATORY,
+                if (speculative) optionalReceipt else null, requestId.takeIf{trace}) {
+                upstream.open(dataSpec)
+            }
+            if(trace)headersAt=now()
+            if (bodyOrigin != null) remainingBodyBytes=length
+            if (length == 0L) reachable = true
+            return length
+        } catch (error: Exception) {
+            failed(error)
+            throw error
+        }
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        try {
+            val count = upstream.read(buffer, offset, length)
+            if (count == C.RESULT_END_OF_INPUT && remainingBodyBytes > 0L)
+                throw OriginTruncatedBodyException(checkNotNull(bodyOrigin))
+            if (count > 0 && remainingBodyBytes >= 0L)
+                remainingBodyBytes = (remainingBodyBytes-count).coerceAtLeast(0L)
+            if(trace && count>0 && firstBodyAt<0L)firstBodyAt=now()
+            if (count > 0 || count == C.RESULT_END_OF_INPUT) reachable = true
+            if (count > 0 && permit?.probe == true) permit = permit?.let { owned ->
+                val next = gate.progressed(owned, observation())
+                if (owned.probe && !next.probe && DiagnosticLogs.recording)
+                    android.util.Log.i("PitwallPlayback", "ORIGIN_RECOVERY_PROGRESS bodyWaitMs=${(android.os.SystemClock.elapsedRealtime() - probeStartedMs).coerceAtLeast(0L)}")
+                next
+            }
+            return count
+        } catch (error: Exception) {
+            val origin = bodyOrigin
+            // OkHttp can throw from read() before Media3 can report end of
+            // input for a short body with a declared length.
+            val failure = if (origin != null && remainingBodyBytes > 0 &&
+                NetworkRetryBudget.classify(error) == NetworkRetryBudget.Failure.OTHER &&
+                generateSequence(error as Throwable) { it.cause }.take(16).any {
+                    it is EOFException || it is ProtocolException && it.message == "unexpected end of stream"
+                }) OriginTruncatedBodyException(origin).apply { initCause(error) } else error
+            failed(failure)
+            throw failure
+        }
+    }
+
+    override fun close() {
+        if(upstreamClosed){finish(terminal?:OriginRecoveryGate.Outcome.CANCELLED);return}
+        // A failed close leaves socket ownership unverified. Retain the permit
+        // until a subsequent successful close or a real network generation
+        // change; never let another elected probe overlap this one.
+        if(trace)closeStartedAt=now()
+        try { upstream.close() } catch(error:Exception){
+            emit("CLOSE_UNCONFIRMED")
+            throw error
+        }
+        upstreamClosed=true
+        optionalLease?.let(optionalSlots::release);optionalLease=null
+        // A provider can discover failure while retiring the body and then
+        // swallow the exception. Preserve any more specific read/open result.
+        if (failure == null) {
+            failure = (upstream as? PlanRHttpStatus)?.planRProviderFailure()
+            if (failure == NetworkRetryBudget.Failure.CANCELLED)
+                terminal = OriginRecoveryGate.Outcome.CANCELLED
+            else if (failure?.let(NetworkRetryBudget::isTransportFailure) == true)
+                terminal = OriginRecoveryGate.Outcome.TRANSIENT_FAILURE
+        }
+        emit("CLOSED")
+        trace=false
+        finish(terminal?:if (reachable) OriginRecoveryGate.Outcome.REACHABLE else OriginRecoveryGate.Outcome.CANCELLED)
+    }
+}

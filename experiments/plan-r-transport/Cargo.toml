@@ -1,0 +1,12 @@
+[package]
+name = "pitwall-plan-r-transport"
+version = "0.1.0"
+edition = "2021"
+publish = false
+rust-version = "1.91"
+
+# Isolated synthetic benchmark only. Never included in an Android APK.
+[dependencies]
+reqwest = { version = "=0.13.2", default-features = false, features = ["rustls", "http2", "http3"] }
+tokio = { version = "=1.48.0", features = ["rt-multi-thread", "macros", "time"] }
+sha2 = "=0.10.9"

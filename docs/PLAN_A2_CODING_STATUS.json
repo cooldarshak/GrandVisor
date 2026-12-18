@@ -1,0 +1,169 @@
+{
+  "schema": 1,
+  "control": "docs/evidence/plan-a2-2026-12-09/grandvisor-control-1174.json",
+  "audit": "docs/evidence/plan-a2-2026-12-09/post-rename-reconciliation.md",
+  "physical": "PENDING",
+  "items": {
+    "A2-00": {
+      "coding": "IMPLEMENTED_SCOPED_REVIEW",
+      "scope": "Post-rename tree reconciled; six resumed specialist receipts record complete current AppState/FeedPlayer, 112 tiled Kotlin files (97 media + 15 native specialist), handwritten native modules, assigned UI/Android/timing/HUD/scene, Cast/web/workflow and root playback ownership/transport reads. Audit receipts independently distinguish partial ranges, generated/vendor/test scope and remaining general-tree files. Full tracked-tree literal coverage not asserted. A2.1 completed the remaining identified production module inventory (50 residual paths, 5650 lines with exact Git blob receipt), and corrected descriptor-only benchmark admission and crash report redaction. General tracked-tree literal audit of unrelated tests/docs/generated/vendor material is not asserted. See docs/evidence/plan-a2-1-2026-12-11/remaining-production-scope.tsv."
+    },
+    "A2-01": {
+      "coding": "IMPLEMENTED",
+      "scope": "exact green 1174 regression control frozen; historical 1166 explicitly distinct; physical pairing pending"
+    },
+    "A2-02": {
+      "coding": "IMPLEMENTED",
+      "scope": "Actual balanced A/A observer and single-feature AB windows, normalized CPU and exact raw monotonic/summary/source/APK correlation to external video review; 68 targeted Android tests and instrumentation compilation, 632 Python tests pass; actual physical A/A variance/picture/noise and full candidate approval pending"
+    },
+    "A2-03": {
+      "coding": "IMPLEMENTED",
+      "scope": "Typed pre-wire admission, safe request and actual provider header clock correlation, explicit unknown send and close evidence; actual Android wrapper tests passed; mobile physical qualification pending"
+    },
+    "A2-04": {
+      "coding": "IMPLEMENTED",
+      "scope": "Notification deadline and network wake, shared upstream ordinary/composed retry, actual close and benchmark outstanding proof, no double immediate pre-wire retry, nested TLS/cancel classification; fault fixtures passed; physical qualification pending"
+    },
+    "A2-05": {
+      "coding": "IMPLEMENTED",
+      "scope": "Shared actual optional HTTP admission across providers, mandatory playback bypasses optional slots, native finite table reserves two mandatory lanes, actual verified close retention and protocol observation; localhost H1/H2/H3 plus Android wrapper pressure tests passed; physical recovery pending"
+    },
+    "A2-06": {
+      "coding": "IMPLEMENTED",
+      "scope": "Authorized offer/login/network generation and serialized request ownership, cached established sessions retained; reentrant offer/timing and generation tests passed; capture-ticket and retry/cast reentrant fence included in corrected full 1927-test Android verification"
+    },
+    "A2-07": {
+      "coding": "IMPLEMENTED",
+      "scope": "Descriptor-safe batch staging, registered before fallible configuration, staged owner cleanup, new owner cleanup on speed/remote setup failure; 8 actual Robolectric deferred/terminal descriptor tests across API 34/36 pass; full corrected Android suite 1927/0/0; physical mixed-route qualification pending"
+    },
+    "A2-08": {
+      "coding": "IMPLEMENTED",
+      "scope": "Exact async fresh descriptor restoration for selection/mode/failure/rolling/Cast with route cancel and candidate cleanup; actual Media3 event-channel timeline test passed, synchronous callers never construct/check cold sources; opt-in descriptor physical qualification pending"
+    },
+    "A2-09": {
+      "coding": "IMPLEMENTED",
+      "scope": "Common selection coordinator for add/switch/remove/batch/route, exact immutable tile/label/window binding for clear and rolling archive/live; preflight mapping and retained picture/chrome for incompatible desired selection, stale menu fencing and explicit logical acceptance; actual targeted 40 tests and instrumentation compilation pass, physical moving picture pending"
+    },
+    "A2-10": {
+      "coding": "IMPLEMENTED",
+      "scope": "Request/stage/ordinary prepare/codec and exact SurfaceHolder period/seek receipt; composed EGL metadata and direct codec callback separate, physical picture/gap unknown without witness; actual trace/owner tests passed, physical marked display measurement pending"
+    },
+    "A2-11": {
+      "coding": "IMPLEMENTED",
+      "scope": "Exact source-window warm lifecycle and validated playlist/init consumption receipt; actual 2-feed and 3-to-4 selection preparation fixtures observe exact warm receipt and no repeat source metadata requests; local tests passed unskipped; paired physical warm/cold qualification pending"
+    },
+    "A2-12": {
+      "coding": "IMPLEMENTED",
+      "scope": "Exact ahead group promotion and mandatory role, original deadline and bounded actual callable-exit vs cancelled Future receipt, no duplicate 8-source delayed warm group; actual 53 HLS tests passed unskipped including delayed 8-source case; physical recovery pending"
+    },
+    "A2-13": {
+      "coding": "IMPLEMENTED",
+      "scope": "existing bounded forecast/lease preparation plus exact frozen Media3 playhead re-pin from validated cache, failure resumes incumbent and never fetches while frozen; actual measured handoff continuity remains pending"
+    },
+    "A2-14": {
+      "coding": "IMPLEMENTED",
+      "scope": "Exact prior Media3 source rollback and retain backing leases, compatible atlas only on exact receipt; actual ExoPlayer injected after setMediaSource/before prepare restores same source at exact position and observes candidate release; 4 regression tests passed; actual picture/decoder/physical qualification pending"
+    },
+    "A2-15": {
+      "coding": "IMPLEMENTED",
+      "scope": "Actual shared Kotlin/Rust audio/quality/speed/decoder/Cast pre-effects and latest seek, exact pending commentary joins and later mute retained; Kotlin native vectors passed; physical continuity pending"
+    },
+    "A2-16": {
+      "coding": "IMPLEMENTED",
+      "scope": "Actual Kotlin selection/seek/control JNI shadow with bounded safe sequence/expected-snapshot trace and exact replay of one process; host actual production JNI+Kotlin 2456 mixed synthetic reorder/seek/control events pass and scheduler JNI group test passes; device-recorded physical stream not yet available"
+    },
+    "A2-17": {
+      "coding": "IMPLEMENTED",
+      "scope": "Actual selectable pre-effect native selection epoch/pending, exact latest seek and pure control effects connected to production coordinator and AppState Diagnostics; Kotlin exact safety check/fallback on mismatch or unavailable result, actual platform proof remains existing owner. Real Kotlin/JNI host pre-effect path passes; integrated 1955 Android host tests pass; packaged Android instrumentation and recorded physical parity pending. No default promotion."
+    },
+    "A2-18": {
+      "coding": "IMPLEMENTED",
+      "scope": "Actual independently selectable native finite validated cache hit/miss (op5 exact prune/scope/membership) and native FIFO lanes in real archive group admission, with Kotlin resource/deadline/exact safety and fallback. Full Kotlin/JNI concurrent host FIFO/close/cancel/fallback and cache op5 tests pass; 1955 Android host tests, 176 Rust/Clippy, 4 ABIs/97 exports. Actual recorded model/lane replay implemented. Full demand-first provider replacement explicitly conditional on measured physical parity; no false native provider or byte ownership claim.",
+      "a22": "A2.2 independently measures actual lane/scheduler selection windows; no provider authority promotion without physical parity."
+    },
+    "A2-19": {
+      "coding": "IMPLEMENTED",
+      "scope": "remove per-read JNI scratch allocation and intermediate copy; exact native body borrow/transactional cursor; Rust unit and real locked JNI H1/H2/H3 4 MiB fixture pass; Android four-ABI and device performance qualification pending"
+    },
+    "A2-20": {
+      "coding": "IMPLEMENTED",
+      "scope": "8 actual transports x 2 pipeline diagnostic, balanced blocks/cold and warm app pools, strict actual negotiated resource/entity proof, normalized elapsed CPU, network epoch and OS proxy scope guard; targeted tests passed; physical mobile/Wi-Fi comparison pending; no transport promotion"
+    },
+    "A2-21": {
+      "coding": "IMPLEMENTED",
+      "scope": "Existing zero-copy adoption retained; bounded fixed slots track unique backing/pressure-retired ages, successful fallback bytes/count, exact wipes/retired capacity; 167 Rust tests+clippy, four ABIs/89 JNI exports and Kotlin diagnostic schema tests pass; physical attribution required before further buffer ownership changes",
+      "a22": "A2.2 eliminates actual temporary archive initialization equality copies via retained independent leases; residual byte ownership requires attribution."
+    },
+    "A2-22": {
+      "coding": "IMPLEMENTED",
+      "scope": "Matched per-thread scheduled CPU+Perfetto process/UTID attribution and offline real NDK simpleperf CPU-clock leaf/inclusive samples with exact DSO build ID, distinct scheduler/sample/system scope, tests 6+4 and NDK loader pass; actual device trace/stack/observer noise and picture witness pending"
+    },
+    "A2-23": {
+      "coding": "IMPLEMENTED",
+      "scope": "Independent actual six-window atlas/instancing collectors, exact fresh surface and per-swap GLES activation matched to CPU window, rejects transient fallback/incomplete/overflow; HWUI role proof is separate. Targeted 9 + integrated 1955 tests pass; physical renderer qualification pending.",
+      "a22": "A2.2 complete one-click pair inventory includes independent atlas and instancing, not combined default."
+    },
+    "A2-24": {
+      "coding": "IMPLEMENTED",
+      "scope": "actual accepted mailbox submission gates dedup and media clock; deferrable leased pose pressure avoids fallback allocation; worker drain wakes with bounded fallback; structural epochs/revisions bypass; Android pixel cadence/CPU qualification pending"
+    },
+    "A2-25": {
+      "coding": "IMPLEMENTED",
+      "scope": "Shared event-demand motion/metadata clock, paused small seek forces metadata, exact hidden/no-map demand; all six schedule and 13 sampler regression tests passed unskipped in 1840-test integrated host suite; physical device cadence pending"
+    },
+    "A2-26": {
+      "coding": "IMPLEMENTED",
+      "scope": "Retained rows, no unchanged Input allocation, bounded weather/clock text cache, observer-only changed-row scan; independent balanced row-offscreen and GLES fine-sprite pair with actual role-specific activation receipt; latest 40 tests and instrumentation compilation pass, no physical promotion",
+      "a22": "A2.2 exact unchanged driver text input identity avoids duplicate preparation. Offscreen-disable +11.28 pp regression rejects switching default off."
+    },
+    "A2-27": {
+      "coding": "IMPLEMENTED",
+      "scope": "Opt-in exact production Rust JNI map pose and Kotlin draw adapter, native 4 tests and host 1,200-frame/19,074-command parity proof with zero pixel error; invalid/duplicate rejected; actual Android scanout and CPU qualification pending",
+      "a22": "A2.2 fused accepted path skips Kotlin interpolation; actual host map/tower/Cast JNI parity passed."
+    },
+    "A2-28": {
+      "coding": "IMPLEMENTED_CANDIDATE",
+      "scope": "Superseded by existing A3 Rust-owned retained GLES HUD candidate, continued in A2.1 with actual in-place native texture conversion and pixel-equivalent host EGL/JNI proof. No second equivalent prototype; retained Kotlin-compatible fallback and no production promotion. Matched physical benefit and device parity pending.",
+      "a22": "A2.2 retained exact native EGL upload, texture memory and retirement verified on host; candidate remains opt-in."
+    },
+    "A2-29": {
+      "coding": "DEFERRED_CONDITIONAL",
+      "scope": "No isolated measured remaining GLES/vector/text bottleneck after the optimized existing candidate, so the approved A2.1 trigger is not met. No wgpu/Vello/Skia backend added. Reconsider after repeated physical attribution, not an unresolved unconditional implementation."
+    },
+    "A2-30": {
+      "coding": "IMPLEMENTED",
+      "scope": "Exact catalogue page/archive generation and single-flight, auth handoff/cache reset and job detachment, current Cast timing/overtake fence, existing compact indices; 26 targeted tests no skips and instrumentation compilation passed; further caption/overtake cost work conditional on actual attribution"
+    },
+    "A2-31": {
+      "coding": "IMPLEMENTED",
+      "scope": "Retained route/relay and CAF event-driven RAF, separated actual mux/publication/disk clocks; 10 Baked HLS tests + real TS decode, Node receiver tests and actual isolated Chromium canvas pixel/seek/motion/route proof passed via loopback CDP; physical receiver/TV resource qualification pending"
+    },
+    "A2-32": {
+      "coding": "IMPLEMENTED",
+      "scope": "isolated actual Kotlin catalogue card policy vs narrow scalar Rust JNI probe: 4,816 exact-bit vectors and eight alternating million-call pairs; no host benefit, candidate declined for production; no UI/font/focus/accessibility changes and no Android performance claim"
+    },
+    "A2-33": {
+      "coding": "IMPLEMENTED",
+      "scope": "Isolated pinned Slint + matched Compose packages and exact process-exit/PSS/startup comparison harness built. Current Android backend source confirms Skia NativeActivity, no accessibility bridge, wrong focus-loss event, unimplemented scroll handler and no qualified embedded Media3 surface. Evaluated and declined shipping this toolkit at pinned version, isolated only and no production APK dependency. Not a physical CPU/PSS comparison claim."
+    },
+    "A2-34": {
+      "coding": "IMPLEMENTED",
+      "scope": "Pinned four Android ABI links, exact dependency cache, 97 actual JNI exports and 16KiB LOAD alignment on 64-bit/4KiB on 32-bit; independent thin-LTO/PGO held-out host probe. No shipping profile promotion; runtime and physical measurement separate."
+    },
+    "A2-35": {
+      "coding": "IMPLEMENTED_TOOLING_PHYSICAL_PENDING",
+      "scope": "Sealed balanced A/B inventory and raw artifact receipt checker including fixed physical device class assignment, minimum duration, exact device/boot, sealed capture ordinal and full per-device/boot monotonic nonoverlap; no individual raw artifact reuse; actual physical capture/independent review pending. A2.1 exact in-window activation and transition clocks, residual paired schedules, player-pilot matched codec proof, additional instrumented ownership case and device run instructions are now committed. Full physical matrix remains unqualified.",
+      "a22": "A2.2 automated one-click campaign, exact paired checkpoint/resume and export; physical qualification and independent promotion separate."
+    },
+    "A2-36": {
+      "coding": "IMPLEMENTED_CODING_PHYSICAL_PENDING",
+      "scope": "Consolidated through A2.1; final available executable source 65b7c8e9, 2049 JVM tests, 655 Python tests, 190 Rust tests, Node receivers, Android instrumentation and benchmark compilation, lint zero errors and four production ABI/144-export actual native evidence plus sealed isolated player package. CI candidate and physical matrix separately pending. No whole-tree literal or production promotion claim.",
+      "a22": "A2.2 final local regression receipt, CI candidate independent; physical qualification remains pending."
+    }
+  },
+  "unlistedItems": "NOT_STARTED",
+  "totalItems": 37,
+  "a21Continuation": "docs/PLAN_A2_1_CODING_STATUS.json",
+  "a22Continuation": "docs/PLAN_A2_2_CODING_STATUS.json",
+  "a22Reconciliation": "docs/evidence/plan-a2-2-2026-12-11/implementation-dispositions.md"
+}

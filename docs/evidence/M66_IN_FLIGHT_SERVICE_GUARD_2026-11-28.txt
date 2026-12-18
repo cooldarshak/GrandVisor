@@ -1,0 +1,5 @@
+Baseline git blob 31072de555ab8f94b54bb07b7467194cf1b42f6d
+BASELINE REPRODUCED: selected 10s in-flight video can retain optional hold eligibility at 1.5x using only historical 500ms service samples
+Candidate git blob ff8aa8cdf83dad6ff5bd88109783c600daa0722f
+Probe git blob 97414f4845403051537f2f16f6f15de6865b9cfc
+PASS: 18 isolated in-flight service guard cases; default unchanged; actual scheduler and memory unmeasured

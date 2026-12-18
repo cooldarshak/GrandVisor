@@ -1,0 +1,550 @@
+Run 928 | exact source 73e2721e93f9c68d9dd3e957410258170b02d919
+urn:grandvisor:history/actions/runs/46172902732
+Native artifact 15274507997 SHA256 0789b865ee666234f0e400b0b813a961cfab82ae424a5e480d5e013ca18944b2
+Host requested bytes only; not Android RSS/PSS or graphics. Fixed 16 MiB output allocated by caller before composition accounting.
+
+M75_HEAP case=four phase=init fragment=0 base_bytes=6753 peak_additional_bytes=5840 end_live_delta_bytes=5045 requested_bytes=10881 allocation_calls=120 caller_output_capacity_bytes=0 scope=HOST_RUST_REQUESTED_ONLY
+M75_HEAP case=four phase=compose fragment=0 base_bytes=16838544 peak_additional_bytes=10120 end_live_delta_bytes=0 requested_bytes=10888 allocation_calls=15 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=four fragment=0 compose_us=141 input_bytes=44999 output_bytes=51228
+M75_HEAP case=four phase=compose fragment=1 base_bytes=16893683 peak_additional_bytes=10120 end_live_delta_bytes=0 requested_bytes=10888 allocation_calls=15 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=four fragment=1 compose_us=98 input_bytes=48910 output_bytes=56697
+M75_ATLAS case=four feeds=4 coded=256x256 unique_pixels=57344 filler_pixels=8192 init_us=53 input_media_bytes=93909 output_media_bytes=107925 physical_memory=NOT_MEASURED
+M75_HEAP case=four_wide phase=init fragment=0 base_bytes=6758 peak_additional_bytes=5840 end_live_delta_bytes=5045 requested_bytes=10881 allocation_calls=120 caller_output_capacity_bytes=0 scope=HOST_RUST_REQUESTED_ONLY
+M75_HEAP case=four_wide phase=compose fragment=0 base_bytes=16838549 peak_additional_bytes=10120 end_live_delta_bytes=0 requested_bytes=10888 allocation_calls=15 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=four_wide fragment=0 compose_us=121 input_bytes=44999 output_bytes=51228
+M75_HEAP case=four_wide phase=compose fragment=1 base_bytes=16893688 peak_additional_bytes=10120 end_live_delta_bytes=0 requested_bytes=10888 allocation_calls=15 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=four_wide fragment=1 compose_us=122 input_bytes=48910 output_bytes=56697
+M75_ATLAS case=four_wide feeds=4 coded=512x128 unique_pixels=57344 filler_pixels=8192 init_us=51 input_media_bytes=93909 output_media_bytes=107925 physical_memory=NOT_MEASURED
+M75_HEAP case=eight_reference phase=init fragment=0 base_bytes=12736 peak_additional_bytes=10540 end_live_delta_bytes=10110 requested_bytes=21704 allocation_calls=232 caller_output_capacity_bytes=0 scope=HOST_RUST_REQUESTED_ONLY
+M75_HEAP case=eight_reference phase=compose fragment=0 base_bytes=16887355 peak_additional_bytes=18536 end_live_delta_bytes=0 requested_bytes=20328 allocation_calls=24 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=eight_reference fragment=0 compose_us=227 input_bytes=80001 output_bytes=118115
+M75_HEAP case=eight_reference phase=compose fragment=1 base_bytes=17013571 peak_additional_bytes=18536 end_live_delta_bytes=0 requested_bytes=20328 allocation_calls=24 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=eight_reference fragment=1 compose_us=157 input_bytes=88102 output_bytes=132322
+M75_ATLAS case=eight_reference feeds=8 coded=512x256 unique_pixels=90112 filler_pixels=40960 init_us=78 input_media_bytes=168103 output_media_bytes=250437 physical_memory=NOT_MEASURED
+M75_HEAP case=eight_compact phase=init fragment=0 base_bytes=12602 peak_additional_bytes=10436 end_live_delta_bytes=10009 requested_bytes=21501 allocation_calls=232 caller_output_capacity_bytes=0 scope=HOST_RUST_REQUESTED_ONLY
+M75_HEAP case=eight_compact phase=compose fragment=0 base_bytes=16887051 peak_additional_bytes=17000 end_live_delta_bytes=0 requested_bytes=18792 allocation_calls=24 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=eight_compact fragment=0 compose_us=183 input_bytes=80001 output_bytes=84611
+M75_HEAP case=eight_compact phase=compose fragment=1 base_bytes=16979763 peak_additional_bytes=17000 end_live_delta_bytes=0 requested_bytes=18792 allocation_calls=24 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=eight_compact fragment=1 compose_us=129 input_bytes=88102 output_bytes=94478
+M75_ATLAS case=eight_compact feeds=8 coded=384x256 unique_pixels=90112 filler_pixels=8192 init_us=75 input_media_bytes=168103 output_media_bytes=179089 physical_memory=NOT_MEASURED
+M75_HEAP case=eight_wide phase=init fragment=0 base_bytes=12599 peak_additional_bytes=10436 end_live_delta_bytes=10009 requested_bytes=21501 allocation_calls=232 caller_output_capacity_bytes=0 scope=HOST_RUST_REQUESTED_ONLY
+M75_HEAP case=eight_wide phase=compose fragment=0 base_bytes=16887048 peak_additional_bytes=17000 end_live_delta_bytes=0 requested_bytes=18792 allocation_calls=24 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=eight_wide fragment=0 compose_us=190 input_bytes=80001 output_bytes=84611
+M75_HEAP case=eight_wide phase=compose fragment=1 base_bytes=16979760 peak_additional_bytes=17000 end_live_delta_bytes=0 requested_bytes=18792 allocation_calls=24 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=eight_wide fragment=1 compose_us=161 input_bytes=88102 output_bytes=94478
+M75_ATLAS case=eight_wide feeds=8 coded=512x192 unique_pixels=90112 filler_pixels=8192 init_us=76 input_media_bytes=168103 output_media_bytes=179089 physical_memory=NOT_MEASURED
+M75_HEAP case=three_reference phase=init fragment=0 base_bytes=5247 peak_additional_bytes=4564 end_live_delta_bytes=3880 requested_bytes=8250 allocation_calls=92 caller_output_capacity_bytes=0 scope=HOST_RUST_REQUESTED_ONLY
+M75_HEAP case=three_reference phase=compose fragment=0 base_bytes=16816182 peak_additional_bytes=5672 end_live_delta_bytes=0 requested_bytes=5928 allocation_calls=12 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=three_reference fragment=0 compose_us=76 input_bytes=26035 output_bytes=33120
+M75_HEAP case=three_reference phase=compose fragment=1 base_bytes=16852554 peak_additional_bytes=5672 end_live_delta_bytes=0 requested_bytes=5928 allocation_calls=12 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=three_reference fragment=1 compose_us=48 input_bytes=29287 output_bytes=37663
+M75_ATLAS case=three_reference feeds=3 coded=256x128 unique_pixels=24576 filler_pixels=8192 init_us=37 input_media_bytes=55322 output_media_bytes=70783 physical_memory=NOT_MEASURED
+M75_HEAP case=three_compact phase=init fragment=0 base_bytes=5229 peak_additional_bytes=4536 end_live_delta_bytes=3855 requested_bytes=8202 allocation_calls=92 caller_output_capacity_bytes=0 scope=HOST_RUST_REQUESTED_ONLY
+M75_HEAP case=three_compact phase=compose fragment=0 base_bytes=16816122 peak_additional_bytes=5288 end_live_delta_bytes=0 requested_bytes=5544 allocation_calls=12 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=three_compact fragment=0 compose_us=62 input_bytes=26035 output_bytes=24771
+M75_HEAP case=three_compact phase=compose fragment=1 base_bytes=16844145 peak_additional_bytes=5288 end_live_delta_bytes=0 requested_bytes=5544 allocation_calls=12 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=three_compact fragment=1 compose_us=38 input_bytes=29287 output_bytes=28278
+M75_ATLAS case=three_compact feeds=3 coded=128x192 unique_pixels=24576 filler_pixels=0 init_us=44 input_media_bytes=55322 output_media_bytes=53049 physical_memory=NOT_MEASURED
+M75_HEAP case=four phase=init fragment=0 base_bytes=6785 peak_additional_bytes=5861 end_live_delta_bytes=5058 requested_bytes=10936 allocation_calls=120 caller_output_capacity_bytes=0 scope=HOST_RUST_REQUESTED_ONLY
+M75_HEAP case=four phase=compose fragment=0 base_bytes=17461610 peak_additional_bytes=10120 end_live_delta_bytes=0 requested_bytes=10888 allocation_calls=15 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=four fragment=0 compose_us=595 input_bytes=668018 output_bytes=760437
+M75_HEAP case=four phase=compose fragment=1 base_bytes=18219521 peak_additional_bytes=10120 end_live_delta_bytes=0 requested_bytes=10888 allocation_calls=15 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=four fragment=1 compose_us=479 input_bytes=665492 output_bytes=757902
+M75_ATLAS case=four feeds=4 coded=1920x2048 unique_pixels=3440640 filler_pixels=491520 init_us=53 input_media_bytes=1333510 output_media_bytes=1518339 physical_memory=NOT_MEASURED
+M75_HEAP case=four_wide phase=init fragment=0 base_bytes=6790 peak_additional_bytes=5861 end_live_delta_bytes=5058 requested_bytes=10936 allocation_calls=120 caller_output_capacity_bytes=0 scope=HOST_RUST_REQUESTED_ONLY
+M75_HEAP case=four_wide phase=compose fragment=0 base_bytes=17461615 peak_additional_bytes=10120 end_live_delta_bytes=0 requested_bytes=10888 allocation_calls=15 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=four_wide fragment=0 compose_us=583 input_bytes=668018 output_bytes=760437
+M75_HEAP case=four_wide phase=compose fragment=1 base_bytes=18219526 peak_additional_bytes=10120 end_live_delta_bytes=0 requested_bytes=10888 allocation_calls=15 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=four_wide fragment=1 compose_us=512 input_bytes=665492 output_bytes=757902
+M75_ATLAS case=four_wide feeds=4 coded=3840x1024 unique_pixels=3440640 filler_pixels=491520 init_us=48 input_media_bytes=1333510 output_media_bytes=1518339 physical_memory=NOT_MEASURED
+M75_HEAP case=eight_reference phase=init fragment=0 base_bytes=12772 peak_additional_bytes=10569 end_live_delta_bytes=10134 requested_bytes=21784 allocation_calls=232 caller_output_capacity_bytes=0 scope=HOST_RUST_REQUESTED_ONLY
+M75_HEAP case=eight_reference phase=compose fragment=0 base_bytes=17880826 peak_additional_bytes=18536 end_live_delta_bytes=0 requested_bytes=20328 allocation_calls=24 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=eight_reference fragment=0 compose_us=1193 input_bytes=1073411 output_bytes=1580357
+M75_HEAP case=eight_reference phase=compose fragment=1 base_bytes=19456165 peak_additional_bytes=18536 end_live_delta_bytes=0 requested_bytes=20328 allocation_calls=24 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=eight_reference fragment=1 compose_us=1039 input_bytes=1068393 output_bytes=1573973
+M75_ATLAS case=eight_reference feeds=8 coded=3840x2048 unique_pixels=5406720 filler_pixels=2457600 init_us=73 input_media_bytes=2141804 output_media_bytes=3154330 physical_memory=NOT_MEASURED
+M75_HEAP case=eight_compact phase=init fragment=0 base_bytes=12638 peak_additional_bytes=10469 end_live_delta_bytes=10034 requested_bytes=21608 allocation_calls=232 caller_output_capacity_bytes=0 scope=HOST_RUST_REQUESTED_ONLY
+M75_HEAP case=eight_compact phase=compose fragment=0 base_bytes=17880524 peak_additional_bytes=17000 end_live_delta_bytes=0 requested_bytes=18792 allocation_calls=24 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=eight_compact fragment=0 compose_us=886 input_bytes=1073411 output_bytes=1171777
+M75_HEAP case=eight_compact phase=compose fragment=1 base_bytes=19047283 peak_additional_bytes=17000 end_live_delta_bytes=0 requested_bytes=18792 allocation_calls=24 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=eight_compact fragment=1 compose_us=770 input_bytes=1068393 output_bytes=1167037
+M75_ATLAS case=eight_compact feeds=8 coded=2880x2048 unique_pixels=5406720 filler_pixels=491520 init_us=80 input_media_bytes=2141804 output_media_bytes=2338814 physical_memory=NOT_MEASURED
+M75_HEAP case=eight_wide phase=init fragment=0 base_bytes=12635 peak_additional_bytes=10469 end_live_delta_bytes=10034 requested_bytes=21608 allocation_calls=232 caller_output_capacity_bytes=0 scope=HOST_RUST_REQUESTED_ONLY
+M75_HEAP case=eight_wide phase=compose fragment=0 base_bytes=17880521 peak_additional_bytes=17000 end_live_delta_bytes=0 requested_bytes=18792 allocation_calls=24 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=eight_wide fragment=0 compose_us=941 input_bytes=1073411 output_bytes=1171777
+M75_HEAP case=eight_wide phase=compose fragment=1 base_bytes=19047280 peak_additional_bytes=17000 end_live_delta_bytes=0 requested_bytes=18792 allocation_calls=24 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=eight_wide fragment=1 compose_us=764 input_bytes=1068393 output_bytes=1167037
+M75_ATLAS case=eight_wide feeds=8 coded=3840x1536 unique_pixels=5406720 filler_pixels=491520 init_us=74 input_media_bytes=2141804 output_media_bytes=2338814 physical_memory=NOT_MEASURED
+M75_HEAP case=three_reference phase=init fragment=0 base_bytes=5279 peak_additional_bytes=4577 end_live_delta_bytes=3889 requested_bytes=8277 allocation_calls=92 caller_output_capacity_bytes=0 scope=HOST_RUST_REQUESTED_ONLY
+M75_HEAP case=three_reference phase=compose fragment=0 base_bytes=17093088 peak_additional_bytes=5672 end_live_delta_bytes=0 requested_bytes=5928 allocation_calls=12 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=three_reference fragment=0 compose_us=309 input_bytes=302900 output_bytes=403798
+M75_HEAP case=three_reference phase=compose fragment=1 base_bytes=17494988 peak_additional_bytes=5672 end_live_delta_bytes=0 requested_bytes=5928 allocation_calls=12 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=three_reference fragment=1 compose_us=180 input_bytes=301002 output_bytes=401412
+M75_ATLAS case=three_reference feeds=3 coded=1920x1024 unique_pixels=1474560 filler_pixels=491520 init_us=39 input_media_bytes=603902 output_media_bytes=805210 physical_memory=NOT_MEASURED
+M75_HEAP case=three_compact phase=init fragment=0 base_bytes=5261 peak_additional_bytes=4555 end_live_delta_bytes=3866 requested_bytes=8247 allocation_calls=92 caller_output_capacity_bytes=0 scope=HOST_RUST_REQUESTED_ONLY
+M75_HEAP case=three_compact phase=compose fragment=0 base_bytes=17093032 peak_additional_bytes=5288 end_live_delta_bytes=0 requested_bytes=5544 allocation_calls=12 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=three_compact fragment=0 compose_us=238 input_bytes=302900 output_bytes=301657
+M75_HEAP case=three_compact phase=compose fragment=1 base_bytes=17392791 peak_additional_bytes=5288 end_live_delta_bytes=0 requested_bytes=5544 allocation_calls=12 caller_output_capacity_bytes=16777216 scope=HOST_RUST_REQUESTED_ONLY
+M75_FRAGMENT case=three_compact fragment=1 compose_us=179 input_bytes=301002 output_bytes=300017
+M75_ATLAS case=three_compact feeds=3 coded=960x1536 unique_pixels=1474560 filler_pixels=0 init_us=43 input_media_bytes=603902 output_media_bytes=601674 physical_memory=NOT_MEASURED
+M75_JVM_REFERENCE case=four gop=0 samples=12 bytes=51228
+M75_JVM_REFERENCE case=four gop=1 samples=12 bytes=56697
+M75_JVM_REFERENCE case=four_wide gop=0 samples=12 bytes=51228
+M75_JVM_REFERENCE case=four_wide gop=1 samples=12 bytes=56697
+M75_JVM_REFERENCE case=eight_reference gop=0 samples=12 bytes=118115
+M75_JVM_REFERENCE case=eight_reference gop=1 samples=12 bytes=132322
+M75_JVM_REFERENCE case=eight_compact gop=0 samples=12 bytes=84611
+M75_JVM_REFERENCE case=eight_compact gop=1 samples=12 bytes=94478
+M75_JVM_REFERENCE case=eight_wide gop=0 samples=12 bytes=84611
+M75_JVM_REFERENCE case=eight_wide gop=1 samples=12 bytes=94478
+M75_JVM_REFERENCE case=three_reference gop=0 samples=12 bytes=33120
+M75_JVM_REFERENCE case=three_reference gop=1 samples=12 bytes=37663
+M75_JVM_REFERENCE case=three_compact gop=0 samples=12 bytes=24771
+M75_JVM_REFERENCE case=three_compact gop=1 samples=12 bytes=28278
+M75_JVM_REFERENCE case=four gop=0 samples=12 bytes=760437
+M75_JVM_REFERENCE case=four gop=1 samples=12 bytes=757902
+M75_JVM_REFERENCE case=four_wide gop=0 samples=12 bytes=760437
+M75_JVM_REFERENCE case=four_wide gop=1 samples=12 bytes=757902
+M75_JVM_REFERENCE case=eight_reference gop=0 samples=12 bytes=1580357
+M75_JVM_REFERENCE case=eight_reference gop=1 samples=12 bytes=1573973
+M75_JVM_REFERENCE case=eight_compact gop=0 samples=12 bytes=1171777
+M75_JVM_REFERENCE case=eight_compact gop=1 samples=12 bytes=1167037
+M75_JVM_REFERENCE case=eight_wide gop=0 samples=12 bytes=1171777
+M75_JVM_REFERENCE case=eight_wide gop=1 samples=12 bytes=1167037
+M75_JVM_REFERENCE case=three_reference gop=0 samples=12 bytes=403798
+M75_JVM_REFERENCE case=three_reference gop=1 samples=12 bytes=401412
+M75_JVM_REFERENCE case=three_compact gop=0 samples=12 bytes=301657
+M75_JVM_REFERENCE case=three_compact gop=1 samples=12 bytes=300017
+
+[
+  {
+    "scope": "native clear synthetic; no Android hardware or DRM proof",
+    "source_commit": "73e2721e93f9c68d9dd3e957410258170b02d919",
+    "rust_version": "rustc 1.91.1 (ed61e7d7e 2025-11-07)",
+    "kvazaar_version": "Kvazaar 2.3.2-c997f08 [GNU 13.3.0] 2026-11-28\nKvazaar license: 3-clause BSD\nBit depths: 8 10 12",
+    "kvazaar_binary_sha256": "f214e2e8f302b763a9ad7977a73d9c741e4b7657dcf83e6bcfcb13b1b2aae612",
+    "kvazaar_source_pin": "verify against existing CI source c997f08c805bd7ec82233654e417e06fe7c83cba",
+    "native_binary_sha256": "19bea28c603b0ca2e23e3fb6b4d26614fe43bd16a590e596b50142b08d4953e6",
+    "fixture_qp": 26,
+    "tile": [
+      128,
+      64
+    ],
+    "fps": 25,
+    "frames": 24,
+    "cases": {
+      "four": {
+        "feeds": 4,
+        "coded_dimensions": [
+          256,
+          256
+        ],
+        "unique_pixels": 57344,
+        "filler_pixels": 8192,
+        "media_bytes": 107925,
+        "full_crop_checks": 96,
+        "independent_seek_crop_checks": 96,
+        "sha256": "165ee5c373ac1f917870520cc17447e117d17661a9494e3feba0152c71bb37ac"
+      },
+      "four_wide": {
+        "feeds": 4,
+        "coded_dimensions": [
+          512,
+          128
+        ],
+        "unique_pixels": 57344,
+        "filler_pixels": 8192,
+        "media_bytes": 107925,
+        "full_crop_checks": 96,
+        "independent_seek_crop_checks": 96,
+        "sha256": "9b78940c445eb167e81f93c22df0a815d96e16fd646dc378848928d3dde63147"
+      },
+      "eight_reference": {
+        "feeds": 8,
+        "coded_dimensions": [
+          512,
+          256
+        ],
+        "unique_pixels": 90112,
+        "filler_pixels": 40960,
+        "media_bytes": 250437,
+        "full_crop_checks": 192,
+        "independent_seek_crop_checks": 192,
+        "sha256": "35f63ba49083fa8cc53fc9f3ac62040e7ad9f11c7af5bae061e26a4ee8a766c4"
+      },
+      "eight_compact": {
+        "feeds": 8,
+        "coded_dimensions": [
+          384,
+          256
+        ],
+        "unique_pixels": 90112,
+        "filler_pixels": 8192,
+        "media_bytes": 179089,
+        "full_crop_checks": 192,
+        "independent_seek_crop_checks": 192,
+        "sha256": "03312bc97dcd088efd968811e0206aa2c1cd1265733cf99ff45df58e81d7c2ff"
+      },
+      "eight_wide": {
+        "feeds": 8,
+        "coded_dimensions": [
+          512,
+          192
+        ],
+        "unique_pixels": 90112,
+        "filler_pixels": 8192,
+        "media_bytes": 179089,
+        "full_crop_checks": 192,
+        "independent_seek_crop_checks": 192,
+        "sha256": "7084b0c4edcb952a9021322a7807ddf1b1c2905cae0ee45f3f570873e6f13957"
+      },
+      "three_reference": {
+        "feeds": 3,
+        "coded_dimensions": [
+          256,
+          128
+        ],
+        "unique_pixels": 24576,
+        "filler_pixels": 8192,
+        "media_bytes": 70783,
+        "full_crop_checks": 72,
+        "independent_seek_crop_checks": 72,
+        "sha256": "04c81458a4b55d98d544e045ec2499783ca2149325031689a7bb7bf429453c73"
+      },
+      "three_compact": {
+        "feeds": 3,
+        "coded_dimensions": [
+          128,
+          192
+        ],
+        "unique_pixels": 24576,
+        "filler_pixels": 0,
+        "media_bytes": 53049,
+        "full_crop_checks": 72,
+        "independent_seek_crop_checks": 72,
+        "sha256": "51da03115b08d4da775544ace941590f770e0d26a99e68bfb75add2e55a6ceb6"
+      }
+    },
+    "failures": {},
+    "status": "PASS"
+  },
+  {
+    "scope": "native clear synthetic; no Android hardware or DRM proof",
+    "source_commit": "73e2721e93f9c68d9dd3e957410258170b02d919",
+    "rust_version": "rustc 1.91.1 (ed61e7d7e 2025-11-07)",
+    "kvazaar_version": "Kvazaar 2.3.2-c997f08 [GNU 13.3.0] 2026-11-28\nKvazaar license: 3-clause BSD\nBit depths: 8 10 12",
+    "kvazaar_binary_sha256": "f214e2e8f302b763a9ad7977a73d9c741e4b7657dcf83e6bcfcb13b1b2aae612",
+    "kvazaar_source_pin": "verify against existing CI source c997f08c805bd7ec82233654e417e06fe7c83cba",
+    "native_binary_sha256": "19bea28c603b0ca2e23e3fb6b4d26614fe43bd16a590e596b50142b08d4953e6",
+    "fixture_qp": 26,
+    "tile": [
+      960,
+      512
+    ],
+    "fps": 50,
+    "frames": 24,
+    "cases": {
+      "four": {
+        "feeds": 4,
+        "coded_dimensions": [
+          1920,
+          2048
+        ],
+        "unique_pixels": 3440640,
+        "filler_pixels": 491520,
+        "media_bytes": 1518339,
+        "full_crop_checks": 96,
+        "independent_seek_crop_checks": 96,
+        "sha256": "612e6c80fafdeeeed97bddadd653bc0a17c8716768231cb60aba2992e1431b6d"
+      },
+      "four_wide": {
+        "feeds": 4,
+        "coded_dimensions": [
+          3840,
+          1024
+        ],
+        "unique_pixels": 3440640,
+        "filler_pixels": 491520,
+        "media_bytes": 1518339,
+        "full_crop_checks": 96,
+        "independent_seek_crop_checks": 96,
+        "sha256": "79de7ba42d9d9a135653ced6bb9c622b1af898a0a7d95599007692ec36c95311"
+      },
+      "eight_reference": {
+        "feeds": 8,
+        "coded_dimensions": [
+          3840,
+          2048
+        ],
+        "unique_pixels": 5406720,
+        "filler_pixels": 2457600,
+        "media_bytes": 3154330,
+        "full_crop_checks": 192,
+        "independent_seek_crop_checks": 192,
+        "sha256": "a6dfcd0cd1df4f38798923d1fc59dd3e7a3c3dc81142ce7f860a70663a9de4ef"
+      },
+      "eight_compact": {
+        "feeds": 8,
+        "coded_dimensions": [
+          2880,
+          2048
+        ],
+        "unique_pixels": 5406720,
+        "filler_pixels": 491520,
+        "media_bytes": 2338814,
+        "full_crop_checks": 192,
+        "independent_seek_crop_checks": 192,
+        "sha256": "9d3cb22a62784e07d64177e93fa7f899242f2bbb909053fce88cf182463a5bb1"
+      },
+      "eight_wide": {
+        "feeds": 8,
+        "coded_dimensions": [
+          3840,
+          1536
+        ],
+        "unique_pixels": 5406720,
+        "filler_pixels": 491520,
+        "media_bytes": 2338814,
+        "full_crop_checks": 192,
+        "independent_seek_crop_checks": 192,
+        "sha256": "4ff506881037691cf892f6b45b3cbbbeb66c73a8a2d1b3a00f7c534fd2fc6563"
+      },
+      "three_reference": {
+        "feeds": 3,
+        "coded_dimensions": [
+          1920,
+          1024
+        ],
+        "unique_pixels": 1474560,
+        "filler_pixels": 491520,
+        "media_bytes": 805210,
+        "full_crop_checks": 72,
+        "independent_seek_crop_checks": 72,
+        "sha256": "0f5ffc8ce0b5204104ce4880c55bb7f6f10df1d46d6f7dd589da5ea5888e4038"
+      },
+      "three_compact": {
+        "feeds": 3,
+        "coded_dimensions": [
+          960,
+          1536
+        ],
+        "unique_pixels": 1474560,
+        "filler_pixels": 0,
+        "media_bytes": 601674,
+        "full_crop_checks": 72,
+        "independent_seek_crop_checks": 72,
+        "sha256": "c28bb08df1b571854c4e722b4e259faf8d97f8beeb3313e7bd0e1039cb526bb0"
+      }
+    },
+    "failures": {},
+    "status": "PASS"
+  },
+  {
+    "scope": "clear synthetic native/JVM reference parity; no Android or DRM proof",
+    "source_commit": "73e2721e93f9c68d9dd3e957410258170b02d919",
+    "tile": [
+      128,
+      64
+    ],
+    "fps": 25,
+    "cases": {
+      "four": {
+        "feeds": 4,
+        "coded_dimensions": [
+          256,
+          256
+        ],
+        "unique_pixels": 57344,
+        "filler_pixels": 8192,
+        "media_bytes": 107925,
+        "full_crop_checks": 96,
+        "independent_seek_crop_checks": 96,
+        "sha256": "165ee5c373ac1f917870520cc17447e117d17661a9494e3feba0152c71bb37ac"
+      },
+      "four_wide": {
+        "feeds": 4,
+        "coded_dimensions": [
+          512,
+          128
+        ],
+        "unique_pixels": 57344,
+        "filler_pixels": 8192,
+        "media_bytes": 107925,
+        "full_crop_checks": 96,
+        "independent_seek_crop_checks": 96,
+        "sha256": "9b78940c445eb167e81f93c22df0a815d96e16fd646dc378848928d3dde63147"
+      },
+      "eight_reference": {
+        "feeds": 8,
+        "coded_dimensions": [
+          512,
+          256
+        ],
+        "unique_pixels": 90112,
+        "filler_pixels": 40960,
+        "media_bytes": 250437,
+        "full_crop_checks": 192,
+        "independent_seek_crop_checks": 192,
+        "sha256": "35f63ba49083fa8cc53fc9f3ac62040e7ad9f11c7af5bae061e26a4ee8a766c4"
+      },
+      "eight_compact": {
+        "feeds": 8,
+        "coded_dimensions": [
+          384,
+          256
+        ],
+        "unique_pixels": 90112,
+        "filler_pixels": 8192,
+        "media_bytes": 179089,
+        "full_crop_checks": 192,
+        "independent_seek_crop_checks": 192,
+        "sha256": "03312bc97dcd088efd968811e0206aa2c1cd1265733cf99ff45df58e81d7c2ff"
+      },
+      "eight_wide": {
+        "feeds": 8,
+        "coded_dimensions": [
+          512,
+          192
+        ],
+        "unique_pixels": 90112,
+        "filler_pixels": 8192,
+        "media_bytes": 179089,
+        "full_crop_checks": 192,
+        "independent_seek_crop_checks": 192,
+        "sha256": "7084b0c4edcb952a9021322a7807ddf1b1c2905cae0ee45f3f570873e6f13957"
+      },
+      "three_reference": {
+        "feeds": 3,
+        "coded_dimensions": [
+          256,
+          128
+        ],
+        "unique_pixels": 24576,
+        "filler_pixels": 8192,
+        "media_bytes": 70783,
+        "full_crop_checks": 72,
+        "independent_seek_crop_checks": 72,
+        "sha256": "04c81458a4b55d98d544e045ec2499783ca2149325031689a7bb7bf429453c73"
+      },
+      "three_compact": {
+        "feeds": 3,
+        "coded_dimensions": [
+          128,
+          192
+        ],
+        "unique_pixels": 24576,
+        "filler_pixels": 0,
+        "media_bytes": 53049,
+        "full_crop_checks": 72,
+        "independent_seek_crop_checks": 72,
+        "sha256": "51da03115b08d4da775544ace941590f770e0d26a99e68bfb75add2e55a6ceb6"
+      }
+    },
+    "failures": {},
+    "status": "PASS"
+  },
+  {
+    "scope": "clear synthetic native/JVM reference parity; no Android or DRM proof",
+    "source_commit": "73e2721e93f9c68d9dd3e957410258170b02d919",
+    "tile": [
+      960,
+      512
+    ],
+    "fps": 50,
+    "cases": {
+      "four": {
+        "feeds": 4,
+        "coded_dimensions": [
+          1920,
+          2048
+        ],
+        "unique_pixels": 3440640,
+        "filler_pixels": 491520,
+        "media_bytes": 1518339,
+        "full_crop_checks": 96,
+        "independent_seek_crop_checks": 96,
+        "sha256": "612e6c80fafdeeeed97bddadd653bc0a17c8716768231cb60aba2992e1431b6d"
+      },
+      "four_wide": {
+        "feeds": 4,
+        "coded_dimensions": [
+          3840,
+          1024
+        ],
+        "unique_pixels": 3440640,
+        "filler_pixels": 491520,
+        "media_bytes": 1518339,
+        "full_crop_checks": 96,
+        "independent_seek_crop_checks": 96,
+        "sha256": "79de7ba42d9d9a135653ced6bb9c622b1af898a0a7d95599007692ec36c95311"
+      },
+      "eight_reference": {
+        "feeds": 8,
+        "coded_dimensions": [
+          3840,
+          2048
+        ],
+        "unique_pixels": 5406720,
+        "filler_pixels": 2457600,
+        "media_bytes": 3154330,
+        "full_crop_checks": 192,
+        "independent_seek_crop_checks": 192,
+        "sha256": "a6dfcd0cd1df4f38798923d1fc59dd3e7a3c3dc81142ce7f860a70663a9de4ef"
+      },
+      "eight_compact": {
+        "feeds": 8,
+        "coded_dimensions": [
+          2880,
+          2048
+        ],
+        "unique_pixels": 5406720,
+        "filler_pixels": 491520,
+        "media_bytes": 2338814,
+        "full_crop_checks": 192,
+        "independent_seek_crop_checks": 192,
+        "sha256": "9d3cb22a62784e07d64177e93fa7f899242f2bbb909053fce88cf182463a5bb1"
+      },
+      "eight_wide": {
+        "feeds": 8,
+        "coded_dimensions": [
+          3840,
+          1536
+        ],
+        "unique_pixels": 5406720,
+        "filler_pixels": 491520,
+        "media_bytes": 2338814,
+        "full_crop_checks": 192,
+        "independent_seek_crop_checks": 192,
+        "sha256": "4ff506881037691cf892f6b45b3cbbbeb66c73a8a2d1b3a00f7c534fd2fc6563"
+      },
+      "three_reference": {
+        "feeds": 3,
+        "coded_dimensions": [
+          1920,
+          1024
+        ],
+        "unique_pixels": 1474560,
+        "filler_pixels": 491520,
+        "media_bytes": 805210,
+        "full_crop_checks": 72,
+        "independent_seek_crop_checks": 72,
+        "sha256": "0f5ffc8ce0b5204104ce4880c55bb7f6f10df1d46d6f7dd589da5ea5888e4038"
+      },
+      "three_compact": {
+        "feeds": 3,
+        "coded_dimensions": [
+          960,
+          1536
+        ],
+        "unique_pixels": 1474560,
+        "filler_pixels": 0,
+        "media_bytes": 601674,
+        "full_crop_checks": 72,
+        "independent_seek_crop_checks": 72,
+        "sha256": "c28bb08df1b571854c4e722b4e259faf8d97f8beeb3313e7bd0e1039cb526bb0"
+      }
+    },
+    "failures": {},
+    "status": "PASS"
+  }
+]

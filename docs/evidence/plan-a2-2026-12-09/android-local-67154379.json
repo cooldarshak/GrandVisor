@@ -1,0 +1,27 @@
+{
+  "sourceCommit": "67154379",
+  "classes": 358,
+  "tests": 1842,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 0,
+  "lint": "PASS",
+  "instrumentationCompilation": "PASS",
+  "duration": "9m22s",
+  "physical": "PENDING",
+  "executedTestcases": 1831,
+  "classDiscoveryPlaceholders": [
+    "CastChooserThemeTest",
+    "CastConnectionServiceTest",
+    "ExpressiveUiAccessibilityTest",
+    "MapPanelRestoreTest",
+    "NamedLayoutPresetsTest",
+    "RemoteFocusTest",
+    "TowerAccessibilitySummaryTest",
+    "TowerPlacementPrefsTest",
+    "ReceiverCodecSelectorTest",
+    "CmafHttpReaderTest",
+    "ProtectedHevcCmafInitSegmentWriterTest"
+  ],
+  "coverageNote": "Legacy XML total includes these zero-duration discovered classes filtered by enabledSdks=36. Only executedTestcases counts actual executions; skipped=0 is not proof of all annotated SDK coverage."
+}

@@ -1,0 +1,23 @@
+[package]
+name = "pitwall_g0"
+version = "0.1.0"
+edition = "2021"
+publish = false
+rust-version = "1.91"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["programme-audio-probe"]
+programme-audio-probe = []
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "=0.21.1", default-features = false }
+reqwest = { version = "=0.13.2", default-features = false, features = ["rustls", "http2", "http3"] }
+tokio = { version = "=1.48.0", features = ["rt-multi-thread", "macros", "time"] }
+sha2 = "=0.10.9"
+tower = { version = "=0.5.3", default-features = false }
+
+[profile.release]
+debug = 1

@@ -1,0 +1,197 @@
+package app.grandvisor
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableLongState
+import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import androidx.media3.common.Player
+
+/** Main-looper-only conflated demand. A paused renderer may still draw
+ * independent effects but must not repeatedly read the player clock. */
+internal class PausedHudSampleDemand {
+    private var pending=true
+    fun request(){pending=true}
+    fun consume():Boolean {
+        if(!pending)return false
+        pending=false
+        return true
+    }
+}
+
+/** One player sample per scheduled HUD tick. Epoch discontinuities publish
+ * motion and metadata together even at an identical UTC; no second player
+ * read or independently drifting metadata timer. */
+internal class HudMediaClock(initial: Long, val metadata: MutableLongState, val epoch: MutableLongState) {
+    var current = initial
+        private set
+    private val drawState = mutableLongStateOf(initial)
+    private var drawReaders = 0
+    val hasDrawReader get() = drawReaders > 0
+    val motion: State<Long> get() = drawState
+
+    fun addDrawReader() {
+        if (drawReaders++ == 0) drawState.longValue = current
+    }
+    fun removeDrawReader() { check(drawReaders > 0); drawReaders-- }
+    fun publish(now: Long) {
+        current = now
+        if (hasDrawReader) drawState.longValue = now
+    }
+
+    var paused = false
+        private set
+    private val parked = LinkedHashSet<() -> Unit>()
+    fun park(wake: () -> Unit) { parked.add(wake) }
+    fun unpark(wake: () -> Unit) { parked.remove(wake) }
+    fun signalDemand() {
+        if (parked.isEmpty()) return
+        val ready = parked.toTypedArray()
+        parked.clear()
+        for (wake in ready) wake()
+    }
+    fun setPlaybackPaused(value: Boolean) {
+        if (paused != value) { paused = value; signalDemand() }
+    }
+    var tick: ((Long) -> Long)? = null
+    var producerFrame = Long.MIN_VALUE
+    fun beforeProducer(frame: Long): Long {
+        producerFrame = frame
+        tick?.invoke(frame)
+        return current
+    }
+}
+internal val LocalHudMediaClock=compositionLocalOf<HudMediaClock?>{null}
+
+/** The draw snapshot only publishes while an actual Canvas, baked recorder or
+ * combined surface needs its observable clock. The imperative GLES host reads current. */
+@Composable
+internal fun HudDrawSubscription(clock: HudMediaClock?, enabled: Boolean) {
+    if (clock != null && enabled) DisposableEffect(clock) {
+        clock.addDrawReader()
+        onDispose { clock.removeDrawReader() }
+    }
+}
+
+internal fun hudMediaSampleDue(frameNs:Long,priorNs:Long,motionRequired:Boolean,epochChanged:Boolean):Boolean =
+    epochChanged || if(motionRequired) isOverlayDrawFrameDue(frameNs,priorNs)
+    else isOverlayDrawFrameDue(frameNs,priorNs,MAP_RENDER_INTERVAL_MS*1_000_000L)
+
+internal fun hudMetadataDue(eventDriven:Boolean,motionRequired:Boolean,discontinuity:Boolean,
+                            frame:Long,previous:Long,changed:Boolean,stationary:Int):Boolean =
+    eventDriven||!motionRequired||discontinuity||previous==Long.MIN_VALUE||
+        frame-previous>=MAP_RENDER_INTERVAL_MS*1_000_000L||(!changed&&stationary==0)
+
+@Composable
+internal fun rememberHudMediaClock(app:AppState, coordinated:Boolean=OverlayAtlasExperiment.coordinated,
+                                   motionRequired:Boolean=true):HudMediaClock? {
+    if(!coordinated)return null
+    val timing=app.timing?:return null
+    val owner=timingOverlayKey(app.timingOverlayOwner,timing,timing.radioBase,timing.live,timing.startUtcMs)
+    val clock=remember(owner){
+        val now=app.mapTimeMs()?:0L
+        HudMediaClock(now,mutableLongStateOf(now),mutableLongStateOf(app.hudClockEpoch))
+    }
+    val probe=remember(owner){OverlayPerformanceProbe("shared-hud-media-clock")}
+    val player=app.hudLocalClockPlayer
+    // Remote/uncertain clocks retain the existing bounded fallback. Only a
+    // paused local player with exact event callbacks can become event-driven.
+    val localPaused=!app.playing&&player!=null&&runCatching{!player.playWhenReady}.getOrDefault(false)&&
+        !app.castingActive&&!app.castPlaybackHandedOff
+    LaunchedEffect(owner,app.playing,app.playbackSpeed,app.mapOffsetMs,motionRequired,app.hudClockEpoch,
+        player,localPaused,timing.takeIf{localPaused}) {
+        clock.setPlaybackPaused(!app.playing)
+        clock.signalDemand()
+        var previous=Long.MIN_VALUE
+        var metaFrame=Long.MIN_VALUE
+        var stationary=0
+        var eventDriven=localPaused
+        val pausedDemand=PausedHudSampleDemand()
+        val wake=Channel<Unit>(Channel.CONFLATED)
+        val listener=if(localPaused)object:Player.Listener {
+            override fun onEvents(player:Player,events:Player.Events) {
+                if(events.contains(Player.EVENT_TIMELINE_CHANGED)||
+                    events.contains(Player.EVENT_POSITION_DISCONTINUITY)||
+                    events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)||
+                    events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)||
+                    events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)) {
+                    pausedDemand.request()
+                    wake.trySend(Unit)
+                }
+            }
+        }else null
+        val sample: (Long) -> Long = sample@{ frame ->
+            if(eventDriven&&(app.hudLocalClockPlayer!==player||!pausedDemand.consume()))return@sample 0L
+            val currentEpoch=app.hudClockEpoch
+            val changedEpoch=currentEpoch!=clock.epoch.longValue
+            // A tower/driver metadata consumer does not need an
+            // animation-rate player read. Keep seek epoch checks bounded
+            // and immediately re-arm at motion cadence when a map mounts.
+            if(eventDriven||hudMediaSampleDue(frame,previous,motionRequired,changedEpoch)){
+                val sampled=probe.wantsSample()
+                val started=if(sampled)System.nanoTime()else 0L
+                val now=app.mapTimeMs()?:0L
+                val old=clock.current
+                val changed=now!=old||changedEpoch
+                val discontinuity=changedEpoch||now<old||kotlin.math.abs(now-old)>1_000L
+                // A paused media event may be the only sample after a tiny
+                // seek. Do not leave tower/badge metadata at the old time.
+                val metadataDue = hudMetadataDue(eventDriven,motionRequired,discontinuity,frame,metaFrame,changed,stationary)
+                // A stationary clock still samples for seek/resume, but
+                // does not allocate a mutable Compose snapshot if all its
+                // published fields are already current.
+                if (changedEpoch || metadataDue && clock.metadata.longValue != now ||
+                    changed && clock.hasDrawReader) {
+                    androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                        clock.publish(now)
+                        clock.epoch.longValue = currentEpoch
+                        if (metadataDue) clock.metadata.longValue = now
+                    }
+                } else if (changed) clock.publish(now)
+                if (changed) clock.signalDemand()
+                if (metadataDue) metaFrame = frame
+                stationary=if(changed)0 else (stationary+1).coerceAtMost(4)
+                previous=frame
+                if(sampled)probe.record(System.nanoTime()-started,1,if(changed)1 else 0)
+                if(!motionRequired)32L
+                else if(stationary>=4)48L else overlayDrawRearmDelayMs(frame,System.nanoTime())
+            }else if(!motionRequired) {
+                val remainingMs=(MAP_RENDER_INTERVAL_MS-(frame-previous)/1_000_000L).coerceAtLeast(1L)
+                minOf(32L,remainingMs)
+            }else 0L
+        }
+        clock.tick = sample
+        try {
+            if(listener!=null&&runCatching{player?.addListener(listener)}.isFailure)eventDriven=false
+            if(eventDriven) {
+                while(true) {
+                    withFrameNanos{frame->sample(frame)}
+                    wake.receive()
+                }
+            }
+            while (true) {
+                val rearm = withFrameNanos { frame ->
+                    // A visible renderer fetches the clock immediately before building
+                    // its frame. Keep a bounded fallback for detach/visibility changes.
+                    if (!clock.hasDrawReader && clock.producerFrame != Long.MIN_VALUE &&
+                        frame - clock.producerFrame in 0L..48_000_000L) 32L else sample(frame)
+                }
+                if (rearm > 0L) delay(rearm)
+            }
+        } finally {
+            if(listener!=null)runCatching{player?.removeListener(listener)}
+            wake.close()
+            if (clock.tick === sample) {
+                clock.tick = null
+                clock.producerFrame = Long.MIN_VALUE
+            }
+        }
+    }
+    return clock
+}

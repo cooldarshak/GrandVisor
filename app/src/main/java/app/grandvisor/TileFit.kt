@@ -1,0 +1,159 @@
+package app.grandvisor
+
+import androidx.annotation.OptIn
+import androidx.media3.common.Format
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.util.Clock
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.upstream.BandwidthMeter
+import com.google.common.collect.ImmutableList
+
+/** How big a feed is shown (px), read on the player's thread. */
+class TileFit {
+    data class Snapshot(val width: Int = Int.MAX_VALUE, val height: Int = Int.MAX_VALUE,
+                        val share: Float = 1f, val qualityHeight: Int = 0, val fastStart: Boolean = false)
+    @Volatile private var value = Snapshot()
+    fun snapshot(): Snapshot = value
+    @Synchronized fun setSize(width: Int, height: Int) {
+        if (value.width != width || value.height != height) value = value.copy(width = width, height = height)
+    }
+    var share: Float
+        get() = value.share
+        @Synchronized set(share) { if (value.share != share) value = value.copy(share = share) }
+    var qualityHeight: Int
+        get() = value.qualityHeight
+        @Synchronized set(height) { if (value.qualityHeight != height) value = value.copy(qualityHeight = height) }
+    var fastStart: Boolean
+        get() = value.fastStart
+        @Synchronized set(start) { if (value.fastStart != start) value = value.copy(fastStart = start) }
+}
+
+/**
+ * Each feed's part of the connection: by the area it shows, since that's what its rendition
+ * follows, with a floor so a small tile can still hold a watchable picture.
+ */
+internal fun bandwidthShares(areas: List<Float>): List<Float> {
+    if (areas.isEmpty()) return emptyList()
+    // Reserve a feasible floor, then distribute the remaining budget by area.
+    // Double intermediates avoid Float overflow from oversized/transient layouts.
+    val weights = areas.map { if (it.isFinite() && it > 0f) it.toDouble() else 0.0 }
+    val total = weights.sum()
+    val equal = 1.0 / weights.size
+    if (total == 0.0 || equal <= MIN_BANDWIDTH_SHARE) return List(weights.size) { equal.toFloat() }
+    val floor = minOf(MIN_BANDWIDTH_SHARE.toDouble(), equal)
+    var remaining = 1.0
+    var remainingWeight = total
+    val shares = DoubleArray(weights.size)
+    val pending = weights.indices.toMutableSet()
+    while (pending.isNotEmpty()) {
+        val belowFloor = pending.filter {
+            remainingWeight <= 0.0 || remaining * weights[it] / remainingWeight < floor
+        }
+        if (belowFloor.isEmpty()) {
+            for (index in pending) shares[index] = remaining * weights[index] / remainingWeight
+            break
+        }
+        for (index in belowFloor) {
+            shares[index] = floor
+            remaining = (remaining - floor).coerceAtLeast(0.0)
+            remainingWeight = (remainingWeight - weights[index]).coerceAtLeast(0.0)
+            pending.remove(index)
+        }
+    }
+    return shares.map { it.toFloat() }
+}
+
+private const val MIN_BANDWIDTH_SHARE = 0.1f
+
+/** A manual selection must not silently select an above-cap format when
+ * no source rendition below its ceiling exists. */
+internal fun matchesManualQuality(requestedHeight: Int, offeredHeight: Int?,
+                                  candidateHeight: Int): Boolean =
+    requestedHeight <= 0 || (offeredHeight != null && offeredHeight == candidateHeight)
+
+
+/** Highest rendition height available without exceeding the user's manual quality choice. */
+internal fun highestAvailableVideoHeightAtOrBelow(
+    renditions: List<Pair<Int, Int>>,
+    maxHeight: Int,
+): Int? = renditions.mapNotNull { (_, height) ->
+    height.takeIf { it > 0 && it <= maxHeight }
+}.maxOrNull()
+
+/**
+ * The most pixels a tile of this size needs: the smallest rendition that fills it, or the largest
+ * there is if none does.
+ */
+internal fun pixelCeiling(renditions: List<Pair<Int, Int>>, width: Int, height: Int): Int =
+    renditions.filter { it.first >= width && it.second >= height }.minOfOrNull { it.first * it.second }
+        ?: renditions.maxOfOrNull { it.first * it.second }
+        ?: Int.MAX_VALUE
+
+/**
+ * Picks each feed's rendition for the size of its tile. Limiting the tracks through the player's
+ * settings (a viewport) throws away what's buffered whenever a tile changes size, which stalled
+ * both feeds in a swap, sound included. Here every rendition stays selected and the size only
+ * guides the choice, so the feed plays on and changes quality within a chunk or two.
+ *
+ * All the players share one bandwidth meter, which measures the whole connection. Left alone,
+ * every feed would size itself as if it had that to itself, and together they'd ask for far more
+ * than there is, so each sees only its share.
+ */
+@OptIn(UnstableApi::class)
+class TileFitSelectionFactory(private val fit: TileFit) : AdaptiveTrackSelection.Factory() {
+    override fun createAdaptiveTrackSelection(
+        group: TrackGroup,
+        tracks: IntArray,
+        type: Int,
+        bandwidthMeter: BandwidthMeter,
+        adaptationCheckpoints: ImmutableList<AdaptiveTrackSelection.AdaptationCheckpoint>,
+    ): AdaptiveTrackSelection = object : AdaptiveTrackSelection(
+        group, tracks, type,
+        object : BandwidthMeter by bandwidthMeter {
+            override fun getBitrateEstimate() = (bandwidthMeter.bitrateEstimate * fit.share).toLong()
+            override fun getTimeToFirstByteEstimateUs() = bandwidthMeter.timeToFirstByteEstimateUs
+        },
+        QUALITY_UP_AFTER_MS,
+        // A shrunken tile steps down however much is buffered.
+        Long.MAX_VALUE / 1_000,
+        KEEP_BEFORE_UPGRADE_MS,
+        // A grown tile replaces what's buffered past that, at any size.
+        Int.MAX_VALUE, Int.MAX_VALUE,
+        DEFAULT_BANDWIDTH_FRACTION,
+        DEFAULT_BUFFERED_FRACTION_TO_LIVE_EDGE_FOR_QUALITY_INCREASE,
+        adaptationCheckpoints,
+        Clock.DEFAULT,
+    ) {
+        private val availableRenditions = (0 until length()).map {
+            getFormat(it).let { candidate -> candidate.width to candidate.height }
+        }
+
+        override fun canSelectFormat(format: Format, trackBitrate: Int, effectiveBitrate: Long): Boolean {
+            val current = fit.snapshot()
+            val forcedHeight = current.qualityHeight.takeIf { it > 0 }?.let {
+                highestAvailableVideoHeightAtOrBelow(availableRenditions, it)
+            }
+            val fits = if (current.qualityHeight > 0) {
+                // Fix the exact offered rung, or fail closed if no valid rung
+                // exists beneath the user's cap. Do not use an Auto fallback.
+                format.height > 0 && matchesManualQuality(
+                    current.qualityHeight, forcedHeight, format.height)
+            } else {
+                val ceiling = pixelCeiling(availableRenditions, current.width, current.height)
+                val fastStartCeiling = if (current.fastStart) availableRenditions
+                    .filter { (width, height) -> width > 0 && height in 1..540 }
+                    .maxOfOrNull { (width, height) -> width * height } else null
+                format.width <= 0 || format.height <= 0 ||
+                    format.width * format.height <= minOf(ceiling, fastStartCeiling ?: ceiling)
+            }
+            return fits && (current.qualityHeight > 0 ||
+                super.canSelectFormat(format, trackBitrate, effectiveBitrate))
+        }
+    }
+
+    private companion object {
+        const val QUALITY_UP_AFTER_MS = 3_000L
+        const val KEEP_BEFORE_UPGRADE_MS = 4_000L
+    }
+}

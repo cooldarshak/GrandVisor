@@ -1,0 +1,365 @@
+package app.grandvisor.scene
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class SceneCodecTimestampCorrelationTest {
+    @Test fun codecEpochRequiresTheExactAttachedAtlasAndOwner() {
+        val correlation=SceneCodecTimestampCorrelation { 0L }
+        val owner=Any()
+        fun atlas(id:String)=InstalledAtlasDescriptor(Any(),listOf("camera"),320,180,320,184,
+            1,320,184,320,180,emptyList(),25.0,id)
+        val old=atlas("old")
+        val next=atlas("new")
+        correlation.atlasFence.install(old)
+        assertNull(correlation.activeEpochFor(old))
+        assertTrue(correlation.atlasFence.attach(owner,old.generation))
+        correlation.attach(owner)
+        val oldEpoch=requireNotNull(correlation.activeEpochFor(old))
+        assertNull(correlation.activeEpochFor(next))
+        correlation.atlasFence.install(next)
+        assertNull(correlation.activeEpochFor(old))
+        assertNull(correlation.activeEpochFor(next))
+        correlation.detach(owner)
+        correlation.atlasFence.detach(owner)
+        assertTrue(correlation.atlasFence.attach(owner,next.generation))
+        correlation.attach(owner)
+        assertTrue(requireNotNull(correlation.activeEpochFor(next)) > oldEpoch)
+    }
+    @Test fun qualifiedPresentationRejectsWrongOwnerStaleEpochAndDuplicate() {
+        var now=100L
+        val correlation=SceneCodecTimestampCorrelation { now }
+        val owner=Any()
+        correlation.attach(owner)
+        correlation.onCodecFrame(1000L,1_100_000L,900_000L)
+        correlation.onTextureLatched(owner,1_000_000L,1_200_000L)
+        val identity=requireNotNull(correlation.frameIdentity(owner,1_200_000L))
+        assertEquals(1000L,identity.ptsUs)
+        assertFalse(correlation.recordPresentation(Any(),identity,5L,1_300_000L))
+        assertFalse(correlation.recordPresentation(owner,identity,5L,1_100_000L))
+        assertTrue(correlation.recordPresentation(owner,identity,5L,1_300_000L))
+        assertEquals(1_300_000L,correlation.latestPresentation()!!.presentNs)
+        assertFalse(correlation.recordPresentation(owner,identity,5L,1_400_000L))
+        now=2_000_000L
+        correlation.reset(owner)
+        assertNull(correlation.latestPresentation())
+        assertNull(correlation.frameIdentity(owner,1_200_000L))
+        assertFalse(correlation.recordPresentation(owner,identity,6L,2_200_000L))
+    }
+
+    @Test fun frameIdentityRetainsCodecFormatAcrossReorderedCallbacks() {
+        val owner = Any()
+        val timing = SceneCodecTimestampCorrelation { 0L }
+        timing.attach(owner)
+        timing.onCodecFrame(1000L, 1100000L, 900000L, "archive-grid-1")
+        timing.onTextureLatched(owner, 1100000L, 1200000L)
+        assertEquals("archive-grid-1", timing.frameIdentity(owner, 1200000L)?.formatId)
+        assertTrue(timing.matchesFrameFormat(owner, 1200000L, "archive-grid-1"))
+        assertFalse(timing.matchesFrameFormat(owner, 1200000L, "archive-grid-2"))
+        assertFalse(timing.matchesFrameFormat(Any(), 1200000L, "archive-grid-1"))
+        timing.onTextureLatched(owner, 2100000L, 2200000L)
+        assertNull(timing.frameIdentity(owner, 2200000L))
+        timing.onCodecFrame(2000L, 2100000L, 2300000L, "archive-grid-2")
+        assertEquals("archive-grid-2", timing.frameIdentity(owner, 2200000L)?.formatId)
+        timing.reset(owner)
+        assertNull(timing.frameIdentity(owner, 2200000L))
+    }
+
+    @Test fun adaptiveSwapEvidenceUsesTheDrawnAtlasWhileComposeStillHasTheOldScene() {
+        val correlation = SceneCodecTimestampCorrelation { 0L }
+        val surface = Any()
+        val atlasOwner = Any()
+        val old = InstalledAtlasDescriptor(atlasOwner, listOf("main", "camera"), 640, 180, 640, 184,
+            2, 320, 184, 320, 180, emptyList(), 50.0, "old")
+        val next = InstalledAtlasDescriptor(atlasOwner, listOf("main"), 320, 180, 320, 184,
+            1, 320, 184, 320, 180, emptyList(), 50.0, "new", old.generation)
+        val main = VideoWindow(1, 0, 0f, 0f, 320f, 180f, 0f)
+        val oldScene = old.scene(640f, 180f, listOf(main, VideoWindow(2, 1, 320f, 0f, 320f, 180f, 0f)))
+        val nextScene = next.scene(640f, 180f, listOf(main))
+        val fence = correlation.atlasFence
+        fence.install(old)
+        assertTrue(fence.attach(surface, old.generation))
+        assertTrue(fence.acknowledgeOutput(surface))
+        correlation.attach(surface)
+        assertTrue(fence.stageAdaptive(old, next, nextScene, 20_000L))
+        val evidence = SelectionSwapEvidence(1L)
+        correlation.selectionEvidence = evidence
+        val target = SelectionSwapEvidence.Target(next.sourceRevision, mapOf(1 to 0))
+
+        for (ptsUs in listOf(20_000L, 40_000L)) {
+            val release = ptsUs * 1_000L
+            val callback = release - 1_000L
+            val latch = release + 1_000L
+            val swap = latch + 1_000L
+            correlation.onCodecFrame(ptsUs, release, callback, "new")
+            fence.codecFrame("new", 320, 180, ptsUs, release, callback)
+            correlation.onTextureLatched(surface, release, latch)
+            assertTrue(fence.allows(surface, old.generation, release, latch))
+            assertTrue(fence.recordSubmission(surface, old.generation, latch))
+            correlation.observeSelectionSubmission(oldScene, 1L, swap, surface, latch)
+            assertFalse(evidence.advanced(target))
+            correlation.observeSelectionSubmission(fence.sceneForSample(oldScene), 1L, swap, surface, latch)
+        }
+        assertTrue(evidence.advanced(target))
+    }
+
+    @Test fun correlatesCodecPtsToLatchAndEglSubmissionOnly() {
+        val timing = SceneCodecTimestampCorrelation { 0L }.apply { active = true }
+        timing.onCodecFrame(1_000_000, 1_001_000_000, 1_000_000_000)
+        timing.onTextureLatched(1_000_000_000, 1_003_000_000)
+        timing.onSwapSubmitted(1_007_000_000)
+        val snapshot = timing.snapshotAndReset()
+        assertEquals(1L, snapshot.codecFrames)
+        assertEquals(1L, snapshot.matchedLatches)
+        assertEquals(0L, snapshot.unmatchedLatches)
+        assertEquals(1L, snapshot.swapsAfterLatch)
+        assertEquals(2.0, snapshot.releaseToLatch.maxMs, 0.001)
+        assertEquals(3.0, snapshot.callbackToLatch.maxMs, 0.001)
+        assertEquals(4.0, snapshot.latchToSwap.maxMs, 0.001)
+        assertEquals(0L, timing.snapshotAndReset().matchedLatches)
+    }
+
+    @Test fun oemTimestampMismatchAndCoalescingDoNotFabricateMatches() {
+        val timing = SceneCodecTimestampCorrelation { 0L }.apply { active = true }
+        timing.onCodecFrame(1_000_000, 1_000_000_000, 1_000_000_000)
+        timing.onCodecFrame(1_020_000, 1_020_000_000, 1_020_000_000)
+        timing.onTextureLatched(777, 1_030_000_000)
+        timing.onTextureLatched(1_020_000_000, 1_035_000_000)
+        timing.onSwapSubmitted(1_038_000_000)
+        val report = timing.snapshotAndReset()
+        assertEquals(1L, report.matchedLatches)
+        assertEquals(1L, report.unmatchedLatches)
+        assertEquals(3.0, report.latchToSwap.maxMs, 0.001)
+    }
+
+    @Test fun seekAndSurfaceRecreationDiscardOldCodecReleases() {
+        val timing = SceneCodecTimestampCorrelation { 0L }.apply { active = true }
+        timing.onCodecFrame(500_000, 800_000_000, 800_000_000)
+        timing.reset()
+        timing.onTextureLatched(500_000_000, 850_000_000)
+        assertEquals(1L, timing.snapshotAndReset().unmatchedLatches)
+        timing.onCodecFrame(500_000, 900_000_000, 900_000_000)
+        timing.onTextureLatched(500_000_000, 905_000_000)
+        timing.onTextureLatched(500_000_000, 906_000_000)
+        val report = timing.snapshotAndReset()
+        assertEquals(1L, report.matchedLatches)
+        assertEquals(1L, report.unmatchedLatches)
+        timing.active = false
+        timing.onCodecFrame(100, 100, 100)
+        assertEquals(0L, timing.snapshotAndReset().codecFrames)
+    }
+
+    @Test fun fixedRingEvictsOldFramesButPreservesAcrossLogWindows() {
+        val timing = SceneCodecTimestampCorrelation { 0L }.apply { active = true }
+        repeat(256) { i -> timing.onCodecFrame(1_000_000L + i * 20_000L, 1_000_000_000L, 1_000_000_000L) }
+        assertEquals(256L, timing.snapshotAndReset().codecFrames)
+        // 1,000,000us is evicted by the 128-entry ring. The last frame
+        // (6,100,000us) must still correlate across the logging boundary.
+        timing.onTextureLatched(1_000_000_000L, 9_000_000_000L)
+        timing.onTextureLatched(6_100_000_000L, 9_200_000_000L)
+        val result = timing.snapshotAndReset()
+        assertEquals("evicted first PTS stays unattributed", 1L, result.unmatchedLatches)
+        assertEquals("retained final PTS matches", 1L, result.matchedLatches)
+        timing.reset()
+        assertEquals(0L, timing.snapshotAndReset().swapsAfterLatch)
+    }
+    @Test fun lateMetadataMatchesOnlyExactEarlierTexturePtsWithoutNegativeLatency() {
+        val timing = SceneCodecTimestampCorrelation { 0L }.apply { active = true }
+        timing.onTextureLatched(1_000_000_000L, 1_004_000_000L)
+        timing.onSwapSubmitted(1_005_000_000L)
+        // Metadata arrived after EGL latched the frame. The planned release
+        // can precede latch, but callback arrival may follow it.
+        timing.onCodecFrame(1_000_000L, 1_002_000_000L, 1_006_000_000L)
+        val report = timing.snapshotAndReset()
+        assertEquals(1L, report.codecFrames)
+        assertEquals(1L, report.matchedLatches)
+        assertEquals(1L, report.lateMatchedLatches)
+        assertEquals(1L, report.unmatchedLatches) // missing only AT latch time
+        assertEquals(0, report.outstandingLatches)
+        assertEquals(2.0, report.releaseToLatch.maxMs, 0.001)
+        assertEquals(0L, report.callbackToLatch.count) // never fabricate negative latency
+        assertEquals(1.0, report.latchToSwap.maxMs, 0.001)
+    }
+
+    @Test fun lateMetadataNeverCrossesSeekEpochOrMatchesAnUnrelatedPts() {
+        val timing = SceneCodecTimestampCorrelation { 0L }.apply { active = true }
+        timing.onTextureLatched(400_000_000L, 401_000_000L)
+        assertEquals(1, timing.snapshotAndReset().outstandingLatches)
+        timing.onCodecFrame(500_000L, 410_000_000L, 401_000_000L)
+        var report = timing.snapshotAndReset()
+        assertEquals(0L, report.lateMatchedLatches)
+        assertEquals(1, report.outstandingLatches)
+        timing.reset()
+        timing.onCodecFrame(400_000L, 600_000_000L, 600_000_000L)
+        report = timing.snapshotAndReset()
+        assertEquals(0L, report.lateMatchedLatches)
+        assertEquals(0L, report.matchedLatches)
+        assertEquals(0, report.outstandingLatches)
+        timing.onTextureLatched(400_000_000L, 605_000_000L)
+        assertEquals(1L, timing.snapshotAndReset().matchedLatches)
+    }
+
+    @Test fun pendingLatchCorrelationIsBoundedAndSurvivesFiveSecondLogReset() {
+        val timing = SceneCodecTimestampCorrelation { 0L }.apply { active = true }
+        repeat(256) { i ->
+            timing.onTextureLatched((1_000_000L + i * 20_000L) * 1000L, 9_000_000_000L)
+        }
+        assertEquals(128, timing.snapshotAndReset().outstandingLatches)
+        timing.onCodecFrame(6_100_000L, 8_000_000_000L, 9_100_000_000L)
+        timing.onCodecFrame(1_000_000L, 8_000_000_000L, 9_100_000_000L)
+        val report = timing.snapshotAndReset()
+        assertEquals(1L, report.lateMatchedLatches)
+        assertEquals(127, report.outstandingLatches)
+    }
+
+    @Test fun reusedPtsNeverBackfillsAFrameWithReleaseScheduledTooFarInTheFuture() {
+        val timing = SceneCodecTimestampCorrelation { 0L }.apply { active = true }
+        timing.onTextureLatched(900_000_000L, 950_000_000L)
+        // The next rendition/decoder frame uses the same PTS but was only
+        // scheduled 50ms later: it must not claim the earlier image.
+        timing.onCodecFrame(900_000L, 1_000_000_000L, 1_000_000_000L)
+        var metrics = timing.snapshotAndReset()
+        assertEquals(0L, metrics.lateMatchedLatches)
+        assertEquals(0L, metrics.matchedLatches)
+        assertEquals(1, metrics.outstandingLatches)
+        timing.onTextureLatched(900_000_000L, 1_005_000_000L)
+        metrics = timing.snapshotAndReset()
+        assertEquals(1L, metrics.matchedLatches)
+        assertEquals(0L, metrics.lateMatchedLatches)
+    }
+
+    @Test fun boundedClockSchedulingLeadStillAllowsExactLateMetadataMatch() {
+        val timing = SceneCodecTimestampCorrelation { 0L }.apply { active = true }
+        timing.onTextureLatched(2_000_000_000L, 2_020_000_000L)
+        timing.onCodecFrame(2_000_000L, 2_040_000_000L, 2_041_000_000L)
+        val metrics = timing.snapshotAndReset()
+        assertEquals(1L, metrics.lateMatchedLatches)
+        assertEquals(0, metrics.outstandingLatches)
+        // Planned release and callback both follow the latch, so neither is
+        // a valid positive latency sample.
+        assertEquals(0L, metrics.releaseToLatch.count)
+        assertEquals(0L, metrics.callbackToLatch.count)
+    }
+
+
+    @Test fun matchesExactReleaseTimeWithoutAssumingMediaPts() {
+        val timing = SceneCodecTimestampCorrelation { 0L }.apply { active = true }
+        timing.onCodecFrame(1_000_000, 50_000_000_000, 49_998_000_000)
+        timing.onTextureLatched(50_000_000_000, 50_002_000_000)
+        val report = timing.snapshotAndReset()
+        assertEquals(1L, report.releaseOnlyMatches)
+        assertEquals(0L, report.ptsOnlyMatches)
+        assertEquals(1L, report.matchedLatches)
+        assertEquals(2.0, report.releaseToLatch.maxMs, 0.001)
+    }
+
+    @Test fun distinctFramesMatchingDifferentDomainsAreNotAttributed() {
+        val timing = SceneCodecTimestampCorrelation { 0L }.apply { active = true }
+        timing.onCodecFrame(1_000_000, 1_010_000_000, 1_000_000_000)
+        timing.onCodecFrame(2_000_000, 1_000_000_000, 1_000_000_000)
+        timing.onTextureLatched(1_000_000_000, 1_020_000_000)
+        val report = timing.snapshotAndReset()
+        assertEquals(0L, report.matchedLatches)
+        assertEquals(1L, report.ambiguousMatches)
+        assertEquals(0, report.outstandingLatches)
+    }
+
+    @Test fun lateExactReleaseTimestampIsAttributedOnce() {
+        val timing = SceneCodecTimestampCorrelation { 0L }.apply { active = true }
+        timing.onTextureLatched(20_000_000_000, 20_001_000_000)
+        timing.onCodecFrame(800_000, 20_000_000_000, 20_002_000_000)
+        val report = timing.snapshotAndReset()
+        assertEquals(1L, report.releaseOnlyMatches)
+        assertEquals(1L, report.lateMatchedLatches)
+        assertEquals(0L, report.callbackToLatch.count)
+    }
+
+    @Test fun retiredSurfaceCannotConsumeDisableOrResetNewSurfaceDiagnostics() {
+        val timing = SceneCodecTimestampCorrelation { 0L }
+        val old = Any()
+        val current = Any()
+        timing.attach(old)
+        timing.onCodecFrame(100, 10_000_000, 9_000_000)
+        timing.attach(current)
+        timing.onCodecFrame(200, 20_000_000, 19_000_000)
+        timing.reset(old)
+        timing.detach(old)
+        timing.onTextureLatched(old, 20_000_000, 21_000_000)
+        assertNull(timing.snapshotAndReset(old))
+        timing.onTextureLatched(current, 20_000_000, 22_000_000)
+        timing.onSwapSubmitted(old, 23_000_000)
+        timing.onSwapSubmitted(current, 24_000_000)
+        val report = requireNotNull(timing.snapshotAndReset(current))
+        assertEquals(1L, report.codecFrames)
+        assertEquals(1L, report.releaseOnlyMatches)
+        assertEquals(1L, report.swapsAfterLatch)
+        timing.detach(current)
+        assertNull(timing.snapshotAndReset(current))
+        assertFalse(timing.active)
+    }
+
+    @Test fun repeatedMatchedTextureDoesNotClaimSecondCodecFrame() {
+        val timing = SceneCodecTimestampCorrelation { 0L }.apply { active = true }
+        timing.onCodecFrame(1_000_000, 10_000_000_000, 9_999_000_000)
+        timing.onTextureLatched(10_000_000_000, 10_001_000_000)
+        timing.onCodecFrame(2_000_000, 10_000_000_000, 10_002_000_000)
+        timing.onTextureLatched(10_000_000_000, 10_003_000_000)
+        val report = timing.snapshotAndReset()
+        assertEquals(1L, report.matchedLatches)
+        assertEquals(1L, report.duplicateLatches)
+    }
+
+    @Test fun repeatedTextureAfterLateMetadataDoesNotCreateSecondMatchOrSwapSample() {
+        val timing = SceneCodecTimestampCorrelation { 0L }.apply { active = true }
+        timing.onTextureLatched(20_000_000_000, 20_001_000_000)
+        timing.onSwapSubmitted(20_002_000_000)
+        timing.onCodecFrame(800_000, 20_000_000_000, 20_003_000_000)
+        timing.onCodecFrame(900_000, 20_000_000_000, 20_004_000_000)
+        timing.onTextureLatched(20_000_000_000, 20_005_000_000)
+        timing.onSwapSubmitted(20_006_000_000)
+        val report = timing.snapshotAndReset()
+        assertEquals(1L, report.matchedLatches)
+        assertEquals(1L, report.duplicateLatches)
+        assertEquals(1L, report.swapsAfterLatch)
+    }
+
+    @Test fun delayedPreSeekCallbackLatchAndSampledSwapCannotEnterNewEpoch() {
+        var now=100L
+        val owner=Any()
+        val timing=SceneCodecTimestampCorrelation { now }
+        timing.attach(owner)
+        now=200L
+        timing.reset(owner)
+        timing.onCodecFrame(1, 120, 130)
+        timing.onTextureLatched(owner, 1000, 150)
+        timing.onSampledSwapSubmitted(owner, 220, 150)
+        val stale=timing.snapshotAndReset(owner)!!
+        assertEquals(0L,stale.codecFrames)
+        assertEquals(0L,stale.unmatchedLatches)
+        assertEquals(0L,stale.swapsAfterLatch)
+        timing.onCodecFrame(2,210,205)
+        timing.onTextureLatched(owner,2000,220)
+        timing.onSampledSwapSubmitted(owner,230,220)
+        val current=timing.snapshotAndReset(owner)!!
+        assertEquals(1L,current.matchedLatches)
+        assertEquals(1L,current.swapsAfterLatch)
+    }
+
+    @Test fun independentSwapUsesSampledImageDespiteNewerLatch() {
+        val timing = SceneCodecTimestampCorrelation { 0L }
+        val owner = Any()
+        timing.attach(owner)
+        timing.onTextureLatched(owner, 1_000_000_000L, 1_010_000_000L)
+        timing.onTextureLatched(owner, 1_020_000_000L, 1_030_000_000L)
+        timing.onSampledSwapSubmitted(owner, 1_035_000_000L, 1_010_000_000L)
+        timing.onSampledSwapSubmitted(owner, 1_036_000_000L, 1_010_000_000L)
+        timing.onSampledSwapSubmitted(Any(), 1_037_000_000L, 1_030_000_000L)
+        val first = requireNotNull(timing.snapshotAndReset(owner))
+        assertEquals(1L, first.swapsAfterLatch)
+        assertEquals(25.0, first.latchToSwap.maxMs, 0.001)
+        timing.onSampledSwapSubmitted(owner, 1_038_000_000L, 1_030_000_000L)
+        val second = requireNotNull(timing.snapshotAndReset(owner))
+        assertEquals(1L, second.swapsAfterLatch)
+        assertEquals(8.0, second.latchToSwap.maxMs, 0.001)
+    }
+}

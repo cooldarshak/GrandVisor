@@ -1,0 +1,12 @@
+[package]
+name = "grandvisor_player_pilot"
+version = "0.1.0"
+edition = "2021"
+publish = false
+[lib]
+crate-type = ["cdylib"]
+# The shared decoder also has an opt-in module for the main app.
+[features]
+programme-audio-probe = []
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "=0.21.1", default-features = false }

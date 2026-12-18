@@ -1,0 +1,83 @@
+app/src/main/java/app/the predecessor project/tiled/HevcFrameRate.kt	1	31	Exact ratio and conversion; checked primitive common path keeps overflow rejection.
+app/src/main/java/app/the predecessor project/tiled/HevcMixedArchiveAtlasPlan.kt	1	244	Bounded mixed atlas search and actual decoder eligibility; retain crop and smallest-area proof while caching exact shape.
+app/src/main/java/app/the predecessor project/tiled/HevcOutputParameterSetWriter.kt	1	260	Clear parameter generation and independent roundtrip; static exact config and request cache, avoid per-switch waste.
+app/src/main/java/app/the predecessor project/tiled/HevcOutputParameterSetWriter.kt	261	506	Bounded PPS bits, reference implementation; cached parsed exact output only, retain roundtrip.
+app/src/main/java/app/the predecessor project/tiled/HevcParameterSetCompatibility.kt	1	135	Static compare and normalized PPS repeated copy; exact compatibility cache eligible on unchanged codec metadata.
+app/src/main/java/app/the predecessor project/tiled/HevcParameterSets.kt	1	290	Exact codec metadata structures and VPS bounded syntax; immutable static metadata, reference list allocation.
+app/src/main/java/app/the predecessor project/tiled/HevcParameterSets.kt	291	590	SPS crop/clock/reference validation, VUI/HRD and PPS syntax bounds. Exact metadata only.
+app/src/main/java/app/the predecessor project/tiled/HevcParameterSets.kt	591	868	PPS partition validation and bounded RPS expansion, exact immutable sequence-wide metadata.
+app/src/main/java/app/the predecessor project/tiled/HevcPictureIdentityCompatibility.kt	1	136	Complete picture identity comparison; indexed scalar comparator eliminates zip/singletons without weakening fields.
+app/src/main/java/app/the predecessor project/tiled/HevcPictureSequenceAligner.kt	1	270	Full exact epoch proof, index, match candidates and contiguous runs.
+app/src/main/java/app/the predecessor project/tiled/HevcPictureSequenceAligner.kt	271	537	Full offsets and per-sample exact validation; no GCD/rounding needed on matched denominator each time; retain proof.
+app/src/main/java/app/the predecessor project/tiled/HevcRectangleAreaBound.kt	1	43	Mathematical necessary area bound not decoder admission.
+app/src/main/java/app/the predecessor project/tiled/HevcSliceHeaderParser.kt	1	310	Bounded clear slice parse, thread-local wiped scratch independent of Rust, static SPS RPS and address work.
+app/src/main/java/app/the predecessor project/tiled/HevcSliceHeaderParser.kt	311	644	All dynamic header fields and syntax / alignment checks, POC wrap with exact epoch, constant set allocation.
+app/src/main/java/app/the predecessor project/tiled/HevcSliceHeaderRewriter.kt	1	330	Borrowed immutable clear prefix, exact tail comparison, separate protected validation; reference geometry and static gates.
+app/src/main/java/app/the predecessor project/tiled/HevcSliceHeaderRewriter.kt	331	661	Full independent rewritten syntax and exact tail comparison, static SPS/PPS gates, full EBSP scan, never truncate proof.
+app/src/main/java/app/the predecessor project/tiled/HevcSourceCellComposerModel.kt	1	427	Immutable source geometry and exact source/output grid checks, static boundaries/metrics can be prepared once for exact codec epoch.
+app/src/main/java/app/the predecessor project/tiled/HevcStreamAlignmentAnalyzer.kt	1	271	Clear reference analysis with exact per-picture evidence; preserve independent parsing on comparator output.
+app/src/main/java/app/the predecessor project/tiled/HevcTileStreamAssembler.kt	1	213	Synthetic test-only assembler; no real switch bottleneck.
+app/src/main/java/app/the predecessor project/tiled/HevcTizenGridComposer.kt	1	345	Reference cell validation and selected picture lists, static geometry and actual frame identity; independent output verification.
+app/src/main/java/app/the predecessor project/tiled/HevcTizenGridComposer.kt	346	678	Reference parse grouping and exact tile checks; repeat statics only within owner, preserve independent analyzer.
+app/src/main/java/app/the predecessor project/tiled/HevcUniformArchiveLayout.kt	1	78	Rechecked exact policy/geometry helper; retain bounds, no new measured route regression.
+app/src/main/java/app/the predecessor project/tiled/HlsDiscontinuityBoundaryGate.kt	1	41	Rechecked exact policy/geometry helper; retain bounds, no new measured route regression.
+app/src/main/java/app/the predecessor project/tiled/HlsProgrammeContext.kt	1	17	Rechecked exact policy/geometry helper; retain bounds, no new measured route regression.
+app/src/main/java/app/the predecessor project/tiled/LiveDashSegmentWindow.kt	1	21	Rechecked exact policy/geometry helper; retain bounds, no new measured route regression.
+app/src/main/java/app/the predecessor project/tiled/MediaPressurePolicy.kt	1	29	Rechecked exact policy/geometry helper; retain bounds, no new measured route regression.
+app/src/main/java/app/the predecessor project/tiled/NativeClearArchiveBridge.kt	1	220	Production bridge epoch, exact prior geometry and progressive admission; strict output owner gate.
+app/src/main/java/app/the predecessor project/tiled/NativeClearArchiveBridge.kt	221	490	Production route serial owner and reusable native engine, nativeGeometry repeats static placements, exact independent per-fragment verification.
+app/src/main/java/app/the predecessor project/tiled/NativeClearArchiveBridge.kt	491	740	Strict native retries and exact parity/independent output proof, verified geometry and source snapshots, fixture-only route.
+app/src/main/java/app/the predecessor project/tiled/NativeClearArchiveBridge.kt	741	970	Fixture parity and retries, no runtime JVM attribution. Independent output samples all retained.
+app/src/main/java/app/the predecessor project/tiled/NativeClearArchiveBridge.kt	971	1163	Fixture parity completion, strict clear track/sample validation, bounded retirement.
+app/src/main/java/app/the predecessor project/tiled/NativeClearArchiveJob.kt	1	243	Native packet descriptors and source ownership; 2ms polling, typed terminal states and release/fence.
+app/src/main/java/app/the predecessor project/tiled/NativeClearRecoveryPolicy.kt	1	29	Bounded rejected sequence policy, retain fail-closed and epoch resets.
+app/src/main/java/app/the predecessor project/tiled/NativeFragmentLease.kt	1	222	Immutable native direct lease, read cursor monitor and precise admission/ownership; retain last-reader release.
+app/src/main/java/app/the predecessor project/tiled/NativeHotPath.java	1	250	JNI compact time/cursor sampling and exact ownership, direct coordinates, phantom reference accounting.
+app/src/main/java/app/the predecessor project/tiled/NativeHotPath.java	251	492	Compact telemetry/delta access, JNI scalar wrappers and proof-only current EGL timestamp results; no fabricated presentation.
+app/src/main/java/app/the predecessor project/tiled/NativeProgressiveDownload.java	1	17	Native progressive handle API; full owner checks at callers.
+app/src/main/java/app/the predecessor project/tiled/NativeProtectedHeader.kt	1	139	Independent protected header validation and exact metadata/cleanup; no clear replay causal claim.
+app/src/main/java/app/the predecessor project/tiled/NativeProtectedPlan.kt	1	240	Native protected plan bounded staging and exact old source ownership, comparison and cleanup.
+app/src/main/java/app/the predecessor project/tiled/NativeProtectedPlan.kt	241	529	Exact protected source identities, independent sliced output and range map full validation; no protection alteration.
+app/src/main/java/app/the predecessor project/tiled/NativeStitchingDeviceBudget.kt	1	93	Real OS/JVM headroom gate and pressure cleanup; no cap weakening.
+app/src/main/java/app/the predecessor project/tiled/NativeStitchingEngine.java	1	205	Engine admission tiers, ABI repeated verification/monitor, actual memory ownership.
+app/src/main/java/app/the predecessor project/tiled/NativeStitchingEngine.java	206	403	Native JNI ownership/ABI calls and synchronized token submit/acquire/close, event wait must not hold monitor.
+app/src/main/java/app/the predecessor project/tiled/NativeStitchingSelection.kt	1	23	Requested distinct from actual proof; never misreport route.
+app/src/main/java/app/the predecessor project/tiled/PlanRRangeReader.kt	1	125	Exact strong-ETag range checks, opt-in separate profiles only.
+app/src/main/java/app/the predecessor project/tiled/PlanRRangeReader.kt	126	248	Range test separate profile, exact headers/response and cleanup; copy reduction not 1142 measured route.
+app/src/main/java/app/the predecessor project/tiled/PlanSIndependentParts.kt	1	33	Explicit part eligibility and exact clocks or session-private authorized playlist TTL; no varied transport assumptions.
+app/src/main/java/app/the predecessor project/tiled/PlanSPartCapabilityAccumulator.kt	1	35	Explicit part eligibility and exact clocks or session-private authorized playlist TTL; no varied transport assumptions.
+app/src/main/java/app/the predecessor project/tiled/PlanSRapEvidence.kt	1	70	Explicit part eligibility and exact clocks or session-private authorized playlist TTL; no varied transport assumptions.
+app/src/main/java/app/the predecessor project/tiled/PreparedArchivePlaylistStore.kt	1	99	Explicit part eligibility and exact clocks or session-private authorized playlist TTL; no varied transport assumptions.
+app/src/main/java/app/the predecessor project/tiled/ProgressiveCmafLocalRead.kt	1	282	Progressive local queue and exact hash parent proof, current owner, read callback distinction and retry fences.
+app/src/main/java/app/the predecessor project/tiled/ProgressiveFirstFrameEvidence.kt	1	44	Observer insists read/received/render/validated same epoch, callback distinct from EGL.
+app/src/main/java/app/the predecessor project/tiled/ProgressiveNetworkCapture.kt	1	220	Progressive actual native unit eligibility, pressure and exact response ownership/clock checks, first reader counters.
+app/src/main/java/app/the predecessor project/tiled/ProgressiveNetworkCapture.kt	221	408	Monotonic prefix intake, exact extent registration, all-feed drain and full native parent proof; checked lifetime.
+app/src/main/java/app/the predecessor project/tiled/ProgressiveReuseGate.kt	1	26	Exact owner/epoch parity reuse max seven direct, no pre-EOF authority.
+app/src/main/java/app/the predecessor project/tiled/ProtectedCmafSampleGroupCompatibility.kt	1	92	Effective track/sample-group checks preserved; fragment-wide only.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcAccessUnitInspector.kt	1	210	Access-unit independent NAL identity and full clear known bounds, lazy error diagnostics.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcAccessUnitInspector.kt	211	384	Full clear boundary scan and static tile geometry; exact failure unchanged.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcCmafFragmentWriter.kt	1	185	Owned fragment admission, exact init and sample-level metadata checks.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcCmafFragmentWriter.kt	186	472	Independent full native result/sample timing check, exact storage and retire.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcCmafInitSegmentWriter.kt	1	294	Cold init bounded independent validation and signalling comparison; no new route issues.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcCmafSampleExtractor.kt	1	350	Exact protected init/media pairing and prefix transaction; no authorizing partial playback.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcCmafSampleExtractor.kt	351	699	Strict same-track metadata and each raw sample field equality; preserve all independent sample validation.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcLiveComposition.kt	1	400	Rolling protected session exact source revision, publication state and retirement, bounded pending init.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcLiveComposition.kt	401	810	Aligned all-feed transaction and cold exact init proof, static protected geometry output.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcLiveComposition.kt	811	1210	Prefix monitor, repeated provisional alignment; independent full exact owner and cold confirmation, output history leases.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcLiveComposition.kt	1211	1610	Exact authorization/representation capture, per-sample ownership and POC checks, repeated static compatibility calls and diagnostic work.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcLiveComposition.kt	1611	2071	Per-picture exact proof and protected metadata, strict Rust output, native publication owner and bounded history.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcLiveDashSource.kt	1	380	Rolling publisher exact complete track and fragment independent checks, MPD clocks and immutable input scope.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcLiveDashSource.kt	381	759	DASH resource ownership/replace, acquisition/release recount and byte reads; no unsafe lease or auth reuse.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcPictureComposer.kt	1	380	Per-picture source/geometry/owner and actual independent alignment, native publication requires exact validation.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcPictureComposer.kt	381	762	Full sample metadata, independent per-picture POC/align and exact rational timing, no relaxed validation.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcSampleComposer.kt	1	280	Strict native writing and checked exact map, preserve separate span boundaries.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcSampleLayout.kt	1	208	Ordered range traversal repeats per NAL; monotonic cursor preserves full checks.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcSceneGeometry.kt	1	97	Independent scene initialization and actual atlas geometry, crop invariants.
+app/src/main/java/app/the predecessor project/tiled/ProtectedHevcSliceHeaderRewriter.kt	1	231	Exact validated range/byte topology and native result; no protection changes.
+app/src/main/java/app/the predecessor project/tiled/ProtectedOutputHistoryPolicy.kt	1	36	Rechecked exact history/clock/startup/ownership/HMAC and pressure policies; retain all gates, no relaxed lead.
+app/src/main/java/app/the predecessor project/tiled/ProtectedProgressivePictureCache.kt	1	55	Rechecked exact history/clock/startup/ownership/HMAC and pressure policies; retain all gates, no relaxed lead.
+app/src/main/java/app/the predecessor project/tiled/ProtectedValueFingerprint.kt	1	39	Rechecked exact history/clock/startup/ownership/HMAC and pressure policies; retain all gates, no relaxed lead.
+app/src/main/java/app/the predecessor project/tiled/RollingAtlasClock.kt	1	30	Rechecked exact history/clock/startup/ownership/HMAC and pressure policies; retain all gates, no relaxed lead.
+app/src/main/java/app/the predecessor project/tiled/RollingPublicationVersion.kt	1	21	Rechecked exact history/clock/startup/ownership/HMAC and pressure policies; retain all gates, no relaxed lead.
+app/src/main/java/app/the predecessor project/tiled/RollingStartupLead.kt	1	35	Rechecked exact history/clock/startup/ownership/HMAC and pressure policies; retain all gates, no relaxed lead.
+app/src/main/java/app/the predecessor project/tiled/SpeculativeMemoryAdmission.kt	1	53	Rechecked exact history/clock/startup/ownership/HMAC and pressure policies; retain all gates, no relaxed lead.

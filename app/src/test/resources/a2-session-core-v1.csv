@@ -1,0 +1,18 @@
+# event,argument,request,effect,epoch,installed,pendingEpoch,pendingRequest
+publish,100,0,published,0,100,0,0
+begin,100,501,began,1,100,1,501
+begin,100,502,began,2,100,2,502
+accept,1,0,ignored,2,100,2,502
+cancel,1,0,ignored,2,100,2,502
+accept,2,0,accepted,2,100,0,0
+accept,2,0,ignored,2,100,0,0
+publish,200,0,published,2,200,0,0
+begin,200,503,began,3,200,3,503
+cancel,3,0,cancelled,3,200,0,0
+publish,0,0,published,3,0,0,0
+begin,0,504,began,4,0,4,504
+publish,300,0,published,4,300,4,504
+begin,300,505,began,5,300,5,505
+cancel,4,0,ignored,5,300,5,505
+accept,5,0,accepted,5,300,0,0
+publish,400,0,published,5,400,0,0

@@ -1,0 +1,201 @@
+package app.grandvisor.tiled
+
+/** Preserve an already visible picture. Build 910 proved that a cold,
+ * unrendered phone fallback also competes with Rust proof/decoder ownership. */
+internal fun deferColdArchiveFallback(nativeRequested: Boolean,
+                                      replacing: Boolean, casting: Boolean, rendered: Boolean, visibleSurvivor: Boolean = false): Boolean =
+    nativeRequested && !replacing && !casting && !rendered && !visibleSurvivor
+
+/** Superseding network/preflight is safe while the exact old video
+ * owner still holds the sole decoder. Once handoff or release starts, the
+ * existing retirement/rollback transaction must finish instead. */
+internal fun retainIncumbentDuringSupersession(
+    exactInstalledOwner:Boolean, rendered:Boolean, ownerDecoders:Int, totalDecoders:Int,
+    handoffStarted:Boolean, releaseStarted:Boolean,
+):Boolean = exactInstalledOwner && rendered && ownerDecoders == 1 && totalDecoders == 1 &&
+    !handoffStarted && !releaseStarted
+
+/** A visible, advancing fallback can cover one current-segment warmup.
+ * Cold starts and existing composition/Cast owners never do speculative work.
+ * The final frozen playhead is still authoritative. */
+internal fun shouldWarmArchiveHandoff(rendered: Boolean, advancing: Boolean,
+    replacing: Boolean, casting: Boolean, initialSegment: Int, currentSegment: Int): Boolean =
+    rendered && advancing && !replacing && !casting &&
+        initialSegment >= 0 && currentSegment >= 0 && initialSegment != currentSegment
+
+/** An optional synchronous warm-up is worthwhile only when its estimated
+ * completion precedes the next segment boundary. The final frozen lease still
+ * determines the exact handoff position; never skip or rewind source video. */
+internal fun archiveWarmupFits(remainingMediaMs: Long, measuredProducerMs: Long,
+                               speed: Float, alreadyCached: Boolean): Boolean {
+    if (alreadyCached) return true
+    if (remainingMediaMs <= 0L || measuredProducerMs <= 0L ||
+        !speed.isFinite() || speed <= 0f) return false
+    val wallBudget = remainingMediaMs.toDouble() / speed
+    // Reserve 25% of the observed producer time for download variation and
+    // decoder ownership work; derive the budget from real measured work.
+    return measuredProducerMs * 1.25 < wallBudget
+}
+
+/** After pausing an incumbent the exact frozen position may be in the
+ * next group. Only already-retained/cache-owned proof is permitted here.
+ * Never use a previous forecast to jump or perform a frozen network fetch. */
+internal fun frozenArchiveHandoffPosition(actualPositionMs:Long,
+    retainExactCached:(Long)->Boolean):Long? =
+    actualPositionMs.takeIf { it>=0 && retainExactCached(it) }
+
+/** Immutable main-looper clock observation; no player access from capture I/O. */
+internal data class ArchiveStartupClock(
+    val positionMs: Long, val speed: Float, val advancing: Boolean,
+    val upcomingCameraChange: Boolean = false,
+    val queuedCutsUs: List<Long> = emptyList(),
+)
+
+/** Predict at most one following group. This is a prefetch hint, never a seek
+ * or a permission to publish a group at a different media position. */
+internal fun archiveStartupWarmCandidate(current: Int, last: Int, remainingMediaMs: Long,
+    nextDurationMs: Long, producerMs: Long, speed: Float, currentCached: Boolean): Int? {
+    if (current < 0 || last < current || remainingMediaMs < 0 || producerMs <= 0 ||
+        !speed.isFinite() || speed <= 0f) return null
+    if (!currentCached && archiveWarmupFits(remainingMediaMs, producerMs, speed, false)) return current
+    // If the current group is likely to be obsolete, warm its successor only
+    // if it is expected to remain useful when production finishes.
+    if (current == last || nextDurationMs <= 0) return null
+    val projected = producerMs * 1.25 * speed
+    if (projected >= remainingMediaMs.toDouble() + nextDurationMs) return null
+    return current + 1
+}
+
+/** Diagnostic-only recent complete production costs. Cache hits and unavailable
+ * observations must not train a network estimate. Never drives handoff. */
+internal class ArchiveShadowForecast {
+    private val samples = LongArray(3)
+    private var count = 0
+    private var next = 0
+    @Synchronized fun observe(ms: Long) {
+        if (ms <= 0) return
+        samples[next] = ms.coerceAtMost(12_000L)
+        next = (next + 1) % samples.size
+        count = minOf(count + 1, samples.size)
+    }
+    @Synchronized fun estimateMs(): Long? = if (count == 0) null else samples.take(count).maxOrNull()
+}
+
+/** A ready following fragment can avoid a much longer frozen fetch if the
+ * real playing clock will reach its boundary almost immediately. Never seek,
+ * never wait for an unproved fragment, and never loop across boundaries. */
+internal fun archiveHandoffBoundaryWaitMs(remainingMediaMs:Long,speed:Float,
+    advancing:Boolean,currentCached:Boolean,nextCached:Boolean,producerMs:Long):Long{
+    if(!advancing||currentCached||!nextCached||!speed.isFinite()||speed<=0||
+        remainingMediaMs<=0||producerMs<=0)return 0L
+    val wait=kotlin.math.ceil(remainingMediaMs/speed.toDouble()).toLong()
+    return if(wait in 1..350L&&producerMs>=2*wait)wait else 0L
+}
+
+/** Distinguish freezing an existing programme clock from actually changing
+ * decoder ownership. A failed frozen-position download is not a decoder
+ * retirement and must never cause teardown of the old validated scene. */
+internal class ClearHandoffBoundary {
+    var clockFrozen=false
+        private set
+    var decoderReleaseStarted=false
+        private set
+    var claimFailed=false
+        private set
+    val requiresRecovery get() = decoderReleaseStarted || claimFailed
+    fun rejectClaim(){claimFailed=true}
+    fun freezeClock(){clockFrozen=true}
+    fun beginDecoderRelease(){decoderReleaseStarted=true}
+}
+
+/** Keeps validation outside decoder ownership. Also covers cancellation during the handoff. */
+internal class ArchiveCompositionStartup(
+    private val stage: (String, Long) -> Unit = { _, _ -> },
+    private val nowNs: () -> Long = System::nanoTime,
+) {
+    private val admitted = java.util.concurrent.atomic.AtomicBoolean(false)
+    var sourceDecodersTouched = false
+        private set
+    var hostReplaced = false
+        private set
+
+    suspend fun <T> start(
+        preflight: suspend () -> T,
+        releaseSources: suspend () -> Unit,
+        replaceHost: suspend (T) -> Unit,
+        restoreSources: (Boolean) -> Unit,
+        dispose: suspend (T) -> Unit,
+        validatePrepared: () -> Unit = {},
+        beforeRelease: suspend (T) -> Unit = {},
+    ) {
+        check(admitted.compareAndSet(false,true)) { "Archive startup transaction already used" }
+        val started = nowNs()
+        fun mark(name: String) = stage(name, ((nowNs() - started) / 1_000_000L).coerceAtLeast(0))
+        suspend fun checkCurrent() {
+            kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.let { job ->
+                if (!job.isActive) throw kotlinx.coroutines.CancellationException("Archive preflight cancelled")
+            }
+            validatePrepared()
+        }
+        mark("PREFLIGHT")
+        val prepared = try {
+            preflight()
+        } catch (error: Throwable) {
+            // The most expensive startup stage can fail before any decoder
+            // is touched. Report it without changing rollback semantics.
+            try { mark(if (error is kotlinx.coroutines.CancellationException) "PREFLIGHT_SUPERSEDED" else "PREFLIGHT_FAILED") }
+            catch (diagnosticError: Throwable) { if (diagnosticError !== error) error.addSuppressed(diagnosticError) }
+            throw error
+        }
+        var primaryFailure: Throwable? = null
+        try {
+            mark("VALIDATED")
+            checkCurrent()
+            // Readiness may fail without changing decoder ownership.
+            beforeRelease(prepared)
+            checkCurrent()
+            sourceDecodersTouched = true
+            releaseSources()
+            mark("SOURCES_RELEASED")
+            checkCurrent()
+            // Replacement can fail after setMediaSource. Roll it back in that case too.
+            hostReplaced = true
+            replaceHost(prepared)
+            // Post-install selection validators may refer to the incumbent,
+            // which was intentionally replaced. However, a cancelled
+            // transaction can never publish a successful host-install receipt.
+            kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.let { job ->
+                if (!job.isActive) throw kotlinx.coroutines.CancellationException("Archive host install cancelled")
+            }
+            mark("HOST_INSTALLED")
+        } catch (error: Throwable) {
+            primaryFailure = error
+            // Diagnostics must not prevent rollback, and cleanup must not
+            // replace the original cancellation/decoder failure.
+            try { mark(if (error is kotlinx.coroutines.CancellationException) "SUPERSEDED" else "FAILED") }
+            catch (diagnosticError: Throwable) { if (diagnosticError !== error) error.addSuppressed(diagnosticError) }
+            if (sourceDecodersTouched) try { restoreSources(hostReplaced) }
+            catch (restoreError: Throwable) { if (restoreError !== error) error.addSuppressed(restoreError) }
+            throw error
+        } finally {
+            try { dispose(prepared) }
+            catch (disposeError: Throwable) {
+                val failure = primaryFailure
+                if (failure == null) throw disposeError
+                if (disposeError !== failure) failure.addSuppressed(disposeError)
+            }
+        }
+    }
+}
+
+/** Independently retire archive-owned resources, preserving the primary error. */
+internal class ArchiveRetirementSteps(primaryFailure: Throwable? = null) {
+    private var failure: Throwable? = primaryFailure
+    fun run(action: () -> Unit) {
+        try { action() } catch (error: Throwable) {
+            val first = failure
+            if (first == null) failure = error else if (first !== error) first.addSuppressed(error)
+        }
+    }
+    fun finish() { failure?.let { throw it } }
+}

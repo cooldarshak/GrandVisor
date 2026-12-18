@@ -1,0 +1,4 @@
+# Mobile activation proof and resource cleanup continuation
+Real GL worker records a bounded union of options observed during successful nonempty swaps, including ADPF. Partial damage need not be active on the first full redraw. A requested but unobserved flag is not a qualified configuration. HWUI fineTower flag is explicitly inactive. The evidence is stage activation, not physical scanout or a sustained GPU guarantee.
+Candidate AndroidView release drops the captured frame source and native retained nodes. SurfaceTexture ownership still transfers only through the existing destruction callback and EGL retirement; no double release.
+Timed battery capture measures the full requested interval from the first actual gauge sample. Actual display mode/refresh settings and app version recorded; APK hash/shell evidence still required. No new build or physical test claim.

@@ -1,0 +1,107 @@
+name: GrandVisor signed candidate
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      PITWALL_CAST_RECEIVER_ID: ${{ vars.PITWALL_CAST_RECEIVER_ID }}
+      PITWALL_ENABLE_HUD_SWAPPY: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install SDK, NDK and Rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+          sdkmanager --list > "$RUNNER_TEMP/android-packages"
+          if grep -qE '^[[:space:]]*platforms;android-37\.0[[:space:]]*\|' "$RUNNER_TEMP/android-packages"; then
+            sdkmanager "platforms;android-37.0"
+          elif grep -qE '^[[:space:]]*platforms;android-37[[:space:]]*\|' "$RUNNER_TEMP/android-packages"; then
+            sdkmanager "platforms;android-37"
+          fi
+          rustup toolchain install 1.91.1 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          cargo +1.91.1 install cargo-ndk --version 4.1.2 --locked --root "$RUNNER_TEMP/cargo-ndk"
+      - name: Build JNI libraries from this commit
+        working-directory: native/architecture-g
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/cargo-ndk/bin:$PATH"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          cargo +1.91.1 ndk --platform 29 -t armeabi-v7a -t arm64-v8a -t x86 -t x86_64 -o "$RUNNER_TEMP/grandvisor-jni" build --locked --release --lib
+          echo "PITWALL_G0_JNI_LIB_DIR=$RUNNER_TEMP/grandvisor-jni" >> "$GITHUB_ENV"
+      - name: Verify login, updater and playback regressions
+        run: |
+          ./gradlew --no-daemon :app:testDebugUnitTest \
+            --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' \
+            --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
+            --tests '*PlanA4*'
+      - name: Build with the existing GrandVisor signing key
+        shell: bash
+        env:
+          APK_SIGNING_KEYSTORE_BASE64: ${{ secrets.APK_SIGNING_KEYSTORE_BASE64 }}
+          APK_SIGNING_STORE_PASSWORD: ${{ secrets.APK_SIGNING_STORE_PASSWORD }}
+          APK_SIGNING_KEY_ALIAS: ${{ secrets.APK_SIGNING_KEY_ALIAS }}
+          APK_SIGNING_KEY_PASSWORD: ${{ secrets.APK_SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in APK_SIGNING_KEYSTORE_BASE64 APK_SIGNING_STORE_PASSWORD APK_SIGNING_KEY_ALIAS APK_SIGNING_KEY_PASSWORD; do
+            [[ -n "${!name}" ]] || { echo "::error::Missing $name"; exit 1; }
+          done
+          umask 077
+          keystore="$RUNNER_TEMP/grandvisor-keystore"
+          trap 'rm -f -- "$keystore" keystore.properties' EXIT
+          printf '%s' "$APK_SIGNING_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$keystore" "$APK_SIGNING_STORE_PASSWORD" "$APK_SIGNING_KEY_ALIAS" "$APK_SIGNING_KEY_PASSWORD" > keystore.properties
+          mkdir -p app/src/main/assets/licenses
+          cp LICENSE THIRD_PARTY_NOTICES LICENSES/F1-TV-Tizen-MIT.txt app/src/main/assets/licenses/
+          ./gradlew --no-daemon :app:assembleDebug
+      - name: Verify the installed app identity, signer and version
+        shell: bash
+        env:
+          BASELINE_SIGNER_SHA256: ${{ vars.GRANDVISOR_BASELINE_SIGNER_SHA256 }}
+          BASELINE_VERSION_CODE: ${{ vars.GRANDVISOR_BASELINE_VERSION_CODE }}
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          expected="$(tr -d ':' <<< "$BASELINE_SIGNER_SHA256" | tr '[:upper:]' '[:lower:]')"
+          [[ "$expected" =~ ^[a-f0-9]{64}$ && "$BASELINE_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
+          signer="$("$tools/apksigner" verify --print-certs "$apk")"
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$signer")"
+          [[ "$actual" == "$expected" ]] || { echo "::error::Signing certificate differs from the installed build"; exit 1; }
+          package="$("$tools/aapt" dump badging "$apk" | sed -n '/^package: /p')"
+          [[ "$package" =~ name=\'app\.grandvisor\'\ versionCode=\'([0-9]+)\'\ versionName=\'(1\.0\.[0-9]+)\' ]]
+          code="${BASH_REMATCH[1]}"
+          version="${BASH_REMATCH[2]}"
+          ((code > BASELINE_VERSION_CODE)) || { echo "::error::Candidate version must exceed the installed version"; exit 1; }
+          for abi in armeabi-v7a arm64-v8a x86 x86_64; do
+            unzip -Z1 "$apk" "lib/$abi/libpitwall_g0.so" >/dev/null
+          done
+          mkdir -p "$RUNNER_TEMP/candidate"
+          cp "$apk" "$RUNNER_TEMP/candidate/grandvisor-tv-$version.apk"
+          cd "$RUNNER_TEMP/candidate"
+          sha256sum "grandvisor-tv-$version.apk" > SHA256SUMS
+          printf 'APK %s, Android version code %s, signer %s\n' "$version" "$code" "$actual" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grandvisor-signed-candidate
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error

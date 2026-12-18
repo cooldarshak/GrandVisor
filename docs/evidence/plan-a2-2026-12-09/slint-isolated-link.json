@@ -1,0 +1,20 @@
+{
+  "slint": "1.14.1",
+  "rust": "1.91.1",
+  "ndk": "28.2.13676358",
+  "scope": "ISOLATED_LINK_ONLY_NO_APK_OR_DEVICE_RUNTIME",
+  "abis": {
+    "arm64-v8a": {
+      "unstrippedBytes": 100211464,
+      "strippedBytes": 12848920,
+      "sha256": "f16d146099f9e15f9f1beec17e862e3276503dc86f945f55ec7ac91415d7677e",
+      "nativeActivityEntry": true
+    },
+    "x86_64": {
+      "unstrippedBytes": 96951096,
+      "strippedBytes": 13753280,
+      "sha256": "ba0fbcc1fe5c97b3cd400ae4220ec5d92e489ad0d2e97e8957382cedb1224069",
+      "nativeActivityEntry": true
+    }
+  }
+}

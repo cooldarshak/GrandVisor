@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1104" height="281" viewBox="82 211 1104 281"><title>GrandVisor Multiview</title>
+<defs>
+<radialGradient id="shell" cx=".48" cy=".19" r=".84">
+<stop stop-color="#ff656b"/><stop offset=".3" stop-color="#ff2636"/><stop offset=".58" stop-color="#f80919"/><stop offset=".87" stop-color="#da0013"/><stop offset=".96" stop-color="#b30014"/><stop offset="1" stop-color="#ff2231"/>
+</radialGradient>
+<linearGradient id="glass" x1="0" y1="0" x2="1" y2=".07">
+<stop stop-color="#030920"/><stop offset=".088" stop-color="#1b2b4c"/><stop offset=".16" stop-color="#121e38"/><stop offset=".4" stop-color="#070e24"/><stop offset=".62" stop-color="#04091c"/><stop offset=".71" stop-color="#162040"/><stop offset=".765" stop-color="#384d69"/><stop offset=".791" stop-color="#8696ae"/><stop offset=".822" stop-color="#425676"/><stop offset=".9" stop-color="#0e1832"/><stop offset="1" stop-color="#03091a"/>
+</linearGradient>
+<linearGradient id="edge" x2="0" y2="1"><stop stop-color="#03071c" stop-opacity=".55"/><stop offset=".26" stop-color="#03071c" stop-opacity="0"/><stop offset=".7" stop-color="#03071c" stop-opacity="0"/><stop offset="1" stop-color="#02081b" stop-opacity=".8"/></linearGradient>
+<radialGradient id="gleam"><stop stop-color="#fff" stop-opacity=".85"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<linearGradient id="lip" x2="0" y2="1"><stop stop-color="#fc0014"/><stop offset="1" stop-color="#ff7173"/></linearGradient>
+</defs><g fill="#031035" fill-rule="evenodd"><g id="Car">
+<path id="Driver" d="M266 258C287 227 333 227 352 251Q368 273 356 313Q337 317 307 333L281 331Q272 319 271 295Q274 311 291 311Q319 310 337 300Q344 294 347 281Q349 275 341 274Q294 268 257 290C256 261 298 239 337 259Q303 234 266 258Z"/>
+<path id="Cockpit" d="M208 351Q209 328 268 314L270 318Q243 323 237 347Q246 338 260 339L316 342Q322 343 327 337Q342 321 376 321Q378 305 366 297L368 292Q386 296 398 318Q419 323 432 332Q372 327 351 369L325 369Q346 337 385 328Q345 326 328 347Q323 352 314 353C259 366 237 454 198 447Q184 446 193 427Q212 385 238 352ZM288 384L301 375H349L347 384Z"/>
+<path id="LeftTyre" d="M113 435C95 392 114 335 145 337L172 338Q193 339 200 364L221 365L216 373L184 372Q172 376 169 411H165Q168 361 185 363L197 364Q190 341 175 352Q153 363 152 410Q127 410 113 435Z"/>
+<path id="RightTyre" d="M349 417Q351 353 383 353L408 354C444 356 438 465 405 465H380Q403 423 349 417ZM400 410C397 466 423 466 426 411S403 353 400 410Z"/>
+<path id="RearTyre" d="M411 349Q419 335 441 340C465 345 463 420 438 418Q441 357 411 349ZM445 391C446 415 454 409 454 381S444 344 443 368Q443 380 445 391Z"/>
+<path id="FrontWing" d="M106 454Q117 427 131 422Q143 416 189 423C174 460 205 466 232 452Q243 443 251 435Q256 428 275 428Q329 422 368 430Q380 432 372 447L365 463Q362 469 356 468C273 453 227 476 109 458Q104 458 106 454Z"/>
+</g>
+<g id="Name" transform="translate(474 267) scale(.926 .919) translate(-453 -259)"><path id="G" d="M547 278L534 290C527 282 518 277 506 277C488 277 473 292 473 311.5C473 331 487 346 506.5 346Q521 346 531.5 337V322H506V305H550V345C539 357 524 364 506 364C476 364 453 341 453 311.5C453 282 476 259 506 259Q531 259 547 278Z"/>
+<path id="r" d="M563 362V318C563 299 574 289 591 289Q599 289 606 291.5V308C593 303 581 306 581 320V362Z"/>
+<path id="a" d="M616 300Q629 289 646 289C664 289 675 300 675 318V362H658V355Q651 364 638 364C623 364 613 355 613 341C613 326 624 317 641 317Q650 317 657 320C657 310 652 305 643 305Q634 305 624 312ZM657 334Q650 331 643 331C636 331 631 334 631 340C631 346 635 349 642 349Q656 349 657 334Z"/>
+<path id="n" d="M690 362V322C690 302 703 289 722 289C741 289 754 302 754 322V362H736V322C736 312 730 306 722 306C714 306 708 312 708 322V362Z"/>
+<path id="d" d="M825 261H843V326C843 347 827 364 806 364C785 364 769 347 769 326.5C769 305.5 785 289 805 289Q817 289 825 296ZM825 326.5C825 315 817 306 806 306S787 315 787 326.5S795 347 806 347S825 338 825 326.5Z"/>
+<path id="V" d="M853 261H875L902 333L929 261H951L912 362H892Z"/>
+<circle cx="972" cy="271" r="10.5"/><path id="i" d="M963 291H981V362H963Z"/>
+<path id="s" d="M1050 300L1039 312Q1031 305 1022 305C1017 305 1014 307 1014 310C1014 320 1053 313 1053 340C1053 355 1041 364 1024 364Q1007 364 994 351L1005 339Q1015 348 1025 348C1031 348 1035 346 1035 342C1035 332 996 338 996 312C996 298 1007 289 1023 289Q1039 289 1050 300Z"/>
+<path id="final-r" d="M1152 362V318C1152 299 1163 289 1181 289Q1189 289 1196 291.5V308C1182 303 1170 306 1170 320V362Z"/>
+</g>
+<g transform="translate(1038.5 289.5) scale(.699 .744)"><g id="Helmet">
+<path fill="url(#shell)" d="M0 49C0 20 21 0 52 0S104 20 104 49C104 84 87 105 52 105S0 84 0 49Z"/>
+<ellipse fill="url(#gleam)" cx="42" cy="6" rx="29" ry="7" opacity=".45"/>
+<path fill="#98041a" opacity=".58" d="M28 6L34 18L70 18L76 6L71 21Q52 19 33 21Z"/>
+<path fill="#360317" d="M34 15Q52 13 70 15L68 18Q52 17 36 18Z"/>
+<path fill="#ff7876" d="M34 20Q52 17 70 20Q52 19 34 21Z"/>
+<ellipse fill="url(#gleam)" cx="87" cy="22" rx="5" ry="16" transform="rotate(-36 87 22)" opacity=".42"/>
+<ellipse fill="url(#gleam)" cx="13" cy="28" rx="3" ry="14" transform="rotate(30 13 28)" opacity=".42"/>
+<path fill="#800418" opacity=".16" d="M3 57Q8 79 52 79T101 57C101 74 87 86 74 99L83 79Q52 87 21 79L30 99Q5 84 3 57Z"/>
+<path fill="url(#lip)" d="M3 55Q10 74 52 75T101 55C101 71 80 79 52 79S3 71 3 55Z"/>
+<path id="Visor" fill="url(#glass)" d="M3 36C13 40 27 36 52 36S91 40 101 36Q106 46 102 61C99 82 5 82 2 61Q-2 46 3 36Z"/>
+<path fill="url(#edge)" d="M3 36C13 40 27 36 52 36S91 40 101 36Q106 46 102 61C99 82 5 82 2 61Q-2 46 3 36Z"/>
+<ellipse fill="url(#gleam)" cx="81" cy="43" rx="6" ry="10" opacity=".78"/>
+<path fill="#b8d2ee" opacity=".36" d="M6 37C23 40 29 36 52 36S81 40 98 37C89 42 67 37 52 37S15 42 6 37Z"/>
+<path fill="#200414" d="M21 77L37 81L38 85L24 82ZM83 77L67 81L66 85L80 82Z"/>
+<path fill="#ec2535" d="M22 93Q52 111 82 93Q52 115 22 93Z"/>
+</g></g><g id="Multiview" transform="translate(486 384.5) scale(.657 .68)"><path id="M" d="M0 86V0H20L49 39L78 0H98V86H80V28L55 58H43L18 28V86Z"/>
+<path id="u" d="M117 24H135V58C135 68 141 73 151 73S167 68 167 58V24H185V58C185 77 171 88 151 88S117 77 117 58Z"/>
+<path id="l" d="M202 0H219V86H202Z"/>
+<path id="t" d="M242 7H259V24H279V38H259V64C259 73 267 75 280 71V85C264 92 242 88 242 66V38H232V24H242Z"/>
+<circle cx="304" cy="8" r="10"/><path d="M295.5 24H312.5V86H295.5Z"/>
+<path id="v" d="M326 24H346L363 65L380 24H400L372 86H354Z"/>
+<circle cx="422" cy="8" r="10"/><path d="M413.5 24H430.5V86H413.5Z"/>
+<path id="e" d="M512 60H462C465 74 484 78 497 68L507 78Q495 88 479 88C459 88 444 74 444 55C444 36 459 22 478 22C500 22 514 38 512 60ZM462 48H494C491 32 466 32 462 48Z"/>
+<path id="w" d="M519 24H538L553 63L567 24H582L596 63L610 24H629L605 86H588L574.5 48L561 86H544Z"/>
+</g></g></svg>

@@ -1,0 +1,29 @@
+{
+  "sourceCommit": "f51e5800",
+  "classes": 358,
+  "tests": 1850,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 0,
+  "executedTestcases": 1838,
+  "classDiscoveryPlaceholders": [
+    "CastChooserThemeTest",
+    "CastConnectionServiceTest",
+    "ExpressiveUiAccessibilityTest",
+    "GrandVisorWordmarkTest",
+    "MapPanelRestoreTest",
+    "NamedLayoutPresetsTest",
+    "RemoteFocusTest",
+    "TowerAccessibilitySummaryTest",
+    "TowerPlacementPrefsTest",
+    "ReceiverCodecSelectorTest",
+    "CmafHttpReaderTest",
+    "ProtectedHevcCmafInitSegmentWriterTest"
+  ],
+  "lint": "PASS",
+  "instrumentationCompilation": "PASS",
+  "duration": "7m42s",
+  "pythonTests": 637,
+  "pythonFailures": 0,
+  "physical": "PENDING"
+}

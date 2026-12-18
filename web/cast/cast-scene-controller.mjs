@@ -1,0 +1,194 @@
+import {validateScene,quads} from './receiver-model.mjs';
+import {ReceiverTimingState} from './timing-receiver.mjs';
+export const NAMESPACE='urn:x-cast:app.pitwall.scene';
+
+/** Drawing a cached paused picture at display rate wastes GPU work. Keep the
+ * existing drawing intact for actual frame, layout and viewport changes. */
+export class ReceiverDrawGate {
+  constructor(){this.invalidate();}
+  invalidate(){this.last=null;}
+  needsDraw(frame,layout,width,height){
+    const p=this.last;
+    return !p||p.frame!==frame||p.layout!==layout||p.width!==width||p.height!==height;
+  }
+  presented(frame,layout,width,height){this.last={frame,layout,width,height};}
+}
+
+/** At most one queued RAF; explicit events can wake a paused scene without
+ * keeping a 60 Hz loop alive. Cancel prevents a late callback after failure. */
+export class ReceiverFrameScheduler {
+  constructor(request,cancel,draw){this.requestFrame=request;this.cancelFrame=cancel;this.draw=draw;this.pending=null;this.generation=0;}
+  request(){
+    if(this.pending!==null)return;
+    const generation=this.generation;
+    this.pending=this.requestFrame(()=>{if(generation!==this.generation)return;this.pending=null;this.draw();});
+  }
+  cancel(){this.generation++;if(this.pending!==null)this.cancelFrame(this.pending);this.pending=null;}
+}
+
+/** CAF owns media playback and remote commands; this channel carries layout only. */
+export function attachCastScene(context, framework, video, onScene, onError, onTiming=()=>{}) {
+  const manager=context.getPlayerManager();
+  let playbackId='', contentId='', baked=false, statsSequence=0, lastStatsMs=-1, lastAdoptionProbeMs=-1;
+  const timing=new ReceiverTimingState(), capabilities=new Map();
+  let timingAck='', lastResync=-1,lastGoodTiming=-1;
+  let clockProbeEpoch=-1,clockProbeSequence=0;
+  const adopted=()=>{
+    const current=manager.getMediaInformation();
+    return (!contentId||current?.contentId===contentId)&&(!playbackId||current?.customData?.playbackId===playbackId);
+  };
+  const report=(message,senderId,id=playbackId)=>{
+    const safe=String(message).replace(/https?:\/\/\S+/gi,'[URL]').slice(0,180);
+    onError(safe);
+    context.sendCustomMessage(NAMESPACE,senderId??undefined,{type:'error',message:safe,playbackId:id});
+  };
+  const validate=(value,isBaked)=>{
+    const scene=validateScene(value);
+    if(!isBaked&&((scene.sourceDisplayHeight??scene.sourceCodedHeight??scene.atlasHeight)<720||
+       scene.sourceRects?.some(r=>r.height<720)))
+      throw Error('Cast sources must be at least 720p.');
+    if(scene.windows.length!==scene.sources||new Set(scene.windows.map(w=>w.source)).size!==scene.sources)
+      throw Error('The scene must include every selected source exactly once.');
+    // Baked AVC is already the finished picture, not a set of 720p HEVC
+    // source tiles. Never let the baked marker bypass the normal atlas gate.
+    if(isBaked&&(scene.sources!==1||scene.windows[0].source!==0||
+       scene.windows[0].x!==0||scene.windows[0].y!==0||
+       scene.windows[0].width!==scene.width||scene.windows[0].height!==scene.height||
+       scene.atlasWidth!==scene.width||scene.atlasHeight!==scene.height))
+      throw Error('Baked Cast requires one full picture.');
+    // Validate all actual sample bounds before CAF adopts the load.
+    quads(scene);
+    return scene;
+  };
+  manager.setMessageInterceptor(framework.messages.MessageType.LOAD,request=>{
+    const data=request.media?.customData;
+    const requestedId=typeof data?.playbackId==='string'&&data.playbackId.length<=80?data.playbackId:'';
+    try {
+      const isBaked=data?.pitwallBaked===true;
+      const next=validate(data?.pitwallScene,isBaked);
+      const id=data?.playbackId??'';
+      if(typeof id!=='string'||id.length>80)throw Error('Invalid Cast playback identity.');
+      const descriptor=data?.pitwallTiming;
+      if(descriptor!==undefined){
+        if(isBaked||!id||descriptor?.version!==1||descriptor.drawIdentity!==true||descriptor.clockProbe!==true||
+          capabilities.get(request.senderId)!==descriptor.nonce)throw Error('Timing capability was not negotiated for this load.');
+      }
+      playbackId=id; contentId=request.media?.contentId??''; baked=isBaked;
+      timing.reset();timingAck='';lastResync=-1;lastGoodTiming=-1;
+      clockProbeEpoch=-1;clockProbeSequence=0;
+      if(descriptor!==undefined)timing.begin(id,request.senderId);
+      statsSequence=0;lastStatsMs=-1;lastAdoptionProbeMs=-1;
+      onScene(next,true);
+      return request;
+    } catch(error){report(error.message,request.senderId,requestedId);return null;}
+  });
+  context.addCustomMessageListener(NAMESPACE,event=>{
+    try {
+      const data=typeof event.data==='string'?JSON.parse(event.data):event.data;
+      if(data?.type==='timingHello'&&data.version===1&&typeof data.nonce==='string'&&data.nonce.length<=64){
+        if(!capabilities.has(event.senderId)&&capabilities.size>=4)capabilities.delete(capabilities.keys().next().value);
+        capabilities.set(event.senderId,data.nonce);
+        context.sendCustomMessage(NAMESPACE,event.senderId,{type:'timingCapabilities',version:1,
+          nonce:data.nonce,modes:['OFF','TRACK','EDGE','PIT'],tower:true,drawIdentity:true,clockProbe:true,overtakeEvents:true});
+      }else if(data?.type==='clockProbe'){
+        // The CAF media element is the authoritative clock; sender RTT uses
+        // only its own elapsed timestamps. No cross-device time arithmetic.
+        const position=Math.round(video.currentTime*1000),speed=video.playbackRate;
+        if(adopted()&&timing.id&&event.senderId===timing.sender&&data.playbackId===timing.id&&
+          Number.isSafeInteger(data.clockEpoch)&&data.clockEpoch>=timing.minimumEpoch&&
+          data.clockEpoch>=timing.epoch&&Number.isSafeInteger(data.probeSequence)&&data.probeSequence>0&&
+          (data.clockEpoch>clockProbeEpoch||(data.clockEpoch===clockProbeEpoch&&data.probeSequence>clockProbeSequence))&&
+          Number.isSafeInteger(position)&&position>=0&&position<=604800000&&
+          Number.isFinite(speed)&&speed>=.25&&speed<=4&&video.readyState>=2&&!video.seeking){
+          // Consume only an eligible adopted sample; invalid or seeking samples
+          // must not advance the high-water mark. Bound replay tracking to two scalars.
+          clockProbeEpoch=data.clockEpoch;clockProbeSequence=data.probeSequence;
+          context.sendCustomMessage(NAMESPACE,timing.sender,{type:'clockReply',kind:'clockReply',
+            playbackId:timing.id,clockEpoch:data.clockEpoch,probeSequence:data.probeSequence,
+            positionMs:position,running:!video.paused&&video.readyState>=3,speed});
+        }
+      }else if(data?.type==='timing'){
+        if(adopted()&&timing.accept(data,event.senderId,performance.now())){lastGoodTiming=performance.now();onTiming();}
+      }else if(data?.type==='scene'&&(!playbackId||data.playbackId===playbackId)&&!baked)
+        onScene(validate(data.scene,false),false);
+    } catch(error){report(error.message,event.senderId);}
+  });
+  manager.addEventListener(framework.events.EventType.ERROR,()=>{timing.reset();onTiming();report('Receiver media playback failed. Check HEVC support and the phone connection.');});
+  video.addEventListener?.('seeking',()=>{
+    if(!timing.id||!adopted())return;
+    timing.seek();timingAck='';onTiming();
+    const now=performance.now();
+    if(lastResync<0||now-lastResync>=250){
+      lastResync=now;
+      context.sendCustomMessage(NAMESPACE,timing.sender,{type:'timingResync',playbackId:timing.id,minimumEpoch:timing.minimumEpoch});
+    }
+  });
+  context.start({mediaElement:video,customNamespaces:{[NAMESPACE]:framework.system.MessageType.JSON}});
+  return {
+    isAdopted:()=>{try{return adopted();}catch{return false;}},
+    hasTiming:()=>!!timing.id,
+    timingSnapshot:now=>{
+      if(!timing.id||!adopted()||video.readyState<2||video.seeking)return null;
+      const current=timing.snapshot(now,video.currentTime*1000,!video.paused);
+      if((!current||current.saturated)&&!video.paused&&
+          (lastResync<0||now-lastResync>=2000)&&(lastGoodTiming<0||now-lastGoodTiming>=1000||current?.saturated)){
+        lastResync=now;
+        context.sendCustomMessage(NAMESPACE,timing.sender,{type:'timingResync',playbackId:timing.id,minimumEpoch:timing.minimumEpoch});
+      }
+      return current;
+    },
+    timingDrawn:result=>{
+      if(!result||!timing.id||!adopted()||result.epoch!==timing.epoch||result.sequence!==timing.sequence||
+        result.geometry!==timing.frame?.geometry||result.tableId!==timing.frame?.tableId)return;
+      const key=result.epoch+':'+result.sequence;
+      if(key===timingAck)return;
+      timingAck=key;
+      context.sendCustomMessage(NAMESPACE,timing.sender,{type:'timingDrawn',playbackId:timing.id,...result});
+    },
+    rendered:sources=>{
+      // The CAF player must have adopted this exact media, not the previous
+      // load whose final frame can remain visible during preparation.
+      if(!adopted())return false;
+      context.sendCustomMessage(NAMESPACE,undefined,{type:'rendering',sources,playbackId});
+      return true;
+    },
+    // Observations only: do not infer physical display, decoder memory or
+    // causal rebuffer from a sampled readyState. No polling timer or media URL.
+    sampleStats:now=>{
+      if(!playbackId||!Number.isFinite(now)||now<0||
+         (lastStatsMs>=0&&now-lastStatsMs<5000))return false;
+      // While CAF still owns the old load, avoid querying it on every RAF.
+      // A new LOAD resets this independent retry throttle.
+      if(lastAdoptionProbeMs>=0&&now-lastAdoptionProbeMs<250)return false;
+      lastAdoptionProbeMs=now;
+      try{if(!adopted())return false;}catch{return false;}
+      lastStatsMs=now;
+      const ms=v=>Number.isFinite(v)&&v>=0&&v<=604800?Math.round(v*1000):-1;
+      const count=v=>Number.isSafeInteger(v)&&v>=0?v:-1;
+      const position=video.currentTime;
+      let ahead=-1,quality;
+      try{
+        const ranges=video.buffered;
+        if(ranges&&Number.isFinite(position)){
+          ahead=0;
+          for(let i=0;i<ranges.length;i++){
+            if(ranges.start(i)<=position&&position<=ranges.end(i)){
+              ahead=ms(ranges.end(i)-position);break;
+            }
+          }
+        }
+      }catch{ahead=-1;}
+      try{quality=video.getVideoPlaybackQuality?.();}catch{}
+      const state=Number.isInteger(video.readyState)&&video.readyState>=0&&video.readyState<=4?video.readyState:-1;
+      try{
+        context.sendCustomMessage(NAMESPACE,undefined,{type:'receiverStats',playbackId,
+          seq:++statsSequence,receiverElapsedMs:Math.round(now),positionMs:ms(position),
+          bufferedAheadMs:ahead,readyState:state,paused:typeof video.paused==='boolean'?Number(video.paused):-1,
+          seeking:typeof video.seeking==='boolean'?Number(video.seeking):-1,
+          totalFrames:count(quality?.totalVideoFrames),droppedFrames:count(quality?.droppedVideoFrames)});
+        return true;
+      }catch{return false;}
+    },
+    failed:message=>report(message),
+  };
+}

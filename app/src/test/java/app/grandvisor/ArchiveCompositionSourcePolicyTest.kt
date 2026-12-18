@@ -1,0 +1,97 @@
+package app.grandvisor
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class ArchiveCompositionSourcePolicyTest {
+    private fun stream(name: String, protocol: String, hls: String? = null, group: String = "content-2026") =
+        PlayInfo("https://f1.test/${name}.${protocol}", "https://f1.test/license", "DASH_WV",
+            profileLabel = name, profileGroup = group, authorizedHlsCandidateUrl = hls)
+
+    @Test fun diagnosticSampleAdmissionCannotChangeProtectedPlayback() {
+        val licensed = stream("main","m3u8")
+        val clearCandidate = licensed.copy(licenseUrl=null)
+        fun eligible(vararg offers: PlayInfo) =
+            ArchiveCompositionSourcePolicy.canPreparePlayerProbe(false,offers.toList())
+        assertFalse(eligible())
+        assertFalse(eligible(licensed))
+        assertFalse(eligible(clearCandidate,stream("other","m3u8")))
+        assertFalse(eligible(stream("main","mpd").copy(licenseUrl=null)))
+        assertFalse(ArchiveCompositionSourcePolicy.canPreparePlayerProbe(true,listOf(clearCandidate)))
+        assertTrue(eligible(clearCandidate))
+        assertTrue(ArchiveCompositionSourcePolicy.select(listOf(licensed)).mayContainClearArchive)
+    }
+
+    @Test fun dashSelectedButAuthorizedHlsAlternativeIsProbedFirst() {
+        val sources = listOf(stream("main", "mpd", "https://f1.test/main.m3u8"),
+            stream("onboard", "mpd", "https://f1.test/onboard.m3u8"))
+        val selected = ArchiveCompositionSourcePolicy.select(sources)
+        assertTrue(selected.mayContainClearArchive)
+        assertEquals("https://f1.test/main.m3u8", selected.feeds[0].manifestUrl)
+        assertEquals("https://f1.test/onboard.m3u8", selected.feeds[1].manifestUrl)
+    }
+
+    @Test fun licenseUrlDoesNotForceProtectedWhenSelectedUrlIsHls() {
+        val choice = ArchiveCompositionSourcePolicy.select(listOf(
+            stream("main", "m3u8"), stream("onboard", "m3u8")))
+        assertTrue(choice.mayContainClearArchive)
+    }
+
+    @Test fun dashOnlyOffersRemainProtectedAndDoNotInventHls() {
+        val choice = ArchiveCompositionSourcePolicy.select(listOf(
+            stream("main", "mpd"), stream("onboard", "mpd")))
+        assertFalse(choice.mayContainClearArchive)
+        assertEquals("https://f1.test/main.mpd", choice.feeds[0].manifestUrl)
+    }
+
+    @Test fun partialAlternativesNeverMixHlsAndDashInOnePreflight() {
+        val choice = ArchiveCompositionSourcePolicy.select(listOf(
+            stream("main", "mpd", "https://f1.test/main.m3u8"), stream("onboard", "mpd")))
+        assertFalse(choice.mayContainClearArchive)
+        assertTrue(choice.feeds.all { it.manifestUrl.endsWith(".mpd") })
+    }
+
+    @Test fun avcCompatibilityRequiresTheExactOrdinaryOfferAndClearHlsSelection() {
+        val main = stream("international", "m3u8").copy(licenseUrl = null)
+        val onboard = (1..3).map { stream("onboard-$it", "m3u8").copy(licenseUrl = null) }
+        val inspected = app.grandvisor.tiled.F1DashFeedCapture.Feed(main.profileLabel, main.url)
+        assertTrue(ArchiveCompositionSourcePolicy.matchesOrdinaryAvcOffer(listOf(main) + onboard.take(1), inspected))
+        assertTrue(ArchiveCompositionSourcePolicy.matchesOrdinaryAvcOffer(listOf(main) + onboard, inspected))
+        assertFalse(ArchiveCompositionSourcePolicy.matchesOrdinaryAvcOffer(onboard, inspected))
+        assertFalse(ArchiveCompositionSourcePolicy.matchesOrdinaryAvcOffer(
+            listOf(main.copy(url = "${main.url}?refreshed")) + onboard, inspected))
+        assertFalse(ArchiveCompositionSourcePolicy.matchesOrdinaryAvcOffer(
+            listOf(main.copy(url = "https://f1.test/international.mpd", authorizedHlsCandidateUrl = main.url)), inspected))
+        assertFalse(ArchiveCompositionSourcePolicy.matchesOrdinaryAvcOffer(
+            listOf(main, stream("licensed", "m3u8")), inspected))
+    }
+
+    @Test fun rollingHintRequiresFreshExactOwnersAndManualRenditions() {
+        val hint = ArchiveRollingRouteHint<Any>(20L)
+        val first = Any()
+        val second = Any()
+        val owners = listOf(first, second)
+        val heights = listOf(1080, 540)
+        hint.remember(7L, owners, heights, 100L)
+        assertTrue(hint.matches(7L, owners, heights, 119L))
+        assertFalse(hint.matches(7L, owners, heights, 120L))
+        hint.remember(7L, owners, heights, 120L)
+        assertFalse(hint.matches(7L, listOf(first, Any()), heights, 121L))
+        hint.remember(7L, owners, heights, 120L)
+        assertFalse(hint.matches(7L, owners, listOf(720, 540), 121L))
+        hint.remember(7L, owners, listOf(0, 540), 120L)
+        assertFalse(hint.matches(7L, owners, listOf(0, 540), 121L))
+        hint.remember(7L, owners, heights, 120L)
+        assertFalse(hint.matches(8L, owners, heights, 121L))
+        hint.remember(7L, owners, heights, 120L)
+        hint.clear()
+        assertFalse(hint.matches(7L, owners, heights, 121L))
+    }
+
+    @Test fun rejectsMixingChannelsFromDifferentSessions() {
+        assertThrows(IllegalArgumentException::class.java) {
+            ArchiveCompositionSourcePolicy.select(listOf(
+                stream("main", "mpd", group = "session-A"), stream("onboard", "mpd", group = "session-B")))
+        }
+    }
+}

@@ -1,0 +1,270 @@
+package app.grandvisor.scene
+
+/**
+ * Production atlas identity is independent of codec dimensions, player identity and
+ * EGL output lifetime. A descriptor is admitted only on its own decoder input.
+ * The bounded ring contains metadata only; protected samples are never read.
+ *
+ * Keep wrong-representation callbacks in the ring so a reused PTS cannot be
+ * attributed to a new representation when both candidates are outstanding.
+ */
+internal class SceneAtlasFrameFence {
+    private var installed: InstalledAtlasDescriptor? = null
+    private var surface: Any? = null
+    private var surfaceGeneration = 0L
+    private var outputAcknowledged = false
+    private var wake: (() -> Unit)? = null
+    private var next = 0L
+    private var eligibleLatch = 0L
+    private var eligiblePtsUs = -1L
+    private var eligibleCallbackNs = 0L
+    private var compatibleFloorPtsNs = 0L
+    private var compatibleSubmission: ((Long, Long) -> Boolean)? = null
+    private var invalidateSubmission: (() -> Unit)? = null
+
+    // Pair the renderer and loader receipts under the same lock as swaps.
+    @Synchronized fun observeSplice(onReset: () -> Unit, submit: (Long, Long) -> Boolean) {
+        invalidateSubmission = onReset
+        compatibleSubmission = submit
+    }
+
+    private data class Change(val target: InstalledAtlasDescriptor, val scene: VideoScene, val startNs: Long, var submittedUs: Long = -1L)
+    private var staged: Change? = null
+    private var publishedScene: VideoScene? = null
+    private var sampleScene: VideoScene? = null
+    private var candidateFrame = false
+    private var submitted = 0L
+    private var lastSubmittedLatch = 0L
+    private var uniqueSubmissions = 0L
+    private val pts = LongArray(128) { Long.MIN_VALUE }
+    private val releases = LongArray(128)
+    private val callbacks = LongArray(128)
+    private val representations = arrayOfNulls<String>(128)
+    private val dimensionsMatch = BooleanArray(128)
+
+    @Synchronized fun continuesInput(old: VideoScene?, next: VideoScene): Boolean =
+        old != null && old.atlasGeneration != 0L && old.atlasGeneration == next.atlasGeneration &&
+            old.codecFormatId != next.codecFormatId && installed?.generation == next.atlasGeneration &&
+            installed?.codecFormatId == next.codecFormatId && outputAcknowledged && surface != null
+
+    @Synchronized fun installedDescriptor(): InstalledAtlasDescriptor? = installed
+    @Synchronized fun attachedTo(owner:Any, descriptor:InstalledAtlasDescriptor):Boolean =
+        installed === descriptor && surface === owner && surfaceGeneration == descriptor.generation
+
+    @Synchronized fun install(descriptor: InstalledAtlasDescriptor?) {
+        if (installed === descriptor) return
+        require(descriptor == null || !descriptor.codecFormatId.isNullOrBlank())
+        invalidateSubmission?.invoke()
+        installed = descriptor
+        staged = null
+        sampleScene = null
+        publishedScene = null
+        compatibleSubmission = null
+        invalidateSubmission = null
+        compatibleFloorPtsNs = 0L
+        submitted = 0L
+        // A rollback may return to the still-attached old Surface. Its actual
+        // output acknowledgement remains valid, but none of its old frame metadata does.
+        clearFrames()
+    }
+
+    @Synchronized fun stageAdaptive(previous: InstalledAtlasDescriptor, target: InstalledAtlasDescriptor,
+                                    scene: VideoScene, startUs: Long): Boolean {
+        if (installed !== previous || previous.owner !== target.owner || staged != null ||
+            !outputAcknowledged || surface == null || target.generation != previous.generation ||
+            target.codecFormatId == previous.codecFormatId || target.codecFormatId == null ||
+            startUs !in 0..Long.MAX_VALUE / 1000 || scene.codecFormatId != target.codecFormatId ||
+            scene.windows.map { it.source }.sorted() != target.sourceLabels.indices.toList()) return false
+        staged = Change(target, scene, startUs * 1000)
+        return true
+    }
+
+    @Synchronized fun cancelAdaptive() {
+        // A render thread can already have latched the abandoned image. A
+        // delayed swap must never complete a later request on this surface.
+        staged?.let { change ->
+            for (slot in representations.indices) {
+                if (representations[slot] == change.target.codecFormatId) dimensionsMatch[slot] = false
+            }
+            if (candidateFrame || sampleScene === change.scene) {
+                eligibleLatch = 0L
+                candidateFrame = false
+                sampleScene = publishedScene
+            }
+        }
+        staged = null
+        compatibleSubmission = null
+        invalidateSubmission = null
+    }
+
+    @Synchronized fun submittedAdaptiveFrame(id: String, firstUs: Long): Boolean {
+        val change = staged ?: return false
+        return change.target.codecFormatId == id && firstUs >= change.startNs / 1000 &&
+            firstUs == change.submittedUs && outputAcknowledged && installed?.generation == change.target.generation
+    }
+
+    @Synchronized fun expectedOutputFormat(current: String?): String? =
+        staged?.target?.codecFormatId?.takeIf { it == current } ?: installed?.codecFormatId
+
+    @Synchronized fun publishAdaptive(id: String, firstUs: Long): InstalledAtlasDescriptor? {
+        val change = staged ?: return null
+        if (!submittedAdaptiveFrame(id, firstUs)) return null
+        installed = change.target
+        compatibleFloorPtsNs = change.startNs
+        publishedScene = change.scene
+        staged = null
+        compatibleSubmission = null
+        invalidateSubmission = null
+        return change.target
+    }
+
+    // The texture can change format one display frame before Compose sees
+    // the new selection. Sample that image with its own immutable coordinates.
+    @Synchronized fun sceneForSample(model: VideoScene): VideoScene {
+        val next = sampleScene ?: return model
+        return if (model.atlasGeneration == next.atlasGeneration && model.codecFormatId != next.codecFormatId)
+            next else model
+    }
+
+    /** The encoded image, Media3 format ID and attached Surface stay the same.
+     * The caller may publish new labels only after observing the new media. */
+    @Synchronized fun relabelCompatible(
+        previous: InstalledAtlasDescriptor, next: InstalledAtlasDescriptor, firstCandidatePtsUs: Long,
+    ): Boolean {
+        if (firstCandidatePtsUs !in 0..(Long.MAX_VALUE / 1000L) ||
+            firstCandidatePtsUs * 1000L < compatibleFloorPtsNs ||
+            installed !== previous || next.owner !== previous.owner ||
+            next.generation != previous.generation || !outputAcknowledged ||
+            next.codedWidth != previous.codedWidth || next.codedHeight != previous.codedHeight ||
+            !previous.scene(1f, 1f, emptyList()).sameEncodedAtlasAs(next.scene(1f, 1f, emptyList())) ||
+            previous.codecFormatId != next.codecFormatId) return false
+        installed = next
+        compatibleFloorPtsNs = firstCandidatePtsUs * 1000L
+        compatibleSubmission = null
+        invalidateSubmission = null
+        return true
+    }
+
+    @Synchronized fun current(generation: Long): Boolean =
+        if (generation == 0L) installed == null else installed?.generation == generation
+
+    @Synchronized fun attach(owner: Any, generation: Long, onOutput: () -> Unit = {}): Boolean {
+        if (!current(generation)) return false
+        if (surface === owner) return surfaceGeneration == generation
+        surface = owner
+        surfaceGeneration = generation
+        outputAcknowledged = false
+        submitted = 0L
+        wake = onOutput
+        clearFrames()
+        return true
+    }
+
+    @Synchronized fun detach(owner: Any) {
+        if (surface !== owner) return
+        surface = null
+        surfaceGeneration = 0L
+        outputAcknowledged = false
+        submitted = 0L
+        wake = null
+        clearFrames()
+    }
+
+    /** Media3 reports the actual Surface, not the player or the declared size.
+     * Wake a paused renderer even when its first picture was latched before this event. */
+    fun acknowledgeOutput(owner: Any): Boolean {
+        val notify = synchronized(this) {
+            if (surface !== owner || installed?.generation != surfaceGeneration) return false
+            if (outputAcknowledged) return true
+            outputAcknowledged = true
+            wake
+        }
+        notify?.invoke()
+        return true
+    }
+
+    @Synchronized fun clearFrames() {
+        lastSubmittedLatch = 0L
+        next = 0L
+        eligibleLatch = 0L
+        candidateFrame = false
+        sampleScene = publishedScene
+        invalidateSubmission?.invoke()
+        staged?.submittedUs = -1L
+        submitted = 0L
+        pts.fill(Long.MIN_VALUE)
+        representations.fill(null)
+    }
+
+    @Synchronized fun codecFrame(id: String?, width: Int, height: Int,
+                                 ptsUs: Long, releaseNs: Long, callbackNs: Long) {
+        val atlas = staged?.target?.takeIf { it.codecFormatId == id } ?: installed ?: return
+        if (surface == null || surfaceGeneration != atlas.generation ||
+            ptsUs < 0L || ptsUs > Long.MAX_VALUE / 1000L || callbackNs <= 0L) return
+        val slot = (next++ % pts.size).toInt()
+        pts[slot] = ptsUs * 1000L
+        releases[slot] = releaseNs
+        callbacks[slot] = callbackNs
+        representations[slot] = id
+        dimensionsMatch[slot] = id == atlas.codecFormatId &&
+            ((width == atlas.displayWidth && height == atlas.displayHeight) ||
+                (width == atlas.codedWidth && height == atlas.codedHeight))
+    }
+
+    /** Called while the sampled OES image is owned by the render context.
+     * Require an exact, unique release/PTS match, not notification order.
+     * An unmatched image may be drained but must never be sampled. */
+    @Synchronized fun allows(owner: Any?, generation: Long, timestampNs: Long, latchNs: Long): Boolean {
+        if (generation == 0L) return installed == null // fixtures only, never an installed atlas
+        val atlas = installed ?: return false
+        if (owner == null || surface !== owner || surfaceGeneration != generation ||
+            atlas.generation != generation || !outputAcknowledged || timestampNs <= 0L || latchNs <= 0L) return false
+        // The texture has changed on this output. A rejected newer latch
+        // cannot leave the previous image eligible for a delayed swap.
+        eligibleLatch = 0L
+        var match = -1
+        for (offset in 0 until minOf(next, pts.size.toLong()).toInt()) {
+            val slot = ((next - 1 - offset) % pts.size).toInt()
+            if (callbacks[slot] > latchNs ||
+                !matchesCodecSurfaceTimestamp(timestampNs, pts[slot], releases[slot], latchNs)) continue
+            if (match >= 0) return false
+            match = slot
+        }
+        if (match < 0 || !dimensionsMatch[match]) return false
+        val change = staged
+        candidateFrame = change != null && representations[match] == change.target.codecFormatId &&
+            pts[match] >= change.startNs
+        val allowed = candidateFrame || (representations[match] == atlas.codecFormatId &&
+            pts[match] >= compatibleFloorPtsNs && (change == null || change.submittedUs < 0L))
+        if (allowed) sampleScene = if (candidateFrame) change?.scene else publishedScene
+        if (allowed) {
+            eligibleLatch = latchNs
+            eligiblePtsUs = pts[match] / 1000L
+            eligibleCallbackNs = callbacks[match]
+        }
+        return allowed
+    }
+
+    /** Evidence only after successful EGL swap; not a physical scanout claim. */
+    @Synchronized fun recordSubmission(owner: Any?, generation: Long, latchNs: Long): Boolean {
+        if (generation == 0L) return installed == null
+        if (owner == null || surface !== owner || surfaceGeneration != generation ||
+            installed?.generation != generation || !outputAcknowledged || latchNs <= 0L ||
+            latchNs != eligibleLatch) return false
+        if (latchNs > lastSubmittedLatch) {
+            lastSubmittedLatch = latchNs
+            uniqueSubmissions++
+            if (staged == null || candidateFrame) {
+                val accepted = compatibleSubmission?.invoke(eligiblePtsUs, eligibleCallbackNs) ?: true
+                if (accepted && candidateFrame)
+                    staged?.let { if (it.submittedUs < 0L) it.submittedUs = eligiblePtsUs }
+            }
+        }
+        submitted = generation
+        return true
+    }
+
+    @Synchronized fun submittedFrameCount(): Long = uniqueSubmissions
+
+    @Synchronized fun submittedGeneration(): Long? = submitted.takeIf { it > 0L && installed?.generation == it }
+}

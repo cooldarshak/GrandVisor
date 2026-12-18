@@ -1,0 +1,55 @@
+{
+  "scope": "synthetic 8-bit software downsample/composition; no authorized ABR rendition, no overlay, no DRM",
+  "packing": {
+    "4": {
+      "equal_32_ctb_tiles_assumed": true,
+      "minimum_rectangular_geometry": [
+        1920,
+        2176
+      ],
+      "area": 4177920,
+      "unique_area": 3655680,
+      "filler_area": 522240,
+      "one_large_unsplit_tile_plus_small_tiles": "incompatible in this simple grid (missing crossing tile sizes)"
+    },
+    "8": {
+      "equal_32_ctb_tiles_assumed": true,
+      "minimum_rectangular_geometry": [
+        2880,
+        2176
+      ],
+      "area": 6266880,
+      "unique_area": 5744640,
+      "filler_area": 522240,
+      "one_large_unsplit_tile_plus_small_tiles": "incompatible in this simple grid (missing crossing tile sizes)"
+    }
+  },
+  "layouts": {
+    "4": {
+      "frames": 24,
+      "canvas": [
+        1920,
+        1080
+      ],
+      "lower_onboard_display_psnr_db": 51.79,
+      "avc_encoded_display_psnr_db": 44.76,
+      "enlarged_onboard_luma_psnr_db": 32.6,
+      "avc_bytes": 1223368,
+      "unique_original_source_pixels": 3655680,
+      "unique_lower_source_pixels": 2480640
+    },
+    "8": {
+      "frames": 24,
+      "canvas": [
+        1920,
+        1080
+      ],
+      "lower_onboard_display_psnr_db": 80.88,
+      "avc_encoded_display_psnr_db": 46.9,
+      "enlarged_onboard_luma_psnr_db": 32.6,
+      "avc_bytes": 1199300,
+      "unique_original_source_pixels": 5744640,
+      "unique_lower_source_pixels": 3002880
+    }
+  }
+}

@@ -1,0 +1,19 @@
+# Plan I consolidated fresh-source campaign
+
+This implementation extends Stage A (Build 1019). All accepted 1015–1018 evidence remains unchanged and the new test APK has a distinct source and byte identity. No merge, distribution or production-default renderer promotion is authorized.
+
+## Implementation
+- Opt-in, bounded PlanIHudTrace for draw/submit timing, changed work, media-time progression, stage counts and sample provenance. Actual physical scanout is explicitly unavailable.
+- Direct native View versus retained RenderNode, map static/sample/dot/retained isolation, tower full redraw versus retained/dirty-row variants, optimized Compose, and ordered mixed map/tower routes. The 78 new configurations augment the original 44; 20 incompatible shared-GLES combinations are recorded rather than mislabelled as activated.
+- HUD-only instrumentation uses real overlay composables without a player or decoder; clear-video fixture retains the existing actual archive/passthrough and Rust multi-feed path.
+- Full supported fixture screen inventory on the phone31 and tv31-lowram profiles: 838 priority TV, 838 priority phone and 10,920 broader cases. All compatible named variants run on each supported uniform rendition/feed count/scope. These counts include fresh matched controls.
+- Qualification includes 167 explicitly predeclared workload/candidate pairs, including all 26 prior inconclusive candidates and representative one-feed family comparisons. Six counterbalanced repeat blocks produce 2,004 cases; five minutes per speed for candidate and control produces 334 endurance cases. Total 14,934 case executions in 1,950 logical groups.
+- One proof-only workflow dispatch compiles exact new APKs once, runs existing critical/host/route/regression jobs, seals identity and schedules priority TV, phone, breadth, repeat and endurance. Worker retries verify complete groups against the exact APK and guest. The report verifies raw hashes and actual activation and retains incomplete/failed groups.
+- Host-side checks: 52 passing Python tests, including historical-contract tests and fresh-inventory/trace tests. Kotlin/Android build and emulator results remain CI gates.
+
+## Limitations and outstanding acceptance
+No candidate is a winner merely because it is scheduled or because the software guest passes. This campaign does not establish protected playback, physical TCL/S22 frame presentation, GPU/power/thermal behavior, higher or mixed renditions outside the fixture, all possible independent per-panel GLES flag masks, or requirement-by-requirement final signoff. The 28 requirement IDs remain explicitly subject to revalidation. All screened candidates not included in the predeclared qualification inventory require matched repeat/endurance evidence before promotion. Physical testing, source-specific performance conclusions, and the architecture decision remain outstanding. This is not a release build. Do not infer 50 fps displayed from submitted/draw rates.
+
+
+## User-approved feed scope revision
+Only 1, 4 and 8 video feeds will be measured in the fresh Plan I campaign, plus zero-video HUD isolation. Remove 2, 3, 5, 6 and 7 from new performance workloads; retain historical observations and existing functional support. Supported quality limits still apply (FHD fixture up to four feeds). All 122 named renderer configurations, all 26 prior inconclusive candidates, all 167 predeclared repeat/endurance comparisons, and the 28 requirement validation obligations remain in scope. Revised counts: 838 priority TV, 838 priority phone, 3,780 breadth, 2,004 repeat, 334 endurance; 7,794 executions in 1,032 logical groups. This supersedes the 14,934-case fresh campaign inventory above. Existing historical CI contracts are not altered. Build 1020 failed preflight and host regression; this scope revision alone does not repair those failures or launch a new run.

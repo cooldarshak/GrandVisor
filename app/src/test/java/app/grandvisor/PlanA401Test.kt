@@ -1,0 +1,136 @@
+package app.grandvisor
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class PlanA401Test {
+    private val remove = PlanA401.Step("REMOVE", listOf(0))
+    private fun trace(ms: Double) = JSONObject()
+        .put("id", 7).put("tapMonotonicNs", 11_000_000L)
+        .put("input", JSONObject().put("handlerNs", 1_000_000L)
+            .put("source", "APP_SCRIPTED_HANDLER").put("result", "ACCEPTED")
+            .put("feedbackFrameCommitNs", 15_000_000L))
+        .put("cameraQueue", JSONObject().put("armedFromTapNs", 20_000_000L)
+            .put("submittedFromTapNs", 55_000_000L))
+        .put("requestedSources", JSONArray(listOf("main")))
+        .put("firstMovingRequestedAtlasEglMs", ms)
+        .put("hasMovingRequestedEglEdge", true)
+        .put("eglMotionEvidence", "MATCHED_ATLAS_MOTION")
+
+    @Test fun interruptedActionRetainsMatchedTimingWithoutScoringIt() {
+        val row = PlanA401.measure(remove,6,trace(8770.0),setOf("main"),false)
+        assertEquals("UNVERIFIED",row.getString("verdict"))
+        assertEquals(8780.0,row.getDouble("handlerToMovingLayoutSubmissionMs"),0.001)
+        assertFalse(PlanA401.measure(remove,7,trace(8770.0),setOf("main"),false)
+            .has("handlerToMovingLayoutSubmissionMs"))
+        assertEquals("0/20 within timing limits · 0 slow · 0 unverified · 20 not run",
+            PlanA401.summary(JSONArray(),20))
+    }
+
+    @Test fun preservesProgrammeAndRestoresItForEveryCapacity() {
+        assertTrue(PlanA401.steps(1).isEmpty())
+        for (capacity in 2..8) {
+            val steps = PlanA401.steps(capacity)
+            assertTrue(steps.all { it.slots.first()==0 && it.slots.all { slot -> slot < capacity } })
+            assertEquals(listOf(0), steps.last().slots)
+            assertEquals(capacity>=3, steps.any { it.operation=="REPLACE" })
+            assertEquals(capacity>=4, steps.any { it.slots.size==4 })
+            assertEquals(if(capacity>=8) 2 else 0, steps.count { it.slots.size==8 })
+            assertEquals(1000L, steps.single { it.operation=="READD" }.dwellMs)
+        }
+    }
+
+    @Test fun countsTimeBeforeTraceAndSeparatesCodecFromEgl() {
+        fun measure(ms:Double) = PlanA401.measure(remove,6,trace(ms),setOf("main"),true)
+        val row = measure(90.0)
+        assertEquals(14.0,row.getDouble("handlerToFeedbackSubmissionMs"),0.0)
+        assertEquals(30.0,row.getDouble("handlerToArmMs"),0.0)
+        assertEquals(35.0,row.getDouble("armToCodecCallbackMs"),0.0)
+        assertEquals(100.0,row.getDouble("handlerToMovingLayoutSubmissionMs"),0.0)
+        assertEquals("WITHIN_INTERNAL_LIMIT",row.getString("verdict"))
+        assertEquals("UNVERIFIED",row.getString("physicalPresentation"))
+        assertTrue(row.isNull("visibleAcknowledgementNs"))
+        assertEquals("SLOW",measure(90.1).getString("verdict"))
+        assertEquals("1/4 within timing limits · 1 slow · 1 unverified · 1 not run",
+            PlanA401.summary(JSONArray().put(row).put(measure(91.0)).put(JSONObject()),4))
+    }
+
+    @Test fun directCodecCallbackIsReportedButDoesNotProveMotion() {
+        val sample = trace(10.0).put("hasMovingRequestedEglEdge",false)
+            .put("firstRequestedDirectCodecCallbackMs",52)
+        val row = PlanA401.measure(remove,6,sample,setOf("main"),true)
+        assertEquals(62.0,row.getDouble("handlerToDirectCodecCallbackMs"),0.0)
+        assertEquals("UNVERIFIED",row.getString("verdict"))
+    }
+
+    @Test fun coldLimitsAreStrictAndReaddDoesNotAssumePreparedMedia() {
+        for ((count,limit) in listOf(2 to 1500,4 to 2000,8 to 2500)) {
+            val slots = (0 until count).toList()
+            val labels = slots.map { "camera-$it" }
+            val step = PlanA401.Step(if(count==2) "READD" else "ADD", slots)
+            fun result(ms:Double) = PlanA401.measure(step,6,
+                trace(ms).put("requestedSources",JSONArray(labels)),labels.toSet(),true)
+            assertEquals("SLOW",result(limit-10.0).getString("verdict"))
+            assertEquals("WITHIN_INTERNAL_LIMIT",result(limit-11.0).getString("verdict"))
+            assertEquals("UNKNOWN",result(480.0).getString("preparedAtActivation"))
+            assertTrue(result(490.0).getBoolean("within500ms"))
+        }
+    }
+
+    @Test fun missingOrUnrelatedEvidenceCannotPass() {
+        for (sample in listOf(null, trace(10.0).put("id",6), trace(10.0).put("input",JSONObject()),
+            trace(10.0).put("requestedSources",JSONArray(listOf("old"))),
+            trace(10.0).put("hasMovingRequestedEglEdge",false),
+            trace(10.0).put("eglMotionEvidence","SECOND_ADVANCING_FRAME_MISSING"))) {
+            assertEquals("UNVERIFIED",PlanA401.measure(remove,6,sample,setOf("main"),true).getString("verdict"))
+        }
+        assertEquals("UNVERIFIED",PlanA401.measure(remove,6,trace(10.0),setOf("main"),false).getString("verdict"))
+    }
+
+    @Test fun s22OrderAndClosingCadenceAreScopedToTheRightReplay() {
+        val ids=listOf(1033,1009,1016,1011,1005)
+        val channels=ids.mapIndexed { index,id ->
+            if (index==0) Channel("F1 LIVE",id) else Channel("Driver",id,racingNumber=index)
+        }
+        assertNull(PlanA401.capturedOrder(42,channels))
+        assertNull(PlanA401.capturedOrder(1000010464,channels.dropLast(1)))
+        assertNull(PlanA401.capturedOrder(1000010464,channels.reversed()))
+        val ordered=PlanA401.capturedOrder(1000010464,channels.take(1)+channels.drop(1).reversed())
+        assertEquals(channels,ordered)
+        val steps=PlanA401.ladder(8)
+        assertEquals(listOf(2,3,4,5,4,3,2,1),steps.map { it.slots.size })
+        assertEquals(listOf(861L,949L,722L,0L),steps.takeLast(4).map { it.dwellMs })
+        assertEquals(listOf(1011,1016,1005,1009),steps.drop(3).zipWithNext { a,b ->
+            ids[(a.slots-b.slots.toSet()).single()]
+        })
+        for (limit in 2..4) assertTrue(PlanA401.ladder(limit).all { it.slots.max()<limit })
+    }
+
+    @Test fun tileCloseDoesNotTakeCreditForPickerFeedback() {
+        val sample=trace(52.0)
+        assertEquals("UNVERIFIED",PlanA401.measure(remove,6,sample,setOf("main"),true,true).getString("verdict"))
+        sample.getJSONObject("input").put("source","APP_SCRIPTED_TILE_HANDLER")
+        assertEquals("WITHIN_INTERNAL_LIMIT",PlanA401.measure(remove,6,sample,setOf("main"),true,true).getString("verdict"))
+        assertEquals("UNVERIFIED",PlanA401.measure(remove,6,sample,setOf("main"),true).getString("verdict"))
+    }
+
+    @Test fun everyPickerAndRapidStepIsF1LivePlusUniqueOnboardsOnly() {
+        val main=Channel("F1 Live",1033)
+        val excluded=listOf(Channel("International",1025,true),Channel("Data",1003),
+            Channel("Tracker",1004),Channel("Map",55,racingNumber=12),Channel("Other",56))
+        val drivers=(1..7).map { Channel("Driver $it",2000+it,racingNumber=it) }
+        val catalog=listOf(main)+excluded+drivers+drivers.first().copy(channelId=999)
+        val selected=PlanA401.eligible(catalog)
+        assertEquals(listOf(main)+drivers,selected)
+        for(step in PlanA401.ladder(selected.size)+PlanA401.steps(selected.size)){
+            val chosen=step.slots.map { selected[it] }
+            assertEquals(main,chosen.first())
+            assertTrue(chosen.drop(1).all { it in drivers })
+        }
+        assertTrue(PlanA401.eligible(excluded+drivers).isEmpty())
+        assertTrue(PlanA401.steps(PlanA401.eligible(listOf(main)+excluded).size).isEmpty())
+        assertNull(PlanA401.capturedOrder(1000010464,listOf(main)+excluded))
+    }
+}

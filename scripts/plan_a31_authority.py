@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""Check the app's ownership manifest against source, APK symbols and runtime receipts."""
+import argparse
+from collections import Counter, defaultdict
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile, is_zipfile
+
+ASSET = "assets/plan-a31-ownership.json"
+MANIFEST = Path("app/src/main") / ASSET
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load_manifest(root=ROOT):
+    manifest = json.loads((root / MANIFEST).read_text())
+    if manifest.get("schema") != 1:
+        raise ValueError("Unsupported ownership manifest")
+    ids = [key for row in manifest["operations"] for key in row["ids"]]
+    if not ids or len(ids) != len(set(ids)):
+        raise ValueError("Duplicate or empty ownership inventory")
+    return manifest
+
+
+def check_source(manifest, root=ROOT):
+    findings = []
+    for row in manifest["operations"]:
+        for field in ("entry", "consumer", "binding", "symbol"):
+            if field not in row:
+                continue
+            source, anchor = row[field]
+            base = manifest["nativeRoot" if field == "symbol" else "androidRoot"]
+            path = root / base / source
+            if not path.is_file() or anchor not in path.read_text():
+                findings.append({"operation": row["ids"][0], "field": field, "source": f"{base}/{source}"})
+    return {"status": "FAIL" if findings else "ANCHORS_PRESENT", "findings": findings}
+
+
+def check_apk(manifest, apk, readelf="readelf"):
+    expected = {row["symbol"][1] for row in manifest["operations"] if "symbol" in row}
+    findings = []
+    with ZipFile(apk) as archive, TemporaryDirectory(prefix="a31-authority-") as directory:
+        if archive.namelist().count(ASSET) != 1 or json.loads(archive.read(ASSET)) != manifest:
+            findings.append({"missingOrDifferent": ASSET})
+        for abi in manifest["abis"]:
+            entry = f"lib/{abi}/{manifest['library']}"
+            if archive.namelist().count(entry) != 1:
+                findings.append({"abi": abi, "missingOrDuplicate": entry})
+                continue
+            binary = Path(directory) / manifest["library"]
+            binary.write_bytes(archive.read(entry))
+            output = subprocess.run([readelf, "--wide", "--dyn-syms", binary],
+                                    check=True, text=True, capture_output=True).stdout
+            exported = {
+                line.split()[-1] for line in output.splitlines()
+                if " GLOBAL " in line and " UND " not in line
+            }
+            missing = sorted(expected - exported)
+            if missing:
+                findings.append({"abi": abi, "missingSymbols": missing})
+    return {"status": "FAIL" if findings else "APK_ABI_SYMBOLS_PRESENT", "findings": findings}
+
+
+def receipts(lines):
+    for line in lines:
+        if "A31_OWNER " not in line:
+            continue
+        suffix = line.split("A31_OWNER ", 1)[1].strip()
+        yield dict(field.split("=", 1) for field in suffix.split() if "=" in field)
+
+
+def reconcile(manifest, lines):
+    operations = {key: row for row in manifest["operations"] for key in row["ids"]}
+    counts = defaultdict(Counter)
+    seen = set()
+    applied_selection = set()
+    reference_selection = set()
+    seen_controls = set()
+    findings = []
+    for event in receipts(lines):
+        operation = event.get("operation")
+        reasons = []
+        if operation not in operations:
+            reasons.append("UNKNOWN_OPERATION")
+        key = tuple(event.get(field) for field in ("session", "owner", "sequence"))
+        if (not key[0] or not all(re.fullmatch(r"[1-9][0-9]*", x or "") for x in key[1:])
+                or not all(re.fullmatch(r"[0-9]+", event.get(field, "")) for field in ("generation", "ticket"))):
+            reasons.append("INVALID_IDENTITY")
+        if key in seen:
+            reasons.append("DUPLICATE_RECEIPT")
+        seen.add(key)
+        invoked, accepted, consumed, reference = (event.get(field) for field in
+                                                   ("invoked", "accepted", "consumed", "reference"))
+        if any(value not in ("true", "false") for value in (invoked, accepted, consumed, reference)):
+            reasons.append("INVALID_FLAGS")
+        if consumed == "true" and accepted != "true" or accepted == "true" and invoked != "true":
+            reasons.append("UNRECONCILED_DECISION")
+        if accepted == reference == "true":
+            reasons.append("DUPLICATE_REFERENCE_WORK")
+        if reference == "true" and event.get("reason") not in operations.get(operation, {}).get("fallback", []):
+            reasons.append("UNAUTHORIZED_FALLBACK")
+        if consumed == "true" and event.get("reason") == "STALE":
+            reasons.append("STALE_CONSUMPTION")
+        effect = event.get("effect")
+        if operation == "session.control" and "INVALID_IDENTITY" not in reasons:
+            command = (*key[:2], event["generation"], event["ticket"])
+            if command in seen_controls:
+                reasons.append("DUPLICATE_CONTROL_OUTCOME")
+            seen_controls.add(command)
+            if effect is not None and (effect not in ("COMPLETED", "FAILED", "SKIPPED")
+                    or (effect == "FAILED" and consumed == "true")
+                    or (effect == "COMPLETED" and consumed != accepted)
+                    or (effect != "SKIPPED" and accepted != "true" and reference != "true")):
+                reasons.append("UNRECONCILED_CONTROL_EFFECT")
+        if operation in ("selection.begin", "selection.accept", "selection.cancel") and "INVALID_IDENTITY" not in reasons:
+            decision = (*key[:2], operation, event["generation"], event["ticket"])
+            if consumed == "true":
+                if decision in applied_selection:
+                    reasons.append("DUPLICATE_SELECTION_CONSUMPTION")
+                if decision in reference_selection:
+                    reasons.append("DUPLICATE_REFERENCE_WORK")
+                applied_selection.add(decision)
+            if reference == "true":
+                if decision in applied_selection and "DUPLICATE_REFERENCE_WORK" not in reasons:
+                    reasons.append("DUPLICATE_REFERENCE_WORK")
+                reference_selection.add(decision)
+        if reasons:
+            findings.append({"operation": operation, "identity": key, "findings": reasons})
+        else:
+            scope = counts[operation]
+            for label, value in (("invoked", invoked), ("accepted", accepted),
+                                 ("consumed", consumed), ("reference", reference)):
+                scope[label] += value == "true"
+            if operation == "session.control":
+                scope[{"COMPLETED": "effectCompleted", "FAILED": "effectFailed",
+                       "SKIPPED": "effectSkipped"}.get(effect, "effectUnreported")] += 1
+                if effect == "COMPLETED" and consumed == "true":
+                    scope["nativeEffectCompleted"] += 1
+            scope["records"] += 1
+    return {"status": "FAIL" if findings else "OBSERVED_RECEIPTS_ONLY" if seen else "UNVERIFIED",
+            "findings": findings, "operations": {
+                key: dict(counts[key]) if key in counts else {"status": "UNEXERCISED"} for key in operations}}
+
+
+def archive_binding(archive, manifest, apk_sha256):
+    identities = [entry for entry in archive.infolist() if entry.filename == "build-identity.json"]
+    if not identities:
+        return {"status": "UNVERIFIED", "reason": "NO_EXPORTED_BUILD_IDENTITY"}
+    if len(identities) != 1 or identities[0].file_size > 4096:
+        return {"status": "FAIL", "reason": "INVALID_EXPORTED_BUILD_IDENTITY"}
+    try:
+        identity = json.loads(archive.read(identities[0]))
+    except ValueError:
+        return {"status": "FAIL", "reason": "INVALID_EXPORTED_BUILD_IDENTITY"}
+    if not isinstance(identity, dict) or any(
+        not isinstance(identity.get(key), str) or not re.fullmatch(f"[0-9a-f]{{{length}}}", identity[key])
+        for key, length in (("sourceSha", 40), ("apkSha256", 64))
+    ):
+        return {"status": "FAIL", "reason": "INVALID_EXPORTED_BUILD_IDENTITY"}
+    exported = {key: identity[key] for key in ("sourceSha", "apkSha256")}
+    if apk_sha256 is not None and identity["apkSha256"] != apk_sha256:
+        return {**exported, "status": "FAIL", "reason": "EXPORTED_APK_MISMATCH"}
+    manifests = [entry for entry in archive.infolist() if entry.filename == "a31-ownership-manifest.json"]
+    if not manifests:
+        return {**exported, "status": "UNVERIFIED", "reason": "NO_EXPORTED_OWNERSHIP_MANIFEST"}
+    try:
+        valid = (len(manifests) == 1 and manifests[0].file_size <= 128 * 1024
+                 and json.loads(archive.read(manifests[0])) == manifest)
+    except ValueError:
+        valid = False
+    if not valid:
+        return {**exported, "status": "FAIL", "reason": "EXPORTED_OWNERSHIP_MANIFEST_MISMATCH"}
+    return {**exported, "status": "APK_HASH_MATCHES_EXPORT" if apk_sha256 else "DECLARED_APK_ONLY"}
+
+
+def log_lines(paths, manifest, apk_sha256, inputs):
+    # An export can contain a copy of an existing log segment. Keep the largest
+    # multiplicity of each exact timestamped line in any one input, so duplicate
+    # emission within a log or a conflicting receipt still fails reconciliation.
+    seen = Counter()
+    timestamped = re.compile(r"^\s*(?:\d{4}-)?\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\d+\s+")
+
+    def records(stream, scope=None):
+        local = Counter()
+        for line in stream:
+            if "A31_OWNER " not in line:
+                continue
+            line = line.rstrip("\r\n")
+            if scope is None or not timestamped.match(line):
+                yield line
+                continue
+            key = (*scope, line)
+            local[line] += 1
+            if local[line] > seen[key]:
+                seen[key] = local[line]
+                yield line
+
+    for path in paths:
+        if is_zipfile(path):
+            with ZipFile(path) as archive:
+                binding = archive_binding(archive, manifest, apk_sha256)
+                inputs.append({"name": path.name, **binding})
+                if binding["status"] == "FAIL":
+                    continue
+                scope = (binding["sourceSha"], binding["apkSha256"]) if binding["status"] in (
+                    "APK_HASH_MATCHES_EXPORT", "DECLARED_APK_ONLY") else None
+                for entry in archive.infolist():
+                    if entry.filename.endswith((".log", ".log.txt")) and entry.file_size <= 256 * 1024 * 1024:
+                        with archive.open(entry) as stream:
+                            yield from records((line.decode(errors="replace") for line in stream), scope)
+        else:
+            inputs.append({"name": path.name, "status": "UNVERIFIED", "reason": "RAW_LOG_WITHOUT_BUILD_IDENTITY"})
+            with open(path, errors="replace") as stream:
+                yield from records(stream)
+
+
+def check_runtime(manifest, paths, *, apk_sha256=None):
+    inputs = []
+    result = reconcile(manifest, log_lines(paths, manifest, apk_sha256, inputs))
+    states = {entry["status"] for entry in inputs}
+    if "FAIL" in states:
+        result["status"] = "FAIL"
+    result["evidenceInputs"] = inputs
+    result["packageBinding"] = (
+        "FAIL" if "FAIL" in states else
+        "APK_HASH_MATCHES_EXPORTS" if states == {"APK_HASH_MATCHES_EXPORT"} else "UNVERIFIED"
+    )
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apk", type=Path)
+    parser.add_argument("--readelf", default="readelf")
+    parser.add_argument("--logs", nargs="*", type=Path, default=[])
+    args = parser.parse_args()
+    manifest = load_manifest()
+    apk_sha256 = None
+    if args.apk is not None and args.logs:
+        with args.apk.open("rb") as stream:
+            apk_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
+    result = {"source": check_source(manifest),
+              "package": check_apk(manifest, args.apk, args.readelf) if args.apk else {"status": "UNVERIFIED"},
+              "runtime": check_runtime(manifest, args.logs, apk_sha256=apk_sha256)}
+    print(json.dumps(result, indent=2))
+    return int(any(stage["status"] == "FAIL" for stage in result.values()))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

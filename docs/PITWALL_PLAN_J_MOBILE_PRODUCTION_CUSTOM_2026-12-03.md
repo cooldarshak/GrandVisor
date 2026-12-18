@@ -1,0 +1,3 @@
+# Plan J mobile custom and failure recovery
+Production changes: one canonical persisted alias; explicit retry epoch; safe inline rollback until old independent HUD owners retire, then exact legacy renderer; map-only and separate HWUI host choices now route locked, non-overlapping Track Map on API34+ via existing SurfaceControlViewHost. Unsupported raw/combined routes remain selectable as a draft, rejected with explicit reason before apply. No default promotion.
+Known constraints: independent HWUI host still requires interaction/geometry/overlay guards. Map host frame commit is stage evidence, not physical scanout or proof of exact visual parity. Full combined/raw host integration, APK compile and physical tests remain unverified. No CI dispatch.

@@ -1,0 +1,372 @@
+package app.grandvisor
+
+import app.grandvisor.scene.InstalledAtlasDescriptor
+import app.grandvisor.scene.SceneCodecTimestampCorrelation
+import app.grandvisor.scene.VideoScene
+import org.json.JSONObject
+
+/** One diagnostic interaction. EGL timestamps are observations of the clear local window.
+ * A gap in observations may also include missing driver timestamps. */
+internal class SelectionPresentationTrace(
+    val id: Long,
+    val contentId: Long,
+    val startNs: Long,
+    private val requested: Set<String>,
+    outgoing: SceneCodecTimestampCorrelation.Presented?,
+    val tapElapsedMs:Long?=null,
+    private val outputCallbacksBefore:JSONObject?=null,
+    retainedAtTap:Map<Int,String> = emptyMap(),
+    private val inputReceipt:PlanA31InputReceipt? = null,
+    private val selectionPositionMs:Long? = null,
+) {
+    private val actionStages=PlanAActionTrace(id,-1,-1,-1,startNs)
+    // Keep pending metadata on the short-lived action. A retired player must
+    // never retain a session through an unanswered codec callback.
+    private class PendingCodec(val atlas:InstalledAtlasDescriptor,val current:()->Boolean)
+    @Volatile private var pendingCodec:PendingCodec?=null
+    @Synchronized fun expectCodec(atlas:InstalledAtlasDescriptor,current:()->Boolean) {
+        if (boundOwner != null || atlas.codecFormatId.isNullOrBlank() || pendingCodec?.atlas === atlas) return
+        if (pendingCodec != null) actionStages.end(PlanAActionTrace.Stage.CODEC,PlanAActionTrace.End.MISSED)
+        pendingCodec = PendingCodec(atlas,current).takeIf { actionStages.begin(PlanAActionTrace.Stage.CODEC) }
+    }
+    fun codecFrame(owner:Any, correlation:SceneCodecTimestampCorrelation, formatId:String?,
+                   width:Int, height:Int, ptsUs:Long) {
+        val pending = pendingCodec ?: return
+        val atlas = pending.atlas
+        if (owner !== atlas.owner || formatId != atlas.codecFormatId || ptsUs < 0L ||
+            !((width == atlas.displayWidth && height == atlas.displayHeight) ||
+              (width == atlas.codedWidth && height == atlas.codedHeight))) return
+        if (!pending.current()) return
+        val epoch = correlation.activeEpochFor(atlas) ?: return
+        synchronized(this) {
+            if (pendingCodec === pending && bindInstalledOwner(owner,atlas.generation,epoch)) {
+                pendingCodec = null
+                actionStages.end(PlanAActionTrace.Stage.CODEC,PlanAActionTrace.End.COMPLETE)
+            }
+        }
+    }
+    private var boundOwner:Any?=null
+    private var boundOwnerId=-1L
+    @Synchronized fun bindInstalledOwner(owner:Any,atlasGeneration:Long,codecEpoch:Long):Boolean {
+        if(boundOwner!=null && boundOwner !== owner)return false
+        val ownerId=if(boundOwner===owner)boundOwnerId else nextOwnerId.incrementAndGet()
+        if(!actionStages.bind(ownerId,atlasGeneration,codecEpoch))return false
+        boundOwner=owner;boundOwnerId=ownerId;return true
+    }
+    fun beginStage(stage:PlanAActionTrace.Stage,lane:Int=0)=actionStages.begin(stage,lane)
+    fun endStage(stage:PlanAActionTrace.Stage,result:PlanAActionTrace.End,lane:Int=0)=actionStages.end(stage,result,lane)
+    private var rollingPauseCause: String? = null
+    private var rollingPauseNs: Long? = null
+    // A pause command is distinct from a confirmed gap at the audio sink.
+    @Synchronized fun rollingPause(reason: String, nowNs: Long = System.nanoTime()) {
+        if (nowNs < startNs || rollingPauseNs != null) return
+        rollingPauseCause = reason
+        rollingPauseNs = nowNs
+    }
+    private var lastNs = outgoing?.presentNs?.takeIf { it in 1..startNs }
+    private val hasTapEdge = lastNs != null
+    private var longestGapNs: Long? = null
+    private var clippedGapNs: Long? = null
+    private var candidateGapNs: Long? = null
+    private var checkedAtlas: InstalledAtlasDescriptor? = null
+    private var candidateAtlas: InstalledAtlasDescriptor? = null
+    private var candidateEpoch = -1L
+    private var candidatePtsUs = -1L
+    private var candidateNs = -1L
+    private var firstMovingNs: Long? = null
+    private var firstMovingEpoch: Long? = null
+    private var firstMovingPtsUs: Long? = null
+    private var firstMovingAtlasGeneration: Long? = null
+    private var directFrame:DirectSelectionFrameReceipt?=null
+    private val cameraGroups = org.json.JSONArray()
+    private val startupCameraGroups = org.json.JSONArray()
+    @Synchronized fun recordStartupCameraGroup(group:Int,beginNs:Long,endNs:Long,budgetMs:Long,outcome:String) {
+        if (group < 0 || beginNs < startNs || endNs < beginNs || budgetMs <= 0 || startupCameraGroups.length() >= 2) return
+        startupCameraGroups.put(JSONObject().put("group",group).put("beginFromIntentUs",(beginNs-startNs)/1000)
+            .put("elapsedUs",(endNs-beginNs)/1000).put("budgetMs",budgetMs).put("outcome",outcome))
+    }
+    @Synchronized fun recordCameraGroup(group:Int,cached:Boolean,rearm:Boolean,beginNs:Long,endNs:Long,
+                                         budgetMs:Long,outcome:String) {
+        if (group < 0 || beginNs < startNs || endNs < beginNs || budgetMs <= 0 || cameraGroups.length() >= 3) return
+        cameraGroups.put(JSONObject().put("group",group).put("retainedCacheHit",cached)
+            .put("unclaimedRearm",rearm).put("beginFromIntentUs",(beginNs-startNs)/1000)
+            .put("elapsedUs",(endNs-beginNs)/1000).put("budgetMs",budgetMs).put("outcome",outcome))
+    }
+    private var cameraQueue: JSONObject? = null
+    @Synchronized fun recordCameraQueue(timing: app.grandvisor.tiled.ArchiveVideoSplice.Timing?) {
+        if (timing == null || timing.armed < startNs || cameraQueue != null) return
+        cameraQueue = JSONObject().put("group",timing.group).put("submittedPtsUs",timing.ptsUs)
+            .put("armedFromTapNs",timing.armed-startNs).put("claimFromTapNs",timing.claimed-startNs)
+            .put("openedFromTapNs",timing.opened-startNs).put("submittedFromTapNs",timing.submitted-startNs)
+            .put("scope","MEDIA3_QUEUE_TO_CODEC_CALLBACK_NOT_DISPLAY")
+    }
+    private var warmedMetadataConsumption:JSONObject?=null
+    private var pickerOutput:JSONObject?=null
+    private var pickerDelivery:JSONObject?=null
+
+    fun requests(label:String) = label in requested
+
+    @Synchronized fun recordPickerPublication(proof:app.grandvisor.tiled.PickerReadProof, label:String) {
+        if (label in requested && proof.action == id && proof.tapNs == startNs && pickerOutput == null)
+            pickerOutput = proof.output()
+    }
+
+    @Synchronized fun recordPickerDelivery(read:JSONObject) {
+        if (read.optLong("action") != id || read.optLong("tapMonotonicNs") != startNs ||
+            read.optString("scope") != "COMPLETE_LOCAL_MEDIA3_READ" || pickerDelivery != null) return
+        // A foreground reader can finish before the producer leaves its logging path.
+        pickerDelivery = read
+    }
+    @Synchronized fun recordWarmedMetadataConsumption(epoch:Long,playlists:Int,initializations:Int,fragments:Int,
+                                                     receipt:Long=0L,prepared:Boolean=false){
+        if(epoch<=0||playlists<0||initializations<0||fragments<0)return
+        warmedMetadataConsumption=JSONObject().put("scope","EXACT_PROMOTED_PICKER_RECEIPT")
+            .put("receipt",receipt).put("preparedFragment",prepared)
+            .put("cacheEpoch",epoch).put("playlists",playlists).put("initializations",initializations).put("fragments",fragments)
+    }
+    @Synchronized fun directRendered(receipt:DirectSelectionFrameReceipt):Boolean {
+        val tap=tapElapsedMs?:return false
+        if(requested.size!=1 || receipt.sourceLabel !in requested || receipt.renderedElapsedMs<tap ||
+            receipt.callbackNs<startNs)return false
+        if(directFrame==null)directFrame=receipt
+        return true
+    }
+    private var lastOutgoingNs = lastNs
+    private var viewCallbackNs: Long? = null
+    private var observed = 0L
+    private var expectedWindows: Map<Int, String>? = null
+    @Volatile var needsWindowIdentities = true
+        private set
+
+    @Synchronized fun bindWindowIdentities(windows: Map<Int, String>) {
+        if (windows.size == requested.size && windows.values.toSet() == requested && needsWindowIdentities) {
+            expectedWindows = windows
+            needsWindowIdentities = false
+            checkedScene = null
+        }
+    }
+
+    // A retained camera can still be moving before the final mapping
+    // exists. Track its real tile and source independently of the arrival
+    // receipt. Cross an epoch only after another advancing pair.
+    private class Retained(val id:Int,val label:String) {
+        var atlas:InstalledAtlasDescriptor?=null
+        var epoch=-1L
+        var pts=-1L
+        var firstNs=0L
+        var lastNs=0L
+        var advances=0L
+        var longestNs=0L
+        var segments=0
+        var confirmed=false
+        fun observe(current:InstalledAtlasDescriptor, scene:VideoScene,
+                    frame:SceneCodecTimestampCorrelation.FrameIdentity, now:Long) {
+            if (frame.ptsUs < 0L || scene.windows.none {
+                    it.id==id && current.sourceLabels.getOrNull(it.source)==label
+                }) {
+                atlas=null
+                return
+            }
+            if (atlas !== current || epoch != frame.generation || frame.ptsUs < pts) {
+                atlas=current
+                epoch=frame.generation
+                pts=frame.ptsUs
+                firstNs=now
+                confirmed=false
+                return
+            }
+            if (frame.ptsUs==pts) return
+            if (!confirmed) {
+                if (lastNs>0L) longestNs=maxOf(longestNs,firstNs-lastNs)
+                lastNs=firstNs
+                segments++
+                confirmed=true
+            }
+            longestNs=maxOf(longestNs,now-lastNs)
+            lastNs=now
+            pts=frame.ptsUs
+            advances++
+        }
+    }
+    private val retained=retainedAtTap.mapNotNull { (id,label) ->
+        if(label in requested) Retained(id,label) else null
+    }
+
+    private var checkedScene: VideoScene? = null
+    private var requestedVisible = false
+    private data class WindowFrame(val atlas: InstalledAtlasDescriptor, val epoch: Long, val ptsUs: Long, val elapsedNs: Long)
+    private var matchedWindows: Set<String> = emptySet()
+    private val windowCandidates = mutableMapOf<String, WindowFrame>()
+    private val firstAdvancingWindows = mutableMapOf<String, WindowFrame>()
+
+    @Synchronized fun uiFrame(nowNs: Long) { viewCallbackNs = nowNs }
+    fun inputFrameCommitted(nowNs:Long) { inputReceipt?.frameCommitted(nowNs) }
+
+    private var textureEvidence: Boolean? = null
+    private var firstLayoutNs: Long? = null
+    @Synchronized fun presented(
+        atlas: InstalledAtlasDescriptor?, scene: VideoScene?,
+        identity: SceneCodecTimestampCorrelation.FrameIdentity, nowNs: Long, textureSwap:Boolean = false,
+    ) {
+        if (nowNs < startNs || nowNs <= (lastNs ?: 0L) || atlas == null || scene == null ||
+            atlas.codecFormatId == null || atlas.codecFormatId != identity.formatId ||
+            atlas.generation != scene.atlasGeneration) return
+        if (textureEvidence != null && textureEvidence != textureSwap) return
+        textureEvidence = textureSwap
+        val previous = lastNs
+        if (previous != null) {
+            longestGapNs = maxOf(longestGapNs ?: 0L, nowNs - previous)
+            if (firstMovingNs == null)
+                clippedGapNs = maxOf(clippedGapNs ?: 0L, nowNs - maxOf(previous, startNs))
+        }
+        lastNs = nowNs
+        observed++
+        retained.forEach { it.observe(atlas,scene,identity,nowNs) }
+        // Qualify the sources actually included in this swap. A replacement may
+        // reuse a tile ID while its previous atlas is still moving.
+        val expected = expectedWindows
+        if (checkedAtlas !== atlas) {
+            checkedAtlas = atlas
+            checkedScene = null
+        }
+        if (checkedScene !== scene) {
+            // Removing cameras can immediately enlarge the surviving windows while the old
+            // atlas still carries now-hidden sources. Only pixels in this swap count.
+            requestedVisible = scene.windows.size == requested.size &&
+                expected != null && scene.windows.all { window ->
+                    expected[window.id]?.let { it == atlas.sourceLabels.getOrNull(window.source) } == true
+                } && scene.windows.map { it.id }.toSet().size == requested.size
+            matchedWindows = if (expected == null) emptySet() else scene.windows.mapNotNull { window ->
+                expected[window.id]?.takeIf { it == atlas.sourceLabels.getOrNull(window.source) }
+            }.toSet()
+            windowCandidates.keys.retainAll(matchedWindows)
+            checkedScene = scene
+        }
+        if (requestedVisible && firstLayoutNs == null) firstLayoutNs = nowNs
+        for (label in matchedWindows) {
+            // An earlier partial scene can contain surviving cameras.
+            // Do not let its timestamps stand in for the final atlas.
+            if (firstMovingNs != null) break
+            val confirmed=firstAdvancingWindows[label]
+            if (confirmed != null) {
+                if (confirmed.atlas === atlas && confirmed.epoch == identity.generation &&
+                    confirmed.ptsUs <= identity.ptsUs) continue
+                firstAdvancingWindows.remove(label)
+            }
+            val prior = windowCandidates[label]
+            if (prior == null || prior.atlas !== atlas || prior.epoch != identity.generation || identity.ptsUs < prior.ptsUs)
+                windowCandidates[label] = WindowFrame(atlas, identity.generation, identity.ptsUs, nowNs)
+            else if (identity.ptsUs > prior.ptsUs) firstAdvancingWindows[label] = prior
+        }
+        if (!requestedVisible) {
+            candidateAtlas = null
+            if (firstMovingNs == null) lastOutgoingNs = nowNs
+            return
+        }
+        if (candidateAtlas !== atlas || candidateEpoch != identity.generation || identity.ptsUs < candidatePtsUs) {
+            actionStages.end(PlanAActionTrace.Stage.EGL_MOTION_CONFIRMATION,PlanAActionTrace.End.MISSED)
+            actionStages.begin(PlanAActionTrace.Stage.EGL_MOTION_CONFIRMATION)
+            candidateAtlas = atlas
+            candidateEpoch = identity.generation
+            candidateNs = nowNs
+            candidateGapNs = clippedGapNs
+        } else if (identity.ptsUs > candidatePtsUs && firstMovingNs == null) {
+            actionStages.end(PlanAActionTrace.Stage.EGL_MOTION_CONFIRMATION,PlanAActionTrace.End.COMPLETE)
+            firstMovingNs = candidateNs
+            firstMovingEpoch = candidateEpoch
+            firstMovingPtsUs = candidatePtsUs
+            firstMovingAtlasGeneration = atlas.generation
+            clippedGapNs = candidateGapNs
+        }
+        candidatePtsUs = identity.ptsUs
+    }
+
+    @Synchronized fun observedMovement() = firstMovingNs != null
+
+    private companion object { val nextOwnerId=java.util.concurrent.atomic.AtomicLong() }
+
+    @Synchronized fun report(outcome: String): JSONObject {
+        if(outcome!="IN_PROGRESS") pendingCodec=null
+        if(outcome!="IN_PROGRESS")actionStages.finish(when(outcome) {
+            "MOVING_REQUESTED_ATLAS" -> PlanAActionTrace.End.COMPLETE
+            "SUPERSEDED", "LOGGING_STOPPED", "OUTPUT_CHANGED" -> PlanAActionTrace.End.CANCELLED
+            else -> PlanAActionTrace.End.MISSED
+        })
+        fun fromTap(ns: Long?): Any = ns?.let { (it - startNs) / 1_000_000.0 } ?: JSONObject.NULL
+        val direct=directFrame
+        val prepareStart=direct?.let{frame->frame.prepareDispatchNs?.takeIf{it<=frame.callbackNs}}
+        val prepareEnd=direct?.let{frame->frame.prepareReturnNs?.takeIf{
+            it<=frame.callbackNs&&prepareStart!=null&&it>=prepareStart}}
+        return JSONObject().put("id", id).put("contentId", contentId).put("tapMonotonicNs", startNs)
+            .put("requestedSources", org.json.JSONArray(requested.toList())).put("outcome", outcome)
+            .put("selectionPositionMs",selectionPositionMs ?: JSONObject.NULL)
+            .put("input",inputReceipt?.json("ACCEPTED") ?: JSONObject.NULL)
+            .put("addedSources",org.json.JSONArray(requested - retained.map { it.label }.toSet()))
+            .put("firstRollingPauseCommand", rollingPauseCause ?: JSONObject.NULL)
+            .put("firstRollingPauseCommandMs", fromTap(rollingPauseNs))
+            .put("outputCallbacksBefore",outputCallbacksBefore ?: JSONObject.NULL)
+            .put("nextUiFrameCallbackMs", fromTap(viewCallbackNs))
+            .put("lastOutgoingEglRelativeToTapMs", fromTap(lastOutgoingNs))
+            .put("firstMovingRequestedAtlasEglMs", fromTap(firstMovingNs))
+            .put("firstMatchingLayoutMs", fromTap(firstLayoutNs))
+            .put("frameEvidenceScope",when(textureEvidence) {
+                true -> "TEXTURE_VIEW_SWAP_SUBMISSION"
+                false -> "EGL_COMPOSITOR_TIMESTAMP"
+                null -> "UNVERIFIED"
+            })
+            .put("firstMovingCodecEpoch",firstMovingEpoch ?: JSONObject.NULL)
+            .put("firstMovingCodecPtsUs",firstMovingPtsUs ?: JSONObject.NULL)
+            .put("firstMovingAtlasGeneration",firstMovingAtlasGeneration ?: JSONObject.NULL)
+            .put("retainedEglByFeed",JSONObject().also { rows ->
+                retained.forEach { feed ->
+                    rows.put(feed.label,JSONObject().put("tileId",feed.id)
+                        .put("advancingPairs",feed.advances).put("confirmedSegments",feed.segments)
+                        .put("lastAdvancingMs",fromTap(feed.lastNs.takeIf { it>0L }))
+                        .put("longestObservedGapMs",if(feed.advances>0)feed.longestNs/1_000_000.0 else JSONObject.NULL))
+                }
+            })
+            .put("firstMovingFrameByFeed", JSONObject().also { receipt ->
+                firstAdvancingWindows.forEach { (label, frame) ->
+                    receipt.put(label, JSONObject().put("tapToEglMs", fromTap(frame.elapsedNs))
+                        .put("handlerToAdvancingSubmissionMs",
+                            inputReceipt?.handlerToFrameMs(frame.elapsedNs) ?: JSONObject.NULL)
+                        .put("programmePtsUs", frame.ptsUs).put("atlasGeneration", frame.atlas.generation)
+                        .put("codecEpoch",frame.epoch))
+                }
+            })
+            .put("firstRequestedDirectCodecCallbackMs",fromTap(directFrame?.callbackNs))
+            .put("firstRequestedDirectCodecRenderElapsedMs",directFrame?.renderedElapsedMs?.let{it-(tapElapsedMs?:it)}?:JSONObject.NULL)
+            .put("directOutputSurfaceGeneration",directFrame?.surfaceGeneration?:JSONObject.NULL)
+            .put("directOutputSeekSerial",directFrame?.seekSerial?:JSONObject.NULL)
+            .put("directOutputFrameSerial",directFrame?.frameSerial?:JSONObject.NULL)
+            .put("directOutputOwner",directFrame?.ownerId?:JSONObject.NULL)
+            .put("directPrepareDispatchRelativeToTapMs",fromTap(prepareStart))
+            .put("directPrepareReturnRelativeToTapMs",fromTap(prepareEnd))
+            .put("directPrepareToCodecCallbackMs",if(direct!=null&&prepareStart!=null)(direct.callbackNs-prepareStart)/1_000_000.0 else JSONObject.NULL)
+            .put("directPrepareBeforeTap",prepareStart?.let{it<startNs}?:JSONObject.NULL)
+            .put("physicalPictureVerdict","UNKNOWN")
+            .put("longestObservedEglGapMs", longestGapNs?.let { it / 1_000_000.0 } ?: JSONObject.NULL)
+            .put("longestObservedEglGapWithinInteractionMs", clippedGapNs?.let { it / 1_000_000.0 } ?: JSONObject.NULL)
+            .put("hasTapEglEdge", hasTapEdge)
+            .put("hasMovingRequestedEglEdge", firstMovingNs != null)
+            .put("qualifiedEglFrames", observed)
+            .put("eglMotionEvidence", when {
+                firstMovingNs != null -> "MATCHED_ATLAS_MOTION"
+                observed == 0L -> "NO_CORRELATED_EGL_TIMESTAMPS"
+                !requestedVisible -> "REQUESTED_ATLAS_NOT_MATCHED"
+                else -> "SECOND_ADVANCING_FRAME_MISSING"
+            })
+            .put("cameraStartupPreparation",org.json.JSONArray((0 until startupCameraGroups.length()).map { startupCameraGroups.getJSONObject(it) }))
+            .put("cameraQueue",cameraQueue ?: JSONObject.NULL)
+            .put("cameraPreparation",org.json.JSONArray((0 until cameraGroups.length()).map { cameraGroups.getJSONObject(it) }))
+            .put("warmedMetadataConsumption",warmedMetadataConsumption?:JSONObject.NULL)
+            .put("verifiedPickerOutput",pickerOutput?:JSONObject.NULL)
+            .put("pickerDelivery",pickerDelivery?:JSONObject.NULL)
+            .put("actionStages",actionStages.receipt())
+            .put("scope",when {
+                directFrame!=null -> "DIRECT_CODEC_CALLBACK_NOT_PHYSICAL"
+                textureEvidence==true -> "TEXTURE_VIEW_SWAP_SUBMISSION_NOT_PHYSICAL"
+                else -> "CLEAR_LOCAL_EGL_TIMESTAMPS_CAMERAS_BY_ATLAS_METADATA"
+            })
+    }
+}

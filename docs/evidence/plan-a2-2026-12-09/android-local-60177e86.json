@@ -1,0 +1,24 @@
+{
+  "sourceCommit": "60177e86",
+  "classes": 369,
+  "tests": 1927,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 0,
+  "executedTestcases": 1927,
+  "classDiscoveryPlaceholders": [],
+  "robolectricEnabledSdks": [
+    33,
+    34,
+    36
+  ],
+  "lint": "PASS",
+  "instrumentationCompilation": "PASS",
+  "duration": "7m28s",
+  "pythonTests": 638,
+  "pythonFailures": 0,
+  "rustTests": 172,
+  "rustFailures": 0,
+  "clippy": "PASS",
+  "physical": "PENDING"
+}

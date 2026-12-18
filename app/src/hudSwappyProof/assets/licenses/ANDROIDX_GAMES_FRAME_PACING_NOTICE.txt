@@ -1,0 +1,8 @@
+AndroidX Games Frame Pacing (Swappy)
+Maven coordinate: androidx.games:games-frame-pacing:2.1.3
+Upstream: Android Open Source Project, frameworks/opt/gamesdk
+https://android.googlesource.com/platform/frameworks/opt/gamesdk/
+https://developer.android.com/jetpack/androidx/releases/games
+Licensed under the Apache License, Version 2.0.
+This notice applies to the optional proof build only.
+Upstream copyright notices and the accompanying Apache-2.0 license apply.

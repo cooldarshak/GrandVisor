@@ -1,0 +1,47 @@
+{
+  "result": "PASS",
+  "encoder": "Kvazaar",
+  "encoder_license": "BSD-3-Clause",
+  "independent_source_encodes": true,
+  "source_picture_layout": "one 960x540 display tile (544 coded lines with conformance crop) and one independent slice per picture",
+  "motion_vector_constraint": "frametilemargin",
+  "temporal_motion_vector_prediction": "disabled",
+  "wpp": "disabled",
+  "frame_rate": 25,
+  "frame_count": 50,
+  "feeds": {
+    "feed_a.hevc": {
+      "codec_name": "hevc",
+      "profile": "Main",
+      "width": 960,
+      "height": 540,
+      "pix_fmt": "yuv420p",
+      "r_frame_rate": "25/1",
+      "nb_read_frames": "50"
+    },
+    "feed_b.hevc": {
+      "codec_name": "hevc",
+      "profile": "Main",
+      "width": 960,
+      "height": 540,
+      "pix_fmt": "yuv420p",
+      "r_frame_rate": "25/1",
+      "nb_read_frames": "50"
+    }
+  },
+  "aligned_uniform_fixture": {
+    "codec_name": "hevc",
+    "profile": "Main",
+    "width": 256,
+    "height": 128,
+    "pix_fmt": "yuv420p",
+    "r_frame_rate": "25/1",
+    "nb_read_frames": "2",
+    "sha256": "d2898f5ff4ae92d7f2a4441f704ca8b4941aec827e01c21cbc3e09fa0ab9fd2e"
+  },
+  "independent_bitstreams": {
+    "feed_a_sha256": "3df13a03f8e387f8bd9b1b988cf322dbcd56e3314452e698054480db5e1aa07c",
+    "feed_b_sha256": "602bfd925e6ce08510f360e5aefad365729cfe41f19a2342804f44cf3a249bd2"
+  },
+  "note": "The source feeds are motion-constrained at their picture/tile boundaries. Ordinary unconstrained full-picture HEVC streams are not a valid fixture for pixel-identical cell stitching because inter-picture motion vectors may reference outside the future output cell."
+}

@@ -1,0 +1,55 @@
+atlas example 2x2 -> 1x3
+atlas cases=216 improvements=6 maxSavingPct=25.0
+policy safety: selected caption missing, stale, retry, floor and null reset PASS; floorUs=19240000 highUs=25000000
+buffer feeds=4 scenario=fast speed=1.0 budget=0 meanMiB=72.32 peakMiB=76.31 stalls=0 stallMs=0 qualifiedTicks=0
+buffer feeds=4 scenario=fast speed=1.0 budget=36 meanMiB=33.05 peakMiB=40.47 stalls=0 stallMs=0 qualifiedTicks=5953
+buffer feeds=4 scenario=fast speed=1.0 budget=48 meanMiB=33.05 peakMiB=40.47 stalls=0 stallMs=0 qualifiedTicks=5953
+buffer feeds=4 scenario=fast speed=1.0 budget=55 meanMiB=33.05 peakMiB=40.47 stalls=0 stallMs=0 qualifiedTicks=5953
+buffer feeds=4 scenario=fast speed=1.5 budget=0 meanMiB=71.78 peakMiB=75.75 stalls=0 stallMs=0 qualifiedTicks=0
+buffer feeds=4 scenario=fast speed=1.5 budget=36 meanMiB=32.24 peakMiB=39.37 stalls=0 stallMs=0 qualifiedTicks=5953
+buffer feeds=4 scenario=fast speed=1.5 budget=48 meanMiB=32.24 peakMiB=39.37 stalls=0 stallMs=0 qualifiedTicks=5953
+buffer feeds=4 scenario=fast speed=1.5 budget=55 meanMiB=32.24 peakMiB=39.37 stalls=0 stallMs=0 qualifiedTicks=5953
+buffer feeds=4 scenario=variable speed=1.0 budget=0 meanMiB=70.92 peakMiB=75.47 stalls=0 stallMs=0 qualifiedTicks=0
+buffer feeds=4 scenario=variable speed=1.0 budget=36 meanMiB=31.88 peakMiB=39.58 stalls=0 stallMs=0 qualifiedTicks=5917
+buffer feeds=4 scenario=variable speed=1.0 budget=48 meanMiB=33.90 peakMiB=43.08 stalls=0 stallMs=0 qualifiedTicks=5917
+buffer feeds=4 scenario=variable speed=1.0 budget=55 meanMiB=33.90 peakMiB=43.08 stalls=0 stallMs=0 qualifiedTicks=5917
+buffer feeds=4 scenario=variable speed=1.5 budget=0 meanMiB=69.30 peakMiB=74.50 stalls=0 stallMs=0 qualifiedTicks=0
+buffer feeds=4 scenario=variable speed=1.5 budget=36 meanMiB=40.52 peakMiB=64.54 stalls=0 stallMs=0 qualifiedTicks=4013
+buffer feeds=4 scenario=variable speed=1.5 budget=48 meanMiB=40.52 peakMiB=64.54 stalls=0 stallMs=0 qualifiedTicks=4013
+buffer feeds=4 scenario=variable speed=1.5 budget=55 meanMiB=40.52 peakMiB=64.54 stalls=0 stallMs=0 qualifiedTicks=4013
+buffer feeds=4 scenario=outage speed=1.0 budget=0 meanMiB=69.99 peakMiB=75.47 stalls=0 stallMs=0 qualifiedTicks=0
+buffer feeds=4 scenario=outage speed=1.0 budget=36 meanMiB=31.39 peakMiB=57.72 stalls=0 stallMs=0 qualifiedTicks=5685
+buffer feeds=4 scenario=outage speed=1.0 budget=48 meanMiB=31.39 peakMiB=57.72 stalls=0 stallMs=0 qualifiedTicks=5685
+buffer feeds=4 scenario=outage speed=1.0 budget=55 meanMiB=31.39 peakMiB=57.72 stalls=0 stallMs=0 qualifiedTicks=5685
+buffer feeds=4 scenario=outage speed=1.5 budget=0 meanMiB=67.68 peakMiB=74.50 stalls=0 stallMs=0 qualifiedTicks=0
+buffer feeds=4 scenario=outage speed=1.5 budget=36 meanMiB=36.62 peakMiB=74.50 stalls=2 stallMs=15600 qualifiedTicks=4559
+buffer feeds=4 scenario=outage speed=1.5 budget=48 meanMiB=36.62 peakMiB=74.50 stalls=2 stallMs=15600 qualifiedTicks=4559
+buffer feeds=4 scenario=outage speed=1.5 budget=55 meanMiB=36.62 peakMiB=74.50 stalls=2 stallMs=15600 qualifiedTicks=4559
+buffer feeds=8 scenario=fast speed=1.0 budget=0 meanMiB=133.63 peakMiB=140.99 stalls=0 stallMs=0 qualifiedTicks=0
+buffer feeds=8 scenario=fast speed=1.0 budget=36 meanMiB=54.68 peakMiB=62.05 stalls=0 stallMs=0 qualifiedTicks=5953
+buffer feeds=8 scenario=fast speed=1.0 budget=48 meanMiB=54.68 peakMiB=62.05 stalls=0 stallMs=0 qualifiedTicks=5953
+buffer feeds=8 scenario=fast speed=1.0 budget=55 meanMiB=54.68 peakMiB=62.05 stalls=0 stallMs=0 qualifiedTicks=5953
+buffer feeds=8 scenario=fast speed=1.5 budget=0 meanMiB=132.62 peakMiB=139.97 stalls=0 stallMs=0 qualifiedTicks=0
+buffer feeds=8 scenario=fast speed=1.5 budget=36 meanMiB=53.70 peakMiB=61.05 stalls=0 stallMs=0 qualifiedTicks=5953
+buffer feeds=8 scenario=fast speed=1.5 budget=48 meanMiB=53.70 peakMiB=61.05 stalls=0 stallMs=0 qualifiedTicks=5953
+buffer feeds=8 scenario=fast speed=1.5 budget=55 meanMiB=53.70 peakMiB=61.05 stalls=0 stallMs=0 qualifiedTicks=5953
+buffer feeds=8 scenario=variable speed=1.0 budget=0 meanMiB=131.05 peakMiB=139.45 stalls=0 stallMs=0 qualifiedTicks=0
+buffer feeds=8 scenario=variable speed=1.0 budget=36 meanMiB=58.40 peakMiB=68.42 stalls=0 stallMs=0 qualifiedTicks=5917
+buffer feeds=8 scenario=variable speed=1.0 budget=48 meanMiB=58.40 peakMiB=68.42 stalls=0 stallMs=0 qualifiedTicks=5917
+buffer feeds=8 scenario=variable speed=1.0 budget=55 meanMiB=58.40 peakMiB=68.42 stalls=0 stallMs=0 qualifiedTicks=5917
+buffer feeds=8 scenario=variable speed=1.5 budget=0 meanMiB=128.04 peakMiB=137.66 stalls=0 stallMs=0 qualifiedTicks=0
+buffer feeds=8 scenario=variable speed=1.5 budget=36 meanMiB=74.88 peakMiB=119.26 stalls=0 stallMs=0 qualifiedTicks=4013
+buffer feeds=8 scenario=variable speed=1.5 budget=48 meanMiB=74.88 peakMiB=119.26 stalls=0 stallMs=0 qualifiedTicks=4013
+buffer feeds=8 scenario=variable speed=1.5 budget=55 meanMiB=74.88 peakMiB=119.26 stalls=0 stallMs=0 qualifiedTicks=4013
+buffer feeds=8 scenario=outage speed=1.0 budget=0 meanMiB=129.33 peakMiB=139.45 stalls=0 stallMs=0 qualifiedTicks=0
+buffer feeds=8 scenario=outage speed=1.0 budget=36 meanMiB=68.20 peakMiB=139.45 stalls=1 stallMs=5200 qualifiedTicks=4529
+buffer feeds=8 scenario=outage speed=1.0 budget=48 meanMiB=68.20 peakMiB=139.45 stalls=1 stallMs=5200 qualifiedTicks=4529
+buffer feeds=8 scenario=outage speed=1.0 budget=55 meanMiB=68.20 peakMiB=139.45 stalls=1 stallMs=5200 qualifiedTicks=4529
+buffer feeds=8 scenario=outage speed=1.5 budget=0 meanMiB=125.05 peakMiB=137.66 stalls=0 stallMs=0 qualifiedTicks=0
+buffer feeds=8 scenario=outage speed=1.5 budget=36 meanMiB=64.46 peakMiB=137.66 stalls=2 stallMs=15500 qualifiedTicks=4559
+buffer feeds=8 scenario=outage speed=1.5 budget=48 meanMiB=64.46 peakMiB=137.66 stalls=2 stallMs=15500 qualifiedTicks=4559
+buffer feeds=8 scenario=outage speed=1.5 budget=55 meanMiB=64.46 peakMiB=137.66 stalls=2 stallMs=15500 qualifiedTicks=4559
+trim feeds=4 enabled=false peakMiB=64 meanMiB=64.00 finalFreeMiB=44 allocatedCumulativeMiB=64 trimmedMiB=0 events=0
+trim feeds=4 enabled=true peakMiB=64 meanMiB=35.29 finalFreeMiB=2 allocatedCumulativeMiB=152 trimmedMiB=130 events=3
+trim feeds=8 enabled=false peakMiB=128 meanMiB=128.00 finalFreeMiB=88 allocatedCumulativeMiB=128 trimmedMiB=0 events=0
+trim feeds=8 enabled=true peakMiB=128 meanMiB=69.24 finalFreeMiB=2 allocatedCumulativeMiB=308 trimmedMiB=266 events=3

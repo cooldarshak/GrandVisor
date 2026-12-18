@@ -1,0 +1,181 @@
+package app.grandvisor.tiled
+
+import java.io.IOException
+
+/** Routes unopened segments through a stable Media3 video graph. Publication
+ * requires a submitted frame from the exact new boundary. */
+internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = System::nanoTime) {
+    data class Timing(val group:Int,val armed:Long,val claimed:Long,val opened:Long,val submitted:Long,val ptsUs:Long)
+    private var yieldedLaterLoad = false
+    private var armNs = 0L
+    private var claimNs = 0L
+    private var submissionNs = 0L
+    data class Spec<T>(val source: T, val group: Int, val startUs: Long, val endUs: Long,
+                       val retainedSlots: Set<Int>, val adaptive: Boolean = false, val internalCut: Boolean = false)
+    data class Publication<T>(val retiredSource: T?)
+
+    private var highestOpened = -1
+    private var pending: Spec<T>? = null
+    private var claimed = false
+    private var openedAtNs = 0L
+    private var firstSubmittedUs = -1L
+    private var publishedSeekFloorUs = -1L
+    @Volatile private var published: Spec<T>? = null
+    @Volatile private var retired = false
+    // Adaptive DASH chunk sources bind their own DataSource.Factory. Media3 may
+    // retain the previous factory or a partial open past a boundary claim.
+    @Volatile private var adaptiveReader: Spec<T>? = null
+
+    fun allowsLoad() = !retired
+
+    fun acceptsReader(graph: T?, source: T, group: Int? = null): Boolean {
+        if (retired) return false
+        if (graph == null) return true
+        val reader = adaptiveReader ?: return graph === source
+        return reader.source === source && (group == null || group >= reader.group)
+    }
+
+    fun checkReader(graph: T?, source: T, group: Int? = null) {
+        if (!acceptsReader(graph, source, group)) throw IOException("Obsolete archive video reader")
+    }
+
+    @Synchronized fun nextAfter(group: Int): Int? =
+        if (retired || pending != null) null else maxOf(group, highestOpened) + 1
+
+    @Synchronized fun arm(spec: Spec<T>): Boolean {
+        if (retired || pending != null || spec.source === published?.source || (!spec.adaptive && spec.group <= highestOpened) ||
+            spec.startUs <= publishedSeekFloorUs || spec.startUs >= spec.endUs || spec.retainedSlots.isEmpty()) return false
+        yieldedLaterLoad = false
+        armNs = nowNs()
+        pending = spec
+        return true
+    }
+
+    // Only Media3 knows which queued, compressed groups the renderer has
+    // already consumed. Ask it to trim the unread tail at a prepared keyframe.
+    @Synchronized fun discardFrom(): Int? =
+        pending?.takeIf { it.adaptive && !claimed }?.group
+
+    // Media3 can immediately request another load after cancellation, before
+    // reevaluating its buffered queue. Never loop cancelling that new load.
+    @Synchronized fun yieldLaterLoad(boundary: Int): Boolean {
+        if (yieldedLaterLoad || discardFrom() != boundary) return false
+        yieldedLaterLoad = true
+        return true
+    }
+
+    @Synchronized fun yieldIndexLoad(boundary: Int, index: Long, queuedWithPrefix: Boolean): Boolean =
+        queuedWithPrefix && index > boundary && yieldLaterLoad(boundary)
+
+    @Synchronized fun discardTimeUs(): Long? =
+        pending?.takeIf { it.adaptive && !claimed && it.internalCut }?.startUs
+
+    @Synchronized fun claimBoundary(group: Int, continuationUs: Long? = null): T? {
+        val change = pending ?: return null
+        if (retired || !change.adaptive || claimed || change.group != group) return null
+        if (continuationUs != change.startUs.takeIf { change.internalCut }) return null
+        claimNs = nowNs()
+        claimed = true
+        adaptiveReader = change
+        return change.source
+    }
+
+    @Synchronized fun sourceFor(group: Int): T? {
+        if (retired) throw IOException("Archive video graph retired")
+        val incumbent = published
+        // A backwards seek crossing the current mapping must reopen a complete
+        // graph, so bytes from a retired mapping can never enter this decoder.
+        if (incumbent != null && group < incumbent.group) throw IOException("Archive video group precedes installed mapping")
+        highestOpened = maxOf(highestOpened, group)
+        val route = pending
+        if (route != null && group >= route.group) {
+            if (route.adaptive && !claimed) throw IOException("Adaptive boundary requires Media3 queue claim")
+            if (!claimed) claimNs = nowNs()
+            claimed = true
+            return route.source
+        }
+        return incumbent?.source
+    }
+
+    @Synchronized fun opened(source: T, group: Int, atNs: Long) {
+        val route = pending ?: return
+        if (!retired && route.source === source && group == route.group && claimed && openedAtNs == 0L)
+            openedAtNs = atNs
+    }
+
+    @Synchronized fun submitted(ptsUs: Long, codecCallbackNs: Long): Boolean {
+        val route = pending ?: return false
+        if (retired || firstSubmittedUs >= 0 || openedAtNs <= 0 || codecCallbackNs < openedAtNs ||
+            ptsUs < route.startUs || ptsUs >= route.endUs) return false
+        submissionNs = codecCallbackNs
+        firstSubmittedUs = ptsUs
+        return true
+    }
+
+    // The claimed group and its lease survive a renderer reset. Its first
+    // swap receipt does not. Never reopen the group or affect a later owner.
+    @Synchronized fun invalidateSubmission(source: T) {
+        if (retired || pending?.source !== source || !claimed) return
+        firstSubmittedUs = -1L
+        submissionNs = 0L
+    }
+
+    @Synchronized fun timing(source: T): Timing? {
+        val frame = firstSubmission(source) ?: return null
+        if (armNs <= 0L || claimNs < armNs || openedAtNs < claimNs || submissionNs < openedAtNs) return null
+        return Timing(requireNotNull(pending).group,armNs,claimNs,openedAtNs,submissionNs,frame)
+    }
+
+    @Synchronized fun firstSubmission(source: T): Long? =
+        firstSubmittedUs.takeIf { !retired && it >= 0 && pending?.source === source }
+
+    @Synchronized fun publish(source: T): Publication<T>? {
+        val first = firstSubmission(source) ?: return null
+        val old = published?.source
+        published = pending
+        publishedSeekFloorUs = first
+        resetPending()
+        return Publication(old)
+    }
+
+    @Synchronized fun visibleOldSlots(): Set<Int>? = pending?.takeUnless { it.adaptive }?.retainedSlots
+
+    fun active(): T? = published?.source
+
+    @Synchronized fun sourceForSeekReset(targetUs: Long): T? =
+        if (retired) null else pending?.takeIf { claimed }?.source ?: published?.source?.takeIf { targetUs <= publishedSeekFloorUs }
+
+    @Synchronized fun cancelBeforeRead(source: T): Boolean {
+        if (pending?.source !== source || claimed) return false
+        resetPending()
+        return true
+    }
+
+    // After the loader has claimed a boundary, restoring the old mapping on
+    // this graph would allow new compressed bytes under old coordinates.
+    // Keep both leases for closeExcept, and reject all subsequent work.
+    @Synchronized fun rejectClaim(source: T): Boolean {
+        if (retired || !claimed || pending?.source !== source) return false
+        retired = true
+        return true
+    }
+
+    @Synchronized fun closeExcept(retained: T?): List<T> {
+        retired = true
+        val removed = listOfNotNull(published?.source, pending?.source).filter { it !== retained }
+        published = null
+        adaptiveReader = null
+        resetPending()
+        return removed
+    }
+
+    private fun resetPending() {
+        pending = null
+        claimed = false
+        armNs = 0L
+        claimNs = 0L
+        submissionNs = 0L
+        openedAtNs = 0L
+        firstSubmittedUs = -1L
+    }
+}

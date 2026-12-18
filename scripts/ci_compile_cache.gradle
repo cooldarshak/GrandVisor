@@ -1,0 +1,27 @@
+// CI only: use Gradle's input-keyed cache for compiler task outputs, not
+// tests, lint, fixture producers, signing, packaging or configuration state.
+// AGP input-keyed bytecode/dex transforms may also reuse outputs.
+gradle.settingsEvaluated { settings ->
+    def dir = System.getenv("RUNNER_TEMP")
+    if (!dir) throw new GradleException("CI cache requires RUNNER_TEMP")
+    settings.buildCache {
+        local {
+            directory = new File(dir, "pitwall-gradle-compile-cache")
+        }
+    }
+}
+gradle.allprojects { project ->
+    project.tasks.configureEach { task ->
+        def compiler = task instanceof org.gradle.api.tasks.compile.JavaCompile ||
+            (task.name.startsWith("compile") && task.name.endsWith("Kotlin") &&
+                task.class.name.contains("KotlinCompile"))
+        def androidBytecode = task.class.name.startsWith("com.android.build.gradle.") &&
+            (task.name ==~ /(?:dexBuilder|mergeExtDex|mergeLibDex|mergeProjectDex).+/ ||
+             task.name == "minifyBenchmarkWithR8")
+        task.outputs.doNotCacheIf("CI cache is compiler-only") { !(compiler || androidBytecode) }
+        if (task instanceof org.gradle.api.tasks.testing.Test ||
+            task.name.toLowerCase(java.util.Locale.ROOT).startsWith("lint")) {
+            task.outputs.upToDateWhen { false }
+        }
+    }
+}

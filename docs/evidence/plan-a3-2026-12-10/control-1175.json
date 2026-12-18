@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "source": "e787233c7acfb10af6aaa1939a6d966f5d0117ff",
+  "branchParent": "7a528a1f6da8f3018f8a2828313a4eb578e960ab",
+  "runId": 48545385681,
+  "build": 1175,
+  "artifact": "pitwall-plan-u-v-phone-candidate-NOT-RELEASE",
+  "apkSha256": "06e3676d0664cf1a5abd5a7a653dd0ec57f5eee1a38b58c48fafe2cf9667d431",
+  "apkBytes": 133772167,
+  "physicalRun": 123739097,
+  "summarySha256": "73fa0b9ef97c1b8c1940665f39aab9baf86799e7292f425d60e13c0add4304ea",
+  "physicalScope": "S22 Ultra Wi-Fi short screening only",
+  "observedArms": 44,
+  "physicalAcceptance": "UNVERIFIED",
+  "identityVerification": "Downloaded exact candidate artifact from successful CI run; SHA-256 equals phone summary. Baseline separate from parent diagnostic-only correction and Build 1174. No A3 APK yet."
+}

@@ -1,0 +1,42 @@
+package app.grandvisor
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class PickerWarmSelectionPolicyTest {
+    @Test fun sourceWarmCanSurviveOtherSelectionChangesOnlyAtExactRenditionAndReplayWindow(){
+        fun matches(selected:Boolean=true,content:Boolean=true,trial:Boolean=true,height:Int=1080,position:Long=12_500)=
+            PickerWarmSelectionPolicy.sameSourceWindow(selected,content,trial,1080,height,10_000,position)
+        assertTrue(matches())
+        assertFalse(matches(selected=false))
+        assertFalse(matches(content=false))
+        assertFalse(matches(trial=false))
+        assertFalse(matches(height=720))
+        assertFalse(matches(position=12_501))
+        assertFalse(matches(position=-1))
+    }
+
+    @Test fun progressingPairKeepsForegroundRunwayAndNeverExtendsOtherSpeeds() {
+        fun budget(delta:Long, speed:Float=1f) =
+            PickerWarmSelectionPolicy.joinBudgetMs(1000L+delta,1000L,speed,true)
+        assertEquals(0L,budget(551))
+        assertEquals(200L,budget(2500))
+        assertEquals(400L,budget(2751))
+        assertEquals(600L,budget(3100))
+        assertEquals(200L,budget(9000,2f))
+        assertEquals(200L,PickerWarmSelectionPolicy.joinBudgetMs(9000,1000,1f))
+    }
+
+    @Test fun speculativeJoinCannotUseTheAdaptiveQueueLead() {
+        fun budget(delta:Long,speed:Float=1f) =
+            PickerWarmSelectionPolicy.joinBudgetMs(1000L+delta,1000L,speed)
+        assertEquals(0L,budget(0L))
+        assertEquals(0L,budget(551L))
+        assertEquals(50L,budget(601L))
+        assertEquals(200L,budget(751L))
+        assertEquals(0L,budget(900L,2f))
+        assertEquals(200L,budget(201L,0.25f))
+        assertEquals(0L,budget(1000L,Float.NaN))
+        assertEquals(0L,budget(1000L,0f))
+    }
+}

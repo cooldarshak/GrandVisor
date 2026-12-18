@@ -1,0 +1,434 @@
+{
+  "qualification": "CONNECTOR_RETRIEVED_ORIGINAL_JOB_LOG_EXCERPTS_NOT_RUNTIME_GUEST_SEAL",
+  "run": 47094553635,
+  "schema": 1,
+  "selection": {
+    "digest": "sha256:a2ed00b567b23d89b53f3d6102826b19ae2fb3fca4f8d20bf48c8a53aed44db5",
+    "id": 15714565788,
+    "name": "plan-i-v2-selection",
+    "size_in_bytes": 12814
+  },
+  "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+  "workers": {
+    "144222363758": {
+      "artifact": {
+        "digest": "sha256:94ccd09c6c34755c82ae0d6a52919dd261ad12f9df32db4e24f4dea2625117c6",
+        "id": 15716329423,
+        "name": "plan-i-v2-worker-breadth-tv31-lowram-decision-06",
+        "size_in_bytes": 783781
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:51:48.3446751Z   api-level: 31\n2026-12-03T11:51:48.3446961Z   target: android-tv\n2026-12-03T11:51:48.3447179Z   arch: x86\n2026-12-03T11:51:48.3447381Z   profile: tv_1080p\n2026-12-03T11:51:48.3447538Z   cores: 2\n2026-12-03T11:51:48.3447684Z   ram-size: 2048M\n2026-12-03T11:51:48.3450063Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:51:48.3887388Z target: android-tv\n2026-12-03T11:53:01.1049228Z Emulator booted.\n2026-12-03T11:53:17.2921080Z START continuous-98248d1e2abc2e6f798e ['tv31-lowram', 'sd576', 50, 4] 11\n2026-12-03T12:16:05.6922306Z CONTINUOUS FAILED continuous-98248d1e2abc2e6f798e wrong focus sample identity",
+      "excerpt_sha256": "26be07559eadbe9321fca7033507d403da04ea236810b0d6b1311ca8b83e7af1",
+      "session": "continuous-98248d1e2abc2e6f798e",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "tv31-lowram-decision-06"
+    },
+    "144222363766": {
+      "artifact": {
+        "digest": "sha256:13884d5b79c3103606f7815949012d8ea41a94d9f5c72146784dd4685c284b5e",
+        "id": 15714403724,
+        "name": "plan-i-v2-worker-breadth-phone31-decision-04",
+        "size_in_bytes": 992904
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:37:05.2652817Z   api-level: 31\n2026-12-03T11:37:05.2652985Z   target: google_apis\n2026-12-03T11:37:05.2653146Z   arch: x86_64\n2026-12-03T11:37:05.2653304Z   profile: pixel_2\n2026-12-03T11:37:05.2653457Z   cores: 2\n2026-12-03T11:37:05.2653599Z   ram-size: 3072M\n2026-12-03T11:37:05.2655940Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:37:05.3100193Z target: google_apis\n2026-12-03T11:38:41.7360961Z Emulator booted.\n2026-12-03T11:38:54.5887587Z START continuous-81df2a28ccdf38a2145d ['phone31', 'sd576', 50, 4] 11\n2026-12-03T12:01:32.2270527Z CONTINUOUS FAILED continuous-81df2a28ccdf38a2145d wrong focus sample identity",
+      "excerpt_sha256": "81caeee38d2df4ffdc84b20b2603ae03a382c4aced8deb7508b8a63f0fde818b",
+      "session": "continuous-81df2a28ccdf38a2145d",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "phone31-decision-04"
+    },
+    "144222363785": {
+      "artifact": {
+        "digest": "sha256:ebcc0f96932713f3981343101709ee6a903b7679f35c16afc9b0c0ddce5b000a",
+        "id": 15715753725,
+        "name": "plan-i-v2-worker-breadth-tv31-lowram-decision-16",
+        "size_in_bytes": 554768
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:36:44.7187194Z   api-level: 31\n2026-12-03T11:36:44.7187348Z   target: android-tv\n2026-12-03T11:36:44.7187505Z   arch: x86\n2026-12-03T11:36:44.7187657Z   profile: tv_1080p\n2026-12-03T11:36:44.7187808Z   cores: 2\n2026-12-03T11:36:44.7187944Z   ram-size: 2048M\n2026-12-03T11:36:44.7190298Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:36:44.7618834Z target: android-tv\n2026-12-03T11:38:03.3804867Z Emulator booted.\n2026-12-03T11:38:27.0602096Z START continuous-0b1abc08cb9ca8cccf1b ['tv31-lowram', 'sd576', 50, 4] 11\n2026-12-03T12:01:06.1092594Z CONTINUOUS FAILED continuous-0b1abc08cb9ca8cccf1b wrong focus sample identity",
+      "excerpt_sha256": "cab57f02ff3a4d4b80801733865809506adebf002354dc4aaa20b5b99903773a",
+      "session": "continuous-0b1abc08cb9ca8cccf1b",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "tv31-lowram-decision-16"
+    },
+    "144222363790": {
+      "artifact": {
+        "digest": "sha256:eb7ddad4bc4cd937873b06ca1994016d9caf0eaf0de4869b20df731478969d0b",
+        "id": 15715604651,
+        "name": "plan-i-v2-worker-breadth-phone31-decision-22",
+        "size_in_bytes": 507100
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:37:22.8255225Z   api-level: 31\n2026-12-03T11:37:22.8255390Z   target: google_apis\n2026-12-03T11:37:22.8255551Z   arch: x86_64\n2026-12-03T11:37:22.8255714Z   profile: pixel_2\n2026-12-03T11:37:22.8255866Z   cores: 2\n2026-12-03T11:37:22.8256010Z   ram-size: 3072M\n2026-12-03T11:37:22.8258371Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:37:22.8698813Z target: google_apis\n2026-12-03T11:38:37.8867020Z Emulator booted.\n2026-12-03T11:38:53.9079344Z START continuous-5302eed8aa20609edac4 ['phone31', 'sd576', 50, 4] 11\n2026-12-03T12:01:34.9167936Z CONTINUOUS FAILED continuous-5302eed8aa20609edac4 wrong focus sample identity",
+      "excerpt_sha256": "b31ab7a7bfd4fdb6e0034072d72769db33a9cf191038752865bb30511f12e13e",
+      "session": "continuous-5302eed8aa20609edac4",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "phone31-decision-22"
+    },
+    "144222363821": {
+      "artifact": {
+        "digest": "sha256:a0c4ed4a083099964212f4140d7144a925368dd5976047c7ab7b76ff7a4e7fc9",
+        "id": 15714794536,
+        "name": "plan-i-v2-worker-breadth-tv31-lowram-decision-10",
+        "size_in_bytes": 933328
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:36:36.9240635Z   api-level: 31\n2026-12-03T11:36:36.9240854Z   target: android-tv\n2026-12-03T11:36:36.9241038Z   arch: x86\n2026-12-03T11:36:36.9241206Z   profile: tv_1080p\n2026-12-03T11:36:36.9241384Z   cores: 2\n2026-12-03T11:36:36.9241555Z   ram-size: 2048M\n2026-12-03T11:36:36.9244244Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:36:36.9727974Z target: android-tv\n2026-12-03T11:38:05.1274429Z Emulator booted.\n2026-12-03T11:38:27.9870107Z START continuous-cbf3c7ee94714c3e012f ['tv31-lowram', 'sd576', 50, 4] 11\n2026-12-03T12:01:12.1005125Z CONTINUOUS FAILED continuous-cbf3c7ee94714c3e012f wrong focus sample identity",
+      "excerpt_sha256": "ced743d5c035918bb2ef1ad621e418def2009269b1b15ffca3b742537642dae5",
+      "session": "continuous-cbf3c7ee94714c3e012f",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "tv31-lowram-decision-10"
+    },
+    "144222363837": {
+      "artifact": {
+        "digest": "sha256:ef4e11d179ee4f2eb9debb18e024540e03365cb305fd20bdec1e862430c03591",
+        "id": 15715639348,
+        "name": "plan-i-v2-worker-breadth-tv31-lowram-decision-02",
+        "size_in_bytes": 717786
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:37:04.7778125Z   api-level: 31\n2026-12-03T11:37:04.7778289Z   target: android-tv\n2026-12-03T11:37:04.7778456Z   arch: x86\n2026-12-03T11:37:04.7778620Z   profile: tv_1080p\n2026-12-03T11:37:04.7778774Z   cores: 2\n2026-12-03T11:37:04.7778921Z   ram-size: 2048M\n2026-12-03T11:37:04.7781242Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:37:04.8235085Z target: android-tv\n2026-12-03T11:38:16.3295037Z Emulator booted.\n2026-12-03T11:38:39.0395111Z START continuous-4a9c0905ed4ef79b8ef1 ['tv31-lowram', 'sd576', 50, 4] 11\n2026-12-03T12:01:25.5531688Z CONTINUOUS FAILED continuous-4a9c0905ed4ef79b8ef1 wrong focus sample identity",
+      "excerpt_sha256": "a0079c49ac6fd9d498fab51b4ed35186a2f57620834557dff738e60761f9dbb8",
+      "session": "continuous-4a9c0905ed4ef79b8ef1",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "tv31-lowram-decision-02"
+    },
+    "144222363838": {
+      "artifact": {
+        "digest": "sha256:8cd0ac68245dab2a10559edc22a0aab4a258730a56a21126e402e95a6cc6e62a",
+        "id": 15714354032,
+        "name": "plan-i-v2-worker-breadth-tv31-lowram-decision-20",
+        "size_in_bytes": 863932
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:36:45.0882944Z   api-level: 31\n2026-12-03T11:36:45.0883125Z   target: android-tv\n2026-12-03T11:36:45.0883307Z   arch: x86\n2026-12-03T11:36:45.0883469Z   profile: tv_1080p\n2026-12-03T11:36:45.0883646Z   cores: 2\n2026-12-03T11:36:45.0883804Z   ram-size: 2048M\n2026-12-03T11:36:45.0886231Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:36:45.1381595Z target: android-tv\n2026-12-03T11:38:12.5882089Z Emulator booted.\n2026-12-03T11:38:34.4324965Z START continuous-4eafdafef0bf8e5c4bf2 ['tv31-lowram', 'sd576', 50, 4] 11\n2026-12-03T12:01:21.0452481Z CONTINUOUS FAILED continuous-4eafdafef0bf8e5c4bf2 wrong focus sample identity",
+      "excerpt_sha256": "1430d066d2bb9b1c1a9a5028c345b29afdfe494df3b924413d3998383a611c8e",
+      "session": "continuous-4eafdafef0bf8e5c4bf2",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "tv31-lowram-decision-20"
+    },
+    "144222363841": {
+      "artifact": {
+        "digest": "sha256:dd89bdfaa62512bc6878b8e584f3b1ecd3b4b529ae2da1ea5cc0d77c71dfb29b",
+        "id": 15719325735,
+        "name": "plan-i-v2-worker-breadth-tv31-lowram-decision-00",
+        "size_in_bytes": 545656
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T12:01:37.1057807Z   api-level: 31\n2026-12-03T12:01:37.1057960Z   target: android-tv\n2026-12-03T12:01:37.1058108Z   arch: x86\n2026-12-03T12:01:37.1058247Z   profile: tv_1080p\n2026-12-03T12:01:37.1058392Z   cores: 2\n2026-12-03T12:01:37.1058523Z   ram-size: 2048M\n2026-12-03T12:01:37.1060634Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T12:01:37.1535051Z target: android-tv\n2026-12-03T12:02:51.6438136Z Emulator booted.\n2026-12-03T12:03:13.0575796Z START continuous-17be3c96864416ca3ab5 ['tv31-lowram', 'sd576', 50, 4] 11\n2026-12-03T12:25:53.1453507Z CONTINUOUS FAILED continuous-17be3c96864416ca3ab5 wrong focus sample identity",
+      "excerpt_sha256": "3556223fbee223d3d2508e329db8dea6303568672e52818d151ca0b62dedd8d1",
+      "session": "continuous-17be3c96864416ca3ab5",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "tv31-lowram-decision-00"
+    },
+    "144222363843": {
+      "artifact": {
+        "digest": "sha256:0262cf1ddd39df029e3ae49ea3c47647f4a41e35af66d4b47a1a981962ea8a11",
+        "id": 15713944153,
+        "name": "plan-i-v2-worker-breadth-phone31-decision-08",
+        "size_in_bytes": 689047
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:36:55.9764840Z   api-level: 31\n2026-12-03T11:36:55.9765001Z   target: google_apis\n2026-12-03T11:36:55.9765163Z   arch: x86_64\n2026-12-03T11:36:55.9765317Z   profile: pixel_2\n2026-12-03T11:36:55.9765460Z   cores: 2\n2026-12-03T11:36:55.9765594Z   ram-size: 3072M\n2026-12-03T11:36:55.9767846Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:36:56.0213638Z target: google_apis\n2026-12-03T11:38:12.0215993Z Emulator booted.\n2026-12-03T11:38:24.8223099Z START continuous-22701deeb4321f50076d ['phone31', 'sd576', 50, 4] 11\n2026-12-03T12:01:12.0170969Z CONTINUOUS FAILED continuous-22701deeb4321f50076d wrong focus sample identity",
+      "excerpt_sha256": "2892a7069dcc758cab141362b88965890fba1317d23adb5b19ec2364ff3b547b",
+      "session": "continuous-22701deeb4321f50076d",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "phone31-decision-08"
+    },
+    "144222363846": {
+      "artifact": {
+        "digest": "sha256:2afa78ff17834da09be8b80e335f22a23348549a45d8b9f59a3d4f191ef6c65e",
+        "id": 15718355824,
+        "name": "plan-i-v2-worker-breadth-tv31-lowram-decision-12",
+        "size_in_bytes": 631373
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T12:01:32.6546138Z   api-level: 31\n2026-12-03T12:01:32.6546259Z   target: android-tv\n2026-12-03T12:01:32.6546381Z   arch: x86\n2026-12-03T12:01:32.6546493Z   profile: tv_1080p\n2026-12-03T12:01:32.6546615Z   cores: 2\n2026-12-03T12:01:32.6546724Z   ram-size: 2048M\n2026-12-03T12:01:32.6548423Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T12:01:32.6984243Z target: android-tv\n2026-12-03T12:02:54.7477012Z Emulator booted.\n2026-12-03T12:03:13.7701208Z START continuous-b84b06358d0a1c431d31 ['tv31-lowram', 'sd576', 50, 4] 11\n2026-12-03T12:25:50.2105958Z CONTINUOUS FAILED continuous-b84b06358d0a1c431d31 wrong focus sample identity",
+      "excerpt_sha256": "665074cac755a4bd49c267d386e9fe5d5bccc0a83a2a9e8d7979ad5987641d02",
+      "session": "continuous-b84b06358d0a1c431d31",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "tv31-lowram-decision-12"
+    },
+    "144222363854": {
+      "artifact": {
+        "digest": "sha256:f82863420b9190acaa06fb9b919857a9807d1e6fa5958c809cffa54b8741d0ba",
+        "id": 15714758454,
+        "name": "plan-i-v2-worker-breadth-phone31-decision-15",
+        "size_in_bytes": 617229
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:36:42.3063652Z   api-level: 31\n2026-12-03T11:36:42.3063873Z   target: google_apis\n2026-12-03T11:36:42.3064090Z   arch: x86_64\n2026-12-03T11:36:42.3064294Z   profile: pixel_2\n2026-12-03T11:36:42.3064495Z   cores: 2\n2026-12-03T11:36:42.3064680Z   ram-size: 3072M\n2026-12-03T11:36:42.3067754Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:36:42.3673495Z target: google_apis\n2026-12-03T11:38:07.5685929Z Emulator booted.\n2026-12-03T11:38:25.0144478Z START continuous-f3f8582075af16a35752 ['phone31', 'sd576', 50, 4] 11\n2026-12-03T12:01:09.2569049Z CONTINUOUS FAILED continuous-f3f8582075af16a35752 wrong focus sample identity",
+      "excerpt_sha256": "15e22983cc4785e28665cb45d6c43a6e8c59de98d2d2909cdacec61f08e71642",
+      "session": "continuous-f3f8582075af16a35752",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "phone31-decision-15"
+    },
+    "144222363858": {
+      "artifact": {
+        "digest": "sha256:c2cf5b98d52a25acb6f74ebabb15c7d70836ecd4cb61ee5b439df830800c567a",
+        "id": 15715743809,
+        "name": "plan-i-v2-worker-breadth-phone31-decision-01",
+        "size_in_bytes": 792976
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:36:46.8405319Z   api-level: 31\n2026-12-03T11:36:46.8405504Z   target: google_apis\n2026-12-03T11:36:46.8405688Z   arch: x86_64\n2026-12-03T11:36:46.8405875Z   profile: pixel_2\n2026-12-03T11:36:46.8406050Z   cores: 2\n2026-12-03T11:36:46.8406214Z   ram-size: 3072M\n2026-12-03T11:36:46.8408729Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:36:46.8914519Z target: google_apis\n2026-12-03T11:38:31.2263523Z Emulator booted.\n2026-12-03T11:38:44.7653247Z START continuous-0398190bef5f569426bf ['phone31', 'sd576', 50, 4] 11\n2026-12-03T12:01:27.6646152Z CONTINUOUS FAILED continuous-0398190bef5f569426bf wrong focus sample identity",
+      "excerpt_sha256": "af55abe2004d37489b08ad7269ea8019d6945e148fbfc9d0310812667926a215",
+      "session": "continuous-0398190bef5f569426bf",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "phone31-decision-01"
+    },
+    "144222363859": {
+      "artifact": {
+        "digest": "sha256:0faede6337540d1ee58414e4aeb20d665a9cbbe975ae1dbcc80c56702389f293",
+        "id": 15714894447,
+        "name": "plan-i-v2-worker-breadth-phone31-decision-05",
+        "size_in_bytes": 723083
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:36:45.7781058Z   api-level: 31\n2026-12-03T11:36:45.7781270Z   target: google_apis\n2026-12-03T11:36:45.7781487Z   arch: x86_64\n2026-12-03T11:36:45.7781691Z   profile: pixel_2\n2026-12-03T11:36:45.7781899Z   cores: 2\n2026-12-03T11:36:45.7782091Z   ram-size: 3072M\n2026-12-03T11:36:45.7785056Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:36:45.8353888Z target: google_apis\n2026-12-03T11:38:16.0613595Z Emulator booted.\n2026-12-03T11:38:37.6069646Z START continuous-f82a8450ba2cdab0d11e ['phone31', 'sd576', 50, 4] 11\n2026-12-03T12:01:38.0639579Z CONTINUOUS FAILED continuous-f82a8450ba2cdab0d11e wrong focus sample identity",
+      "excerpt_sha256": "f7580b0a1cbc942a2884487dabb0e016593f60c69b99f324a84e93f944936fbc",
+      "session": "continuous-f82a8450ba2cdab0d11e",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "phone31-decision-05"
+    },
+    "144222363863": {
+      "artifact": {
+        "digest": "sha256:12fa09f5d98f4635294193de9105c986c0cb7c24ee25618c46364bc8e00b3d28",
+        "id": 15716379246,
+        "name": "plan-i-v2-worker-breadth-phone31-decision-17",
+        "size_in_bytes": 870490
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T12:01:26.2609153Z   api-level: 31\n2026-12-03T12:01:26.2609277Z   target: google_apis\n2026-12-03T12:01:26.2609398Z   arch: x86_64\n2026-12-03T12:01:26.2609514Z   profile: pixel_2\n2026-12-03T12:01:26.2609630Z   cores: 2\n2026-12-03T12:01:26.2609737Z   ram-size: 3072M\n2026-12-03T12:01:26.2611640Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T12:01:26.3013024Z target: google_apis\n2026-12-03T12:02:47.8994027Z Emulator booted.\n2026-12-03T12:03:00.0585697Z START continuous-b751cf6a5195fe6b5f67 ['phone31', 'sd576', 50, 4] 11\n2026-12-03T12:25:39.8135943Z CONTINUOUS FAILED continuous-b751cf6a5195fe6b5f67 wrong focus sample identity",
+      "excerpt_sha256": "6aefe302d8702668a44f6620f1db71eb583be85f3089bda06014783b21f337f1",
+      "session": "continuous-b751cf6a5195fe6b5f67",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "phone31-decision-17"
+    },
+    "144222363867": {
+      "artifact": {
+        "digest": "sha256:d2d5b9d53a4ef391f3fbe2c1f16ef1fd7c51bc5579ced1a04740279ef9d00e77",
+        "id": 15714834588,
+        "name": "plan-i-v2-worker-breadth-phone31-decision-11",
+        "size_in_bytes": 577280
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:36:38.8462174Z   api-level: 31\n2026-12-03T11:36:38.8462294Z   target: google_apis\n2026-12-03T11:36:38.8462415Z   arch: x86_64\n2026-12-03T11:36:38.8462532Z   profile: pixel_2\n2026-12-03T11:36:38.8462645Z   cores: 2\n2026-12-03T11:36:38.8462754Z   ram-size: 3072M\n2026-12-03T11:36:38.8464421Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:36:38.8881634Z target: google_apis\n2026-12-03T11:38:20.6895766Z Emulator booted.\n2026-12-03T11:38:32.9572362Z START continuous-5c18acb2c885411f4049 ['phone31', 'sd576', 50, 4] 11\n2026-12-03T12:01:06.5419390Z CONTINUOUS FAILED continuous-5c18acb2c885411f4049 wrong focus sample identity",
+      "excerpt_sha256": "5d9a3a3c60d955aa32f54ddf2af61fbe964f860173f79016a7d857ddfef639a0",
+      "session": "continuous-5c18acb2c885411f4049",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "phone31-decision-11"
+    },
+    "144222363883": {
+      "artifact": {
+        "digest": "sha256:7246322e4f878abd14ec1b1fea489bbe53d0400d507d83219d79aa955a29890f",
+        "id": 15715698838,
+        "name": "plan-i-v2-worker-breadth-phone31-decision-09",
+        "size_in_bytes": 563225
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:36:47.1799345Z   api-level: 31\n2026-12-03T11:36:47.1799536Z   target: google_apis\n2026-12-03T11:36:47.1799729Z   arch: x86_64\n2026-12-03T11:36:47.1799907Z   profile: pixel_2\n2026-12-03T11:36:47.1800082Z   cores: 2\n2026-12-03T11:36:47.1800242Z   ram-size: 3072M\n2026-12-03T11:36:47.1802694Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:36:47.2298285Z target: google_apis\n2026-12-03T11:38:20.6209053Z Emulator booted.\n2026-12-03T11:38:34.4217896Z START continuous-304d6153019abaad951a ['phone31', 'sd576', 50, 4] 11\n2026-12-03T12:01:15.5057654Z CONTINUOUS FAILED continuous-304d6153019abaad951a wrong focus sample identity",
+      "excerpt_sha256": "4477254beae0f780e51818706d14bfd6a75233c4b5832d796d3269a4596fb9cc",
+      "session": "continuous-304d6153019abaad951a",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "phone31-decision-09"
+    },
+    "144222363908": {
+      "artifact": {
+        "digest": "sha256:a9230b947483e271e73e9f195becce1d1b21854c385b578d6d7c07f64f277132",
+        "id": 15714593604,
+        "name": "plan-i-v2-worker-breadth-phone31-decision-14",
+        "size_in_bytes": 563539
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:37:05.0847622Z   api-level: 31\n2026-12-03T11:37:05.0847793Z   target: google_apis\n2026-12-03T11:37:05.0847957Z   arch: x86_64\n2026-12-03T11:37:05.0848113Z   profile: pixel_2\n2026-12-03T11:37:05.0848266Z   cores: 2\n2026-12-03T11:37:05.0848639Z   ram-size: 3072M\n2026-12-03T11:37:05.0850975Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:37:05.1315940Z target: google_apis\n2026-12-03T11:38:42.2784977Z Emulator booted.\n2026-12-03T11:38:57.5724748Z START continuous-34569ac1a0c5d24f94b4 ['phone31', 'sd576', 50, 4] 11\n2026-12-03T12:01:35.1616393Z CONTINUOUS FAILED continuous-34569ac1a0c5d24f94b4 wrong focus sample identity",
+      "excerpt_sha256": "398e7dd65ce30a5279b9526521b2dd456a7b0073bfe6067fc40fde944be9dfa5",
+      "session": "continuous-34569ac1a0c5d24f94b4",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "phone31-decision-14"
+    },
+    "144222363913": {
+      "artifact": {
+        "digest": "sha256:66f6927eb3818ed911a36906b0b83b283e7baedad2d51665e00d1578c00cbcdd",
+        "id": 15714709830,
+        "name": "plan-i-v2-worker-breadth-tv31-lowram-decision-21",
+        "size_in_bytes": 819977
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:36:43.9852058Z   api-level: 31\n2026-12-03T11:36:43.9852185Z   target: android-tv\n2026-12-03T11:36:43.9852311Z   arch: x86\n2026-12-03T11:36:43.9852430Z   profile: tv_1080p\n2026-12-03T11:36:43.9852708Z   cores: 2\n2026-12-03T11:36:43.9852821Z   ram-size: 2048M\n2026-12-03T11:36:43.9854591Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:36:44.0343286Z target: android-tv\n2026-12-03T11:38:05.9774714Z Emulator booted.\n2026-12-03T11:38:25.1212357Z START continuous-57c75908abd5e7edd605 ['tv31-lowram', 'sd576', 50, 4] 11\n2026-12-03T12:01:06.8475741Z CONTINUOUS FAILED continuous-57c75908abd5e7edd605 wrong focus sample identity",
+      "excerpt_sha256": "ab2e3293e64bdee1ad5dff238c0f2cb62ca0346ea1a1f2866ab75e8d68041852",
+      "session": "continuous-57c75908abd5e7edd605",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "tv31-lowram-decision-21"
+    },
+    "144222363916": {
+      "artifact": {
+        "digest": "sha256:19f969a0df814a69ac1f2bdfe2f6a2ac956577802c4de458c4223c4435dc395f",
+        "id": 15715529826,
+        "name": "plan-i-v2-worker-breadth-tv31-lowram-decision-19",
+        "size_in_bytes": 721161
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:36:46.2632545Z   api-level: 31\n2026-12-03T11:36:46.2632711Z   target: android-tv\n2026-12-03T11:36:46.2632870Z   arch: x86\n2026-12-03T11:36:46.2633022Z   profile: tv_1080p\n2026-12-03T11:36:46.2633175Z   cores: 2\n2026-12-03T11:36:46.2633324Z   ram-size: 2048M\n2026-12-03T11:36:46.2635620Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:36:46.3076015Z target: android-tv\n2026-12-03T11:38:00.3774714Z Emulator booted.\n2026-12-03T11:38:25.0773897Z START continuous-0720b00532fd078714d6 ['tv31-lowram', 'sd576', 50, 4] 11\n2026-12-03T12:01:09.9372948Z CONTINUOUS FAILED continuous-0720b00532fd078714d6 wrong focus sample identity",
+      "excerpt_sha256": "2e70c02bb3ba022891e6440c498872e40e42fa5cd83285a66cecb5dab6242c65",
+      "session": "continuous-0720b00532fd078714d6",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "tv31-lowram-decision-19"
+    },
+    "144222363922": {
+      "artifact": {
+        "digest": "sha256:8fb620580d6bcdd6c72a6680127fbfe205ef38613d0ee6260da5ef4c736af727",
+        "id": 15714898398,
+        "name": "plan-i-v2-worker-breadth-tv31-lowram-decision-18",
+        "size_in_bytes": 522095
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:36:46.3609633Z   api-level: 31\n2026-12-03T11:36:46.3609803Z   target: android-tv\n2026-12-03T11:36:46.3609961Z   arch: x86\n2026-12-03T11:36:46.3610100Z   profile: tv_1080p\n2026-12-03T11:36:46.3610253Z   cores: 2\n2026-12-03T11:36:46.3610388Z   ram-size: 2048M\n2026-12-03T11:36:46.3612500Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:36:46.4058162Z target: android-tv\n2026-12-03T11:37:59.4798918Z Emulator booted.\n2026-12-03T11:38:21.7881726Z START continuous-20e1afa5932d3cc8a32a ['tv31-lowram', 'sd576', 50, 4] 11\n2026-12-03T12:01:01.1480130Z CONTINUOUS FAILED continuous-20e1afa5932d3cc8a32a wrong focus sample identity",
+      "excerpt_sha256": "521ed945cdd9bea93714af2a2ce496d73b5a00c1da3ed9e6147bcec3aa027254",
+      "session": "continuous-20e1afa5932d3cc8a32a",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "tv31-lowram-decision-18"
+    },
+    "144222363925": {
+      "artifact": {
+        "digest": "sha256:fbf4ebab81e30e36e09222baf8476b6854b703d34fc0425390fc46c1ce90fcdf",
+        "id": 15716057558,
+        "name": "plan-i-v2-worker-breadth-tv31-lowram-decision-07",
+        "size_in_bytes": 654024
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:51:28.7364784Z   api-level: 31\n2026-12-03T11:51:28.7364969Z   target: android-tv\n2026-12-03T11:51:28.7365145Z   arch: x86\n2026-12-03T11:51:28.7365313Z   profile: tv_1080p\n2026-12-03T11:51:28.7365489Z   cores: 2\n2026-12-03T11:51:28.7365648Z   ram-size: 2048M\n2026-12-03T11:51:28.7368153Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:51:28.7854940Z target: android-tv\n2026-12-03T11:52:55.6724322Z Emulator booted.\n2026-12-03T11:53:18.4605616Z START continuous-9e85e9fcc9532f698282 ['tv31-lowram', 'sd576', 50, 4] 11\n2026-12-03T12:16:02.7245048Z CONTINUOUS FAILED continuous-9e85e9fcc9532f698282 wrong focus sample identity",
+      "excerpt_sha256": "b31e61edb35644e59f5f9eeb4f08d5bd78a815abbf9f7155dc584136c28964a5",
+      "session": "continuous-9e85e9fcc9532f698282",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "tv31-lowram-decision-07"
+    },
+    "144222363932": {
+      "artifact": {
+        "digest": "sha256:8510b963be7e7c0396183d80a58243cac05aa7b28ad0c05f170ae76268b548b9",
+        "id": 15717826500,
+        "name": "plan-i-v2-worker-breadth-phone31-decision-24",
+        "size_in_bytes": 362355
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T12:01:39.1139960Z   api-level: 31\n2026-12-03T12:01:39.1140150Z   target: google_apis\n2026-12-03T12:01:39.1140335Z   arch: x86_64\n2026-12-03T12:01:39.1140510Z   profile: pixel_2\n2026-12-03T12:01:39.1140686Z   cores: 2\n2026-12-03T12:01:39.1141099Z   ram-size: 3072M\n2026-12-03T12:01:39.1143594Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T12:01:39.1665954Z target: google_apis\n2026-12-03T12:03:15.9282880Z Emulator booted.\n2026-12-03T12:03:30.4523546Z START continuous-4a8a0e7465c6878b308d ['phone31', 'sd576', 50, 4] 7\n2026-12-03T12:18:00.5451850Z CONTINUOUS FAILED continuous-4a8a0e7465c6878b308d wrong focus sample identity",
+      "excerpt_sha256": "4f720f5a06928986245c65365f261ba2f810ad5142e85e863c05c2cce5366b6e",
+      "session": "continuous-4a8a0e7465c6878b308d",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "phone31-decision-24"
+    },
+    "144222363944": {
+      "artifact": {
+        "digest": "sha256:bd73e66d0535d5ad83693c0026590bfe1a0ca5764957189372f49714c2f23d4e",
+        "id": 15717571389,
+        "name": "plan-i-v2-worker-breadth-phone31-decision-23",
+        "size_in_bytes": 834736
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:51:08.0995335Z   api-level: 31\n2026-12-03T11:51:08.0995514Z   target: google_apis\n2026-12-03T11:51:08.0995701Z   arch: x86_64\n2026-12-03T11:51:08.0995874Z   profile: pixel_2\n2026-12-03T11:51:08.0996054Z   cores: 2\n2026-12-03T11:51:08.0996175Z   ram-size: 3072M\n2026-12-03T11:51:08.0998450Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:51:08.1425207Z target: google_apis\n2026-12-03T11:52:30.5181037Z Emulator booted.\n2026-12-03T11:52:40.5702281Z START continuous-55d3e1eeb3b205ad61b1 ['phone31', 'sd576', 50, 4] 11\n2026-12-03T12:15:19.7174260Z CONTINUOUS FAILED continuous-55d3e1eeb3b205ad61b1 wrong focus sample identity",
+      "excerpt_sha256": "092970ddf77735d21213695e89b81cd5eb18f9c6a2425eb09b92406d8c787c35",
+      "session": "continuous-55d3e1eeb3b205ad61b1",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "phone31-decision-23"
+    },
+    "144222363953": {
+      "artifact": {
+        "digest": "sha256:a939d6e1331da0a3bf45ac2f2995dbdb3154703ae13718ae65de6c6e61bc0452",
+        "id": 15719720396,
+        "name": "plan-i-v2-worker-breadth-phone31-decision-03",
+        "size_in_bytes": 858092
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T12:01:46.3658971Z   api-level: 31\n2026-12-03T12:01:46.3659161Z   target: google_apis\n2026-12-03T12:01:46.3659462Z   arch: x86_64\n2026-12-03T12:01:46.3659652Z   profile: pixel_2\n2026-12-03T12:01:46.3659844Z   cores: 2\n2026-12-03T12:01:46.3660018Z   ram-size: 3072M\n2026-12-03T12:01:46.3662605Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T12:01:46.4142958Z target: google_apis\n2026-12-03T12:03:22.7596051Z Emulator booted.\n2026-12-03T12:03:39.2634095Z START continuous-835b37f9840573d3cc76 ['phone31', 'sd576', 50, 4] 11\n2026-12-03T12:26:23.1651033Z CONTINUOUS FAILED continuous-835b37f9840573d3cc76 wrong focus sample identity",
+      "excerpt_sha256": "9697a90c21eaa770c04aec1e933af864fe1a94935ebc5b5afe0edb6544818aed",
+      "session": "continuous-835b37f9840573d3cc76",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "phone31-decision-03"
+    },
+    "144222363957": {
+      "artifact": {
+        "digest": "sha256:eb4a0bf0d001c82a22f293381bab4c2cd44b2765cb5197bf196b49d0e20e7a8c",
+        "id": 15717156280,
+        "name": "plan-i-v2-worker-breadth-tv31-lowram-decision-25",
+        "size_in_bytes": 328963
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T12:01:49.5234346Z   api-level: 31\n2026-12-03T12:01:49.5234513Z   target: android-tv\n2026-12-03T12:01:49.5234667Z   arch: x86\n2026-12-03T12:01:49.5234814Z   profile: tv_1080p\n2026-12-03T12:01:49.5234964Z   cores: 2\n2026-12-03T12:01:49.5235107Z   ram-size: 2048M\n2026-12-03T12:01:49.5237336Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T12:01:49.5691315Z target: android-tv\n2026-12-03T12:03:06.0685065Z Emulator booted.\n2026-12-03T12:03:28.6844999Z START continuous-96be75cd462d4158c4a9 ['tv31-lowram', 'sd576', 50, 4] 7\n2026-12-03T12:17:55.5574279Z CONTINUOUS FAILED continuous-96be75cd462d4158c4a9 wrong focus sample identity",
+      "excerpt_sha256": "59980d36c443ffc9670c023d072ed963a15989b290e1eaf1f42c4d983832a40a",
+      "session": "continuous-96be75cd462d4158c4a9",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "tv31-lowram-decision-25"
+    },
+    "144222363969": {
+      "artifact": {
+        "digest": "sha256:4caf320757131aa17f4ab0dba33852debdaaa607a3a56c6edda85cbb6f319647",
+        "id": 15714602269,
+        "name": "plan-i-v2-worker-breadth-tv31-lowram-decision-29",
+        "size_in_bytes": 406716
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:36:40.9240008Z   api-level: 31\n2026-12-03T11:36:40.9240246Z   target: android-tv\n2026-12-03T11:36:40.9240472Z   arch: x86\n2026-12-03T11:36:40.9240684Z   profile: tv_1080p\n2026-12-03T11:36:40.9240914Z   cores: 2\n2026-12-03T11:36:40.9241124Z   ram-size: 2048M\n2026-12-03T11:36:40.9244599Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:36:40.9859124Z target: android-tv\n2026-12-03T11:38:01.9959599Z Emulator booted.\n2026-12-03T11:38:29.6122216Z START continuous-b2184f0f135d0ea89a6c ['tv31-lowram', 'sd576', 50, 4] 6\n2026-12-03T11:51:00.2747353Z CONTINUOUS FAILED continuous-b2184f0f135d0ea89a6c wrong focus sample identity",
+      "excerpt_sha256": "c400fbcd1a7a84da8a0ca53dfdb03d3a4d3b04212424921c857282bedcdc64d4",
+      "session": "continuous-b2184f0f135d0ea89a6c",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "tv31-lowram-decision-29"
+    },
+    "144222363992": {
+      "artifact": {
+        "digest": "sha256:9611e3a69d78eb804f008886b734dc67a5c95e4784c6a9bec721b0b47e60ee35",
+        "id": 15714668045,
+        "name": "plan-i-v2-worker-breadth-phone31-decision-27",
+        "size_in_bytes": 342701
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:36:40.8001087Z   api-level: 31\n2026-12-03T11:36:40.8001313Z   target: google_apis\n2026-12-03T11:36:40.8001537Z   arch: x86_64\n2026-12-03T11:36:40.8001758Z   profile: pixel_2\n2026-12-03T11:36:40.8001966Z   cores: 2\n2026-12-03T11:36:40.8002164Z   ram-size: 3072M\n2026-12-03T11:36:40.8005279Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:36:40.8604626Z target: google_apis\n2026-12-03T11:38:00.9529927Z Emulator booted.\n2026-12-03T11:38:16.7805573Z START continuous-13e8d48961f79cf90c5a ['phone31', 'sd576', 50, 4] 6\n2026-12-03T11:50:44.4358103Z CONTINUOUS FAILED continuous-13e8d48961f79cf90c5a wrong focus sample identity",
+      "excerpt_sha256": "37d0b88b512480ee2622ee5327bf867ca1f30aebd48d3d9ec2552829cd42ff07",
+      "session": "continuous-13e8d48961f79cf90c5a",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "phone31-decision-27"
+    },
+    "144222363994": {
+      "artifact": {
+        "digest": "sha256:f52ac128bb866deadf916b29cade8de06b64a00487639a355cc1bda84114a508",
+        "id": 15715704046,
+        "name": "plan-i-v2-worker-breadth-tv31-lowram-decision-13",
+        "size_in_bytes": 806458
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:37:04.5753247Z   api-level: 31\n2026-12-03T11:37:04.5753416Z   target: android-tv\n2026-12-03T11:37:04.5753572Z   arch: x86\n2026-12-03T11:37:04.5753723Z   profile: tv_1080p\n2026-12-03T11:37:04.5753873Z   cores: 2\n2026-12-03T11:37:04.5754016Z   ram-size: 2048M\n2026-12-03T11:37:04.5756244Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:37:04.6210703Z target: android-tv\n2026-12-03T11:38:17.2987928Z Emulator booted.\n2026-12-03T11:38:35.9602291Z START continuous-f5a7846b3273f760770b ['tv31-lowram', 'sd576', 50, 4] 11\n2026-12-03T12:01:22.6441577Z CONTINUOUS FAILED continuous-f5a7846b3273f760770b wrong focus sample identity",
+      "excerpt_sha256": "8f77285200774a8821ef8246eddf7269b2036801fc58cb836da0887cad79cc0e",
+      "session": "continuous-f5a7846b3273f760770b",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "tv31-lowram-decision-13"
+    },
+    "144222364129": {
+      "artifact": {
+        "digest": "sha256:ab77a8e3743178d2912bf8299d91817b29cd661975844f668a1b686f6728ad17",
+        "id": 15717192628,
+        "name": "plan-i-v2-worker-breadth-phone31-decision-26",
+        "size_in_bytes": 522675
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T12:02:06.2178709Z   api-level: 31\n2026-12-03T12:02:06.2178872Z   target: google_apis\n2026-12-03T12:02:06.2179024Z   arch: x86_64\n2026-12-03T12:02:06.2179181Z   profile: pixel_2\n2026-12-03T12:02:06.2179323Z   cores: 2\n2026-12-03T12:02:06.2179468Z   ram-size: 3072M\n2026-12-03T12:02:06.2181674Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T12:02:06.2635033Z target: google_apis\n2026-12-03T12:03:40.2339210Z Emulator booted.\n2026-12-03T12:03:55.0814790Z START continuous-4e4670c8a55ec26d7934 ['phone31', 'sd576', 50, 4] 6\n2026-12-03T12:16:21.4013171Z CONTINUOUS FAILED continuous-4e4670c8a55ec26d7934 wrong focus sample identity",
+      "excerpt_sha256": "9a78297856192874b6235bc85b346c8c80ce96bd7af75cee652b21de2c220968",
+      "session": "continuous-4e4670c8a55ec26d7934",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "phone31-decision-26"
+    },
+    "144222364253": {
+      "artifact": {
+        "digest": "sha256:aaf1747577a3656457a7dab878c0a5bd44dc92df25f209486f322c59681647e7",
+        "id": 15714257651,
+        "name": "plan-i-v2-worker-breadth-tv31-lowram-decision-28",
+        "size_in_bytes": 490256
+      },
+      "attempt": 1,
+      "excerpt": "2026-12-03T11:36:40.1871398Z   api-level: 31\n2026-12-03T11:36:40.1871626Z   target: android-tv\n2026-12-03T11:36:40.1871853Z   arch: x86\n2026-12-03T11:36:40.1872061Z   profile: tv_1080p\n2026-12-03T11:36:40.1872286Z   cores: 2\n2026-12-03T11:36:40.1872484Z   ram-size: 2048M\n2026-12-03T11:36:40.1875648Z   script: bash scripts/run_plan_i_worker.sh \"campaign-tranche\" \"$RUNNER_TEMP/plan-i-selection/selection.json\" \"$PLAN_JOB\" breadth \"$RUNNER_TEMP/plan-i-raw\" \"e9067408c9ead367da1d2b1702cac7cfa77fa445\" \"$RUNNER_TEMP/g0-stage/g0-stage.gpg\"\n2026-12-03T11:36:40.2479605Z target: android-tv\n2026-12-03T11:37:53.9489933Z Emulator booted.\n2026-12-03T11:38:21.3021220Z START continuous-4687e110fb750dc72bf1 ['tv31-lowram', 'sd576', 50, 4] 6\n2026-12-03T11:50:54.6181030Z CONTINUOUS FAILED continuous-4687e110fb750dc72bf1 wrong focus sample identity",
+      "excerpt_sha256": "a89143d5824d8685711d2d5a8e9d7baa35603bff8c50b800885207525ae23c29",
+      "session": "continuous-4687e110fb750dc72bf1",
+      "source": "e9067408c9ead367da1d2b1702cac7cfa77fa445",
+      "worker": "tv31-lowram-decision-28"
+    }
+  }
+}

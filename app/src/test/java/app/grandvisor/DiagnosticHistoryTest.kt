@@ -1,0 +1,93 @@
+package app.grandvisor
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DiagnosticHistoryTest {
+    @Test
+    fun summarizesOneSurfaceWithoutDroppingOtherErrors() {
+        val history = DiagnosticHistory()
+        val first = "11-18 E BufferQueueProducer: [surface A] dequeueBuffer: waitForFreeSlotThenRelock: timeout count=20"
+        val repeat = first.replace("count=20", "count=21")
+        val second = first.replace("surface A", "surface B")
+        assertEquals(first, history.accept(first))
+        assertNull(history.accept(repeat))
+        assertEquals(second, history.accept(second))
+        assertEquals("E BufferQueueProducer: abandoned", history.accept("E BufferQueueProducer: abandoned"))
+        assertEquals(listOf("BUFFER_QUEUE_TIMEOUT repeats=1 last=$repeat"), history.drain())
+        assertEquals(repeat, history.accept(repeat))
+    }
+
+    @Test
+    fun retainsRepresentativeAndroid16FrameRateWarningAndCountsEveryRepeat() {
+        val history = DiagnosticHistory()
+        val line = "11-23 I View    : setRequestedFrameRate frameRate=NaN, caller=androidx.compose.ui.platform.Api35Impl.setRequestedFrameRate"
+        val next = line.replace("11-23", "11-24")
+        val protected = "I GrandVisorSingleDecoder: PROTECTED_CMAF_SEGMENT feeds=6"
+        assertEquals(line, history.accept(line))
+        assertNull(history.accept(next))
+        assertNull(history.accept(next))
+        assertEquals(protected, history.accept(protected))
+        assertEquals(listOf("PLATFORM_FRAME_RATE_NAN repeats=2 last=$next"), history.drain())
+        assertEquals(line, history.accept(line))
+        history.clear()
+        assertEquals(line, history.accept(line))
+        assertEquals(emptyList<String>(), history.drain())
+    }
+
+    @Test
+    fun carriesGraphicsLifetimeAndCastRoleAcrossRotation() {
+        val history = DiagnosticHistory()
+        val graphics = "I PitwallGraphics: GRAPHICS_OWNER_EVENT owner=7 event=CREATE"
+        val cast = "I PitwallCast: CAST_SENDER_MODE mode=BAKED_PRODUCER"
+        history.retain(graphics)
+        history.retain(cast)
+        assertEquals(listOf(graphics, cast), history.context())
+    }
+
+    @Test
+    fun carriesTheReplayStartAcrossLogRotation() {
+        val history = DiagnosticHistory()
+        val start = "I GrandVisorTiming: Starting timing load for content=42 trace=100"
+        history.retain(start)
+        repeat(130) { history.retain("I GrandVisorTiming: stage $it trace=100") }
+        assertEquals(start, history.context().first())
+        assertTrue(history.context().last().contains("stage 129"))
+        assertEquals(97, history.context().size)
+    }
+    @Test fun zeroWaitAndTimedDequeuesRemainSeparateForSameProducer() {
+        val h=DiagnosticHistory()
+        val poll="12-05 E BufferQueueProducer: [SurfaceView](id:1,api:3) dequeueBuffer: waitForFreeSlotThenRelock: timeout. dequeuedCount: 20, acquiredCount: 4, mDequeueTimeout: 0"
+        val timed=poll.replace("mDequeueTimeout: 0","mDequeueTimeout: 1000000")
+        assertEquals(poll,h.accept(poll))
+        assertNull(h.accept(poll))
+        assertEquals(timed,h.accept(timed))
+        assertNull(h.accept(timed))
+        assertNull(h.accept(timed))
+        assertEquals(listOf(
+            "BUFFER_QUEUE_TIMEOUT repeats=1 kind=NONBLOCKING_REFUSAL physicalPresentation=NOT_MEASURED last=$poll",
+            "BUFFER_QUEUE_TIMEOUT repeats=2 kind=TIMED_DEQUEUE physicalPresentation=NOT_MEASURED last=$timed"
+        ),h.drain())
+    }
+    @Test fun bufferQueueTotalsCountBeforeSummarizationAndResetWithCapture() {
+        val history=DiagnosticHistory()
+        val poll="E BufferQueueProducer: [surface] dequeueBuffer: waitForFreeSlotThenRelock: timeout mDequeueTimeout: 0"
+        history.accept(poll);history.accept(poll);history.accept(poll.replace("Timeout: 0","Timeout: 1000"))
+        org.junit.Assert.assertArrayEquals(longArrayOf(2,1,0),history.bufferQueueTotals())
+        history.drain()
+        org.junit.Assert.assertArrayEquals(longArrayOf(2,1,0),history.bufferQueueTotals())
+        history.clear()
+        org.junit.Assert.assertArrayEquals(longArrayOf(0,0,0),history.bufferQueueTotals())
+    }
+
+    @Test fun countsOnlyDeadCodecHandlersWithoutDiscardingEvidence() {
+        val history=DiagnosticHistory()
+        val warning="LegacyMessageQueue: java.lang.IllegalStateException: Handler (android.media.MediaCodec\$EventHandler) {1d87667} sending message to a Handler on a dead thread"
+        assertEquals(warning,history.accept(warning))
+        history.accept(warning.replace("MediaCodec","Other"))
+        history.accept(warning.substringBefore("sending message"))
+        assertEquals(1L,history.deadCodecMessageCount())
+    }
+}

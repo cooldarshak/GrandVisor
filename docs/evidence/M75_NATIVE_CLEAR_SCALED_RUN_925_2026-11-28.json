@@ -1,0 +1,105 @@
+{
+  "scope": "native clear synthetic; no Android hardware or DRM proof",
+  "source_commit": "5ce7cafeaacaca87c2debb891b45d5a294857fbe",
+  "rust_version": "rustc 1.91.1 (ed61e7d7e 2025-11-07)",
+  "kvazaar_version": "Kvazaar 2.3.2-c997f08 [GNU 13.3.0] 2026-11-28\nKvazaar license: 3-clause BSD\nBit depths: 8 10 12",
+  "kvazaar_binary_sha256": "f214e2e8f302b763a9ad7977a73d9c741e4b7657dcf83e6bcfcb13b1b2aae612",
+  "kvazaar_source_pin": "verify against existing CI source c997f08c805bd7ec82233654e417e06fe7c83cba",
+  "native_binary_sha256": "d9dc6b6c354cc82d4fff330a9ebd4193a209242eda77f18eee570634d3f694c0",
+  "fixture_qp": 26,
+  "cases": {
+    "four": {
+      "feeds": 4,
+      "coded_dimensions": [
+        256,
+        256
+      ],
+      "unique_pixels": 57344,
+      "filler_pixels": 8192,
+      "media_bytes": 107925,
+      "full_crop_checks": 96,
+      "independent_seek_crop_checks": 96,
+      "sha256": "165ee5c373ac1f917870520cc17447e117d17661a9494e3feba0152c71bb37ac"
+    },
+    "four_wide": {
+      "feeds": 4,
+      "coded_dimensions": [
+        512,
+        128
+      ],
+      "unique_pixels": 57344,
+      "filler_pixels": 8192,
+      "media_bytes": 107925,
+      "full_crop_checks": 96,
+      "independent_seek_crop_checks": 96,
+      "sha256": "9b78940c445eb167e81f93c22df0a815d96e16fd646dc378848928d3dde63147"
+    },
+    "eight_reference": {
+      "feeds": 8,
+      "coded_dimensions": [
+        512,
+        256
+      ],
+      "unique_pixels": 90112,
+      "filler_pixels": 40960,
+      "media_bytes": 250437,
+      "full_crop_checks": 192,
+      "independent_seek_crop_checks": 192,
+      "sha256": "35f63ba49083fa8cc53fc9f3ac62040e7ad9f11c7af5bae061e26a4ee8a766c4"
+    },
+    "eight_compact": {
+      "feeds": 8,
+      "coded_dimensions": [
+        384,
+        256
+      ],
+      "unique_pixels": 90112,
+      "filler_pixels": 8192,
+      "media_bytes": 179089,
+      "full_crop_checks": 192,
+      "independent_seek_crop_checks": 192,
+      "sha256": "03312bc97dcd088efd968811e0206aa2c1cd1265733cf99ff45df58e81d7c2ff"
+    },
+    "eight_wide": {
+      "feeds": 8,
+      "coded_dimensions": [
+        512,
+        192
+      ],
+      "unique_pixels": 90112,
+      "filler_pixels": 8192,
+      "media_bytes": 179089,
+      "full_crop_checks": 192,
+      "independent_seek_crop_checks": 192,
+      "sha256": "7084b0c4edcb952a9021322a7807ddf1b1c2905cae0ee45f3f570873e6f13957"
+    },
+    "three_reference": {
+      "feeds": 3,
+      "coded_dimensions": [
+        256,
+        128
+      ],
+      "unique_pixels": 24576,
+      "filler_pixels": 8192,
+      "media_bytes": 70783,
+      "full_crop_checks": 72,
+      "independent_seek_crop_checks": 72,
+      "sha256": "04c81458a4b55d98d544e045ec2499783ca2149325031689a7bb7bf429453c73"
+    },
+    "three_compact": {
+      "feeds": 3,
+      "coded_dimensions": [
+        128,
+        192
+      ],
+      "unique_pixels": 24576,
+      "filler_pixels": 0,
+      "media_bytes": 53049,
+      "full_crop_checks": 72,
+      "independent_seek_crop_checks": 72,
+      "sha256": "51da03115b08d4da775544ace941590f770e0d26a99e68bfb75add2e55a6ceb6"
+    }
+  },
+  "failures": {},
+  "status": "PASS"
+}

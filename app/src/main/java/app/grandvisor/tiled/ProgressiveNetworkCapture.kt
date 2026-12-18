@@ -1,0 +1,474 @@
+package app.grandvisor.tiled
+
+import android.content.Context
+import android.util.Log
+import app.grandvisor.PlanRProduction
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/** The reader transfers only an exact bounded owner and committed byte
+ * prefixes. A declined speculative owner must be retired before its array
+ * can be zeroed or replaced by the complete-response fallback. */
+internal interface ProgressiveReadObserver {
+    fun buffer(bytes:ByteArray)
+    // Backward compatible for ordinary observers; provisional framing-only
+    // allocations are never mistaken for an exact response declaration.
+    fun declaredBuffer(bytes:ByteArray,exactExtent:Boolean){buffer(bytes)}
+    fun read(bytes:ByteArray,offset:Int,count:Int,arrivedAt:Long)
+    fun decline()
+    fun beforeRead() {}
+}
+
+/** An opt-in clear, finite replay producer using the existing decoder's exact
+ * proven geometry. Actual HTTP reads supply monotonically committed prefixes;
+ * only a complete, independently matched fragment may reach the cache.
+ * An unknown transfer length may use a bounded explicit terminal mdat
+ * extent; actual EOF and complete independent byte proof remain mandatory.
+ * Other unknown extents, cancellation or insufficient headroom
+ * retire this optional path without changing mandatory playback. */
+internal class ProgressiveNetworkCapture(
+    private val context:Context,
+    val epoch:Long,
+    private val sequence:Long,
+    private val track:Long,
+    val rate:Pair<Int,Int>,
+    val geometry:NativeClearArchiveJob.Geometry,
+    private var inits:List<ByteArray>,
+    private val expectedInit:ByteArray,
+    private val inputLimit:Int,
+    private val outputLimit:Int,
+    private val trial:PlanRProduction.Trial,
+    private val fullParentPreviouslyQualified: Boolean = false,
+    private val isCurrent:()->Boolean
+):AutoCloseable {
+    private val buffers=arrayOfNulls<ByteArray>(inits.size)
+    private val exactExtents=BooleanArray(inits.size)
+    private var firstUnitProbeAttempted=false
+    @Volatile private var deliveryOrdinal=0
+    @Volatile private var diagnosticFaultScope:app.grandvisor.PlanSProgressiveFault.Scope?=null
+    private var deliveryRejected = false
+    private var attemptedOrdinal=-1
+    private var attemptedPictures=-1
+    private var deliveryStart=0L
+    private var deliveryDuration=0L
+    private var deliveryStep=0L
+    private var deliverySink:((Int,NativeFragmentLease,Long,ByteArray)->Boolean)?=null
+    private var deliveryCapacity:(()->Boolean)?=null
+    private var deliveryReceived:((Long)->Unit)?=null
+    private var receivedRecorded=false
+    private val deliveryDeclines = mutableSetOf<String>()
+
+    // Called under the capture lock. Count each stage at most once per group,
+    // so a small-read network profile cannot flood diagnostic counters.
+    private fun recordDeliveryDecline(reason: String) {
+        if (deliveryDeclines.add(reason)) {
+            trial.progressiveDeclined(reason)
+            if (app.grandvisor.DiagnosticLogs.recording)
+                Log.i("PitwallPlanS","S37_PREFIX_DECLINE trial=${trial.id} sequence=$sequence epoch=$epoch " +
+                    "stage=$reason ordinal=$deliveryOrdinal pictures=$latestPictures exactExtents=${exactExtents.count{it}} feeds=${buffers.size}")
+        }
+    }
+    private val arrivalElapsed=java.util.concurrent.atomic.AtomicLongArray(inits.size)
+    /** No heap media crosses JNI. The cold caller must independently admit
+     * the exact generated initialization before the first unit is visible. */
+    @Synchronized fun enableEarlyDelivery(start:Long,duration:Long,step:Long,
+        capacity:()->Boolean,received:(Long)->Unit={},
+        faultScope:app.grandvisor.PlanSProgressiveFault.Scope?=null,
+        sink:(Int,NativeFragmentLease,Long,ByteArray)->Boolean){
+        if (retired) return
+        if (start < -1L || duration <= 0L || step <= 0L || (start < 0L) != expectedInit.isEmpty()) {
+            recordDeliveryDecline("LOCAL_UNIT_TIMELINE_NOT_ADMITTED")
+            return
+        }
+        deliveryStart=start;deliveryDuration=duration;deliveryStep=step
+        deliveryCapacity=capacity;deliverySink=sink;deliveryReceived=received
+        diagnosticFaultScope=faultScope
+    }
+    private fun publishAvailable(){
+        val sink=deliverySink
+        if(sink==null){recordDeliveryDecline("LOCAL_UNIT_NO_ELIGIBLE_READER");return}
+        if(!exactExtents.all{it}){recordDeliveryDecline("LOCAL_UNIT_UNKNOWN_RESPONSE_EXTENT");return}
+        if(buffers.indices.all{arrived.get(it)>=checkNotNull(buffers[it]).size}){
+            if(!receivedRecorded){
+                receivedRecorded=true
+                val at=buffers.indices.maxOf{arrivalElapsed.get(it)}
+                if(at>0L)deliveryReceived?.invoke(at)
+            }
+            return
+        }
+        if (deliveryRejected) return
+        // The native stream packages the IDR alone, then eight pictures
+        // per continuation unit. The validated parent supplies a short tail.
+        while (progressiveUnitReady(deliveryOrdinal, latestPictures)) {
+            if (deliveryCapacity?.invoke() != true) {
+                recordDeliveryDecline("LOCAL_UNIT_READER_NOT_ACCEPTING")
+                return
+            }
+            if(attemptedOrdinal==deliveryOrdinal && attemptedPictures==latestPictures)return
+            attemptedOrdinal=deliveryOrdinal;attemptedPictures=latestPictures
+            // Bounded per-unit admission and existing native fragment arena;
+            // a full local queue declines without blocking an HTTP reader.
+            val descriptor=NativeStitchingDeviceBudget.admit {
+                val h=NativeStitchingDeviceBudget.sample(context)
+                val incremental=NativeStitchingDeviceBudget.fragmentHeadroom(h)
+                if(h==null || h.lowRam || h.lowMemory || incremental<=0L){
+                    recordDeliveryDecline("LOCAL_UNIT_DEVICE_HEADROOM_DECLINED")
+                    null
+                } else NativeProgressiveDownload.deliveryUnitOwned(handle,deliveryOrdinal,2*1024*1024,
+                    deliveryStart,deliveryDuration,deliveryStep,incremental).also {
+                        if (it == null) recordDeliveryDecline("LOCAL_UNIT_NATIVE_BRIDGE_NO_DESCRIPTOR")
+                    }
+            }
+            if (descriptor == null) return
+            if (descriptor.size == 1) {
+                val reason = when (descriptor[0].toInt()) {
+                    1 -> "LOCAL_UNIT_NATIVE_EXTENT"
+                    2 -> "LOCAL_UNIT_NATIVE_UNSUPPORTED"
+                    3 -> "LOCAL_UNIT_NATIVE_PROTECTED"
+                    4 -> "LOCAL_UNIT_NATIVE_METADATA"
+                    5 -> "LOCAL_UNIT_NATIVE_LIMIT"
+                    6 -> "LOCAL_UNIT_NATIVE_CAPACITY"
+                    7 -> "LOCAL_UNIT_NATIVE_TIMING"
+                    8 -> "LOCAL_UNIT_NATIVE_NAL"
+                    9 -> "LOCAL_UNIT_TIMING_REQUEST_INVALID"
+                    10 -> "LOCAL_UNIT_REFERENCE_CLOCK_MISMATCH"
+                    11 -> "LOCAL_UNIT_SAMPLE_STEP_MISMATCH"
+                    12 -> "LOCAL_UNIT_WINDOW_DURATION_MISMATCH"
+                    13 -> "LOCAL_UNIT_SOURCE_LAYOUT_MISMATCH"
+                    14 -> "LOCAL_UNIT_SOURCE_TIMING_MISMATCH"
+                    else -> "LOCAL_UNIT_NATIVE_UNKNOWN_DECLINE"
+                }
+                // Timing, protection and NAL type come from the fully parsed
+                // moof and staged unit. Another HTTP chunk cannot change them.
+                // Keep validating the complete parent on this same download.
+                deliveryRejected = permanentProgressiveDeliveryDecline(descriptor[0].toInt())
+                recordDeliveryDecline(reason)
+                // Only a previously unqualified optional producer and no
+                // published early unit can be retired here. The ordinary
+                // source arrays and independently verified parent continue.
+                // Keep established full-result qualification/periodic parity
+                // work and every path with a unit already accepted intact.
+                if (retireUnqualifiedProgressive(deliveryRejected, deliveryOrdinal, fullParentPreviouslyQualified))
+                    reject("LOCAL_UNIT_PERMANENT_DECLINE_RETIRE_OPTIONAL")
+                return
+            }
+            var lease:NativeFragmentLease?=null
+            try{
+                require(descriptor.size>=20)
+                val header=ByteBuffer.wrap(descriptor).order(ByteOrder.BIG_ENDIAN)
+                val owned=NativeFragmentLease.fromProgressive(header.long,header.int)
+                lease=owned
+                val clock=header.long
+                val init=descriptor.copyOfRange(20,descriptor.size)
+                try{
+                    if (!isCurrent()) return
+                    if (!sink(deliveryOrdinal,owned,clock,init)) {
+                        recordDeliveryDecline("LOCAL_UNIT_HANDOFF_REJECTED")
+                        return
+                    }
+                    lease=null
+                    deliveryOrdinal++
+                }finally{init.fill(0)}
+            }finally{try{lease?.close()}finally{descriptor.fill(0)}}
+        }
+    }
+    private val committed=IntArray(inits.size)
+    private val arrived=java.util.concurrent.atomic.AtomicIntegerArray(inits.size)
+    private val submitted=IntArray(inits.size)
+    private var reservation:AutoCloseable?=null
+    private var reservationTransferred=false
+    private var handle=0L
+    private var retired=false
+    @Synchronized private fun reject(reason:String){
+        if(!retired)recordDeliveryDecline(reason)
+        close()
+    }
+    private val captureStartedNs=System.nanoTime()
+    private val profilePrefix=app.grandvisor.DiagnosticLogs.recording
+    private var declaredBytes=0L
+    private var committedBytes=0L
+    private var submittedBytes=0L
+    private var reservationRequestedBytes=0L
+    private var reservationAdmittedBytes=0L
+    private var reservationLimitBytes=0L
+    private var pushCalls=0L
+    private var pushCpuNs=0L
+    private var earlyPictures=0
+    private var latestPictures=0
+    private var firstPictureNs=0L
+    private var lastArrivalNs=0L
+
+    internal class Result(
+        val epoch:Long,val sequence:Long,val track:Long,val rate:Pair<Int,Int>,
+        val geometry:NativeClearArchiveJob.Geometry,val trial:PlanRProduction.Trial,
+        val earlyPictures:Int,val overlapMs:Long,private var initialization:ByteArray?,private var media:NativeFragmentLease?,
+        private var reservation:AutoCloseable?,
+        private var sourceInits:List<ByteArray>,
+        private var sourceBuffers:List<ByteArray>
+    ):AutoCloseable {
+        /** All source arrays remain owned by this exact completed fetch until
+         * the caller finishes independent output inspection. Never match a
+         * different cache entry by size, URI or hash alone. */
+        fun matchesSources(inits:List<ByteArray>, media:List<List<ByteArray>>):Boolean =
+            sourceInits.size == inits.size && sourceBuffers.size == media.size &&
+                sourceInits.indices.all { sourceInits[it].contentEquals(inits[it]) } &&
+                sourceBuffers.indices.all { media[it].size == 1 && sourceBuffers[it] === media[it][0] }
+
+        fun takeWindow():NativeClearArchiveJob.WindowOutput {
+            val init=checkNotNull(initialization)
+            val owned=checkNotNull(media)
+            initialization=null;media=null
+            return NativeClearArchiveJob.WindowOutput(init,emptyList(),nativeMedia=owned)
+        }
+        fun matches(init:ByteArray,value:ByteArray)=initialization?.contentEquals(init)==true&&media?.matches(value)==true
+        fun matchesNative(init:ByteArray, output:NativeClearArchiveJob.WindowOutput):Boolean =
+            initialization?.contentEquals(init)==true && media?.let { own ->
+                output.nativeMedia?.let { own.matches(it) }
+                    ?: (output.media.size==1 && own.matches(output.media.single()))
+            }==true
+        override fun close(){
+            // Result owns a completed native output and private init copies,
+            // not an in-flight source producer. Detach every terminal owner
+            // before a disposer can throw, and retire all independently.
+            val outputInit=initialization;initialization=null
+            val outputMedia=media;media=null
+            val sourceInitOwners=sourceInits;sourceInits=emptyList()
+            // The fetch owner alone wipes source media; release only our references.
+            sourceBuffers=emptyList()
+            val forecast=reservation;reservation=null
+            val retirement=ArchiveRetirementSteps()
+            retirement.run { outputInit?.fill(0) }
+            retirement.run { outputMedia?.close() }
+            sourceInitOwners.forEach { bytes -> retirement.run { bytes.fill(0) } }
+            retirement.run { forecast?.close() }
+            retirement.finish()
+        }
+    }
+    internal inner class Feed(private val index:Int):ProgressiveReadObserver {
+        override fun beforeRead(){
+            val scope=diagnosticFaultScope?:return
+            val run=app.grandvisor.PlanSProgressiveDiagnostics.forTrial(trial.id)?:return
+            if(app.grandvisor.PlanRProduction.current!==trial || !isCurrent() ||
+                !run.fault.claim(scope,deliveryOrdinal>0))return
+            // Explicit one-shot app-only transient fault, outside the native
+            // capture lock. Never touch the device's radios or DRM requests.
+            android.util.Log.i("PitwallPlanS","S_AUTO_FAULT_BEGIN segment=${scope.number} epoch=${scope.epoch}")
+            Thread.sleep(app.grandvisor.PlanSProgressiveFault.STALL_MS)
+            if(app.grandvisor.PlanRProduction.current===trial && isCurrent() && run.fault.markThrown(scope)){
+                android.util.Log.i("PitwallPlanS","S_AUTO_FAULT_THROW segment=${scope.number} epoch=${scope.epoch} type=SOCKET_TIMEOUT")
+                throw java.net.SocketTimeoutException("Plan S diagnostic media interruption")
+            }
+        }
+        override fun buffer(bytes:ByteArray)=register(index,bytes,false)
+        override fun declaredBuffer(bytes:ByteArray,exactExtent:Boolean)=register(index,bytes,exactExtent)
+        override fun read(bytes:ByteArray,offset:Int,count:Int,arrivedAt:Long){
+            arrivalElapsed.set(index,android.os.SystemClock.elapsedRealtime())
+            arrived.set(index,offset+count)
+            append(index,bytes,offset,count,arrivedAt)
+        }
+        // A validated cache hit already owns a complete entity. Register it
+        // as complete before any drain so it cannot invent network overlap.
+        fun cached(bytes: ByteArray) {
+            arrived.set(index,bytes.size)
+            register(index,bytes,true)
+            append(index,bytes,0,bytes.size,0L)
+        }
+        override fun decline()=this@ProgressiveNetworkCapture.reject("SOURCE_PREFIX_UNAVAILABLE")
+    }
+    fun feed(index:Int):Feed=Feed(index)
+
+    @Synchronized private fun register(index:Int,bytes:ByteArray,exactExtent:Boolean){
+        if(retired)return
+        try{
+            if(!isCurrent()||buffers[index]!=null||bytes.isEmpty()||bytes.size>inputLimit){reject("INVALID_BUFFER_OR_EPOCH");return}
+            buffers[index]=bytes
+            declaredBytes+=bytes.size
+            exactExtents[index]=exactExtent
+            if(buffers.any{it==null})return
+            val sizes=IntArray(buffers.size){checkNotNull(buffers[it]).size}
+            val total=sizes.sumOf{it.toLong()}
+            val initBytes=inits.sumOf{it.size.toLong()}+expectedInit.size
+            if (app.grandvisor.DiagnosticLogs.recording)
+                Log.i("PitwallPlanS", "S37_PREFIX_GROUP_EXTENTS trial=${trial.id} sequence=$sequence epoch=$epoch " +
+                    "feeds=${sizes.size} exactExtents=${exactExtents.count{it}} inputBytes=$total initBytes=$initBytes")
+            if(total>inputLimit||initBytes>NativeClearArchiveJob.MAX_PACKET){reject("INPUT_EXTENT_LIMIT");return}
+            val h=NativeStitchingDeviceBudget.sample(context)
+            if(h==null||h.lowRam||h.lowMemory||NativeStitchingDeviceBudget.observePressure(h)){reject("DEVICE_PRESSURE");return}
+            // Separate admission for the extra network-progressive input,
+            // parsed descriptors, staged output and JNI output transfer.
+            val charge=4L*total+3L*outputLimit+3L*initBytes+8L*1024*1024
+            reservationRequestedBytes=charge
+            reservationLimitBytes=SpeculativeMemoryAdmission.limit(h)
+            reservation=SpeculativeMemoryAdmission.process.tryReserve(charge,reservationLimitBytes)
+            if(reservation==null){reject("MEMORY_ADMISSION");return}
+            reservationAdmittedBytes=charge
+            val packet=encode(sizes)
+            try{handle=NativeProgressiveDownload.open(packet,inputLimit,outputLimit)}
+            finally{packet.fill(0)}
+            if(handle<=0L){reject("NATIVE_OPEN_REJECTED");return}
+            for(i in buffers.indices){
+                drain(i)
+                if(retired)break
+            }
+        }catch(error:RuntimeException){reject("PREFIX_REGISTER_RUNTIME_FAILURE");Log.i("PitwallPlanR","PLAN_R_STREAM_DECLINED type=${error.javaClass.simpleName}")}
+        catch(error:LinkageError){reject("PREFIX_REGISTER_LIBRARY_UNAVAILABLE")}
+    }
+    @Synchronized private fun append(index:Int,bytes:ByteArray,offset:Int,count:Int,arrivedAt:Long){
+        if(retired)return
+        try{
+            if(!isCurrent()||buffers[index]!==bytes||committed[index]!=offset||count<=0||count>bytes.size-offset){reject("NONCONTIGUOUS_PREFIX");return}
+            committed[index]+=count
+            committedBytes+=count
+            lastArrivalNs=maxOf(lastArrivalNs,arrivedAt)
+            if(handle>0L)drain(index)
+        }catch(error:RuntimeException){reject("PREFIX_APPEND_RUNTIME_FAILURE");Log.i("PitwallPlanR","PLAN_R_STREAM_DECLINED type=${error.javaClass.simpleName}")}
+        catch(error:LinkageError){reject("PREFIX_APPEND_LIBRARY_UNAVAILABLE")}
+    }
+    private fun drain(i:Int){
+        // Registration catches up each feed once. Every subsequent callback
+        // advances only its own committed prefix while holding the same lock.
+        val bytes=checkNotNull(buffers[i])
+        while(submitted[i]<committed[i]){
+            if(!isCurrent()||Thread.currentThread().isInterrupted){reject("CANCELLED_OR_STALE");return}
+            val count=minOf(64*1024,committed[i]-submitted[i])
+            val cpuStart=if(profilePrefix)android.os.Debug.threadCpuTimeNanos() else 0L
+            val pictures=NativeProgressiveDownload.push(handle,i,bytes,submitted[i],count)
+            if(profilePrefix)pushCpuNs+=(android.os.Debug.threadCpuTimeNanos()-cpuStart).coerceAtLeast(0L)
+            pushCalls++
+            if(pictures<0){reject("NATIVE_PUSH_REJECTED");return}
+            submitted[i]+=count
+            submittedBytes+=count
+            if(pictures>latestPictures){
+                latestPictures=pictures
+                if(buffers.indices.any{arrived.get(it)<checkNotNull(buffers[it]).size}){
+                    earlyPictures=pictures
+                    if(firstPictureNs==0L)firstPictureNs=System.nanoTime()
+                    if (!firstUnitProbeAttempted && exactExtents.all{it} && trial.claimPrefixUnitProbe()) {
+                        firstUnitProbeAttempted=true
+                        // This optional proof never changes the published
+                        // parent, timeline, entitlement or error recovery.
+                        val unitBytes=try {
+                            NativeProgressiveDownload.proveFirstIndependentUnit(handle,1024*1024)
+                        } catch (_: RuntimeException) { 0 }
+                          catch (_: LinkageError) { 0 }
+                        trial.recordPrefixUnitProbe(unitBytes)
+                        if (unitBytes<=0) recordDeliveryDecline("FIRST_IDR_STANDALONE_PROBE_DECLINED")
+                        if (unitBytes>0 && app.grandvisor.DiagnosticLogs.recording)
+                            Log.i("PitwallPlanS","S37_PREFIX_INDEPENDENT_UNIT bytes=$unitBytes scope=PACKAGED_AND_REPARSED_IDR_NOT_PLAYBACK")
+                    }
+                }
+            }
+            publishAvailable()
+            if (retired) return
+        }
+    }
+    @Synchronized fun finish():Result?{
+        if(retired||handle<=0L||!isCurrent()||buffers.indices.any{committed[it]!=buffers[it]?.size||submitted[it]!=committed[it]}){
+            reject("INCOMPLETE_PREFIX");return null
+        }
+        val owned=handle
+        try{
+            val descriptor=NativeStitchingDeviceBudget.admit {
+                val h=NativeStitchingDeviceBudget.sample(context)
+                val incremental=NativeStitchingDeviceBudget.fragmentHeadroom(h)
+                if (h==null || h.lowRam || h.lowMemory || incremental<=0L) {
+                    recordDeliveryDecline("NATIVE_OWNED_FINISH_HEADROOM_DECLINED"); null
+                } else NativeProgressiveDownload.finishOwned(owned,incremental).also {
+                    if (it == null) recordDeliveryDecline("NATIVE_OWNED_FINISH_REJECTED")
+                }
+            }?:return null
+            handle=0L
+            // A native handle is transferred even if this generation expired
+            // during finish. Adopt it first, then release on every rejection.
+            var lease:NativeFragmentLease?=null
+            try{
+                require(descriptor.size>=12)
+                val header=ByteBuffer.wrap(descriptor).order(ByteOrder.BIG_ENDIAN)
+                val id=header.long
+                val mediaSize=header.int
+                lease=NativeFragmentLease.fromProgressive(id,mediaSize)
+                if(!isCurrent()||descriptor.size<=12)return null
+                val overlap=if(firstPictureNs>0L&&lastArrivalNs>firstPictureNs)(lastArrivalNs-firstPictureNs)/1_000_000L else 0L
+                val transferredInitBytes=inits.sumOf{it.size.toLong()}
+                val result=Result(epoch,sequence,track,rate,geometry,trial,earlyPictures,overlap,
+                    descriptor.copyOfRange(12,descriptor.size),lease,reservation,
+                    inits,buffers.map{checkNotNull(it)})
+                // The capture already owns private immutable initialization
+                // copies. Transfer those exact arrays to the result instead
+                // of duplicating them just before retirement.
+                inits=emptyList()
+                lease=null;reservation=null;reservationTransferred=true
+                trial.progressiveInitTransferred(transferredInitBytes)
+                return result
+            }finally{try{lease?.close()}finally{descriptor.fill(0)}}
+        }catch(error:RuntimeException){recordDeliveryDecline("NATIVE_OWNED_FINISH_RUNTIME_FAILURE");return null}
+        catch(error:LinkageError){recordDeliveryDecline("NATIVE_OWNED_FINISH_LIBRARY_UNAVAILABLE");return null}
+        finally{close()}
+    }
+    @Synchronized override fun close(){
+        if(retired)return
+        retired=true
+        val owned=handle;handle=0L
+        var confirmed=owned<=0L
+        try{
+            // finish consumes the native handle; close is idempotent.
+            if(owned>0L)confirmed=NativeProgressiveDownload.close(owned)
+        }catch(error:RuntimeException){Log.w("PitwallPlanR","PLAN_R_STREAM_RETIRE_FAILED")}
+        catch(error:LinkageError){Log.w("PitwallPlanR","PLAN_R_STREAM_RETIRE_FAILED")}
+        finally{
+            buffers.fill(null)
+            deliverySink=null
+            deliveryCapacity=null
+            deliveryReceived=null
+            diagnosticFaultScope=null
+            inits.forEach{it.fill(0)};expectedInit.fill(0)
+            if(confirmed){reservation?.close();reservation=null}
+            else Log.e("PitwallPlanR","PLAN_R_STREAM_RETIRE_UNCONFIRMED reservationBytesRetained=$reservationAdmittedBytes")
+        }
+        if(profilePrefix)Log.i("PitwallPlanS","V23_PREFIX_GROUP trial=${trial.id} sequence=$sequence epoch=$epoch " +
+            "declaredBytes=$declaredBytes committedBytes=$committedBytes submittedBytes=$submittedBytes " +
+            "reservationRequestedBytes=$reservationRequestedBytes reservationAdmittedBytes=$reservationAdmittedBytes reservationLimitBytes=$reservationLimitBytes " +
+            "reservationDisposition=${progressiveReservationDisposition(reservationTransferred,reservationAdmittedBytes,confirmed)} " +
+            "pushCalls=$pushCalls pushCpuUs=${pushCpuNs/1000} latestPictures=$latestPictures earlyPictures=$earlyPictures " +
+            "acceptedUnits=$deliveryOrdinal wallUs=${(System.nanoTime()-captureStartedNs)/1000} " +
+            "declines=${deliveryDeclines.joinToString(",")}")
+    }
+    private fun encode(sizes:IntArray):ByteArray{
+        val ordered=geometry.cells.sortedWith(compareBy<HevcTizenGridComposer.CellSelection>{it.outputRow}.thenBy{it.outputColumn})
+        require(track in 1..0xffffffffL&&sequence in 1..0xffffffffL)
+        require(sizes.size in 2..24&&inits.size==sizes.size)
+        val length=40L+4L*(geometry.columns.size+geometry.rows.size+ordered.size)+
+            expectedInit.size+inits.sumOf{8L+it.size}
+        require(length in 1..NativeClearArchiveJob.MAX_PACKET.toLong())
+        val packet=ByteBuffer.allocate(length.toInt()).order(ByteOrder.BIG_ENDIAN)
+        packet.put(byteArrayOf(0x47,0x42,0x53,0x31))
+        packet.putInt(track.toInt()).putInt(sequence.toInt()).putInt(geometry.width).putInt(geometry.height)
+        packet.putInt(rate.first).putInt(rate.second)
+        packet.putShort(sizes.size.toShort()).putShort(geometry.columns.size.toShort()).putShort(geometry.rows.size.toShort())
+            .putShort((if(geometry.loopAcrossTiles)1 else 0).toShort())
+        geometry.columns.forEach{packet.putInt(it)};geometry.rows.forEach{packet.putInt(it)}
+        ordered.forEach{packet.putShort(it.feedIndex.toShort()).putShort(it.sourceTileIndex.toShort())}
+        packet.putInt(expectedInit.size).put(expectedInit)
+        for(i in inits.indices)packet.putInt(inits[i].size).putInt(sizes[i]).put(inits[i])
+        check(!packet.hasRemaining())
+        return packet.array()
+    }
+}
+
+internal fun progressiveUnitReady(ordinal: Int, stagedPictures: Int): Boolean =
+    ordinal in 0..512 && stagedPictures >= 1 + ordinal * 8
+
+internal fun retireUnqualifiedProgressive(permanent: Boolean, acceptedUnits: Int, previouslyQualified: Boolean): Boolean =
+    permanent && acceptedUnits == 0 && !previouslyQualified
+
+// Typed timing subcodes 9–14 refine the original permanent timing code 7;
+// they do not change its retry policy.
+internal fun permanentProgressiveDeliveryDecline(code: Int): Boolean =
+    code == 2 || code == 3 || code == 7 || code == 8 || code in 9..14
+
+internal fun progressiveReservationDisposition(transferred:Boolean,admittedBytes:Long,retireConfirmed:Boolean):String = when {
+    transferred -> "TRANSFERRED_TO_COMPLETED_RESULT"
+    admittedBytes<=0L -> "NO_CAPTURE_RESERVATION"
+    retireConfirmed -> "RELEASED_AFTER_RETIRE_CONFIRMATION"
+    else -> "RETAINED_UNCONFIRMED"
+}

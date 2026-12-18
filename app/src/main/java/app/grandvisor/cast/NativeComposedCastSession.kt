@@ -1,0 +1,265 @@
+package app.grandvisor.cast
+
+import app.grandvisor.ManifestProtocol
+import app.grandvisor.tiled.*
+import androidx.media3.datasource.DataSource
+import java.net.InetAddress
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlin.coroutines.coroutineContext
+
+/** Decoder-free protected/live producer. The TV independently obtains its Widevine licence. */
+internal class NativeComposedCastSession(
+    val feeds: List<F1DashFeedCapture.Feed>,
+    userAgent: String, ascendon: String, entitlement: String, factory: DataSource.Factory,
+    address: String, peer: InetAddress, private val preferredHeight: Int, private val language: String,
+    val live: Boolean, val durationMs: Long, private val dashClockOffsetMs: Long, private val hlsClockOffsetMs: Long,
+    audioLabel: String, private val startAtLiveEdge: Boolean = false, val phoneWindowStartMs: Long? = null,
+    tls: app.grandvisor.cast.local.PitwallTls.Session,
+    private val nativeContext: android.content.Context? = null,
+    initialNativeRequested: Boolean = false,
+    autoBandwidthBps: Long? = null,
+) : AutoCloseable {
+    val sourceLabels = feeds.map { it.label }
+    val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>> get() = capture.offeredSourceDimensions
+    private val group = "cast-${UUID.randomUUID()}"
+    val compositionGroup: String get() = group
+    init { require(feeds.size in 2..6 && sourceLabels.distinct().size == feeds.size) }
+    @Volatile private var nativeRequested = initialNativeRequested
+    fun setNativePreference(enabled: Boolean) { nativeRequested = enabled }
+    private val capture = F1ArchiveFeedCapture(userAgent, ascendon, entitlement, factory, 0, preferredHeight,
+        fullPictures = true, nativeContext = nativeContext, nativeRequested = { nativeRequested },
+        autoBandwidthBps = autoBandwidthBps)
+    private val initialAudioIndex = feeds.indexOfFirst { it.label == audioLabel }.also { require(it >= 0) }
+    private val audioReader = CmafHttpReader(factory)
+    private val sidecarMetadata = CastSidecarMetadata(audioReader,{ !live && capture.clearOutput })
+    private val sidecars = RelayMediaBudget()
+    private val textTracks = linkedMapOf<Int, CmafCastText>()
+    private val audioTracks = linkedMapOf(initialAudioIndex to CmafCastAudio(audioReader, language, initialAudioIndex, sidecars, { nativeRequested }, sidecarMetadata))
+    private val audio get() = audioTracks.getValue(initialAudioIndex)
+    @Volatile var audioLabel: String = audioLabel
+        private set
+    @Volatile private var selectableAudioIndices: Set<Int> = emptySet()
+    val selectedAudioIndex: Int get() = sourceLabels.indexOf(audioLabel)
+    fun selectAudio(label: String): Int? {
+        val index = sourceLabels.indexOf(label)
+        if (index !in selectableAudioIndices) return null
+        audioLabel = label
+        return index
+    }
+    private val relay = ComposedCmafRelay(address, peer, tls = tls)
+    val mediaUrl get() = relay.url
+    internal val diagnosticRelayId get() = relay.diagnosticRelayId
+    private var sourceStartUs: Long? = null
+    private var pto = 0L
+    private val ast = System.currentTimeMillis() - 60_000L
+    private var captured = false
+    private val videoPublication = app.grandvisor.tiled.RollingPublicationVersion()
+    private val gate = Mutex()
+    private val cleanup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var closed = false
+    @Volatile private var releaseFailed = false
+    @Volatile private var captureRetired = false
+    internal fun retirementVerified(): Boolean = closed && captureRetired && !releaseFailed && relay.retirementVerified()
+    var originMs = 0L
+        private set
+    var geometry: ProtectedHevcLiveComposition.SourceGeometry? = null
+        private set
+    var width = 0
+        private set
+    var height = 0
+        private set
+    val ready get() = geometry != null
+    @Volatile private var replayCoverage:CmafWindowTiming?=null
+    fun coversReplayClock(positionMs:Long):Boolean=if(live)false else
+        replayCoverage?.let{app.grandvisor.cast.PreparedCastClock.covers(it.startUs,it.endUs,positionMs,durationMs)}==true
+    var protectedOutput = true
+        private set
+    private var registered=false
+    suspend fun update(phoneClockMs: Long,preparation:Boolean=false): F1DashFeedCapture.Snapshot = withContext(Dispatchers.IO) {
+      gate.withLock {
+        check(!closed)
+        coroutineContext.ensureActive()
+        // The constructor is used by the main-looper Cast controller.
+        // Registration can wait for another HEVC owner; do it on IO under
+        // the same gate that serializes capture and retirement.
+        if(!registered){
+            ProtectedHevcLiveComposition.selectProductionFeeds(group, sourceLabels, fullPictures = true,
+                castNativeHeader = true, nativeContext = requireNotNull(nativeContext) {
+                    "Production cast composition requires native memory admission"
+                })
+            registered=true
+            coroutineContext.ensureActive()
+            check(!closed)
+        }
+        // Preference changes are applied at a complete validated publication boundary.
+        ProtectedHevcLiveComposition.updateCastNativeHeaderPreference(group, nativeRequested)
+        val ahead = if (captured&&!preparation) 12_000 else 0L
+        val snapshot = if (live && startAtLiveEdge && !captured) capture.captureNext(group, feeds)
+            else if (live) capture.captureLiveAtPosition(group, feeds,
+                (phoneClockMs - dashClockOffsetMs + ahead).coerceAtLeast(0), (phoneClockMs - hlsClockOffsetMs + ahead).coerceAtLeast(0))
+            else capture.captureAtPosition(group, feeds, (phoneClockMs + ahead).coerceAtLeast(0))
+        coroutineContext.ensureActive(); check(!closed)
+        snapshot.failure?.takeUnless { it.retryable }?.let { throw PermanentCaptureException(it.reason) }
+        ProtectedHevcLiveComposition.rejectionReason(group)?.let { throw PermanentCaptureException(it) }
+        if (snapshot.capturedFeeds == 0) return@withContext snapshot
+        val outputVersion = capture.latestOutputVersion(group)
+        if (!videoPublication.shouldPublish(outputVersion)) return@withContext snapshot
+        val sourceUs = requireNotNull(snapshot.alignedSegmentTimeUs)
+        val window = capture.outputWindow(group, shareNative = true) ?: return@withContext snapshot
+        val pssh = capture.widevinePssh()
+        var packaged: ProtectedHevcComposedDashPackageBuilder.Package? = null
+        var windowTransferred = false
+        try {
+            val shape = requireNotNull(window.sourceGeometry) { "Full source-picture geometry was not prepared" }
+            if (sourceStartUs == null) {
+                sourceStartUs = sourceUs; pto = window.fragments.first().baseDecodeTimeTicks
+                val actualHls = snapshot.actualManifests.values.firstOrNull() == ManifestProtocol.HLS
+                originMs = sourceUs / 1000 + if (live) if (actualHls) hlsClockOffsetMs else dashClockOffsetMs else 0L
+            }
+            val programmes = capture.hlsProgrammes
+            val selected = feeds[initialAudioIndex]
+            audio.capture(selected.manifestUrl, sourceUs, live, programmes[selected.label])
+            // Initial audio is mandatory. Alternate tracks are independent,
+            // but the representation inventory must be frozen before LOAD.
+            // Limit concurrency on low-memory senders and do not change a
+            // current receiver's track identities during rolling publication.
+            val primary=audio
+            val headroom=nativeContext?.let{runCatching{NativeStitchingDeviceBudget.sample(it)}.getOrNull()}
+            val parallelism=if(!captured&&headroom!=null&&!headroom.lowRam&&!headroom.lowMemory&&
+                headroom.available>headroom.threshold&&headroom.jvmHeadroom>=64L*1024*1024)2 else 1
+            val lanes=Semaphore(parallelism)
+            if(!captured){
+                // Construct all owner records on the coordinator before
+                // launching any work. Session retirement still waits for gate.
+                val alternates=feeds.indices.filter{it!=initialAudioIndex}.map{index->
+                    index to (audioTracks[index]?:CmafCastAudio(audioReader,language,index,sidecars,{nativeRequested},sidecarMetadata)
+                        .also{audioTracks[index]=it})
+                }
+                val accepted=coroutineScope{
+                    alternates.map{(index,alternate)->async{
+                        lanes.withPermit{
+                            try{
+                                runInterruptible{alternate.capture(feeds[index].manifestUrl,sourceUs,live,programmes[feeds[index].label])}
+                                alternate.compatibleWith(primary)
+                            }catch(failure:Exception){
+                                coroutineContext.ensureActive()
+                                android.util.Log.i("PitwallCast","NATIVE_AUDIO_ALTERNATE_UNAVAILABLE index=$index type=${failure.javaClass.simpleName}")
+                                false
+                            }
+                        }
+                    }}.awaitAll()
+                }
+                alternates.forEachIndexed{i,(index,alternate)->
+                    if(!accepted[i]){audioTracks.remove(index);alternate.close()}
+                }
+            }else{
+                for ((index,alternate) in audioTracks){
+                    if(index==initialAudioIndex)continue
+                    coroutineContext.ensureActive()
+                    try{alternate.capture(feeds[index].manifestUrl,sourceUs,live,programmes[feeds[index].label])}
+                    catch(failure:Exception){
+                        coroutineContext.ensureActive()
+                        if(index==selectedAudioIndex)throw failure
+                        android.util.Log.w("PitwallCast","NATIVE_AUDIO_ALTERNATE_STALE index=$index type=${failure.javaClass.simpleName}")
+                    }
+                }
+            }
+            val captionWork=audioTracks.keys.mapNotNull{index->
+                val feed=feeds[index]
+                if(snapshot.actualManifests[feed.label]==ManifestProtocol.HLS&&feed.label !in programmes)null
+                else index to textTracks.getOrPut(index){CmafCastText(audioReader,sidecars,index,(8/feeds.size).coerceIn(1,4),sidecarMetadata)}
+            }
+            val videoStart=requireNotNull(sourceStartUs)
+            coroutineScope{
+                captionWork.map{(index,captions)->async{
+                    lanes.withPermit{
+                        try{
+                            val feed=feeds[index]
+                            runInterruptible{captions.capture(feed.manifestUrl,sourceUs,videoStart,programmes[feed.label])}
+                        }catch(failure:Exception){
+                            coroutineContext.ensureActive()
+                            android.util.Log.w("PitwallCast","NATIVE_TEXT_MANIFEST_UNAVAILABLE index=$index type=${failure.javaClass.simpleName}")
+                        }
+                    }
+                }}.awaitAll()
+            }
+            val nextCoverage=if(!live){
+                val timing=requireNotNull(CmafWindowTiming.from(window.fragments))
+                val first=window.fragments.first()
+                val shift=Math.subtractExact(Math.multiplyExact(originMs,1000L),CmafWindowTiming.ticksToUs(pto,first.timescale))
+                timing.shifted(shift)
+            }else null
+            val video = ProtectedHevcComposedDashPackageBuilder.build(window, pssh, pto, ast,
+                clearOutput = capture.clearOutput, takeOwnership = true)
+            packaged = video
+            windowTransferred = true
+            // Heap arrays transfer to the package. Its native entries retained
+            // separate leases; the detached window's original tokens end here.
+            window.fragments.forEach { it.closeRetained() }
+            val publication = CastDashPublication(video)
+            for (track in audioTracks.values) track.appendTo(publication, requireNotNull(sourceStartUs))
+            textTracks.values.forEach { it.appendTo(publication) }
+            check(!closed); coroutineContext.ensureActive()
+            publication.publish(relay); packaged = null
+            videoPublication.published(requireNotNull(outputVersion))
+            selectableAudioIndices = audioTracks.filterValues { it.latestSourceUs == sourceUs }.keys.toSet()
+            replayCoverage=nextCoverage
+            geometry = shape; width = video.width; height = video.height
+            protectedOutput = !capture.clearOutput || audioTracks.values.any { it.encrypted }
+            captured = true
+            android.util.Log.i("PitwallCast", "GC_CAST_STITCHING requested=${if (nativeRequested) "RUST" else "JVM"} " +
+                "route=${capture.stitchingRoute(group)} nativePublishedBytes=${video.nativeResources.values.sumOf { it.size.toLong() }} sharedHeapPublishedBytes=${video.sharedHeapResources.values.sumOf { it.size.toLong() }}")
+            android.util.Log.i("PitwallCast", "PROTECTED_CMAF_RELAY sources=${feeds.size} source=${shape.displayWidth}x${shape.displayHeight} atlas=${width}x$height encrypted=$protectedOutput frames=${video.sampleCount} fullPictures=true sharedPublicationBytes=${publication.reusedBytes} sharedRetainedBytes=${sidecars.bytesInUse()}")
+        } finally { packaged?.zero(); if (!windowTransferred) window.zero(); pssh?.fill(0) }
+        snapshot
+      }
+    }
+    @Synchronized override fun close() {
+        if (closed) return
+        closed = true
+        fun release(owner: String, action: () -> Unit) {
+            try { action() }
+            catch (error: Exception) {
+                releaseFailed = true
+                android.util.Log.w("PitwallCast", "NATIVE_CAST_RELEASE_FAILED owner=$owner", error)
+            }
+        }
+        try { release("relay") { relay.close() } }
+        finally {
+            cleanup.launch {
+                try {
+                    gate.withLock {
+                        release("capture") { capture.reset() }
+                        val audio = audioTracks.values.toList()
+                        audioTracks.clear()
+                        val text = textTracks.values.toList()
+                        textTracks.clear()
+                        audio.forEach { release("audio-track") { it.close() } }
+                        text.forEach { release("text-track") { it.close() } }
+                        release("sidecar-metadata") { sidecarMetadata.close() }
+                        if(registered) release("composition") {
+                            ProtectedHevcLiveComposition.clearSelection(group, discardInitialization = true)
+                            registered=false
+                        }
+                    }
+                    captureRetired = true
+                } finally { cleanup.cancel() }
+            }
+        }
+    }
+}

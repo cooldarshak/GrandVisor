@@ -1,0 +1,22 @@
+.gradle/
+build/
+/local.properties
+/.idea/
+*.iml
+.DS_Store
+/captures
+.externalNativeBuild/
+.cxx/
+dist/
+keystore.properties
+.kotlin/
+__pycache__/
+*.pyc
+# Signing keys and their passwords never go in the repository.
+*.jks
+*.keystore
+# Personal development notes.
+BACKLOG.md
+
+# Local Plan R transport fixture build products
+/experiments/plan-r-transport/target/

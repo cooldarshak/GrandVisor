@@ -1,0 +1,44 @@
+{
+  "sourceSha": "53d756048f8ac89a59b73792cda6a85fc30b0361",
+  "kind": "LOCAL_FRESH_ROOT_LINK_AND_SYMBOLS_NOT_RUNTIME",
+  "abis": {
+    "arm64-v8a": {
+      "sha256": "d5c342b4b6c203d08e63b34751b6693692d241a232dcafac1329317ca996b444",
+      "bytes": 52496000,
+      "buildId": "6b7000e12c8919a1139be792de5fa941cc320e3e",
+      "requiredJniExports": 75,
+      "loadAlignment": [
+        "0x4000",
+        "0x4000",
+        "0x4000",
+        "0x4000"
+      ]
+    },
+    "armeabi-v7a": {
+      "sha256": "b7eec83d8f57796ffde5b22075492789463435eb8244f7a4ef009eb5ce4183a9",
+      "bytes": 43916836,
+      "buildId": "f5d1e838fb6d84bc365aac19e05a6b71a68ca85c",
+      "requiredJniExports": 75,
+      "loadAlignment": []
+    },
+    "x86": {
+      "sha256": "e34463ff269e90a48b41b5b46085cb26d5aaa3473919812e785bb2f2e347786e",
+      "bytes": 43599580,
+      "buildId": "ce848d6d7e078fc6aa908f4030487910fad75c30",
+      "requiredJniExports": 75,
+      "loadAlignment": []
+    },
+    "x86_64": {
+      "sha256": "5a60b3a1aa0e6f9c19fb745f17d4543ad4a81af0c31b224b8c94a7e79db96d88",
+      "bytes": 51735472,
+      "buildId": "9eabf17ab6f97a33f811a34432ec268fc09a40aa",
+      "requiredJniExports": 75,
+      "loadAlignment": [
+        "0x4000",
+        "0x4000",
+        "0x4000",
+        "0x4000"
+      ]
+    }
+  }
+}

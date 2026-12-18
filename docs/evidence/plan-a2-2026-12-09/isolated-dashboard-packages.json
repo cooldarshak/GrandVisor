@@ -1,0 +1,28 @@
+{
+  "sourceCommit": "aec94675",
+  "apk": {
+    "compose": {
+      "applicationId": "app.grandvisor.a2.compose",
+      "bytes": 32387310,
+      "sha256": "3a8042c55f1eaa52e1067de9109be8d4d6a5f154bfda0c2e773a277f01cc218d",
+      "nativeLibs": {
+        "lib/arm64-v8a/libandroidx.graphics.path.so": 9952,
+        "lib/x86_64/libandroidx.graphics.path.so": 10104
+      },
+      "internetPermission": false,
+      "leanbackBannerDeclared": true
+    },
+    "slint": {
+      "applicationId": "app.grandvisor.a2.slint",
+      "bytes": 29143440,
+      "sha256": "d6b9ad05fa2256a9cfeddf391961a19f5d363418f58dd02e565856a36a1ce3f4",
+      "nativeLibs": {
+        "lib/arm64-v8a/libgrandvisor_a2_slint_dashboard.so": 12848920,
+        "lib/x86_64/libgrandvisor_a2_slint_dashboard.so": 13753280
+      },
+      "internetPermission": false,
+      "leanbackBannerDeclared": true
+    }
+  },
+  "scope": "isolated debug packages synthetic only; not PSS/startup/accessibility or runtime proof"
+}

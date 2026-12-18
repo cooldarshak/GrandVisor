@@ -1,0 +1,478 @@
+package app.grandvisor.tiled
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+
+class ArchiveCameraChangeTest {
+    @Test fun changingProgrammeRequiresAnIndependentSurvivingSourceAndExactWindow() {
+        val tiles=listOf(1,2,3,4)
+        fun plan(remove:Set<Int>,next:Int?) =
+            ArchiveCameraChange.rollingSurvivors(tiles,remove,host=2,programme=1,successor=next)
+        assertEquals(listOf(2,3,4),plan(setOf(1),3))
+        assertEquals(listOf(3,4),plan(setOf(1,2),3))
+        assertNull(plan(setOf(1),2))
+        assertNull(plan(setOf(1),1))
+        assertNull(plan(setOf(1),5))
+        assertNull(plan(setOf(1),null))
+        assertNull(plan(setOf(2),3))
+        assertTrue(ArchiveCameraChange.sameProgrammeWindow(1000,1000,999,1000))
+        assertFalse(ArchiveCameraChange.sameProgrammeWindow(null,null,999,1000))
+        assertFalse(ArchiveCameraChange.sameProgrammeWindow(0,0,999,1000))
+        assertFalse(ArchiveCameraChange.sameProgrammeWindow(1000,1001,999,1000))
+        assertFalse(ArchiveCameraChange.sameProgrammeWindow(1000,1000,1000,1000))
+        assertFalse(ArchiveCameraChange.sameProgrammeWindow(1000,1000,-1,1000))
+    }
+
+    @Test fun removingRollingHostRequiresIndependentAudioAndAnotherSilentOwner() {
+        fun survivors(installed:List<Int>, retired:Set<Int>, host:Int?=2, audio:Int?=1) =
+            ArchiveCameraChange.rollingSurvivors(installed,retired,host,audio)
+        val all=listOf(3,1,2,4)
+        assertEquals(listOf(3,1,4),survivors(all,setOf(2)))
+        assertEquals(listOf(1,4),survivors(all,setOf(2,3)))
+        assertNull(survivors(all,setOf(2,3,4)))
+        assertNull(survivors(all,setOf(2,1)))
+        assertNull(survivors(all,setOf(3)))
+        assertNull(survivors(all,setOf(2,9)))
+        assertNull(survivors(all,setOf(2),audio=5))
+        assertNull(survivors(all,setOf(2),host=null))
+        assertNull(survivors(all+1,setOf(2)))
+        assertNull(survivors(listOf(1,2),setOf(2)))
+        assertEquals(listOf(1,8),survivors((1..8).toList(),(2..7).toSet()))
+    }
+
+    @Test fun nextEditWaitsForInstalledPictureEvenAfterGatesClear() = runBlocking<Unit> {
+        var same = true
+        var rendered = false
+        var filling = true
+        var decoders = 0
+        suspend fun ready(timeout: Long = 1000) = ArchiveCameraChange.awaitInstalledPicture(
+            { same }, { rendered }, { filling }, { decoders }, timeout)
+        assertFalse(ready(1L))
+        decoders = 1
+        rendered = true
+        assertFalse(ready(1L))
+        filling = false
+        rendered = false
+        val pending = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { ready() }
+        assertFalse(pending.isCompleted)
+        rendered = true
+        assertTrue(pending.await())
+        decoders = 2
+        assertFalse(ready())
+        decoders = 1
+        rendered = false
+        val stale = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { ready() }
+        same = false
+        rendered = true
+        assertFalse(stale.await())
+    }
+
+    @Test fun rollingSwitchWaitsForBothGatesAndRejectsAnotherProducer() = runBlocking<Unit> {
+        val owner = Any()
+        var handoff: Any? = owner
+        var release: Any? = owner
+        var current = true
+        suspend fun waitForOwner(ms: Long = 1000) = ArchiveCameraChange.awaitTransfer(
+            owner, { current }, { handoff }, { release }, ms)
+        val waiting = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { waitForOwner() }
+        handoff = null
+        kotlinx.coroutines.delay(32L)
+        assertFalse(waiting.isCompleted)
+        release = null
+        assertTrue(waiting.await())
+        release = owner
+        val stale = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { waitForOwner() }
+        handoff = Any()
+        assertFalse(stale.await())
+        handoff = owner
+        assertFalse(waitForOwner(1L))
+        handoff = null
+        release = null
+        current = false
+        assertFalse(waitForOwner())
+    }
+
+    @Test fun cameraChangeAllowsOnlyDeliberateMuteWhenDecoderIsAbsent() {
+        assertTrue(ArchiveCameraChange.programmeReady(1,false,true,1f))
+        assertTrue(ArchiveCameraChange.programmeReady(1,true,false,0f))
+        assertTrue(ArchiveCameraChange.programmeReady(0,true,false,0f))
+        assertFalse(ArchiveCameraChange.programmeReady(0,false,false,0f))
+        assertFalse(ArchiveCameraChange.programmeReady(0,true,true,0f))
+        assertFalse(ArchiveCameraChange.programmeReady(0,true,false,1f))
+        assertFalse(ArchiveCameraChange.programmeReady(2,true,false,0f))
+        assertFalse(ArchiveCameraChange.programmeReady(-1,true,false,0f))
+    }
+
+    @Test fun submittedOutputWaitsForDecoderCallbacksOnlyOnCurrentGraph() = runBlocking<Unit> {
+        var checks = 0
+        check(ArchiveCameraChange.awaitDecoderReceipt({true},{++checks == 2}))
+        check(checks == 2)
+        check(!ArchiveCameraChange.awaitDecoderReceipt({false},{error("retired player queried")}))
+        var current = true
+        check(!ArchiveCameraChange.awaitDecoderReceipt({current},{current=false;false}))
+        check(!ArchiveCameraChange.awaitDecoderReceipt({true},{false},1L))
+    }
+
+    @Test fun armedSpliceMustPublishBeforeTheNextSelectionCanMutateTheGraph() = runBlocking<Unit> {
+        val fence = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var current = true
+        val old = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            ArchiveCameraChange.awaitPublication(fence, { current })
+        }
+        val latest = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            ArchiveCameraChange.awaitPublication(fence, { true })
+        }
+        check(!old.isCompleted && !latest.isCompleted)
+        current = false
+        fence.complete(Unit)
+        check(!old.await() && latest.await())
+        check(!ArchiveCameraChange.awaitPublication(kotlinx.coroutines.CompletableDeferred(), { true }, 1L))
+        check(ArchiveCameraChange.awaitPublication(null, { true }))
+    }
+
+    private fun group(i: Int) = ArchiveVideoSplice.Spec("candidate", i, i * 5_760_000L,
+        (i + 1) * 5_760_000L, setOf(0), true)
+
+    @Test fun missedBoundaryGetsItsOwnBudgetAndOnlyTheCurrentLeaseCanBeArmed() = runBlocking<Unit> {
+        val reports = mutableListOf<Triple<String, Int, Long>>()
+        var index = 674
+        val result = ArchiveCameraChange.prepare({ group(index) }, 1f, {}, {
+            if (it.group == 674) index++
+            true
+        }) { status, number, ms -> reports.add(Triple(status, number, ms)) }
+        assertEquals(675, result?.group)
+        assertEquals(listOf(Triple("BOUNDARY_MOVED", 674, 5760L), Triple("READY", 675, 5760L)), reports)
+    }
+
+    @Test fun boundedWhenMediaAdvancesOrSeekGoesBackwards() = runBlocking<Unit> {
+        for (step in listOf(-1, 1)) {
+            var loads = 0
+            assertNull(ArchiveCameraChange.prepare({ group(680 + loads * step) }, 1f, {},
+                { loads++; true }) { _, _, _ -> })
+            assertEquals(if (step < 0) 1 else 2, loads)
+        }
+    }
+
+    @Test fun overtakenReadIsRetiredBeforeTheNextGroupLoads() = runBlocking<Unit> {
+        var index = 674
+        var retired = false
+        val results = mutableListOf<String>()
+        val result = ArchiveCameraChange.prepare({ group(index) }, 1f, {}, { spec ->
+            if (spec.group == 674) {
+                index++
+                try { awaitCancellation() } finally { retired = true }
+            }
+            assertTrue(retired)
+            true
+        }) { status, _, _ -> results.add(status) }
+        assertEquals(675,result?.group)
+        assertEquals(listOf("BOUNDARY_MOVED","READY"),results)
+    }
+
+    @Test fun cameraRemovalUsesAdjacentBoundaryWhenItStillHasTimeToQueue() = runBlocking<Unit> {
+        val loads = mutableListOf<Int>()
+        var earliest = 434
+        val result = ArchiveCameraChange.prepare(next = { minimum -> group(maxOf(earliest, minimum)) },
+            speed = 1f, current = {}, positionMs = { earliest * 5760L - 5_000L }, load = { target ->
+                loads += target.group
+                if (target.group == 434) earliest++
+                true
+            }, report = { _,_,_ -> })
+        assertEquals(listOf(434,435),loads)
+        assertEquals(435,result?.group)
+    }
+
+    @Test fun retryUsesLaterBoundaryWithoutLoadingTheInterveningGroup() = runBlocking<Unit> {
+        val reports = mutableListOf<Triple<String, Int, Long>>()
+        var earliest = 674
+        val loads = mutableListOf<Int>()
+        val result = ArchiveCameraChange.prepare(next = { minimum -> group(maxOf(earliest, minimum)) },
+            speed = 1f, current = {}, positionMs = { earliest * 5760L - 1200L }, load = { target ->
+                loads += target.group
+                // The decoder itself remains live through both earlier groups.
+                earliest++
+                true
+            }) { status, number, ms -> reports.add(Triple(status, number, ms)) }
+        assertEquals(listOf(674, 676), loads)
+        assertEquals(676, result?.group)
+        assertEquals(listOf(Triple("BOUNDARY_MOVED", 674, 5760L), Triple("READY", 676, 6610L)), reports)
+    }
+
+    @Test fun localCameraInputsAvoidSkippingOneFullGroup() = runBlocking<Unit> {
+        val position = 426 * 5_760L - 2_200L
+        val result = ArchiveCameraChange.prepare(
+            next = { minimum -> group(maxOf(426, minimum)) }, speed = 1f, current = {},
+            positionMs = { position }, startupMediaPreparation = true,
+            inputsReady = { it == 426 }, load = { true },
+        ) { _, _, _ -> }
+        assertEquals(426, result?.group)
+        assertTrue(ArchiveCameraChange.canArmAt(result!!, position, 1f))
+        assertFalse(ArchiveCameraChange.canArmAt(result, position + 2_000L, 1f))
+    }
+
+    @Test fun startupSkipsABoundaryWithoutTimeForACompleteGroupRead() = runBlocking<Unit> {
+        for (timeToBoundary in listOf(2_200L, 900L)) {
+            val reports = mutableListOf<Triple<String, Int, Long>>()
+            val position = 426 * 5_760L - timeToBoundary
+            val result = ArchiveCameraChange.prepare(
+                next = { minimum -> group(maxOf(426, minimum)) }, speed = 1f, current = {},
+                positionMs = { position }, startupMediaPreparation = true,
+                load = { target -> assertEquals(427, target.group); true },
+            ) { status, number, budget -> reports.add(Triple(status, number, budget)) }
+            assertEquals(427, result?.group)
+            assertEquals(listOf(Triple("READY", 427, timeToBoundary + 5_760L - 350L)), reports)
+        }
+    }
+
+    @Test fun startupRetryKeepsMoreRunwayForTheSecondColdRead() = runBlocking<Unit> {
+        val loads = mutableListOf<Int>()
+        var earliest = 432
+        var position = earliest * 5_760L - 4_000L
+        val result = ArchiveCameraChange.prepare(
+            next = { minimum -> group(maxOf(earliest, minimum)) }, speed = 1f, current = {},
+            positionMs = { position }, startupMediaPreparation = true,
+            load = { target ->
+                loads += target.group
+                if (target.group == 432) {
+                    earliest++
+                    position = earliest * 5_760L - 5_000L
+                }
+                true
+            }, report = { _, _, _ -> },
+        )
+        assertEquals(listOf(432, 434), loads)
+        assertEquals(434, result?.group)
+    }
+
+    @Test fun startupCanUseTheLastBoundaryWhenThereIsNoLaterIndependentGroup() = runBlocking<Unit> {
+        val result = ArchiveCameraChange.prepare(
+            next = { minimum -> group(435).takeIf { minimum <= it.group } }, speed = 1f, current = {},
+            positionMs = { 435 * 5_760L - 2_200L }, startupMediaPreparation = true,
+            load = { target -> assertEquals(435, target.group); true }, report = { _, _, _ -> },
+        )
+        assertEquals(435, result?.group)
+    }
+
+    @Test fun finalHandoffStartsAtTheProvedGroupButNeverReusesItAfterTheClockPasses() = runBlocking<Unit> {
+        var earliest = 674
+        val loads = mutableListOf<Int>()
+        suspend fun arm(discarded: Int? = null) = ArchiveCameraChange.prepare(
+            next = { minimum -> group(maxOf(earliest, minimum)) }, speed = 1f, current = {},
+            initialGroup = 676, discardedGroup = discarded, load = { loads.add(it.group) },
+            report = { _, _, _ -> })
+        assertEquals(676, arm()?.group)
+        assertEquals(677, arm(discarded = 676)?.group)
+        earliest = 679
+        assertEquals(679, arm()?.group)
+        assertEquals(listOf(676, 677, 679), loads)
+    }
+
+    @Test fun rearmCannotRestartAnExpiredBudgetOrRefetchTheDiscardedGroup() = runBlocking<Unit> {
+        assertEquals(0L,ArchiveCameraChange.rearmBudgetMs(10_000,9_650))
+        assertEquals(0L,ArchiveCameraChange.rearmBudgetMs(10_000,10_001))
+        assertEquals(500L,ArchiveCameraChange.rearmBudgetMs(10_000,9_150))
+        assertEquals(6_000L,ArchiveCameraChange.rearmBudgetMs(10_000,0))
+        var loads = 0
+        assertNull(ArchiveCameraChange.prepare({ group(680) },1f,{}, { loads++;true },680) { _,_,_ -> })
+        assertEquals(0,loads)
+        assertNull(ArchiveCameraChange.prepare({ group(681+loads) },1f,{}, { loads++;true },680) { _,_,_ -> })
+        assertEquals(1,loads)
+        assertEquals(682,ArchiveCameraChange.prepare({ group(682) },1f,{}, { true },680) { _,_,_ -> }?.group)
+    }
+
+    @Test fun failedLeaseAndCancellationCannotCommit() = runBlocking<Unit> {
+        assertNull(ArchiveCameraChange.prepare({ group(679) }, 1f, {}, { false }) { _, _, _ -> })
+        var cancelled = false
+        try {
+            ArchiveCameraChange.prepare({ group(679) }, 1f,
+                { if (cancelled) throw CancellationException("selection changed") },
+                { cancelled = true; true }) { _, _, _ -> fail("published after cancel") }
+            fail("lost cancellation")
+        } catch (_: CancellationException) { assertTrue(cancelled) }
+    }
+
+    @Test fun readyGroupStillNeedsQueueLeadWhenArmed() {
+        val ready = group(1)
+        assertTrue(ArchiveCameraChange.canArmAt(ready, 5_234L, 1.5f))
+        assertFalse(ArchiveCameraChange.canArmAt(ready, 5_235L, 1.5f))
+        assertFalse(ArchiveCameraChange.canArmAt(ready, 5_760L, 1f))
+        assertTrue(ArchiveCameraChange.canArmAt(ready.copy(adaptive = false), 5_759L, 1f))
+        assertFalse(ArchiveCameraChange.canArmAt(ready, Long.MAX_VALUE, 1f))
+        assertFalse(ArchiveCameraChange.canArmAt(ready, -1L, 1f))
+    }
+
+    @Test fun outputWaitTracksMediaDistanceAtSlowSpeedWithABound() {
+        assertEquals(13_520L,ArchiveCameraChange.outputBudgetMs(15_760_000L,10_000L,0.5f))
+        assertEquals(8_000L,ArchiveCameraChange.outputBudgetMs(15_760_000L,10_000L,1f))
+        assertEquals(18_000L,ArchiveCameraChange.outputBudgetMs(15_760_000L,0L,0.25f))
+    }
+
+    @Test fun slowerPlaybackCanUseAnEarlierIdrWithoutLosingAnyWallClockLead() {
+        val spec = ArchiveVideoSplice.Spec(Any(),1,2_000_000L,4_000_000L,setOf(0),true)
+        for ((speed,lead) in listOf(0.25f to 87_500L, 0.5f to 175_000L, 1f to 350_000L, 2f to 700_000L)) {
+            assertEquals(lead,ArchiveCameraChange.queueLeadUs(speed))
+            val last = (spec.startUs-lead-1)/1000
+            assertTrue(ArchiveCameraChange.canArmAt(spec,last,speed))
+            assertFalse(ArchiveCameraChange.canArmAt(spec,last+1,speed))
+        }
+        assertTrue(ArchiveCameraChange.canArmAt(spec,1800L,0.5f))
+        assertFalse(ArchiveCameraChange.canArmAt(spec,1800L,1f))
+    }
+
+    @Test fun retryUsesActualBoundaryWithoutExtendingTheWholeHandoff() {
+        val start = 100_000L
+        assertEquals(108_000L,ArchiveCameraChange.submissionDeadlineMs(start,start,5_760_000,0,1f))
+        // The first unread boundary was missed. The second starts after the
+        // initial eight-second deadline, even though the session is healthy.
+        assertEquals(114_000L,ArchiveCameraChange.submissionDeadlineMs(start,start+6000,11_520_000,6000,1f))
+        assertEquals(118_000L,ArchiveCameraChange.submissionDeadlineMs(start,start+12000,16_000_000,12000,1f))
+        assertNull(ArchiveCameraChange.submissionDeadlineMs(start,start+12000,16_000_001,12000,1f))
+        assertNull(ArchiveCameraChange.submissionDeadlineMs(start,start,5_760_000,0,0.25f))
+        assertNull(ArchiveCameraChange.submissionDeadlineMs(start,start,1_000_000,1000,1f))
+        assertNull(ArchiveCameraChange.submissionDeadlineMs(start,start-1,1_000_000,0,1f))
+        assertNull(ArchiveCameraChange.submissionDeadlineMs(start,start,1_000_000,0,Float.NaN))
+        assertEquals(118_000L,ArchiveCameraChange.outputLimitMs(start))
+    }
+
+    @Test fun leadAndBudgetsRespectSpeedAndBounds() {
+        assertEquals(525_000L, ArchiveCameraChange.queueLeadUs(1.5f))
+        assertEquals(3840L, ArchiveCameraChange.preparationMs(5_760_000L, 1.5f))
+        assertEquals(3000L, ArchiveCameraChange.preparationMs(400_000L, 1f))
+        assertEquals(6000L, ArchiveCameraChange.preparationMs(99_000_000L, 1f))
+    }
+
+    @Test fun pinnedMainStaysFullSizeAndInheritedFeedsReturnToFullSizeWhenRemoved() {
+        val original = (0..7).associate { "camera-$it" to 1080 }
+        val pinned = setOf("camera-0")
+        for (n in 1..8) {
+            val requested = original.entries.take(n).associate { it.toPair() }
+            val actual = ArchiveCameraChange.localHeights(requested, pinned)
+            assertEquals(1080, actual["camera-0"])
+            assertEquals(if (n > 4) n - 1 else 0, actual.values.count { it == 540 })
+        }
+        assertTrue(original.values.all { it == 1080 })
+        assertEquals(original, ArchiveCameraChange.localHeights(original, original.keys))
+        val mixed = original + ("camera-1" to 720)
+        val mixedPins = pinned + "camera-1" + "camera-2"
+        val adjusted = ArchiveCameraChange.localHeights(mixed, mixedPins)
+        assertEquals(listOf(1080,720,1080,540,540,540,540,540),adjusted.values.toList())
+        val fit = mixed.filterKeys { it in setOf("camera-0","camera-1","camera-2","camera-3") }
+        assertEquals(fit, ArchiveCameraChange.localHeights(fit, mixedPins))
+    }
+
+    @Test fun fifthCameraFitsWhenFour1080pSourcesIncludeInheritedQuality() {
+        val requested = mapOf("main" to 1080, "ver" to 1080, "ham" to 1080, "nor" to 1080, "had" to 540)
+        val pinned = setOf("main", "had")
+        assertEquals(mapOf("main" to 1080, "ver" to 540, "ham" to 540, "nor" to 540, "had" to 540),
+            ArchiveCameraChange.localHeights(requested, pinned))
+        assertEquals(requested - "had", ArchiveCameraChange.localHeights(requested - "had", pinned))
+        assertEquals(requested, ArchiveCameraChange.localHeights(requested, requested.keys))
+    }
+
+    @Test fun s22PairCanUseGroup436ButNeverArmsLate() = runBlocking<Unit> {
+        suspend fun pick(pair:Boolean, late:Boolean):Int? {
+            var position=2_508_275L+355L
+            return ArchiveCameraChange.prepare(
+                next={ minimum -> group(maxOf(minimum,((position+350)/5760+1).toInt())) },
+                speed=1f,current={},positionMs={ position },startupMediaPreparation=true,
+                shortPairProbe=pair,load={
+                    position+=if (late && it.group==436) 2_500L else 771L
+                    true
+                }
+            ) { _,_,_ -> }.also { assertTrue(ArchiveCameraChange.canArmAt(it!!,position,1f)) }?.group
+        }
+        assertEquals(437,pick(false,false))
+        assertEquals(436,pick(true,false))
+        assertEquals(437,pick(true,true))
+    }
+
+    @Test fun latePreparationUsesTheNextVerifiedCutOfTheSameParentWithoutRefetch() = runBlocking<Unit> {
+        val parent = group(173)
+        var position = parent.startUs / 1000 + 800
+        var calls = 0
+        val ready = ArchiveCameraChange.prepare(
+            next = { minimum ->
+                assertTrue(minimum <= 173)
+                val offset = if (calls == 0) 1_920_000L else 3_840_000L
+                parent.copy(startUs = parent.startUs + offset, internalCut = true)
+            },
+            speed = 1f, current = {}, positionMs = { position }, startupMediaPreparation = true,
+            load = { calls++; position += 1300; true },
+        ) { _,_,_ -> }
+        assertEquals(1,calls)
+        assertEquals(parent.startUs + 3_840_000L,ready?.startUs)
+        assertTrue(ArchiveCameraChange.canArmAt(requireNotNull(ready),position,1f))
+    }
+
+    @Test fun queuedBackupAvoidsSkippingAnEntireParentJustBeforeItsStart() = runBlocking<Unit> {
+        val parent = group(174)
+        var position = parent.startUs / 1000 - 600
+        var loaded = false
+        val ready = ArchiveCameraChange.prepare(
+            next = { minimum ->
+                if (minimum > 174) group(minimum)
+                else if (loaded) parent.copy(startUs = parent.startUs + 1_920_000L,internalCut = true)
+                else parent
+            }, speed = 1f, current = {}, positionMs = { position }, startupMediaPreparation = true,
+            laterCutQueued = { it.group == 174 },
+            load = { assertEquals(174,it.group); position += 900; loaded = true; true },
+        ) { _,_,_ -> }
+        assertEquals(parent.startUs+1_920_000L,ready?.startUs)
+    }
+
+    @Test fun rearmDoesNotCancel177WhileReplacementIndexIsBeingBuilt() = runBlocking<Unit> {
+        val parent = group(177)
+        var position = parent.startUs / 1000 - 1900
+        var polls = 0
+        var indexed = false
+        val loads = mutableListOf<Int>()
+        val cut = parent.copy(startUs = parent.startUs + 1_920_000L, internalCut = true)
+        val result = ArchiveCameraChange.prepare(
+            next = { minimum ->
+                assertEquals(177, minimum)
+                when {
+                    indexed -> cut
+                    position < parent.startUs / 1000 - 350 -> parent
+                    else -> { polls++; group(178) }
+                }
+            }, speed = 1f, current = {}, discardedGroup = 176, positionMs = { position },
+            laterCutQueued = { it.group == 177 },
+            load = {
+                loads += it.group
+                position += 1575
+                kotlinx.coroutines.withTimeout(2000) { while (polls == 0) kotlinx.coroutines.delay(10) }
+                indexed = true
+                true
+            },
+        ) { _,_,_ -> }
+        assertEquals(listOf(177), loads)
+        assertEquals(cut,result)
+    }
+
+    @Test fun rearmMovesForwardOnceIfTheReplacementHasNoMatchingCut() = runBlocking<Unit> {
+        val loads = mutableListOf<Int>()
+        val result = ArchiveCameraChange.prepare(
+            next = { group(177 + loads.size) }, speed = 1f, current = {}, discardedGroup = 176,
+            positionMs = { 177 * 5760L - 1900L }, laterCutQueued = { true },
+            load = { loads += it.group; true },
+        ) { _,_,_ -> }
+        assertNull(result)
+        assertEquals(listOf(177,178), loads)
+    }
+
+    @Test fun indexLoadCanYieldOnceOnlyForALaterParentAndAnUnclaimedQueuedCut() {
+        val route = ArchiveVideoSplice<String>()
+        assertTrue(route.arm(group(176).copy(internalCut = true)))
+        assertFalse(route.yieldIndexLoad(176,176,true))
+        assertFalse(route.yieldIndexLoad(176,180,false))
+        assertFalse(route.yieldIndexLoad(175,180,true))
+        assertTrue(route.yieldIndexLoad(176,180,true))
+        assertFalse(route.yieldIndexLoad(176,180,true))
+        assertTrue(route.cancelBeforeRead("candidate"))
+        assertFalse(route.yieldIndexLoad(176,180,true))
+    }
+}

@@ -1,0 +1,32 @@
+# One phone or TV steady arm. Keep all traces private. The scheduler and
+# process tree include system-wide thread identifiers and process names.
+# Clip to the sealed arm interval during analysis, never to file duration.
+buffers { size_kb: 16384 fill_policy: DISCARD }
+buffers { size_kb: 2048 fill_policy: DISCARD }
+duration_ms: 150000
+write_into_file: true
+file_write_period_ms: 1000
+max_file_size_bytes: 268435456
+data_sources {
+  config {
+    name: "linux.ftrace"
+    target_buffer: 0
+    ftrace_config {
+      ftrace_events: "sched/sched_switch"
+      ftrace_events: "sched/sched_process_exit"
+      ftrace_events: "sched/sched_process_free"
+      ftrace_events: "task/task_newtask"
+      ftrace_events: "task/task_rename"
+      ftrace_events: "power/cpu_frequency_limits"
+      atrace_apps: "app.grandvisor"
+      drain_period_ms: 250
+    }
+  }
+}
+data_sources {
+  config {
+    name: "linux.process_stats"
+    target_buffer: 1
+    process_stats_config { scan_all_processes_on_start: true }
+  }
+}

@@ -1,0 +1,1348 @@
+{
+  "schema": 1,
+  "variants": [
+    {
+      "id": "plan_map_static",
+      "scopes": [
+        "MAP"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "COMPOSE",
+      "foreground": "STATIC_ONLY"
+    },
+    {
+      "id": "plan_map_sample",
+      "scopes": [
+        "MAP"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "COMPOSE",
+      "foreground": "SAMPLE_ONLY"
+    },
+    {
+      "id": "plan_map_dots",
+      "scopes": [
+        "MAP"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "COMPOSE",
+      "foreground": "DOTS_ONLY"
+    },
+    {
+      "id": "plan_tower_full_redraw",
+      "scopes": [
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "COMPOSE",
+      "fullTowerRedraw": true
+    },
+    {
+      "id": "plan_tower_direct",
+      "scopes": [
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "COMPOSE",
+      "rowOffscreen": false
+    },
+    {
+      "id": "plan_map_retained",
+      "scopes": [
+        "MAP",
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "COMPOSE",
+      "foreground": "RETAINED"
+    },
+    {
+      "id": "plan_native_plain",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "NATIVE",
+      "plainMap": true,
+      "plainTower": true
+    },
+    {
+      "id": "plan_compose_optimized",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "COMPOSE",
+      "foreground": "RETAINED",
+      "rowOffscreen": false
+    },
+    {
+      "id": "plan_pair_compose_plain",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "NATIVE",
+      "plainTower": true
+    },
+    {
+      "id": "plan_pair_compose_hwui",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "COMPOSE",
+      "panelStrategy": 4
+    },
+    {
+      "id": "plan_pair_compose_gles",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "GLES"
+    },
+    {
+      "id": "plan_pair_compose_atlas",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "GLES",
+      "atlas": true
+    },
+    {
+      "id": "plan_pair_compose_instanced",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true
+    },
+    {
+      "id": "plan_pair_compose_engine",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true
+    },
+    {
+      "id": "plan_pair_compose_raw",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true
+    },
+    {
+      "id": "plan_pair_optimized_native",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "NATIVE",
+      "foreground": "RETAINED"
+    },
+    {
+      "id": "plan_pair_optimized_plain",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "NATIVE",
+      "foreground": "RETAINED",
+      "plainTower": true
+    },
+    {
+      "id": "plan_pair_optimized_hwui",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "COMPOSE",
+      "foreground": "RETAINED",
+      "panelStrategy": 4
+    },
+    {
+      "id": "plan_pair_optimized_gles",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "GLES",
+      "foreground": "RETAINED"
+    },
+    {
+      "id": "plan_pair_optimized_atlas",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "foreground": "RETAINED"
+    },
+    {
+      "id": "plan_pair_optimized_instanced",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "foreground": "RETAINED"
+    },
+    {
+      "id": "plan_pair_optimized_engine",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "foreground": "RETAINED"
+    },
+    {
+      "id": "plan_pair_optimized_raw",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "foreground": "RETAINED"
+    },
+    {
+      "id": "plan_pair_native_optimized",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "COMPOSE",
+      "rowOffscreen": false
+    },
+    {
+      "id": "plan_pair_native_plain",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "NATIVE",
+      "plainTower": true
+    },
+    {
+      "id": "plan_pair_native_hwui",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "COMPOSE",
+      "panelStrategy": 4
+    },
+    {
+      "id": "plan_pair_native_gles",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "GLES"
+    },
+    {
+      "id": "plan_pair_native_atlas",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "GLES",
+      "atlas": true
+    },
+    {
+      "id": "plan_pair_native_instanced",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true
+    },
+    {
+      "id": "plan_pair_native_engine",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true
+    },
+    {
+      "id": "plan_pair_native_raw",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true
+    },
+    {
+      "id": "plan_pair_plain_compose",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "COMPOSE",
+      "plainMap": true
+    },
+    {
+      "id": "plan_pair_plain_optimized",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "COMPOSE",
+      "rowOffscreen": false,
+      "plainMap": true
+    },
+    {
+      "id": "plan_pair_plain_native",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "NATIVE",
+      "plainMap": true
+    },
+    {
+      "id": "plan_pair_plain_hwui",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "COMPOSE",
+      "plainMap": true,
+      "panelStrategy": 4
+    },
+    {
+      "id": "plan_pair_plain_gles",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "GLES",
+      "plainMap": true
+    },
+    {
+      "id": "plan_pair_plain_atlas",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "plainMap": true
+    },
+    {
+      "id": "plan_pair_plain_instanced",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "plainMap": true
+    },
+    {
+      "id": "plan_pair_plain_engine",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "plainMap": true
+    },
+    {
+      "id": "plan_pair_plain_raw",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "plainMap": true
+    },
+    {
+      "id": "plan_pair_hwui_compose",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "COMPOSE",
+      "panelStrategy": 3
+    },
+    {
+      "id": "plan_pair_hwui_optimized",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "COMPOSE",
+      "rowOffscreen": false,
+      "panelStrategy": 3
+    },
+    {
+      "id": "plan_pair_hwui_native",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "NATIVE",
+      "panelStrategy": 3
+    },
+    {
+      "id": "plan_pair_hwui_plain",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "NATIVE",
+      "plainTower": true,
+      "panelStrategy": 3
+    },
+    {
+      "id": "plan_pair_hwui_gles",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "GLES",
+      "panelStrategy": 3
+    },
+    {
+      "id": "plan_pair_hwui_atlas",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "panelStrategy": 3
+    },
+    {
+      "id": "plan_pair_hwui_instanced",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "panelStrategy": 3
+    },
+    {
+      "id": "plan_pair_hwui_engine",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "panelStrategy": 3
+    },
+    {
+      "id": "plan_pair_hwui_raw",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "panelStrategy": 3
+    },
+    {
+      "id": "plan_pair_gles_compose",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "COMPOSE"
+    },
+    {
+      "id": "plan_pair_gles_optimized",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "COMPOSE",
+      "rowOffscreen": false
+    },
+    {
+      "id": "plan_pair_gles_native",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "NATIVE"
+    },
+    {
+      "id": "plan_pair_gles_plain",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "NATIVE",
+      "plainTower": true
+    },
+    {
+      "id": "plan_pair_gles_hwui",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "COMPOSE",
+      "panelStrategy": 4
+    },
+    {
+      "id": "plan_pair_atlas_compose",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "COMPOSE",
+      "atlas": true
+    },
+    {
+      "id": "plan_pair_atlas_optimized",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "COMPOSE",
+      "atlas": true,
+      "rowOffscreen": false
+    },
+    {
+      "id": "plan_pair_atlas_native",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "NATIVE",
+      "atlas": true
+    },
+    {
+      "id": "plan_pair_atlas_plain",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "NATIVE",
+      "atlas": true,
+      "plainTower": true
+    },
+    {
+      "id": "plan_pair_atlas_hwui",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "COMPOSE",
+      "atlas": true,
+      "panelStrategy": 4
+    },
+    {
+      "id": "plan_pair_instanced_optimized",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "COMPOSE",
+      "atlas": true,
+      "instancing": true,
+      "rowOffscreen": false
+    },
+    {
+      "id": "plan_pair_instanced_plain",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "NATIVE",
+      "atlas": true,
+      "instancing": true,
+      "plainTower": true
+    },
+    {
+      "id": "plan_pair_instanced_hwui",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "COMPOSE",
+      "atlas": true,
+      "instancing": true,
+      "panelStrategy": 4
+    },
+    {
+      "id": "plan_pair_engine_compose",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "COMPOSE",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true
+    },
+    {
+      "id": "plan_pair_engine_optimized",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "COMPOSE",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "rowOffscreen": false
+    },
+    {
+      "id": "plan_pair_engine_native",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "NATIVE",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true
+    },
+    {
+      "id": "plan_pair_engine_plain",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "NATIVE",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "plainTower": true
+    },
+    {
+      "id": "plan_pair_engine_hwui",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "COMPOSE",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "panelStrategy": 4
+    },
+    {
+      "id": "plan_pair_raw_compose",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "COMPOSE",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true
+    },
+    {
+      "id": "plan_pair_raw_optimized",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "COMPOSE",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "rowOffscreen": false
+    },
+    {
+      "id": "plan_pair_raw_native",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "NATIVE",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true
+    },
+    {
+      "id": "plan_pair_raw_plain",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "NATIVE",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "plainTower": true
+    },
+    {
+      "id": "plan_pair_raw_hwui",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "COMPOSE",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "panelStrategy": 4
+    },
+    {
+      "id": "plan_atlas_damage",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "damage": true
+    },
+    {
+      "id": "plan_atlas_swappy",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "swappy": true
+    },
+    {
+      "id": "plan_atlas_hints",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "hints": true
+    },
+    {
+      "id": "plan_atlas_coordinated",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "coordinated": true
+    },
+    {
+      "id": "plan_atlas_fine",
+      "scopes": [
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "fineTower": true
+    },
+    {
+      "id": "plan_atlas_coord_fine",
+      "scopes": [
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "coordinated": true,
+      "fineTower": true
+    }
+  ],
+  "ordered_pairs": [
+    {
+      "map": "compose",
+      "tower": "compose",
+      "variant": "compose"
+    },
+    {
+      "map": "compose",
+      "tower": "optimized",
+      "variant": "plan_tower_direct"
+    },
+    {
+      "map": "compose",
+      "tower": "native",
+      "variant": "hybrid_compose_native"
+    },
+    {
+      "map": "compose",
+      "tower": "plain",
+      "variant": "plan_pair_compose_plain"
+    },
+    {
+      "map": "compose",
+      "tower": "hwui",
+      "variant": "plan_pair_compose_hwui"
+    },
+    {
+      "map": "compose",
+      "tower": "gles",
+      "variant": "plan_pair_compose_gles"
+    },
+    {
+      "map": "compose",
+      "tower": "atlas",
+      "variant": "plan_pair_compose_atlas"
+    },
+    {
+      "map": "compose",
+      "tower": "instanced",
+      "variant": "plan_pair_compose_instanced"
+    },
+    {
+      "map": "compose",
+      "tower": "engine",
+      "variant": "plan_pair_compose_engine"
+    },
+    {
+      "map": "compose",
+      "tower": "raw",
+      "variant": "plan_pair_compose_raw"
+    },
+    {
+      "map": "optimized",
+      "tower": "compose",
+      "variant": "plan_map_retained"
+    },
+    {
+      "map": "optimized",
+      "tower": "optimized",
+      "variant": "plan_compose_optimized"
+    },
+    {
+      "map": "optimized",
+      "tower": "native",
+      "variant": "plan_pair_optimized_native"
+    },
+    {
+      "map": "optimized",
+      "tower": "plain",
+      "variant": "plan_pair_optimized_plain"
+    },
+    {
+      "map": "optimized",
+      "tower": "hwui",
+      "variant": "plan_pair_optimized_hwui"
+    },
+    {
+      "map": "optimized",
+      "tower": "gles",
+      "variant": "plan_pair_optimized_gles"
+    },
+    {
+      "map": "optimized",
+      "tower": "atlas",
+      "variant": "plan_pair_optimized_atlas"
+    },
+    {
+      "map": "optimized",
+      "tower": "instanced",
+      "variant": "plan_pair_optimized_instanced"
+    },
+    {
+      "map": "optimized",
+      "tower": "engine",
+      "variant": "plan_pair_optimized_engine"
+    },
+    {
+      "map": "optimized",
+      "tower": "raw",
+      "variant": "plan_pair_optimized_raw"
+    },
+    {
+      "map": "native",
+      "tower": "compose",
+      "variant": "hybrid_native_compose"
+    },
+    {
+      "map": "native",
+      "tower": "optimized",
+      "variant": "plan_pair_native_optimized"
+    },
+    {
+      "map": "native",
+      "tower": "native",
+      "variant": "native"
+    },
+    {
+      "map": "native",
+      "tower": "plain",
+      "variant": "plan_pair_native_plain"
+    },
+    {
+      "map": "native",
+      "tower": "hwui",
+      "variant": "plan_pair_native_hwui"
+    },
+    {
+      "map": "native",
+      "tower": "gles",
+      "variant": "plan_pair_native_gles"
+    },
+    {
+      "map": "native",
+      "tower": "atlas",
+      "variant": "plan_pair_native_atlas"
+    },
+    {
+      "map": "native",
+      "tower": "instanced",
+      "variant": "plan_pair_native_instanced"
+    },
+    {
+      "map": "native",
+      "tower": "engine",
+      "variant": "plan_pair_native_engine"
+    },
+    {
+      "map": "native",
+      "tower": "raw",
+      "variant": "plan_pair_native_raw"
+    },
+    {
+      "map": "plain",
+      "tower": "compose",
+      "variant": "plan_pair_plain_compose"
+    },
+    {
+      "map": "plain",
+      "tower": "optimized",
+      "variant": "plan_pair_plain_optimized"
+    },
+    {
+      "map": "plain",
+      "tower": "native",
+      "variant": "plan_pair_plain_native"
+    },
+    {
+      "map": "plain",
+      "tower": "plain",
+      "variant": "plan_native_plain"
+    },
+    {
+      "map": "plain",
+      "tower": "hwui",
+      "variant": "plan_pair_plain_hwui"
+    },
+    {
+      "map": "plain",
+      "tower": "gles",
+      "variant": "plan_pair_plain_gles"
+    },
+    {
+      "map": "plain",
+      "tower": "atlas",
+      "variant": "plan_pair_plain_atlas"
+    },
+    {
+      "map": "plain",
+      "tower": "instanced",
+      "variant": "plan_pair_plain_instanced"
+    },
+    {
+      "map": "plain",
+      "tower": "engine",
+      "variant": "plan_pair_plain_engine"
+    },
+    {
+      "map": "plain",
+      "tower": "raw",
+      "variant": "plan_pair_plain_raw"
+    },
+    {
+      "map": "hwui",
+      "tower": "compose",
+      "variant": "plan_pair_hwui_compose"
+    },
+    {
+      "map": "hwui",
+      "tower": "optimized",
+      "variant": "plan_pair_hwui_optimized"
+    },
+    {
+      "map": "hwui",
+      "tower": "native",
+      "variant": "plan_pair_hwui_native"
+    },
+    {
+      "map": "hwui",
+      "tower": "plain",
+      "variant": "plan_pair_hwui_plain"
+    },
+    {
+      "map": "hwui",
+      "tower": "hwui",
+      "variant": "hwui_independent"
+    },
+    {
+      "map": "hwui",
+      "tower": "gles",
+      "variant": "plan_pair_hwui_gles"
+    },
+    {
+      "map": "hwui",
+      "tower": "atlas",
+      "variant": "plan_pair_hwui_atlas"
+    },
+    {
+      "map": "hwui",
+      "tower": "instanced",
+      "variant": "plan_pair_hwui_instanced"
+    },
+    {
+      "map": "hwui",
+      "tower": "engine",
+      "variant": "plan_pair_hwui_engine"
+    },
+    {
+      "map": "hwui",
+      "tower": "raw",
+      "variant": "plan_pair_hwui_raw"
+    },
+    {
+      "map": "gles",
+      "tower": "compose",
+      "variant": "plan_pair_gles_compose"
+    },
+    {
+      "map": "gles",
+      "tower": "optimized",
+      "variant": "plan_pair_gles_optimized"
+    },
+    {
+      "map": "gles",
+      "tower": "native",
+      "variant": "plan_pair_gles_native"
+    },
+    {
+      "map": "gles",
+      "tower": "plain",
+      "variant": "plan_pair_gles_plain"
+    },
+    {
+      "map": "gles",
+      "tower": "hwui",
+      "variant": "plan_pair_gles_hwui"
+    },
+    {
+      "map": "gles",
+      "tower": "gles",
+      "variant": "gles"
+    },
+    {
+      "map": "atlas",
+      "tower": "compose",
+      "variant": "plan_pair_atlas_compose"
+    },
+    {
+      "map": "atlas",
+      "tower": "optimized",
+      "variant": "plan_pair_atlas_optimized"
+    },
+    {
+      "map": "atlas",
+      "tower": "native",
+      "variant": "plan_pair_atlas_native"
+    },
+    {
+      "map": "atlas",
+      "tower": "plain",
+      "variant": "plan_pair_atlas_plain"
+    },
+    {
+      "map": "atlas",
+      "tower": "hwui",
+      "variant": "plan_pair_atlas_hwui"
+    },
+    {
+      "map": "atlas",
+      "tower": "atlas",
+      "variant": "atlas"
+    },
+    {
+      "map": "instanced",
+      "tower": "compose",
+      "variant": "hybrid_gles_compose"
+    },
+    {
+      "map": "instanced",
+      "tower": "optimized",
+      "variant": "plan_pair_instanced_optimized"
+    },
+    {
+      "map": "instanced",
+      "tower": "native",
+      "variant": "hybrid_gles_native"
+    },
+    {
+      "map": "instanced",
+      "tower": "plain",
+      "variant": "plan_pair_instanced_plain"
+    },
+    {
+      "map": "instanced",
+      "tower": "hwui",
+      "variant": "plan_pair_instanced_hwui"
+    },
+    {
+      "map": "instanced",
+      "tower": "instanced",
+      "variant": "atlas_instanced"
+    },
+    {
+      "map": "engine",
+      "tower": "compose",
+      "variant": "plan_pair_engine_compose"
+    },
+    {
+      "map": "engine",
+      "tower": "optimized",
+      "variant": "plan_pair_engine_optimized"
+    },
+    {
+      "map": "engine",
+      "tower": "native",
+      "variant": "plan_pair_engine_native"
+    },
+    {
+      "map": "engine",
+      "tower": "plain",
+      "variant": "plan_pair_engine_plain"
+    },
+    {
+      "map": "engine",
+      "tower": "hwui",
+      "variant": "plan_pair_engine_hwui"
+    },
+    {
+      "map": "engine",
+      "tower": "engine",
+      "variant": "engine"
+    },
+    {
+      "map": "raw",
+      "tower": "compose",
+      "variant": "plan_pair_raw_compose"
+    },
+    {
+      "map": "raw",
+      "tower": "optimized",
+      "variant": "plan_pair_raw_optimized"
+    },
+    {
+      "map": "raw",
+      "tower": "native",
+      "variant": "plan_pair_raw_native"
+    },
+    {
+      "map": "raw",
+      "tower": "plain",
+      "variant": "plan_pair_raw_plain"
+    },
+    {
+      "map": "raw",
+      "tower": "hwui",
+      "variant": "plan_pair_raw_hwui"
+    },
+    {
+      "map": "raw",
+      "tower": "raw",
+      "variant": "engine_raw_markers"
+    }
+  ],
+  "incompatible_pairs": [
+    {
+      "map": "gles",
+      "tower": "atlas",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "gles",
+      "tower": "instanced",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "gles",
+      "tower": "engine",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "gles",
+      "tower": "raw",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "atlas",
+      "tower": "gles",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "atlas",
+      "tower": "instanced",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "atlas",
+      "tower": "engine",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "atlas",
+      "tower": "raw",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "instanced",
+      "tower": "gles",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "instanced",
+      "tower": "atlas",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "instanced",
+      "tower": "engine",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "instanced",
+      "tower": "raw",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "engine",
+      "tower": "gles",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "engine",
+      "tower": "atlas",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "engine",
+      "tower": "instanced",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "engine",
+      "tower": "raw",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "raw",
+      "tower": "gles",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "raw",
+      "tower": "atlas",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "raw",
+      "tower": "instanced",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    },
+    {
+      "map": "raw",
+      "tower": "engine",
+      "reason": "GLOBAL_GLES_FLAGS_MUST_MATCH"
+    }
+  ],
+  "incompatible_masks": [
+    {
+      "features": [
+        "damage",
+        "swappy"
+      ],
+      "reason": "Mutually exclusive in actual EGL admission"
+    }
+  ]
+}

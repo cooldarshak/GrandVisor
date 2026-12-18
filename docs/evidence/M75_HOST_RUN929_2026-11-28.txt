@@ -1,0 +1,37 @@
+Run 929: exact source b3b3922719c74830fd543cfcd9297a5fd00e806c
+urn:grandvisor:history/actions/runs/46173666376
+Host-only metadata comparisons; no physical decoder/DRM evidence.
+2026-11-28T18:02:32.3691454Z Ran 7 tests in 0.000s
+2026-11-28T18:02:32.5216715Z Ran 18 tests in 0.106s
+2026-11-28T18:04:14.2025691Z test result: ok. 125 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.86s
+2026-11-28T18:04:27.8790371Z   "status": "PASS"
+2026-11-28T18:05:14.3319488Z   "status": "PASS"
+2026-11-28T18:05:14.5930827Z M75_MIXED_PLANNER case=four mode=allow coded=256x256 legacy_shapes=9 shapes=1 nodes=5 legacy_limited=false limited=false same_mapping=true
+2026-11-28T18:05:14.6348673Z M75_MIXED_PLANNER case=four mode=reject_baseline coded=512x128 legacy_shapes=9 shapes=2 nodes=129 legacy_limited=false limited=false same_mapping=true
+2026-11-28T18:05:15.1053640Z M75_MIXED_PLANNER case=four mode=reject_all same_rejection=true
+2026-11-28T18:05:15.1058439Z M75_MIXED_PLANNER case=six mode=allow coded=384x192 legacy_shapes=1 shapes=1 nodes=7 legacy_limited=false limited=false same_mapping=true
+2026-11-28T18:05:15.4543120Z M75_MIXED_PLANNER case=six mode=reject_baseline coded=384x256 legacy_shapes=12 shapes=12 nodes=385978 legacy_limited=true limited=true same_mapping=true
+2026-11-28T18:05:17.7427899Z M75_MIXED_PLANNER case=six mode=reject_all same_rejection=true
+2026-11-28T18:05:17.7798867Z M75_MIXED_PLANNER case=eight_one_primary mode=allow coded=384x256 legacy_shapes=14 shapes=1 nodes=9 legacy_limited=true limited=false same_mapping=true
+2026-11-28T18:05:18.3735140Z M75_MIXED_PLANNER case=eight_one_primary mode=reject_baseline coded=512x192 legacy_shapes=14 shapes=2 nodes=50027 legacy_limited=true limited=true same_mapping=true
+2026-11-28T18:05:20.5401498Z M75_MIXED_PLANNER case=eight_one_primary mode=reject_all same_rejection=true
+2026-11-28T18:05:20.6028231Z M75_MIXED_PLANNER case=eight_two_primary mode=allow coded=512x256 legacy_shapes=11 shapes=3 nodes=100079 legacy_limited=true limited=true same_mapping=true
+2026-11-28T18:05:20.8540762Z M75_MIXED_PLANNER case=eight_two_primary mode=reject_baseline same_rejection=true
+2026-11-28T18:05:21.1048021Z M75_MIXED_PLANNER case=eight_two_primary mode=reject_all same_rejection=true
+2026-11-28T18:05:32.6806300Z   "status": "PASS"
+2026-11-28T18:05:32.8478915Z M75_MIXED_PLANNER case=four mode=allow coded=1920x2048 legacy_shapes=12 shapes=1 nodes=5 legacy_limited=false limited=false same_mapping=true
+2026-11-28T18:05:32.8881159Z M75_MIXED_PLANNER case=four mode=reject_baseline coded=3840x1024 legacy_shapes=12 shapes=2 nodes=129 legacy_limited=false limited=false same_mapping=true
+2026-11-28T18:05:33.2556736Z M75_MIXED_PLANNER case=four mode=reject_all same_rejection=true
+2026-11-28T18:05:33.2566170Z M75_MIXED_PLANNER case=six mode=allow coded=2880x1536 legacy_shapes=1 shapes=1 nodes=7 legacy_limited=false limited=false same_mapping=true
+2026-11-28T18:05:33.6381360Z M75_MIXED_PLANNER case=six mode=reject_baseline coded=2880x2048 legacy_shapes=20 shapes=20 nodes=702901 legacy_limited=true limited=true same_mapping=true
+2026-11-28T18:05:36.1925990Z M75_MIXED_PLANNER case=six mode=reject_all same_rejection=true
+2026-11-28T18:05:36.2730529Z M75_MIXED_PLANNER case=eight_one_primary mode=allow coded=2880x2048 legacy_shapes=28 shapes=2 nodes=50026 legacy_limited=true limited=true same_mapping=true
+2026-11-28T18:05:36.9062649Z M75_MIXED_PLANNER case=eight_one_primary mode=reject_baseline coded=3840x1536 legacy_shapes=28 shapes=3 nodes=100044 legacy_limited=true limited=true same_mapping=true
+2026-11-28T18:05:39.2281091Z M75_MIXED_PLANNER case=eight_one_primary mode=reject_all same_rejection=true
+2026-11-28T18:05:39.3642964Z M75_MIXED_PLANNER case=eight_two_primary mode=allow coded=3840x2048 legacy_shapes=24 shapes=6 nodes=250168 legacy_limited=true limited=true same_mapping=true
+2026-11-28T18:05:39.7264723Z M75_MIXED_PLANNER case=eight_two_primary mode=reject_baseline same_rejection=true
+2026-11-28T18:05:40.0728718Z M75_MIXED_PLANNER case=eight_two_primary mode=reject_all same_rejection=true
+2026-11-28T18:06:19.0854765Z   "status": "PASS"
+2026-11-28T18:06:21.4373693Z SHA256 digest of uploaded artifact zip is 047915c2c5e141eb69340813fe36b2ee5560c8799f495df6e81e35d2b464b93f
+2026-11-28T18:06:21.7614702Z Artifact m75-native-host-proof.zip successfully finalized. Artifact ID 15275071283
+2026-11-28T18:06:21.7615440Z Artifact m75-native-host-proof has been successfully uploaded! Final size is 72480132 bytes. Artifact ID is 15275071283

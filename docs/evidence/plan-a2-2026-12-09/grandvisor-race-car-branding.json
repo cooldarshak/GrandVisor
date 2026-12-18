@@ -1,0 +1,129 @@
+{
+  "source": "supplied inline square/wide artwork manually traced; original binary files unavailable",
+  "foregroundMaxRadiusDp": 29.01346670082705,
+  "safeRadiusDp": 33,
+  "assets": {
+    "drawable-xhdpi/tv_banner.png": {
+      "size": [
+        640,
+        360
+      ],
+      "sha256": "27b2d429086458720328273039e6d11b9e51693b526709ce9002830ddc420ef3"
+    },
+    "mipmap-hdpi/ic_launcher.png": {
+      "size": [
+        72,
+        72
+      ],
+      "sha256": "5e76346788e7c9f465585c47332498436895aaca36e32da295c72a5de9c59fb8"
+    },
+    "mipmap-hdpi/ic_launcher_foreground.png": {
+      "size": [
+        162,
+        162
+      ],
+      "sha256": "74bc9fa7535ad2ac958effb2c2609ece952e8f4ae2d9e4c7aadd35583a3d19cd"
+    },
+    "mipmap-hdpi/ic_launcher_round.png": {
+      "size": [
+        72,
+        72
+      ],
+      "sha256": "52edcaa5ba36523207ce4a569898d6b1f58eb6d0198f551af9a45ef8275afe1b"
+    },
+    "mipmap-mdpi/ic_launcher.png": {
+      "size": [
+        48,
+        48
+      ],
+      "sha256": "e2320f446c46dd0b29f47b957b06a6376e38188b1ea62b94cf0b60f387f67620"
+    },
+    "mipmap-mdpi/ic_launcher_foreground.png": {
+      "size": [
+        108,
+        108
+      ],
+      "sha256": "2ea15d7a6aa2cb9c3dd657c83cd9769110c3677462fa24e9a4c8c36b222fa9db"
+    },
+    "mipmap-mdpi/ic_launcher_round.png": {
+      "size": [
+        48,
+        48
+      ],
+      "sha256": "ad6ce0168a22c47326114d186abce63f39fb1b0aaee75f0296ef7600407c1081"
+    },
+    "mipmap-xhdpi/ic_launcher.png": {
+      "size": [
+        96,
+        96
+      ],
+      "sha256": "40921a7c2d92945ca469244e6c3b2b2be29433c583833ec227994198d4be4653"
+    },
+    "mipmap-xhdpi/ic_launcher_foreground.png": {
+      "size": [
+        216,
+        216
+      ],
+      "sha256": "e52ddc5921d64f78df59f76ea264ec66452a5f5ae2c0a23f66b119d538557a11"
+    },
+    "mipmap-xhdpi/ic_launcher_round.png": {
+      "size": [
+        96,
+        96
+      ],
+      "sha256": "8cc1777a3e7ab54fe806ef5ee3a78735b5d411e2ed6dbb3e8f70e101b8caced4"
+    },
+    "mipmap-xxhdpi/ic_launcher.png": {
+      "size": [
+        144,
+        144
+      ],
+      "sha256": "3112f063edecea18eb36de6caed62538a3f45ae04fe70fb026a16c2247ea6c1d"
+    },
+    "mipmap-xxhdpi/ic_launcher_foreground.png": {
+      "size": [
+        324,
+        324
+      ],
+      "sha256": "5890bf16826d306035163c2af061ca02b9f6a7773b2f7a48149c208fcf270f7c"
+    },
+    "mipmap-xxhdpi/ic_launcher_round.png": {
+      "size": [
+        144,
+        144
+      ],
+      "sha256": "fbef4bd5298810b53f392f057b10116c8a7cfcabadf22282c0151eda958b8118"
+    },
+    "mipmap-xxxhdpi/ic_launcher.png": {
+      "size": [
+        192,
+        192
+      ],
+      "sha256": "91f80ba0c9bdfe1706503ffb7da93a10fcb2b09a44bd99db3463b06d45ca0604"
+    },
+    "mipmap-xxxhdpi/ic_launcher_foreground.png": {
+      "size": [
+        432,
+        432
+      ],
+      "sha256": "899c83170fd9abe56548a8d3e65eab2a2cb1345b14d93621e821bc42a8bd02d0"
+    },
+    "mipmap-xxxhdpi/ic_launcher_round.png": {
+      "size": [
+        192,
+        192
+      ],
+      "sha256": "8da579e9ec76891b4ce66e30bd0b6ecfa7a4462f8ba0b4a975c8bc81f81b1114"
+    },
+    "drawable-nodpi/grandvisor_wordmark.png": {
+      "size": [
+        960,
+        134
+      ],
+      "sha256": "bb078a986283caf4b7e7f285d6cb3095c4c77f4baf3a6e401d5ff8a72cc20fdd"
+    }
+  },
+  "scope": "visual preview and resource shape, not installed APK",
+  "wordmark": "Shared banner-derived transparent wordmark, Montserrat SemiBold with manually constructed visor glyph; exact source PNG unavailable",
+  "fontLicense": "branding/Montserrat-OFL.txt"
+}

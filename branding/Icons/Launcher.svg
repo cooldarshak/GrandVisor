@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="148" height="148" viewBox="-22 -21.5 148 148"><title>GrandVisor</title>
+<defs>
+<radialGradient id="shell" cx=".48" cy=".19" r=".84">
+<stop stop-color="#ff656b"/><stop offset=".3" stop-color="#ff2636"/><stop offset=".58" stop-color="#f80919"/><stop offset=".87" stop-color="#da0013"/><stop offset=".96" stop-color="#b30014"/><stop offset="1" stop-color="#ff2231"/>
+</radialGradient>
+<linearGradient id="glass" x1="0" y1="0" x2="1" y2=".07">
+<stop stop-color="#030920"/><stop offset=".088" stop-color="#1b2b4c"/><stop offset=".16" stop-color="#121e38"/><stop offset=".4" stop-color="#070e24"/><stop offset=".62" stop-color="#04091c"/><stop offset=".71" stop-color="#162040"/><stop offset=".765" stop-color="#384d69"/><stop offset=".791" stop-color="#8696ae"/><stop offset=".822" stop-color="#425676"/><stop offset=".9" stop-color="#0e1832"/><stop offset="1" stop-color="#03091a"/>
+</linearGradient>
+<linearGradient id="edge" x2="0" y2="1"><stop stop-color="#03071c" stop-opacity=".55"/><stop offset=".26" stop-color="#03071c" stop-opacity="0"/><stop offset=".7" stop-color="#03071c" stop-opacity="0"/><stop offset="1" stop-color="#02081b" stop-opacity=".8"/></linearGradient>
+<radialGradient id="gleam"><stop stop-color="#fff" stop-opacity=".85"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<linearGradient id="lip" x2="0" y2="1"><stop stop-color="#fc0014"/><stop offset="1" stop-color="#ff7173"/></linearGradient>
+</defs><rect x="-22" y="-21.5" width="148" height="148" fill="#031035"/><g fill="#fff" fill-rule="evenodd"><g id="Helmet">
+<path fill="url(#shell)" d="M0 49C0 20 21 0 52 0S104 20 104 49C104 84 87 105 52 105S0 84 0 49Z"/>
+<ellipse fill="url(#gleam)" cx="42" cy="6" rx="29" ry="7" opacity=".45"/>
+<path fill="#98041a" opacity=".58" d="M28 6L34 18L70 18L76 6L71 21Q52 19 33 21Z"/>
+<path fill="#360317" d="M34 15Q52 13 70 15L68 18Q52 17 36 18Z"/>
+<path fill="#ff7876" d="M34 20Q52 17 70 20Q52 19 34 21Z"/>
+<ellipse fill="url(#gleam)" cx="87" cy="22" rx="5" ry="16" transform="rotate(-36 87 22)" opacity=".42"/>
+<ellipse fill="url(#gleam)" cx="13" cy="28" rx="3" ry="14" transform="rotate(30 13 28)" opacity=".42"/>
+<path fill="#800418" opacity=".16" d="M3 57Q8 79 52 79T101 57C101 74 87 86 74 99L83 79Q52 87 21 79L30 99Q5 84 3 57Z"/>
+<path fill="url(#lip)" d="M3 55Q10 74 52 75T101 55C101 71 80 79 52 79S3 71 3 55Z"/>
+<path id="Visor" fill="url(#glass)" d="M3 36C13 40 27 36 52 36S91 40 101 36Q106 46 102 61C99 82 5 82 2 61Q-2 46 3 36Z"/>
+<path fill="url(#edge)" d="M3 36C13 40 27 36 52 36S91 40 101 36Q106 46 102 61C99 82 5 82 2 61Q-2 46 3 36Z"/>
+<ellipse fill="url(#gleam)" cx="81" cy="43" rx="6" ry="10" opacity=".78"/>
+<path fill="#b8d2ee" opacity=".36" d="M6 37C23 40 29 36 52 36S81 40 98 37C89 42 67 37 52 37S15 42 6 37Z"/>
+<path fill="#200414" d="M21 77L37 81L38 85L24 82ZM83 77L67 81L66 85L80 82Z"/>
+<path fill="#ec2535" d="M22 93Q52 111 82 93Q52 115 22 93Z"/>
+</g></g></svg>

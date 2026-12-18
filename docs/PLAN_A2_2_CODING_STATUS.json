@@ -1,0 +1,219 @@
+{
+  "schema": 1,
+  "approved": true,
+  "branch": "native-rust",
+  "baseline": "b671dbc7555fcf7b3a9a971f210d1188e0f91980",
+  "plan": "GRANDVISOR_PLAN_A2_2_POST_1180_2026-12-11.md",
+  "items": {
+    "A2.2-01": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Explicit selection outcomes, settled exact fallback, error revisions and no pending-exception suspend-finally; actual device ART reproduction pending."
+    },
+    "A2.2-02": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Isolated worker, independent per-phase native and Media3 deadlines bounded by outer arm, exact matched whole-pair resume, atomic partial reports/errors/stage ZIP; six Java tests, strict Clippy, four ABI links and fresh checkout package passed. Physical hang reproduction pending."
+    },
+    "A2.2-03": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Preserved exact installed owner and actual survivor, latest-intent rapid seek/supersession diagnostic; callback and physical qualification remain distinct."
+    },
+    "A2.2-04": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Pinned full init equality avoids copies; exact same programme/codec scope remains. Focused JVM pass."
+    },
+    "A2.2-05": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Existing exact compatible installed source/atlas reuse retained; indefinite hidden-feed atlas conditional on physical network/thermal parity."
+    },
+    "A2.2-06": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Both preparing and generic updating centre UI paths now require lack of incumbent readiness; delayed badge and no stale ring, per-action visibility receipts."
+    },
+    "A2.2-07": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Programme identity, decoder ownership, sampled progress; audible gap and scanout not physically measured."
+    },
+    "A2.2-08": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Re-use exact constructed source graph after confirmed timeout retirement; successful transfer and ordinary reprepare host tests pass. Candidate not promoted."
+    },
+    "A2.2-09": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Freshness guard retained, no invalid reuse; positive fixture coverage ongoing, actual provider has no freshness."
+    },
+    "A2.2-10": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Native lane/scheduler selection-window evidence independent from steady windows; real host JNI lane and archive demand probes pass."
+    },
+    "A2.2-11": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Actual BufferQueue categorized ingestion, sampled render progression and visibility; callback not physical drop."
+    },
+    "A2.2-12": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Nine-position actual gesture geometry probe, scale/rotation and lock temporary snapshot; compiled; physical touch/orientation/reopen separate."
+    },
+    "A2.2-13": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Verified fused native accepted path bypasses Kotlin carsAt; retained EGL JNI passes exact pixels and measured no extra conversion loop."
+    },
+    "A2.2-14": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Exact unchanged tower text reference skip, offscreen direction corrected; focused regression pass."
+    },
+    "A2.2-15": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Atlas and instancing actual separate factors retained, combined/default withheld absent parity."
+    },
+    "A2.2-16": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Fixed descriptor candidate baseline from direct 1 to installed 2 in both arms; explicit predicate diagnostics. Focused schedule tests passed."
+    },
+    "A2.2-17": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Actual prior display mode drift identified (60\u2192120); mismatch receipt under test, no weakened match gate."
+    },
+    "A2.2-18": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Old ledgers mapped in approved plan; scoped corrections and evidence in progress."
+    },
+    "A2.2-19": {
+      "coding": "IMPLEMENTED",
+      "evidence": "One-click complete/quick/extended, actual local multi-feed setup with one audible, transient flags/HUD, existing 1x replay admission; exact selection restoration."
+    },
+    "A2.2-20": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Balanced source timeline continuity, 1/4/2/4/8/4/1, 1/2/4/5/1, replacement, actual seek and latest-intent rapid path. Physical motion/audio unverified."
+    },
+    "A2.2-21": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Balanced AB/BA/AB sequence and dedicated factor; compiled."
+    },
+    "A2.2-22": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Map actual movement and temporary geometry round-trip, physical witness explicit. No persistent settings overwritten."
+    },
+    "A2.2-23": {
+      "coding": "IMPLEMENTED",
+      "evidence": "15 requested pairs; AA/HUD cold/warm, extended repeated unique pairs and endurance; observed activation required."
+    },
+    "A2.2-24": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Atomic checkpoints, exact validated whole pair resume, separate original run receipts, confirmed safe fallback; mismatch preserves last checkpoint. Production composition headroom and thermal controls retained; critical thermal stop and strict matched rendition/display/network scope. No unsupported physical pass."
+    },
+    "A2.2-25": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Three modes and budgets; complete inventory test passed, Extended repeated arms/endurance under test."
+    },
+    "A2.2-26": {
+      "coding": "IMPLEMENTED",
+      "evidence": "One ZIP with current logs, action/continuity/map/native/build/device/failure and sealed whole-pair receipts; atomic prior checkpoint export."
+    },
+    "A2.2-27": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Balanced identical synthetic AVC/HEVC Media3 vs Rust NDK actual same hardware codec, stage watchdog, resume, separate own ZIP; Java tests, native links and package verified. Device comparison and audio/streaming parity not measured."
+    },
+    "A2.2-28": {
+      "coding": "CONDITIONAL",
+      "evidence": "Production Rust-player replacement and further streaming/audio/DRM/Cast/lifecycle pilot scope remains conditional on successful physical synthetic A/B and qualified official parity. No promotion."
+    },
+    "A2.2-29": {
+      "coding": "IMPLEMENTED",
+      "evidence": "All locally available final tests pass: 2062 JVM (0 skips), 656 Python, 190 Rust, Node receivers, lint 0 errors, instrumentation and benchmark compilation, real JNI session/map/EGL probes, four unchanged native ABI/144 JNI exports, six isolated pilot Java tests and strict native checks; main/harness local package and fresh pilot package passed. Exact local receipt in docs."
+    },
+    "A2.2-30": {
+      "coding": "PHYSICAL_GATE",
+      "evidence": "No physical device or KVM locally. Actual correct motion/audio, scanout, touch/orientation/reopen, repeated matched CPU/PSS/thermal, device matrix and independent promotion review remain separate."
+    }
+  },
+  "physical": "PENDING",
+  "promotion": "NONE",
+  "ci": "GREEN_FIRST_ATTEMPT",
+  "implementationHead": "520d2d45e94dad6f09acf1ea659baf7af7da4ba2",
+  "verification": {
+    "focusedJvm": "PASS (continuity, native windows, diagnostics, no-copy lease, tower, exact resume and Media3 source reuse)",
+    "rust": "190 PASS, ordinary Clippy PASS (existing warnings)",
+    "python": "656 PASS",
+    "node": "both receivers PASS",
+    "actualHostJni": "session/lane/metadata, map/tower/Cast and EGL pixel/retirement PASS",
+    "fullJvmLintInstrumentationBenchmark": "PASS",
+    "pilotFinal": "PASS, fresh checkout default wrapper, signed package",
+    "mainLocalPackage": "PASS, main and instrumentation APK, all four production native ABIs"
+  },
+  "codingProgress": {
+    "applicableCompleted": 28,
+    "applicableTotal": 28,
+    "percent": 100,
+    "physical": "separate",
+    "conditionalExcluded": [
+      "A2.2-28"
+    ],
+    "physicalExcluded": [
+      "A2.2-30"
+    ]
+  },
+  "verificationReceipt": "docs/evidence/plan-a2-2-2026-12-11/final-local-verification.json",
+  "ciDispatch": {
+    "runId": 48770291874,
+    "build": 1181,
+    "sourceSha": "2d8581675748b94ab3ce8023ee489f10b8c5dd74",
+    "url": "urn:grandvisor:history/actions/runs/48770291874",
+    "triggerAfterAllAvailableTests": "PASS",
+    "conclusion": "success",
+    "allFiveApplicableJobs": "PASS",
+    "mainArtifact": {
+      "id": 16517542957,
+      "name": "pitwall-plan-u-v-phone-candidate-NOT-RELEASE"
+    },
+    "pilotArtifact": {
+      "id": 16516396734,
+      "name": "grandvisor-a21-player-pilot-NOT-PRODUCTION"
+    },
+    "physical": "PENDING",
+    "promotion": "NONE"
+  },
+  "pilot1181Repair": {
+    "status": "CI_PASS",
+    "implementation": "cd8da81127a09ba1c2148e18a883e352a9a4ce9b",
+    "pilotVersion": "0.3",
+    "evidence": "docs/evidence/plan-a2-2-2026-12-11/pilot-1181-repair.md",
+    "localTests": {
+      "standaloneJvm": 11,
+      "python": 656,
+      "lintErrors": 0,
+      "nativeAbiLinks": 4,
+      "freshCheckoutPackage": "PASS",
+      "signature": "V2_VERIFIED"
+    },
+    "physical": "PENDING",
+    "ci": "GREEN_FIRST_ATTEMPT",
+    "build": 1182,
+    "runId": 48776370360,
+    "sourceSha": "808e8641b64ec3296ccd5bdd0376eee4b608c922",
+    "url": "urn:grandvisor:history/actions/runs/48776370360",
+    "conclusion": "success",
+    "pilotArtifact": 16519087176
+  },
+  "continuity1182Followup": {
+    "status": "CI_PASS",
+    "evidence": "docs/evidence/plan-a2-2-2026-12-11/build1182-continuity-followup.md",
+    "sourceReported": "2d8581675748b94ab3ce8023ee489f10b8c5dd74",
+    "actions": 46,
+    "ready": 41,
+    "recoverableEightFeedFailures": 5,
+    "comparisonArmsAttempted": 0,
+    "physical": "PENDING",
+    "ci": "GREEN_FIRST_ATTEMPT",
+    "implementation": "e0afd61b01617da917b662787a4acc3a02f4dba1",
+    "verification": "docs/evidence/plan-a2-2-2026-12-11/build1182-repair-local-verification.json",
+    "completeBudgetMs": 3600000,
+    "build": 1183,
+    "runId": 48783506951,
+    "buildSource": "c8c76d757d5dddec9b0f80277665c46d04e114c8",
+    "url": "urn:grandvisor:history/actions/runs/48783506951",
+    "conclusion": "success",
+    "applicableJobsPassed": 5,
+    "mainArtifact": 16523895125,
+    "pilotArtifact": 16521979485
+  }
+}

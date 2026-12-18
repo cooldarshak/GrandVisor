@@ -1,0 +1,277 @@
+package app.grandvisor.tiled
+
+/** A source picture occupies a contiguous block of *coded* HEVC tiles. Missing atlas
+ * cells repeat an independent source tile; no decoded pixels or extra video player are used. */
+internal object HevcMixedArchiveAtlasPlan {
+    data class Source(
+        val vps: HevcParameterSets.VpsMetadata,
+        val sps: HevcParameterSets.SpsMetadata,
+        val pps: HevcParameterSets.PpsMetadata,
+    )
+
+    data class SourceRect(val x: Int, val y: Int, val width: Int, val height: Int)
+
+    /** SPS crop offsets are in chroma-dependent units, not coded pixels. */
+    internal fun visibleRect(x: Int, y: Int, sps: HevcParameterSets.SpsMetadata): SourceRect {
+        val unitX = if (!sps.separateColourPlane && sps.chromaFormatIdc in 1..2) 2 else 1
+        val unitY = if (!sps.separateColourPlane && sps.chromaFormatIdc == 1) 2 else 1
+        val left = Math.multiplyExact(sps.conformanceWindowLeft, unitX)
+        val right = Math.multiplyExact(sps.conformanceWindowRight, unitX)
+        val top = Math.multiplyExact(sps.conformanceWindowTop, unitY)
+        val bottom = Math.multiplyExact(sps.conformanceWindowBottom, unitY)
+        require(x >= 0 && y >= 0 && minOf(left, right, top, bottom) >= 0 &&
+            sps.displayWidth > 0 && sps.displayHeight > 0 &&
+            left.toLong() + sps.displayWidth + right == sps.width.toLong() &&
+            top.toLong() + sps.displayHeight + bottom == sps.height.toLong()) {
+            "Invalid source conformance window"
+        }
+        return SourceRect(Math.addExact(x, left), Math.addExact(y, top),
+            sps.displayWidth, sps.displayHeight)
+    }
+    data class Plan(
+        val grid: HevcOutputGridDimensions,
+        val cells: List<HevcTizenGridComposer.CellSelection>,
+        val sourceRects: List<SourceRect>,
+        val codedWidth: Int,
+        val codedHeight: Int,
+        val evaluatedShapes: Int = 0,
+        val rejectedGridValidations: Int = 0,
+        val searchBudgetLimited: Boolean = false,
+        val rejectedDecoderCapabilities: Int = 0,
+        val smallestAreaProven: Boolean = false,
+        val rectangleLowerBoundPixels: Long? = null,
+        val searchNodes: Long = 0L,
+        val fillerSlots: List<Int> = emptyList(), // raster slots not occupied by a selected picture
+    )
+
+    private data class Tile(val feed: Int, val index: Int, val col: Int, val row: Int,
+                            val ctbsWide: Int, val ctbsHigh: Int, val pixelsWide: Int, val pixelsHigh: Int,
+                            val sourceCell: HevcSourceCellSelection)
+    private data class FeedTiles(val cols: Int, val rows: Int, val tiles: List<Tile>)
+
+    /** Returns null if the actual SPS/PPS partitions cannot form one conforming tiled picture.
+     * Mixed quality is supported only when the bitstream geometry permits lossless stitching. */
+    fun choose(sources: List<Source>, maximumWidth: Int = 4096,
+               maximumHeight: Int = HevcArchiveAtlasPlan.MAX_CODED_HEIGHT,
+               checkCancelled: (() -> Unit)? = null,
+               outputEligible: (Int, Int) -> Boolean = { _, _ -> true }): Plan? {
+        checkCancelled?.invoke()
+        if (sources.isEmpty() || sources.size > 8 || maximumWidth <= 0 || maximumHeight <= 0) return null
+        // <=6 retains the proven 24-cell search space; only extended feeds
+        // are permitted to enumerate a maximum of 32 independent source cells.
+        val maximumCells = if (sources.size > 6) 32 else 24
+        val ctb = sources.first().sps.ctbSize
+        if (ctb <= 0 || sources.any { it.sps.ctbSize != ctb }) return null
+        val all = sources.mapIndexed { index, source ->
+            val cols = source.pps.tileColumnWidthsInCtbs ?: return null
+            val rows = source.pps.tileRowHeightsInCtbs ?: return null
+            if (cols.isEmpty() || rows.isEmpty() || cols.any { it <= 0 } || rows.any { it <= 0 } ||
+                cols.sum() != source.sps.picWidthInCtbs || rows.sum() != source.sps.picHeightInCtbs) return null
+            val picture = HevcSourcePicture(HevcSourceFeedIdentity("source-$index"),
+                HevcSourcePictureGeometry.from(source.sps), HevcSourceParameterSets(source.vps, source.sps, source.pps))
+            val colOrigins = offsets(cols)
+            val rowOrigins = offsets(rows)
+            FeedTiles(cols.size, rows.size, rows.flatMapIndexed { row, high ->
+                cols.mapIndexed { col, wide ->
+                    val x = colOrigins[col] * ctb
+                    val y = rowOrigins[row] * ctb
+                    val selection = HevcSourceCellSelection(picture, x / ctb, y / ctb, wide, high)
+                    Tile(index, row * cols.size + col, col, row, wide, high,
+                        minOf(wide * ctb, source.sps.width - x),
+                        minOf(high * ctb, source.sps.height - y), selection)
+                }
+            })
+        }
+        if (all.sumOf { it.tiles.size } > maximumCells) return null
+        val availableTiles = all.flatMap { it.tiles }
+        // Every tile must be independently decodable and share the coding tools of the
+        // output PPS. Source dimensions and source tile counts may differ.
+        val anchor = all.first().tiles.first().sourceCell
+        if (availableTiles.any {
+            !HevcSourceCellCompatibility.compareCodingParameters(anchor, it.sourceCell).compatible
+        }) return null
+        val minimumCells = all.sumOf { it.tiles.size }
+        val minimumColumns = all.maxOf { it.cols }
+        val minimumRows = all.maxOf { it.rows }
+        // Bounds for the remaining unplaced feeds are used at every recursive
+        // node. Precompute them rather than allocating all.drop(index) lists.
+        val remainingColumns = IntArray(all.size + 1)
+        val remainingRows = IntArray(all.size + 1)
+        for (i in all.indices.reversed()) {
+            remainingColumns[i] = remainingColumns[i + 1] + all[i].cols
+            remainingRows[i] = remainingRows[i + 1] + all[i].rows
+        }
+        // Every output row and column must be established by a real source tile;
+        // the filler may repeat a tile only after that geometry is known.
+        val maximumColumns = minOf(8, maximumWidth / ctb, all.sumOf { it.cols })
+        val maximumRows = minOf(8, maximumHeight / ctb, all.sumOf { it.rows })
+        val candidates = (minimumColumns..maximumColumns).flatMap { columns ->
+            (minimumRows..maximumRows).mapNotNull { rows ->
+                if (columns * rows !in minimumCells..maximumCells) null else columns to rows
+            }
+        }.sortedWith(compareBy<Pair<Int, Int>> { it.first * it.second }.thenBy { it.first })
+
+        // Cell count alone is not a proxy for HEVC decoder workload. A tall,
+        // narrow valid grid can contain far more coded pixels than a wider one.
+        // Keep the existing bounded search per shape, but compare the *actual*
+        // validated coded picture areas before choosing the output atlas.
+        var best: Plan? = null
+        var bestArea = Long.MAX_VALUE
+        var evaluatedShapes = 0
+        var rejectedGridValidations = 0
+        var searchBudgetLimited = false
+        var rejectedDecoderCapabilities = 0
+        var searchNodes = 0L
+        // Hardware capability queries can be expensive. A coded size has one
+        // deterministic eligibility answer for this composition epoch.
+        val capabilityBySize = HashMap<Pair<Int, Int>, Boolean>()
+        val sourceAreaLowerBound = sources.sumOf {
+            it.sps.width.toLong() * it.sps.height.toLong()
+        }
+        val rectangleLowerBound = HevcRectangleAreaBound.minimum(
+            IntArray(sources.size) { sources[it].sps.width },
+            IntArray(sources.size) { sources[it].sps.height }, maximumWidth, maximumHeight)
+        val stopArea = rectangleLowerBound ?: sourceAreaLowerBound
+        for ((columns, rows) in candidates) {
+            checkCancelled?.invoke()
+            evaluatedShapes++
+            val placed = arrayOfNulls<Tile>(columns * rows)
+            val rowCtbs = IntArray(rows)
+            val colCtbs = IntArray(columns)
+            val rowPixels = IntArray(rows)
+            val colPixels = IntArray(columns)
+            val originX = IntArray(sources.size) { -1 }
+            val originY = IntArray(sources.size) { -1 }
+            var attempts = 0
+            fun valid(tile: Tile, x: Int, y: Int): Boolean =
+                (x == columns - 1 || tile.pixelsWide == tile.ctbsWide * ctb) &&
+                    (y == rows - 1 || tile.pixelsHigh == tile.ctbsHigh * ctb) &&
+                    (colCtbs[x] == 0 || colCtbs[x] == tile.ctbsWide) &&
+                    (rowCtbs[y] == 0 || rowCtbs[y] == tile.ctbsHigh) &&
+                    (colPixels[x] == 0 || colPixels[x] == tile.pixelsWide) &&
+                    (rowPixels[y] == 0 || rowPixels[y] == tile.pixelsHigh)
+
+            fun finish(): Plan? {
+                if (rowCtbs.any { it == 0 } || colCtbs.any { it == 0 }) return null
+                val width = colPixels.sum()
+                val height = rowPixels.sum()
+                if (width > maximumWidth || height > maximumHeight) return null
+                val complete = placed.mapIndexed { slot, tile ->
+                    tile ?: availableTiles.firstOrNull { valid(it, slot % columns, slot / columns) } ?: return null
+                }
+                val grid = HevcOutputGridDimensions(columns, rows)
+                val selected = complete.mapIndexed { slot, tile ->
+                    HevcTizenGridComposer.CellSelection(tile.feed, tile.index, slot % columns, slot / columns)
+                }
+                val checked = HevcOutputGridValidator.validate(grid, complete.mapIndexed { slot, tile ->
+                    HevcOutputCellPlacement(tile.sourceCell, slot % columns, slot / columns)
+                })
+                if (!checked.compatible || checked.geometry == null ||
+                    checked.geometry.codedWidth != width || checked.geometry.codedHeight != height) {
+                    rejectedGridValidations++
+                    return null
+                }
+                if (!capabilityBySize.getOrPut(width to height) { outputEligible(width, height) }) {
+                    rejectedDecoderCapabilities++
+                    return null
+                }
+                val colOrigins = offsets(colCtbs.asList())
+                val rowOrigins = offsets(rowCtbs.asList())
+                val rects = sources.indices.map { feed ->
+                    val x = originX[feed]
+                    val y = originY[feed]
+                    if (x < 0 || y < 0) return null
+                    visibleRect(colOrigins[x] * ctb, rowOrigins[y] * ctb, sources[feed].sps)
+                }
+                return Plan(grid, selected, rects, width, height,
+                    fillerSlots = placed.indices.filter { placed[it] == null })
+            }
+
+            fun search(index: Int, width: Int, height: Int, freeColumns: Int, freeRows: Int) {
+                if (bestArea == stopArea) return
+                if (++attempts > 50_000) return
+                if (attempts and 255 == 0) checkCancelled?.invoke()
+                // Every occupied row/column has fixed coded dimensions; any
+                // remaining source placements can only increase this area.
+                val occupiedArea = width.toLong() * height.toLong()
+                if (occupiedArea >= bestArea) return
+                if (freeColumns > remainingColumns[index] || freeRows > remainingRows[index]) return
+                if (index == all.size) {
+                    finish()?.let { plan ->
+                        val area = plan.codedWidth.toLong() * plan.codedHeight.toLong()
+                        if (area < bestArea) {
+                            best = plan
+                            bestArea = area
+                        }
+                    }
+                    return
+                }
+                val feed = all[index]
+                for (top in 0..rows - feed.rows) for (left in 0..columns - feed.cols) {
+                    if (feed.tiles.any { tile ->
+                        val x = left + tile.col; val y = top + tile.row
+                        placed[y * columns + x] != null || !valid(tile, x, y)
+                    }) continue
+                    // At most eight rows and eight columns. Use a scalar mask
+                    // rather than allocating a list and boxed integers per search node.
+                    var changed = 0
+                    var nextWidth = width
+                    var nextHeight = height
+                    var nextFreeColumns = freeColumns
+                    var nextFreeRows = freeRows
+                    feed.tiles.forEach { tile ->
+                        val x = left + tile.col; val y = top + tile.row
+                        placed[y * columns + x] = tile
+                        if (colCtbs[x] == 0) {
+                            colCtbs[x] = tile.ctbsWide; colPixels[x] = tile.pixelsWide
+                            changed = changed or (1 shl x)
+                            nextWidth += tile.pixelsWide; nextFreeColumns--
+                        }
+                        if (rowCtbs[y] == 0) {
+                            rowCtbs[y] = tile.ctbsHigh; rowPixels[y] = tile.pixelsHigh
+                            changed = changed or (1 shl (columns + y))
+                            nextHeight += tile.pixelsHigh; nextFreeRows--
+                        }
+                    }
+                    originX[index] = left
+                    originY[index] = top
+                    search(index + 1, nextWidth, nextHeight, nextFreeColumns, nextFreeRows)
+                    originX[index] = -1
+                    originY[index] = -1
+                    feed.tiles.forEach { tile -> placed[(top + tile.row) * columns + left + tile.col] = null }
+                    for (changedIndex in 0 until columns + rows) {
+                        if (changed and (1 shl changedIndex) == 0) continue
+                        if (changedIndex < columns) { colCtbs[changedIndex] = 0; colPixels[changedIndex] = 0 }
+                        else { rowCtbs[changedIndex - columns] = 0; rowPixels[changedIndex - columns] = 0 }
+                    }
+                    // Only stop after the ordinary legal-grid and device checks
+                    // accepted a plan. No later strictly smaller area can exist;
+                    // equal-area alternatives were never chosen by this traversal.
+                    if (bestArea == stopArea) return
+                }
+            }
+            search(0, 0, 0, columns, rows)
+            searchNodes += attempts.toLong()
+            if (attempts > 50_000) searchBudgetLimited = true
+            if (bestArea == stopArea) break
+        }
+        checkCancelled?.invoke()
+        return best?.copy(evaluatedShapes = evaluatedShapes,
+            rejectedGridValidations = rejectedGridValidations,
+            searchBudgetLimited = searchBudgetLimited,
+            rejectedDecoderCapabilities = rejectedDecoderCapabilities,
+            // Bounded search and mathematical lower-bound equality are
+            // distinct evidence. Do not claim an unproven minimum.
+            smallestAreaProven = !searchBudgetLimited || bestArea == sourceAreaLowerBound || bestArea == rectangleLowerBound,
+            rectangleLowerBoundPixels = rectangleLowerBound,
+            searchNodes = searchNodes)
+    }
+
+    private fun offsets(widths: List<Int>): IntArray = IntArray(widths.size).also { result ->
+        var at = 0
+        widths.forEachIndexed { i, size ->
+            result[i] = at
+            at += size
+        }
+    }
+}

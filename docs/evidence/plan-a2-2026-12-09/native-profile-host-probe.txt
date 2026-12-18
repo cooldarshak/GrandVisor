@@ -1,0 +1,104 @@
+sourceCommit=53d756048f8ac89a59b73792cda6a85fc30b0361 (native source unchanged during host probe)
+5b077bc3c2e48bbfb497713fdb3bc25e327b2ae559a77da31f9287d757340d58  fixture/train.txt
+1cc11e005f3511893d25d1ee5d1ca1e9494f4af3bc13f71069be5ac8f8b2bd6b  fixture/evaluate.txt
+A2_PROFILE arm=baseline bytes=4240872
+A2_PROFILE arm=thin bytes=2200320
+A2_PROFILE arm=train bytes=7533696
+A2_PROFILE arm=pgo bytes=5509072
+A2_PROFILE order=baseline thin pgo
+arm=baseline G0 kernel rust case=fixed32 p50Ns=39 p95Ns=43 maxNs=425
+arm=baseline G0 kernel rust case=ue5 p50Ns=11 p95Ns=12 maxNs=12
+arm=baseline G0 kernel rust case=ordinary p50Ns=6 p95Ns=6 maxNs=7
+arm=baseline G0 kernel rust case=separate p50Ns=13 p95Ns=15 maxNs=15
+arm=baseline G0 kernel rust case=onebyte p50Ns=12 p95Ns=13 maxNs=13
+arm=thin G0 kernel rust case=fixed32 p50Ns=38 p95Ns=41 maxNs=44
+arm=thin G0 kernel rust case=ue5 p50Ns=9 p95Ns=10 maxNs=11
+arm=thin G0 kernel rust case=ordinary p50Ns=5 p95Ns=5 maxNs=6
+arm=thin G0 kernel rust case=separate p50Ns=11 p95Ns=13 maxNs=14
+arm=thin G0 kernel rust case=onebyte p50Ns=11 p95Ns=12 maxNs=12
+arm=pgo G0 kernel rust case=fixed32 p50Ns=39 p95Ns=44 maxNs=250
+arm=pgo G0 kernel rust case=ue5 p50Ns=8 p95Ns=10 maxNs=11
+arm=pgo G0 kernel rust case=ordinary p50Ns=7 p95Ns=7 maxNs=8
+arm=pgo G0 kernel rust case=separate p50Ns=12 p95Ns=13 maxNs=15
+arm=pgo G0 kernel rust case=onebyte p50Ns=12 p95Ns=12 maxNs=62
+A2_PROFILE order=thin pgo baseline
+arm=thin G0 kernel rust case=fixed32 p50Ns=24 p95Ns=24 maxNs=25
+arm=thin G0 kernel rust case=ue5 p50Ns=6 p95Ns=6 maxNs=6
+arm=thin G0 kernel rust case=ordinary p50Ns=2 p95Ns=2 maxNs=3
+arm=thin G0 kernel rust case=separate p50Ns=7 p95Ns=8 maxNs=8
+arm=thin G0 kernel rust case=onebyte p50Ns=6 p95Ns=6 maxNs=6
+arm=pgo G0 kernel rust case=fixed32 p50Ns=25 p95Ns=25 maxNs=354
+arm=pgo G0 kernel rust case=ue5 p50Ns=6 p95Ns=6 maxNs=6
+arm=pgo G0 kernel rust case=ordinary p50Ns=4 p95Ns=4 maxNs=4
+arm=pgo G0 kernel rust case=separate p50Ns=7 p95Ns=7 maxNs=7
+arm=pgo G0 kernel rust case=onebyte p50Ns=6 p95Ns=6 maxNs=6
+arm=baseline G0 kernel rust case=fixed32 p50Ns=39 p95Ns=43 maxNs=46
+arm=baseline G0 kernel rust case=ue5 p50Ns=9 p95Ns=11 maxNs=184
+arm=baseline G0 kernel rust case=ordinary p50Ns=6 p95Ns=6 maxNs=110
+arm=baseline G0 kernel rust case=separate p50Ns=13 p95Ns=14 maxNs=15
+arm=baseline G0 kernel rust case=onebyte p50Ns=11 p95Ns=12 maxNs=13
+A2_PROFILE order=pgo baseline thin
+arm=pgo G0 kernel rust case=fixed32 p50Ns=25 p95Ns=26 maxNs=203
+arm=pgo G0 kernel rust case=ue5 p50Ns=6 p95Ns=6 maxNs=6
+arm=pgo G0 kernel rust case=ordinary p50Ns=4 p95Ns=4 maxNs=4
+arm=pgo G0 kernel rust case=separate p50Ns=7 p95Ns=7 maxNs=7
+arm=pgo G0 kernel rust case=onebyte p50Ns=6 p95Ns=6 maxNs=6
+arm=baseline G0 kernel rust case=fixed32 p50Ns=24 p95Ns=24 maxNs=25
+arm=baseline G0 kernel rust case=ue5 p50Ns=6 p95Ns=6 maxNs=6
+arm=baseline G0 kernel rust case=ordinary p50Ns=3 p95Ns=3 maxNs=3
+arm=baseline G0 kernel rust case=separate p50Ns=8 p95Ns=8 maxNs=8
+arm=baseline G0 kernel rust case=onebyte p50Ns=6 p95Ns=6 maxNs=196
+arm=thin G0 kernel rust case=fixed32 p50Ns=24 p95Ns=24 maxNs=25
+arm=thin G0 kernel rust case=ue5 p50Ns=6 p95Ns=6 maxNs=6
+arm=thin G0 kernel rust case=ordinary p50Ns=2 p95Ns=2 maxNs=3
+arm=thin G0 kernel rust case=separate p50Ns=7 p95Ns=8 maxNs=8
+arm=thin G0 kernel rust case=onebyte p50Ns=6 p95Ns=6 maxNs=6
+A2_PROFILE order=pgo thin baseline
+arm=pgo G0 kernel rust case=fixed32 p50Ns=25 p95Ns=25 maxNs=119
+arm=pgo G0 kernel rust case=ue5 p50Ns=6 p95Ns=6 maxNs=6
+arm=pgo G0 kernel rust case=ordinary p50Ns=4 p95Ns=4 maxNs=4
+arm=pgo G0 kernel rust case=separate p50Ns=7 p95Ns=7 maxNs=7
+arm=pgo G0 kernel rust case=onebyte p50Ns=6 p95Ns=6 maxNs=6
+arm=thin G0 kernel rust case=fixed32 p50Ns=39 p95Ns=42 maxNs=196
+arm=thin G0 kernel rust case=ue5 p50Ns=6 p95Ns=12 maxNs=12
+arm=thin G0 kernel rust case=ordinary p50Ns=5 p95Ns=6 maxNs=102
+arm=thin G0 kernel rust case=separate p50Ns=14 p95Ns=18 maxNs=1590
+arm=thin G0 kernel rust case=onebyte p50Ns=6 p95Ns=12 maxNs=14
+arm=baseline G0 kernel rust case=fixed32 p50Ns=24 p95Ns=44 maxNs=456
+arm=baseline G0 kernel rust case=ue5 p50Ns=6 p95Ns=6 maxNs=6
+arm=baseline G0 kernel rust case=ordinary p50Ns=3 p95Ns=3 maxNs=3
+arm=baseline G0 kernel rust case=separate p50Ns=7 p95Ns=14 maxNs=680
+arm=baseline G0 kernel rust case=onebyte p50Ns=6 p95Ns=6 maxNs=6
+A2_PROFILE order=thin baseline pgo
+arm=thin G0 kernel rust case=fixed32 p50Ns=24 p95Ns=25 maxNs=186
+arm=thin G0 kernel rust case=ue5 p50Ns=6 p95Ns=6 maxNs=6
+arm=thin G0 kernel rust case=ordinary p50Ns=2 p95Ns=6 maxNs=442
+arm=thin G0 kernel rust case=separate p50Ns=7 p95Ns=8 maxNs=8
+arm=thin G0 kernel rust case=onebyte p50Ns=6 p95Ns=6 maxNs=6
+arm=baseline G0 kernel rust case=fixed32 p50Ns=24 p95Ns=24 maxNs=24
+arm=baseline G0 kernel rust case=ue5 p50Ns=6 p95Ns=6 maxNs=6
+arm=baseline G0 kernel rust case=ordinary p50Ns=3 p95Ns=7 maxNs=408
+arm=baseline G0 kernel rust case=separate p50Ns=8 p95Ns=8 maxNs=8
+arm=baseline G0 kernel rust case=onebyte p50Ns=6 p95Ns=6 maxNs=6
+arm=pgo G0 kernel rust case=fixed32 p50Ns=25 p95Ns=25 maxNs=48
+arm=pgo G0 kernel rust case=ue5 p50Ns=6 p95Ns=9 maxNs=462
+arm=pgo G0 kernel rust case=ordinary p50Ns=4 p95Ns=4 maxNs=4
+arm=pgo G0 kernel rust case=separate p50Ns=7 p95Ns=7 maxNs=7
+arm=pgo G0 kernel rust case=onebyte p50Ns=6 p95Ns=11 maxNs=1043
+A2_PROFILE order=baseline pgo thin
+arm=baseline G0 kernel rust case=fixed32 p50Ns=24 p95Ns=25 maxNs=238
+arm=baseline G0 kernel rust case=ue5 p50Ns=6 p95Ns=6 maxNs=6
+arm=baseline G0 kernel rust case=ordinary p50Ns=3 p95Ns=3 maxNs=3
+arm=baseline G0 kernel rust case=separate p50Ns=8 p95Ns=8 maxNs=8
+arm=baseline G0 kernel rust case=onebyte p50Ns=6 p95Ns=6 maxNs=7
+arm=pgo G0 kernel rust case=fixed32 p50Ns=25 p95Ns=25 maxNs=154
+arm=pgo G0 kernel rust case=ue5 p50Ns=6 p95Ns=6 maxNs=6
+arm=pgo G0 kernel rust case=ordinary p50Ns=4 p95Ns=4 maxNs=4
+arm=pgo G0 kernel rust case=separate p50Ns=7 p95Ns=7 maxNs=82
+arm=pgo G0 kernel rust case=onebyte p50Ns=6 p95Ns=6 maxNs=6
+arm=thin G0 kernel rust case=fixed32 p50Ns=24 p95Ns=25 maxNs=207
+arm=thin G0 kernel rust case=ue5 p50Ns=6 p95Ns=6 maxNs=6
+arm=thin G0 kernel rust case=ordinary p50Ns=2 p95Ns=2 maxNs=3
+arm=thin G0 kernel rust case=separate p50Ns=7 p95Ns=8 maxNs=8
+arm=thin G0 kernel rust case=onebyte p50Ns=6 p95Ns=6 maxNs=6
+A2_PROFILE_SCOPE=HOST_SYNTHETIC_ONLY_ANDROID_PHYSICAL_PENDING

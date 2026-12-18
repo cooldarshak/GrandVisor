@@ -1,0 +1,316 @@
+package app.grandvisor.tiled
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class FiniteArchiveMetadataReuseTest{
+    @Test fun warmReceiptCannotRemainCurrentAcrossAccountReplacementOrClear(){
+        val cache=FiniteArchiveMetadataReuse()
+        val (_,first)=cache.scope("agent","account1","entitlement").withWarmReceipt()
+        assertTrue(first.isCurrent())
+        cache.scope("agent","account1","entitlement")
+        assertTrue(first.isCurrent())
+        val (_,second)=cache.scope("agent","account2","entitlement").withWarmReceipt()
+        assertFalse(first.isCurrent());assertTrue(second.isCurrent())
+        cache.clear();assertFalse(second.isCurrent())
+    }
+
+    @Test fun warmInitializationReceiptRequiresActualValidationAndExactNetworkAndGeneration() {
+        val cache=FiniteArchiveMetadataReuse{100L}
+        val scope=cache.scope("ua","token","entitlement")
+        val (warm,receipt)=scope.withWarmReceipt()
+        val key=FiniteArchiveMetadataReuse.InitKey("fixture",0,3)
+        assertTrue(warm.rememberInit(key,byteArrayOf(1,2,3),1000,true,"wifi"))
+        val expected=scope.expectingReceipt(receipt)
+        expected.initializationHit(key,networkScope="mobile")!!.confirmValidated("mobile")
+        expected.initializationHit(key,speculative=true,networkScope="wifi")!!.confirmValidated("wifi")
+        val candidate=expected.initializationHit(key,networkScope="wifi")!!
+        assertEquals(0,receipt.consumedInitializations())
+        candidate.confirmValidated("mobile")
+        assertEquals(0,receipt.consumedInitializations())
+        candidate.confirmValidated("wifi")
+        candidate.confirmValidated("wifi")
+        assertEquals(1,receipt.consumedInitializations())
+        val second=key.copy(offset=4)
+        assertTrue(warm.rememberInit(second,byteArrayOf(4,5,6),1000,true,"wifi"))
+        val stale=expected.initializationHit(second,networkScope="wifi")!!
+        cache.clear()
+        stale.confirmValidated("wifi")
+        assertEquals(1,receipt.consumedInitializations())
+    }
+
+    @Test fun explicitPickerInvalidationRetainsConsumedOrdinaryAndFragmentEpoch(){
+        val cache=FiniteArchiveMetadataReuse{200L}
+        val scope=cache.scope("ua","token","entitlement")
+        val unused=FiniteArchiveMetadataReuse.InitKey("unused",0,1)
+        val consumed=unused.copy(uri="consumed")
+        val ordinary=unused.copy(uri="ordinary")
+        scope.rememberInit(unused,byteArrayOf(1),100,true)
+        scope.rememberInit(consumed,byteArrayOf(2),100,true)
+        assertArrayEquals(byteArrayOf(2),scope.initialization(consumed))
+        scope.rememberInit(ordinary,byteArrayOf(3),100)
+        val epoch=scope.fragmentTicket()
+        cache.discardUnusedPickerWarmups()
+        assertNull(scope.initialization(unused))
+        assertArrayEquals(byteArrayOf(2),scope.initialization(consumed))
+        assertArrayEquals(byteArrayOf(3),scope.initialization(ordinary))
+        assertEquals(1L,cache.lookupTotals()["WARMED_INIT_DISCARDED"])
+        assertEquals(epoch,scope.fragmentTicket())
+    }
+    @Test fun directInitProofIsBoundToExactFreshEntryAndNeverKeepsBorrowedBytes(){
+        var now=0L
+        val cache=FiniteArchiveMetadataReuse{now}
+        val scope=cache.scope("ua","token","entitlement")
+        val key=FiniteArchiveMetadataReuse.InitKey("init",0,3)
+        val report=CmafBoxInspector.Report(null,emptyList(),emptyList(),emptyList(),emptyList(),false,emptyList())
+        var inspections=0
+        var inspectedBytes:ByteArray?=null
+        fun inspect(bytes:ByteArray):FiniteArchiveMetadataReuse.DirectInitProof {
+            inspectedBytes=bytes;inspections++
+            return FiniteArchiveMetadataReuse.DirectInitProof(report,bytes.first().toString())
+        }
+        scope.rememberInit(key,byteArrayOf(1,2,3),100)
+        assertEquals("1",scope.directInitProof(key,::inspect)?.digest)
+        assertArrayEquals(byteArrayOf(0,0,0),inspectedBytes)
+        assertEquals("1",scope.directInitProof(key,::inspect)?.digest)
+        assertEquals(1,inspections)
+        scope.rememberInit(key,byteArrayOf(2,2,2),100)
+        assertEquals("2",scope.directInitProof(key,::inspect)?.digest)
+        assertEquals(2,inspections)
+        now=100
+        assertNull(scope.directInitProof(key,::inspect))
+        scope.rememberInit(key,byteArrayOf(3,3,3),100)
+        assertNull(scope.directInitProof(key){ bytes->
+            scope.rememberInit(key,byteArrayOf(4,4,4),100)
+            inspect(bytes)
+        })
+        assertEquals("4",scope.directInitProof(key,::inspect)?.digest)
+    }
+    @Test fun delayedValidationDoesNotRefreshInitEvictionOrder() {
+        val cache=FiniteArchiveMetadataReuse{100L}
+        val scope=cache.scope("ua","token","entitlement")
+        val (warm,receipt)=scope.withWarmReceipt()
+        val keys=(0..8).map { FiniteArchiveMetadataReuse.InitKey("fixture",it.toLong(),1) }
+        keys.take(8).forEach { warm.rememberInit(it,byteArrayOf(1),1000,true,"wifi") }
+        val hit=scope.expectingReceipt(receipt).initializationHit(keys.first(),networkScope="wifi")!!
+        keys.subList(1,8).forEach { assertNotNull(scope.initialization(it)) }
+        hit.confirmValidated("wifi")
+        assertEquals(1,receipt.consumedInitializations())
+        scope.rememberInit(keys.last(),byteArrayOf(2),1000)
+        assertNull(scope.initialization(keys.first()))
+        assertNotNull(scope.initialization(keys[1]))
+    }
+
+    @Test fun delayedDirectProofDoesNotRefreshInitEvictionOrder() {
+        val cache=FiniteArchiveMetadataReuse{100L}
+        val scope=cache.scope("ua","token","entitlement")
+        val keys=(0..8).map { FiniteArchiveMetadataReuse.InitKey("fixture",it.toLong(),1) }
+        keys.take(8).forEach { scope.rememberInit(it,byteArrayOf(1),1000) }
+        val report=CmafBoxInspector.Report(null,emptyList(),emptyList(),emptyList(),emptyList(),false,emptyList())
+        assertNotNull(scope.directInitProof(keys.first()) {
+            keys.subList(1,8).forEach { assertNotNull(scope.initialization(it)) }
+            FiniteArchiveMetadataReuse.DirectInitProof(report,"proof")
+        })
+        scope.rememberInit(keys.last(),byteArrayOf(2),1000)
+        assertNull(scope.initialization(keys.first()))
+        assertNotNull(scope.initialization(keys[1]))
+    }
+
+    @Test fun delayedInitPublicationRetainsAbsoluteDeadlineAndNeverRevivesExpiredEntry(){
+        var now=100L
+        val cache=FiniteArchiveMetadataReuse{now}
+        val scope=cache.scope("ua","token","entitlement")
+        val key=FiniteArchiveMetadataReuse.InitKey("fixture",0,3)
+        val raw=byteArrayOf(1,2,3)
+        // Response originally expires at 150; parse/sidecar work delays publication.
+        now=140L
+        assertTrue(scope.rememberInitUntil(key,raw,150L))
+        now=149L
+        assertArrayEquals(raw,scope.initialization(key))
+        now=150L
+        assertNull(scope.initialization(key))
+        assertFalse(scope.rememberInitUntil(key,raw,150L))
+        assertFalse(scope.rememberInitUntil(key,raw,0L))
+        assertNull(scope.initialization(key))
+        // Pruning and insertion themselves may cross the original deadline.
+        var first=true
+        val crossing=FiniteArchiveMetadataReuse{if(first){first=false;149L}else 151L}
+        val crossingScope=crossing.scope("ua","token","entitlement")
+        assertFalse(crossingScope.rememberInitUntil(key,raw,150L))
+        assertNull(crossingScope.initialization(key))
+    }
+
+    @Test fun metadataExpiryBoundTracksReplacementAndEarlierInsertion(){
+        var now=100L
+        val cache=FiniteArchiveMetadataReuse{now}
+        val scope=cache.scope("ua","token","entitlement")
+        val first=FiniteArchiveMetadataReuse.InitKey("fixture",0,1)
+        val second=first.copy(offset=1)
+        assertTrue(scope.rememberInitUntil(first,byteArrayOf(1),150))
+        assertTrue(scope.rememberInitUntil(first,byteArrayOf(2),250))
+        now=150
+        assertArrayEquals(byteArrayOf(2),scope.initialization(first))
+        assertTrue(scope.rememberInitUntil(second,byteArrayOf(3),175))
+        now=175
+        assertNull(scope.initialization(second))
+        assertArrayEquals(byteArrayOf(2),scope.initialization(first))
+        now=250
+        assertNull(scope.initialization(first))
+    }
+
+    @Test fun exactAuthenticationGenerationAndExpiry(){
+        var now=1000L
+        val cache=FiniteArchiveMetadataReuse{now}
+        val first=cache.scope("ua","token-a","entitlement")
+        val key=FiniteArchiveMetadataReuse.InitKey("fixture",0L,3L)
+        val bytes=byteArrayOf(1,2,3)
+        first.rememberInit(key,bytes,5000)
+        bytes.fill(0)
+        val second=cache.scope("ua","token-a","entitlement")
+        val borrowed=second.initialization(key)!!
+        borrowed.fill(0)
+        assertArrayEquals(byteArrayOf(1,2,3),second.initialization(key))
+        assertNull(second.initialization(key.copy(offset=1)))
+        now=6000
+        assertNull(second.initialization(key))
+        first.rememberInit(key,byteArrayOf(1,2,3),5000)
+        val changed=cache.scope("ua","token-b","entitlement")
+        assertNull(changed.initialization(key))
+        first.rememberInit(key,byteArrayOf(1,2,3),5000)
+        assertNull(changed.initialization(key))
+        changed.rememberInit(key,byteArrayOf(1,2,3),5000)
+        cache.clear()
+        assertNull(changed.initialization(key))
+        changed.rememberInit(key,byteArrayOf(1,2,3),5000)
+        assertNull(cache.scope("ua","token-b","entitlement").initialization(key))
+    }
+    @Test fun groupHintRequiresAllCurrentInputsWithoutConsumingPicker() {
+        var now=10L
+        val cache=FiniteArchiveMetadataReuse { now }
+        val scope=cache.scope("ua","token","entitlement")
+        val (warm,receipt)=scope.withWarmReceipt()
+        val a=FiniteArchiveMetadataReuse.FragmentKey("one",0,1,"init",0,1000,0)
+        val b=a.copy(uri="two")
+        val keys=listOf(a,b)
+        scope.rememberFragment(a,byteArrayOf(1),1000,8)
+        assertFalse(scope.hasFragments(keys,8,"wifi"))
+        assertTrue(warm.rememberPickerFragment(b,byteArrayOf(2),500,8,warm.fragmentTicket(),"wifi"))
+        val expected=scope.expectingReceipt(receipt)
+        assertFalse(scope.hasFragments(keys,8,"wifi"))
+        assertFalse(expected.hasFragments(keys,8,"mobile"))
+        assertFalse(expected.hasFragments(keys,1,"wifi"))
+        assertTrue(expected.hasFragments(keys,8,"wifi"))
+        assertEquals(0,receipt.consumedFragments())
+        now+=500
+        assertFalse(expected.hasFragments(keys,8,"wifi"))
+        cache.clear()
+        assertFalse(scope.hasFragments(listOf(a),8,null))
+    }
+
+    @Test fun clearFragmentsAreExactBoundedAndGenerationScoped(){
+        var now=100L
+        val cache=FiniteArchiveMetadataReuse{now}
+        val scope=cache.scope("ua","auth","entitlement")
+        val key=FiniteArchiveMetadataReuse.FragmentKey("https://fixture/one",0,4,"init-a",0,1000,0)
+        val bytes=byteArrayOf(1,2,3,4)
+        scope.rememberFragment(key,bytes,1000,8)
+        bytes.fill(0)
+        val borrowed=scope.fragment(key)!!
+        borrowed.fill(0)
+        assertArrayEquals(byteArrayOf(1,2,3,4),scope.fragment(key))
+        assertNull(scope.fragment(key.copy(initDigest="init-b")))
+        scope.rememberFragment(key.copy(uri="two"),byteArrayOf(5,6,7,8,9),1000,8)
+        assertNull(scope.fragment(key))
+        now=1100
+        assertNull(scope.fragment(key.copy(uri="two")))
+        scope.rememberFragment(key,byteArrayOf(1,2,3,4),1000,8)
+        val changed=cache.scope("ua","other","entitlement")
+        assertNull(changed.fragment(key))
+        scope.rememberFragment(key,byteArrayOf(1,2,3,4),1000,8)
+        assertNull(changed.fragment(key))
+        changed.rememberFragment(key,byteArrayOf(1,2,3,4),1000,8)
+        changed.trimFragments()
+        assertNull(changed.fragment(key))
+        cache.clear()
+    }
+    @Test fun pressureInvalidatesInFlightPublicationAndShrinksReadBudget(){
+        val cache=FiniteArchiveMetadataReuse{100L}
+        val scope=cache.scope("ua","auth","entitlement")
+        val key=FiniteArchiveMetadataReuse.FragmentKey("fixture",0,4,"init",0,1000,0)
+        val ticket=scope.fragmentTicket()
+        scope.rememberFragment(key,byteArrayOf(1,2,3,4),1000,8,ticket)
+        assertNotNull(scope.fragment(key))
+        cache.constrainMedia(true)
+        assertNull(scope.fragment(key))
+        assertNull(scope.fragmentTicket())
+        cache.constrainMedia(false)
+        scope.rememberFragment(key,byteArrayOf(1,2,3,4),1000,8,ticket)
+        assertNull(scope.fragment(key))
+        scope.rememberFragment(key,byteArrayOf(1,2,3,4),1000,8)
+        assertNull(scope.fragment(key,2))
+        cache.clear()
+    }
+    @Test fun redactedLookupTotalsDistinguishHitsMissesAndRetiredScopes() {
+        val cache = FiniteArchiveMetadataReuse { 100L }
+        val old = cache.scope("ua", "old", "entitlement")
+        val key = FiniteArchiveMetadataReuse.InitKey("https://fixture/metadata", 0L, 3L)
+        assertNull(old.initialization(key))
+        old.rememberInit(key, byteArrayOf(1, 2, 3), 5000L)
+        assertNotNull(old.initialization(key))
+        cache.scope("ua", "new", "entitlement")
+        assertNull(old.initialization(key))
+        val totals = cache.lookupTotals()
+        assertEquals(1L, totals.getValue("INIT_MISS"))
+        assertEquals(1L, totals.getValue("INIT_HIT"))
+        assertEquals(1L, totals.getValue("STALE_SCOPE"))
+        assertFalse(totals.toString().contains("fixture"))
+    }
+
+    @Test fun noFreshnessReceiptDoesNotCountStaleOwnersOrManufactureHits() {
+        val cache=FiniteArchiveMetadataReuse()
+        val previous=cache.scope("ua","old","entitlement")
+        previous.notePlaylistStoreNoFreshness(ArchiveResponseFreshness.Outcome.MISSING_LIFETIME)
+        val current=cache.scope("ua","new","entitlement")
+        previous.notePlaylistStoreNoFreshness(ArchiveResponseFreshness.Outcome.INVALID_HEADERS)
+        current.notePlaylistStoreNoFreshness(ArchiveResponseFreshness.Outcome.CACHE_CONTROL_DENIED)
+        assertEquals(2L,cache.lookupTotals().getValue("PLAYLIST_STORE_NO_FRESHNESS"))
+        assertEquals(1L, cache.lookupTotals().getValue("PLAYLIST_STORE_NO_FRESHNESS_MISSING_LIFETIME"))
+        assertEquals(1L, cache.lookupTotals().getValue("PLAYLIST_STORE_NO_FRESHNESS_CACHE_CONTROL_DENIED"))
+        assertEquals(0L, cache.lookupTotals().getValue("PLAYLIST_STORE_NO_FRESHNESS_INVALID_HEADERS"))
+        assertEquals(0L,cache.lookupTotals().getValue("PLAYLIST_HIT"))
+    }
+
+    @Test fun serverFreshnessIsBoundedAndNeverOverridesNoStore(){
+        fun ttl(vararg controls: String) = ArchiveResponseFreshness.evaluate(mapOf("Cache-Control" to controls.toList())).ttlMs
+        assertEquals(0L,ttl("no-store, max-age=600"))
+        assertEquals(0L,ttl("no-cache","max-age=30"))
+        assertEquals(0L,ttl("private"))
+        assertEquals(30_000L,ttl("max-age=100000"))
+        assertEquals(0L, ttl("max-age=60", "max-age=0"))
+        assertEquals(0L, ArchiveResponseFreshness.evaluate(
+            mapOf("Cache-Control" to listOf("max-age=60"), "Age" to listOf("bad"))).ttlMs)
+        assertEquals(5000L, ArchiveResponseFreshness.evaluate(
+            mapOf("cache-control" to listOf("max-age=10"), "Age" to listOf("5"))).ttlMs)
+        assertEquals(0L, ArchiveResponseFreshness.evaluate(
+            mapOf("cache-control" to listOf("max-age=10"), "Age" to listOf("11"))).ttlMs)
+    }
+
+    @Test fun speculativeWarmupCountsFirstForegroundUseAndUnusedExpiryOnlyOnce() {
+        var now = 100L
+        val cache = FiniteArchiveMetadataReuse { now }
+        val scope = cache.scope("ua","auth","entitlement")
+        val key = FiniteArchiveMetadataReuse.InitKey("fixture",0,3)
+        scope.rememberInit(key,byteArrayOf(1,2,3),1000,warmup=true)
+        assertNotNull(scope.initialization(key,speculative=true))
+        assertEquals(0L,cache.lookupTotals().getValue("WARMED_INIT_USED"))
+        repeat(2){assertNotNull(scope.initialization(key))}
+        assertEquals(1L,cache.lookupTotals().getValue("WARMED_INIT_USED"))
+        val unused=key.copy(uri="another")
+        scope.rememberInit(unused,byteArrayOf(1,2,3),1000,warmup=true)
+        now=1100
+        assertNull(scope.initialization(unused))
+        assertEquals(1L,cache.lookupTotals().getValue("WARMED_INIT_DISCARDED"))
+        cache.clear()
+        assertEquals(1L,cache.lookupTotals().getValue("WARMED_INIT_DISCARDED"))
+    }
+}

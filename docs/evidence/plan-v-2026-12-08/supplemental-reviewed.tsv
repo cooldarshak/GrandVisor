@@ -1,0 +1,11 @@
+app/proguard-instrumentation-proof.pro	1	13	Proof-only reflection/ABI keep; preserve equivalence.
+app/proguard-rules.pro	1	21	Reflective Cast entry and native ABI descriptors; preserve.
+app/src/main/cpp/hud/CMakeLists.txt	1	22	Pinned Swappy static target, same optimization flags for proof.
+experiments/plan-r-transport/Cargo.toml	1	12	Isolated synthetic dependency set, not APK.
+macrobenchmark/build.gradle.kts	1	28	Release fallback, self-instrumenting macrobenchmark.
+native/architecture-g/.cargo/config.toml	1	2	Android reqwest protocol build switch; separate experiment.
+native/architecture-g/Cargo.toml	1	18	Pinned deps, release retains profile symbols, measure before flags.
+native/architecture-g/rust-toolchain.toml	1	5	Pinned compiler/ABI targets.
+macrobenchmark/src/main/java/app/the predecessor project/macrobenchmark/PitwallFrameTimingBenchmark.kt	1	109	Real playback package and FrameTimingMetric gate, manual overlays and 3x 8s windows plus 10min run. Add process CPU/route manifest and separate physical picture proof; do not infer video presentation from UI frame timing.
+macrobenchmark/src/main/AndroidManifest.xml	1	4	Minimal test app manifest.
+app/src/benchmark/AndroidManifest.xml	1	8	Profileable benchmark only; not normal debug/release.

@@ -1,0 +1,29 @@
+{
+  "sourceCommit": "41a0c870",
+  "classes": 358,
+  "tests": 1847,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 0,
+  "lint": "PASS",
+  "instrumentationCompilation": "PASS",
+  "duration": "8m32s",
+  "pythonTests": 636,
+  "pythonFailures": 0,
+  "physical": "PENDING",
+  "executedTestcases": 1836,
+  "classDiscoveryPlaceholders": [
+    "CastChooserThemeTest",
+    "CastConnectionServiceTest",
+    "ExpressiveUiAccessibilityTest",
+    "MapPanelRestoreTest",
+    "NamedLayoutPresetsTest",
+    "RemoteFocusTest",
+    "TowerAccessibilitySummaryTest",
+    "TowerPlacementPrefsTest",
+    "ReceiverCodecSelectorTest",
+    "CmafHttpReaderTest",
+    "ProtectedHevcCmafInitSegmentWriterTest"
+  ],
+  "coverageNote": "Legacy XML total includes these zero-duration discovered classes filtered by enabledSdks=36. Only executedTestcases counts actual executions; skipped=0 is not proof of all annotated SDK coverage."
+}

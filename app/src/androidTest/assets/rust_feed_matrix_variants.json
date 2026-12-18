@@ -1,0 +1,613 @@
+{
+  "schema": 1,
+  "variants": [
+    {
+      "id": "off",
+      "scopes": [
+        "OFF"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "COMPOSE"
+    },
+    {
+      "id": "compose",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "COMPOSE"
+    },
+    {
+      "id": "native",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "NATIVE"
+    },
+    {
+      "id": "gles",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES"
+    },
+    {
+      "id": "atlas",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true
+    },
+    {
+      "id": "atlas_instanced",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true
+    },
+    {
+      "id": "engine",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true
+    },
+    {
+      "id": "engine_adpf",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "hints": true
+    },
+    {
+      "id": "engine_damage",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "damage": true
+    },
+    {
+      "id": "engine_damage_adpf",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "damage": true,
+      "hints": true
+    },
+    {
+      "id": "engine_swappy",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "swappy": true
+    },
+    {
+      "id": "engine_swappy_adpf",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "swappy": true,
+      "hints": true
+    },
+    {
+      "id": "engine_raw_markers",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true
+    },
+    {
+      "id": "engine_raw_markers_adpf",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "hints": true
+    },
+    {
+      "id": "engine_raw_markers_damage",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "damage": true
+    },
+    {
+      "id": "engine_raw_markers_damage_adpf",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "damage": true,
+      "hints": true
+    },
+    {
+      "id": "engine_raw_full",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "fullRaw": true
+    },
+    {
+      "id": "engine_raw_full_adpf",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "fullRaw": true,
+      "hints": true
+    },
+    {
+      "id": "engine_raw_full_damage",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "fullRaw": true,
+      "damage": true
+    },
+    {
+      "id": "engine_raw_full_damage_adpf",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "fullRaw": true,
+      "damage": true,
+      "hints": true
+    },
+    {
+      "id": "engine_raw_combined",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "fullRaw": true,
+      "combinedRaw": true
+    },
+    {
+      "id": "engine_raw_combined_adpf",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "fullRaw": true,
+      "combinedRaw": true,
+      "hints": true
+    },
+    {
+      "id": "engine_raw_combined_damage",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "fullRaw": true,
+      "combinedRaw": true,
+      "damage": true
+    },
+    {
+      "id": "engine_raw_combined_damage_adpf",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "fullRaw": true,
+      "combinedRaw": true,
+      "damage": true,
+      "hints": true
+    },
+    {
+      "id": "hybrid_gles_native",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "NATIVE",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": false,
+      "fineTower": false
+    },
+    {
+      "id": "hybrid_native_gles",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": false,
+      "fineTower": true
+    },
+    {
+      "id": "hybrid_gles_compose",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "COMPOSE",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": false,
+      "fineTower": false
+    },
+    {
+      "id": "hybrid_compose_gles",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": false,
+      "fineTower": true
+    },
+    {
+      "id": "hybrid_native_compose",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "COMPOSE"
+    },
+    {
+      "id": "hybrid_compose_native",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "NATIVE"
+    },
+    {
+      "id": "hwui_independent",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "COMPOSE",
+      "panelStrategy": 1
+    },
+    {
+      "id": "hwui_combined",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "COMPOSE",
+      "panelStrategy": 2
+    },
+    {
+      "id": "native_edge",
+      "scopes": [
+        "MAP",
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "NATIVE",
+      "map": "EDGE"
+    },
+    {
+      "id": "compose_edge",
+      "scopes": [
+        "MAP",
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "COMPOSE",
+      "map": "EDGE"
+    },
+    {
+      "id": "engine_edge",
+      "scopes": [
+        "MAP",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "map": "EDGE",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true
+    },
+    {
+      "id": "native_pit",
+      "scopes": [
+        "MAP",
+        "BOTH"
+      ],
+      "mapBackend": "NATIVE",
+      "towerBackend": "NATIVE",
+      "map": "PIT"
+    },
+    {
+      "id": "compose_pit",
+      "scopes": [
+        "MAP",
+        "BOTH"
+      ],
+      "mapBackend": "COMPOSE",
+      "towerBackend": "COMPOSE",
+      "map": "PIT"
+    },
+    {
+      "id": "engine_pit",
+      "scopes": [
+        "MAP",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "map": "PIT",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true
+    },
+    {
+      "id": "engine_raw_markers_swappy",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "swappy": true
+    },
+    {
+      "id": "engine_raw_markers_swappy_adpf",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "hints": true,
+      "swappy": true
+    },
+    {
+      "id": "engine_raw_full_swappy",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "fullRaw": true,
+      "swappy": true
+    },
+    {
+      "id": "engine_raw_full_swappy_adpf",
+      "scopes": [
+        "MAP",
+        "TOWER",
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "fullRaw": true,
+      "hints": true,
+      "swappy": true
+    },
+    {
+      "id": "engine_raw_combined_swappy",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "fullRaw": true,
+      "combinedRaw": true,
+      "swappy": true
+    },
+    {
+      "id": "engine_raw_combined_swappy_adpf",
+      "scopes": [
+        "BOTH"
+      ],
+      "mapBackend": "GLES",
+      "towerBackend": "GLES",
+      "atlas": true,
+      "instancing": true,
+      "coordinated": true,
+      "fineTower": true,
+      "raw": true,
+      "fullRaw": true,
+      "combinedRaw": true,
+      "hints": true,
+      "swappy": true
+    }
+  ],
+  "notes": [
+    "Raw Swappy is admitted on the real hosted surface; Swappy has one global owner, so two independent workers may only have partial activation. Do not rank partial activation as full.",
+    "Swappy and partial damage are mutually exclusive by OverlayGlSprites admission.",
+    "Full raw panels are TRACK-only; HWUI SurfacePackage is a separate Compose-host candidate.",
+    "Fine tower is applicable only when tower is present and uses GLES.",
+    "Physical mixed rendition admission requires hardware decoder; not emulated by removing the production guard."
+  ]
+}

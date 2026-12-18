@@ -1,0 +1,351 @@
+package app.grandvisor.scene
+
+import app.grandvisor.TimingBuckets
+
+/** An offscreen decoder SurfaceTexture can latch well before the requested
+ * display time. An exact release timestamp identifies that buffer directly.
+ * Only a media-PTS match needs a lead bound because PTS repeats after seeks. */
+internal fun matchesCodecSurfaceTimestamp(timestampNs: Long, ptsNs: Long, releaseNs: Long, latchNs: Long): Boolean =
+    timestampNs > 0 && (timestampNs == releaseNs ||
+        (timestampNs == ptsNs && (releaseNs <= latchNs || releaseNs - latchNs <= 40_000_000L)))
+
+/**
+ * Bounded exact codec PTS or planned release timestamp -> SurfaceTexture -> EGL swap correlation.
+ * Never interprets swap submission as physical SurfaceFlinger presentation.
+ * Only timestamps are retained, no protected samples or DRM data.
+ */
+internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = System::nanoTime) {
+    private companion object {
+        const val CAPACITY = 128
+    }
+    internal val atlasFence = SceneAtlasFrameFence()
+    @Volatile internal var selectionTrace: app.grandvisor.SelectionPresentationTrace? = null
+    @Volatile internal var exactPresentationObserver: ((FrameIdentity,Long)->Unit)? = null
+    internal fun notifyExactPresentation(identity:FrameIdentity,observedElapsedMs:Long) {
+        // A seek/reset may have occurred between recordPresentation and this
+        // observer. Do not pass a retired identity to the archive session.
+        val observer=exactPresentationObserver ?: return
+        val current=synchronized(this){presented?.identity==identity&&active}
+        if(current && exactPresentationObserver===observer)observer(identity,observedElapsedMs)
+    }
+    @Volatile var active = false
+    private var surfaceOwner: Any? = null
+    @Synchronized fun activeEpochFor(atlas:InstalledAtlasDescriptor):Long? {
+        val owner = surfaceOwner ?: return null
+        return presentationGeneration.takeIf { active && atlasFence.attachedTo(owner,atlas) }
+    }
+    private val pipelineHealth = ScenePipelineHealth()
+    private var pipelineRevision = 0L
+    private var epochStartedNs = Long.MIN_VALUE
+
+    fun allowsAcceleratedOutput(nowNs: Long): Boolean = active && pipelineHealth.allows(nowNs)
+
+    @Synchronized fun resetPipelineHealth(owner: Any?) {
+        if (owner != null && surfaceOwner === owner) {
+            pipelineRevision++
+            pipelineHealth.reset()
+        }
+    }
+
+    @Synchronized fun pipelineWindowRevision(owner: Any?): Long =
+        if (owner != null && surfaceOwner === owner && active) pipelineRevision else -1L
+
+    @Synchronized fun recordPipelineWindow(owner: Any?, nowNs: Long, durationNs: Long,
+                                            expectedFps: Float, metrics: SceneFramePacing.Snapshot,
+                                            revision: Long) {
+        if (owner == null || surfaceOwner !== owner || !active || revision != pipelineRevision) return
+        pipelineHealth.observe(nowNs, durationNs, expectedFps, metrics.latched,
+            metrics.presented, metrics.callbackGaps, metrics.displayGaps, metrics.slowSwaps,
+            metrics.slowDraws, metrics.slowLatches, metrics.unavailableDraws)
+    }
+
+    // The Media3 application looper installs the actual decoder output surface.
+    // A retired renderer's GL callbacks must not reset or consume a newer surface's data.
+    @Synchronized fun attach(owner: Any) {
+        if (surfaceOwner === owner && active) return
+        reset()
+        surfaceOwner = owner
+        active = true
+    }
+    @Synchronized fun detach(owner: Any) {
+        if (surfaceOwner !== owner) return
+        shutdown()
+    }
+    @Synchronized fun shutdown() {
+        active = false
+        surfaceOwner = null
+        reset()
+    }
+    @Synchronized fun reset(owner: Any?) {
+        if (owner != null && surfaceOwner === owner) reset()
+    }
+    @Synchronized fun onTextureLatched(owner: Any?, timestampNs: Long, nowNs: Long) {
+        if (owner != null && surfaceOwner === owner) onTextureLatched(timestampNs, nowNs)
+    }
+    @Synchronized fun onSwapSubmitted(owner: Any?, nowNs: Long) {
+        if (owner != null && surfaceOwner === owner) onSwapSubmitted(nowNs)
+    }
+    /** The independent input may latch a newer image while the sampled image is swapping. */
+    @Synchronized fun onSampledSwapSubmitted(owner: Any?, nowNs: Long, sampledLatchNs: Long) {
+        if (owner == null || surfaceOwner !== owner || !active || sampledLatchNs <= 0L ||
+            sampledLatchNs < epochStartedNs || sampledLatchNs <= lastSubmittedLatchNs || nowNs < sampledLatchNs) return
+        latchToSwap.record(nowNs - sampledLatchNs)
+        submitted++
+        lastSubmittedLatchNs = sampledLatchNs
+        if (pendingLatch == sampledLatchNs) pendingLatch = 0L
+    }
+    @Synchronized fun snapshotAndReset(owner: Any?): Snapshot? =
+        if (owner != null && surfaceOwner === owner && active) snapshotAndReset() else null
+    private val pts = LongArray(CAPACITY) { Long.MIN_VALUE }
+    private val codecSlots = LongArray(CAPACITY / 64)
+    private val earlySlots = LongArray(CAPACITY / 64)
+    private fun setLive(mask: LongArray, slot: Int, live: Boolean) {
+        val bit = 1L shl (slot and 63)
+        val word = slot ushr 6
+        mask[word] = if (live) mask[word] or bit else mask[word] and bit.inv()
+    }
+    private val releases = LongArray(CAPACITY)
+    private val callbacks = LongArray(CAPACITY)
+    private val formatIds = arrayOfNulls<String>(CAPACITY)
+    private var next = 0L
+    private var pendingLatch = 0L
+    private var lastSubmittedLatchNs = 0L
+    // Media3 frame metadata and the SurfaceTexture listener run on different
+    // loopers. An OEM may deliver the texture before its matching metadata.
+    // Retain bounded unmatched PTS and reconcile the later callback exactly.
+    private val earlyLatchPts = LongArray(CAPACITY) { Long.MIN_VALUE }
+    private val earlyLatchTimes = LongArray(CAPACITY)
+    private var nextEarlyLatch = 0L
+    private var codecCount = 0L
+    private var matched = 0L
+    private var unmatched = 0L
+    private var lateMatched = 0L
+    private var submitted = 0L
+    private var ptsOnly = 0L
+    private var releaseOnly = 0L
+    private var bothDomains = 0L
+    private var ambiguous = 0L
+    private var duplicate = 0L
+    private var lastMatchedTimestamp = Long.MIN_VALUE
+    private var lastObservedLatchNs = Long.MIN_VALUE
+    private var presentationGeneration = 0L
+    private val matchedLatchNs = LongArray(CAPACITY)
+    private val matchedPtsUs = LongArray(CAPACITY)
+    private val matchedCallbacksNs = LongArray(CAPACITY)
+    private val matchedFormatIds = arrayOfNulls<String>(CAPACITY)
+    private var matchSequence = 0L
+    @Volatile internal var selectionEvidence: SelectionSwapEvidence? = null
+    data class FrameIdentity(val generation:Long,val latchNs:Long,val ptsUs:Long,val callbackNs:Long,val formatId:String? = null)
+    data class Presented(val identity:FrameIdentity,val surfaceRevision:Long,val sequence:Long,val presentNs:Long)
+    private var presented:Presented?=null
+    private var presentationSequence=0L
+    @Synchronized fun matchesFrameFormat(owner: Any?, latchNs: Long, expectedFormatId: String): Boolean {
+        if (owner == null || owner !== surfaceOwner || !active || latchNs <= 0L || latchNs < epochStartedNs) return false
+        for (offset in 0 until minOf(matchSequence, CAPACITY.toLong()).toInt()) {
+            val slot = ((matchSequence - 1 - offset) % CAPACITY).toInt()
+            if (matchedLatchNs[slot] == latchNs) return matchedFormatIds[slot] == expectedFormatId
+        }
+        return false
+    }
+    // Clear and secure renderers already correlate codec timestamps and
+    // latched frames. Pass only the model and timing to the selection observer.
+    // No image access, presentation queries or clear-only test callbacks.
+    fun observeSelectionSubmission(scene:VideoScene, surfaceEpoch:Long, swapNs:Long, owner:Any?, latchNs:Long,
+                                   textureSwap:Boolean=false) {
+        val probe = selectionEvidence
+        val trace = if (textureSwap) selectionTrace else null
+        if (probe == null && trace == null) return
+        val identity = frameIdentity(owner,latchNs)
+        if (identity != null && scene.codecFormatId != null && identity.formatId != scene.codecFormatId) return
+        probe?.observe(scene,surfaceEpoch,swapNs,identity)
+        // TextureView has no compositor presentation receipt. Only a successful,
+        // owner-bound swap with an exact latched codec frame qualifies here.
+        if (trace != null && identity != null && owner != null && identity.latchNs <= swapNs) {
+            val atlas = atlasFence.installedDescriptor() ?: return
+            if (atlasFence.attachedTo(owner,atlas) && selectionTrace === trace)
+                trace.presented(atlas,scene,identity,swapNs,textureSwap=true)
+        }
+    }
+
+    @Synchronized fun frameIdentity(owner:Any?,latchNs:Long):FrameIdentity? {
+        if(owner==null||owner!==surfaceOwner||!active||latchNs<=0L||latchNs<epochStartedNs)return null
+        for(i in 0 until minOf(matchSequence,CAPACITY.toLong()).toInt()){
+            val slot=((matchSequence-1-i)%CAPACITY).toInt()
+            if(matchedLatchNs[slot]==latchNs)return FrameIdentity(presentationGeneration,latchNs,matchedPtsUs[slot],matchedCallbacksNs[slot],matchedFormatIds[slot])
+        }
+        return null
+    }
+    @Synchronized fun recordPresentation(owner:Any?,identity:FrameIdentity,surfaceRevision:Long,presentNs:Long):Boolean{
+        if(owner==null||owner!==surfaceOwner||!active||identity.generation!=presentationGeneration||
+            identity.latchNs<epochStartedNs||presentNs<identity.latchNs||presentNs<identity.callbackNs||
+            presented?.let{presentNs<=it.presentNs||identity.latchNs<=it.identity.latchNs}==true)return false
+        if(frameIdentity(owner,identity.latchNs)!=identity)return false
+        presented=Presented(identity,surfaceRevision,++presentationSequence,presentNs)
+        return true
+    }
+    @Synchronized fun latestPresentation():Presented?=presented
+
+    private fun recordMatch(timestamp: Long, ptsNs: Long, plannedNs: Long, callbackNs: Long, latchNs: Long, formatId: String?) {
+        if (timestamp == ptsNs && timestamp == plannedNs) bothDomains++
+        else if (timestamp == ptsNs) ptsOnly++
+        else releaseOnly++
+        if (plannedNs in 1L..latchNs) plannedToLatch.record(latchNs - plannedNs)
+        if (callbackNs in 1L..latchNs) callbackToLatch.record(latchNs - callbackNs)
+        matched++
+        val slot=(matchSequence%CAPACITY).toInt()
+        matchedLatchNs[slot]=latchNs
+        matchedPtsUs[slot]=ptsNs/1000L
+        matchedCallbacksNs[slot]=callbackNs
+        matchedFormatIds[slot]=formatId
+        matchSequence++
+    }
+    private val plannedToLatch = TimingBuckets()
+    private val callbackToLatch = TimingBuckets()
+    private val latchToSwap = TimingBuckets()
+
+    @Synchronized fun onCodecFrame(ptsUs: Long, plannedNs: Long, callbackNs: Long, formatId: String? = null) {
+        if (!active || callbackNs < epochStartedNs || ptsUs < 0 || ptsUs > Long.MAX_VALUE / 1000L) return
+        val ptsNs = ptsUs * 1000L
+        codecCount++
+        // Accept only an exact, unique candidate across both timestamp domains.
+        // Never infer an offset or pair by callback arrival order.
+        var candidateIndex = -1
+        var candidateCount = 0
+        for (word in earlySlots.indices) {
+            var bits = earlySlots[word]
+            while (bits != 0L) {
+                val index = word * 64 + java.lang.Long.numberOfTrailingZeros(bits)
+                bits = bits and (bits - 1)
+                if (!matchesCodecSurfaceTimestamp(earlyLatchPts[index], ptsNs, plannedNs, earlyLatchTimes[index])) continue
+                candidateIndex = index
+                candidateCount++
+            }
+        }
+        if (candidateCount == 1) {
+            val timestamp = earlyLatchPts[candidateIndex]
+            val latchedAtNs = earlyLatchTimes[candidateIndex]
+            earlyLatchPts[candidateIndex] = Long.MIN_VALUE
+            setLive(earlySlots,candidateIndex,false)
+            recordMatch(timestamp, ptsNs, plannedNs, callbackNs, latchedAtNs, formatId)
+            if (lastObservedLatchNs == latchedAtNs) lastMatchedTimestamp = timestamp
+            lateMatched++
+            return
+        }
+        if (candidateCount > 1) ambiguous++
+        val slot = (next % CAPACITY).toInt()
+        pts[slot] = ptsNs
+        setLive(codecSlots,slot,true)
+        releases[slot] = plannedNs
+        callbacks[slot] = callbackNs
+        formatIds[slot] = formatId
+        next++
+    }
+
+    @Synchronized fun onTextureLatched(timestampNs: Long, nowNs: Long) {
+        if (!active || nowNs < epochStartedNs) return
+        // SurfaceTexture may deliver the same image more than once. A repeat
+        // of an already matched timestamp cannot claim another queued frame.
+        if (timestampNs > 0 && timestampNs == lastMatchedTimestamp) {
+            duplicate++
+            unmatched++
+            return
+        }
+        lastObservedLatchNs = nowNs
+        pendingLatch = nowNs
+        var candidateSlot = -1
+        var candidateCount = 0
+        if (timestampNs > 0) for (word in codecSlots.indices) {
+            var bits = codecSlots[word]
+            while (bits != 0L) {
+                val slot = word * 64 + java.lang.Long.numberOfTrailingZeros(bits)
+                bits = bits and (bits - 1)
+                if (!matchesCodecSurfaceTimestamp(timestampNs,pts[slot],releases[slot],nowNs)) continue
+                candidateSlot = slot
+                candidateCount++
+            }
+        }
+        if (candidateCount == 1) {
+            recordMatch(timestampNs, pts[candidateSlot], releases[candidateSlot], callbacks[candidateSlot], nowNs, formatIds[candidateSlot])
+            pts[candidateSlot] = Long.MIN_VALUE
+            setLive(codecSlots,candidateSlot,false)
+            lastMatchedTimestamp = timestampNs
+            return
+        }
+        if (candidateCount > 1) {
+            // Do not retain an ambiguous latch for later opportunistic matching.
+            ambiguous++
+            unmatched++
+            return
+        }
+        // Missing *at latch time* is not necessarily a permanent mismatch:
+        // Media3's callback can arrive later on another looper. Keep this
+        // separate from successful late matches and outstanding PTS.
+        unmatched++
+        if (timestampNs > 0) {
+            val slot = (nextEarlyLatch % CAPACITY).toInt()
+            earlyLatchPts[slot] = timestampNs
+            setLive(earlySlots,slot,true)
+            earlyLatchTimes[slot] = nowNs
+            nextEarlyLatch++
+        }
+    }
+
+    @Synchronized fun onSwapSubmitted(nowNs: Long) {
+        if (!active || pendingLatch <= 0) return
+        if (nowNs >= pendingLatch) {
+            latchToSwap.record(nowNs - pendingLatch)
+            submitted++
+        }
+        pendingLatch = 0
+    }
+
+    data class Snapshot(
+        val codecFrames: Long, val matchedLatches: Long, val unmatchedLatches: Long,
+        val swapsAfterLatch: Long, val releaseToLatch: TimingBuckets.Snapshot,
+        val callbackToLatch: TimingBuckets.Snapshot, val latchToSwap: TimingBuckets.Snapshot,
+        val lateMatchedLatches: Long, val outstandingLatches: Int,
+        val ptsOnlyMatches: Long, val releaseOnlyMatches: Long, val bothDomainMatches: Long,
+        val ambiguousMatches: Long, val duplicateLatches: Long,
+    )
+
+    @Synchronized fun snapshotAndReset(): Snapshot {
+        val outstanding = earlySlots.sumOf { java.lang.Long.bitCount(it) }
+        val snapshot = Snapshot(codecCount, matched, unmatched, submitted,
+            plannedToLatch.snapshotAndReset(), callbackToLatch.snapshotAndReset(),
+            latchToSwap.snapshotAndReset(), lateMatched, outstanding,
+            ptsOnly, releaseOnly, bothDomains, ambiguous, duplicate)
+        codecCount = 0
+        matched = 0
+        unmatched = 0
+        lateMatched = 0
+        submitted = 0
+        ptsOnly = 0; releaseOnly = 0; bothDomains = 0; ambiguous = 0; duplicate = 0
+        return snapshot
+    }
+
+    /** A seek, rendition change or EGL epoch must never reuse old PTS mappings. */
+    @Synchronized fun reset() {
+        atlasFence.clearFrames()
+        epochStartedNs = clockNs()
+        presentationGeneration++
+        matchedLatchNs.fill(0);matchedPtsUs.fill(0);matchedCallbacksNs.fill(0);matchSequence=0L
+        presented=null
+        pipelineRevision++
+        pipelineHealth.reset()
+        pts.fill(Long.MIN_VALUE)
+        codecSlots.fill(0L); earlySlots.fill(0L)
+        releases.fill(0)
+        callbacks.fill(0)
+        formatIds.fill(null)
+        matchedFormatIds.fill(null)
+        next = 0
+        pendingLatch = 0
+        lastSubmittedLatchNs = 0L
+        lastMatchedTimestamp = Long.MIN_VALUE
+        lastObservedLatchNs = Long.MIN_VALUE
+        earlyLatchPts.fill(Long.MIN_VALUE)
+        earlyLatchTimes.fill(0)
+        nextEarlyLatch = 0
+        snapshotAndReset()
+    }
+}

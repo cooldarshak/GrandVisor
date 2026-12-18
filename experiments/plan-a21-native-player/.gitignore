@@ -1,0 +1,4 @@
+.gradle/
+**/build/
+native/out/
+native/target/

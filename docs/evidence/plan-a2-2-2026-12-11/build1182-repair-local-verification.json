@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "source": "e0afd61b01617da917b662787a4acc3a02f4dba1",
+  "scope": "LOCAL_TESTS_NOT_PHYSICAL",
+  "jvm": {
+    "tests": 2068,
+    "failures": 0,
+    "skipped": 0
+  },
+  "python": 656,
+  "rust": 190,
+  "nodeReceivers": "PASS",
+  "instrumentationCompile": "PASS",
+  "benchmarkCompile": "PASS",
+  "lint": {
+    "errors": 0,
+    "warnings": 237,
+    "hints": 10
+  },
+  "actualHostJni": [
+    "session/lane/metadata",
+    "map/tower/Cast",
+    "EGL pixels and retirement"
+  ],
+  "productionNativeTreeUnchanged": "ee722030e0f44e777d9190ae8e068d2018585eb8",
+  "localMainPackage": "PASS",
+  "localInstrumentationPackage": "PASS",
+  "packagedNativeAbis": 4,
+  "apkSha256": "44f664a10e23095ab301a29e0c8b59bbcef21ed28653cef1e8d71466289c37bd",
+  "instrumentationApkSha256": "b9be9857c04766cd203706122e170d2d1d491f096d2a865c31132bb9f12a9d34",
+  "pilotTreeUnchangedFrom1182": true,
+  "physical": "PENDING",
+  "promotion": "NONE"
+}

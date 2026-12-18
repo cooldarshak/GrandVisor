@@ -1,0 +1,101 @@
+package app.grandvisor
+
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import app.grandvisor.scene.bakedVisual
+import app.grandvisor.scene.rememberBakedRole
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+internal const val CONTROL_FEEDBACK_MS = 700
+private const val CONTROL_FEEDBACK_SWEEP_MS = 125f
+
+/** Feedback starts on activation. A repeated press replaces the previous sweep. */
+internal class ControlFeedback(private val scope: CoroutineScope) {
+    var progress by mutableFloatStateOf(1f)
+        private set
+
+    private var animation: Job? = null
+
+    fun acknowledge() {
+        animation?.cancel()
+        progress = 0f
+        animation = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            animate(0f, 1f, animationSpec = tween(CONTROL_FEEDBACK_MS, easing = LinearEasing)) { value, _ ->
+                progress = value
+            }
+        }
+    }
+}
+
+@Composable
+internal fun rememberControlFeedback(): ControlFeedback? {
+    // Leaving this composition also cancels an in-flight sweep if reduced motion is enabled.
+    if (LocalReduceMotion.current) return null
+    val scope = rememberCoroutineScope()
+    return remember(scope) { ControlFeedback(scope) }
+}
+
+@Composable
+internal fun Modifier.controlFeedback(
+    feedback: ControlFeedback?,
+    selection: Boolean = false,
+    radius: Dp = 12.dp,
+): Modifier {
+    if (feedback == null) return this
+    val blue = UiInk.selection
+    val dark = LocalAppearance.current == AppAppearance.DARK
+    val yellow = if (dark) Color(0xFFFFD761) else Color(0xFFC68100)
+    val red = if (dark) Color(0xFFFF6758) else Color(0xFFD34437)
+    val role = rememberBakedRole("control-activation")
+    return bakedVisual(role, listOf(blue, selection, radius, dark), read = { listOf(feedback.progress) })
+        .drawWithCache {
+            val line = 2.dp.toPx()
+            val inset = line / 2
+            val maxRadius = (size.minDimension - line).coerceAtLeast(0f) / 2
+            val r = CornerRadius((radius.toPx() - inset).coerceIn(0f, maxRadius))
+            val outline = Size((size.width - line).coerceAtLeast(0f), (size.height - line).coerceAtLeast(0f))
+            val brush = if (selection) {
+                Brush.horizontalGradient(0f to blue, 0.56f to blue, 0.78f to yellow, 1f to red)
+            } else {
+                val edge = blue.copy(alpha = 0.4f)
+                Brush.horizontalGradient(listOf(edge, blue, edge))
+            }
+            onDrawWithContent {
+                drawContent()
+                val progress = feedback.progress
+                if (progress < 1f && outline.width > 0f && outline.height > 0f) {
+                    val alpha = ((1f - progress) * 1.7f).coerceAtMost(1f)
+                    val sweepProgress = (progress * CONTROL_FEEDBACK_MS / CONTROL_FEEDBACK_SWEEP_MS)
+                        .coerceAtMost(1f)
+                    val visibleWidth = size.width * (0.25f + 0.75f * sweepProgress)
+                    clipRect(right = visibleWidth) {
+                        drawRoundRect(
+                            brush, topLeft = Offset(inset, inset), size = outline,
+                            cornerRadius = r, alpha = alpha, style = Stroke(line),
+                        )
+                    }
+                }
+            }
+        }
+}

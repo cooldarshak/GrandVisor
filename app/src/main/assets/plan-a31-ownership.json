@@ -1,0 +1,128 @@
+{
+  "schema": 1,
+  "androidRoot": "app/src/main/java/app/grandvisor",
+  "nativeRoot": "native/architecture-g/src",
+  "library": "libpitwall_g0.so",
+  "abis": ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"],
+  "operations": [
+    {
+      "ids": ["selection.begin", "selection.accept", "selection.cancel"],
+      "checkpoints": ["01", "02", "03", "07"],
+      "owner": "Rust reducer on eligible ordinary clear replay",
+      "entry": ["AppState.kt", "bindOrdinaryReplay"],
+      "consumer": ["SelectionTransitionCoordinator.kt", "pending = Pending"],
+      "binding": ["NativeSessionShadow.java", "nativeCommand"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_NativeSessionShadow_nativeCommand"],
+      "fallback": ["NATIVE_REFUSED", "PLATFORM_ROUTE"],
+      "pending": "Prove actual app command and generation consumption on the exact APK"
+    },
+    {
+      "ids": ["session.control"],
+      "checkpoints": ["02", "07"],
+      "owner": "Rust on bound session. Android validates and applies platform effects",
+      "entry": ["SelectionTransitionCoordinator.kt", "reduceControl"],
+      "consumer": ["NativeSelectionShadowObserver.kt", "nativeSessionControl"],
+      "binding": ["NativeSessionShadow.java", "nativeSessionControl"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_NativeSessionShadow_nativeSessionControl"],
+      "fallback": ["NATIVE_REFUSED", "PLATFORM_ROUTE"],
+      "pending": "Correlate the applied Android effect with the native receipt"
+    },
+    {
+      "ids": ["session.seek"],
+      "checkpoints": ["03", "07"],
+      "owner": "Rust on bound session. Media3 owns the seek and output",
+      "entry": ["SelectionTransitionCoordinator.kt", "reduceSeek"],
+      "consumer": ["NativeSelectionShadowObserver.kt", "nativeSeekCommand"],
+      "binding": ["NativeSessionShadow.java", "nativeSeekCommand"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_NativeSessionShadow_nativeSeekCommand"],
+      "fallback": ["NATIVE_REFUSED", "PLATFORM_ROUTE"],
+      "pending": "Prove output progress and zero redundant seek decisions"
+    },
+    {
+      "ids": ["map.pose"],
+      "checkpoints": ["02", "05"],
+      "owner": "Rust fused pose when accepted. Android supplies UI and labels",
+      "entry": ["TrackMap.kt", "NativeMapPoseCandidate"],
+      "consumer": ["OverlayPositionSampler.kt", "bound.sampleMapPose"],
+      "binding": ["tiled/NativeHotPath.java", "nativeSampleBoundMapPose"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_tiled_NativeHotPath_nativeSampleBoundMapPose"],
+      "fallback": ["NATIVE_REFUSED", "PLATFORM_ROUTE"],
+      "pending": "Compare frames and matched incremental CPU"
+    },
+    {
+      "ids": ["tower.rank"],
+      "checkpoints": ["02", "06"],
+      "owner": "Rust retained rank. Android text, input and accessibility",
+      "entry": ["OverlayTowerSampler.kt", "TOWER_ORDER_APPLIED"],
+      "consumer": ["OverlayTowerSampler.kt", "fun order"],
+      "binding": ["tiled/NativeHotPath.java", "nativeTowerOrderOwnerFrame"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_tiled_NativeHotPath_nativeTowerOrderOwnerFrame"],
+      "fallback": ["NATIVE_REFUSED", "PLATFORM_ROUTE"],
+      "pending": "Resolve retained rank, reference sort and raster/upload costs per frame"
+    },
+    {
+      "ids": ["hud.draw"],
+      "checkpoints": ["05", "06"],
+      "owner": "Rust graphics submission on the retained route. Android supplies surfaces and glyphs",
+      "entry": ["OverlayRetainedDrawing.kt", "drawNativePose"],
+      "consumer": ["NativeRetainedHudGl.kt", "HUD_GL_POSE_JNI"],
+      "binding": ["tiled/NativeHotPath.java", "nativeHudGlDrawLanes"],
+      "symbol": ["hud_gl_jni.rs", "Java_app_grandvisor_tiled_NativeHotPath_nativeHudGlDrawLanes"],
+      "fallback": ["NATIVE_REFUSED", "PLATFORM_ROUTE"],
+      "pending": "Prove retained draws and resource release on phone and TV"
+    },
+    {
+      "ids": ["archive.schedule"],
+      "checkpoints": ["07", "08"],
+      "owner": "Rust warm limits and eligible lane admission. Android owns worker execution",
+      "entry": ["tiled/HevcArchiveVodSession.kt", "ArchiveBufferPolicy.demandWarmLimit"],
+      "consumer": ["tiled/ArchiveBufferPolicy.kt", "nativeArchiveWarmLimit"],
+      "binding": ["NativeSessionShadow.java", "nativeArchiveWarmLimit"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_NativeSessionShadow_nativeArchiveWarmLimit"],
+      "fallback": ["NATIVE_REFUSED", "PLATFORM_ROUTE"],
+      "pending": "Correlate exact executed lane and consumed output"
+    },
+    {
+      "ids": ["metadata.mutate"],
+      "checkpoints": ["02", "08"],
+      "owner": "Rust mutation for a bound eligible index",
+      "entry": ["tiled/FiniteArchiveMetadataReuse.kt", "MetadataIndexShadow"],
+      "consumer": ["tiled/MetadataIndexShadow.kt", "nativeMetadataIndexMutate"],
+      "binding": ["NativeSessionShadow.java", "nativeMetadataIndexMutate"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_NativeSessionShadow_nativeMetadataIndexMutate"],
+      "fallback": ["NATIVE_REFUSED", "PLATFORM_ROUTE"],
+      "pending": "Fresh authorized provider hit, consumption and byte retirement"
+    },
+    {
+      "ids": ["origin.admit"],
+      "checkpoints": ["01", "02", "08"],
+      "owner": "Rust ranked admission for authorized recovery requests. Android owns the wait and transport",
+      "entry": ["OriginRecoveryDataSource.kt", "permit=gate.acquire"],
+      "consumer": ["OriginRecoveryGate.kt", "state.setProbe(priority, id)"],
+      "binding": ["NativeSessionShadow.java", "nativeRankedRecoveryAdmission"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_NativeSessionShadow_nativeRankedRecoveryAdmission"],
+      "fallback": ["NATIVE_REFUSED", "NATIVE_UNAVAILABLE", "PLATFORM_ROUTE"],
+      "pending": "Prove ranked recovery and incumbent refill on an installed authorized replay"
+    },
+    {
+      "ids": ["archive.stitch"],
+      "checkpoints": ["03", "08"],
+      "owner": "Rust on eligible clear archive; platform playback and DRM stay on Media3",
+      "entry": ["tiled/HevcArchiveVodSession.kt", "NativeClearArchiveBridge"],
+      "consumer": ["tiled/NativeClearArchiveBridge.kt", "NativeStitchingEngine.open"],
+      "binding": ["tiled/NativeStitchingEngine.java", "nativeOpenAtlas"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_tiled_NativeStitchingEngine_nativeOpenAtlas"],
+      "fallback": ["NATIVE_REFUSED", "PLATFORM_ROUTE"],
+      "pending": "Qualify decoded geometry, retained motion and audio through physical playback"
+    },
+    {
+      "ids": ["platform.media"],
+      "checkpoints": ["03", "08", "12"],
+      "owner": "Media3 and official Android DRM, player, output and lifecycle",
+      "entry": ["FeedPlayer.kt", "MediaOriginRecovery.Factory"],
+      "consumer": ["MainActivity.kt", "mountController"],
+      "fallback": [],
+      "pending": "Phone, TV, Cast and protected parity"
+    }
+  ]
+}

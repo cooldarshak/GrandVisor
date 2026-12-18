@@ -1,0 +1,170 @@
+import hashlib
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+
+from plan_a31_authority import check_runtime, check_source, load_manifest, reconcile
+from plan_a31_taps import input_stages, read
+
+
+class OwnershipManifestTest(unittest.TestCase):
+    def setUp(self):
+        self.manifest = load_manifest()
+
+    def test_manifest_anchors_and_unexercised_operations(self):
+        self.assertEqual(check_source(self.manifest), {"status": "ANCHORS_PRESENT", "findings": []})
+        evidence = reconcile(self.manifest, [])
+        self.assertEqual(evidence["status"], "UNVERIFIED")
+        self.assertTrue(all(row["status"] == "UNEXERCISED" for row in evidence["operations"].values()))
+
+    def test_native_consumption_fallback_and_duplicate_are_distinguishable(self):
+        prefix = "A31_OWNER session=fixture operation=selection.begin owner=1 generation=3 ticket=3 "
+        native = prefix + "sequence=1 invoked=true accepted=true consumed=true reference=false route=ORDINARY reason=NONE"
+        fallback = prefix.replace("ticket=3", "ticket=4") + "sequence=2 invoked=true accepted=false consumed=false reference=true route=ORDINARY reason=NATIVE_REFUSED"
+        result = reconcile(self.manifest, [native, fallback])
+        self.assertEqual(result["status"], "OBSERVED_RECEIPTS_ONLY")
+        self.assertEqual(result["operations"]["selection.begin"]["consumed"], 1)
+        self.assertEqual(result["operations"]["selection.begin"]["reference"], 1)
+        duplicate = native.replace("reference=false", "reference=true").replace("sequence=1", "sequence=3")
+        rejected = reconcile(self.manifest, [duplicate, fallback, fallback])
+        self.assertEqual(rejected["status"], "FAIL")
+        self.assertEqual(rejected["findings"][0]["findings"],
+                         ["DUPLICATE_REFERENCE_WORK", "UNAUTHORIZED_FALLBACK"])
+        self.assertEqual(rejected["findings"][1]["findings"], ["DUPLICATE_RECEIPT"])
+
+    def test_exported_receipts_are_bound_to_the_checked_apk(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            apk = root / "candidate.apk"
+            apk.write_bytes(b"candidate fixture")
+            archive = root / "campaign.zip"
+            identity = {"sourceSha": "a" * 40, "apkSha256": hashlib.sha256(apk.read_bytes()).hexdigest()}
+            log = ("A31_OWNER session=fixture operation=selection.begin owner=1 generation=3 ticket=3 "
+                   "sequence=1 invoked=true accepted=true consumed=true reference=false route=ORDINARY reason=NONE\n")
+            with ZipFile(archive, "w") as output:
+                output.writestr("build-identity.json", json.dumps(identity))
+                output.writestr("a31-ownership-manifest.json", json.dumps(self.manifest))
+                output.writestr("logs/segment-0.log", log)
+            result = check_runtime(self.manifest, [archive], apk_sha256=identity["apkSha256"])
+            self.assertEqual(result["packageBinding"], "APK_HASH_MATCHES_EXPORTS")
+            self.assertEqual(result["operations"]["selection.begin"]["consumed"], 1)
+            result = check_runtime(self.manifest, [archive])
+            self.assertEqual(result["packageBinding"], "UNVERIFIED")
+            self.assertEqual(result["evidenceInputs"][0]["status"], "DECLARED_APK_ONLY")
+            raw = root / "physical.log"
+            raw.write_text("")
+            result = check_runtime(self.manifest, [archive, raw], apk_sha256=identity["apkSha256"])
+            self.assertEqual(result["packageBinding"], "UNVERIFIED")
+            self.assertEqual(result["evidenceInputs"][1]["reason"], "RAW_LOG_WITHOUT_BUILD_IDENTITY")
+            apk.write_bytes(b"different candidate fixture")
+            result = check_runtime(self.manifest, [archive], apk_sha256=hashlib.sha256(apk.read_bytes()).hexdigest())
+            self.assertEqual(result["status"], "FAIL")
+            self.assertEqual(result["evidenceInputs"][0]["reason"], "EXPORTED_APK_MISMATCH")
+            self.assertEqual(result["operations"]["selection.begin"]["status"], "UNEXERCISED")
+
+    def test_session_controls_require_a_correlated_terminal_effect_for_effect_credit(self):
+        prefix = "A31_OWNER session=fixture operation=session.control owner=1 generation=3 "
+        native = "invoked=true accepted=true reference=false route=ORDINARY reason=NONE"
+        lines = [
+            prefix + "ticket=1 sequence=1 consumed=true " + native + " effect=COMPLETED",
+            prefix + "ticket=2 sequence=2 consumed=false " + native + " effect=FAILED",
+            prefix + "ticket=3 sequence=3 consumed=true " + native + " effect=SKIPPED",
+            prefix + "ticket=4 sequence=4 consumed=false invoked=false accepted=false reference=true "
+            "route=PLATFORM reason=PLATFORM_ROUTE effect=COMPLETED",
+            prefix + "ticket=5 sequence=5 consumed=true " + native,
+        ]
+        result = reconcile(self.manifest, lines)
+        self.assertEqual("OBSERVED_RECEIPTS_ONLY", result["status"])
+        scope = result["operations"]["session.control"]
+        self.assertEqual(1, scope["nativeEffectCompleted"])
+        self.assertEqual(2, scope["effectCompleted"])
+        self.assertEqual(1, scope["effectFailed"])
+        self.assertEqual(1, scope["effectSkipped"])
+        self.assertEqual(1, scope["effectUnreported"])
+        invalid = reconcile(self.manifest, lines + [
+            lines[0].replace("sequence=1", "sequence=6"),
+            lines[1].replace("ticket=2 sequence=2 consumed=false", "ticket=7 sequence=7 consumed=true"),
+            lines[0].replace("ticket=1 sequence=1 consumed=true", "ticket=8 sequence=8 consumed=false"),
+        ])
+        self.assertEqual("FAIL", invalid["status"])
+        self.assertEqual(["DUPLICATE_CONTROL_OUTCOME", "UNRECONCILED_CONTROL_EFFECT",
+                          "UNRECONCILED_CONTROL_EFFECT"],
+                         [row["findings"][0] for row in invalid["findings"]])
+
+    def test_matching_apk_with_different_exported_inventory_fails(self):
+        with TemporaryDirectory() as directory:
+            archive = Path(directory) / "campaign.zip"
+            with ZipFile(archive, "w") as output:
+                output.writestr("build-identity.json", json.dumps({"sourceSha": "a" * 40, "apkSha256": "b" * 64}))
+                output.writestr("a31-ownership-manifest.json", "{}")
+            result = check_runtime(self.manifest, [archive])
+            self.assertEqual(result["packageBinding"], "FAIL")
+            self.assertEqual(result["evidenceInputs"][0]["reason"], "EXPORTED_OWNERSHIP_MANIFEST_MISMATCH")
+
+    def test_bound_overlap_preserves_duplicate_emission_and_conflicting_receipts(self):
+        identity = {"sourceSha": "a" * 40, "apkSha256": "b" * 64}
+        receipt = ("12-16 13:07:02.036 13865 13865 I PitwallA31Owner: A31_OWNER session=s "
+                   "operation=selection.begin owner=1 generation=1 ticket=1 sequence=1 invoked=true "
+                   "accepted=true consumed=true reference=false reason=ACCEPTED")
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def exported(name, lines, bind_manifest=True):
+                path = root / name
+                with ZipFile(path, "w") as output:
+                    output.writestr("build-identity.json", json.dumps(identity))
+                    if bind_manifest:
+                        output.writestr("a31-ownership-manifest.json", json.dumps(self.manifest))
+                    output.writestr("logs/segment-0.log", "\n".join(lines) + "\n")
+                return path
+
+            first = exported("first.zip", [receipt])
+            repeated = exported("copy.zip", [receipt])
+            result = check_runtime(self.manifest, [first, repeated], apk_sha256=identity["apkSha256"])
+            self.assertEqual("APK_HASH_MATCHES_EXPORTS", result["packageBinding"])
+            self.assertEqual(1, result["operations"]["selection.begin"]["consumed"])
+            for extra in (exported("duplicated.zip", [receipt, receipt]),
+                          exported("conflicting.zip", [receipt.replace("02.036", "02.037")])):
+                with self.subTest(extra=extra.name):
+                    result = check_runtime(self.manifest, [first, extra], apk_sha256=identity["apkSha256"])
+                    self.assertEqual("FAIL", result["status"])
+                    self.assertTrue(any("DUPLICATE_RECEIPT" in x["findings"] for x in result["findings"]))
+            unbound = exported("legacy.zip", [receipt], bind_manifest=False)
+            result = check_runtime(self.manifest, [unbound], apk_sha256=identity["apkSha256"])
+            self.assertEqual("UNVERIFIED", result["packageBinding"])
+            self.assertEqual("NO_EXPORTED_OWNERSHIP_MANIFEST", result["evidenceInputs"][0]["reason"])
+
+    def test_input_timeline_keeps_gesture_handler_and_submission_separate(self):
+        row = {"tapMonotonicNs": 1_003_000_000, "outputCallbacksAfter": {"monoNs": 2_003_000_000},
+               "input": {"source": "ANDROID_POINTER_DISPATCH", "result": "ACCEPTED",
+                         "touchDownUptimeMs": 900, "touchUpUptimeMs": 1000,
+                         "touchDispatchScope": "ANDROID_POINTER_OR_INJECTED",
+                         "touchDownDispatchNs": 900_000_000,
+                         "touchUpDispatchUptimeMs": 1003, "touchUpDispatchNs": 1_000_000_000, "handlerNs": 1_001_000_000,
+                         "feedbackFrameCommitNs": 1_020_000_000,
+                         "feedbackScope": "VIEWER_HWUI_FRAME_SUBMITTED_AFTER_PICKER_CLOSED"}}
+        stages = input_stages(row)
+        self.assertEqual(stages["gestureMs"], 100)
+        self.assertEqual(stages["dispatchToHandlerMs"], 1)
+        self.assertEqual(stages["touchDownDispatchToHandlerMs"], 101)
+        self.assertEqual(stages["touchDownDispatchToSubmissionMs"], 120)
+        self.assertEqual(stages["dispatchToSubmissionMs"], 20)
+        self.assertEqual(stages["completedTapToSubmissionMs"], 23)
+        self.assertEqual(stages["physicalPresentation"], "UNVERIFIED")
+        row["input"]["feedbackFrameCommitNs"] = 999_000_000
+        self.assertEqual(input_stages(row), {"state": "INVALID_SUBMISSION_CLOCK"})
+
+    def test_rejected_picker_input_does_not_become_a_camera_arrival(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "diagnostics.log"
+            path.write_text('A31_PICKER_INPUT {"result":"REJECTED_NO_CHANGE","handlerNs":12}\n'
+                            'A31_PICKER_INPUT {"result":"ACCEPTED"}\n')
+            rejected = []
+            self.assertEqual(list(read(path, rejected_input=rejected)), [])
+            self.assertEqual([row["result"] for row in rejected], ["REJECTED_NO_CHANGE", "INVALID_REJECTION"])
+
+
+if __name__ == "__main__":
+    unittest.main()

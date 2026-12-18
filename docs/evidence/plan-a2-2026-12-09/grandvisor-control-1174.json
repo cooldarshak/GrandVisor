@@ -1,0 +1,104 @@
+{
+  "apkSha256": "e8f01931f37b8081f082ecb27a2ff97b80ec4b3c244d77a3ff88d4974aa8ef02",
+  "appSourceSha": "f8399bd0347de370d91f711028a837a3f558171b",
+  "applicationId": "app.grandvisor",
+  "build": 1174,
+  "bundleSha256": "11a3295a5bed5f3fe9f680c2d1b227f9ef209e5695ecd284ff0260ee03d04e92",
+  "cases": 844,
+  "fixtures": [
+    {
+      "cases": 92,
+      "device": "phone",
+      "feeds": 1,
+      "fixtureSha256": "0f0bbb6f79168da84bcd590e2b491a58cc6f286a73079f41d3ab512a2e0a731c",
+      "overlapCases": 22
+    },
+    {
+      "cases": 92,
+      "device": "phone",
+      "feeds": 2,
+      "fixtureSha256": "5815c585790e39a8eaa1dab6a0083cf8b91fec6312f776505433adcc7cbc650f",
+      "overlapCases": 22
+    },
+    {
+      "cases": 92,
+      "device": "phone",
+      "feeds": 3,
+      "fixtureSha256": "9a25fa35d08aecff4d6e5450b51703c4fa9d7a14686e82efadee7f667d4f0de3",
+      "overlapCases": 22
+    },
+    {
+      "cases": 92,
+      "device": "phone",
+      "feeds": 4,
+      "fixtureSha256": "d2822c359d55d0b9f97e9ebe03862b2bcb3720e692adb65c63694afe925b1ac1",
+      "overlapCases": 22
+    },
+    {
+      "cases": 92,
+      "device": "phone",
+      "feeds": 5,
+      "fixtureSha256": "1cd802d3b1ee1bf8c15cd267a2120efa07fcb5c1640651c1f078f9cf63bd118a",
+      "overlapCases": 22
+    },
+    {
+      "cases": 92,
+      "device": "phone",
+      "feeds": 6,
+      "fixtureSha256": "32195820fe28d8761d6d15c3dbb5f9324561b5cd786410c40d9f5c405ad84360",
+      "overlapCases": 22
+    },
+    {
+      "cases": 92,
+      "device": "phone",
+      "feeds": 7,
+      "fixtureSha256": "6ebba5df7d507121272eda24cc591a3584b5bc9bf6fe04458a00c263255d480a",
+      "overlapCases": 22
+    },
+    {
+      "cases": 92,
+      "device": "phone",
+      "feeds": 8,
+      "fixtureSha256": "026918748e55892ef7d6546c49a15939996b0e279dcba025d5d9dcbfe1342529",
+      "overlapCases": 22
+    },
+    {
+      "cases": 36,
+      "device": "tv",
+      "feeds": 1,
+      "fixtureSha256": "0f0bbb6f79168da84bcd590e2b491a58cc6f286a73079f41d3ab512a2e0a731c",
+      "overlapCases": 0
+    },
+    {
+      "cases": 36,
+      "device": "tv",
+      "feeds": 4,
+      "fixtureSha256": "d2822c359d55d0b9f97e9ebe03862b2bcb3720e692adb65c63694afe925b1ac1",
+      "overlapCases": 0
+    },
+    {
+      "cases": 36,
+      "device": "tv",
+      "feeds": 8,
+      "fixtureSha256": "026918748e55892ef7d6546c49a15939996b0e279dcba025d5d9dcbfe1342529",
+      "overlapCases": 0
+    }
+  ],
+  "historicalPhysicalReference": {
+    "build": 1166,
+    "qualification": "HISTORICAL_DIFFERENT_APPLICATION_ID_NOT_PAIRED_CONTROL",
+    "sourceSha": "12f1647cf0584c3697e6ca98040c2fc26d431e16"
+  },
+  "kind": "A2_REGRESSION_CONTROL",
+  "originalAppBuild": 1170,
+  "overlapCases": 176,
+  "physicalAcceptance": "PENDING",
+  "publicationReportSha256": "85804b6a1266a01a3f3030f9bdf29d59acdcca8373a09839a0230e90739c4962",
+  "qualification": "CLEAR_DECODER_REGRESSION_NOT_PHYSICAL_ACCEPTANCE",
+  "runId": "48487756770",
+  "schema": 1,
+  "testApkSha256": "cc4cd3ab8fbc198c2e5a5352774c86fb7cf6cdd904630f2ee943b84f0ef191e0",
+  "testSourceSha": "e8207c5a673bdccf8219de292fc0f505802e784f",
+  "toolingSourceSha": "e8207c5a673bdccf8219de292fc0f505802e784f",
+  "versionCode": 102340
+}

@@ -1,0 +1,1507 @@
+package app.grandvisor.tiled
+
+import android.net.Uri
+import app.grandvisor.PickerReadCancellation
+import app.grandvisor.ManifestProtocol
+import androidx.media3.common.C
+import androidx.media3.common.DrmInitData
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UriUtil
+import androidx.media3.datasource.DataSource
+import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import java.util.concurrent.Executors
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.io.ByteArrayInputStream
+import kotlin.coroutines.coroutineContext
+
+/** Keep archive probing bounded on lower-memory TVs while retaining useful I/O concurrency. */
+private suspend fun <T, R> mapArchiveFeedsBounded(
+    items: List<T>,
+    concurrency: Int = 4,
+    block: suspend (T) -> R,
+): List<R> = coroutineScope {
+    val permits = Semaphore(concurrency.coerceAtLeast(1))
+    items.map { item -> async { permits.withPermit { block(item) } } }.awaitAll()
+}
+
+/** Reads the HLS/CMAF actually supplied by player_tm, without another PLAY or media player. */
+internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximumHeight: Int = 2160,
+                                private val maximumOutputWidth: Int = 4096, private val minimumCaptureHeight: Int = 0, fullPictures: Boolean = minimumCaptureHeight > 0,
+                                private val nativeContext: android.content.Context? = null,
+                                nativeRequested: () -> Boolean = { false },
+                                private val autoPreferredHeight: Int? = null,
+                                private val autoBandwidthBps: Long? = null,
+                                private val finiteReuse: FiniteArchiveMetadataReuse.Scope? = null,
+                                private val speculativeMetadata: Boolean = false,
+                                private val metadataScope: () -> Any? = app.grandvisor.PlanRMediaTransport::metadataCacheScope,
+                                private val actionTrace: app.grandvisor.SelectionPresentationTrace? = null,
+                                private val programmeStoreFactory: (() -> PreparedArchivePlaylistStore)? = null) {
+    private data class Offer(val feed: F1DashFeedCapture.Feed, val uri: Uri, val format: Format?, val master: HlsMultivariantPlaylist?, val audioGroupId: String? = null, val subtitleGroupId: String? = null)
+    private class Init(val uri: Uri, val offset: Long, val length: Long, val bytes: ByteArray, val report: CmafBoxInspector.Report,
+                       val reuseExpiresMs:Long=0L,val reuseNetworkScope:Any?=null){
+        // Local to this exact init object; never persisted across authorization
+        // or an EXT-X-MAP replacement. A new media fragment must re-prove it.
+        var verifiedInband:CmafBoxInspector.Report?=null
+    }
+    private fun exactRecoveredConfiguration(a:CmafBoxInspector.Report,b:CmafBoxInspector.Report):Boolean{
+        val left=a.tracks.singleOrNull{it.handler=="vide"}?:return false
+        val right=b.tracks.singleOrNull{it.handler=="vide"}?:return false
+        if(left.trackId!=right.trackId||left.trackEncryption!=right.trackEncryption||
+            left.protectionScheme!=right.protectionScheme)return false
+        val x=left.hevcConfiguration?:return false
+        val y=right.hevcConfiguration?:return false
+        if(x.nalLengthSize!=y.nalLengthSize||x.parameterSetFingerprints!=y.parameterSetFingerprints||
+            x.parameterSetErrors.isNotEmpty()||y.parameterSetErrors.isNotEmpty())return false
+        val xs=x.rawVpsNals+x.rawSpsNals+x.rawPpsNals
+        val ys=y.rawVpsNals+y.rawSpsNals+y.rawPpsNals
+        return xs.size==3&&ys.size==3&&xs.indices.all{xs[it].contentEquals(ys[it])}
+    }
+    private data class PendingPlaylist(val playlist:HlsPlaylist,val expires:Long,val raw:ByteArray,val rawScope:Any?)
+    private val pendingFiniteMetadata=LinkedHashMap<FiniteArchiveMetadataReuse.PlaylistKey,PendingPlaylist>()
+    @Volatile private var preparedProgrammePlaylists: PreparedArchivePlaylistStore? = null
+    private fun publishFiniteMetadata(warmup: Boolean = false): Boolean {
+        val reuse=finiteReuse?:return false
+        var stored = false
+        synchronized(pendingFiniteMetadata){
+            pendingFiniteMetadata.forEach{(key,pending)->
+                try {
+                    if (key.verifiedBody != null) {
+                        // This never populates the programme HTTP store or a picker warm receipt.
+                        if (pending.rawScope != null && pending.rawScope == metadataScope())
+                            reuse.rememberParse(key,pending.playlist,pending.raw,pending.rawScope)
+                    } else if (reuse.rememberPlaylistUntil(key,pending.playlist,pending.expires,warmup,pending.raw,pending.rawScope)) stored = true
+                } finally { pending.raw.fill(0) }
+            }
+            pendingFiniteMetadata.clear()
+        }
+        initializations.values.forEach{init->
+            if(init.report.tracks.isNotEmpty() && init.report.tracks.none{it.encrypted} &&
+                reuse.rememberInitUntil(FiniteArchiveMetadataReuse.InitKey(init.uri.toString(),init.offset,init.length),
+                    init.bytes,init.reuseExpiresMs,warmup,init.reuseNetworkScope)) stored = true
+        }
+        return stored
+    }
+    private val reader = CmafHttpReader(factory)
+    private val metadataSchedulerShadow=if(ArchiveSchedulerShadow.enabled)ArchiveMetadataSchedulerShadow() else null
+    private inline fun <T> observeMetadataRead(kind:Int,key:Any,scope:Any?,cap:Int,read:()->T):T {
+        val shadow=metadataSchedulerShadow
+        val ticket=shadow?.begin(kind,key,scope,speculativeMetadata,cap.toLong())?:0L
+        return try{read()}finally{shadow?.end(kind,key,ticket)}
+    }
+    private val offers = java.util.concurrent.ConcurrentHashMap<String, List<Offer>>()
+    private val advertised = java.util.concurrent.ConcurrentHashMap<String, List<Pair<Int, Int>>>()
+    val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>> get() = advertised.toMap()
+    private val vodPlaylists = java.util.concurrent.ConcurrentHashMap<FiniteArchiveMetadataReuse.PlaylistKey, HlsMediaPlaylist>()
+    private val initializations = java.util.concurrent.ConcurrentHashMap<String, Init>()
+    private val actual = java.util.concurrent.ConcurrentHashMap<String, ManifestProtocol>()
+    // Emit source-quality changes immediately, but not the identical rendition
+    // snapshot on every 200-300ms rolling capture poll.
+    private val renditionDiagnostics = BoundedChangeLog()
+    // S-37A: bounded passive observation of the exact selected authorized media playlist.
+    private val capabilityLogAt = LinkedHashMap<Pair<String, Int>, Long>()
+    private val clearComposition = ClearCmafArchiveComposition(fullPictures = fullPictures,
+        nativeContext = nativeContext?.applicationContext, nativeRequested = nativeRequested)
+    private val compositionDispatcher: ExecutorCoroutineDispatcher = Executors.newSingleThreadExecutor { task ->
+        Thread({
+            // Active rolling composition is playback-critical: prefer it over
+            // speculative warmup, but below UI and the display-priority GL thread.
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DEFAULT + 2)
+            task.run()
+        }, "PitwallCmafComposition").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+    private var previousStartUs: Long? = null
+    private val discontinuityGate = HlsDiscontinuityBoundaryGate()
+    private val growingClock = GrowingHlsClock()
+    private val growingClockDiagnostics = BoundedChangeLog()
+    private var mediaToArchiveOffsetUs: Long? = null
+    private var pssh: ByteArray? = null
+    var clearOutput: Boolean? = null
+        private set
+
+    data class PickerMediaWindow(val positionMs: Long, val programmeStartUs: Long, val durationUs: Long)
+
+    class WarmProgress {
+        @Volatile var offerMatched = false
+            private set
+        private val metadata = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        val published get() = metadata.isCompleted && stored
+        @Volatile private var stored = false
+        fun matched() { offerMatched = true }
+        fun published(value: Boolean) { stored = value; metadata.complete(value) }
+        suspend fun awaitMetadata(job: kotlinx.coroutines.Job) = kotlinx.coroutines.selects.select<Unit> {
+            metadata.onAwait { }
+            job.onJoin { }
+        }
+    }
+
+    /** Use the current offer for a picked clear replay camera. Fixed graphs
+     * may also prepare the exact next unopened programme group. */
+    suspend fun warmMetadata(feed: F1DashFeedCapture.Feed, positionMs: Long, height: Int,
+                             upcoming: PickerMediaWindow? = null, progress: WarmProgress? = null,
+                             stillCurrent: () -> Boolean): Boolean = withContext(Dispatchers.IO) {
+        require(speculativeMetadata && finiteReuse != null && height > 0)
+        fun admitted() = stillCurrent() && !Thread.currentThread().isInterrupted
+        if (!admitted()) return@withContext false
+        val candidates = PickerReadCancellation.read { authorizedOffers(feed) }
+        coroutineContext.ensureActive()
+        if (!admitted()) return@withContext false
+        val offer = candidates.filter { it.format == null || it.format.height == height }
+            .maxByOrNull { it.format?.bitrate ?: 0 } ?: return@withContext false
+        progress?.matched()
+        val playlist = PickerReadCancellation.read { loadMedia(offer) }
+        coroutineContext.ensureActive()
+        if (!admitted() || !playlist.hasEndTag || playlist.segments.isEmpty() ||
+            playlist.protectionSchemes != null ||
+            playlist.tags.any { it.startsWith("#EXT-X-SESSION-KEY:") ||
+                it.startsWith("#EXT-X-KEY:") && !it.contains("METHOD=NONE") }) return@withContext false
+        val segment = playlist.segments[probeSegmentIndexes(listOf(offer),listOf(playlist),positionMs,feed.label).single()]
+        val map = segment.initializationSegment ?: return@withContext false
+        if (segment.hasGapTag || segment.drmInitData != null || segment.fullSegmentEncryptionKeyUri != null ||
+            map.drmInitData != null || map.fullSegmentEncryptionKeyUri != null) return@withContext false
+        val init = PickerReadCancellation.read { loadInit(offer,playlist,segment) }
+        coroutineContext.ensureActive()
+        if (!admitted() || init.report.tracks.none { it.handler == "vide" && it.hevcConfiguration != null } ||
+            init.report.tracks.any { it.encrypted }) return@withContext false
+        val stored = publishFiniteMetadata(warmup = true)
+        progress?.published(stored)
+        if (!stored || upcoming == null || !playlist.hasProgramDateTime) return@withContext stored
+        val sourceIndex = indexedStarts(playlist, playlist.startTimeUs).lastAtOrBefore(upcoming.programmeStartUs + 1_000L)
+        val next = playlist.segments.getOrNull(sourceIndex) ?: return@withContext stored
+        val nextMap = next.initializationSegment ?: return@withContext stored
+        if (kotlin.math.abs(playlist.startTimeUs + next.relativeStartTimeUs - upcoming.programmeStartUs) > 1_000L ||
+            kotlin.math.abs(next.durationUs - upcoming.durationUs) > 1_000L || next.hasGapTag ||
+            next.drmInitData != null || next.fullSegmentEncryptionKeyUri != null ||
+            nextMap.drmInitData != null || nextMap.fullSegmentEncryptionKeyUri != null || nextMap.url != map.url ||
+            nextMap.byteRangeOffset != map.byteRangeOffset || nextMap.byteRangeLength != map.byteRangeLength)
+            return@withContext stored
+        val network = metadataScope() ?: return@withContext stored
+        try {
+            kotlinx.coroutines.withTimeoutOrNull(800L) {
+                PickerReadCancellation.read {
+                    if (admitted()) warmPickerFragment(playlist, next, init, network) {
+                        admitted() && metadataScope() == network
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { /* Foreground retains the ordinary verified fetch path. */ }
+        stored
+    }
+
+    private fun warmPickerFragment(playlist: HlsMediaPlaylist, segment: HlsMediaPlaylist.Segment, init: Init,
+                                   network: Any, admitted: () -> Boolean) {
+        val reuse = finiteReuse ?: return
+        val ticket = reuse.fragmentTicket() ?: return
+        val uri = UriUtil.resolveToUri(playlist.baseUri, segment.url)
+        val limit = 4 * 1024 * 1024
+        val response = reader.read(uri,limit,segment.byteRangeOffset,segment.byteRangeLength,
+            speculative=true,cacheMetadata=true,validateClearFraming=true,trackClearMemory=true)
+        try {
+            if (!admitted() || response.uri != uri || response.metadataTtlMs <= 0L) return
+            val inspected = HevcClearCmafGridComposer.InspectedMedia.inspect(response.bytes,init.report)
+            val report = inspected.reportFor(response.bytes,init.report)
+            val fragment = report.fragments.singleOrNull() ?: return
+            if (report.errors.isNotEmpty() || report.tracks.any { it.encrypted } ||
+                fragment.sampleEncryptionBoxPresent || fragment.sampleAuxiliarySizesPresent ||
+                fragment.sampleAuxiliaryOffsetsPresent || fragment.sampleGroupEncryptionPresent ||
+                !fragment.timingComplete || fragment.sampleTimings.firstOrNull()?.sampleFlags?.let { it and 0x10000L == 0L } != true ||
+                !admitted()) return
+            val key = FiniteArchiveMetadataReuse.FragmentKey(uri.toString(),segment.byteRangeOffset,segment.byteRangeLength,
+                ClearCompositionCertificates.digest(init.bytes),segment.relativeStartTimeUs,segment.durationUs,
+                playlist.discontinuitySequence+segment.relativeDiscontinuitySequence)
+            reuse.rememberPickerFragment(key,response.bytes,response.metadataExpiresAtMs-android.os.SystemClock.elapsedRealtime(),
+                limit.toLong(),ticket,network)
+        } finally { response.bytes.fill(0);response.closeCharge() }
+    }
+
+    private fun expandedArchiveReservation(context: android.content.Context?, format: Format?,
+                                           report: CmafBoxInspector.Report): Int? {
+        val appContext = context ?: return null
+        val headroom = NativeStitchingDeviceBudget.sample(appContext) ?: return null
+        if (headroom.lowRam || NativeStitchingDeviceBudget.observePressure(headroom)) return null
+        val power = appContext.getSystemService(android.os.PowerManager::class.java)
+        if (app.grandvisor.VideoThermalBudget.effectiveStatus(power?.currentThermalStatus ?: -1) !in android.os.PowerManager.THERMAL_STATUS_NONE..android.os.PowerManager.THERMAL_STATUS_LIGHT)
+            return null
+        val config = report.tracks.singleOrNull { it.handler == "vide" }?.hevcConfiguration ?: return null
+        val sps = config.sps.singleOrNull() ?: return null
+        val pps = config.pps.singleOrNull() ?: return null
+        val cells = if (pps.tilesEnabled) pps.numTileColumns * pps.numTileRows else 1
+        val fps = format?.frameRate?.takeIf { it.isFinite() && it > 0f }?.toDouble() ?: 60.0
+        return HevcArchiveAtlasPlan.expandedReservation(sps.width, sps.height, sps.ctbSize, cells,
+            maximumOutputWidth) { width, height ->
+            HevcArchiveDecoderCapability.supportsClearAtlas(width, height, fps)
+        }
+    }
+
+    /** Prepare one fixed replay segment and a full VOD timeline. No player/PLAY session is opened. */
+    suspend fun prepareVod(
+        feeds: List<F1DashFeedCapture.Feed>, positionMs: Long, clockLabel: String,
+        preferredHeight: Int = if (feeds.size > 2) 540 else 720,
+        commentary: String? = null,
+        minimumHeight: Int = 0,
+        preferredHeights: Map<String, Int> = emptyMap(),
+        coldNativeProbe: android.content.Context? = null,
+        primaryProgramme: String = clockLabel,
+        compactTrialBaseline: ClearCompactAtlasTrial.Baseline? = null,
+        startupClock: (suspend () -> ArchiveStartupClock)? = null,
+        startupContext: android.content.Context? = null,
+        allowLocalCompatibleRung: Boolean = false,
+        reservedAtlasSlots: Int? = null,
+        expandReservedAtlas: Boolean = false,
+        exactHeights: Map<String, Int> = emptyMap(),
+    ): HevcArchiveVodSession {
+        var acquired: HevcArchiveVodSession? = null
+        // A one-owner cache of exact, fresh authorized HLS bytes. Never
+        // global and never shared with a later account/session.
+        val productionContext = startupContext ?: coldNativeProbe ?: nativeContext
+        val programmePlaylists = programmeStoreFactory?.invoke() ?: if (productionContext != null)
+            PreparedArchivePlaylistStore(currentScope = metadataScope) else null
+        preparedProgrammePlaylists = programmePlaylists
+        fun isPrimary(label: String) = label == primaryProgramme || label == clockLabel
+        if (programmePlaylists != null)
+            feeds.filter { isPrimary(it.label) }.forEach { programmePlaylists.prefer(Uri.parse(it.manifestUrl)) }
+        try { return withContext(Dispatchers.IO) {
+            require(feeds.size in 1..app.grandvisor.AppState.MAX_SINGLE_DECODER_FEEDS && feeds.map { it.label }.distinct().size == feeds.size)
+            val prepareStartedMs = android.os.SystemClock.elapsedRealtime()
+            val startupWorkers=ArchiveNetworkParallelism.measured(productionContext,feeds.size)
+            // The Rust scheduler is diagnostic-only here; make its modeled
+            // admission capacity match the bounded Kotlin worker policy used
+            // by this exact preparation instead of its old fixed-four default.
+            metadataSchedulerShadow?.setWorkerLimit(startupWorkers)
+            if (preferredHeights.values.any { it > maximumHeight })
+                throw PermanentCaptureException("Requested manual quality exceeds the supported capture limit of ${maximumHeight}p")
+            val independent = preferredHeights.values.distinct().size > 1
+            val offersReady = java.util.concurrent.atomic.AtomicLong(prepareStartedMs)
+            // Individual quality choices do not depend on another feed's master.
+            // Keep the same lane through the variant and its unambiguous init.
+            val ladders = mapArchiveFeedsBounded(feeds, concurrency = startupWorkers) { feed ->
+                runInterruptible {
+                    val requested = exactHeights[feed.label]
+                    val ladder = authorizedOffers(feed).let { offers ->
+                        if (requested == null) offers
+                        else offers.filter { it.format == null || it.format.height == requested }.ifEmpty {
+                            throw PermanentCaptureException("Selected ${requested}p is not offered for ${feed.label}")
+                        }
+                    }
+                    offersReady.accumulateAndGet(android.os.SystemClock.elapsedRealtime(), ::maxOf)
+                    val media = if (independent) {
+                        val selected = chooseIndividual(listOf(ladder), preferredHeights, preferredHeight, minimumHeight).single()
+                        selected to loadVodPlaylistAndSharedInit(selected)
+                    } else null
+                    ladder to media
+                }
+            }
+            val offersReadyMs = offersReady.get()
+            val (selected, playlists, inits, probeIndexes) = loadFittingVod(ladders.map { it.first }, preferredHeight, minimumHeight,
+                positionMs, clockLabel, preferredHeights, startupWorkers, ladders.mapNotNull { it.second },
+                allowLocalCompatibleRung, exactHeights)
+            val atlasSlots = if (expandReservedAtlas && reservedAtlasSlots == 2 && selected.size == 1)
+                expandedArchiveReservation(productionContext, selected.single().format, inits.single().report) ?: reservedAtlasSlots
+            else reservedAtlasSlots
+            val videoReadyMs = android.os.SystemClock.elapsedRealtime()
+            playlists.forEachIndexed { index, playlist ->
+                val active = playlist.segments[probeIndexes[index]]
+                require(!active.hasGapTag && active.initializationSegment != null) {
+                    "Selected archive segment is a gap or has no CMAF initialization"
+                }
+                // Reject invalid media at the requested position, not a different HLS period
+                // that happens to exist hours later in the complete VOD playlist.
+                // These totals describe the whole race, not the admission
+                // decision. Avoid two complete scans per camera in normal use.
+                if (!app.grandvisor.DiagnosticLogs.recording) return@forEachIndexed
+                val gapCount = playlist.segments.count { it.hasGapTag }
+                val discontinuityCount = playlist.segments.count { it.relativeDiscontinuitySequence != active.relativeDiscontinuitySequence }
+                android.util.Log.i("GrandVisorSingleDecoder", "ARCHIVE_VOD_PLAYLIST_BOUNDARIES " +
+                    "feed=${selected[index].feed.label} probe=${probeIndexes[index]} segments=${playlist.segments.size} " +
+                    "remoteGaps=$gapCount differentDiscontinuitySegments=$discontinuityCount verification=PER_SEGMENT")
+            }
+            val indexedOffers = selected.mapIndexed { index, offer -> index to offer }
+            require(playlists.none { it.tags.any { tag -> tag.startsWith("#EXT-X-KEY:") && !tag.contains("METHOD=NONE") } }) {
+                "HLS declares protection but the selected CMAF track is clear"
+            }
+            val clockPlaylist = playlists[selected.indexOfFirst { it.feed.label == clockLabel }.coerceAtLeast(0)]
+            // Resolve advertised URIs synchronously, without any network work.
+            // The session can prove video while mandatory and optional audio
+            // playlist checks run on bounded separate I/O lanes.
+            val separateAudio = indexedOffers.associate { (index, offer) ->
+                val separate = offer.master?.audios.orEmpty().filter { it.url != null &&
+                    (offer.audioGroupId == null || it.groupId == offer.audioGroupId) }
+                    .sortedWith(compareByDescending<HlsMultivariantPlaylist.Rendition> { it.format.language == commentary }
+                        .thenByDescending { (it.format.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0 }).firstOrNull()?.url
+                index to separate
+            }
+            val audioUris = indexedOffers.mapNotNull { (index, offer) ->
+                val separate = separateAudio[index]
+                // Silent video tiles need no audio rendition. Some HLS variants instead carry
+                // audio in the same playlist; pass those to Media3's audio-only source.
+                val muxed = offer.master?.muxedAudioFormat != null ||
+                    inits[index].report.tracks.any { it.handler == "soun" } ||
+                    offer.format?.codecs.orEmpty().split(',').any { it.trim().startsWith("mp4a") }
+                val audio = separate ?: if (muxed) offer.uri else null
+                android.util.Log.i("GrandVisorPlaybackOffer", "${offer.feed.label}: audio=${if (separate != null) "SEPARATE" else if (muxed) "MUXED_ADVERTISED" else "NOT_ADVERTISED"}")
+                audio?.let { offer.feed.label to it }
+            }.toMap()
+            if (programmePlaylists != null) for ((index, offer) in indexedOffers) {
+                if (!isPrimary(offer.feed.label)) continue
+                programmePlaylists.prefer(offer.uri)
+                separateAudio[index]?.let(programmePlaylists::prefer)
+                offer.master?.subtitles.orEmpty().asSequence()
+                    .filter { it.groupId == offer.subtitleGroupId }.mapNotNull { it.url }.take(4)
+                    .forEach(programmePlaylists::prefer)
+            }
+            suspend fun stableAudio(index: Int, offer: Offer): Uri? {
+                val separate = separateAudio[index]
+                // Preserve the original mandatory primary-audio validation. For
+                // alternate separate renditions, failed or uncertain inspection
+                // only excludes the source from stable merging, not audio selection.
+                var stable = false
+                if (separate != null) {
+                    val mandatory = commentary != null && offer.feed.label == clockLabel
+                    val audioPlaylist = try {
+                        runInterruptible { parse(separate, offer.master) } as? HlsMediaPlaylist
+                            ?: throw PermanentCaptureException("Archive audio rendition is not a media playlist")
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        coroutineContext.ensureActive()
+                        if (mandatory) throw failure
+                        android.util.Log.w("GrandVisorPlaybackOffer",
+                            "ARCHIVE_AUDIO_STABLE_PROBE_FAILED type=${failure.javaClass.simpleName}")
+                        null
+                    }
+                    if (audioPlaylist != null) {
+                        val clock = playlists[index]
+                        if (mandatory) require(audioPlaylist.hasEndTag && audioPlaylist.segments.isNotEmpty() &&
+                            kotlin.math.abs(audioPlaylist.durationUs - clock.durationUs) <= clock.targetDurationUs &&
+                            (!audioPlaylist.hasProgramDateTime || !clock.hasProgramDateTime ||
+                                kotlin.math.abs(audioPlaylist.startTimeUs - clock.startTimeUs) <= 250_000L)) {
+                            "Archive native audio and composed video timelines are incompatible"
+                        }
+                        stable = audioPlaylist.hasEndTag && audioPlaylist.segments.isNotEmpty() &&
+                            audioPlaylist.segments.none { segment ->
+                                segment.hasGapTag || segment.drmInitData != null ||
+                                    segment.fullSegmentEncryptionKeyUri != null ||
+                                    segment.initializationSegment?.fullSegmentEncryptionKeyUri != null ||
+                                    segment.initializationSegment?.drmInitData != null
+                            } && audioPlaylist.tags.none { it.startsWith("#EXT-X-KEY:") && !it.contains("METHOD=NONE") } &&
+                            ArchiveAudioSelectionPlan.sameTimeline(
+                                audioPlaylist.startTimeUs.takeIf { audioPlaylist.hasProgramDateTime },
+                                clockPlaylist.startTimeUs.takeIf { clockPlaylist.hasProgramDateTime },
+                                audioPlaylist.durationUs, clockPlaylist.durationUs)
+                    }
+                }
+                return separate.takeIf { stable }
+            }
+            val audio = audioUris[clockLabel] ?: if (commentary == null) null else {
+                // Let the ordinary authorized Media3 HLS path resolve the selected feed's
+                // audio when the selected variant doesn't advertise a separate rendition.
+                // This may have no audio; it must never reject otherwise compatible video.
+                android.util.Log.i("GrandVisorPlaybackOffer", "$clockLabel: audio=ORIGINAL_OFFER_UNVERIFIED")
+                Uri.parse(selected.first { it.feed.label == clockLabel }.feed.manifestUrl)
+            }
+            val selectableAudioUris = if (audio == null) audioUris else audioUris + (clockLabel to audio)
+            val sidecarsStartedMs = android.os.SystemClock.elapsedRealtime()
+            var session: HevcArchiveVodSession? = null
+            val owned = selected.mapIndexed { i, offer -> HevcArchiveVodSession.Input(offer.feed.label, playlists[i], offer.format,
+                inits[i].bytes.copyOf(), inits[i].report,
+                requireNotNull(playlists[i].segments[probeIndexes[i]].initializationSegment)) }
+            try {
+                session = HevcArchiveVodSession(reader, owned, clockLabel, maximumOutputWidth = maximumOutputWidth,
+                    audioUri = audio, audioUris = selectableAudioUris,
+                    offeredSourceDimensions = offeredSourceDimensions, compactTrialBaseline = compactTrialBaseline,
+                    finiteReuse=finiteReuse, requireNativeOutput = productionContext != null,
+                    preparedProgrammePlaylists = programmePlaylists, actionTrace = actionTrace,
+                    reservedAtlasSlots = atlasSlots, fragmentNetworkScope = metadataScope)
+                // A seek cancels blocking capture, rather than waiting for
+                // the obsolete probe to fetch and compose an entire group.
+                val preparedSession = requireNotNull(session)
+                // Production preflight uses Rust even with a retained old scene.
+                productionContext?.let(preparedSession::enableColdProbe)
+                productionContext?.let(preparedSession::configureNativeBudget)
+                // Keep all previously selectable programmes, but do not wait
+                // for every optional alternate's playlist before showing video.
+                // Primary audio and primary CC are independently validated so
+                // CC toggles on the current programme never require a restart.
+                val required = setOf(clockLabel, primaryProgramme).filter { it in selectableAudioUris }.toSet()
+                val requiredOffers = indexedOffers.filter { it.second.feed.label in required }
+                val optionalOffers = indexedOffers.filter { it.second.feed.label in selectableAudioUris && it.second.feed.label !in required }
+                    .associateBy { it.second.feed.label }
+                suspend fun captions(index: Int, offer: Offer, workers: Int = 1): ArchiveCaptionSource? =
+                    archiveCaptionSource(offer, playlists[index], clockPlaylist, workers)
+                coroutineScope {
+                    val requiredTracks = async {
+                        val audioTask = async {
+                            val verified = mapArchiveFeedsBounded(requiredOffers, concurrency = 1) { (index, offer) ->
+                                stableAudio(index, offer)
+                            }.filterNotNull().toSet()
+                            verified to android.os.SystemClock.elapsedRealtime()
+                        }
+                        val captionTask = async {
+                            val sources = mapArchiveFeedsBounded(requiredOffers, concurrency = 1) { (index, offer) ->
+                                captions(index, offer, workers = 2)?.let { offer.feed.label to it }
+                            }.filterNotNull().toMap()
+                            sources to android.os.SystemClock.elapsedRealtime()
+                        }
+                        val (stableAudioUris, audioReadyMs) = audioTask.await()
+                        val (captionSources, captionReadyMs) = captionTask.await()
+                        if (atlasSlots != null && selectableAudioUris[primaryProgramme] !in stableAudioUris)
+                            throw java.io.IOException("The programme audio clock cannot be retained in a fixed archive atlas")
+                        preparedSession.installPreparedTracks(stableAudioUris, captionSources)
+                        // This scope is owned by the session, not the disposable
+                        // capture worker. It holds only exact authorized offers
+                        // and playlist metadata; no source CMAF initialization.
+                        preparedSession.discoverOptionalTracks(optionalOffers.keys.toList(), deferUntilPlayback = startupClock != null) { label ->
+                            val (index, offer) = optionalOffers.getValue(label)
+                            HevcArchiveVodSession.ProgrammeOffer(stableAudio(index, offer), captions(index, offer))
+                        }
+                        android.util.Log.i("GrandVisorPlaybackOffer", "ARCHIVE_AUDIO_STABLE_ELIGIBLE primary=${stableAudioUris.size} optional=${optionalOffers.size}")
+                        audioReadyMs to captionReadyMs
+                    }
+                    // Manifests, init segments and required-sidecar discovery can take
+                    // seconds. Read the still-playing owner's clock only now, before
+                    // selecting the first media group, not at the UI request.
+                    val observedClock=startupClock?.invoke()
+                    val probePosition=observedClock?.positionMs?:positionMs
+                    val probeStartedMs = android.os.SystemClock.elapsedRealtime()
+                    if (observedClock?.upcomingCameraChange == true && preparedSession.adaptiveVideoEligible) {
+                        preparedSession.prepareMovingCamera(observedClock, startupClock)
+                    } else runInterruptible(Dispatchers.IO) { preparedSession.prepare(probePosition,observedClock) }
+                    val probeReadyMs = android.os.SystemClock.elapsedRealtime()
+                    // Optional catch-up shares the existing bounded prefetch lane
+                    // and overlaps remaining sidecar work; it never blocks preflight.
+                    startupClock?.invoke()?.let { clock ->
+                        if (clock.advancing && preparedSession.preparedMovingCameraGroup == null)
+                            preparedSession.startStartupWarmup(clock)
+                    }
+                    val (audioReadyMs, captionReadyMs) = requiredTracks.await()
+                    coroutineContext.ensureActive()
+                    val preparedMs = android.os.SystemClock.elapsedRealtime()
+                    android.util.Log.i("GrandVisorSingleDecoder", "ARCHIVE_VOD_STARTUP_PHASES feeds=${feeds.size} " +
+                        "offersMs=${offersReadyMs - prepareStartedMs} videoInitMs=${videoReadyMs - offersReadyMs} " +
+                        "audioMs=${audioReadyMs - sidecarsStartedMs} captionsMs=${captionReadyMs - sidecarsStartedMs} " +
+                        "probeMs=${probeReadyMs - probeStartedMs} totalMs=${preparedMs - prepareStartedMs} overlap=true startupWorkers=$startupWorkers optionalPending=${optionalOffers.keys.count(preparedSession::programmePending)}")
+                }
+                coroutineContext.ensureActive()
+                // Only a fully validated finite video session may promote the
+                // masters/initializations observed during this preparation.
+                publishFiniteMetadata()
+                acquired = session
+                session
+            } catch (error: Throwable) {
+                val retirement = ArchiveRetirementSteps(error)
+                val failedSession = session
+                if (failedSession != null) retirement.run { failedSession.close() }
+                else owned.forEach { input -> retirement.run { input.initialization.fill(0) } }
+                retirement.finish()
+                throw error // primary failure, even if cleanup itself failed
+            }
+        } } catch (error: Throwable) {
+            // withContext may cancel while dispatching the resource back to the caller.
+            val retirement = ArchiveRetirementSteps(error)
+            retirement.run { acquired?.close() }
+            retirement.run { programmePlaylists?.close() }
+            retirement.finish()
+            throw error
+        }
+    }
+
+    private fun loadVodPlaylistAndSharedInit(offer: Offer): HlsMediaPlaylist {
+        val playlist = loadMedia(offer)
+        val first = playlist.segments.firstOrNull()
+        val map = first?.initializationSegment
+        // Build 919: up to 3.1s in playlist/init stage. Only overlap
+        // an identical, clear-declared map that every segment uses.
+        // The later selected-segment validation and CMAF proof stay mandatory.
+        if (playlist.hasEndTag && first != null && map != null &&
+            playlist.segments.all { segment ->
+                val init = segment.initializationSegment
+                !segment.hasGapTag && segment.fullSegmentEncryptionKeyUri == null &&
+                    segment.drmInitData == null && init != null &&
+                    init.fullSegmentEncryptionKeyUri == null && init.drmInitData == null &&
+                    init.url == map.url && init.byteRangeOffset == map.byteRangeOffset &&
+                    init.byteRangeLength == map.byteRangeLength
+            }) {
+            loadInit(offer, playlist, first)
+            android.util.Log.i("PitwallArchive", "ARCHIVE_VOD_EXACT_INIT_OVERLAP")
+        }
+        return playlist
+    }
+
+    // Preserve the exact segment used for the admitted init, including
+    // after a rejected rendition has forced another selection attempt.
+    private data class FittedVod(
+        val offers: List<Offer>, val playlists: List<HlsMediaPlaylist>,
+        val initializations: List<Init>, val probes: List<Int>,
+    )
+
+    private suspend fun loadFittingVod(
+        perFeed: List<List<Offer>>, preferredHeight: Int, minimumHeight: Int,
+        positionMs: Long, clockLabel: String,
+        preferredHeights: Map<String, Int> = emptyMap(),
+        startupWorkers: Int,
+        preparedIndividual: List<Pair<Offer, HlsMediaPlaylist>>,
+        allowLocalCompatibleRung: Boolean,
+        exactHeights: Map<String, Int>,
+    ): FittedVod {
+        var offers = perFeed
+        val independent = preparedIndividual.isNotEmpty()
+        val manualHeight = preferredHeights.values.distinct().singleOrNull()?.takeIf { it > 0 }
+        while (true) {
+            val selected = if (independent) preparedIndividual.map { it.first }
+                else chooseCommon(offers, preferredHeight, perFeed.size, minimumHeight, manualHeight, allowLocalCompatibleRung)
+            val playlists = if (independent) preparedIndividual.map { it.second } else {
+                mapArchiveFeedsBounded(selected, concurrency = startupWorkers) { offer ->
+                    runInterruptible { loadVodPlaylistAndSharedInit(offer) }
+                }
+            }
+            // A live or still-finalizing feed is not a malformed finite replay.
+            // Preserve the finite contract; hand off only after the exact
+            // selected authorized playlists have actually been inspected.
+            playlists.forEachIndexed { index, playlist ->
+                android.util.Log.i("GrandVisorSingleDecoder", "HLS_PLAYLIST_ADMISSION feed=${selected[index].feed.label} " +
+                    "endTag=${playlist.hasEndTag} segments=${playlist.segments.size} " +
+                    "hasPdt=${playlist.hasProgramDateTime} type=${playlist.playlistType} " +
+                    "mediaSequence=${playlist.mediaSequence} durationUs=${playlist.durationUs}")
+            }
+            if (playlists.any { it.segments.isEmpty() }) {
+                if (playlists.any { it.hasEndTag && it.segments.isEmpty() })
+                    throw PermanentCaptureException("A selected replay playlist ended without media segments")
+                throw ArchivePlaylistPending("A selected feed has not published media segments yet")
+            }
+            if (playlists.any { !it.hasEndTag }) throw GrowingArchiveBackendRequired()
+            playlists.forEach { playlist ->
+                require(playlist.segments.none { it.fullSegmentEncryptionKeyUri != null || it.initializationSegment?.fullSegmentEncryptionKeyUri != null }) {
+                    "HLS AES-128 full-segment encryption is unsupported; no key is requested"
+                }
+            }
+            val probes = probeSegmentIndexes(selected, playlists, positionMs, clockLabel)
+            val inits = mapArchiveFeedsBounded(selected.indices.toList(),concurrency=startupWorkers) { i ->
+                runInterruptible { loadInit(selected[i], playlists[i], playlists[i].segments[probes[i]]) }
+            }
+            val tracks = inits.map { it.report.tracks.singleOrNull { track -> track.handler == "vide" }
+                ?: throw PermanentCaptureException("HLS archive must contain one video track") }
+            if (tracks.any { it.encrypted }) throw ProtectedArchiveBackendRequired()
+            val sizes = tracks.map { track ->
+                track.hevcConfiguration?.sps?.singleOrNull()
+                    ?: throw PermanentCaptureException("No compatible HEVC CMAF representation")
+            }
+            for ((index, size) in sizes.withIndex()) {
+                val label = selected[index].feed.label
+                val requested = exactHeights[label] ?: continue
+                if (size.displayHeight != requested)
+                    throw PermanentCaptureException("Selected ${requested}p does not match the actual ${size.displayHeight}p picture for $label")
+            }
+            require(sizes.all { it.displayHeight >= minimumHeight }) {
+                "Requested at least ${minimumHeight}p per feed; the actual HEVC pictures are smaller."
+            }
+            val fits = if (independent) {
+                val selectionContext = coroutineContext
+                HevcMixedArchiveAtlasPlan.choose(tracks.map { track ->
+                    val hvc = requireNotNull(track.hevcConfiguration)
+                    HevcMixedArchiveAtlasPlan.Source(hvc.vps.single(), hvc.sps.single(), hvc.pps.single())
+                }, maximumOutputWidth, HevcArchiveAtlasPlan.MAX_CODED_HEIGHT,
+                    checkCancelled = { selectionContext.ensureActive() }) != null
+            } else sizes.all { shape ->
+                HevcArchiveAtlasPlan.chooseUniform(perFeed.size, shape.width, shape.height, shape.ctbSize, maximumOutputWidth, HevcArchiveAtlasPlan.MAX_CODED_HEIGHT) != null
+            }
+            val withinLocalCap=!allowLocalCompatibleRung||manualHeight==null||sizes.all{it.displayHeight<=manualHeight}
+            if (fits&&withinLocalCap) return FittedVod(selected, playlists, inits, probes)
+            if (independent || manualHeight != null && !allowLocalCompatibleRung) throw PermanentCaptureException(
+                "Selected per-feed HEVC renditions cannot form one decoder-safe atlas. " +
+                    "Source SPS/PPS tile boundaries or codec parameters are incompatible: " +
+                    sizes.joinToString { "${it.width}x${it.height}" })
+            android.util.Log.w("PitwallCast", "ARCHIVE_CODED_SIZE_REJECT feeds=${perFeed.size} " +
+                "coded=${sizes.joinToString { "${it.width}x${it.height}" }}")
+            val declared = selected.firstNotNullOfOrNull { it.format }
+                ?: throw PermanentCaptureException("The supplied HLS playlists have fixed renditions and their coded pictures do not fit the combined stream")
+            offers = offers.map { list -> list.filter { offer ->
+                val format = offer.format
+                format == null || format.width != declared.width || format.height != declared.height
+            } }
+            if (offers.any { it.isEmpty() }) throw PermanentCaptureException("No offered HEVC rendition fits the combined archive picture")
+        }
+    }
+
+    // Media3 publishes immutable playlist instances. Weak keys keep this
+    // exact index scoped to the lifetime of the parsed playlist, including
+    // replacement of a rolling playlist, without retaining media objects.
+    private val segmentStarts = java.util.WeakHashMap<HlsMediaPlaylist,LongArray>()
+    private fun indexedStarts(playlist:HlsMediaPlaylist,offset:Long):ArchiveDashSegmentSelector.IndexedWindow {
+        val starts=synchronized(segmentStarts){
+            segmentStarts.getOrPut(playlist){
+                LongArray(playlist.segments.size){playlist.segments[it].relativeStartTimeUs}
+            }
+        }
+        return ArchiveDashSegmentSelector.IndexedWindow(starts,offset)
+    }
+
+    /** Pick init segments in the same time window that the finite archive session will probe. */
+    private fun probeSegmentIndexes(
+        selected: List<Offer>, playlists: List<HlsMediaPlaylist>, positionMs: Long, clockLabel: String
+    ): List<Int> {
+        val clockIndex = selected.indexOfFirst { it.feed.label == clockLabel }.coerceAtLeast(0)
+        val usePdt = playlists.all { it.hasProgramDateTime }
+        val targetUs = Math.multiplyExact(positionMs.coerceAtLeast(0L), 1000L)
+        return playlists.mapIndexed { index, playlist ->
+            val offset = if (usePdt) playlist.startTimeUs - playlists[clockIndex].startTimeUs else 0L
+            indexedStarts(playlist,offset).lastAtOrBefore(targetUs).coerceAtLeast(0)
+        }
+    }
+
+    var programmes: Map<String, HlsProgrammeContext> = emptyMap()
+        private set
+
+    suspend fun captureAtPosition(group: String, feeds: List<F1DashFeedCapture.Feed>, positionMs: Long, live: Boolean = false, followLiveEdge: Boolean = true,
+                                  growingReference: GrowingHlsClock.Reference? = null,
+                                  allowGrowing: Boolean = false): F1DashFeedCapture.Snapshot = withContext(Dispatchers.IO) {
+        var format: Format? = null
+        var stage = "source-manifests"
+        val startedMs = android.os.SystemClock.elapsedRealtime()
+        val gcAtStart = android.os.Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull()
+        val allocatedAtStart = android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull()
+        try {
+            require(feeds.size in 2..8 && feeds.map { it.label }.distinct().size == feeds.size)
+            // Keep network lanes bounded and independent of the single GL video thread.
+            val perFeed = mapArchiveFeedsBounded(feeds) { feed ->
+                runInterruptible { authorizedOffers(feed) }
+            }
+            stage = "per-feed-hevc-rendition"
+            // Protected HLS is not DASH. Its old chooseCommon() discarded the user's
+            // independent quality choices before the mixed HEVC composer ever ran.
+            // Read real preferences from the F1ArchiveFeedCapture.Feed objects, with
+            // AUTO capped by the authorized maximum. Keep the original common route
+            // intact when all feeds request the same source quality.
+            val heights = feeds.associate { feed ->
+                feed.label to (feed.preferredHeight?.takeIf { it > 0 } ?: maximumHeight)
+            }
+            val explicit = feeds.map { it.preferredHeight?.takeIf { height -> height > 0 } }
+            if (explicit.any { it != null && it > maximumHeight })
+                throw PermanentCaptureException("Requested manual quality exceeds the supported capture limit of ${maximumHeight}p")
+            val individual = explicit.distinct().size > 1
+            val manualHeight = explicit.distinct().singleOrNull()
+            val selected = if (individual) chooseIndividual(perFeed, heights, maximumHeight, minimumCaptureHeight)
+                else chooseCommon(perFeed, preferredHeight = autoPreferredHeight?.coerceIn(1, maximumHeight)
+                    ?: maximumHeight.takeIf { it <= 1080 },
+                    minimumHeight = minimumCaptureHeight, manualHeight = manualHeight)
+            format = selected.first().format
+            val renditionReport = "REAL_HLS_RENDITIONS policy=${if (individual) "PER_FEED" else "COMMON"} " +
+                selected.joinToString(", ") { offer ->
+                    "${offer.feed.label}=${offer.format?.width ?: 0}x${offer.format?.height ?: 0}"
+                } + " protectedValidation=MANDATORY decoderCount=ONE"
+            if (renditionDiagnostics.shouldLog(renditionReport, startedMs)) {
+                android.util.Log.i("GrandVisorSingleDecoder", renditionReport)
+            }
+            stage = "video-playlists"
+            val playlists = mapArchiveFeedsBounded(selected) { offer -> runInterruptible { loadMedia(offer) } }
+            if (!live && allowGrowing) {
+                val evidence = "HLS_ROLLING_CLOCK reference=${growingReference?.label ?: "NONE"} " +
+                    "referenceStartUs=${growingReference?.startUs ?: -1L} " +
+                    playlists.mapIndexed { i, p ->
+                        "${selected[i].feed.label}:end=${p.hasEndTag}:pdt=${p.hasProgramDateTime}:" +
+                            "startUs=${p.startTimeUs}:sequence=${p.mediaSequence}:segments=${p.segments.size}"
+                    }.joinToString(",")
+                if (growingClockDiagnostics.shouldLog(evidence, startedMs))
+                    android.util.Log.i("GrandVisorSingleDecoder", evidence)
+            }
+            val growingOrigin = if (!live && allowGrowing) growingClock.resolve(growingReference,
+                playlists.mapIndexed { i, p -> GrowingHlsClock.Playlist(
+                    selected[i].feed.label, p.hasEndTag, p.hasProgramDateTime, p.startTimeUs,
+                    p.mediaSequence, p.discontinuitySequence, p.segments.size, p.durationUs,
+                    p.segments.firstOrNull()?.durationUs ?: 0L)
+                }) else null
+            if (!live && playlists.any { !it.hasEndTag } && growingOrigin == null)
+                throw ArchivePlaylistPending("Selected HLS feeds are still growing; waiting for a verified rolling clock")
+            val useProgramTime = playlists.all { it.hasProgramDateTime }
+            val masterStartUs = growingOrigin ?: playlists.first().startTimeUs
+            if (growingOrigin != null && previousStartUs == null) {
+                val positionUs = Math.multiplyExact(positionMs, 1000L)
+                if (playlists.any { p ->
+                    val start = p.startTimeUs - masterStartUs
+                    positionUs < start || positionUs >= start + p.durationUs
+                }) throw ArchivePlaylistPending("Waiting for every selected HLS feed to cover the playback position")
+            }
+            val windows = playlists.map { playlist ->
+                val offset=if (useProgramTime) playlist.startTimeUs - (if (live) 0L else masterStartUs)
+                    else if (live) throw PermanentCaptureException("Live HLS needs program date time for cross-feed synchronization")
+                    else 0L
+                indexedStarts(playlist,offset)
+            }
+            val targetUs = if (live && followLiveEdge) windows.minOf {
+                if(it.size==0)0L else it.start(it.size-1)
+            } else Math.multiplyExact(positionMs, 1000)
+            val master=windows.first()
+            val maximumLeadUs=if(master.size==0)0L else {
+                val current=master.lastAtOrBefore(targetUs).coerceAtLeast(0)
+                (master.start(minOf(master.size-1,current+ArchiveBufferPolicy.RETAINED_SEGMENTS-1))-targetUs).coerceAtLeast(0L)
+            }
+            val aligned = ArchiveDashSegmentSelector.selectIndexed(windows, targetUs, previousStartUs, 250_000,
+                maximumLeadUs = maximumLeadUs)
+                ?: return@withContext snapshot(group, format, null, 0,
+                    if (previousStartUs == null) CaptureFailure("HLS fragment alignment failure at the archive position", growingOrigin != null) else null,
+                    "Waiting for the next aligned HLS archive segment")
+            val segments = playlists.zip(aligned).map { (playlist, candidate) -> playlist.segments[candidate.number.toInt()] }
+            // EXT-X-DISCONTINUITY-SEQUENCE is local to each media rendition.
+            // Comparing raw numbers across different feeds falsely rejected aligned
+            // F1 HLS streams. Instead require a synchronized *change* of period
+            // across consecutive captures; PTS/POC/CMAF checks still validate media.
+            val discontinuities = playlists.zip(segments).map { (playlist, segment) ->
+                playlist.discontinuitySequence + segment.relativeDiscontinuitySequence
+            }
+            val labels = selected.map { it.feed.label }
+            if (!discontinuityGate.accepts(labels, discontinuities, aligned.first().absoluteStartUs)) {
+                throw PermanentCaptureException("HLS feeds changed discontinuity periods at different segment boundaries")
+            }
+            if (segments.any { it.hasGapTag }) throw PermanentCaptureException("Selected HLS archive segment is marked as a gap")
+            if (segments.any { it.fullSegmentEncryptionKeyUri != null || it.initializationSegment?.fullSegmentEncryptionKeyUri != null }) {
+                throw PermanentCaptureException("HLS AES-128 full-segment encryption is unsupported; no key is requested")
+            }
+            stage = "cmaf-init"
+            // Init metadata is immutable by rendition; the ConcurrentHashMap cache
+            // prevents repeated CMAF parsing when the sliding window advances.
+            val inits = mapArchiveFeedsBounded(selected.indices.toList()) { i ->
+                runInterruptible { loadInit(selected[i], playlists[i], segments[i]) }
+            }
+            // In hev1, a valid encrypted HEVC track can carry VPS/SPS/PPS in its
+            // media samples rather than in hvcC. Fetch the real selected fragment
+            // before judging that representation. Bound memory and clear all bytes.
+            // Indexed owned storage ensures cancellation still zeroes successfully
+            // fetched fragments when a different feed fails. Avoid serial I/O.
+            val media = MutableList(selected.size) { ByteArray(0) }
+            val reports=arrayOfNulls<CmafBoxInspector.Report>(selected.size)
+            val resolvedDuringFetch=arrayOfNulls<CmafBoxInspector.Report>(selected.size)
+            val preparedReports=arrayOfNulls<CmafBoxInspector.Report>(selected.size)
+            val transactionInits=inits.map{it.verifiedInband?:it.report}
+            val discoveries=arrayOfNulls<Hev1InbandParameterSetRecovery.PrefixDiscovery>(selected.size)
+            val trial=app.grandvisor.PlanRProduction.current
+            fun needsInband(index:Int):Boolean{
+                val video=inits[index].report.tracks.singleOrNull{it.handler=="vide"}?:return false
+                val hevc=video.hevcConfiguration?:return false
+                return video.encrypted&&video.originalFormat=="hev1"&&
+                    (hevc.vps.size!=1||hevc.sps.size!=1||hevc.pps.size!=1)
+            }
+            val early=app.grandvisor.PlanRProduction.earlyInspection
+            val inspectors=Semaphore(2)
+            val fetchStartedMs = android.os.SystemClock.elapsedRealtime()
+            var fetchMs = 0L
+            var composeMs = 0L
+            val forecast = SpeculativeMemoryAdmission.process.beginForeground(
+                SpeculativeMemoryAdmission.sourceForecast(selected.size, MAX_MEDIA_BYTES))
+            var earlyGroup: ProtectedHevcLiveComposition.AlignedPreparation? = null
+            try {
+                val captureOwner = coroutineContext
+                val coldProtectedInit = early && clearOutput==null &&
+                    trial?.profile==app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE &&
+                    inits.all{init->
+                        val track=init.report.tracks.singleOrNull{it.handler=="vide"}
+                        val config=track?.hevcConfiguration
+                        init.report.initializationSegmentPresent&&init.report.errors.isEmpty()&&
+                            track?.encrypted==true&&track.protectionScheme=="cbcs"&&
+                            config!=null&&config.vps.size==1&&config.sps.size==1&&config.pps.size==1&&
+                            config.parameterSetErrors.isEmpty()&&config.sps.single().displayHeight>=minimumCaptureHeight
+                    }
+                val transaction = if (early && (clearOutput == false || coldProtectedInit)) withContext(compositionDispatcher) {
+                    if(coldProtectedInit)selected.indices.forEach{index->
+                        coroutineContext.ensureActive()
+                        ProtectedHevcLiveComposition.recordCmafResponse(group,labels[index],inits[index].bytes,inits[index].report)
+                    }
+                    ProtectedHevcLiveComposition.beginAlignedPreparation(group, labels,
+                        transactionInits) {
+                        captureOwner[kotlinx.coroutines.Job]?.isActive != false
+                    }.also { earlyGroup = it }
+                } else null
+                // First unresolved HEV1 fragment: only a cold, wholly
+                // protected selection may hold provisional init ownership.
+                // All download callbacks serialize candidate admission; they
+                // pass only their own arrived prefix to the composer.
+                val coldPossible=transaction==null&&early&&clearOutput==null&&
+                    trial?.profile==app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE&&
+                    selected.indices.any{needsInband(it)}&&inits.all{init->
+                        val track=init.report.tracks.singleOrNull{it.handler=="vide"}
+                        init.report.errors.isEmpty()&&track?.encrypted==true&&track.protectionScheme=="cbcs"
+                    }
+                val coldLock=Any()
+                val coldReports=Array<CmafBoxInspector.Report?>(selected.size){index->
+                    transactionInits[index].takeUnless{needsInband(index)}
+                }
+                var coldAttempted=false
+                var coldTransaction:ProtectedHevcLiveComposition.AlignedPreparation?=null
+                fun offerCold(index:Int,candidate:CmafBoxInspector.Report?){
+                    if(!coldPossible||coldAttempted)return
+                    if(candidate!=null)coldReports[index]=candidate
+                    if(coldReports.any{it==null})return
+                    coldAttempted=true
+                    coldTransaction=ProtectedHevcLiveComposition.beginColdAlignedPreparation(group,labels,
+                        coldReports.map{requireNotNull(it)},inits.map{it.bytes}){
+                        captureOwner[kotlinx.coroutines.Job]?.isActive!=false&&app.grandvisor.PlanRProduction.current===trial
+                    }.also{earlyGroup=it}
+                }
+                stage = "cmaf-fragment-download"
+                mapArchiveFeedsBounded(selected.indices.toList(), concurrency = 4) { index ->
+                    coroutineContext.ensureActive()
+                    val segment = segments[index]
+                    val discovery=if(early&&needsInband(index)&&
+                        trial?.profile==app.grandvisor.PlanRProductionProfile.PROGRESSIVE_NATIVE){
+                        Hev1InbandParameterSetRecovery.PrefixDiscovery(labels[index],inits[index].bytes,
+                            inits[index].report){captureOwner[kotlinx.coroutines.Job]?.isActive!=false}
+                            .also{discoveries[index]=it}
+                    }else null
+                    runInterruptible {
+                        media[index] = reader.read(
+                            UriUtil.resolveToUri(playlists[index].baseUri, segment.url),
+                            MAX_MEDIA_BYTES, segment.byteRangeOffset, segment.byteRangeLength,
+                            validateContainerFraming=true,
+                            protectedPrefix=if(transaction?.acceptsPrefixes==true||discovery!=null||coldPossible){
+                                {bytes:ByteArray,committed:Int->
+                                    discovery?.prefix(bytes,committed)
+                                    transaction?.takeIf{it.acceptsPrefixes}?.let{tx->
+                                        tx.prefix(selected[index].feed.label,bytes,committed)
+                                    }
+                                    if(coldPossible)synchronized(coldLock){
+                                        offerCold(index,discovery?.provisional())
+                                        coldTransaction?.takeIf{it.acceptsPrefixes}?.let{tx->
+                                            tx.prefix(labels[index],bytes,committed)
+                                        }
+                                    }
+                                }
+                            }else null
+                        ).bytes
+                    }
+                    if(early)inspectors.withPermit {
+                        runInterruptible {
+                            reports[index]=CmafBoxInspector.inspect(media[index],inits[index].report)
+                            if(needsInband(index)){
+                                val resolved=discovery?.complete(media[index],requireNotNull(reports[index]))
+                                    ?:Hev1InbandParameterSetRecovery.resolve(labels[index],inits[index].bytes,
+                                        media[index],inits[index].report)
+                                // Prior geometry is speculative until the
+                                // entire current fragment re-proves its exact
+                                // in-band bytes. Changed geometry falls back
+                                // for the whole aligned transaction.
+                                resolvedDuringFetch[index]=transactionInits[index].takeIf{
+                                    exactRecoveredConfiguration(it,resolved)
+                                }?:resolved
+                            }
+                        }
+                        if(coldPossible)synchronized(coldLock){
+                            offerCold(index,resolvedDuringFetch[index])
+                        }
+                        if (transaction != null && (!needsInband(index)||
+                                resolvedDuringFetch[index]===transactionInits[index])) withContext(compositionDispatcher) {
+                            val report=if(needsInband(index))
+                                CmafBoxInspector.inspect(media[index],transactionInits[index])
+                                else requireNotNull(reports[index])
+                            transaction.prepare(ProtectedHevcLiveComposition.AlignedMedia(
+                                selected[index].feed.label, media[index], report))
+                            preparedReports[index]=report
+                        }
+                    }
+                }
+                fetchMs = android.os.SystemClock.elapsedRealtime() - fetchStartedMs
+                // One bounded, read-only profile for every *real* selected rendition
+                // before any individual compatibility gate can stop the capture.
+                // Only structural metadata is logged, never media bytes, IVs or KIDs.
+                val fragmentProfiles = selected.indices.map { index ->
+                    val initVideo = inits[index].report.tracks.singleOrNull { it.handler == "vide" }
+                    val profile = reports[index] ?: CmafBoxInspector.inspect(media[index], inits[index].report)
+                    val videoFragment = profile.fragments.singleOrNull {
+                        it.trackId == initVideo?.trackId
+                    }
+                    val hvc = initVideo?.hevcConfiguration
+                    android.util.Log.i("GrandVisorSingleDecoder",
+                        "REAL_HLS_CMAF_STRUCTURE feed=${selected[index].feed.label} " +
+                            "entry=${initVideo?.sampleEntry ?: "missing"} " +
+                            "original=${initVideo?.originalFormat ?: "missing"} " +
+                            "encrypted=${initVideo?.encrypted} " +
+                            "hvcCParsed=${hvc?.vps?.size ?: 0}/${hvc?.sps?.size ?: 0}/${hvc?.pps?.size ?: 0} " +
+                            "hvcCRaw=${hvc?.vpsCount ?: 0}/${hvc?.spsCount ?: 0}/${hvc?.ppsCount ?: 0} " +
+                            "fragmentCount=${profile.fragments.size} " +
+                            "groupBoxes=${videoFragment?.sampleGroupDescriptionPresent}/" +
+                                "${videoFragment?.sampleToGroupPresent} " +
+                            "seigActive=${videoFragment?.sampleGroupEncryptionPresent} " +
+                            "seigComplete=${videoFragment?.sampleGroupEncryptionStructureComplete} " +
+                            "seigRuns=${videoFragment?.sampleGroupEncryptionMetadata?.runs?.size ?: 0} " +
+                            "senc=${videoFragment?.sampleEncryptionBoxPresent} " +
+                            "sencComplete=${videoFragment?.sampleEncryptionStructureComplete} " +
+                            "auxSaiz=${videoFragment?.sampleAuxiliarySizesPresent} " +
+                            "auxSaio=${videoFragment?.sampleAuxiliaryOffsetsPresent} " +
+                            "auxComplete=${videoFragment?.sampleAuxiliaryInfoStructureComplete} " +
+                            "subsampleComplete=${videoFragment?.sampleEncryptionRangesCoverSamples} " +
+                            "samples=${videoFragment?.sampleCount ?: 0} " +
+                            "sampleDescriptionIndex=${videoFragment?.sampleDescriptionIndex} " +
+                            "inspectionErrors=${profile.errors.size}")
+                    profile
+                }
+                stage = "real-hev1-parameter-validation"
+                val resolvedReports = selected.indices.map { index ->
+                    resolvedDuringFetch[index]?.let{return@map it}
+                    val original = inits[index].report
+                    val video = original.tracks.singleOrNull { it.handler == "vide" }
+                        ?: throw PermanentCaptureException(
+                            "${selected[index].feed.label}: initialization has no unambiguous video track"
+                        )
+                    val hevc = video.hevcConfiguration
+                    if (video.encrypted && video.originalFormat == "hev1" && hevc != null &&
+                        (hevc.vps.size != 1 || hevc.sps.size != 1 || hevc.pps.size != 1)) {
+                        Hev1InbandParameterSetRecovery.resolve(
+                            selected[index].feed.label,
+                            inits[index].bytes, media[index], original
+                        )
+                    } else original
+                }
+                val tracks = resolvedReports.mapIndexed { index, init ->
+                    init.tracks.singleOrNull { it.handler == "vide" }
+                        ?: throw PermanentCaptureException(
+                            "${selected[index].feed.label}: CMAF init must have exactly one video track"
+                        )
+                }
+                tracks.forEachIndexed { index, track ->
+                    val config = track.hevcConfiguration
+                    android.util.Log.i("GrandVisorSingleDecoder",
+                        "REAL_CMAF_HEVC_INIT feed=${selected[index].feed.label} " +
+                            "entry=${track.sampleEntry ?: "none"} original=${track.originalFormat ?: "none"} " +
+                            "encrypted=${track.encrypted} configuration=${config != null} " +
+                            "parsed=${config?.vps?.size ?: 0}/${config?.sps?.size ?: 0}/${config?.pps?.size ?: 0} " +
+                            "raw=${config?.vpsCount ?: 0}/${config?.spsCount ?: 0}/${config?.ppsCount ?: 0} " +
+                            "errors=${config?.parameterSetErrors?.size ?: 0}")
+                    val sps = config?.sps?.singleOrNull()
+                        ?: throw PermanentCaptureException(
+                            "${selected[index].feed.label}: HEVC parameter sets are incomplete " +
+                                "(hvcC=${config != null}, parsed VPS/SPS/PPS=" +
+                                "${config?.vps?.size ?: 0}/${config?.sps?.size ?: 0}/${config?.pps?.size ?: 0}, " +
+                                "raw=${config?.vpsCount ?: 0}/${config?.spsCount ?: 0}/${config?.ppsCount ?: 0})"
+                        )
+                    require(config.vps.size == 1 && config.pps.size == 1 &&
+                        config.parameterSetErrors.isEmpty()) {
+                        "${selected[index].feed.label}: HEVC VPS/PPS validation failed"
+                    }
+                    if (sps.displayHeight < minimumCaptureHeight) {
+                        throw PermanentCaptureException(
+                            "${selected[index].feed.label}: actual HEVC source is below ${minimumCaptureHeight}p"
+                        )
+                    }
+                }
+                val clear = tracks.all { !it.encrypted }
+                if (!clear && tracks.any { !it.encrypted || it.protectionScheme != "cbcs" }) {
+                    throw PermanentCaptureException(
+                        "HLS composition needs all-clear HEVC or compatible CBCS HEVC; mixed protection is unsupported"
+                    )
+                }
+                if (clearOutput != null && clearOutput != clear) {
+                    throw PermanentCaptureException("HLS archive protection changed during composition")
+                }
+                clearOutput = clear
+                if (clear && playlists.any { playlist ->
+                        playlist.tags.any { it.startsWith("#EXT-X-KEY:") && !it.contains("METHOD=NONE") }
+                    }) {
+                    throw PermanentCaptureException(
+                        "HLS declares encryption but its selected CMAF track is clear"
+                    )
+                }
+                segments.forEach { rememberPssh(it.drmInitData) }
+                selected.forEach { it.master?.sessionKeyDrmInitData?.forEach(::rememberPssh) }
+                val coldCommit=if(!clear&&coldTransaction!=null)withContext(compositionDispatcher){
+                    val candidate=requireNotNull(coldTransaction)
+                    if(!candidate.confirmColdInitializations(resolvedReports)){
+                        candidate.close();null
+                    }else try{
+                        selected.indices.forEach{index->
+                            coroutineContext.ensureActive()
+                            val report=CmafBoxInspector.inspect(media[index],resolvedReports[index])
+                            candidate.prepare(ProtectedHevcLiveComposition.AlignedMedia(labels[index],media[index],report))
+                            preparedReports[index]=report
+                        }
+                        candidate
+                    }catch(cancelled:CancellationException){throw cancelled}
+                    catch(_:Exception){candidate.close();null}
+                }else null
+                val commitTransaction=coldCommit?:transaction?.takeIf{preparedReports.all{it!=null}&&
+                    selected.indices.all{resolvedReports[it]===transactionInits[it]}}
+                // No cursor or borrowed native plan from a previous
+                // configuration may survive a changed in-band triplet.
+                if(transaction!=null&&commitTransaction==null){
+                    withContext(compositionDispatcher){transaction.close()}
+                    earlyGroup=null
+                }
+                if (!clear && commitTransaction == null) selected.indices.forEach { index ->
+                    ProtectedHevcLiveComposition.recordCmafResponse(
+                        group, selected[index].feed.label, inits[index].bytes, resolvedReports[index]
+                    )
+                }
+                val composeStartedMs = android.os.SystemClock.elapsedRealtime()
+                stage = "video-fragment-clock"
+                if (mediaToArchiveOffsetUs == null) {
+                    val inspected = fragmentProfiles.first()
+                    if (inspected.errors.isNotEmpty()) {
+                        throw PermanentCaptureException("${selected.first().feed.label}: initial CMAF media fragment failed structural inspection")
+                    }
+                    // Do not let .first(predicate) silently throw NoSuchElementException
+                    // when the genuine media segment does not refer to the video's init
+                    // track. Report the actual fragment IDs rather than guessing.
+                    val firstFragment = inspected.fragments.firstOrNull { it.trackId == tracks.first().trackId }
+                        ?: throw PermanentCaptureException(
+                            "${selected.first().feed.label}: video fragment track mismatch " +
+                                "initTrack=${tracks.first().trackId} mediaTracks=${inspected.fragments.map { it.trackId }.distinct()} " +
+                                "fragments=${inspected.fragments.size}"
+                        )
+                    val decodeTicks = firstFragment.baseDecodeTimeTicks
+                        ?: throw PermanentCaptureException("${selected.first().feed.label}: video fragment has no base decode time")
+                    val timescale = tracks.first().timescale
+                        ?: throw PermanentCaptureException("${selected.first().feed.label}: video track timescale is missing")
+                    mediaToArchiveOffsetUs = aligned.first().absoluteStartUs -
+                        CmafWindowTiming.ticksToUs(decodeTicks, timescale)
+                }
+                stage = if (clear) "clear-hevc-tile-composition" else "cbcs-hevc-tile-composition"
+                // Both clear and CBCS composition are CPU-bound. Neither should
+                // run on the IO/network dispatcher that schedules later fragments.
+                // A single priority-lowered worker per capture preserves CBCS
+                // sample ordering, avoids blocking the UI and never opens a
+                // second decoder or decrypts encrypted payloads.
+                val capturedSourceBytes = media.sumOf { it.size.toLong() }
+                withContext(compositionDispatcher) {
+                    if (clear) {
+                        val owner=coroutineContext
+                        clearComposition.compose(selected.mapIndexed { index, offer ->
+                            HevcClearCmafGridComposer.Feed(inits[index].bytes, listOf(media[index]), offer.feed.label)
+                        }, isCurrent = { owner[kotlinx.coroutines.Job]?.isActive!=false }) { index -> media[index] = ByteArray(0) }
+                    } else {
+                        val owner=coroutineContext
+                        val alignedMedia=selected.mapIndexed { index, offer ->
+                            coroutineContext.ensureActive()
+                            // The already-validated real CMAF report is reused
+                            // unless in-band HEV1 resolution changed the init's
+                            // codec configuration; that case demands reinspection.
+                            val report = if(commitTransaction!=null)requireNotNull(preparedReports[index])
+                            else if (resolvedReports[index] === inits[index].report)
+                                fragmentProfiles[index]
+                            else CmafBoxInspector.inspect(media[index], resolvedReports[index])
+                            if (report.errors.isNotEmpty()) throw PermanentCaptureException("${offer.feed.label}: invalid HLS CMAF fragment")
+                            ProtectedHevcLiveComposition.AlignedMedia(offer.feed.label,media[index],report)
+                        }
+                        if (commitTransaction != null) commitTransaction.commit(alignedMedia)
+                        else ProtectedHevcLiveComposition.recordAlignedMediaGroup(group,alignedMedia){
+                            owner[kotlinx.coroutines.Job]?.isActive!=false
+                        }
+                        ProtectedHevcLiveComposition.rejectionReason(group)?.let { throw PermanentCaptureException("HLS HEVC/CMAF composition rejected: $it") }
+                        // Cache only after complete aligned input and composer
+                        // admission, never from an unverified prefix.
+                        selected.indices.forEach{index->
+                            if(needsInband(index))inits[index].verifiedInband=if(coldCommit!=null)
+                                requireNotNull(coldReports[index]) else resolvedReports[index]
+                        }
+                    }
+                }
+                composeMs = android.os.SystemClock.elapsedRealtime() - composeStartedMs
+                trial?.rollingGroup(reports.count{it!=null})
+                discontinuityGate.commit(labels, discontinuities, aligned.first().absoluteStartUs)
+                previousStartUs = aligned.first().absoluteStartUs
+                programmes = selected.indices.mapNotNull { index ->
+                    val offer = selected[index]
+                    val master = offer.master ?: return@mapNotNull null
+                    val video = tracks[index]
+                    val profile = fragmentProfiles[index].fragments.singleOrNull { it.trackId == video.trackId }
+                        ?: return@mapNotNull null
+                    val mediaStart = profile.sampleTimings.mapNotNull { it.presentationTimeTicks }.minOrNull()
+                        ?: return@mapNotNull null
+                    val scale = video.timescale?.takeIf { it > 0 } ?: return@mapNotNull null
+                    val playlist = playlists[index]
+                    val segment = segments[index]
+                    val sourceStart = aligned[index].absoluteStartUs
+                    offer.feed.label to HlsProgrammeContext(master, offer.audioGroupId, offer.subtitleGroupId,
+                        playlist.startTimeUs.takeIf { playlist.hasProgramDateTime },
+                        sourceStart - segment.relativeStartTimeUs, sourceStart, segment.durationUs,
+                        CmafWindowTiming.ticksToUs(mediaStart, scale), discontinuities[index], live)
+                }.toMap()
+                val allocated = allocatedAtStart?.let { before ->
+                    android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull()
+                        ?.let { (it - before).coerceAtLeast(0L) }
+                }
+                val collections = gcAtStart?.let { before ->
+                    android.os.Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull()
+                        ?.let { (it - before).coerceAtLeast(0L) }
+                }
+                android.util.Log.i("GrandVisorSingleDecoder", "HLS_CMAF_CAPTURE feeds=${feeds.size} protection=${if (clear) "CLEAR" else "CBCS"} aligned=PASS composed=${if (clear) clearComposition.hasOutput() else ProtectedHevcLiveComposition.hasOutput(group)} fetchMs=$fetchMs composeMs=$composeMs totalMs=${android.os.SystemClock.elapsedRealtime() - startedMs} archiveClockMs=$positionMs segmentStartUs=${aligned.first().absoluteStartUs} " +
+                    "processAllocBytesDuringSegment=${allocated ?: -1L} processGcDuringSegment=${collections ?: -1L} " +
+                    "sourceBytes=$capturedSourceBytes sourceHistoryTransferBytes=${if (clear) capturedSourceBytes else 0L} ioConcurrency=4 compositionWorker=BELOW_UI_PRIORITY")
+                snapshot(group, format, aligned.first().absoluteStartUs, feeds.size)
+            } finally {
+                try { earlyGroup?.close() }
+                finally {
+                    try { discoveries.forEach{it?.close()} }
+                    finally { media.forEach { it.fill(0) }; forecast.close() }
+                }
+            }
+        } catch (cancelled: CancellationException) { throw cancelled
+        } catch (error: Exception) {
+            // Real F1 troubleshooting needs the failing production location, not
+            // "Capture validation failed (NoSuchElementException)". Log only an
+            // application stack frame and bounded safe metadata: no URLs, keys,
+            // PSSH, cookies, or encrypted bytes are ever written to the log.
+            val origin = error.stackTrace.firstOrNull { it.className.startsWith("app.grandvisor.") }
+            val at = origin?.let { "${it.className.substringAfterLast('.')}/${it.methodName}:${it.lineNumber}" } ?: "unknown"
+            android.util.Log.e("GrandVisorSingleDecoder",
+                "REAL_HLS_CAPTURE_FAILURE stage=$stage origin=$at type=${error.javaClass.simpleName} " +
+                    "feeds=${feeds.size} outputProtection=${if (clearOutput == true) "CLEAR" else if (clearOutput == false) "CBCS" else "UNVERIFIED"}")
+            val normalized = if (error is IllegalArgumentException || error is IllegalStateException ||
+                error is NoSuchElementException) {
+                PermanentCaptureException("HLS CMAF stage=$stage origin=$at: " +
+                    (error.message?.replace(Regex("https?://\\S+"), "[URL]")?.take(130)
+                        ?: error.javaClass.simpleName))
+            } else error
+            snapshot(group, format, null, 0, CaptureFailure.from(normalized))
+        }
+    }
+
+    fun stitchingRoute(group: String): String = if (clearOutput == true) {
+        val route = clearComposition.lastRoute
+        "${route.actual}:${route.reason}"
+    } else ProtectedHevcLiveComposition.stitchingRoute(group)
+
+    fun latestOutputVersion(group: String): Long? =
+        if (clearOutput == true) clearComposition.latestOutputVersion()
+        else ProtectedHevcLiveComposition.latestOutputVersion(group)
+
+    fun outputWindow(group: String, shareNative: Boolean = false): ProtectedHevcLiveComposition.OutputWindow? =
+        if (clearOutput == true) clearComposition.outputWindow(shareNative)
+        else ProtectedHevcLiveComposition.outputWindow(group, shareNative)
+
+    fun widevinePssh(): ByteArray? = pssh?.copyOf()
+
+    fun reset() {
+        metadataSchedulerShadow?.close()
+        programmes = emptyMap()
+        initializations.values.forEach { it.bytes.fill(0) }; initializations.clear()
+        synchronized(pendingFiniteMetadata){pendingFiniteMetadata.values.forEach { it.raw.fill(0) }; pendingFiniteMetadata.clear()}
+        offers.clear(); advertised.clear(); vodPlaylists.clear(); actual.clear(); previousStartUs = null; discontinuityGate.reset(); growingClock.reset(); mediaToArchiveOffsetUs = null
+        synchronized(capabilityLogAt) { capabilityLogAt.clear() }
+        pssh?.fill(0); pssh = null; clearOutput = null; clearComposition.reset()
+        compositionDispatcher.close()
+    }
+
+    private fun snapshot(group: String, format: Format?, startUs: Long?, count: Int, failure: CaptureFailure? = null, detail: String? = null) =
+        F1DashFeedCapture.Snapshot(format?.width, format?.height, format?.codecs, startUs, count,
+            if (clearOutput == true) clearComposition.status else ProtectedHevcLiveComposition.status(group),
+            failure?.reason ?: detail, failure, actual.toMap(),
+            mediaToArchiveOffsetUs?.let { offset ->
+                (if (clearOutput == true) clearComposition.outputTiming() else ProtectedHevcLiveComposition.outputTiming(group))?.shifted(offset)
+            })
+
+    private suspend fun archiveCaptionSource(
+        offer: Offer, programmeVideo: HlsMediaPlaylist, clockVideo: HlsMediaPlaylist, workers: Int = 1,
+    ): ArchiveCaptionSource? {
+        val master = offer.master ?: return null
+        val subtitleGroup = offer.subtitleGroupId ?: return null
+        val variant = master.variants.indexOfFirst { it.url == offer.uri && it.subtitleGroupId == subtitleGroup }
+        if (variant < 0) return null
+        val declared = master.subtitles.withIndex().filter { (_, rendition) ->
+            rendition.groupId == subtitleGroup && rendition.url != null
+        }.take(4)
+        // A missing or protected alternate text playlist must not break clear
+        // video startup. Only independently inspected finite clear offers join
+        // the native archive merge; no request for encryption keys is made.
+        val actual = mapArchiveFeedsBounded(declared, concurrency = workers) { entry ->
+            coroutineContext.ensureActive()
+            try {
+                val media = runInterruptible { parse(requireNotNull(entry.value.url), master) } as? HlsMediaPlaylist
+                entry.takeIf { media != null && media.hasEndTag && media.segments.isNotEmpty() &&
+                    ArchiveCaptionSource.matchesTimeline(media, programmeVideo, clockVideo) &&
+                    media.segments.none { segment -> segment.drmInitData != null ||
+                        segment.fullSegmentEncryptionKeyUri != null ||
+                        segment.initializationSegment?.drmInitData != null ||
+                        segment.initializationSegment?.fullSegmentEncryptionKeyUri != null } &&
+                    media.tags.none { it.startsWith("#EXT-X-KEY:") && !it.contains("METHOD=NONE") } }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                coroutineContext.ensureActive()
+                android.util.Log.w("GrandVisorPlaybackOffer", "ARCHIVE_CAPTION_PROBE_FAILED type=${error.javaClass.simpleName}")
+                null
+            }
+        }.filterNotNull()
+        if (actual.isEmpty()) return null
+        val keys = listOf(androidx.media3.common.StreamKey(HlsMultivariantPlaylist.GROUP_INDEX_VARIANT, variant)) +
+            actual.map { androidx.media3.common.StreamKey(HlsMultivariantPlaylist.GROUP_INDEX_SUBTITLE, it.index) }
+        val renditions = actual.map { (_, rendition) ->
+            val language = app.grandvisor.CaptionPolicy.normalizeLanguage(rendition.format.language)
+                .takeUnless { it == app.grandvisor.CaptionPolicy.AUTO } ?: "und"
+            ArchiveCaptionRendition(requireNotNull(rendition.url), language,
+                rendition.format.label?.takeIf { it.isNotBlank() }?.take(64) ?: language)
+        }
+        android.util.Log.i("GrandVisorPlaybackOffer", "ARCHIVE_CAPTION_SOURCE declaredRenditions=${renditions.size}")
+        return ArchiveCaptionSource(Uri.parse(offer.feed.manifestUrl), keys, renditions)
+    }
+
+    private fun parse(uri: Uri, master: HlsMultivariantPlaylist? = null): HlsPlaylist {
+        val key=FiniteArchiveMetadataReuse.PlaylistKey(uri.toString(),master)
+        val store = preparedProgrammePlaylists
+        finiteReuse?.playlistHit(key,speculativeMetadata,metadataScope(),requireNetworkScope=true,includeRaw=store!=null)?.let { hit ->
+            val raw=hit.raw
+            val admission=try {
+                if (store != null && raw != null) store.remember(uri,raw,hit.expiresAtMs,hit.rawScope)
+                else null
+            } finally { raw?.fill(0) }
+            if (store != null && app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
+                "ARCHIVE_PROGRAMME_PLAYLIST_STAGE store=${store.observationId} resource=${store.observationKey(uri)} result=${admission ?: "RAW_UNAVAILABLE"}")
+            metadataSchedulerShadow?.cacheHit(1,false)
+            return hit.value
+        }
+        val acquisitionScope = store?.acquisitionScope() ?: metadataScope()
+        val response = observeMetadataRead(1,key,acquisitionScope,MAX_MANIFEST_BYTES) {
+            reader.read(uri, MAX_MANIFEST_BYTES,
+                speculative = speculativeMetadata,cacheMetadata = finiteReuse!=null || acquisitionScope!=null)
+        }
+        val expiresAt = response.metadataExpiresAtMs
+        try {
+            if (ManifestProtocol.fromBody(response.bytes) == ManifestProtocol.DASH) throw ArchiveVodBackendRequired("DASH offer uses the existing CMAF/Widevine backend")
+            if (ManifestProtocol.fromBody(response.bytes) != ManifestProtocol.HLS) throw PermanentCaptureException("Expected a real HLS playlist response")
+            // Without an advertised lifetime, validate a new response on every
+            // request. Memoize parsing only for exact, bounded, finite sources.
+            val parseKey = if (finiteReuse != null &&
+                response.metadataFreshness == ArchiveResponseFreshness.Outcome.MISSING_LIFETIME &&
+                response.uri == uri && acquisitionScope != null && acquisitionScope == metadataScope() &&
+                response.bytes.size in 1..512*1024) key.forBody(response.bytes) else null
+            if (parseKey != null && acquisitionScope != null) {
+                store?.forget(uri)
+                finiteReuse?.verifiedParse(parseKey,response.bytes,acquisitionScope)?.let { verified ->
+                    finiteReuse.notePlaylistStoreNoFreshness(response.metadataFreshness)
+                    return verified
+                }
+            }
+            val parsed=(if (master == null) HlsPlaylistParser() else HlsPlaylistParser(master, null))
+                .parse(response.uri, ByteArrayInputStream(response.bytes))
+            if (store != null) {
+                val exact = response.uri == uri && response.metadataFreshness != ArchiveResponseFreshness.Outcome.URI_MISMATCH
+                val finite = parsed is HlsMultivariantPlaylist || parsed is HlsMediaPlaylist && parsed.hasEndTag
+                val admission = if (exact && finite)
+                    store.remember(uri, response.bytes, expiresAt, acquisitionScope)
+                else {
+                    store.forget(uri)
+                    PreparedArchivePlaylistStore.Admission.UNSUPPORTED_RESPONSE
+                }
+                if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
+                    "ARCHIVE_PROGRAMME_PLAYLIST_STAGE store=${store.observationId} resource=${store.observationKey(uri)} result=$admission exact=$exact finite=$finite " +
+                        "kind=${if (parsed is HlsMultivariantPlaylist) "MASTER" else "MEDIA"} freshness=${response.metadataFreshness}")
+            }
+            val finite = parsed is HlsMultivariantPlaylist || parsed is HlsMediaPlaylist && parsed.hasEndTag
+            if (finiteReuse != null && finite && response.metadataTtlMs <= 0L)
+                finiteReuse.notePlaylistStoreNoFreshness(response.metadataFreshness)
+            if(finiteReuse!=null&&finite&&response.uri==uri&&(response.metadataTtlMs>0 || parseKey!=null)){
+                synchronized(pendingFiniteMetadata){
+                    if(pendingFiniteMetadata.size<24 && response.bytes.size<=512*1024 &&
+                        pendingFiniteMetadata.values.sumOf { it.raw.size } + response.bytes.size <= 2*1024*1024)
+                        pendingFiniteMetadata.put(parseKey ?: key,PendingPlaylist(parsed,expiresAt,response.bytes.copyOf(),
+                            acquisitionScope.takeIf { it != null && it == metadataScope() }))?.raw?.fill(0)
+                }
+            }
+            return parsed
+        } finally { response.bytes.fill(0) }
+    }
+
+    /** A channel label is a UI identity, not an authorized manifest identity.
+     * Reuse a parsed ladder only for the exact still-selected offer URL. */
+    private fun authorizedOffers(feed: F1DashFeedCapture.Feed): List<Offer> {
+        val cached = offers[feed.label]
+        if (cached != null && cached.firstOrNull()?.feed?.manifestUrl == feed.manifestUrl) return cached
+        return loadOffers(feed).also { offers[feed.label] = it }
+    }
+
+    private fun loadOffers(feed: F1DashFeedCapture.Feed): List<Offer> {
+        val playlist = parse(Uri.parse(feed.manifestUrl))
+        actual[feed.label] = ManifestProtocol.HLS
+        android.util.Log.i("GrandVisorPlaybackOffer", "${feed.label}: actualManifest=HLS acquisition=NATIVE_HLS_CMAF")
+        return when (playlist) {
+            is HlsMultivariantPlaylist -> {
+                val videoCodecs = playlist.variants.mapNotNull { variant ->
+                    val format = variant.format
+                    val codecs = format.codecs.orEmpty().split(',').mapNotNull {
+                        MimeTypes.getMediaMimeType(it.trim())
+                    }.filter(MimeTypes::isVideo)
+                    codecs.takeIf { it.isNotEmpty() || format.width > 0 || format.height > 0 }
+                }
+                if (videoCodecs.isNotEmpty() && videoCodecs.all { codecs ->
+                        codecs.isNotEmpty() && codecs.all { it == MimeTypes.VIDEO_H264 }
+                    }) throw AvcOnlyHlsOffer(feed)
+                val variants = playlist.variants.filter {
+                    it.format.codecs?.split(',')?.any { codec -> codec.trim().startsWith("hvc1") || codec.trim().startsWith("hev1") } == true &&
+                        it.format.width > 0 && it.format.height > 0
+                }
+                // Preserve the complete authorized HEVC ladder, before the current
+                // quality cap. Otherwise a 540p selection would hide 1080p forever.
+                advertised[feed.label] = variants.map { it.format.width to it.format.height }.distinct()
+                variants.filter { it.format.height <= maximumHeight }
+                    .map { Offer(feed, it.url, it.format, playlist, it.audioGroupId, it.subtitleGroupId) }
+                    .ifEmpty { throw PermanentCaptureException("${feed.label}: HLS offers no supported HEVC variant") }
+            }
+            is HlsMediaPlaylist -> {
+                advertised[feed.label] = emptyList()
+                if (playlist.hasEndTag) vodPlaylists[FiniteArchiveMetadataReuse.PlaylistKey(playlist.baseUri, null)] = playlist
+                listOf(Offer(feed, Uri.parse(playlist.baseUri), null, null))
+            }
+            else -> throw PermanentCaptureException("${feed.label}: unsupported HLS playlist")
+        }
+    }
+
+    private fun chooseCommon(perFeed: List<List<Offer>>, preferredHeight: Int? = null, feedCount: Int = perFeed.size, minimumHeight: Int = 0, manualHeight: Int? = null, allowLocalCompatibleRung:Boolean=false): List<Offer> {
+        // A direct media playlist has no rendition declarations; hvcC validates it later.
+        val declared = perFeed.filter { list -> list.any { it.format != null } }
+        if (declared.isEmpty()) return perFeed.map { it.first() }
+        val common = declared.map { list -> list.map { it.format!!.width to it.format.height }.toSet() }.reduce { a, b -> a intersect b }
+        val costs = if (autoBandwidthBps != null && declared.size == perFeed.size)
+            HevcArchiveRenditionPlan.aggregateBitrates(declared.map { variants ->
+                variants.mapNotNull { offer -> offer.format?.let { Triple(it.width, it.height, it.bitrate) } }
+            }) else emptyMap()
+        if (!allowLocalCompatibleRung && manualHeight != null && declared.all { list -> list.any { it.format?.height == manualHeight } } &&
+            common.none { it.second == manualHeight })
+            throw PermanentCaptureException("Requested ${manualHeight}p feeds have incompatible advertised geometries")
+        val size = (if (manualHeight != null)
+            if(allowLocalCompatibleRung)HevcArchiveRenditionPlan.chooseLocalCompatible(common,manualHeight,minimumHeight,feedCount,maximumOutputWidth)
+            else HevcArchiveRenditionPlan.chooseManual(common, manualHeight, minimumHeight, feedCount, maximumOutputWidth)
+        else HevcArchiveRenditionPlan.choose(common, preferredHeight, minimumHeight, feedCount, maximumOutputWidth,
+            costs, autoBandwidthBps))
+            ?: throw PermanentCaptureException(if (manualHeight != null)
+                "Requested ${manualHeight}p has no compatible common HEVC rendition; choose another quality or fewer feeds."
+                else if (minimumHeight > 0)
+                "No common HEVC rendition of at least ${minimumHeight}p fits $feedCount feeds. Try fewer feeds or select a lower quality."
+                else "No common HEVC rendition fits $feedCount feeds in the composed picture; choose fewer feeds or a lower source rendition")
+        if(allowLocalCompatibleRung&&manualHeight!=null&&size.second<manualHeight)
+            android.util.Log.i("GrandVisorSingleDecoder","LOCAL_ATLAS_COMPATIBLE_RUNG requested=${manualHeight}p selected=${size.second}p feeds=$feedCount preferenceUnchanged=true")
+        return perFeed.map { list -> list.filter { it.format == null || it.format.width == size.first && it.format.height == size.second }
+            .maxByOrNull { it.format?.bitrate ?: 0 } ?: throw PermanentCaptureException("HLS common HEVC rendition unavailable") }
+    }
+
+    /** Each user-selected feed gets its own rendition. No decoder/player is allocated here. */
+    private fun chooseIndividual(perFeed: List<List<Offer>>, heights: Map<String, Int>,
+                                 defaultHeight: Int, minimumHeight: Int): List<Offer> = perFeed.map { variants ->
+        val label = variants.first().feed.label
+        val requested = heights[label]?.takeIf { it > 0 } ?: defaultHeight
+        variants.filter { it.format == null ||
+            (it.format.height in minimumHeight..requested && it.format.width > 0) }
+            .maxWithOrNull(compareBy<Offer> { it.format?.height ?: requested }
+                .thenBy { it.format?.bitrate ?: 0 })
+            ?: throw PermanentCaptureException("$label has no available HEVC rendition at or below ${requested}p")
+    }
+
+    private fun loadMedia(offer: Offer): HlsMediaPlaylist {
+        val key = FiniteArchiveMetadataReuse.PlaylistKey(offer.uri.toString(), offer.master)
+        val playlist = vodPlaylists[key] ?: run {
+            val parsed = parse(offer.uri, offer.master) as? HlsMediaPlaylist ?: throw PermanentCaptureException("HLS variant did not return a media playlist")
+            if (parsed.hasEndTag) vodPlaylists[key] = parsed
+            parsed
+        }
+        observeMediaCapability(offer, playlist)
+        return playlist
+    }
+
+    private fun observeMediaCapability(offer: Offer, playlist: HlsMediaPlaylist) {
+        if (!app.grandvisor.DiagnosticLogs.recording) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        val height = offer.format?.height ?: -1
+        val key = offer.feed.label to height
+        val emit = synchronized(capabilityLogAt) {
+            val previous = capabilityLogAt[key]
+            if (previous != null && now - previous < 30_000L) false
+            else {
+                if (previous == null && capabilityLogAt.size >= 24)
+                    capabilityLogAt.remove(capabilityLogAt.keys.first())
+                capabilityLogAt[key] = now
+                true
+            }
+        }
+        if (!emit) return
+        // Sample both the beginning and end of finite media; rolling windows
+        // are observed at their current edge. Never copy playlist bodies or URIs.
+        // Scan the entire ordinary replay playlist when bounded. Larger
+        // playlists retain both ends, and explicitly disclose sampling.
+        val segments = if (playlist.segments.size <= 4096) playlist.segments
+            else playlist.segments.take(2048) + playlist.segments.takeLast(2048)
+        val sample = PlanSPartCapabilityAccumulator()
+        fun inspect(parts: List<HlsMediaPlaylist.Part>) {
+            for (part in parts.take(64)) sample.observe(
+                independent = part.isIndependent, preload = part.isPreload,
+                gap = part.hasGapTag, durationUs = part.durationUs,
+                hasMap = part.initializationSegment != null,
+                hasRange = part.byteRangeLength > 0L,
+                encrypted = part.drmInitData != null || part.fullSegmentEncryptionKeyUri != null)
+        }
+        var mappedSegments = 0
+        var rangedSegments = 0
+        var protectedSegments = 0
+        var gapSegments = 0
+        segments.forEach { segment ->
+            if (segment.initializationSegment != null) mappedSegments++
+            if (segment.byteRangeLength > 0L) rangedSegments++
+            if (segment.drmInitData != null || segment.fullSegmentEncryptionKeyUri != null) protectedSegments++
+            if (segment.hasGapTag) gapSegments++
+            inspect(segment.parts)
+        }
+        inspect(playlist.trailingParts)
+        android.util.Log.i("PitwallPlanS", "S37_HLS_CAPABILITY feed=${offer.feed.label} height=$height " +
+            "finite=${playlist.hasEndTag} segments=${playlist.segments.size} sampledSegments=${segments.size} " +
+            "segmentTargetUs=${playlist.targetDurationUs} partTargetUs=${playlist.partTargetDurationUs} " +
+            "independentSegmentsDeclared=${playlist.hasIndependentSegments} trailingParts=${playlist.trailingParts.size} " +
+            "programDateTime=${playlist.hasProgramDateTime} discontinuitySequence=${playlist.discontinuitySequence} " +
+            "sampledDiscontinuities=${segments.map{it.relativeDiscontinuitySequence}.distinct().size} " +
+            "playlistDrm=${playlist.protectionSchemes != null} blockReload=${playlist.serverControl.canBlockReload} " +
+            "mappedSegments=$mappedSegments rangedSegments=$rangedSegments protectedSegments=$protectedSegments gapSegments=$gapSegments " +
+            "sampleCapped=${segments.size < playlist.segments.size || segments.any{it.parts.size > 64} || playlist.trailingParts.size > 64} " +
+            sample.diagnosticFields() + " rapCompatibility=UNVERIFIED physicalPublication=NOT_TESTED")
+    }
+
+    private fun loadInit(offer: Offer, playlist: HlsMediaPlaylist, segment: HlsMediaPlaylist.Segment): Init {
+        val map = segment.initializationSegment ?: throw PermanentCaptureException("${offer.feed.label}: HLS has no EXT-X-MAP; MPEG-TS is not HEVC CMAF")
+        val uri = UriUtil.resolveToUri(playlist.baseUri, map.url)
+        initializations[offer.feed.label]?.let { if (it.uri == uri && it.offset == map.byteRangeOffset && it.length == map.byteRangeLength) {
+            metadataSchedulerShadow?.cacheHit(2,true)
+            return it
+        } }
+        val key=FiniteArchiveMetadataReuse.InitKey(uri.toString(),map.byteRangeOffset,map.byteRangeLength)
+        val acquisitionScope=metadataScope()
+        val hit=if(playlist.hasEndTag)finiteReuse?.initializationHit(key,speculativeMetadata,acquisitionScope)else null
+        val reused=hit?.bytes
+        val initCap=if(speculativeMetadata)64*1024 else MAX_INIT_BYTES
+        val response=if(reused==null)observeMetadataRead(2,key,acquisitionScope,initCap) {
+            reader.read(uri,initCap,map.byteRangeOffset,map.byteRangeLength,
+                speculative=speculativeMetadata,cacheMetadata=finiteReuse!=null&&playlist.hasEndTag)
+        }else null
+        // Preserve the original server freshness deadline through parsing
+        // and sidecar/video preparation. Never recreate a fresh relative TTL.
+        val expiresAt = response?.takeIf { it.uri == uri }?.metadataExpiresAtMs ?: 0L
+        val bytes=reused?:requireNotNull(response).bytes
+        try {
+            val report = CmafBoxInspector.inspect(bytes)
+            if (report.errors.isNotEmpty() || !report.initializationSegmentPresent) throw PermanentCaptureException("${offer.feed.label}: invalid HLS CMAF initialization")
+            hit?.confirmValidated(metadataScope())
+            if(hit!=null)metadataSchedulerShadow?.cacheHit(2,false)
+            initializations.put(offer.feed.label, Init(uri, map.byteRangeOffset, map.byteRangeLength, bytes, report,
+                expiresAt,acquisitionScope.takeIf{it!=null && it==metadataScope()}))?.bytes?.fill(0)
+            return initializations.getValue(offer.feed.label)
+        } catch (error: Throwable) { bytes.fill(0); throw error }
+    }
+
+    private fun rememberPssh(data: DrmInitData?) {
+        if (pssh != null || data == null) return
+        for (i in 0 until data.schemeDataCount) {
+            val entry = data[i]
+            if (entry.uuid == C.WIDEVINE_UUID && entry.data != null) { pssh = entry.data!!.copyOf(); return }
+        }
+    }
+
+    private companion object {
+        const val MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+        const val MAX_INIT_BYTES = 2 * 1024 * 1024
+        const val MAX_MEDIA_BYTES = 8 * 1024 * 1024
+    }
+}

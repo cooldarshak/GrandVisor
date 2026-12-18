@@ -1,0 +1,7 @@
+Source tree: 20f6d9dd (production JNI/Kotlin map paths).
+Exact production JNI function body, Rust map_pose module, locked dependency
+graph, Kotlin NativeMapPoseCandidate and MapDotMotion, Java NativeHotPath.
+Host stubs only for Android logging, library bootstrap and draw interface.
+A2_MAP_POSE_HOST_JNI_PASS frames=1200 commands=19074 maxErrorPx=0.0 duplicate=REJECTED invalid=REJECTED scope=ACTUAL_COMMANDS_NOT_ANDROID_DISPLAY
+This proves command parity, not Android pixel output, frame cadence, CPU,
+memory or thermal benefit. Experimental route stays disabled by default.

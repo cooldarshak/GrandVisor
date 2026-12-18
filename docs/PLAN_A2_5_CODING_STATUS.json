@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "plan": "GRANDVISOR_PLAN_A2_5.md",
+  "branch": "native-rust",
+  "baseline": "ff03142aadef990f1aeee224e6ff92a22a973504",
+  "items": {
+    "A2.5-01": {
+      "topic": "Instant clear replay selection",
+      "coding": "IMPLEMENTED_SUPPORTED_CLEAR_REPLAY",
+      "implemented": "Eligible clear replays on phone and TV can start with one visible feed and fixed capacity for two, four or eight cameras. Expansion keeps the exact source quality and requires supported geometry, rate, tile count, memory and thermal state. Picker prefetch can validate and retain the exact next unopened camera group under the existing freshness and authorization checks. Compatible cameras enter at an unopened fragment boundary with the same Media3 source and programme track. A fixed eight-camera graph can hide seven cameras and restore them after exact reauthorization. The submitted layout stays in place until the new mapping has a frame. Late and incompatible changes keep a healthy incumbent running, with an explicit Retry for a prepared decoder handoff where supported. A synthetic Rust-to-FFmpeg proof checks identical initialization, the programme clock and per-frame pixel continuity across switches to two, four and eight cameras.",
+      "eligibility": "A camera already decoded in the atlas can be revealed on the next presentation. A cold camera needs authorized media at a compatible random-access boundary. A request that exceeds the reserved capacity or requires a different decoder configuration can use an explicit prepared handoff. Seamless format-changing cutover has no qualifying evidence.",
+      "physical": "Measure eligible feed appearance, incumbent motion, programme audio and the CPU cost of retaining hidden atlas slots on a real replay."
+    },
+    "A2.5-02": {
+      "topic": "Continuity evidence",
+      "coding": "IMPLEMENTED",
+      "implemented": "Record Media3 AudioTrack lifecycle, decoder lifecycle, underruns, sink errors, programme attribution, per-feed advancing frames, per-action output and displayed status receipts.",
+      "physical": "Measure motion, first correct feed frame, and acoustic continuity on phone and TV."
+    },
+    "A2.5-03": {
+      "topic": "Complete 20-minute benchmark",
+      "coding": "IMPLEMENTED",
+      "implemented": "Retain 30 arms and 15 pairs, six continuity rounds, six HUD windows and 108 map positions. The campaign records a focused one-to-two-to-one-to-two fixed atlas case, extends it through four and eight when supported, and runs a separate exact 1080p-to-540p action when offered. Rendition failures receive explicit terminal receipts and independent measurements continue after the original playback recovers. Reuse the composed route for renderer-only comparisons, retain exact pair and partial geometry evidence, publish terminal ZIP timing and return an owned replay to the catalogue with a toast.",
+      "physical": "Verify complete inventory, ZIP publication within 20 minutes, terminal behavior and whole-pair resume on device. An interrupted run reports partial coverage and retains qualified whole pairs."
+    },
+    "A2.5-04": {
+      "topic": "Native map and tower CPU",
+      "coding": "IMPLEMENTED",
+      "implemented": "Use actual renderer activations and exact matched CPU windows. Export clean A/A drift and MAP_ONLY, TOWER_ONLY and HUD_BOTH process CPU deltas for matched route, rendition, display, thermal state and replay range. Reject a projected atlas whose decoded feed count exceeds the comparison's visible feed count.",
+      "physical": "Repeat phone and TV paired renderer windows, geometry and saved layout checks before making performance or promotion claims."
+    },
+    "A2.5-05": {
+      "topic": "Media3 and Rust NDK comparison",
+      "coding": "IMPLEMENTED_AUTOMATION",
+      "implemented": "One-tap authorized replay comparison with matched hardware HEVC decode, forward and backward seeks, private HTTP delay and disconnect/retry, same-codec AAC output, synchronized programme A/V and camera cutover on both local and HTTP routes. Rust shares one bounded HTTP range cache across both extractors and resumes truncated responses. Both engines now use a matched Rust policy to select among aligned authorized replay renditions based on measured HTTP throughput through a controlled drop and recovery. Reports include output gaps, PCM continuity, process CPU and thermal state.",
+      "promotionPrerequisite": "The adaptive replay screen measures sequential video reopens under controlled HTTP delivery. Live provider adaptive decoding and recovery, protected playback and Cast need further production-route support before replacing Media3.",
+      "physical": "Qualify matched results on representative phone and TV hardware and then perform independent promotion review. Media3 remains the production player."
+    },
+    "A2.5-06": {
+      "topic": "Outstanding A2 screening",
+      "coding": "IMPLEMENTED_AUTOMATION",
+      "implemented": "Complete campaign includes descriptor-only 4/8, atlas, instancing, offscreen rows, one-feed selection shadow and map pose, eight-feed scheduler shadow, source-timeline preflight, Native Lane and fresh-cache metadata coverage. The extended campaign includes endurance.",
+      "physical": "Repeat any missing native activation or unqualified scope. Independent promotion review follows matched device evidence."
+    }
+  },
+  "physical": "PENDING",
+  "promotion": "NONE"
+}

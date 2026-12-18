@@ -1,0 +1,142 @@
+package app.grandvisor
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Scripted picker input. EGL submission is an internal bound, never a scanout verdict. */
+internal object PlanA401 {
+    data class Step(val operation:String, val slots:List<Int>, val dwellMs:Long=0)
+
+    fun isMain(channel:Channel?) = channel != null && channel.racingNumber == null &&
+        channel.title.trim().equals("F1 LIVE",ignoreCase=true)
+
+    fun eligible(catalog:List<Channel>):List<Channel> {
+        val programme = catalog.firstOrNull()?.takeIf(::isMain) ?: return emptyList()
+        // The API supplies racingNumber only for type=obc. A default flag can
+        // also identify International on older replays, so never infer F1 Live.
+        val drivers=catalog.drop(1).filter {
+            it.channelId!=null && it.channelId!=programme.channelId && (it.racingNumber ?: 0)>0 &&
+                it.title.trim().uppercase() !in setOf("INTERNATIONAL","INT","TRACKER","MAP","DATA","F1 LIVE")
+        }.distinctBy { it.channelId }.distinctBy { it.racingNumber }
+        return listOf(programme)+drivers
+    }
+
+    // The S22 capture added 1009, 1016, 1011 and 1005, then closed
+    // 1011 first. Only replay those IDs on the same event and programme.
+    const val REPLAY_MS = 2_508_275L
+    private val recordedPositions = listOf(REPLAY_MS,2_522_301L,2_534_440L,2_546_971L,
+        2_554_349L,2_555_211L,2_556_153L,2_556_871L)
+    fun targetPosition(index:Int) = recordedPositions.getOrNull(index)
+    fun capturedOrder(content:Long?, channels:List<Channel>):List<Channel>? {
+        if (content != 1000010464L || channels.firstOrNull()?.channelId != 1033 ||
+            eligible(channels)!=channels) return null
+        return listOf(1033,1009,1016,1011,1005).map { id ->
+            channels.singleOrNull { it.channelId == id } ?: return null
+        }
+    }
+
+    fun ladder(available:Int):List<Step> = buildList {
+        val count = minOf(5,available)
+        if (count < 2) return@buildList
+        val slots = (0 until count).toMutableList()
+        for (size in 2..count) add(Step("ADD",slots.take(size),600))
+        val delays = listOf(861L,949L,722L,0L)
+        val order = if (count == 5) listOf(3,2,4,1) else slots.drop(1).reversed()
+        order.forEachIndexed { i,slot ->
+            slots.remove(slot)
+            add(Step("REMOVE",slots.toList(),if(slots.size==1) 0 else delays[i]))
+        }
+    }
+
+    fun steps(available:Int):List<Step> = buildList {
+        if (available < 2) return@buildList
+        add(Step("ADD",listOf(0,1)))
+        if (available >= 3) add(Step("REPLACE",listOf(0,2)))
+        add(Step("REMOVE",listOf(0)))
+        add(Step("READD",listOf(0,if(available>=3) 2 else 1),1000))
+        add(Step("REMOVE",listOf(0)))
+        if (available>=4) {
+            add(Step("ADD",listOf(0,1,2,3)))
+            if (available>=8) {
+                add(Step("ADD",(0..7).toList()))
+                add(Step("REMOVE",listOf(0,1,2,3)))
+            }
+            add(Step("REMOVE",listOf(0,1)))
+            add(Step("REMOVE",listOf(0)))
+        }
+        if (available>=8) {
+            add(Step("ADD",(0..7).toList()))
+            add(Step("REMOVE",listOf(0)))
+        }
+    }
+
+    fun measure(step:Step, previous:Long, trace:JSONObject?, labels:Set<String>, ready:Boolean,
+                tileRemoval:Boolean=false):JSONObject {
+        val goal=when {
+            step.operation=="REMOVE" -> 100
+            step.slots.size==8 -> 2500
+            step.slots.size==4 -> 2000
+            else -> 1500
+        }
+        val row=JSONObject().put("operation",step.operation).put("targetFeeds",step.slots.size)
+            .put("dwellMs",step.dwellMs).put("internalLimitMs",goal)
+            .put("physicalPresentation","UNVERIFIED").put("preparedAtActivation","UNKNOWN")
+            .put("inputKind","SCRIPTED_PICKER").put("touchDownNs",JSONObject.NULL)
+            .put("visibleAcknowledgementNs",JSONObject.NULL)
+        fun unknown(reason:String)=row.put("verdict","UNVERIFIED").put("reason",reason)
+        if (trace==null || trace.optLong("id")<=previous) return unknown("STALE_OR_MISSING_TRACE")
+        val input=trace.optJSONObject("input") ?: return unknown("NO_INPUT_RECEIPT")
+        val handler=input.optLong("handlerNs")
+        val start=trace.optLong("tapMonotonicNs")
+        val expectedSource = if (tileRemoval) "APP_SCRIPTED_TILE_HANDLER" else "APP_SCRIPTED_HANDLER"
+        if (input.optString("source")!=expectedSource || input.optString("result")!="ACCEPTED" ||
+            handler<=0 || start<handler) return unknown("WRONG_INPUT")
+        val sources=trace.optJSONArray("requestedSources") ?: return unknown("NO_REQUEST")
+        if (labels.size!=step.slots.size || sources.length()!=labels.size ||
+            (0 until sources.length()).map { sources.optString(it) }.toSet()!=labels)
+            return unknown("WRONG_SOURCES")
+        val commit=input.optLong("feedbackFrameCommitNs")
+        row.put("traceId",trace.getLong("id")).put("handlerNs",handler)
+            .put("handlerToFeedbackSubmissionMs",if(commit>=handler)(commit-handler)/1e6 else JSONObject.NULL)
+            .put("feedbackWithin100ms",if(commit>=handler) commit-handler<=100_000_000L else JSONObject.NULL)
+            .put("cameraQueue",trace.opt("cameraQueue") ?: JSONObject.NULL)
+            .put("firstMovingFrameByFeed",trace.opt("firstMovingFrameByFeed") ?: JSONObject.NULL)
+        trace.optJSONObject("cameraQueue")?.let { queue ->
+            val arm=queue.optLong("armedFromTapNs",-1)
+            val callback=queue.optLong("submittedFromTapNs",-1)
+            if(arm>=0) row.put("handlerToArmMs",(start-handler)/1e6+arm/1e6)
+            if(arm>=0 && callback>=arm) row.put("armToCodecCallbackMs",(callback-arm)/1e6)
+            val opened=queue.optLong("openedFromTapNs",-1)
+            if(arm>=0 && opened in arm..callback) row.put("openToCodecCallbackMs",(callback-opened)/1e6)
+        }
+        // A return to direct video can retire EGL. A codec callback is
+        // useful for diagnosis but cannot substitute for a moving layout.
+        val direct=trace.optDouble("firstRequestedDirectCodecCallbackMs",Double.NaN)
+        if(step.slots.size==1 && direct.isFinite() && direct>=0)
+            row.put("handlerToDirectCodecCallbackMs",(start-handler)/1e6+direct)
+        for(key in listOf("selectionPositionMs","cameraStartupPreparation","cameraPreparation","warmedMetadataConsumption",
+            "retainedEglByFeed","longestObservedEglGapWithinInteractionMs","firstMovingAtlasGeneration",
+            "firstMovingCodecEpoch","firstMovingCodecPtsUs","eglMotionEvidence"))
+            if(trace.has(key)) row.put(key,trace.opt(key))
+        val layout=trace.optDouble("firstMatchingLayoutMs",Double.NaN)
+        if(layout.isFinite() && layout>=0) row.put("handlerToMatchingLayoutMs",(start-handler)/1e6+layout)
+        row.put("frameEvidenceScope",trace.optString("frameEvidenceScope","UNVERIFIED"))
+        val moving=trace.optDouble("firstMovingRequestedAtlasEglMs",Double.NaN)
+        if (!trace.optBoolean("hasMovingRequestedEglEdge") || !moving.isFinite() || moving<0 ||
+            trace.optString("eglMotionEvidence")!="MATCHED_ATLAS_MOTION")
+            return unknown("NO_MATCHED_ADVANCING_ATLAS")
+        val elapsed=(start-handler)/1e6+moving
+        // Keep matched diagnostics even if a guard interrupted the action. Never score it.
+        if (!ready) return unknown("ACTION_FAILED").put("handlerToMovingLayoutSubmissionMs",elapsed)
+        val within=if(step.operation=="REMOVE") elapsed<=goal else elapsed<goal
+        return row.put("handlerToMovingLayoutSubmissionMs",elapsed)
+            .put("within500ms",if(step.operation=="REMOVE") JSONObject.NULL else elapsed<=500)
+            .put("verdict",if(within) "WITHIN_INTERNAL_LIMIT" else "SLOW")
+    }
+
+    fun summary(rows:JSONArray, planned:Int):String {
+        val within=(0 until rows.length()).count { rows.optJSONObject(it)?.optString("verdict")=="WITHIN_INTERNAL_LIMIT" }
+        val slow=(0 until rows.length()).count { rows.optJSONObject(it)?.optString("verdict")=="SLOW" }
+        return "$within/$planned within timing limits · $slow slow · ${rows.length()-within-slow} unverified · ${planned-rows.length()} not run"
+    }
+}

@@ -1,0 +1,254 @@
+package app.grandvisor.tiled
+
+/** Runtime adapter for genuinely clear HEVC CMAF. Protected tracks remain rejected by the composer. */
+internal class ClearCmafArchiveComposition(
+    private val fullPictures: Boolean = false,
+    private val nativeContext: android.content.Context? = null,
+    private val nativeRequested: () -> Boolean = { false },
+    private val nativeClear: NativeClearArchiveBridge = NativeClearArchiveBridge(requireNativeOutput = nativeContext != null),
+) {
+    private var configured = false
+    private val routeChanges = BoundedChangeLog()
+    internal var lastRoute: NativeStitchingSelection.Decision =
+        NativeStitchingSelection.resolve(false, NativeStitchingSelection.Path.CLEAR_CANDIDATE)
+        private set
+
+    private fun reportRoute(requested: Boolean, actual: String, reason: String) {
+        lastRoute = NativeStitchingSelection.Decision(requested,
+            when (actual) {
+                "RUST" -> NativeStitchingSelection.Route.RUST
+                "NONE" -> NativeStitchingSelection.Route.NOT_PUBLISHED
+                else -> NativeStitchingSelection.Route.JVM
+            },
+            reason)
+        val evidence = "GB_CLEAR_ROLLING requested=${if (requested) "RUST" else "JVM"} " +
+            "actual=$actual reason=$reason"
+        if (routeChanges.shouldLog(evidence, android.os.SystemClock.elapsedRealtime()))
+            android.util.Log.i("GrandVisorSingleDecoder", evidence)
+    }
+    private var geometry: ProtectedHevcLiveComposition.SourceGeometry? = null
+    private var initialization: ByteArray? = null
+    private val history = mutableListOf<ProtectedHevcLiveComposition.OutputFragment>()
+    private var sequence = 1L
+    private val sourceHistory = mutableMapOf<String, MutableList<ByteArray>>()
+    var status: String = "WAITING_FOR_CLEAR_CMAF"
+        private set
+
+    /** transferSource is only used by the HLS capture owner, which relinquishes
+     * each exact source array before its cancellation/finally cleanup. */
+    fun compose(feeds: List<HevcClearCmafGridComposer.Feed>,
+                isCurrent: () -> Boolean = { true }, transferSource: ((Int) -> Unit)? = null) {
+        fun checkCurrent() {
+            if (!isCurrent()) throw kotlinx.coroutines.CancellationException("Clear rolling capture superseded")
+        }
+        checkCurrent()
+        require(transferSource == null || feeds.all { it.mediaFragments.size == 1 })
+        val reports = feeds.map { feed -> CmafBoxInspector.inspect(feed.initializationSegment).also {
+            require(it.errors.isEmpty() && it.tracks.size == 1 && !it.tracks.single().encrypted)
+        } }
+        val source = reports.first()
+        val track = source.tracks.single { it.handler == "vide" }
+        require(!track.encrypted) { "Clear runtime rejects encrypted source tracks" }
+        val firstInspected = HevcClearCmafGridComposer.InspectedMedia.inspect(feeds.first().mediaFragments.first(),source)
+        val fragment = firstInspected.reportFor(feeds.first().mediaFragments.first(),source).also {
+            require(it.errors.isEmpty())
+        }.fragments.single()
+        val timescale = requireNotNull(track.timescale)
+        val sampleDuration = fragment.sampleTimings.map { requireNotNull(it.durationTicks) }.distinct().single()
+        val (frameRateNumerator, frameRateDenominator) = reducePositiveHevcFrameRate(timescale, sampleDuration)
+        val configuration = requireNotNull(track.hevcConfiguration)
+        val sps = configuration.sps.single()
+        val pps = configuration.pps.single()
+        val sourceCellHeight = if (pps.tilesEnabled) {
+            minOf(sps.height, requireNotNull(pps.tileRowHeightsInCtbs).first() * sps.ctbSize)
+        } else sps.height
+        // A partial bottom CTB cannot become an interior row without changing CABAC data.
+        // Keep those feeds in one row; genuinely full source tiles can use the 2x2 grid.
+        val sourceSets = reports.map { report -> requireNotNull(report.tracks.single().hevcConfiguration).let {
+            HevcMixedArchiveAtlasPlan.Source(it.vps.single(),it.sps.single(),it.pps.single())
+        } }
+        val mixed = if (fullPictures && sourceSets.any { it.sps.width != sps.width || it.sps.height != sps.height ||
+                it.pps.tileColumnWidthsInCtbs != pps.tileColumnWidthsInCtbs ||
+                it.pps.tileRowHeightsInCtbs != pps.tileRowHeightsInCtbs }) {
+            requireNotNull(HevcMixedArchiveAtlasPlan.choose(sourceSets,4096,HevcArchiveAtlasPlan.MAX_CODED_HEIGHT) { w,h ->
+                HevcArchiveDecoderCapability.supportsClearAtlas(w,h,timescale.toDouble()/sampleDuration)
+            }) { "Rolling clear sources have incompatible mixed atlas geometry" }
+        } else null
+        val atlas = if (fullPictures && mixed == null) requireNotNull(HevcArchiveAtlasPlan.choose(feeds.size, sps.width, sps.height, 4096, 2160)) {
+            "Complete clear source pictures exceed the HD TV atlas limit"
+        } else null
+        val sourceColumns = if (pps.tilesEnabled) pps.numTileColumns else 1
+        val sourceRows = if (pps.tilesEnabled) pps.numTileRows else 1
+        val columns = mixed?.grid?.columns?.coerceAtMost(feeds.size) ?: atlas?.columns ?: if (feeds.size == 4 && sourceCellHeight % sps.ctbSize == 0) 2 else feeds.size
+        val rows = mixed?.grid?.rows ?: atlas?.rows ?: feeds.size / columns
+        val nextGeometry = if (fullPictures) {
+            val sourceSps = sourceSets.map { it.sps }
+            val rects = mixed?.sourceRects ?: if (sourceSps.any { it.displayWidth != sps.displayWidth || it.displayHeight != sps.displayHeight ||
+                    it.conformanceWindowLeft != 0 || it.conformanceWindowTop != 0 }) {
+                sourceSps.mapIndexed { i, actual ->
+                    HevcMixedArchiveAtlasPlan.visibleRect((i % columns) * sps.width, (i / columns) * sps.height, actual)
+                }
+            } else emptyList()
+            ProtectedHevcLiveComposition.SourceGeometry(sps.width, sps.height,
+                sps.displayWidth, sps.displayHeight, columns, rows, rects)
+        } else null
+        val independentlyDecodable = fragment.sampleTimings.first().sampleFlags?.let { (it and 0x00010000L) == 0L } == true
+        val previous = if (independentlyDecodable) 0 else sourceHistory[feeds.first().label]?.size ?: 0
+        require(previous < 3) { "Clear HLS archive did not provide a random-access picture within the bounded source window" }
+        val composingFeeds = feeds.map { feed ->
+            feed.copy(mediaFragments = (if (independentlyDecodable) emptyList() else sourceHistory[feed.label].orEmpty()) + feed.mediaFragments)
+        }
+        val request = HevcClearCmafGridComposer.Request(
+            composingFeeds, mixed?.grid ?: HevcOutputGridDimensions(columns * (if (fullPictures) sourceColumns else 1), rows * (if (fullPictures) sourceRows else 1)),
+            mixed?.cells ?: if (fullPictures) (0 until columns * rows).flatMap { slot ->
+                (0 until sourceRows).flatMap { y -> (0 until sourceColumns).map { x ->
+                    HevcTizenGridComposer.CellSelection(minOf(slot, feeds.lastIndex), y * sourceColumns + x,
+                        (slot % columns) * sourceColumns + x, (slot / columns) * sourceRows + y)
+                } }
+            } else feeds.indices.map { HevcTizenGridComposer.CellSelection(it, 0, it % columns, it / columns) },
+            firstOutputSequenceNumber = sequence - previous,
+            frameRateNumerator = frameRateNumerator, frameRateDenominator = frameRateDenominator
+        )
+        val productionNative = nativeContext != null
+        val requested = productionNative || nativeRequested()
+        if (requested != configured) {
+            configured = requested
+            if (requested && nativeContext != null) nativeClear.enable(nativeContext)
+            else nativeClear.disable(if (requested) "NO_DEVICE_BUDGET_CONTEXT" else "USER_DISABLED", requested)
+        }
+        val expectedInit = initialization
+        val windowCount = request.feeds.first().mediaFragments.size
+        val eligible = (independentlyDecodable && previous == 0 || previous > 0) &&
+            windowCount in 1..NativeClearArchiveJob.MAX_WINDOW &&
+            request.feeds.all { it.mediaFragments.size == windowCount } && (productionNative || expectedInit != null)
+        val produced = if (requested && nativeClear.candidate && eligible) {
+            val validated = request.copy(feeds = request.feeds.mapIndexed { index, feed ->
+                val init = reports[index]
+                feed.copy(validatedInitialization = init,
+                    inspectedMedia = feed.mediaFragments.map { bytes ->
+                        if (index == 0 && bytes === feeds.first().mediaFragments.first()) firstInspected
+                        else HevcClearCmafGridComposer.InspectedMedia.inspect(bytes, init)
+                    })
+            })
+            if (productionNative) nativeClear.composeProduction(validated, expectedInit, foreground = true,
+                timeoutMs = 5_000L, retainNativeArchiveMedia = windowCount == 1)
+            else nativeClear.compose(validated, expectedInit, foreground = true,
+                timeoutMs = 5_000L, retainNativeArchiveMedia = false) {
+                    check(!productionNative) { "JVM reference stitching is not permitted in production" }
+                    HevcClearCmafGridComposer.compose(validated)
+                }
+        } else {
+            if (productionNative) {
+                reportRoute(true, "NONE", "CLEAR_WINDOW_UNANCHORED_OR_OUTSIDE_NATIVE_BOUND")
+                throw java.io.IOException("Rust rolling composition unavailable: unanchored or oversized window")
+            }
+            // Explicit legacy/test callers retain independent reference delivery.
+            if (requested && nativeClear.candidate && expectedInit != null && !eligible)
+                nativeClear.invalidateForSeek()
+            reportRoute(requested, "JVM", when {
+                !requested -> "USER_DISABLED"
+                nativeContext == null -> "NO_DEVICE_BUDGET_CONTEXT"
+                !nativeClear.candidate -> nativeClear.decision.reason
+                expectedInit == null -> "INITIAL_REFERENCE_PENDING"
+                else -> "CLEAR_WINDOW_UNANCHORED_OR_OUTSIDE_NATIVE_BOUND"
+            })
+            NativeClearArchiveBridge.Produced(HevcClearCmafGridComposer.compose(request))
+        }
+        val output = produced.output
+        var published = false
+        val newOwned = mutableListOf<HeapFragmentLease>()
+        val nativeFragment = produced.nativeMedia
+        try {
+        checkCurrent()
+        check(!productionNative || produced.nativeEpoch != null) { "Production rolling clear output must be native" }
+        val initReport = produced.verifiedInitialization ?: CmafBoxInspector.inspect(output.initializationSegment)
+        require(initReport.errors.isEmpty())
+        val outputTrack = initReport.tracks.single()
+        output.mediaFragments.take(previous).forEach { it.fill(0) }
+        val newFragments = if (nativeFragment != null) {
+            check(previous == 0 && windowCount == 1 && output.mediaFragments.isEmpty())
+            val metadata = produced.verifiedFragments?.single() ?: nativeFragment.inspect(initReport).also {
+                require(it.errors.isEmpty())
+            }.fragments.single()
+            listOf(ProtectedHevcLiveComposition.OutputFragment(sequence, ByteArray(0), timescale,
+                requireNotNull(metadata.baseDecodeTimeTicks), requireNotNull(metadata.totalDurationTicks), metadata.sampleCount,
+                requireNotNull(outputTrack.width), requireNotNull(outputTrack.height), feeds.associate { it.label to 0L },
+                nativeMedia = nativeFragment))
+        } else output.mediaFragments.drop(previous).mapIndexed { index, bytes ->
+            checkCurrent()
+            val metadata = produced.verifiedFragments?.get(previous + index) ?: CmafBoxInspector.inspect(bytes, initReport).also {
+                require(it.errors.isEmpty())
+            }.fragments.single()
+            val retained = HeapFragmentLease.take(bytes).also { newOwned += it }
+            ProtectedHevcLiveComposition.OutputFragment(sequence + index, ByteArray(0), timescale,
+                requireNotNull(metadata.baseDecodeTimeTicks), requireNotNull(metadata.totalDurationTicks), metadata.sampleCount,
+                requireNotNull(outputTrack.width), requireNotNull(outputTrack.height), feeds.associate { it.label to 0L },
+                sharedHeapMedia = retained)
+        }
+            history.lastOrNull()?.let { previous ->
+                require(previous.baseDecodeTimeTicks + previous.durationTicks == newFragments.first().baseDecodeTimeTicks) {
+                    "Clear archive output is not decode-time contiguous"
+                }
+                require(initialization!!.contentEquals(output.initializationSegment)) { "Clear archive initialization changed" }
+            }
+            val evictions = ProtectedOutputHistoryPolicy.evictions(history.map { it.size } + newFragments.map { it.size })
+            nativeClear.publish(produced.nativeEpoch) {
+                checkCurrent()
+                if (initialization == null) initialization = output.initializationSegment.copyOf()
+                geometry = nextGeometry
+                history += newFragments
+                feeds.forEachIndexed { index, feed ->
+                    val stored = sourceHistory.getOrPut(feed.label) { mutableListOf() }
+                    if (independentlyDecodable) { stored.forEach { it.fill(0) }; stored.clear() }
+                    if (transferSource == null) stored += feed.mediaFragments.map { it.copyOf() }
+                    else {
+                        stored.add(feed.mediaFragments.single())
+                        transferSource(index)
+                    }
+                }
+                app.grandvisor.MediaMemoryAccounting.process.record(this,
+                    app.grandvisor.MediaMemoryAccounting.Kind.CLEAR_SOURCE,
+                    sourceHistory.values.sumOf { fragments -> fragments.sumOf { it.size.toLong() } })
+                sequence += newFragments.size
+                repeat(evictions) { history.removeAt(0).zero() }
+                status = "CLEAR_HEVC_CMAF_COMPOSED_NOT_YET_PLAYED; layout=${columns}x${rows}"
+            }
+            published = true
+            if (requested && eligible)
+                reportRoute(requested, if (produced.nativeEpoch != null) "RUST" else "JVM",
+                    if (produced.nativeEpoch != null) "VALIDATED_CLEAR_ROLLING" else nativeClear.decision.reason)
+        } finally {
+            output.initializationSegment.fill(0)
+            if (!published) {
+                try { nativeFragment?.close() }
+                finally { newOwned.forEach { it.close() }; output.mediaFragments.forEach { it.fill(0) } }
+            }
+        }
+    }
+
+    fun outputTiming(): CmafWindowTiming? = CmafWindowTiming.from(history)
+
+    fun hasOutput(): Boolean = initialization != null && history.isNotEmpty()
+
+    fun latestOutputVersion(): Long? = if (hasOutput()) sequence - 1L else null
+
+    fun outputWindow(shareNative: Boolean = false): ProtectedHevcLiveComposition.OutputWindow? = initialization?.let {
+        val init = it.copyOf()
+        val retained = ArrayList<ProtectedHevcLiveComposition.OutputFragment>(history.size)
+        try {
+            history.forEach { fragment -> retained += if (shareNative) fragment.detached() else fragment.legacyDetached() }
+            ProtectedHevcLiveComposition.OutputWindow(init, retained, geometry)
+        } catch (failure: Throwable) {
+            init.fill(0); retained.forEach { fragment -> fragment.zero() }; throw failure
+        }
+    }
+
+    fun reset() {
+        nativeClear.close()
+        initialization?.fill(0); initialization = null; geometry = null
+        history.forEach { it.zero() }; history.clear()
+        sourceHistory.values.forEach { fragments -> fragments.forEach { it.fill(0) } }; sourceHistory.clear()
+        app.grandvisor.MediaMemoryAccounting.process.record(this, app.grandvisor.MediaMemoryAccounting.Kind.CLEAR_SOURCE, 0)
+        sequence = 1L; status = "WAITING_FOR_CLEAR_CMAF"
+    }
+}

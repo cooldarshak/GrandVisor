@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "scope": "AVAILABLE_LOCAL_TESTS_NOT_PHYSICAL_OR_RELEASE",
+  "testedCommit": "65b7c8e90b3d3a04784916d8e8d9bd2517f661c1",
+  "sameCodeGitObjects": {
+    "app": "4827f5eeb545f499f39cfbff36efb850c71747d0",
+    "native/architecture-g": "ee722030e0f44e777d9190ae8e068d2018585eb8",
+    "scripts": "6b20edb45a7a42e1d59965ac20b561b261c9ab4b",
+    "experiments/plan-a21-native-player": "b00d3814fc24f2418fc5d53baa7618d101b1a2dd",
+    ".github/workflows/android-debug-apk.yml": "06f7157ecf5350317fbc8bfe6fd6ff7cc23696db"
+  },
+  "androidJvm": {
+    "classes": 390,
+    "tests": 2049,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "androidInstrumentationSourceCompile": "PASS",
+  "macrobenchmarkDebugAndBenchmarkCompile": "PASS",
+  "appBenchmarkCompile": "PASS",
+  "lint": {
+    "errors": 0,
+    "warnings": 236,
+    "hints": 10
+  },
+  "python": {
+    "tests": 655,
+    "failures": 0,
+    "errors": 0
+  },
+  "nodeReceiver": "PASS",
+  "productionRust": {
+    "tests": 190,
+    "failures": 0,
+    "ordinaryClippy": "PASS_WITH_EXISTING_WARNINGS",
+    "strictClippy": "PREEXISTING_WARNINGS_NOT_CLAIMED_PASS",
+    "ABI": [
+      "arm64-v8a",
+      "armeabi-v7a",
+      "x86",
+      "x86_64"
+    ],
+    "jniExportsPerABI": 144,
+    "sameNativeTreeSince": "a3ad0c03"
+  },
+  "actualHostJNI": {
+    "sessionSelectionLaneMetadata": "PASS",
+    "mapTowerCast": "PASS",
+    "EGLHudPixelsMemoryRetirement": "PASS",
+    "inPlaceUploadScratchCapacityBytes": 192,
+    "priorScratchCapacityBytes": 384,
+    "scope": "SYNTHETIC_HOST_NOT_ANDROID_DISPLAY"
+  },
+  "media3SourceTimelineLease": "ACTUAL_HOST_TRANSFER_NO_SECOND_PREPARE_AND_RETIRE_PASS",
+  "isolatedNativePlayer": {
+    "strictClippy": "PASS",
+    "JavaHostComparisonTests": 2,
+    "nativeABIs": 4,
+    "nativePlayExports": 4,
+    "assembleDebug": "PASS",
+    "signature": "V2_VERIFIED",
+    "internetPermission": false,
+    "localPackage": {
+      "scope": "ISOLATED_SYNTHETIC_VIDEO_ONLY_NOT_RELEASE",
+      "sourceSha": "c01bcc24b9564724c589b7837e5b6619382705bd",
+      "apkSha256": "869eb5111f6efccf8cfddd91907281b2d838724931b6598f4f8306d9fab46813",
+      "fixtures": {
+        "single-feed-motion.mp4": "e09e772e671cbf574800f0a7353db3753c192dfd4a02360a3fd89fcc42d204cf",
+        "synthetic-hevc-50fps.mp4": "0bc9dc8cccc1c889dc63ff255a187bb37fa6abca8d8c92803534b3f33cf6e811"
+      },
+      "physicalPresentation": "UNVERIFIED",
+      "promotion": "NONE"
+    }
+  },
+  "androidExecution": "LOCAL_EMULATOR_AND_PHYSICAL_DEVICE_UNAVAILABLE",
+  "physical": "PENDING",
+  "promotion": "NONE",
+  "ci": "NOT_DISPATCHED_AT_RECEIPT"
+}

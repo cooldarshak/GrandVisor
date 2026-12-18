@@ -1,0 +1,73 @@
+package app.grandvisor
+
+/**
+ * One canonical dependency list for the three separately retained tower
+ * display lists. A change in only one region must not re-record the others.
+ */
+internal data class TowerRegionVisualKeys(
+    val base: Base,
+    val sectors: Sector,
+    val tyre: TyreRegion,
+) {
+    /** The first four groups replay in original painter order on the same
+     * HWUI target: backdrop, identity, telemetry and lap/gap. No extra bitmap. */
+    fun commandGroups(): Array<Any> = arrayOf(
+        listOf(base.retired, base.selected, base.density),
+        listOf(base.name, base.position, base.positionChange, base.teamColor, base.density, base.fontScale),
+        listOf(base.gear, base.speed, base.density, base.fontScale),
+        listOf(base.lastLap, base.bestLap, base.interval, base.leader, base.lastPace, base.bestPace,
+            base.inPit, base.density, base.fontScale),
+        sectors, tyre,
+    )
+
+    /** The retained row can skip reconstructing keys when its immutable text
+     * snapshot is still current and the non-text painter inputs match. */
+    fun matchesStyle(
+        driver: DriverInfo?, state: CardState, currentTyre: Tyre?, highlight: Boolean,
+        density: Float, fontScale: Float,
+    ): Boolean = base.teamColor == driver?.color && base.retired == state.retired &&
+        base.inPit == state.inPit && base.selected == highlight &&
+        base.lastPace == state.lastLap?.pace && base.bestPace == state.bestLap?.pace &&
+        base.density == density && base.fontScale == fontScale &&
+        tyre.compound == currentTyre?.compound && tyre.laps == currentTyre?.laps
+
+    internal data class Base(
+        val name: String, val position: String, val positionChange: Int?,
+        val retired: Boolean, val inPit: Boolean, val selected: Boolean,
+        val teamColor: Int?, val gear: String, val speed: String,
+        val lastLap: String, val bestLap: String, val interval: String,
+        val leader: String, val lastPace: Pace?, val bestPace: Pace?,
+        val density: Float, val fontScale: Float,
+    )
+    internal data class Sector(
+        val cells: List<SectorCell?>, val density: Float, val fontScale: Float,
+    )
+    internal data class TyreRegion(
+        val compound: String?, val laps: Int?, val density: Float, val fontScale: Float,
+    )
+}
+
+internal fun towerRegionVisualKeys(
+    driver: DriverInfo?, state: CardState, prepared: TowerRowText,
+    tyre: Tyre?, highlight: Boolean, density: Float, fontScale: Float,
+): TowerRegionVisualKeys = TowerRegionVisualKeys(
+    base = TowerRegionVisualKeys.Base(
+        name = prepared.name, position = prepared.position,
+        positionChange = prepared.positionChange,
+        retired = state.retired, inPit = state.inPit, selected = highlight,
+        teamColor = driver?.color, gear = prepared.gearText, speed = prepared.speed,
+        lastLap = prepared.lastLap, bestLap = prepared.bestLap,
+        interval = prepared.interval, leader = prepared.leader,
+        lastPace = state.lastLap?.pace, bestPace = state.bestLap?.pace,
+        density = density, fontScale = fontScale,
+    ),
+    sectors = TowerRegionVisualKeys.Sector(
+        // Previous-lap text is used elsewhere, never painted by this row.
+        // A previousTime-only update must not re-record visible mini-sectors.
+        prepared.sectors.map { cell -> if (cell == null || cell.previousTime.isEmpty()) cell else cell.copy(previousTime = "") },
+        density, fontScale,
+    ),
+    tyre = TowerRegionVisualKeys.TyreRegion(
+        tyre?.compound, tyre?.laps, density, fontScale,
+    ),
+)

@@ -1,0 +1,3 @@
+# Plan J mobile guard audit
+Production viewer now preserves old Cast/legacy composition paths when local profile is ineligible, waits for previous candidate owners on re-entry, and admits independent surfaces only after viewer transforms/controls have settled. Requested scope must match data-ready active scope; missing timing cannot appear as OFF success. Diagnostics distinguish protected rolling atlas, archive atlas and single-feed pass-through, actual source dimensions, codec format, decoder count, DRM security, video hold state, display/brightness and network transport.
+This improves source admission and evidence quality; no device results, new build or default change. Raw/combined unsupported routes and full release/instrumentation/physical evidence still pending.

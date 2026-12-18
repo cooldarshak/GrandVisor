@@ -1,0 +1,112 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Pitwall offline browser canvas proof</title>
+<pre id="result">PENDING</pre>
+<script type="module">
+import {attachCastScene,NAMESPACE} from '../web/cast/cast-scene-controller.mjs';
+import {paintTiming,panelBounds,paintTimingPanel} from '../web/cast/timing-receiver.mjs';
+import {OvertakePresentation} from '../web/cast/overtake-receiver.mjs';
+const result=document.querySelector('#result');
+function check(value,label){if(!value)throw Error(label);}
+function canvas(w,h){const c=document.createElement('canvas');c.width=w;c.height=h;return c;}
+function bytes(c){return c.getContext('2d').getImageData(0,0,c.width,c.height).data;}
+function different(a,b){return a.some((v,i)=>Math.abs(v-b[i])>8);}
+function outline(points){const b=new ArrayBuffer(points.length*8),v=new DataView(b);points.forEach(([x,y],i)=>{v.setFloat32(i*8,x,true);v.setFloat32(i*8+4,y,true);});return btoa(String.fromCharCode(...new Uint8Array(b)));}
+try{
+  const scene={version:1,width:640,height:360,atlasWidth:1280,atlasHeight:720,sources:1,
+    atlasColumns:1,sourceCodedWidth:1280,sourceCodedHeight:720,sourceDisplayWidth:1280,sourceDisplayHeight:720,
+    windows:[{id:1,source:0,x:0,y:0,width:640,height:360,z:0}]};
+  const video=new EventTarget();Object.assign(video,{currentTime:1,readyState:4,paused:false,seeking:false,playbackRate:1});
+  let load,custom,mediaInfo,errors=[],messages=[];
+  const manager={setMessageInterceptor:(_,fn)=>load=fn,addEventListener:()=>{},getMediaInformation:()=>mediaInfo};
+  const context={getPlayerManager:()=>manager,addCustomMessageListener:(ns,fn)=>{check(ns===NAMESPACE,'namespace');custom=fn;},
+    sendCustomMessage:(_,sender,message)=>messages.push({sender,...message}),start:()=>{}};
+  const framework={messages:{MessageType:{LOAD:'LOAD'}},events:{EventType:{ERROR:'ERROR'}},system:{MessageType:{JSON:'JSON'}}};
+  const channel=attachCastScene(context,framework,video,()=>{},e=>errors.push(e));
+  const send=data=>custom({senderId:'phone',data});
+  send({type:'timingHello',version:1,nonce:'pixel'});
+  const request={senderId:'phone',media:{contentId:'offline',customData:{pitwallScene:scene,playbackId:'pixel-load',
+    pitwallTiming:{version:1,nonce:'pixel',drawIdentity:true,clockProbe:true}}}};
+  check(load(request)===request,'adopted load request');
+  const geom={kind:'geometry',id:'track',type:'fixture',name:'Square',
+    outline:outline([[0,0],[100,0],[100,100],[0,100]]),drivers:[['1','ONE',-65536,'One','Team','']],
+    corners:[[1,100,0]],sectors:[[1,0,0],[2,100,0],[3,100,100]],finish:true,startLine:.25};
+  const row=['1',1,false,false,0,null,null,[['1.0',2,[1,2,3],''],null,null],'1:00','+0.0','+0.0','S',12,250,7];
+  const circle={reference:90000,ring:[['1',0,.25,0]],lane:[],gaps:{'1':'+0.0'},chosen:'1',ghost:.5,near:null,
+    turn:1,laneStart:.5,laneSweep:.15,corners:[[1,.25]],lap:12,green:3,loss:18000,stops:1,saved:false,toLeader:true,condition:0};
+  const frame={kind:'frame',sequence:1,clockEpoch:0,tableId:1,geometry:'track',position:1000,utc:100000,
+    mapMode:'TRACK',map:[240,20,380,320],tower:[8,20,210,320],density:1,fontScale:1,rotation:0,mapOpacity:1,
+    towerOpacity:1,dot:12,label:14,towerFont:1,towerHeader:0,speedUnit:'km/h',tv:true,onTop:'1',leader:'1',condition:0,
+    circle:null,stop:null,resumption:null,yellow:[],header:['RACE','12/50',-1,'LIVE',['S1','S2','S3']],message:null,cars:[['1',30,0,60,0,0,90,0]]};
+  const packet=(body,epoch=0,id='pixel-load')=>({type:'timing',playbackId:id,epoch,packet:{version:1,playbackId:id,...body}});
+  mediaInfo={contentId:'previous',customData:{playbackId:'old'}};
+  send(packet(geom));check(channel.timingSnapshot(performance.now())===null,'old load must not draw');
+  mediaInfo={contentId:'offline',customData:{playbackId:'pixel-load'}};
+  send(packet(geom));
+  send(packet({kind:'table',id:1,clockEpoch:0,rows:[row],stoppedDrivers:[]}));
+  send(packet(frame));
+  function draw(mode,sequence,extra={}){
+    send(packet({...frame,mapMode:mode,sequence,...extra}));
+    const snapshot=channel.timingSnapshot(performance.now());
+    check(snapshot&&snapshot.frame.sequence===sequence,'snapshot '+mode);
+    const full=canvas(scene.width,scene.height),split=canvas(scene.width,scene.height);
+    const expected=paintTiming(full.getContext('2d'),snapshot,scene,scene.width,scene.height);
+    check(expected&&expected.rows===1,'row proof '+mode);
+    let rows=0,cars=0;
+    for(const kind of ['tower','map']){
+      const bounds=panelBounds(snapshot,scene,kind);if(!bounds)continue;
+      const [x,y,w,h]=bounds,panel=canvas(w,h);
+      const count=paintTimingPanel(panel.getContext('2d'),snapshot,scene,kind,bounds,w,h);
+      check(count!==null,'panel '+kind);
+      if(kind==='tower')rows=count;else cars=count;
+      split.getContext('2d').drawImage(panel,x,y);
+    }
+    check(rows===expected.rows&&cars===expected.cars,'draw counts');
+    const a=bytes(full),b=bytes(split);let mismatch=0,opaque=0;
+    for(let i=0;i<a.length;i+=4){if(a[i+3]>20)opaque++;if([0,1,2,3].some(k=>Math.abs(a[i+k]-b[i+k])>8))mismatch++;}
+    check(opaque>5000,'actual visible pixels '+mode);
+    // Separate canvases differ slightly at antialiased premultiplied edges.
+    // Count differing pixels, not only a nonempty draw or matching row count.
+    check(mismatch<=scene.width*scene.height*.01,'panel/full canvas mismatch '+mode+': '+mismatch);
+    if(mode!=='OFF')check(expected.cars===1,'visible driver '+mode);
+    const x=full.getContext('2d').getImageData(9,100,1,1).data;
+    check(x[0]>150&&x[1]<40&&x[2]<40,'red team stripe '+mode);
+    channel.timingDrawn({...expected,geometry:snapshot.frame.geometry,tableId:snapshot.frame.tableId});
+    check(messages.some(m=>m.type==='timingDrawn'&&m.sequence===sequence),'actual draw acknowledgement '+mode);
+    return a;
+  }
+  const track=draw('TRACK',2),edge=draw('EDGE',3),pit=draw('PIT',4,{circle}),off=draw('OFF',5);
+  check(different(track,edge)&&different(edge,pit)&&different(pit,off),'all modes have distinct pixels');
+  const transparent=draw('TRACK',6,{mapOpacity:.35});
+  check(different(track,transparent),'fractional opacity changes actual pixels');
+  video.currentTime=1.2;const moved=draw('TRACK',7);check(different(track,moved),'actual driver moves');
+  video.paused=true;check(channel.timingSnapshot(performance.now()+3000)!==null,'paused snapshot retained');
+  video.paused=false;check(channel.timingSnapshot(performance.now()+3000)===null,'stale advancing snapshot rejected');
+  send(packet({...frame,sequence:6}));check(channel.timingSnapshot(performance.now()).frame.sequence===7,'replayed frame rejected');
+  send(packet({...frame,sequence:8,dot:999}));check(channel.timingSnapshot(performance.now()).frame.sequence===7,'malformed frame rejected');
+  send(packet({...frame,sequence:8,message:'x'.repeat(40000)}));check(channel.timingSnapshot(performance.now()).frame.sequence===7,'oversized frame rejected');
+  const overtakeWire={version:1,size:100,opacity:90,sound:false,events:[[0,'1','44',1200,187,null,null,0]]};
+  send(packet({...frame,sequence:8,overtakes:overtakeWire}));
+  const overtakeSnapshot=channel.timingSnapshot(performance.now());
+  check(overtakeSnapshot?.frame.sequence===8&&overtakeSnapshot.frame.overtakes?.events[0].gap===187,'valid optional overtake frame');
+  const model=new OvertakePresentation();
+  check(model.update({...overtakeSnapshot.frame.overtakes,events:[]},1100,0,0,true,3).length===0,'empty overtake baseline');
+  check(model.update(overtakeSnapshot.frame.overtakes,1199,100,0,true,3).length===0,'future event not early');
+  check(model.update(overtakeSnapshot.frame.overtakes,1200,101,0,true,3).length===1,'event on receiver playhead');
+  check(model.update(overtakeSnapshot.frame.overtakes,2200,1101,0,true,3).length===0,'one second expiry');
+  send(packet({...frame,sequence:9,overtakes:{...overtakeWire,version:99}}));
+  const invalidOvertake=channel.timingSnapshot(performance.now());
+  check(invalidOvertake?.frame.sequence===9&&invalidOvertake.frame.overtakes===null,'malformed optional event isolated');
+  check(paintTiming(canvas(scene.width,scene.height).getContext('2d'),invalidOvertake,scene,scene.width,scene.height)?.rows===1,'map/tower survives malformed optional event');
+  video.seeking=true;video.dispatchEvent(new Event('seeking'));
+  check(channel.timingSnapshot(performance.now())===null,'seek clears old HUD');
+  video.seeking=false;send(packet({...frame,sequence:10}));check(channel.timingSnapshot(performance.now())===null,'late epoch rejected');
+  send(packet({kind:'table',id:2,clockEpoch:1,rows:[row]},1));
+  send(packet({...frame,sequence:11,clockEpoch:1,tableId:2},1));
+  check(channel.timingSnapshot(performance.now())?.frame.sequence===11,'new seek generation adopted');
+  const next={...request,media:{...request.media,customData:{...request.media.customData,playbackId:'replacement'}}};
+  check(load(next)===next,'replacement requested');check(channel.timingSnapshot(performance.now())===null,'replacement clears HUD');
+  send(packet({...frame,sequence:12}));check(channel.timingSnapshot(performance.now())===null,'old transport cannot paint replacement');
+  result.textContent='PITWALL_BROWSER_CANVAS_PASS';
+}catch(error){result.textContent='PITWALL_BROWSER_CANVAS_FAIL: '+error.stack;}
+</script>

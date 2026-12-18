@@ -1,0 +1,291 @@
+package app.grandvisor
+
+import app.grandvisor.tiled.CmafCaptureLifecycle
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.ensureActive
+
+/** Main-looper playback transitions. Detached capture workers drain before their backing data is reset. */
+internal class PlaybackWorkCoordinator(
+    private val cleanupScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val seekClockNs: () -> Long = System::nanoTime,
+) {
+    internal class CaptureTicket internal constructor()
+    private class Capture(
+        val source: CmafCaptureLifecycle,
+        val previousCleanup: CompletableDeferred<Boolean>?,
+        val afterDrain: () -> Unit,
+    ) {
+        val cleanup = CompletableDeferred<Boolean>()
+        val ticket=CaptureTicket()
+        var job: Job? = null
+        var refreshable = false
+        var refreshing:Capture? = null
+    }
+
+    private var currentCapture: Capture? = null
+    private var latestCleanup: CompletableDeferred<Boolean>? = null
+    val captureJob: Job? get() = currentCapture?.job
+    val capture: CmafCaptureLifecycle? get() = currentCapture?.source
+    private var retryJob: Job? = null
+    val retryPending get()=retryJob?.isActive==true
+    private var seekJob: Job? = null
+    private var pendingSeekCommit: ((Long) -> Unit)? = null
+    private var pendingSeekReady: (() -> Boolean)? = null
+    private var pendingSeekTimeout: (() -> Unit)? = null
+    private var qualityRestartJob: Job? = null
+    private var offerJob: Job? = null
+    val offerMutex = Mutex()
+    private val offerLifecycleMutex = Mutex()
+    var castRestartJob: Job? = null
+        private set
+    val pendingSeek = ControlSeekBatch()
+
+    /** Only an installed rolling archive can refresh its existing MPD while
+     * the next local group prepares. No previous cleanup barrier is skipped
+     * unless the exact running owner itself already passed that barrier. */
+    fun allowRollingRefresh(ticket:CaptureTicket) {
+        currentCapture?.takeIf { it.ticket===ticket && it.refreshing==null }?.refreshable=true
+    }
+
+    fun refreshing(source:CmafCaptureLifecycle):Boolean =
+        currentCapture?.refreshing?.source === source
+
+    private fun stopRefresh(owner:Capture) {
+        val old=owner.refreshing ?: return
+        owner.refreshing=null
+        retireCapture(old)
+    }
+
+    suspend fun drainRollingRefresh(ticket:CaptureTicket) {
+        val owner=currentCapture?.takeIf { it.ticket===ticket }
+            ?: throw kotlinx.coroutines.CancellationException("Rolling capture superseded")
+        if (owner.refreshing==null) return
+        stopRefresh(owner)
+        check(owner.previousCleanup?.await()==true) { "Rolling source retirement failed" }
+        if(currentCapture!==owner) throw kotlinx.coroutines.CancellationException("Rolling transfer superseded")
+    }
+
+    fun prepareCapture(source: CmafCaptureLifecycle, refreshInstalled:Boolean=false,
+                       afterDrain: () -> Unit = {}):CaptureTicket {
+        val old=currentCapture
+        val owner=Capture(source,latestCleanup,afterDrain)
+        // A cancellation completion may synchronously start an even newer
+        // capture. Install the exact successor and its drain chain first.
+        if (refreshInstalled && old != null && old.source !== source &&
+            old.refreshable && old.job?.isActive==true && latestCleanup===old.cleanup)
+            owner.refreshing=old
+        currentCapture=owner
+        latestCleanup=owner.cleanup
+        if (owner.refreshing==null) old?.let(::retireCapture)
+        return owner.ticket
+    }
+    fun ownsCapture(ticket:CaptureTicket)=currentCapture?.ticket===ticket
+
+    fun launchCapture(scope: CoroutineScope,ticket:CaptureTicket,onRetirementFailure: () -> Unit = {},
+                      work: suspend CoroutineScope.() -> Unit):Boolean {
+        val owner=currentCapture?.takeIf{it.ticket===ticket}?:return false
+        check(owner.job == null)
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val retired = owner.refreshing != null || owner.previousCleanup?.await() != false
+                if (currentCapture === owner) {
+                    if (retired) work() else onRetirementFailure()
+                }
+            } finally {
+                stopRefresh(owner)
+                if (currentCapture === owner) currentCapture = null
+            }
+        }
+        owner.job = job
+        job.invokeOnCompletion {
+            // Cancellation before first dispatch skips the coroutine finally.
+            // Do not wait on a predecessor that nobody has stopped.
+            stopRefresh(owner)
+            drain(owner)
+        }
+        if(!job.start()){
+            stopRefresh(owner)
+            if(currentCapture===owner)currentCapture=null
+            return false
+        }
+        return true
+    }
+
+    /** Append an already-revoked exact-owner retirement to the same drain
+     * chain. It survives Activity cancellation; future captures await it. */
+    fun retireDetached(retirement:()->Unit){
+        val previous=latestCleanup
+        val completed=CompletableDeferred<Boolean>()
+        latestCleanup=completed
+        cleanupScope.launch {
+            val prior=previous?.await()!=false
+            val released=runCatching{retirement()}.isSuccess
+            completed.complete(prior&&released)
+        }.invokeOnCompletion{completed.complete(false)}
+    }
+
+    fun cancelCapture() {
+        val old = currentCapture ?: return
+        currentCapture = null
+        retireCapture(old)
+    }
+    private fun retireCapture(old:Capture) {
+        stopRefresh(old)
+        val job = old.job
+        if (job == null) drain(old) else job.cancel()
+    }
+
+    private fun drain(owner: Capture) {
+        cleanupScope.launch {
+            val prior = owner.previousCleanup?.await() != false
+            // Every independent release runs even when another fails. Keep
+            // failure sticky for this process owner; do not start another
+            // capture on a graph whose previous backing may still be leased.
+            val source = runCatching { owner.source.reset() }
+            val extra = runCatching { owner.afterDrain() }
+            owner.cleanup.complete(prior && source.isSuccess && extra.isSuccess)
+        }.invokeOnCompletion { owner.cleanup.complete(false) }
+    }
+
+    fun launchOffer(scope: CoroutineScope, work: suspend CoroutineScope.() -> Unit): Job {
+        val old=offerJob
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                // Cancellation is a request, not proof that the previous offer's IO has drained.
+                offerLifecycleMutex.withLock {
+                    coroutineContext.ensureActive()
+                    if (offerJob === coroutineContext[Job]) work()
+                }
+            } finally { if (offerJob === coroutineContext[Job]) offerJob = null }
+        }
+        // Install the new identity before cancellation can run a reentrant
+        // completion callback. A still newer request may cancel this lazy job.
+        offerJob = job
+        old?.cancel()
+        if(offerJob===job)job.start() else job.cancel()
+        return job
+    }
+
+    fun cancelOffer() {
+        val old = offerJob
+        offerJob = null
+        old?.cancel()
+    }
+
+    fun scheduleRetry(scope: CoroutineScope, delayMs: Long, retry: () -> Unit) {
+        val old=retryJob
+        val job=scope.launch(start=CoroutineStart.LAZY) {
+            delay(delayMs)
+            if(retryJob===coroutineContext[Job]){
+                retryJob=null
+                retry()
+            }
+        }
+        retryJob=job
+        old?.cancel()
+        if(retryJob===job)job.start() else job.cancel()
+    }
+
+    fun cancelRetry() {
+        val old = retryJob
+        retryJob = null
+        old?.cancel()
+    }
+
+    fun coalesceSeek(scope: CoroutineScope, targetMs: Long, canCommit: () -> Boolean = { true },
+                     onTimeout: () -> Unit = {}, commit: (Long) -> Unit) {
+        // The latest target belongs to the latest caller's exact owner. A
+        // replacement during this fixed window must not inherit the first
+        // caller's stale owner guard.
+        pendingSeekCommit = commit
+        pendingSeekReady = canCommit
+        pendingSeekTimeout = onTimeout
+        if (!pendingSeek.offer(targetMs)) return
+        seekJob = scope.launch {
+            delay(ControlSeekBatch.WINDOW_MS)
+            val blockedAt = seekClockNs()
+            while (pendingSeekReady?.invoke() == false) {
+                if (seekClockNs() - blockedAt >= 35_000_000_000L) {
+                    val timeout = pendingSeekTimeout
+                    pendingSeek.clear(); pendingSeekCommit = null; pendingSeekReady = null; pendingSeekTimeout = null
+                    seekJob = null
+                    timeout?.invoke()
+                    return@launch
+                }
+                delay(40L)
+            }
+            val latest = pendingSeek.take()
+            val callback = pendingSeekCommit
+            pendingSeekCommit = null
+            pendingSeekReady = null
+            pendingSeekTimeout = null
+            seekJob = null
+            if (latest != null) callback?.invoke(latest)
+        }
+    }
+
+    /** One pending quality replacement on the main looper. The first request
+     * establishes the short bounded window; subsequent choices replace its
+     * callback without opening another capture or decoder. */
+    private var pendingQualityRestart: (() -> Unit)? = null
+
+    fun coalesceQualityRestart(scope: CoroutineScope, restart: () -> Unit) {
+        pendingQualityRestart = restart
+        if (qualityRestartJob?.isActive == true) return
+        qualityRestartJob = scope.launch(start = CoroutineStart.LAZY) {
+            delay(150L)
+            val latest = pendingQualityRestart
+            pendingQualityRestart = null
+            qualityRestartJob = null
+            latest?.invoke()
+        }
+        qualityRestartJob?.start()
+    }
+
+    fun cancelQualityRestart() {
+        val old = qualityRestartJob
+        qualityRestartJob = null
+        pendingQualityRestart = null
+        old?.cancel()
+    }
+
+    fun scheduleCastRestart(scope: CoroutineScope, restart: () -> Unit) {
+        val old=castRestartJob
+        val job=scope.launch(start=CoroutineStart.LAZY) {
+            delay(1_000)
+            if(castRestartJob===coroutineContext[Job]){
+                castRestartJob=null
+                restart()
+            }
+        }
+        castRestartJob=job
+        old?.cancel()
+        if(castRestartJob===job)job.start() else job.cancel()
+    }
+
+    fun cancelCastRestart() {
+        val old = castRestartJob
+        castRestartJob = null
+        old?.cancel()
+    }
+
+    fun cancelControlSeek() {
+        val old = seekJob
+        seekJob = null
+        pendingSeekCommit = null
+        pendingSeekReady = null
+        pendingSeekTimeout = null
+        pendingSeek.clear()
+        old?.cancel()
+        cancelCastRestart()
+    }
+}

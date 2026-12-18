@@ -1,0 +1,205 @@
+import assert from 'node:assert/strict';
+import {attachCastScene,NAMESPACE,ReceiverDrawGate,ReceiverFrameScheduler} from '../web/cast/cast-scene-controller.mjs';
+import {quads,packTriangles} from '../app/src/main/assets/cast/receiver-model.mjs';
+import {packTriangles as packCafTriangles} from '../web/cast/receiver-model.mjs';
+import {TimingChunks,ReceiverTimingState,paintTimingPanel} from '../web/cast/timing-receiver.mjs';
+import './test_overtake_receiver.mjs';
+const drawGate=new ReceiverDrawGate();
+assert.equal(drawGate.needsDraw(1,1,1280,720),true);
+drawGate.presented(1,1,1280,720);
+for(let i=0;i<600;i++)assert.equal(drawGate.needsDraw(1,1,1280,720),false);
+assert.equal(drawGate.needsDraw(2,1,1280,720),true);
+assert.equal(drawGate.needsDraw(1,2,1280,720),true);
+assert.equal(drawGate.needsDraw(1,1,1920,1080),true);
+drawGate.invalidate();
+assert.equal(drawGate.needsDraw(1,1,1280,720),true);
+// Fake RAF: 600 repeated wakes coalesce, idle has no self-scheduling,
+// explicit paused layout/seek wakes once, and an obsolete callback cannot draw.
+let nextRaf=0,scheduled=new Map(),rendered=0;
+const scheduler=new ReceiverFrameScheduler(cb=>{scheduled.set(++nextRaf,cb);return nextRaf;},id=>scheduled.delete(id),()=>rendered++);
+for(let i=0;i<600;i++)scheduler.request();
+assert.equal(scheduled.size,1);
+function dispatch(){const [id,cb]=scheduled.entries().next().value;scheduled.delete(id);cb();}
+dispatch();assert.equal(rendered,1);assert.equal(scheduled.size,0);
+scheduler.request();dispatch();assert.equal(rendered,2); // explicit paused wake
+scheduler.request();const stale=scheduled.values().next().value;scheduler.cancel();scheduler.request();
+stale();assert.equal(rendered,2);assert.equal(scheduled.size,1);
+dispatch();assert.equal(rendered,3);assert.equal(scheduled.size,0);
+let load,custom,options,accepted,mediaInfo,loads=0,errors=[],messages=[],mediaQueries=0;
+const video={};
+const framework={messages:{MessageType:{LOAD:'LOAD'}},events:{EventType:{ERROR:'ERROR'}},system:{MessageType:{JSON:'JSON'}}};
+const context={getPlayerManager:()=>({setMessageInterceptor:(type,cb)=>{load=cb;},addEventListener:()=>{},getMediaInformation:()=>{mediaQueries++;return mediaInfo;}}),
+  addCustomMessageListener:(ns,cb)=>{assert.equal(ns,NAMESPACE);custom=cb;},
+  sendCustomMessage:(ns,sender,message)=>messages.push(message),start:o=>{options=o;}};
+const channel=attachCastScene(context,framework,video,(s,newLoad)=>{accepted=s;if(newLoad)loads++;},e=>errors.push(e));
+assert.equal(options.mediaElement,video);assert.equal(options.customNamespaces[NAMESPACE],'JSON');
+const scene={version:1,width:1920,height:1080,atlasWidth:2560,atlasHeight:1472,sources:4,
+  atlasColumns:2,sourceCodedWidth:1280,sourceCodedHeight:736,sourceDisplayWidth:1280,sourceDisplayHeight:720,
+  windows:[{id:10,source:2,x:0,y:0,width:1440,height:810,z:0},
+    ...[0,1,3].map((source,i)=>({id:20+i,source,x:1440,y:i*270,width:480,height:270,z:1}))]};
+const request={media:{customData:{pitwallScene:scene}}};assert.equal(load(request),request);
+assert.equal(accepted,scene);
+const q=quads(accepted);assert.equal(q.length,4);
+assert.equal(q[0].positions[0],-1);assert.equal(q[0].positions[2],.5); // main on left
+for(const side of q.slice(1))assert.equal(side.positions[0],.5); // all three in right strip
+assert(q[0].texture[1]<.5); // main camera is source 2, lower atlas row, not source zero
+const triangles=packTriangles(q),cafTriangles=packCafTriangles(q);
+assert.deepEqual(triangles,cafTriangles);
+assert.equal(triangles.count,24);
+for(let i=0;i<q.length;i++)for(const [k,j]of [0,1,2,2,1,3].entries()){
+  assert.equal(triangles.positions[i*12+k*2],Math.fround(q[i].positions[j*2]));
+  assert.equal(triangles.uv[i*12+k*2+1],Math.fround(q[i].texture[j*2+1]));
+}
+
+const moved={...scene,windows:scene.windows.map((w,i)=>i?{...w,z:5-i,x:100*i}:w)};
+custom({data:{type:'scene',scene:moved}});assert.equal(accepted,moved);assert.equal(errors.length,0);
+channel.rendered(4);assert.equal(messages.at(-1).type,'rendering');
+assert.equal(load({media:{customData:{pitwallScene:{...scene,sourceDisplayHeight:540}}}}),null);
+assert.match(errors.at(-1),/720p/);
+assert.equal(load({media:{customData:{pitwallScene:{...scene,windows:scene.windows.slice(1)}}}}),null);
+assert.match(errors.at(-1),/every selected/);
+custom({data:'{bad json'});assert.equal(messages.at(-1).type,'error');
+// A new load must not acknowledge the previous media; obsolete scene updates
+// must not replace the new atlas even if the source count is identical.
+const nextRequest={media:{contentId:'replacement',customData:{pitwallScene:scene,playbackId:'load2'}}};
+assert.equal(load(nextRequest),nextRequest);
+assert.equal(loads,2);
+mediaInfo={contentId:'previous'};
+assert.equal(channel.rendered(4),false);
+custom({data:{type:'scene',playbackId:'load1',scene:moved}});
+assert.equal(accepted,scene);
+custom({data:{type:'scene',playbackId:'load2',scene:moved}});
+assert.equal(accepted,moved);
+mediaInfo={contentId:'replacement',customData:{playbackId:'load1'}};
+assert.equal(channel.rendered(4),false); // same URL, previous generation
+mediaInfo={contentId:'replacement',customData:{playbackId:'load2'}};
+assert.equal(channel.rendered(4),true);
+assert.equal(messages.at(-1).playbackId,'load2');
+const baked={version:1,width:960,height:540,atlasWidth:960,atlasHeight:540,sources:1,
+  atlasColumns:1,sourceCodedWidth:960,sourceCodedHeight:540,sourceDisplayWidth:960,sourceDisplayHeight:540,
+  windows:[{id:0,source:0,x:0,y:0,width:960,height:540,z:0}]};
+const bakedRequest={media:{contentId:'baked',customData:{pitwallBaked:true,pitwallScene:baked,playbackId:'baked3'}}};
+assert.equal(load(bakedRequest),bakedRequest);
+assert.equal(accepted,baked);
+assert.equal(load({media:{customData:{pitwallBaked:true,pitwallScene:scene}}}),null);
+assert.match(errors.at(-1),/one full picture/);
+assert.equal(messages.at(-1).playbackId,''); // rejected legacy LOAD cannot claim active load
+custom({data:{type:'scene',playbackId:'baked3',scene:moved}});
+assert.equal(accepted,baked);
+mediaInfo={contentId:'baked',customData:{playbackId:'baked3'}};
+assert.equal(channel.rendered(1),true);
+assert.equal(messages.at(-1).playbackId,'baked3');
+// Stats belong only to adopted load identity, and are at most one per 5s.
+Object.assign(video,{currentTime:10,readyState:2,paused:false,seeking:false,
+  buffered:{length:2,start:i=>[0,9][i],end:i=>[5,15][i]},
+  getVideoPlaybackQuality:()=>({totalVideoFrames:250,droppedVideoFrames:3})});
+assert.equal(channel.sampleStats(1000),true);
+assert.deepEqual(messages.at(-1),{type:'receiverStats',playbackId:'baked3',seq:1,
+  receiverElapsedMs:1000,positionMs:10000,bufferedAheadMs:5000,readyState:2,
+  paused:0,seeking:0,totalFrames:250,droppedFrames:3});
+assert.equal(channel.sampleStats(5999),false);
+mediaInfo={contentId:'baked',customData:{playbackId:'old'}};
+assert.equal(channel.sampleStats(6000),false);
+const queriesAfterMiss=mediaQueries;
+mediaInfo={contentId:'baked',customData:{playbackId:'baked3'}};
+video.currentTime=7;delete video.getVideoPlaybackQuality;
+for(let now=6001;now<6250;now++)assert.equal(channel.sampleStats(now),false);
+assert.equal(mediaQueries,queriesAfterMiss);
+assert.equal(channel.sampleStats(6250),true);
+assert.equal(messages.at(-1).bufferedAheadMs,0);
+assert.equal(messages.at(-1).totalFrames,-1);
+assert.equal(messages.at(-1).seq,2);
+const statsNext={media:{contentId:'baked',customData:{pitwallBaked:true,pitwallScene:baked,playbackId:'baked4'}}};
+assert.equal(load(statsNext),statsNext);
+assert.equal(channel.sampleStats(11000),false);
+mediaInfo={contentId:'baked',customData:{playbackId:'baked4'}};
+assert.equal(channel.sampleStats(11249),false);
+assert.equal(channel.sampleStats(11250),true);
+assert.equal(messages.at(-1).seq,1);
+// Malformed or sub-floor explicit crops are rejected before a new CAF load
+// replaces the currently adopted scene.
+const badCrop={...scene,sourceRects:Array.from({length:4},()=>({x:0,y:0,width:1280,height:540}))};
+assert.equal(load({media:{customData:{pitwallScene:badCrop}}}),null);
+assert.match(errors.at(-1),/720p/);
+assert.equal(accepted,baked);
+// Real controller transport fixture: capability, adopted load and clock
+// reply are tied to the negotiating sender and current media.
+custom({senderId:'phone',data:{type:'timingHello',version:1,nonce:'probe'}});
+assert.equal(messages.at(-1).clockProbe,true);
+assert.equal(messages.at(-1).drawIdentity,true);
+assert.equal(messages.at(-1).overtakeEvents,true);
+const timingRequest={senderId:'phone',media:{contentId:'timed',customData:{
+  playbackId:'timed1',pitwallScene:scene,pitwallTiming:{version:1,nonce:'probe',clockProbe:true,drawIdentity:true}}}};
+assert.equal(load(timingRequest),timingRequest);
+mediaInfo={contentId:'timed',customData:{playbackId:'timed1'}};
+Object.assign(video,{currentTime:12.345,playbackRate:1.5,readyState:4,paused:false,seeking:false});
+const probe={type:'clockProbe',kind:'clockProbe',playbackId:'timed1',clockEpoch:0,probeSequence:1};
+let before=messages.length;
+custom({senderId:'other',data:probe});assert.equal(messages.length,before);
+custom({senderId:'phone',data:{...probe,probeSequence:1.5}});assert.equal(messages.length,before);
+custom({senderId:'phone',data:probe});
+assert.deepEqual(messages.at(-1),{type:'clockReply',kind:'clockReply',playbackId:'timed1',clockEpoch:0,
+  probeSequence:1,positionMs:12345,running:true,speed:1.5});
+video.seeking=true;before=messages.length;
+custom({senderId:'phone',data:probe});assert.equal(messages.length,before);
+// Saturate the actual transport with replayed, malformed and stale probes.
+video.seeking=false;
+before=messages.length;
+for(let i=0;i<600;i++)custom({senderId:'phone',data:probe});
+assert.equal(messages.length,before);
+const second={...probe,probeSequence:2};
+video.currentTime=NaN;
+custom({senderId:'phone',data:second});
+assert.equal(messages.length,before);
+video.currentTime=13;
+custom({senderId:'phone',data:second});
+assert.equal(messages.length,before+1);
+assert.equal(messages.at(-1).positionMs,13000);
+const nextEpoch={...probe,clockEpoch:1,probeSequence:1};
+custom({senderId:'phone',data:nextEpoch});
+assert.equal(messages.length,before+2);
+custom({senderId:'phone',data:{...second,probeSequence:999}});
+assert.equal(messages.length,before+2);
+mediaInfo={contentId:'timed',customData:{playbackId:'previous'}};
+custom({senderId:'phone',data:{...nextEpoch,probeSequence:2}});
+assert.equal(messages.length,before+2);
+mediaInfo={contentId:'timed',customData:{playbackId:'timed1'}};
+custom({senderId:'phone',data:{...nextEpoch,probeSequence:2}});
+assert.equal(messages.length,before+3);
+// Chunk bytes from different clock epochs cannot be assembled as one message.
+const assembly=new TimingChunks();
+const payload=Buffer.from(JSON.stringify({kind:'geometry',id:'fixture'}));
+const cut=8;
+const piece=(i,data)=>({kind:'chunk',id:'same',index:i,count:2,data:data.toString('base64')});
+assert.equal(assembly.accept(piece(0,payload.subarray(0,cut)),0,1),null);
+assert.throws(()=>assembly.accept(piece(1,payload.subarray(cut)),1,2));
+assembly.clear();
+assert.equal(assembly.accept(piece(0,payload.subarray(0,cut)),2,2),null);
+assert.deepEqual(assembly.accept(piece(1,payload.subarray(cut)),3,2),{kind:'geometry',id:'fixture'});
+mediaInfo={contentId:'timed',customData:{playbackId:'previous'}};
+assert.equal(channel.isAdopted(),false);
+mediaInfo={contentId:'timed',customData:{playbackId:'timed1'}};
+assert.equal(channel.isAdopted(),true);
+console.log('CAST_LAYOUT_RECEIVER_PASS: CAF load, main+three, source order, live geometry, quality floor, baked picture and load identity');
+
+// Classification packets may arrive in prior driver order. The validated
+// receiver table is rank ordered and the actual Canvas painter starts at P1.
+{
+  const state=new ReceiverTimingState();
+  state.begin('rank','phone');
+  const bytes=Buffer.alloc(32);
+  for(const [i,v] of [0,0,100,0,100,100,0,100].entries())bytes.writeFloatLE(v,i*4);
+  const accept=p=>state.accept({playbackId:'rank',epoch:0,packet:{...p,version:1,playbackId:'rank'}},'phone',0);
+  assert(accept({kind:'geometry',id:'g',type:'Qualifying',name:'Qualifying',outline:bytes.toString('base64'),drivers:[['81','PIA',-1,'','',''],['1','VER',-1,'','',''],['6','HAD',-1,'','','']],corners:[],sectors:[],finish:true}));
+  const row=(n,pos)=>[n,pos,false,false,null,null,null,[null,null,null],null,null,null,null,0,null,null];
+  for(const [i,order] of [['81','1','6'],['1','81','6'],['6','1','81']].entries()){
+    assert(accept({kind:'table',id:i+1,clockEpoch:0,rows:['81','1','6'].map(n=>row(n,order.indexOf(n)+1)),stoppedDrivers:[]}));
+    assert(accept({kind:'frame',sequence:i+1,clockEpoch:0,tableId:i+1,geometry:'g',position:1000,utc:1000,mapMode:'OFF',map:null,tower:[0,0,379,100],density:1,fontScale:1,rotation:0,mapOpacity:1,towerOpacity:1,dot:3,label:8,towerFont:1,towerHeader:0,speedUnit:'km/h',tv:true,onTop:null,leader:order[0],condition:0,circle:null,stop:null,resumption:null,yellow:[],header:['QUALIFYING','TRACK CLEAR',-1,'Q1',[]],message:null,cars:[]}));
+    const snap=state.snapshot(0,1000,true);
+    assert.deepEqual(snap.table.rows.map(r=>r[0]),order);
+    const labels=[];
+    const ctx={setTransform(){},clearRect(){},save(){},restore(){},beginPath(){},rect(){},clip(){},fillRect(){},fillText(v){labels.push(v)}};
+    paintTimingPanel(ctx,snap,{width:379,height:100},'tower',[0,0,379,100],379,100);
+    assert.equal(labels.find(v=>/^1 /.test(v)).trim(),'1 '+({81:'PIA',1:'VER',6:'HAD'})[order[0]]);
+  }
+}

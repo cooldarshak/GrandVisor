@@ -1,0 +1,13 @@
+{
+  "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+  "version": "4.5 (Compatibility Profile) Mesa 25.0.7-2",
+  "egl": "1.5",
+  "scope": "software Mesa; real GL objects, not Android GPU or hardware buffers",
+  "baseline_mib": 131.3173828125,
+  "three_textures_mib": 155.2470703125,
+  "shared_context_mib": 163.8369140625,
+  "duplicate_textures_mib": 187.5869140625,
+  "duplicate_retired_mib": 163.9189453125,
+  "all_textures_retired_mib": 140.1767578125,
+  "egl_retired_mib": 140.083984375
+}

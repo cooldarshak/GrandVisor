@@ -1,0 +1,171 @@
+package app.grandvisor
+
+import androidx.media3.common.C
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34, 36])
+class DeferredFeedPlayerTest {
+    private fun descriptor() = FeedPlayer(RuntimeEnvironment.getApplication(),
+        PlayInfo("https://127.0.0.1:1/unused.mpd", null, "DASH"),
+        "", "", "Pitwall-test", false, false, "en", startWithVideo = false,
+        deferClearOrdinaryPrepare = true, descriptorOnly = true)
+
+    @Test fun parkedDescriptorDoesNotAllocateAndReleaseIsTerminal() {
+        val feed = descriptor()
+        assertTrue(feed.isDescriptorOnly)
+        assertNull(feed.playerOrNull)
+        feed.setAudible(false)
+        feed.setProtectedCompositionVideoRole(false, 1, 1)
+        feed.setBaseSpeed(1.25f)
+        feed.refresh()
+        feed.suspendForArchiveComposition()
+        assertTrue(feed.isParkedArchiveProgramme)
+        assertTrue(feed.deferredClearOrdinarySource)
+        assertNull(feed.playerOrNull)
+        feed.release()
+        feed.release()
+        assertNull(feed.playerOrNull)
+        assertFalse(feed.isDescriptorOnly)
+    }
+
+    @Test fun diagnosticsNeverMaterializeOrDereferenceDescriptor() {
+        val feed=descriptor()
+        try {
+            feed.logPlaybackSample()
+            assertUnmaterializedDiagnostics(feed, "DESCRIPTOR_ONLY")
+            assertTrue(feed.isDescriptorOnly)
+            assertNull(feed.playerOrNull)
+        }finally{feed.release()}
+        feed.logPlaybackSample()
+        assertUnmaterializedDiagnostics(feed, "RETIRED")
+        assertNull(feed.playerOrNull)
+    }
+
+    @Test fun legacyPlanJAdmissionDoesNotInspectAnAbsentPlayer() {
+        val feed=descriptor()
+        try {
+            val tile=Tile(7,123L,Channel("Onboard",42),feed)
+            assertFalse(PlanJAutoBenchmark.hasLiveMaterializedPlayer(listOf(tile)))
+            assertTrue(feed.isDescriptorOnly)
+            assertNull(feed.playerOrNull)
+        } finally { feed.release() }
+    }
+
+    @Test fun planJDescriptorEvidenceKeepsSourceAndGeometryButNoFabricatedPlayer() {
+        val feed=descriptor()
+        try {
+            val tile=Tile(7,123L,Channel("Onboard",42),feed).apply{
+                x=100f;y=20f;w=320f;h=180f
+                protectedCompositionHidden=true
+            }
+            val row=PlanJPlaybackEvidence.feedRow(3,tile,VideoQuality.P720,1280 to 720)
+            assertTrue(row.getBoolean("descriptorOnly"))
+            assertEquals(3,row.getInt("index"))
+            assertEquals(123L,row.getLong("contentId"))
+            assertEquals(42,row.getInt("channelId"))
+            assertEquals(System.identityHashCode(feed),row.getInt("feedOwner"))
+            assertEquals(VideoQuality.P720.name,row.getString("requested"))
+            assertEquals(1280,row.getInt("actualWidth"))
+            assertEquals(720,row.getInt("actualHeight"))
+            assertTrue(row.getBoolean("hidden"))
+            assertEquals(320.0,row.getJSONArray("geometry").getDouble(2),0.0)
+            assertEquals(0,row.getInt("activeDecoders"))
+            for(key in listOf("playerOwner","counterOwner","codedWidth","codedHeight","codedFps",
+                "codedBitrate","playing","state","bufferedDurationMs","rendered","skipped","dropped")) {
+                assertTrue("Missing null evidence for $key",row.has(key)&&row.isNull(key))
+            }
+            assertNull(feed.playerOrNull)
+            // The same row helper must also retain real Media3 owner/state
+            // evidence after demand, without confusing it with the descriptor.
+            feed.materializeDeferredSource(500L,false,false)
+            val player=requireNotNull(feed.playerOrNull)
+            val materialized=PlanJPlaybackEvidence.feedRow(3,tile,VideoQuality.P720,null)
+            assertFalse(materialized.getBoolean("descriptorOnly"))
+            assertEquals(System.identityHashCode(player),materialized.getInt("playerOwner"))
+            assertEquals(player.isPlaying,materialized.getBoolean("playing"))
+            assertEquals(player.playbackState,materialized.getInt("state"))
+            assertEquals(player.totalBufferedDuration,materialized.getLong("bufferedDurationMs"))
+            assertTrue(materialized.isNull("actualWidth"))
+        }finally{feed.release()}
+    }
+
+    private fun assertUnmaterializedDiagnostics(feed: FeedPlayer, scope: String) {
+        feed.refresh()
+        assertNull(feed.wallClockMs())
+        assertNull(feed.windowStartMs())
+        assertFalse(feed.participatesInClockSync)
+        assertEquals(0, feed.renderedVideoFrames)
+        assertTrue(feed.compositionPlaybackEvidence().contains("scope=$scope"))
+        val programme = feed.planSProgrammeEvidence("English", false, false)
+        assertEquals(scope, programme.getString("scope"))
+        assertEquals("UNVERIFIED", programme.getString("verdict"))
+    }
+
+    @Test fun deferredSettingsAreAppliedWhenMaterialized() {
+        val feed = descriptor()
+        try {
+            feed.setCaptions(true, "fr")
+            feed.setVideoQuality(VideoQuality.P720)
+            feed.setBaseSpeed(1.25f)
+            assertNull(feed.playerOrNull)
+            feed.materializeDeferredSource(500L, playWhenReady = false, enableVideo = false)
+            val player = requireNotNull(feed.playerOrNull)
+            assertEquals(listOf("fr"), player.trackSelectionParameters.preferredTextLanguages)
+            assertFalse(C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes)
+            assertEquals(720, player.trackSelectionParameters.maxVideoHeight)
+            assertEquals(1.25f, player.playbackParameters.speed, 0f)
+        } finally { feed.release() }
+    }
+
+    @Test fun descriptorProgrammeWarmKeepsEveryTrackDisabledUntilHandoff() {
+        val feed=descriptor()
+        try {
+            feed.setAudible(true)
+            feed.setCaptions(true,"fr")
+            feed.setBaseSpeed(1.25f)
+            assertNull(feed.playerOrNull)
+            feed.warmParkedArchiveProgramme(500L)
+            val player=requireNotNull(feed.playerOrNull)
+            assertEquals(1,player.mediaItemCount)
+            assertFalse(player.playWhenReady)
+            assertEquals(0f,player.volume,0f)
+            for(type in listOf(C.TRACK_TYPE_VIDEO,C.TRACK_TYPE_AUDIO,C.TRACK_TYPE_TEXT))
+                assertTrue(type in player.trackSelectionParameters.disabledTrackTypes)
+            assertEquals(1.25f,player.playbackParameters.speed,0f)
+            // Mirror the admitted rolling handoff: apply audible owner and caption
+            // preference after the old scene has relinquished ownership.
+            feed.setAudible(true)
+            feed.setCaptions(true,"fr")
+            assertFalse(C.TRACK_TYPE_AUDIO in player.trackSelectionParameters.disabledTrackTypes)
+            assertFalse(C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes)
+            assertTrue(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
+            assertEquals(listOf("fr"),player.trackSelectionParameters.preferredTextLanguages)
+            assertEquals(1f,player.volume,0f)
+        }finally{feed.release()}
+    }
+
+    @Test fun explicitFallbackMaterializesOnceWithTracksDisabled() {
+        val feed = descriptor()
+        try {
+            feed.materializeDeferredSource(500L, playWhenReady = false, enableVideo = false)
+            val player = requireNotNull(feed.playerOrNull)
+            assertFalse(feed.isDescriptorOnly)
+            assertFalse(feed.deferredClearOrdinarySource)
+            assertEquals(1, player.mediaItemCount)
+            assertFalse(player.playWhenReady)
+            assertTrue(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
+            assertTrue(C.TRACK_TYPE_AUDIO in player.trackSelectionParameters.disabledTrackTypes)
+            assertThrows(IllegalStateException::class.java) {
+                feed.materializeDeferredSource(500L, false, false)
+            }
+            assertSame(player, feed.playerOrNull)
+        } finally { feed.release() }
+        assertUnmaterializedDiagnostics(feed, "RETIRED")
+    }
+}

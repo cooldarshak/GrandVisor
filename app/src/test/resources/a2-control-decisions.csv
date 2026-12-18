@@ -1,0 +1,24 @@
+# kind,previous,target,flagA,flagB,decision
+quality,2,2,false,false,NO_CHANGE
+quality,2,2,true,false,APPLY
+quality,2,3,false,false,APPLY
+audio,true,false,false,false,APPLY
+audio,false,false,false,false,STALE
+speed,1.0,1.0,false,false,NO_CHANGE
+speed,1.0,1.0,true,false,APPLY
+speed,1.0,1.0,false,true,APPLY
+speed,1.0,1.5,false,false,APPLY
+speed,1.0,NaN,false,false,INVALID
+speed,1.0,0.0,false,false,INVALID
+speed,1.0,-1.0,false,false,INVALID
+decoder,true,true,false,false,NO_CHANGE
+decoder,true,false,false,false,APPLY
+decoder,true,true,true,false,APPLY
+decoder,true,true,false,true,APPLY
+decoder,false,true,false,false,APPLY
+audio,true,true,false,false,NO_CHANGE
+audio,false,true,false,false,STALE
+cast,true,false,false,false,NO_CHANGE
+cast,true,true,false,false,APPLY
+cast,false,false,true,false,NO_CHANGE
+cast,false,false,false,false,APPLY

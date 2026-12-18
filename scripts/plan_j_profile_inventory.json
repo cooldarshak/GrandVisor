@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "registryVersion": 1,
+  "phone": ["J-MOB-00", "J-MOB-01", "J-MOB-02", "J-MOB-03", "J-MOB-04", "J-MOB-05", "J-MOB-06"],
+  "tv": ["J-MOB-00", "J-MOB-01", "J-MOB-03", "J-TV-03", "J-MOB-04", "J-TV-05", "J-MOB-02", "J-MOB-05", "J-MOB-06"]
+}

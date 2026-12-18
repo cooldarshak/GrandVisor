@@ -1,0 +1,317 @@
+package app.grandvisor.tiled
+
+import java.io.IOException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** Preparation never owns the running decoder. Each successive unclaimed
+ * boundary gets an independent, bounded chance to obtain an exact lease. */
+internal object ArchiveCameraChange {
+    // Camera switching only. A deliberately disabled track is never proof
+    // of an advancing audio sink for continuity or qualification.
+    fun programmeReady(decoders: Int, userMuted: Boolean, trackEnabled: Boolean, volume: Float): Boolean =
+        decoders == 1 || (decoders == 0 && userMuted && !trackEnabled && volume == 0f)
+
+    /** A removal may prepare against the installed atlas only when the
+     * programme survives or an aligned, independently playable successor
+     * has been identified. A video-only host cannot supply its own audio. */
+    fun rollingSurvivors(installed:List<Int>, retiring:Set<Int>, host:Int?, programme:Int?,
+                         successor:Int?=null):List<Int>? {
+        if (installed.size !in 3..8 || installed.distinct().size != installed.size ||
+            host == null || programme == null || host == programme || host !in installed ||
+            programme !in installed || !installed.containsAll(retiring)) return null
+        if (programme in retiring) {
+            if (successor == null || successor == host || successor in retiring || successor !in installed) return null
+        } else if (host !in retiring || successor != null) return null
+        return installed.filterNot(retiring::contains).takeIf { it.size >= 2 }
+    }
+
+    fun sameProgrammeWindow(previousStart:Long?,nextStart:Long?,position:Long,duration:Long):Boolean =
+        previousStart != null && previousStart > 0 && nextStart == previousStart &&
+            position >= 0 && position < duration
+
+    enum class Block(val detail: String) {
+        ROUTE("This playback mode cannot switch cameras in place"),
+        OWNER("The active playback session changed"),
+        AUDIO("The programme audio track changed"),
+        CAPTIONS("The caption track changed"),
+        CLOCK("The cameras have different replay timing"),
+        FORMAT("The camera formats do not match"),
+        CAPACITY("This layout exceeds the current decoder configuration"),
+        SELECTION("The programme or selected cameras changed"),
+        BOUNDARY("No future independent camera group is available"),
+        PROVIDER("The next camera group could not be read"),
+        LEASE("The next camera group was not retained"),
+        DEADLINE("The next camera group arrived too late"),
+        QUEUE("The decoder already queued the camera change"),
+        SUBMISSION("The decoder did not confirm the camera change")
+    }
+
+    private const val MAX_OUTPUT_MS = 18_000L
+    private const val OUTPUT_MARGIN_MS = 2_000L
+
+    /** Slow playback can put the next admissible boundary over eight seconds
+     * away. Wait for the actual media distance, with a bounded output margin. */
+    fun outputBudgetMs(startUs: Long, nowMs: Long, speed: Float): Long {
+        require(speed.isFinite() && speed > 0 && startUs >= 0 && nowMs >= 0)
+        val mediaMs = (startUs / 1000 - nowMs).coerceAtLeast(0L)
+        return (mediaMs / speed.toDouble() + OUTPUT_MARGIN_MS).toLong().coerceIn(8_000,MAX_OUTPUT_MS)
+    }
+
+    /** A retry may target a later IDR than the first output deadline.
+     * Never let a loader claim a group which cannot reach the renderer in
+     * time. Both attempts share one cap, below awaitPublication's 19 s. */
+    fun outputLimitMs(startedMs: Long): Long {
+        require(startedMs in 0..Long.MAX_VALUE - MAX_OUTPUT_MS)
+        return startedMs + MAX_OUTPUT_MS
+    }
+
+    fun submissionDeadlineMs(startedMs: Long, nowMs: Long, startUs: Long,
+                             positionMs: Long, speed: Float): Long? {
+        if (nowMs < startedMs || positionMs < 0 || startUs < 0 ||
+            !speed.isFinite() || speed <= 0f) return null
+        val remaining = outputLimitMs(startedMs) - nowMs
+        if (remaining <= OUTPUT_MARGIN_MS || positionMs > startUs / 1000L) return null
+        val aheadUs = startUs - positionMs * 1000L
+        if (aheadUs <= 0L) return null
+        val travel = kotlin.math.ceil(aheadUs / (1000.0 * speed))
+        if (travel > remaining - OUTPUT_MARGIN_MS) return null
+        val needed = maxOf(outputBudgetMs(startUs, positionMs, speed), travel.toLong() + OUTPUT_MARGIN_MS)
+        return nowMs + minOf(remaining, needed)
+    }
+
+    // The previous camera operation may have already transferred ownership
+    // to Media3. A later picker operation may prepare offers concurrently but
+    // must never cancel that graph between arming and scene publication.
+    suspend fun awaitPublication(
+        publication: kotlinx.coroutines.Deferred<Unit>?,
+        stillCurrent: () -> Boolean,
+        timeoutMs: Long = 19_000L,
+    ): Boolean {
+        if (!stillCurrent()) return false
+        if (publication == null) return true
+        return withTimeoutOrNull(timeoutMs) {
+            publication.await()
+            stillCurrent()
+        } == true
+    }
+
+    /** Rolling and cold transfers do not have a splice publication. Wait
+     * only for the captured owner to retire both gates. A later producer
+     * cannot inherit the old selection or its release permission. */
+    suspend fun awaitTransfer(owner: Any, current: () -> Boolean, handoff: () -> Any?,
+                              release: () -> Any?, timeoutMs: Long = 19_000L): Boolean =
+        awaitDecoderReceipt(current = {
+            current() && handoff()?.let { it === owner } != false &&
+                release()?.let { it === owner } != false
+        }, ready = { handoff() == null && release() == null }, timeoutMs = timeoutMs)
+
+    /** A rolling release can finish before its first visible frame.
+     * A paused player can still present a picture, so do not require isPlaying. */
+    suspend fun awaitInstalledPicture(current: () -> Boolean, firstFrame: () -> Boolean,
+                                      filling: () -> Boolean, decoders: () -> Int,
+                                      timeoutMs: Long = 15_000L): Boolean =
+        awaitDecoderReceipt(current = { current() && decoders() <= 1 },
+            ready = { !filling() && decoders() == 1 && firstFrame() }, timeoutMs = timeoutMs)
+
+    // EGL and player callbacks use different queues. A submitted frame
+    // cannot authorize publication until the current player has caught up.
+    suspend fun awaitDecoderReceipt(current: () -> Boolean, ready: () -> Boolean,
+                                    timeoutMs: Long = 500L): Boolean {
+        if (!current()) return false
+        if (ready()) return true
+        return withTimeoutOrNull(timeoutMs) {
+            while (true) {
+                kotlinx.coroutines.delay(16L)
+                if (!current()) return@withTimeoutOrNull false
+                if (ready()) break
+            }
+            true
+        } == true
+    }
+
+    const val QUEUE_LEAD_MS = 350L
+    const val MAX_PREPARATIONS = 2
+    private const val MIN_ADAPTIVE_PREPARATION_MS = 3_000L
+    private const val MAX_LOOKAHEAD_PREPARATION_MS = 10_000L
+    private const val ADJACENT_RETRY_RUNWAY_MS = 2_000L
+
+    /** A rearm is still part of the original overall output cap. Reserve time
+     * for the decoder queue and never refetch a discarded group. */
+    fun rearmBudgetMs(deadlineMs: Long, nowMs: Long): Long {
+        if (nowMs < 0 || deadlineMs <= nowMs) return 0
+        return (deadlineMs - nowMs - QUEUE_LEAD_MS).coerceIn(0L,6_000L)
+    }
+
+    fun queueLeadUs(speed: Float): Long {
+        require(speed.isFinite() && speed > 0)
+        // Lead is wall time. A fixed 350 ms of media at quarter speed
+        // would skip a usable IDR up to 1.4 seconds before it plays.
+        return kotlin.math.ceil(QUEUE_LEAD_MS * 1000.0 * speed).toLong()
+    }
+
+    /** Recheck at arming, after the suspending fragment preparation has returned.
+     * An already queued fixed-format group only needs to remain in the future. */
+    fun canArmAt(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float): Boolean {
+        if (positionMs < 0 || !speed.isFinite() || speed <= 0f) return false
+        val positionUs = ArchiveTimelineSearch.msToUs(positionMs)
+        val leadUs = if (spec.adaptive) queueLeadUs(speed) else 0L
+        return spec.startUs > positionUs && spec.startUs - positionUs > leadUs
+    }
+
+    fun preparationMs(durationUs: Long, speed: Float): Long {
+        require(speed.isFinite() && speed > 0 && durationUs > 0)
+        return (durationUs / (speed.toDouble() * 1000)).toLong().coerceIn(MIN_ADAPTIVE_PREPARATION_MS, 6_000L)
+    }
+
+    private fun timeToBoundaryMs(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float): Double =
+        (spec.startUs - ArchiveTimelineSearch.msToUs(positionMs)) / (1000.0 * speed)
+
+    private fun startupRunwayMs(spec: ArchiveVideoSplice.Spec<*>, speed: Float, targetMs: Long): Double =
+        minOf(targetMs.toDouble(), ((spec.endUs - spec.startUs) / (1000.0 * speed) - QUEUE_LEAD_MS).coerceAtLeast(0.0))
+
+    /** The first group can finish after the admissible point has passed.
+     * Never repeat a failed group or transfer a stale lease to the renderer. */
+    suspend fun <T : Any> prepare(
+        next: suspend (minimumGroup: Int) -> ArchiveVideoSplice.Spec<T>?,
+        speed: Float,
+        current: () -> Unit,
+        load: suspend (ArchiveVideoSplice.Spec<T>) -> Boolean,
+        discardedGroup: Int? = null,
+        initialGroup: Int = 0,
+        positionMs: (() -> Long)? = null,
+        startupMediaPreparation: Boolean = false,
+        inputsReady: (Int) -> Boolean = { false },
+        shortPairProbe: Boolean = false,
+        laterCutQueued: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
+        report: (String, Int, Long) -> Unit,
+    ): ArchiveVideoSplice.Spec<T>? {
+        current()
+        var minimum = maxOf(initialGroup, discardedGroup?.plus(1) ?: 0)
+        var target = next(minimum) ?: return null
+        if (discardedGroup != null && target.group <= discardedGroup) {
+            report("BOUNDARY_MOVED",target.group,0L)
+            return null
+        }
+        suspend fun laterBoundary(spec: ArchiveVideoSplice.Spec<T>): ArchiveVideoSplice.Spec<T>? {
+            val later = next(spec.group + 1) ?: return null
+            val position = positionMs?.invoke() ?: return null
+            return later.takeIf { it.group > spec.group &&
+                timeToBoundaryMs(it, position, speed) <= MAX_OUTPUT_MS - OUTPUT_MARGIN_MS }
+        }
+        var lookedAhead = false
+        // Startup needs a complete independent group. The final handoff may
+        // use an already cached group, so it still tries the nearest boundary.
+        if (startupMediaPreparation && target.adaptive && !target.internalCut && positionMs != null &&
+            timeToBoundaryMs(target, positionMs(), speed) - QUEUE_LEAD_MS <
+                startupRunwayMs(target, speed, if (shortPairProbe) 1_500L else MIN_ADAPTIVE_PREPARATION_MS) &&
+            !laterCutQueued(target) && !inputsReady(target.group)) {
+            laterBoundary(target)?.let { later ->
+                target = later
+                minimum = later.group
+                lookedAhead = true
+            }
+        }
+        // A live clock can advance past the retry while the candidate is still
+        // loading. Allow one forward move inside AppState's original timeout.
+        // Without a clock there is no proof of progress, so retain one attempt.
+        val attempts = if (discardedGroup == null || positionMs != null) MAX_PREPARATIONS else 1
+        repeat(attempts) { attempt ->
+            val spec = target
+            val baseBudget = if (spec.adaptive) preparationMs(spec.endUs - spec.startUs, speed) else 2_500L
+            val budget = if (lookedAhead && positionMs != null)
+                (timeToBoundaryMs(spec, positionMs(), speed) - QUEUE_LEAD_MS).toLong()
+                    .coerceIn(baseBudget, MAX_LOOKAHEAD_PREPARATION_MS)
+            else baseBudget
+            val loaded = withTimeoutOrNull(budget) {
+                if (!spec.adaptive) load(spec)
+                else loadWhileAdmissible(spec, {
+                    val observed = next(minimum)
+                    // Before the replacement is indexed, next() cannot prove an
+                    // internal cut. Keep its producer alive only while the queue
+                    // has a future cut. The post-load next() must verify BOTH.
+                    if (observed?.group != spec.group && laterCutQueued(spec)) spec else observed
+                }, current, load)
+            }
+            current()
+            val remaining = next(minimum)
+            val outcome = when {
+                remaining == null -> "END_OF_TIMELINE"
+                remaining.group != spec.group -> "BOUNDARY_MOVED"
+                loaded == null -> "TIMEOUT"
+                !loaded -> "LEASE_MISSING"
+                else -> "READY"
+            }
+            report(outcome, spec.group, budget)
+            if (remaining == null) return null
+            if (loaded == true && remaining.group == spec.group) return remaining
+            if (attempt + 1 == attempts || !spec.adaptive || loaded == false) return null
+            if (remaining.group < spec.group) return null
+            if (remaining.group == spec.group) {
+                // The startup read timed out before the playhead reached its
+                // group. Move forward once rather than retrying the same read.
+                if (!startupMediaPreparation) return null
+                target = laterBoundary(spec) ?: return null
+                minimum = target.group
+                lookedAhead = true
+            } else {
+                target = remaining
+                if (positionMs != null) {
+                    val runway = timeToBoundaryMs(remaining, positionMs(), speed) - QUEUE_LEAD_MS
+                    val required = if (startupMediaPreparation)
+                        startupRunwayMs(remaining, speed, preparationMs(remaining.endUs - remaining.startUs, speed))
+                    else ADJACENT_RETRY_RUNWAY_MS.toDouble()
+                    if (!remaining.internalCut && runway < required && !laterCutQueued(remaining)) laterBoundary(remaining)?.let { later ->
+                        target = later
+                        minimum = later.group
+                        lookedAhead = true
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private suspend fun <T : Any> loadWhileAdmissible(spec: ArchiveVideoSplice.Spec<T>,
+        next: suspend () -> ArchiveVideoSplice.Spec<T>?, current: () -> Unit,
+        load: suspend (ArchiveVideoSplice.Spec<T>) -> Boolean): Boolean? = coroutineScope {
+        // Start separately even when preparation already runs on the I/O
+        // dispatcher. The clock watcher must run while the producer reads.
+        val work = async {
+            try {
+                load(spec)
+            } catch (failure: IOException) {
+                // Interrupted readers may translate cancellation into an I/O error.
+                ensureActive()
+                throw failure
+            }
+        }
+        while (!work.isCompleted) {
+            val ready = withTimeoutOrNull(50L) { work.await() }
+            if (ready != null) return@coroutineScope ready
+            current()
+            if (next()?.group != spec.group) {
+                // Cancel the producer before admitting the next group. The
+                // same source must never have two competing candidate reads.
+                work.cancelAndJoin()
+                return@coroutineScope null
+            }
+        }
+        work.await()
+    }
+
+    /** A global 1080p preference can exceed the HEVC picture envelope from
+     * five sources onward. Keep every explicit feed at its selected height.
+     * Only reduce inherited values on this local composition, never in prefs. */
+    fun localHeights(requested: Map<String, Int>, pinned: Set<String>): Map<String, Int> {
+        // Four 1080p pictures already fill a 2×2 coded atlas. Even a
+        // fifth 540p source can overflow it when those four are inherited.
+        if (requested.size <= 4 || requested.values.count { it == 1080 } < 4) return requested
+        return requested.mapValues { (label, height) ->
+            if (label !in pinned && height == 1080) 540 else height
+        }
+    }
+}

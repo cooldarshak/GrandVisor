@@ -1,0 +1,52 @@
+{
+  "plan": "A2.3",
+  "branch": "native-rust",
+  "implementation_sha": "0630eab519ed66862e0688849ae33576ce931ead",
+  "scope": "Applicable A2.3 coding and local verification; bounded actual clear replay sample A/B, not full streaming replacement",
+  "coding": {
+    "bounded_real_replay_player_probe": "COMPLETE",
+    "shared_rust_ndk_decoder": "COMPLETE",
+    "single_decoder_retirement_before_probe": "IMPLEMENTED_DEVICE_UNVERIFIED",
+    "twenty_minute_campaign_inventory": "COMPLETE",
+    "moving_handoff_recovery": "IMPLEMENTED_DEVICE_UNVERIFIED",
+    "resume_exact_numeric_scope": "COMPLETE",
+    "rapid_final_selection_seek_order": "IMPLEMENTED_DEVICE_UNVERIFIED",
+    "terminal_stop_catalogue_toast": "IMPLEMENTED_DEVICE_UNVERIFIED",
+    "standalone_pilot_terminal_launcher_toast": "IMPLEMENTED_DEVICE_UNVERIFIED"
+  },
+  "local_verification": {
+    "jvm_tests": 2073,
+    "jvm_failed": 0,
+    "python_tests": 657,
+    "python_failed": 0,
+    "rust_tests": 190,
+    "rust_failed": 0,
+    "pilot_jvm_tests": 11,
+    "pilot_jvm_failed": 0,
+    "android_instrumentation_compilation": "PASS",
+    "android_lint": "PASS",
+    "benchmark_compilation": "PASS",
+    "host_session_map_hud_jni": "PASS",
+    "cast_receiver_checks": "PASS",
+    "standalone_pilot_package": "PASS",
+    "main_apk_package": "PASS",
+    "main_apk_native_abis_and_build_ids": "PASS",
+    "main_apk_alignment_and_local_signature": "PASS",
+    "physical_device_available": false
+  },
+  "ci": {
+    "build_number": 1184,
+    "run_id": 48805703583,
+    "status": "SUCCESS",
+    "dispatch_count": 1,
+    "successful_jobs": 5,
+    "url": "urn:grandvisor:history/actions/runs/48805703583"
+  },
+  "remaining_gates": [
+    "Device confirmation of 20-minute workload throughput; incomplete combinations must be reported as such.",
+    "Actual continuous playback, frame delivery and audio continuity during feed selection.",
+    "Actual real clear replay sample Media3 versus Rust NDK device comparison; no promotion from synthetic or host tests.",
+    "Full native streaming/audio/DRM/Cast player authority remains separately gated.",
+    "Independent promotion review and physical qualification."
+  ]
+}

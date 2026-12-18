@@ -1,0 +1,32 @@
+{
+  "sourceCommit": "0eee6221",
+  "suite": ":app:testDebugUnitTest :app:compileDebugAndroidTestKotlin :app:compileDebugAndroidTestJavaWithJavac :app:lintDebug",
+  "duration": "8m43s",
+  "classes": 358,
+  "tests": 1840,
+  "skipped": 0,
+  "failures": 0,
+  "errors": 0,
+  "actualFixtureFamilies": [
+    "HEVC source",
+    "HEVC tile",
+    "HEVC output parameter",
+    "baked AVC/AAC TS"
+  ],
+  "scope": "immutable source host unit/fixture, Android instrumentation compilation and lint; no physical APK execution",
+  "executedTestcases": 1829,
+  "classDiscoveryPlaceholders": [
+    "CastChooserThemeTest",
+    "CastConnectionServiceTest",
+    "ExpressiveUiAccessibilityTest",
+    "MapPanelRestoreTest",
+    "NamedLayoutPresetsTest",
+    "RemoteFocusTest",
+    "TowerAccessibilitySummaryTest",
+    "TowerPlacementPrefsTest",
+    "ReceiverCodecSelectorTest",
+    "CmafHttpReaderTest",
+    "ProtectedHevcCmafInitSegmentWriterTest"
+  ],
+  "coverageNote": "Legacy XML total includes these zero-duration discovered classes filtered by enabledSdks=36. Only executedTestcases counts actual executions; skipped=0 is not proof of all annotated SDK coverage."
+}

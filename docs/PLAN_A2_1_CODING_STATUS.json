@@ -1,0 +1,117 @@
+{
+  "schema": 1,
+  "plan": "GRANDVISOR_PLAN_A2_1_POST_1178_2026-12-11.md",
+  "approved": true,
+  "branch": "native-rust",
+  "baseline": "b5a909b89a6f488adde2aafca587a51b9d2f9cbb",
+  "implementationHead": "65b7c8e90b3d3a04784916d8e8d9bd2517f661c1",
+  "items": {
+    "A2.1-01": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Exact 1178 identity and historical pair reconciliation, raw metadata and lane attribution; A/A noise separate physical gate."
+    },
+    "A2.1-02": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Exact sole incumbent retention during superseding preparation; opt-in source-only preflight on same player with no second period/decoder during preparation. Actual host source transfer passed; correct moving picture device gate remains."
+    },
+    "A2.1-03": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Truthful nonblocking pending badge while incumbent is ready; cold unready state still reports preparing. Physical handoff not claimed seamless."
+    },
+    "A2.1-04": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Exact existing compatible handoff preserved; same MediaSource transferred with MediaPeriod receipt, no repeated prepare in host test. Original selected descriptor staging and post-commit owner retirement fault fixes included."
+    },
+    "A2.1-05": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Actual child timeline stage attribution and bounded same-player source-only candidate with automatic transition comparison; no authorization, freshness, rendition or required programme relaxation."
+    },
+    "A2.1-06": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Separate actual action transition CPU/elapsed and timeline stage clocks; physical moving-picture/audio gap stays unknown."
+    },
+    "A2.1-07": {
+      "coding": "IMPLEMENTED",
+      "evidence": "642d5355 actual circuit bounds, all corner/rotation/size fixtures; 26 focused layout tests passed, later persistence 044cd9af and label/rotation re-clamp pending final exact regression. Physical control reach pending."
+    },
+    "A2.1-08": {
+      "coding": "IMPLEMENTED",
+      "evidence": "344240ea recognizes shared host only when exact installed clear finite owner. Existing 2-feed starting schedule retained. f70c5e7a actual clear/direct fixture eligibility tests. Physical candidate activation pending."
+    },
+    "A2.1-09": {
+      "coding": "IMPLEMENTED",
+      "evidence": "38e12721/08e3511a actual zero-freshness receipts, exact cache-generation fencing. Logs 423 NO_FRESHNESS, both warm candidate arms 36 misses/zero hits/fallback. No invalid cache reuse. Existing positive-freshness tests and 94 focused tests passed at intermediate source."
+    },
+    "A2.1-10": {
+      "coding": "IMPLEMENTED",
+      "evidence": "4429d15b steady CPU proof now requires in-window lane activity; both historical candidate windows actually zero events; no causal lane regression asserted. Transition CPU receipt separate. Actual device confirmation pending."
+    },
+    "A2.1-11": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Targeted descriptor 4/8, atlas, instancing, offscreen rows, single-feed shadow/map and eight-feed scheduler schedules; single-feed selection authority explicitly ineligible."
+    },
+    "A2.1-12": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Actual native window/copy measurements classified; matched physical A/A and GPU/PSS remain separate."
+    },
+    "A2.1-13": {
+      "coding": "IMPLEMENTED",
+      "evidence": "In-place native RGBA conversion removes actual extra temporary backing; host EGL JNI verified exact pixels and capacity; further changes conditional on residual attribution."
+    },
+    "A2.1-14": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Seven upstream projects screened; actual isolated synthetic AVC/HEVC Media3 vs Rust NDK same-codec sequential A/B implemented, strict Clippy, JVM comparison tests, four ABI/exports and local signed APK package verification PASS. Same CI run provides separate pilot artifact. Android device execution and production parity remain unqualified."
+    },
+    "A2.1-15": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Original A2 remaining identified production module review recorded 50 paths/5650 lines with exact blob inventory, plus descriptor-safe Plan J and shared crash redaction fixes (65b7c8e9). Historical literal entire tree coverage is not asserted. Original conditional and physical choices reconciled; exact device qualification instructions committed."
+    },
+    "A2.1-16": {
+      "coding": "IMPLEMENTED",
+      "evidence": "Final available exact executable-source regression PASS: 2049/2049 Android JVM, 655/655 Python, 190/190 Rust, Node receivers, Android instrumentation source compile, benchmark and lint (0 errors; 236 existing warnings, 10 hints). Four production Android ABI links/144 JNI exports each; real host JNI/EGL and lease transfer. Independent pilot strict Clippy, Java comparison tests, four native ABIs/exports, local debug APK packaging/signature and no INTERNET permission verified. See final-local-verification.json. CI dispatch follows this receipt."
+    },
+    "A2.1-17": {
+      "coding": "PHYSICAL_GATE",
+      "evidence": "Phone and TV, correct moving picture, audio, startup, resource, endurance, and independent promotion review remain outstanding. No Android emulator or physical device available in current environment."
+    }
+  },
+  "originalA2": {
+    "A2-00": "SCOPED_PRODUCTION_REVIEW_IMPLEMENTED_FULL_TREE_LITERAL_NOT_ASSERTED",
+    "A2-18": "EXISTING_CANDIDATE_RETAINED_NO_FURTHER_PROVIDER_MIGRATION_WITHOUT_PARITY",
+    "A2-28": "EXISTING_A3_CANDIDATE_OPTIMIZED_PHYSICAL_QUALIFICATION_PENDING",
+    "A2-29": "CONDITIONAL_NO_ISOLATED_BACKEND_ATTRIBUTION",
+    "A2-35": "CODING_TOOLING_IMPLEMENTED_PHYSICAL_MATRIX_PENDING",
+    "A2-36": "CODING_CONSOLIDATED_FINAL_LOCAL_TESTS_PASS_PHYSICAL_PENDING"
+  },
+  "physical": "PENDING",
+  "promotion": "NONE",
+  "ciDispatch": "48745549836",
+  "verificationReceipt": "docs/evidence/plan-a2-1-2026-12-11/final-local-verification.json",
+  "codingProgress": {
+    "applicableCompleted": 16,
+    "applicableTotal": 16,
+    "percent": 100,
+    "physical": "separate"
+  },
+  "ci": "MAIN_CANDIDATE_PASSED_PILOT_WRAPPER_PERMISSION_FAILED_REPAIR_LOCALLY_VERIFIED",
+  "ciRepair": {
+    "priorRun": 48745549836,
+    "mainCandidate": "PASS",
+    "pilot": "FAIL_EXIT_126_GRADLEW_MODE_0644",
+    "repair": "Invoke default checkout wrapper with bash; preserve executable override. Clean isolated package and tests pass using default wrapper; explicit non-executable wrapper regression added. App and Rust production source unchanged. Physical pending."
+  },
+  "a22Continuation": "docs/PLAN_A2_2_CODING_STATUS.json",
+  "a22ReopenedByBuild1180": [
+    "A2.1-02",
+    "A2.1-03",
+    "A2.1-04",
+    "A2.1-05",
+    "A2.1-06",
+    "A2.1-08",
+    "A2.1-10",
+    "A2.1-11",
+    "A2.1-14",
+    "A2.1-16"
+  ],
+  "a22Evidence": "docs/evidence/plan-a2-2-2026-12-11/implementation-dispositions.md"
+}

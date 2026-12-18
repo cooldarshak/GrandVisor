@@ -1,0 +1,362 @@
+package app.grandvisor.cast
+
+import android.net.Uri
+import app.grandvisor.tiled.CmafHttpReader
+import app.grandvisor.tiled.HevcArchiveVodSession
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Serves one composed archive HEVC stream to Google's standard media receiver over the LAN. */
+internal class SceneCastRelay(val session: HevcArchiveVodSession,
+                             private val reader: CmafHttpReader, val address: String,
+                             private val peer: InetAddress? = null,
+                             tls: app.grandvisor.cast.local.PitwallTls.Session? = null,
+                             val programmeLabel: String = session.clockLabel) : AutoCloseable {
+    private val random = SecureRandom()
+    private val token = ByteArray(24).also(random::nextBytes).joinToString("") { "%02x".format(it) }
+    private val scheme = if (tls == null) "http" else "https"
+    private val lease = session.acquireLease()
+    private val server = try {
+        tls?.mediaServer(CastRelayBinding.address(address)) ?: ServerSocket(0, 16, CastRelayBinding.address(address))
+    } catch (error: Exception) {
+        lease.close()
+        throw error
+    }
+    /** Direct HLS URL loaded by Google's Default Media Receiver after the Cast session starts. */
+    val googleCastMediaUrl = "$scheme://$address:${server.localPort}/s/$token/master.m3u8"
+    private val workers = java.util.concurrent.ThreadPoolExecutor(4, 4, 0, java.util.concurrent.TimeUnit.SECONDS,
+        java.util.concurrent.ArrayBlockingQueue(8))
+    private val accepting = Executors.newSingleThreadExecutor()
+    private val deadlines = java.util.concurrent.ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
+    private val stopped = AtomicBoolean(false)
+    @Volatile private var releaseFailed = false
+    @Volatile private var releaseCompleted = false
+    internal fun retirementVerified(): Boolean = releaseCompleted && !releaseFailed && server.isClosed &&
+        accepting.isTerminated && workers.isTerminated && deadlines.isTerminated && activeSockets.isEmpty() && playlists.retirementVerified()
+    private val publicationLock = Any()
+    private val relayStartedNs = System.nanoTime()
+    private val relayId = java.util.UUID.randomUUID().toString()
+    internal val diagnosticRelayId get() = relayId
+    private val firstResponses = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private fun recordFirst(kind: String, bytes: Int, startedNs: Long) {
+        if (firstResponses.add(kind)) android.util.Log.i("PitwallCast", "CAST_RELAY_FIRST_RESPONSE id=$relayId route=ARCHIVE kind=$kind bytes=$bytes elapsedMs=${(System.nanoTime()-relayStartedNs)/1_000_000L} requestMs=${(System.nanoTime()-startedNs)/1_000_000L}")
+    }
+    // Rewritten playlists contain local names only. Publish them once,
+    // retaining immutable bytes until the final socket reader exits.
+    private val playlists = RelayResourceStore(34L * 1024 * 1024, 19, 4)
+    @Volatile private var resources: Map<String, Uri> = emptyMap()
+    @Volatile private var metadataReady = false
+    private val activeSockets = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+    private val socketAdmissionLock=Any()
+    internal fun hasAdmittedSocket(remotePort:Int):Boolean=synchronized(socketAdmissionLock){
+        activeSockets.any{it.port==remotePort&&!it.isClosed}
+    }
+    private val selectedAudio = session.audioUris[programmeLabel]
+        ?: session.audioUri.takeIf { programmeLabel == session.clockLabel }
+    private data class CaptionTrack(val index: Int, val masterTag: String, val segments: List<Uri>)
+    @Volatile private var captions: List<CaptionTrack> = emptyList()
+    init { accepting.execute {
+        while (!stopped.get()) {
+            val socket = try { server.accept() } catch (_: IOException) { break }
+            val admitted=synchronized(socketAdmissionLock){
+                if(stopped.get()||(peer!=null&&socket.inetAddress!=peer)||activeSockets.size>=12)false
+                else {activeSockets.add(socket);true}
+            }
+            if(!admitted){runCatching{socket.close()};continue}
+            try{socket.soTimeout=8_000}catch(_:IOException){
+                runCatching{socket.close()};synchronized(socketAdmissionLock){activeSockets.remove(socket)};continue
+            }
+            // Absolute request lifetime includes queue wait and blocked socket writes.
+            // Closing this exact socket cannot interrupt an unrelated worker.
+            var deadline: java.util.concurrent.ScheduledFuture<*>?=null
+            try {
+                deadline=deadlines.schedule({ runCatching { socket.close() } },30,java.util.concurrent.TimeUnit.SECONDS)
+                val ownedDeadline=checkNotNull(deadline)
+                workers.execute {
+                    try { socket.use { if(!it.isClosed) runCatching { serve(it) } } }
+                    finally { ownedDeadline.cancel(false);synchronized(socketAdmissionLock){activeSockets.remove(socket)} }
+                }
+            } catch (_: RuntimeException) {
+                deadline?.cancel(false);runCatching { socket.close() };synchronized(socketAdmissionLock){activeSockets.remove(socket)}
+            }
+        }
+    } }
+
+    private fun serve(socket: Socket) {
+        val requestStartedNs = System.nanoTime()
+        val input = BufferedInputStream(socket.getInputStream())
+        fun line(): String {
+            val out = ByteArrayOutputStream()
+            while (out.size() < 4096) {
+                val c = input.read(); if (c == -1 || c == 10) break
+                if (c != 13) out.write(c)
+            }
+            require(out.size() < 4096)
+            return out.toString("US-ASCII")
+        }
+        val request = line().split(' ')
+        if (request.size != 3 || request[2] !in setOf("HTTP/1.0", "HTTP/1.1")) return
+        val headers = mutableMapOf<String, String>()
+        var total = 0
+        while (true) {
+            val l = line(); if (l.isEmpty()) break
+            total += l.length; require(total < 16_384)
+            val at = l.indexOf(':')
+            if (at > 0) {
+                val key = l.take(at).lowercase()
+                if (key == "range") require(key !in headers) { "Repeated range" }
+                headers[key] = l.substring(at + 1).trim()
+            }
+        }
+        var responseStarted = false
+        fun replyHeaders(status: Int, mime: String, length: Int, extra: String = ""): java.io.OutputStream {
+            val phrase = when (status) { 200 -> "OK"; 204 -> "No Content"; 206 -> "Partial Content"; 416 -> "Range Not Satisfiable"; 403 -> "Forbidden"; 404 -> "Not Found"; 429 -> "Too Many Requests"; else -> "Bad Request" }
+            check(!stopped.get())
+            val output = socket.getOutputStream()
+            responseStarted = true
+            output.write(("HTTP/1.1 $status $phrase\r\nContent-Type: $mime\r\nContent-Length: $length\r\n" +
+                "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n" +
+                "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n" +
+                "Access-Control-Allow-Headers: Range, Content-Type, Accept\r\nAccess-Control-Allow-Private-Network: true\r\n" +
+                "Access-Control-Expose-Headers: Accept-Ranges, Content-Length, Content-Range\r\n" +
+                "Connection: close\r\n$extra\r\n").toByteArray())
+            return output
+        }
+        fun reply(status: Int, mime: String, body: ByteArray, extra: String = "") {
+            val output = replyHeaders(status, mime, body.size, extra)
+            if (request[0] != "HEAD") output.write(body)
+            output.flush()
+            if (status == 200 && request[0] == "GET" && mime == HLS) recordFirst("PLAYLIST", body.size, requestStartedNs)
+        }
+        fun replyVideo(body: app.grandvisor.tiled.ArchiveFragmentLease) {
+            body.use { lease ->
+                val range = headers["range"]
+                val selected = RelayHttpRange.parse(range, lease.size)
+                if (selected == null) {
+                    reply(416, "text/plain", ByteArray(0), "Content-Range: bytes */${lease.size}\r\n")
+                    return
+                }
+                val extra = "Accept-Ranges: bytes\r\n" + if (range == null) ""
+                    else "Content-Range: bytes ${selected.start}-${selected.end}/${lease.size}\r\n"
+                val output = replyHeaders(if (range == null) 200 else 206, "video/mp4", selected.length, extra)
+                if (request[0] == "GET") lease.writeTo(output, selected.start, selected.length)
+                output.flush()
+                if (request[0] == "GET") recordFirst(if (request[1].substringBefore('?').endsWith("init.mp4")) "INIT" else "VIDEO", selected.length, requestStartedNs)
+            }
+        }
+        val path = request[1].substringBefore('?')
+        if (request[0] == "OPTIONS") {
+            if (path.startsWith("/s/$token/")) reply(204, "text/plain", ByteArray(0))
+            else reply(404, "text/plain", ByteArray(0))
+            return
+        }
+        if (request[0] !in setOf("GET", "HEAD") || !path.startsWith("/s/$token/")) {
+            reply(404, "text/plain", ByteArray(0)); return
+        }
+        val name = path.removePrefix("/s/$token/")
+        if (!metadataReady) { reply(404, "text/plain", ByteArray(0)); return }
+        fun replyPlaylist(name: String) {
+            val body = playlists.acquire(name)
+            if (body == null) { reply(404, "text/plain", ByteArray(0)); return }
+            body.use {
+                val output = replyHeaders(200, HLS, it.size)
+                if (request[0] == "GET") it.writeTo(output, 0, it.size)
+                output.flush()
+                if (request[0] == "GET") recordFirst("PLAYLIST", it.size, requestStartedNs)
+            }
+        }
+        try {
+            when {
+                name == "master.m3u8" || name == "video.m3u8" || name == "audio.m3u8" -> replyPlaylist(name)
+                name.matches(Regex("cc-[0-9]+[.]m3u8")) -> {
+                    val index = name.removePrefix("cc-").removeSuffix(".m3u8").toIntOrNull()
+                    val track = captions.firstOrNull { it.index == index }
+                    if (track == null) reply(404, "text/plain", ByteArray(0))
+                    else replyPlaylist(name)
+                }
+                name.matches(Regex("cc-[0-9]+-[0-9]+[.]vtt")) -> {
+                    val ids = name.removePrefix("cc-").removeSuffix(".vtt").split('-')
+                    val track = captions.firstOrNull { it.index == ids[0].toIntOrNull() }
+                    val uri = ids[1].toIntOrNull()?.let { track?.segments?.getOrNull(it) }
+                    if (uri == null) reply(404, "text/plain", ByteArray(0))
+                    else {
+                        val bytes = reader.read(uri, MAX_CAPTION_BYTES).bytes
+                        try {
+                            require(ClearCaptionPlaylist.isWebVtt(bytes)) { "Caption segment is not clear WebVTT" }
+                            reply(200, "text/vtt", bytes)
+                        } finally { bytes.fill(0) }
+                    }
+                }
+                name == "init.mp4" -> replyVideo(app.grandvisor.tiled.ArchiveFragmentLease.owned(session.initialization()))
+                name.matches(Regex("s-\\d+\\.m4s")) -> replyVideo(session.segmentLease(name.removePrefix("s-").removeSuffix(".m4s").toInt()))
+                name.startsWith("a-") -> {
+                    val uri = resources[name]
+                    if (uri == null) { reply(404, "text/plain", ByteArray(0)); return }
+                    val range = headers["range"]?.let { Regex("bytes=(\\d+)-(\\d+)").matchEntire(it) }
+                    if (headers["range"] != null && range == null) { reply(400, "text/plain", ByteArray(0)); return }
+                    val offset = if (range == null) 0L else requireNotNull(range.groupValues[1].toLongOrNull())
+                    val length = if (range == null) androidx.media3.common.C.LENGTH_UNSET.toLong() else {
+                        val last = requireNotNull(range.groupValues[2].toLongOrNull())
+                        require(last >= offset && last - offset < 8L * 1024 * 1024 && last < Long.MAX_VALUE)
+                        last - offset + 1
+                    }
+                    val bytes = reader.read(uri, 8 * 1024 * 1024, offset, length).bytes
+                    try {
+                        if (range != null) require(bytes.size.toLong() == length)
+                        val extra = if (range == null) "" else "Content-Range: bytes $offset-${offset + bytes.size - 1}/*\r\n"
+                        reply(if (range == null) 200 else 206, "application/octet-stream", bytes, extra)
+                    } finally { bytes.fill(0) }
+                }
+                else -> reply(404, "text/plain", ByteArray(0))
+            }
+        } catch (_: Exception) {
+            if (!responseStarted) reply(400, "text/plain", "Receiver media is unavailable or incompatible".toByteArray())
+        }
+    }
+
+    /** Validate protection before exposing a link. No key URI or F1 credential is ever relayed. */
+    fun validateAudio() {
+        synchronized(publicationLock) {
+            check(!stopped.get())
+            if (metadataReady) return
+        }
+        val (audio, preparedResources) = prepareAudioManifest()
+        val prepared = linkedMapOf("audio.m3u8" to audio)
+        var transferred = false
+        try {
+            val verified = prepareCaptions(prepared)
+            // Exact finite archive with immutable session configuration.
+            // Publish alongside the validated commentary/caption resources,
+            // keeping socket leases and zeroization identical to audio.
+            prepared["master.m3u8"] = ("#EXTM3U\n#EXT-X-VERSION:7\n" +
+                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Selected audio\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio.m3u8\"\n" +
+                verified.joinToString("") { it.masterTag } +
+                "#EXT-X-STREAM-INF:BANDWIDTH=8000000,CODECS=\"${session.codecString()},mp4a.40.2\",RESOLUTION=${session.width}x${session.height},AUDIO=\"audio\"" +
+                (if (verified.isEmpty()) "" else ",SUBTITLES=\"pitwall-cc\"") + "\nvideo.m3u8\n").toByteArray()
+            prepared["video.m3u8"] = session.hlsPlaylist().toByteArray()
+            synchronized(publicationLock) {
+                check(!stopped.get())
+                if (metadataReady) return
+                playlists.publish(prepared)
+                transferred = true
+                resources = preparedResources
+                captions = verified
+                metadataReady = true
+            }
+        } finally {
+            if (!transferred) prepared.values.forEach { it.fill(0) }
+        }
+    }
+
+    private fun prepareCaptions(prepared: MutableMap<String, ByteArray>): List<CaptionTrack> {
+        val offers = session.captionSources[programmeLabel]?.renditions.orEmpty().take(16)
+        val verified = mutableListOf<CaptionTrack>()
+        var remainingSegments = 32_768
+        for ((index, offer) in offers.withIndex()) {
+            if (stopped.get() || Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("Caption preparation cancelled")
+            try {
+                val response = reader.read(offer.uri, 2 * 1024 * 1024)
+                try {
+                    val playlist = ClearCaptionPlaylist.rewrite(response.bytes.toString(Charsets.UTF_8), index)
+                    require(playlist.sourceUris.size <= remainingSegments)
+                    val segments = playlist.sourceUris.map { raw ->
+                        androidx.media3.common.util.UriUtil.resolveToUri(response.uri.toString(), raw).also {
+                            require((it.scheme == "https" || it.scheme == "http") &&
+                                !it.host.isNullOrBlank() && it.userInfo == null && it.fragment == null)
+                        }
+                    }
+                    // Confirm the advertised rendition really contains WebVTT.
+                    // Every later request also checks its exact header; no key
+                    // URI, credentials or unverified binary payload is returned.
+                    val sample = reader.read(segments.first(), MAX_CAPTION_BYTES).bytes
+                    try { require(ClearCaptionPlaylist.isWebVtt(sample)) }
+                    finally { sample.fill(0) }
+                    val tag = ClearCaptionPlaylist.masterTag(index, offer.language, offer.label)
+                    prepared["cc-$index.m3u8"] = playlist.text.toByteArray(Charsets.UTF_8)
+                    verified += CaptionTrack(index, tag, segments)
+                    remainingSegments -= segments.size
+                } finally { response.bytes.fill(0) }
+            } catch (cancelled: java.io.InterruptedIOException) { throw cancelled }
+            catch (error: Exception) {
+                if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("Caption preparation cancelled")
+                android.util.Log.w("PitwallCast", "CLEAR_CAPTION_RENDITION_UNAVAILABLE type=${error.javaClass.simpleName}")
+            }
+        }
+        android.util.Log.i("PitwallCast", "CLEAR_CAPTION_RELAY verified=${verified.size} declared=${offers.size}")
+        return verified.toList()
+    }
+    private fun prepareAudioManifest(): Pair<ByteArray, Map<String, Uri>> {
+        val uri = requireNotNull(selectedAudio) { "No native audio rendition" }
+        val preparedResources = linkedMapOf<String, Uri>()
+        val prepared = run {
+            val response = reader.read(uri, 2 * 1024 * 1024)
+            try {
+                val text = response.bytes.toString(Charsets.UTF_8)
+                require(text.startsWith("#EXTM3U") && text.contains("#EXT-X-ENDLIST"))
+                require(text.lineSequence().none { it.startsWith("#EXT-X-KEY:") && it.trim() != "#EXT-X-KEY:METHOD=NONE" } &&
+                    !text.contains("#EXT-X-SESSION-KEY")) { "Protected audio needs a protected receiver" }
+                Regex("#EXT-X-MAP:[^\n]*URI=\"([^\"]+)\"").find(text)?.groupValues?.get(1)?.let { value ->
+                    val init = reader.read(androidx.media3.common.util.UriUtil.resolveToUri(response.uri.toString(), value), 2 * 1024 * 1024).bytes
+                    try {
+                        val report = app.grandvisor.tiled.CmafBoxInspector.inspect(init)
+                        require(report.initializationSegmentPresent && report.errors.isEmpty() && report.tracks.isNotEmpty() && report.tracks.none { it.encrypted }) {
+                            "Audio initialization is incompatible with the clear receiver"
+                        }
+                    } finally { init.fill(0) }
+                }
+                fun local(value: String): String {
+                    val resolved = androidx.media3.common.util.UriUtil.resolveToUri(response.uri.toString(), value)
+                    val id = "a-" + MessageDigest.getInstance("SHA-256").digest(resolved.toString().toByteArray()).take(12).joinToString("") { "%02x".format(it) }
+                    preparedResources[id] = resolved
+                    return id
+                }
+                val safeTags = listOf("#EXTM3U", "#EXT-X-VERSION:", "#EXT-X-TARGETDURATION:", "#EXT-X-MEDIA-SEQUENCE:",
+                    "#EXT-X-DISCONTINUITY-SEQUENCE:", "#EXT-X-PLAYLIST-TYPE:", "#EXT-X-PROGRAM-DATE-TIME:",
+                    "#EXT-X-BYTERANGE:", "#EXT-X-MAP:", "#EXTINF:", "#EXT-X-ENDLIST", "#EXT-X-DISCONTINUITY")
+                text.lineSequence().filter { !it.startsWith('#') || safeTags.any(it::startsWith) }.joinToString("\n") { line ->
+                    if (line.isNotBlank() && !line.startsWith('#')) local(line.trim())
+                    else Regex("URI=\"([^\"]+)\"").replace(line) { "URI=\"${local(it.groupValues[1])}\"" }
+                }.toByteArray()
+            } finally { response.bytes.fill(0) }
+        }
+        return prepared to preparedResources.toMap()
+    }
+
+    override fun close() {
+        if (!stopped.compareAndSet(false, true)) return
+        val steps = app.grandvisor.scene.SceneReleaseSteps { step, error ->
+            releaseFailed = true
+            android.util.Log.w("PitwallCast", "ARCHIVE_RELAY_RELEASE_FAILED step=$step type=${error.javaClass.simpleName}")
+        }
+        steps.run("server") { server.close() }
+        // Once stopped is set, the admission lock excludes later registration.
+        // Snapshot before closing: weakly consistent iteration plus clear can
+        // otherwise lose a socket during accept/worker retirement.
+        val admitted=synchronized(socketAdmissionLock){activeSockets.toList()}
+        admitted.forEach { socket -> steps.run("admitted-socket") { socket.close() } }
+        synchronized(socketAdmissionLock){activeSockets.removeAll(admitted.toSet())}
+        steps.run("acceptor") { accepting.shutdownNow() }
+        steps.run("workers") { workers.shutdownNow() }
+        steps.run("deadlines") { deadlines.shutdownNow() }
+        steps.run("archive-lease") { lease.close() }
+        synchronized(publicationLock) {
+            metadataReady = false
+            resources = emptyMap()
+            captions = emptyList()
+            steps.run("playlist-leases") { playlists.close() }
+        }
+        releaseCompleted = true
+    }
+    companion object {
+        private const val HLS = "application/vnd.apple.mpegurl"
+        private const val MAX_CAPTION_BYTES = 1024 * 1024
+    }
+}

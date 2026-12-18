@@ -1,0 +1,509 @@
+area,path,lines,ranges,sha256,equals_pinned
+playback_ui,app/src/main/java/app/the predecessor project/AppState.kt,11067,28,caf9f2066ccff41f27c42e8f14fb92f7b5127b9733866c4d08e5c3886d60e435,yes
+playback_ui,app/src/main/java/app/the predecessor project/FeedPlayer.kt,2417,6,b86672f2027876014ec0d1c5ee3cb36759d531bf7d4f84dd154c4fb6d16e9532,yes
+playback_ui,app/src/main/java/app/the predecessor project/Viewer.kt,3428,9,0ca48f9bcb95aac1510ac545c49b4270a2f6f108a0179333abef6db8380a862f,yes
+hud,app/src/main/java/app/the predecessor project/BakedCaptionCanvas.kt,103,1,11cda2cf10689d83e1e0717fe4dd21205e181a3d07ef082417e039934579c775,yes
+hud,app/src/main/java/app/the predecessor project/BakedOwnedSpriteCanvas.kt,112,1,d577db62f4fee11b624bae1a0edea2539c9978cd59a995dd4df0cc74b83b9390,yes
+hud,app/src/main/java/app/the predecessor project/CaptionAppearance.kt,85,1,31fa93236ad1ee608539f126f6b6467440fc6422f8d814097ffb3d90516af770,yes
+hud,app/src/main/java/app/the predecessor project/CaptionSupport.kt,66,1,1c98e95f3a1f02a99de100872790d8610dcddeee6ac4d2e022e3cec5284b14cf,yes
+hud,app/src/main/java/app/the predecessor project/CircuitLabels.kt,70,1,8809a0f31a826dc60b41d94a6bee9bfbbd22ebd9099673f74f1cdf995ccade60,yes
+hud,app/src/main/java/app/the predecessor project/ComposedCaptionOverlay.kt,66,2,3d086a1b99b988ef9a94b5206965c9333b8d6add6d61bb10d60f114d3a8843ee,yes
+hud,app/src/main/java/app/the predecessor project/DriverCard.kt,348,1,44561779dc22e4744d3e509e4d6859fb7d4657848fbe4664e1975c2b1710d30f,yes
+hud,app/src/main/java/app/the predecessor project/FrameDeadlinePolicy.kt,9,1,38304d45f1bf82647457cc61139319555d3e3f7fe3cebf1c8c6bdbbba20b4ca5,yes
+hud,app/src/main/java/app/the predecessor project/FrameThinning.kt,245,2,332cd312b36d5122163a23c6127f4c5a3322e5d78a5f9e243275512eee5e217b,yes
+hud,app/src/main/java/app/the predecessor project/HudCombinedRawSurface.kt,155,1,4a7b1bb695a0c6111b0362b28407f6b0382d81299f989c0fe07be51f85a78b83,yes
+hud,app/src/main/java/app/the predecessor project/HudDamageHistory.kt,75,1,b7b8ff194bcb40fa974ee89eae48247112c03fbeb82eb3a6e5dd785e06234b09,yes
+hud,app/src/main/java/app/the predecessor project/HudFrameReadiness.kt,18,1,cf7cc2c686744e86ab5c5bea8012f06f93877facc4e24908834ae807615517a1,yes
+hud,app/src/main/java/app/the predecessor project/HudGpuFenceProbe.kt,47,1,292f7a6876e0fbe1eac4b0cf559a91f68c9277dc3aa81650884316b1af417262,yes
+hud,app/src/main/java/app/the predecessor project/HudHintSession.kt,54,1,354b33c02ce3336caef9777103c947c81ae61917a6232c4ced3b0699cfbafc0f,yes
+hud,app/src/main/java/app/the predecessor project/HudMapBackground.kt,47,1,ff876c8d6f61d51b43bd0806af3ab3ff42af98ca3b808d9e9b878bdbea381f07,yes
+hud,app/src/main/java/app/the predecessor project/HudMediaClock.kt,78,1,038a54fe2270d43331bf3a0964d584e9d2b5ba4e879a4f044acc8b9911a0fafb,yes
+hud,app/src/main/java/app/the predecessor project/HudPanelEligibility.kt,17,1,7ad6b60b034ccfbf4b6c8c4dfbf07295204cd551fd9f50d5b6b7bb0f5febdec8,yes
+hud,app/src/main/java/app/the predecessor project/HudPanelSurface.kt,271,2,dae1afc0659460b05ddbe9a49da0eca725c6021dff7c81f1960696c14f08f143,yes
+hud,app/src/main/java/app/the predecessor project/HudPresentationProbe.kt,108,1,a5286bcf209d580cd6f9e83ee914c1b3f6d6ed9eb2ffaedfeb6ad21ecfafd058,yes
+hud,app/src/main/java/app/the predecessor project/HudSwappy.kt,56,1,2090ba9bee8a75bccd766a857d0da223e4bab16e128d3810deb106981dae9131,yes
+hud,app/src/main/java/app/the predecessor project/HudTowerTextCapture.kt,147,1,d258137297ca92bdfac537c254d6422136a8484e8dcc565ec41831fefc4d5b45,yes
+hud,app/src/main/java/app/the predecessor project/Laptop.kt,901,3,d39ffa84e0d74e9ef49fd24ea14046543f58d345315b7933cee1dc035616ccdd,yes
+hud,app/src/main/java/app/the predecessor project/MapDotMotion.kt,67,1,2f3d99e41ca26c102502b54ad74df888c3f0700f6656fddf40e529a4024caaed,yes
+hud,app/src/main/java/app/the predecessor project/Motion.kt,51,1,68e792c5e81f7b5f739138eaf3ad0ff4b08be051e11dadb11fbf3e07c295b5ef,yes
+hud,app/src/main/java/app/the predecessor project/NativeCircuitProjection.kt,68,1,32a8752dce6a581f3912673f1b46622a4cbe8fcb29d6adc16dda9177b7e26002,yes
+hud,app/src/main/java/app/the predecessor project/OnboardBadgeGeometry.kt,34,1,a7eb9491709c1610e22e53b18c5e55ac1cbde4b324f4b7a8c5c3883717649300,yes
+hud,app/src/main/java/app/the predecessor project/OverlayAtlasLayout.kt,76,1,df89ff6e8e0c651642d08b5d38fd9904dd745fddf843a82b9a62d82e983780f9,yes
+hud,app/src/main/java/app/the predecessor project/OverlayEdgeProjection.kt,101,1,4b64a027e35cd8801b04aeca1bdeb08cf864e22a513da631101da74dc1b96d41,yes
+hud,app/src/main/java/app/the predecessor project/OverlayGeometryDelta.kt,30,2,68d0745ee48273d0823ef085e098003d12c5d2c0c80c63155a4641ec1af14c62,yes
+hud,app/src/main/java/app/the predecessor project/OverlayGlSprites.kt,597,2,1016b7bf14b24be6a0e1e70912d7caff8279e6dd0e639d30f09502e2bca290ca,yes
+hud,app/src/main/java/app/the predecessor project/OverlayHudScheduler.kt,70,1,63f3838800002a118bad66e4f4e3c7fdaa846ce298476dc9008c575c9394ba85,yes
+hud,app/src/main/java/app/the predecessor project/OverlayInstancedSprites.kt,155,1,951ab5546d4d18888bd93d209ed1f50f701d86678468ece7498fdbd079551301,yes
+hud,app/src/main/java/app/the predecessor project/OverlayMetadataWindow.kt,59,1,d8a2f8f57d9dd18843695a0437282ae8949b81fb67e64a7005910d53b6534dee,yes
+hud,app/src/main/java/app/the predecessor project/OverlayPerformanceProbe.kt,84,1,1d232cd134336b17589c6cd8e4881fb42f3e236085b01a70a5bf99e74402b603,yes
+hud,app/src/main/java/app/the predecessor project/OverlayPositionSampler.kt,291,1,502dc02ec941c56dc1352353d542264f2eb4fcba0011da23ebc4a470eb072fb6,yes
+hud,app/src/main/java/app/the predecessor project/OverlayRasterOwnership.kt,167,2,c4fba086d6954491f93afb4260209a9cb1732bbca88ebb578b9cf69f3180393c,yes
+hud,app/src/main/java/app/the predecessor project/OverlayRawMarkerView.kt,293,1,0aa62fafc13692fd89754d445acc52045ac9349db3fcdaf2c59ca31d510e1f49,yes
+hud,app/src/main/java/app/the predecessor project/OverlayRetainedDrawing.kt,221,1,d8149c31ec64a85b597eb86f4bd4e988a51bb066b0e3846901b2ddf215d7e32a,yes
+hud,app/src/main/java/app/the predecessor project/OverlaySpriteRenderer.kt,842,3,7c19c7d03980121a4089c46bf8f1b044fa51e64ca67e80ace45250a0bfb185cd,yes
+hud,app/src/main/java/app/the predecessor project/OverlayTowerSampler.kt,248,1,29fd9119537a000ee927b9af61ecf7744a6f38bc210dba2a3b21561233397c36,yes
+hud,app/src/main/java/app/the predecessor project/OverlayVertexIndex.kt,59,1,0ab731d746397252830fe6f62648ef7c75278e6604431f9d1d2c63b34ad698d6,yes
+hud,app/src/main/java/app/the predecessor project/OverlayWorkHint.kt,34,1,715745810573d428afc094e288b716a131fd75e4620bee1fcd6573a871cfc225,yes
+hud,app/src/main/java/app/the predecessor project/OvertakeEngine.kt,284,1,50f827a69253bbf83181391500fd64f8e2940be3a307e0724a0453e6e85236f9,yes
+hud,app/src/main/java/app/the predecessor project/OvertakeLiveHistory.kt,94,2,b937b5cc88fc81605d3adc36fb77aa3992fbbaff468156f63b2ae71484bc4a63,yes
+hud,app/src/main/java/app/the predecessor project/OvertakeOverlay.kt,230,1,319a987778f31b56d6fcea06705e9985f4c8deb6e0493efd2fe943c1e4f111fb,yes
+hud,app/src/main/java/app/the predecessor project/OvertakeProvider.kt,82,1,b9d7939d2863d276e416f0c61851efa8ca71b36af5a27169b44258a8220edc72,yes
+hud,app/src/main/java/app/the predecessor project/OvertakeReceiverPresentation.kt,63,1,0015f60f7f0c9b657b7ed55ff9a7dbbc6220347e3bbde6edf0ef7445a48eaaf8,yes
+hud,app/src/main/java/app/the predecessor project/OvertakeSampling.kt,157,1,9efbf8af53decebf4e93f36e0172ae6c7a8dca9d95a8189c7f8c951f3acd7f95,yes
+hud,app/src/main/java/app/the predecessor project/PitAheadGaps.kt,25,1,78b6e6aad8ea05d36717f223fe82f202e7977a5bc45a1d714ababd9024a84702,yes
+hud,app/src/main/java/app/the predecessor project/PitCircle.kt,765,3,484b19baba664d269207549d092268b8d71be95332313dd957254069f79a4af6,yes
+hud,app/src/main/java/app/the predecessor project/PitWindow.kt,187,1,c3041f9514a62e0b456bfad8000d940b4909cde8e27ca0fdcf7776a165555bed,yes
+hud,app/src/main/java/app/the predecessor project/PlanIHudResearch.kt,120,1,c8375dede8ba460e0cd0ec5eb9b23981a17fa2320b302d2f6cf1b24f05ea09b8,yes
+hud,app/src/main/java/app/the predecessor project/PlanJAutoBenchmark.kt,847,2,4f9c3175f9019a8e092692ddb0da6ae45c902fa9ad48f5fc435fbf1ba6df8d4a,yes
+hud,app/src/main/java/app/the predecessor project/PlanJAutoSchedule.kt,31,1,36eff86a83ad76d2558f93a54eb80709871c99c7cf4eee9691cac35a186e4ded,yes
+hud,app/src/main/java/app/the predecessor project/PlanJBatteryCapture.kt,108,1,fc018d2d380a91311e3f713c6711efde700abeb2fcb6ce5ff7d25d1ab6e406eb,yes
+hud,app/src/main/java/app/the predecessor project/PlanJBatteryEvidence.kt,176,1,2132895f2884fd980cdc6d6b36d9ec9c5eb2afe869829bda0fac68cccbdff358,yes
+hud,app/src/main/java/app/the predecessor project/PlanJBenchmarkSafety.kt,150,1,a0cdb4fcd426ddc3a02a04c83fbcde36f0174e6bac4a1ad2803108011187a166,yes
+hud,app/src/main/java/app/the predecessor project/PlanJCaptureScope.kt,6,1,22eb824b89bf398390c40c8006f3c7242e3f14f585794100d65c66a2f94c408b,yes
+hud,app/src/main/java/app/the predecessor project/PlanJCombinedGeometry.kt,32,1,3796dd27847d42780c5ed8162a7784f1350aab6f799c8d639e3c5fad4c74ba79,yes
+hud,app/src/main/java/app/the predecessor project/PlanJCombinedHud.kt,117,1,a1d7324035ea2083d71d34ccbd6bdc9a75aed6fca13c7242bbcf4a06e2cfdb5f,yes
+hud,app/src/main/java/app/the predecessor project/PlanJCompressedLogs.kt,113,2,c1dc4c169611a01e15966f1d8342dc5cf0088efdbdd6e788075433e8f5e0fff7,yes
+hud,app/src/main/java/app/the predecessor project/PlanJDiagnosticCompression.kt,45,1,6140a06d876c9bc7be4de24c6f02954af2f3c8f05a18b4e8cfec64919a18b078,yes
+hud,app/src/main/java/app/the predecessor project/PlanJEmbeddedHwui.kt,139,1,1bab53ada760987a397eb53a0a6a66dc7593e2256405054a7196e95a42df63a0,yes
+hud,app/src/main/java/app/the predecessor project/PlanJFirstDrawWatchdog.kt,17,1,6f43293c3b6daa73dbe7cad2f0d01b96e2225143964209b2d8c65c06345d84e6,yes
+hud,app/src/main/java/app/the predecessor project/PlanJHostedDrawProof.kt,15,1,1aebd65f54220cca8e6720ab6ce27168c0445f167b05d9e4375804e7aa4bf9e5,yes
+hud,app/src/main/java/app/the predecessor project/PlanJMapHost.kt,44,1,15594c95173626a485678c76402aac466eae23536053630fadbc82c190284e7f,yes
+hud,app/src/main/java/app/the predecessor project/PlanJPlaybackEvidence.kt,83,1,6275d958377410c8b758a53817a73583ee932f920e9e77f314e992d6572b2e6c,yes
+hud,app/src/main/java/app/the predecessor project/PlanJProfileRegistry.kt,122,1,b59bccf892e3d38b0112d4b37c0129f3cab9f485d257077894888c72ab022746,yes
+hud,app/src/main/java/app/the predecessor project/PlanJRenderScope.kt,241,2,9d9568b45b6b9f1740e522bda3d4d28443e0d070cbdc72eafd536154005b72e0,yes
+hud,app/src/main/java/app/the predecessor project/PlanJSelection.kt,67,1,c674d0f27da33af364ca6a613aa007efcbb2d5fee7352e86b9f51e98e25df8cd,yes
+hud,app/src/main/java/app/the predecessor project/PlanJSettingsUi.kt,17,1,da83152a489f88c992c6c8338d0c5ef27e36f989c9268818be404d3a9e191818,yes
+hud,app/src/main/java/app/the predecessor project/PlanJSwitch.kt,50,1,501b2c83cb4c0fbf3a2d141406aef2ad97abba44f8de0bee88c359ee756b35fd,yes
+hud,app/src/main/java/app/the predecessor project/PlanJTraceCoverage.kt,167,1,4676238bd340a1b22d064ee482d36fff822d91128e9a45cf768703f675422157,yes
+hud,app/src/main/java/app/the predecessor project/PlanROverlayEvidence.kt,145,1,d7d72127cc6d1fc7e88e732214d38ecd98b6ac920c18ec037e75a023de153325,yes
+hud,app/src/main/java/app/the predecessor project/TimingOverlayKey.kt,18,1,a993d3b6bf1400ad2acf06ba37a0fdc5b58a81d55245855ffc929a01e5739309,yes
+hud,app/src/main/java/app/the predecessor project/TowerAccessibilitySummary.kt,22,1,14906c75c5363f2869810da774b2acc6905f4f671f232e092b6211247317fbf8,yes
+hud,app/src/main/java/app/the predecessor project/TowerRegionVisualKeys.kt,51,2,1ee6a1ecf53fef688c67516a85d65165f060e7b8639506a5a7b4e44957aff2f0,yes
+hud,app/src/main/java/app/the predecessor project/TowerTextWidthCache.kt,21,1,9d39db5c95a3402744bc586a78f97e41ae07ab5c3e1575cb144d6b7bbfd01163,yes
+hud,app/src/main/java/app/the predecessor project/TrackMap.kt,2121,4,9e987d57c7f8b2672fee8e82e446642d73f880d01820dffaf4ef17e51eb6702f,yes
+hud,app/src/main/java/app/the predecessor project/TvTowerRow.kt,508,1,3ce88321f4c68569555aaeb0c435b5231b05b6bec9e681e3355a65ed2dee3028,yes
+timing_app,app/src/main/java/app/the predecessor project/AdaptiveFeedResize.kt,122,1,860ee3055d2537fef5412497333ade8b78638951f6aaf0434ea748c7c99baa0f,yes
+timing_app,app/src/main/java/app/the predecessor project/AdaptivePlaybackCadence.kt,81,1,efada1f5c0b093669a15d1e41e96eb84f6741da299ce1d8f2629c5bebfb6451c,yes
+timing_app,app/src/main/java/app/the predecessor project/ArchiveBufferHold.kt,25,1,e707630af6f644c8e2b7e15e4376c40b0540ac768761734485f6dec8ef13c51c,yes
+timing_app,app/src/main/java/app/the predecessor project/ArchiveCompositionSourcePolicy.kt,73,1,b7cd5196c2d8cefd4c7bfe53c5f4d5ba144632bc0ddfa93ae06fd7914057ee19,yes
+timing_app,app/src/main/java/app/the predecessor project/ArchiveLoadEvidenceThrottle.kt,27,1,af05c931c700177552cbb99409565f8f7b59228f0c1296323af9e5bbeeb0f1ee,yes
+timing_app,app/src/main/java/app/the predecessor project/ArchiveSchedulerFactory.kt,75,1,ac9c32edb73b4a99704e54bf65daead054a1145c2b38a7afe08283200908691c,yes
+timing_app,app/src/main/java/app/the predecessor project/Arrange.kt,207,2,d11f8e56baf1cc3bf391365b55123004953cd0c66c79474dbbb68e93f54fb078,yes
+timing_app,app/src/main/java/app/the predecessor project/Auth.kt,74,1,7e9a808e9a045aa9f7724d8bf590828964d8a325e3b936a297f75e5d687adbd6,yes
+timing_app,app/src/main/java/app/the predecessor project/BoundedAnrTrace.kt,16,1,e28d1b8949ec80de685d6c068b9140724cf2722455db67cb8699950fe611772b,yes
+timing_app,app/src/main/java/app/the predecessor project/BrowseLayoutPolicy.kt,67,1,48ce3ee1f1dfd308202576388b3f8fe2310b65abd8726db710898f72e26c599d,yes
+timing_app,app/src/main/java/app/the predecessor project/BrowseScreens.kt,1248,4,b5b874936c66727137f52ce7409426c768f73598b7ab9588326fb3788d7e9997,yes
+timing_app,app/src/main/java/app/the predecessor project/Calendar.kt,312,2,bae82718600c0762d200acc5d8c177e808ec13380c71dbb85e181a998a68bec6,yes
+timing_app,app/src/main/java/app/the predecessor project/CarouselPrefetchPolicy.kt,24,1,1b2ffd1f468636a39dc373577872bfcef014d2826ea2ca5207f1c46bc61cd289,yes
+timing_app,app/src/main/java/app/the predecessor project/ChromeLayoutPolicy.kt,29,1,6b797937f726c28bef37c262c3ce61e6e791df05a3b762a6ef2e31aca8ddc94f,yes
+timing_app,app/src/main/java/app/the predecessor project/ClearSceneOutputPolicy.kt,18,1,06696682dd5257f8045860b7f774080932e666c8ac959bf3ec285e115666bd44,yes
+timing_app,app/src/main/java/app/the predecessor project/CodecEnvelopeAudit.kt,12,1,09f72fda86758d0557e4ce1e0cfc49f12c7ba280a6920844aaaa7730ec114411,yes
+timing_app,app/src/main/java/app/the predecessor project/CodecReleaseTiming.kt,53,1,6329f9e58106bc6b7d0985be3144542bc31b20e5de80f7375ece3b6784aa7a07,yes
+timing_app,app/src/main/java/app/the predecessor project/CompactDriverSnapshots.kt,111,1,f46c866b5f65aae647985cb88b0b3b47bcdd2fbdec7e86dedd4ccabba7ba8c6b,yes
+timing_app,app/src/main/java/app/the predecessor project/ComposedCodecBufferPolicy.kt,35,1,8d58298e97e3372294f82f4cafb2069ffa31c6656bd505333a8d3c520587b007,yes
+timing_app,app/src/main/java/app/the predecessor project/CompositionDiagnosticOwner.kt,35,1,3cc9c23e1b8e7d44b2425e6ec48f37d07fb00a87443ea1296a02f44be114715e,yes
+timing_app,app/src/main/java/app/the predecessor project/ControlSeekBatch.kt,16,1,3fd9bb0bba8f3f39d3be088091f939d3c7e282479f732d06f7b4fdd41276dc87,yes
+timing_app,app/src/main/java/app/the predecessor project/CrashReports.kt,118,2,5ee8ad7289c1a3504e678cc60283000a8680828c32917be9c0e89840071e3ec4,yes
+timing_app,app/src/main/java/app/the predecessor project/Design.kt,354,1,bb8535a4690f75924515374c6ea51517b67f630429b87fe6983e2e8c950eef38,yes
+timing_app,app/src/main/java/app/the predecessor project/DevicePlaybackDefaults.kt,13,1,e58dcd3aa7d863d94d9ccb525b0e492756213a530c91086985453d9bb675b21f,yes
+timing_app,app/src/main/java/app/the predecessor project/DiagnosticAppendQueue.kt,35,2,edc0c401d67815c1c6cf5157a99bea395282b789c0b084043f0f8b2be4f3ccca,yes
+timing_app,app/src/main/java/app/the predecessor project/DiagnosticHistory.kt,88,1,8477f76e647935cf0003de1c67285c3ebb9016ae702ccbcf7aba0e54f5e45ec4,yes
+timing_app,app/src/main/java/app/the predecessor project/DiagnosticLogs.kt,655,2,9fb3d5024888e65055230a8e0d4808ed4df694cd390a9380e38227d54962cd34,yes
+timing_app,app/src/main/java/app/the predecessor project/DirectPresentationOwner.kt,52,1,897cc21c1a32478216ec4639bb842ef0745e6c2d738fdf6746a524a799cb3d84,yes
+timing_app,app/src/main/java/app/the predecessor project/DirectSurfaceLifecycle.kt,52,1,a67cb0abb995d1592a6b80fdc7c62b723f482ced4af16d8eac590624bfd5544c,yes
+timing_app,app/src/main/java/app/the predecessor project/DmaBufFdInventory.kt,106,2,a0292b194e0504ee332409b5b8304cbee05c8fa4e133d26f61eb21cbb800552a,yes
+timing_app,app/src/main/java/app/the predecessor project/DriverTiming.kt,1137,3,6f0e3070d472eb60003d851c51ce25139405b0f44910b38aa7dce960f303376b,yes
+timing_app,app/src/main/java/app/the predecessor project/FeedPickerLayoutPolicy.kt,24,1,5e49ab798654e5f863df986726cca956dacb07815a2aebaa53822d676412706c,yes
+timing_app,app/src/main/java/app/the predecessor project/FeedSelectionBatch.kt,12,1,9314d9b1e0ecb9c7beddf52f5b313873bc563771a715dcfb6b4ad50052b6a205,yes
+timing_app,app/src/main/java/app/the predecessor project/FeedSyncPolicy.kt,32,1,fc564f1930218c56ce81e47970f3756ef2dad6250ac19db09e5caf547623ce8a,yes
+timing_app,app/src/main/java/app/the predecessor project/ForegroundMediaControls.kt,92,2,78ae908b978b8be896c842077e0eaab842b6a9a7d9ae2bae6f9ef6d331edf7d0,yes
+timing_app,app/src/main/java/app/the predecessor project/Help.kt,261,1,3a42f1bfaa9b3998a37223a7f908f81256b4a6122b8c47cbc62addaff656d208,yes
+timing_app,app/src/main/java/app/the predecessor project/HevcFeedProfileProbe.kt,823,3,58939efb6ad6a688205f98ce9509e17b0adbe86d1f16c18ebf13cc78bcba4037,yes
+timing_app,app/src/main/java/app/the predecessor project/Layouts.kt,758,3,ebb87fc888e7ff54fa35170cf469e5f181e54912b710e157cfce6b73a78a60a6,yes
+timing_app,app/src/main/java/app/the predecessor project/LiveConnection.kt,780,2,45e05a420870b3a2128e486107f7d8e9a6ac8ccbc09d72957a574863bd92a0d8,yes
+timing_app,app/src/main/java/app/the predecessor project/LiveFeed.kt,436,2,72bc323b637d9873b6b43904a9bf97501d720f3007c725ba2a4ab269214a6207,yes
+timing_app,app/src/main/java/app/the predecessor project/LiveRecorder.kt,236,2,3a094569e440a22efe3ca0bad770c8d8c668085e512b6186d82e8528ccf8c356,yes
+timing_app,app/src/main/java/app/the predecessor project/LiveRecordingTail.kt,42,1,99e59cc3b86378c3ac75b5fafbd6e91ff747aa6f707d561758f4204e7a4e659f,yes
+timing_app,app/src/main/java/app/the predecessor project/LiveRecordingTransaction.kt,60,1,2a5d7968a0b6734af67d5f296122e6ff4cd46d3e0bad4907c9731670df4764d7,yes
+timing_app,app/src/main/java/app/the predecessor project/LiveTiming.kt,2853,7,eada9850da11f00e39887067082bcf6508d2cccce4649c377237aa1fdcb6d227,yes
+timing_app,app/src/main/java/app/the predecessor project/LoginActivity.kt,85,2,c04f908d6341a3bcad898b21a4e4f080dc410fd2de2f02b1cf4c001716c249cc,yes
+timing_app,app/src/main/java/app/the predecessor project/MainActivity.kt,404,2,40dc598ed4be57a4949a1eb79aa75924ca1260866d2d144624b2f0fd288308bd,yes
+timing_app,app/src/main/java/app/the predecessor project/MainThreadStallMonitor.kt,104,1,771319795e590f9ec9955d97d84f62ea62bf8761b351ba128a508f585cbe5e7f,yes
+timing_app,app/src/main/java/app/the predecessor project/Media3SourceAllocationLedger.kt,60,1,3ae749e0d8bfdfeb9e26eba7cc09f22e95e6bb38951520c959cd078a197a4527,yes
+timing_app,app/src/main/java/app/the predecessor project/MediaMemoryAccounting.kt,46,1,66e11f838c0b3ee9b43ecc9a2ed075efa4bd7212be83bc0a70d6d04da1d88d7b,yes
+timing_app,app/src/main/java/app/the predecessor project/NamedLayoutPresets.kt,79,1,9b5099af2675d4480572fa7ac41f78f616022e1a03ae2d73d22a52edf38114d8,yes
+timing_app,app/src/main/java/app/the predecessor project/NativePlanRHttp.java,16,1,f7edcbaccfc0e580de6edabecdb6465f9380e366311afcf64dbacf266ef6bea0,yes
+timing_app,app/src/main/java/app/the predecessor project/OrderedLiveRecordingInbox.kt,115,1,3aec5934c7449651b796a5fc6e56c68f2db6dfa67795790b9d7ed4c88175faa8,yes
+timing_app,app/src/main/java/app/the predecessor project/OriginRecoveryDataSource.kt,135,2,6571fd41d5aad69cd7bf042e8494ffb48f2b6aa7cfaf5502e2cdc2aa39ff192a,yes
+timing_app,app/src/main/java/app/the predecessor project/OriginRecoveryGate.kt,150,1,d28d26f88bf9fc99f904c2aa7550a81e7c73210f30dbad64c1d8831f972b2331,yes
+timing_app,app/src/main/java/app/the predecessor project/PerFeedQualityPolicy.kt,68,1,960336edc198fb9f13a8f17b18f9c9bd1611dd710d97d0882ec340809912830d,yes
+timing_app,app/src/main/java/app/the predecessor project/PitwallInstallStatusReceiver.kt,57,1,b87c59eb2ff0487e2169f61cf2dd7b9b6d61c8d40532d6f71fc6b742f1f997b6,yes
+timing_app,app/src/main/java/app/the predecessor project/PitwallPlayerMemoryPolicy.kt,50,1,8fe6ebfe79addaf1c53ad85099582a78c66225f18a95ee50952d486ea5f931c5,yes
+timing_app,app/src/main/java/app/the predecessor project/PitwallShellDiagnosticsService.kt,296,2,c9e7ac18ebd0e642198c412392dbabecb88cb6654e4669a865b547fb69a889a6,yes
+timing_app,app/src/main/java/app/the predecessor project/PlanRCronetGuard.java,60,1,88722f4d1900107c9876d6fc76bbcdb29cfa5ae36a04a62bd2d031e1379974bd,yes
+timing_app,app/src/main/java/app/the predecessor project/PlanRNativeFallbackPolicy.kt,16,1,a20d9b80f569416d9e8715cf97f9aa2a0da825417c983676190cb17c6fa6007f,yes
+timing_app,app/src/main/java/app/the predecessor project/PlanRQualityScenario.kt,10,1,e7adb016b8126f550a251e0bdfeb2ae97f730563b662a6932217b7e6d189cf0c,yes
+timing_app,app/src/main/java/app/the predecessor project/PlanRScenarioSchedule.kt,29,1,00d14bace54106b626f94e387fc31e9ada129440202492306567e4b824ec20b9,yes
+timing_app,app/src/main/java/app/the predecessor project/PlanRWindowFrameAccumulator.kt,40,1,55938cee6b5014c7c3abdd08a99aceef55ea5c7dfeff83d1182f859cb784a3b5,yes
+timing_app,app/src/main/java/app/the predecessor project/PlanSConnectionEvents.kt,25,2,19139837f3a21a008bf215d21072d8d24169b21630eae1c6f633b5d9a1f0e501,yes
+timing_app,app/src/main/java/app/the predecessor project/PlanSNetworkRecoveryTracker.kt,75,1,501f0a770c6b80eeea7aa89ec353f610a2523198b64af97d3f2b972d8ba44836,yes
+timing_app,app/src/main/java/app/the predecessor project/PlanSProgrammeEvidence.kt,55,1,9275acd7013a07245dd5dd7ddb6d47979d5f72a6261ce80250d058244eee7fa7,yes
+timing_app,app/src/main/java/app/the predecessor project/PlanSProgressiveNetwork.kt,27,1,010bf3a18651f456e612704e07c68592d142cee8339d57473033b50c8f546a68,yes
+timing_app,app/src/main/java/app/the predecessor project/PlanSTransitionEvidence.kt,30,1,bec0b0ef6aecc7ee0130e0cafdef3a3d426523387b5381f975c5949240480ba8,yes
+timing_app,app/src/main/java/app/the predecessor project/PlanSVisualEvidence.kt,50,1,0f33082fb5609200096afcfab07e4ebe6f520d59d47987a76d27b0d6b6ce9587,yes
+timing_app,app/src/main/java/app/the predecessor project/PlaybackBufferEpisodes.kt,40,1,dace85a16642b7105def74cdebcaab13f20d7cfe6ddbce5b9165f60b3c097165,yes
+timing_app,app/src/main/java/app/the predecessor project/PlaybackOffers.kt,85,1,2a15ea1753f07a46d150aefcb18d510008b5b2101e5af5a73536947767a99f5d,yes
+timing_app,app/src/main/java/app/the predecessor project/PlaybackStrainMonitor.kt,60,1,c9575d88e925a99b05a518900c98cfbb09a5cb7506f4a5305b1836ae25c133b2,yes
+timing_app,app/src/main/java/app/the predecessor project/PlayerSurfacePolicy.kt,9,2,80521222b0a233a1873bea96898e821965794bb9bf346eb01fccaf04ce8f3b50,yes
+timing_app,app/src/main/java/app/the predecessor project/PlayerUi.kt,229,1,5753c7524d0377d3278b208cf14e03d51fa783b773d2594bf7fd35ad74e33386,yes
+timing_app,app/src/main/java/app/the predecessor project/ProcessMemoryDiagnostic.kt,150,1,f677f7c82dca02e0ea015fdb1ef08fb29fc71482c5bd4188468b065f7dd05c4f,yes
+timing_app,app/src/main/java/app/the predecessor project/Radio.kt,573,3,1956ccc46be328524115de05e6e5cae8e911743babc633b56c14a26a374c83a9,yes
+timing_app,app/src/main/java/app/the predecessor project/ReleaseAssetValidation.kt,48,1,61c8ef044c5cddf4931a3a3b57506092cd8c2c087ca372cc94085b105a0dbdb3,yes
+timing_app,app/src/main/java/app/the predecessor project/Reminders.kt,141,1,f5ea3b27af6b8ad0844e2855fa74c55ae043eddb994b44771eea4bb2c3a75bce,yes
+timing_app,app/src/main/java/app/the predecessor project/ReplayClockAnchor.kt,19,1,600d74ae63051bcc34ec42788c0c46e2af6ab8717bc38668ff133e3f24d63366,yes
+timing_app,app/src/main/java/app/the predecessor project/ReplayTransitionClock.kt,25,1,0c7a01fc820dedbc02dea0cd832a6d08e34a6002744c57c3f632daee19b1480d,yes
+timing_app,app/src/main/java/app/the predecessor project/RollingDriverSnapshots.kt,144,1,dbde3c057e7fb60c30882b8e8800611c42ff56a8f0d590348a0d10527d065f35,yes
+timing_app,app/src/main/java/app/the predecessor project/RollingTimingIndex.kt,106,2,5b8feee33af3d976d8b6b19b86ba8868a65f4a62e48e6e6dc0084c1953a6b6aa,yes
+timing_app,app/src/main/java/app/the predecessor project/SelectionPresentationTrace.kt,93,1,877b268fb75a084fd3015f2cd4039c240750da9251352a9c8587315b635eb1b2,yes
+timing_app,app/src/main/java/app/the predecessor project/Settings.kt,371,2,01b1ee64bacc0842bded9a15a6bcb9ec22a8331d48b8cd11b2eab57b76848314,yes
+timing_app,app/src/main/java/app/the predecessor project/Sheets.kt,844,3,651621fbf189313af123890b686ee8dc5ed642690bf87f136617936b28c662ef,yes
+timing_app,app/src/main/java/app/the predecessor project/ShizukuDiagnostics.kt,327,1,23e1836c00f34fe7662ecd44e457fc7488ffe6dab9b83c5951e804f88397199a,yes
+timing_app,app/src/main/java/app/the predecessor project/SingleDecoderPolicy.kt,10,1,b1e69cca0b76987692f8d588ec428e1cb34cef55e38835bbe8b7d7ceb5444a09,yes
+timing_app,app/src/main/java/app/the predecessor project/SpeedReadoutScale.kt,10,1,4ce52b9a863c461d8cba59c3cd4c18c897757380d953e34b243bfcbfce54d55b,yes
+timing_app,app/src/main/java/app/the predecessor project/SteadyArchiveFreeTrimPolicy.kt,30,1,b943800e2fb964352cb4f160b1ccd64deb765a51ed81239cf03b6becdd805527,yes
+timing_app,app/src/main/java/app/the predecessor project/TileFit.kt,124,2,93edda966f475a38bde200832830a0fadcd52ae2e68c9a19c508d7657df2cd8f,yes
+timing_app,app/src/main/java/app/the predecessor project/TimingBuckets.kt,66,1,f6abf728297b6142d929fcbe50f948e0a7a73cc5fa04d1a3a7155cd6bff3d247,yes
+timing_app,app/src/main/java/app/the predecessor project/TimingTimestamps.kt,97,1,5336518713466df9e4f06e32b1b17c3ffafb2860d8fb4beca0447d92ede31984,yes
+timing_app,app/src/main/java/app/the predecessor project/TimingWorkCoordinator.kt,172,1,dfb2b5503e88d441f1b59977cd5919f59c56514020705c3e72b1caf94ff9d88a,yes
+timing_app,app/src/main/java/app/the predecessor project/Transcriber.kt,387,2,2bb78de4123ba0ef2c73d316cbfbe452af54163ddc8a0e706006ae9c8a2f3512,yes
+timing_app,app/src/main/java/app/the predecessor project/UiSessionModels.kt,301,2,4f83da8bd083ad95aa07e518173171802e096ab33934107d2d71e6ed2815628d,yes
+timing_app,app/src/main/java/app/the predecessor project/UpdateProgressPolicy.kt,14,1,eeecb630bb627afced876f1100c99e947ae7ad4eb5eadaeffc53f54d9d362a5c,yes
+timing_app,app/src/main/java/app/the predecessor project/Updater.kt,442,2,5f5cda821c9b20082756cf1ae1d376b1280330d7dc067bd0cf10c115b1e690d7,yes
+timing_app,app/src/main/java/app/the predecessor project/VideoThermalBudget.kt,44,1,d45fa8857e4b3dd3ba38d0d71d5cb1149e913b2bab086833e035d3e78cbadf39,yes
+timing_app,app/src/main/java/app/the predecessor project/WindowFrameDiagnostics.kt,206,2,b8ee94dd532415638036ae02edfc6b6c01470d2ff03f0de2544abeeecafd16b3,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ArchiveAheadFetch.kt,93,1,d36c24e3d684b2868d54ff0f0833baae6261d420096ae5c3c54ba60b9efa6ab2,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ArchiveAudioSelectionPlan.kt,22,1,cfe3664fff694a449ebd89f4f888d44e27b2436c3053abac38063e3664e00e3f,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ArchiveBufferPolicy.kt,599,1,adabfd640777f218314536b48d2541870a6fbdf189c6913c123e537f360d0c2c,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ArchiveCaptionSource.kt,28,1,50e26b436956d6f699079217296aa4f072b059f0613f36f046360a60791fb5dd,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ArchiveCompositionStartup.kt,154,1,55035b912031a1352a9001233b3d94a05a3651b111ba96388c8755e9a82365be,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ArchiveDashSegmentSelector.kt,51,2,42c237aa512cb28a2e2c7d090fb8340e2f3c205f569bde800358d031be636551,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ArchiveFetchBatch.kt,43,1,6812eb5170e12aa4f6a08303643d45df8362accc2d68dbe71d16de0a9b7f7685,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ArchiveFetchOrder.kt,25,1,3f051e2180d04ad0ff62d8cc5ae529eeca11de661bca19184ca928db5a39be25,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ArchiveInitializationBacking.kt,64,1,e7d34b5c4007f5500316a039ccb8a7e130bce7d00e2d11ff6ef35f45eba8867a,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ArchiveNetworkParallelism.kt,25,1,896faee04dc2b32e4ce9200560be458bee859b7b5f2eb61f14c5d4a37373c0a5,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ArchivePreparedHandoff.kt,59,1,ffc51ffae629cc239328a7b319bc7288474f68d81f19df388754133de8f0a3a8,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ArchiveSegmentDelivery.kt,125,1,81f11bd2b46a8eb2c35435545cf57fb51108b3309cd56d2028bbd8fea559e99d,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ArchiveSidecarDiscovery.kt,91,1,92e0e8b221435b15c70b05b6f69cda9a751e72979eecbec68a78ea78b472035f,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ArchiveTimelineSearch.kt,17,1,0311e0b65cee8ba8ef4636fd89a9bacee1080a0b208797a745b1136cf1206b23,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/BoundedChangeLog.kt,23,1,46ced1cf6249a84226809b3aa5d679aa3cd8619f982b881f99633820bec136fe,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/CaptureFailure.kt,31,2,ed68922d8cf50733b41c35bb98f2209d3d82d74852bf5ab6be886dbe74eee554,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ClearAtlasCodecIdentity.kt,38,1,cd1dab4a0a50c7f8f2713a8390c5a48e39e46021b1c90cc16004d7b86463f164,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ClearAtlasFillerAccounting.kt,56,1,6490f34d97e5959906386f201e6fd908cf19f34c0abdb9dff231c0ed7910df37,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ClearCmafArchiveComposition.kt,254,1,878d3130d6497c8a9ea81a1f1b8acadb5abab47c69d4068c2c4bf1088c3f59ae,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ClearCompactAtlasTrial.kt,41,1,ce32af3433aa05ef278dd86f3aaef10cd87e87bf986316f61090b5398de80138,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ClearCompositionCertificates.kt,112,1,5575f64f261870983a9e828ee2a81e42457aa16645678c081b768afb496fba2a,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ClearMediaDigest.kt,10,1,f4d985704ae2925b38e07159a67289b14485236a0e14cdba1207df7a1151c9ce,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/CmafBoxInspector.kt,1576,3,b42eaa9b1db68dcdfdb7ac24fd08a6d99a2100b3e45b02bfd74486d2c54a2688,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/CmafHttpReader.kt,274,2,6cbc78f81a7d5189daf16f283aa1281ba3e6736060e7b7231819c5e54020d506,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/CmafMetadataInspectingDataSource.kt,187,1,c5a9cb8b387f49055249be75cd5dac15e2a367a7d9d6c0f75eede0873f5c0024,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/CmafStreamingFraming.kt,73,1,0cf531ae32aabf78e0c1083c96f5a765979778e86cdd9d68b3c2a6a1d142bb44,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/DirectFiniteArchiveTap.kt,223,1,388692865e4a9505bebd69b97e423936a037628159a6a0fb05fd981cf45db65a,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/ExactNumberCompat.kt,18,1,28b79d2281b7d0ec69b0dfb50527dd053e43dee03ae7d39aaa3694c580cb7d4b,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/F1ArchiveFeedCapture.kt,121,2,44a316473305cb27574fddb7fc4a811ac7f8a4ee45d0229303d67de00d4a0f4f,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/F1DashFeedCapture.kt,785,1,1ad6b1f0a52942247cf7882872cbf7a1ab50ff55369ae968223008b2362151b4,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/F1HlsFeedCapture.kt,1264,2,2b50ed56ff7c53f323926f70388e4d911cb88705411297ecda9eac82c377506b,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/FiniteArchiveMetadataReuse.kt,252,2,9f92f7b5c20d12717df28d1385a369b2daa0f62f50bcd68dec365dd518425d72,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/GrowingHlsClock.kt,61,1,ff10c98c48da4e6632194e216343b30a3d948613a9c1f2f9565de151a5ff52b9,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/HeapFragmentLease.kt,99,1,7a167ea205113790acb66a42f88d30fee402d729e1b646cf4b2a306843f6dd7f,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/Hev1InbandParameterSetRecovery.kt,196,1,8e04483b34dca0438ad1436f7d15d9c2418ae2b9eb56603477f11763dd549e38,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/HevcAccessUnitInspector.kt,267,1,6331687f14d02826dbe36f00837e9370fb63aaf597f5f5018c6e5d88603cb251,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/HevcArchiveAtlasPlan.kt,51,2,8dbb919f2b7d29e94479fe17f1097c175aeb92e33129df155130249c25b268db,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/HevcArchiveDecoderCapability.kt,69,1,f43d80eca3ef57866b81c2bff153c1c693dd8118cd870acfe3b6f116d2302b85,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/HevcArchiveRenditionPlan.kt,56,1,3297b9f1083728f183ac1fa015f8a357fe82a39e626e094db3e0cb702c5d3e34,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/HevcArchiveVodSession.kt,2255,4,4bbfdfa75fd49155bf7cc5d991fd4f37edbdcf3def3dbc220c7df70d5a980de5,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/HevcAtlasAreaEvidence.kt,18,1,7e53b74214f07c962da2453d3179df413459c57dd5be682c1c8476a11e290614,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/HevcBitstream.kt,195,1,49c87de524bd43b22fcd75771c553b842149bdca928465754cff86a0d9dbd8bf,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/HevcClearCmafFragmentWriter.kt,255,2,7fce443123044e208ad6553369e4e304dfe82a58d0af06ef6c1460f358b5334b,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/HevcClearCmafGridComposer.kt,791,2,abf5491fd17bce48cdf19bca01077e27988b6143e77e08557ece3b0f5f5e0030,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/HevcClearCmafInitSegmentWriter.kt,334,2,d058ab719770a7bcc7523bcc42c454289d3c6ac98e31f6772d3693e1c1d8cc03,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/HevcComposedDashPackageBuilder.kt,187,1,70c83339c46ee49c31969886cefe914d6aa527ef1ad5e7b8fc5fd5dba5151ebb,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/HevcComposedPlayback.kt,173,1,363540061c26f26c2db8023a4b70e19b8ac02515598d98d4b2936c1f12d3b9ad,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/HevcFeedCompatibility.kt,75,1,f309f22eb29107465fb47e178663adf23a71c0ac0cb99697a286eef0f2bb91cc,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/HevcFragmentCompatibility.kt,432,2,371fce7b796520a34aa23e1742596aac1a89fa1c1253b94e0bde21995c633bc2,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/HevcFragmentSequenceCompatibility.kt,220,1,8e310856744df47afca17923abecca0b6b93a8ca012c4a370507f90eefcd53df,yes
+media_a,app/src/main/java/app/the predecessor project/tiled/HevcFragmentTimelineAlignment.kt,294,2,851a7f923c51f9db2b3c2ed64c48ab777f5a25b24e61028c77f4df8c10e3fac8,yes
+media_a,app/src/main/java/app/the predecessor project/PlanRProductionBenchmark.kt,1460,4,24e727577419880e07dc3448464b3059f5190501781c71b0dd3996071f9dfc85,yes
+media_a,app/src/main/java/app/the predecessor project/F1TvApi.kt,704,2,8f3a7b1308afbd2c9467ae5f195b4104cd08563464c2fb2a3eb4ca3782e9f3a4,yes
+media_a,app/src/main/java/app/the predecessor project/ReplayCoreCache.kt,645,2,89e9375dfec7ef70ca587d206909477cbdab71bddb7e1a4b9321f1812ad4c989,yes
+media_a,app/src/main/java/app/the predecessor project/PlanRMediaTransport.kt,348,2,529e56e4932372ce778bebcec2449a53691d54bc8158861b64c3f67f9fc265f3,yes
+media_a,app/src/main/java/app/the predecessor project/ArchiveForwardBufferPolicy.kt,265,1,3ddcad31ebcc5604fc8407f49595c8bc4f2eb4e238d0e9d35c6239f9a4ee8990,yes
+media_a,app/src/main/java/app/the predecessor project/PlanRProductionProfile.kt,265,2,e851abbd295acb3368cb8aea9e36ebfe52083f5eaf1908b58d36d17bbe1bc512,yes
+media_a,app/src/main/java/app/the predecessor project/PlaybackWorkCoordinator.kt,195,1,f35e1c9dc25ea23663b41feb856469d9dc4f0345ba7b91e1b3f5c27a76da7433,yes
+media_a,app/src/main/java/app/the predecessor project/ReplayStartupPublication.kt,177,1,a6fabf69dfba604fb7c9f803f7104f8967736ce451e470c4e06ea39991f1844a,yes
+media_a,app/src/main/java/app/the predecessor project/NativePlanRMediaSource.kt,158,2,df4769b3fcf15a80dd2da2b18ded7025c90ea1bb2e5f4f18123f332059784bf9,yes
+media_a,app/src/main/java/app/the predecessor project/ComposedSourceRenditions.kt,156,1,7c583c6d3579856e8bbb9b2bba49392a081c2c589d25d221fadec5fcb48b2014,yes
+media_a,app/src/main/java/app/the predecessor project/Media3MemoryOwners.kt,156,1,f5a225094fd40cc9b5a0aafc261d42417780168a61ff3bc82183d36774d04100,yes
+media_a,app/src/main/java/app/the predecessor project/ComposedCodecBufferFactory.kt,141,2,908ec03020d8ecb12c3ad1ff3a0ea35d6be0a183b479f30fce92f96b1ea22c29,yes
+media_a,app/src/main/java/app/the predecessor project/ArchiveMeasuredLoadControl.kt,129,1,f555c13ce0a125983ffc8b832475f41a41ee04aed928ba238bac878531cf96d0,yes
+media_a,app/src/main/java/app/the predecessor project/NetworkRetryBudget.kt,126,1,8caa96fe8f8858a36ff72a6b181e0a5cbbf500f950567db86f82a1d92a1734e4,yes
+media_a,app/src/main/java/app/the predecessor project/DirectSurfaceRecovery.kt,123,1,22810122acd009178c7f3bfeb0398f7a06707e3d8540c45d6bd7b3211bbd2275,yes
+media_a,app/src/main/java/app/the predecessor project/PlaybackLifetime.kt,121,1,e0934307b3ce9da40d37374d658aebc1b201d57ddacf1d05e7b0de8835b17d85,yes
+media_a,app/src/main/java/app/the predecessor project/ReplayTimingFields.kt,121,2,ea17406c0698d4f1e08b3f38a24c12707cd6335593f702e5889ea85a8e43506a,yes
+media_a,app/src/main/java/app/the predecessor project/DirectSourcePreload.kt,117,1,f9d0c2f3c563f71fea2be52651456ba30a37cfc16f986492617b8a78b600d669,yes
+media_a,app/src/main/java/app/the predecessor project/ReplayPositionSpool.kt,109,1,c0542810b2e765b5c4b07ac3f351464187fc45ecdc2fda7d033809fb591475a6,yes
+media_a,app/src/main/java/app/the predecessor project/PlanSProgressiveFault.kt,101,1,2c7a0f20cf3f160aba8fee30ef69d320addb00fb99327fd33f185102373af278,yes
+media_a,app/src/main/java/app/the predecessor project/PlanRBenchmarkQualification.kt,77,1,502823fe07413c692776752afe417108fedd7b28e845488ed388c280c914c685,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/HevcFrameRate.kt,31,1,1bd184f5b3d2922a47bfb60b210d818931927af6ed3c97cf2af83d7e28d7d73a,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/HevcMixedArchiveAtlasPlan.kt,244,1,ba52d3e6780783b05b540d92b09a425aa2fc5b1556c5968af112039552490a7f,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/HevcOutputParameterSetWriter.kt,506,2,c6f003090bd4f71810f9eb8152e5d0210833eb357609296cf3bd2c5e7a9b006a,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/HevcParameterSetCompatibility.kt,135,1,4a72ed046d1e782a22bfc7b56c93809c61935275ee5e84460ba048686b897dd5,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/HevcParameterSets.kt,868,3,e4c56fcaf1640065e327d166d12e5ac75d6461fdea958016b85f68fd00096264,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/HevcPictureIdentityCompatibility.kt,136,1,a5d29142e11dde8e3a2f9189f6631d152c976bb0879cd84d98b0f6a73b59c7d4,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/HevcPictureSequenceAligner.kt,537,2,1f3aeb143535f3ba9c766355bb280cdc7369eca88808e0cda0bd0d58d6c9bdb0,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/HevcRectangleAreaBound.kt,43,1,053df0c42db3e1cfdb72410c359c16350764d3a43c29d578d07504862f39257c,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/HevcSliceHeaderParser.kt,644,2,5fcd6992b858b64a65eab87e1676f37447b63d7732cfbc469130cb5f3ad93bc9,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/HevcSliceHeaderRewriter.kt,661,2,2c2e1d414c5fa0b23f78ec0ede0fc5f2c3ba432d5e5655c93b417c025c1fafed,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/HevcSourceCellComposerModel.kt,427,1,4cef9da9e1e4ccd90ef1d449f5ef99b88f6443f246c41a042d7fa0544334e8f3,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/HevcStreamAlignmentAnalyzer.kt,271,1,ebeda03e1a246c626689b1a253bcd81e1de25af969d462943bd00107f6361c0a,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/HevcTileStreamAssembler.kt,213,1,6c347b532e311f359b3b7f00ce00ea1b370b8d0c17b3bf79ec73e8ab88a3dccb,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/HevcTizenGridComposer.kt,678,2,8e9f75a446308bf754752742649ef42e3cdb857f0fd5c2be7bb5930383d1e924,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/HevcUniformArchiveLayout.kt,78,1,edcbe0a0dc3bf9829c7be1d9a7786b847d02737cdaf7f1dc7ef1d583250dbd7e,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/HlsDiscontinuityBoundaryGate.kt,41,1,6218281b84cfbd3b52f1249c5038280e253c82e8cf3e1b04ee4c702f6f1a72b5,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/HlsProgrammeContext.kt,17,1,84cf9b24b79a78dd96ee13c257899bd5b8da87bd16f086ee5a98ff8889095e0f,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/LiveDashSegmentWindow.kt,21,1,884969210b08035eeb1cbddd8db7d9ab35b25b780d2be595c9b6afb347328458,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/MediaPressurePolicy.kt,29,1,e74db3add206331be0a47bf264b6279a4615ccdaedbee0abd66bba660ba39a41,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/NativeClearArchiveBridge.kt,1163,5,f30f75bb0e9ae3a2cb92d2850ffb5b2ff02c7c336e299fa9ad37a080899e354c,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/NativeClearArchiveJob.kt,243,1,d08d275ec2fd61cab0134d793cb3967982ee614f0897d3353e3a6bdb26d01085,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/NativeClearRecoveryPolicy.kt,29,1,9f165ac412cccd75d0f5554e63887315023654252a8b084cf9765e77a6977c1f,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/NativeFragmentLease.kt,222,1,30d73b4e803120683c861cd20c5c380b3f0b4a6c8a21a15e8ec5b5b2b78d9ba5,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/NativeHotPath.java,492,2,688ee287386cc9bb52dfcd3dcf6f05fba6050306e3f87a4dd1313ccd5376581c,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/NativeProgressiveDownload.java,17,1,80a27b08962d85d5e64e55ab11db28137bb66b0bcc38d3fc2a0b9550c4cf1465,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/NativeProtectedHeader.kt,139,1,57a284611bd4bdf1e6d62fef7856bf739bc168dcc95dfed55ba84c9f101d72e4,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/NativeProtectedPlan.kt,529,2,1590d6033006f94f9dca901cf0713bb5de01e32dc8fb2351069cf445bcb3c479,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/NativeStitchingDeviceBudget.kt,93,1,01ae8b8bcd0f8c61002d44eb7b4c317c9fd67b1ba5bbacd821f8bd24c56fe98d,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/NativeStitchingEngine.java,403,2,9f3ee015ca235605ecbf7801f12bab02f95a4c4927a34bb8af01f0fc8d5cb18c,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/NativeStitchingSelection.kt,23,1,36b5ae23ffa29a401842e0b18d254cb9d3ce9bb25d973176125f346f1ddf6fbd,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/PlanRRangeReader.kt,248,2,b2cf76b4a416ad4975e84cec6d4095750f11fae4e13aaec7f3f5d06fad4d6340,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/PlanSIndependentParts.kt,33,1,a0f70f7bc969e218df4fcf0b0141bef9f936a66bf9532d81f8adad68492de03f,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/PlanSPartCapabilityAccumulator.kt,35,1,388b58fc39a8b1bf525fb5a7fee963d475cf9803fbb327bea4894f5a9d85aac0,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/PlanSRapEvidence.kt,70,1,074726a27eb303e31ed265643587d5a14a283371ae362cd151a6d86d2cb11092,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/PreparedArchivePlaylistStore.kt,99,1,83484f31154fcfec72c9c91b57c24b8a4d961fddac0de3da71ea570c7cd5dad0,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProgressiveCmafLocalRead.kt,282,1,e45cf0b7e1a8fd6df689d8e12ebafa242ce9038dfbf0d8bfa63d93f923e92f56,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProgressiveFirstFrameEvidence.kt,44,1,27d693e0432873da619b73b740c58f5b763236437c086ed3fffe3ba69a7fc257,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProgressiveNetworkCapture.kt,408,2,b8ac00f911fa69785bd566d0a46e806439216ffaa1e36aa6a6425f5ac22dea51,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProgressiveReuseGate.kt,26,1,7225d2c6eda01e9e8115e0950e58f6974824c70a04b0601351af7661c6f7ad49,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProtectedCmafSampleGroupCompatibility.kt,92,1,ce89407e38c083e8182c4a884ff574490a771eb146e3687ceb8875c5491f9f8a,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProtectedHevcAccessUnitInspector.kt,384,2,7361a2a49bfd145e2d56d736d80f27f0637a78b20617b2ba171e5a29915357ee,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProtectedHevcCmafFragmentWriter.kt,472,2,9cdfb27051d7185786604a7ca666d5293b5bb25d5fa7fab3e442f828e6a1b840,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProtectedHevcCmafInitSegmentWriter.kt,294,1,550b0d159b7fcd53dec4ee6b898a8c0cd7af6ff88c8b293a5a9fe30ebe304ec2,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProtectedHevcCmafSampleExtractor.kt,699,2,3c41016253b996333bdea0e746ca07737f705500661889ed9c0fcd635f5d19c9,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProtectedHevcLiveComposition.kt,2071,5,fd270fdac33bf197ebede010fd2c266351680910cdffccf0ee03973cace89c1c,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProtectedHevcLiveDashSource.kt,759,2,ebc53ddff56a4a8f1657f53829e7dfd79e849edc9ddde753d1a4fcaff5340603,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProtectedHevcPictureComposer.kt,762,2,a9739464e097e0f0ad856f2b9299a49666ed61daebab11bca356134d0cca8127,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProtectedHevcSampleComposer.kt,280,1,3974a1092aa241c18902f82b65441fb49bfc777a546adddc72510fffbabdd22e,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProtectedHevcSampleLayout.kt,208,1,164c3bdbd5bf80ce066568003f05b0ddee9d46a9eddc91cad139b0b2cc969469,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProtectedHevcSceneGeometry.kt,97,1,80089d69ffc40c3bdf5a1e24e9a1b2258d8848dc7a48cb760927305d4ab85691,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProtectedHevcSliceHeaderRewriter.kt,231,1,cf76cbda8766e7e85d4dc2cdc295c8a9b3ef9bc9bc9fd969794b60292efdc558,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProtectedOutputHistoryPolicy.kt,36,1,c644abc215c0dfade089b53b57d9f8d1d129048d7301a602ab0b6dc5fdb5234c,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProtectedProgressivePictureCache.kt,55,1,9ca3c9d8ae0bf0cb290d124097942fc06a9160f84094e28a01b26e8450c55c38,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/ProtectedValueFingerprint.kt,39,1,a60dc2067d504530880a1f2b6b51337e774e437b8b92b45898690ae81ac5f5a3,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/RollingAtlasClock.kt,30,1,95b47cd90a5d4151a618b62ff030e6fde6977cb1657034276be1e6c5db8f2fac,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/RollingPublicationVersion.kt,21,1,c492584e1f80f4629577614bf952e4d2d09fe0c77076f9b4c2d7f00e7c1bf0e3,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/RollingStartupLead.kt,35,1,be8c00708999851651851c9a124cf39549606237404a615ea3b63765d30a8528,yes
+media_b,app/src/main/java/app/the predecessor project/tiled/SpeculativeMemoryAdmission.kt,53,1,80459f6ca31ae4db83dbead8d916bece6992b95c674be0269aa507ee95537f5f,yes
+cast_scene,app/src/main/assets/cast/pair.html,5,1,07edae5cd234cd24dd386d6fc6563340f34ec2d123281c9c0247bd889ebc0bd4,yes
+cast_scene,app/src/main/assets/cast/receiver-model.mjs,44,1,d838bfd0106fab75eef76a1bc76d2da46dfa169dac13c58ea2489ccec08c2a7c,yes
+cast_scene,app/src/main/assets/cast/receiver.html,6,1,9266e8045b255c306ab384452b6d41883381d885be4eea473b3bd2cebc9dcc6a,yes
+cast_scene,app/src/main/assets/cast/receiver.mjs,54,1,9089ce8d359d12ce14adc000ac33e97631f989e5bc7fe7d3045efd4ffd87150a,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/BakedAudioRecovery.kt,56,1,f8b0927fb9eb0595170295d4e9cb4ead85d0dcea0646c13780cdaf9dffa1f129,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/BakedCaptureDemand.kt,8,1,bf8d24b249332becf7e94f5ba4c688005aa5d5b41234a76df1e1b1191aa5ca73,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/BakedCastArchiveAudio.kt,236,1,1b468386bfd199359da31c76e4fad135f5015968b79b77c6d28d502db9c66c60,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/BakedCastDiskDirectory.kt,142,1,771f9c755b2f478be1035088337bf16ae041835f26bb5c12d9fad155cfbe2c74,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/BakedCastDiskStore.kt,133,1,853fa044f569dfbb42111ceae063722511afb283b0990137357bf2ad53de6d38,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/BakedCastHlsSession.kt,192,1,677d788cc56656b596dc76e82b10b5ab91e39cdac639b9ad338ff3088da9cbb0,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/BakedCastLiveSession.kt,291,1,75d90912b19822c623f037bb59cf12ef31abee7e3592482a6b60c1f48450856e,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/BakedCastSegmentQueue.kt,185,1,fcedb4129710a65d0465dcab0809dfaeeb8b67588d198231ef33fea138e5e380,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/BakedCastTransportStream.kt,182,1,213ee8811dd4831a96b1758481f8c36b245263aad05651f6f18284bd5094841b,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/BakedProducerPressure.kt,25,1,a035dd3ddc3fcb307b7fa44efaaa8273e97dd27b9d162906ebffc99111a3d4c4,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CastDashPublication.kt,32,1,e8c6cfb2017fc85a64a01e21781994d4eafab273207c8b554467b8f8cf958847,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CastMapCoverage.kt,21,1,c3fae900517c4241d4a70a962e3aface8be2bb6ea5f5fbf32e6f09d31fa3af1f,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CastOptionsProvider.kt,17,1,ce865a3dfff9756debe108827ddc06201b49a2ef072e3994d30e85855a8fc5e8,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CastOverlayDeliveryPolicy.kt,31,1,8fb7e344d2dacf92ed4b010b54dd52577d7c7b1113dd2289a46da2f05e969894,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CastOvertakeWire.kt,76,1,9341480ecd9d42ed584f06eaaeaf100e6f2aefea577516f63cc724d27f65a934,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CastRecoveryPolicy.kt,77,1,54bb6a9c129a20a45f520e5f60f6a201ac7a8d4c18931ea4c855588ae986b585,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CastResourceCoordinator.kt,160,1,d03ff57eb78f35f07df54bec0556d68f7c64fa63581580a04e7f7eea9e520c4a,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CastRetirementInventory.kt,21,1,ff0f2cc117e8ad74962d0757ae1a38648620892c9c84fd30e0edd3ffe91996cc,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CastSceneProtocol.kt,59,1,185143e33942d9991a5df85a18241670f3faf0959bd1b5abca5cf0244668d38e,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CastSceneTransitionPolicy.kt,42,1,f1a8257696fa560b24fdb929c8df2eb1729f67386237b0ef23ae8d2d98baa24f,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CastSessionCoordinator.kt,33,1,71ec4e6494d27938b2ed0a3cf7b731e5122afb9147d7942bcc1eb52938dc70bf,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CastTimingEpochPolicy.kt,23,1,de38b6c52644d40a6fe604a02f1335cc0e3ba459eeccf30c0c997af3867ae519,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CastTimingHealthPolicy.kt,83,1,46bd83483166126e16e006ad5c6562d7435f2b3e884f00e7e7a0ad8b8226dfa4,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CastTimingLayer.kt,337,1,e9ed6e2a682ef2b0d481c017747a6cd6b98e9d1e27a969c172f1fb1870b485d4,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CastTimingProtocol.kt,348,1,786a1f45c3ef9f1bf8506f77240bc237f0bef91ad8f301513b7ca3b0e0eb3389,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CastTimingPublisher.kt,273,1,9a5542fe7fab5aae46acb10576001d448c6efc6dbcecfcf85e49009a7862fd73,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CastTimingReceiver.kt,294,1,e5954d66e2092aec279b2835a12c7f9d6cdb3c87699818bc15f0f3c752cf2445,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/ClearCaptionPlaylist.kt,85,1,b1caa5f437ad0a482b61a96ab4f2dbe4c8131d3d509e890a915ae5c58665037a,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CmafCastAudio.kt,248,1,a400e52812d96c0de5df9371d5553d860f8685b4aa82900b7caaa409d104411f,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/CmafCastText.kt,149,1,bb4d3ee0cb03573c073af1d2c28406d20aa4ce6366ed4b33ce8b8c7fa3c9b24e,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/ComposedCmafRelay.kt,209,1,f0fda22548eaab427264df4161985f5f426b33398e421450f458d9d46f99ea97,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/GoogleCastPlayerButton.kt,57,1,b1ffcdfe286191c86382db3956b0375fbfda511e5896aff1ddaa8541acf79cd1,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/GoogleReceiverStatsGate.kt,30,1,f75b9f5f217570a75daf6260985696a6859de29818cbcf615e4b0cbac4ecbb7a,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/GoogleTimingDrawGate.kt,40,1,676fbd6db7ac1d9899ac51a1b7dfc0954d84812eb9cb0a447244229d03e72c4e,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/GoogleTimingNegotiation.kt,47,1,da8fb757400c032004f840dc68262c46a538c5c99d4f45f96c6f896ca3a06eac,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/HlsCastText.kt,154,1,eccce9a855f4be912dbc03bdf01198fe1fae77103974c894543211386e2262b7,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/NativeCastPrediction.kt,29,1,63bef5e86572b9b3e5905a8ff1698c936241cb61643fe49ea258ee26ba9df1c2,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/NativeComposedCastSession.kt,263,1,61b61bf50f56a5e86bbe9df0096d5bf15350a63238fe17e5169e5da613120f70,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/PitwallCastSheet.kt,111,1,f51975c188967d34ccde9449c7e0e8082f9201c9e7b4c054b74df6cef7b16970,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/PreparedCastClock.kt,11,1,69a0de84e46a4ce6797acb2919e8694b3849e61d926f22b6e1b46e350b78ae8f,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/ReceiverMotionSampler.kt,54,1,003666cb9579a43166acff63cb07eda617b01f16600a66a0141979f495ee4a17,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/ReceiverOvertakes.kt,60,1,a8272751d4ac4df894fb1413ca27504481e44590203472e10cca70a4e3da2845,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/RelayHttpRange.kt,19,1,c0a18657faee7aa57b15930f544da55c7ad40c40b8da0c735542eb424a87b888,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/RelayMediaBudget.kt,58,1,f3f1566bef5c667fe6136cabd2ce5886ac553ae69d6ee70f27cc59509dc09196,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/RelayResourceRetirement.kt,28,1,c8933f7878689a7fbddaae7ed11b11f44703ac31c638eb05dd3d86b15d01c27f,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/RelayResourceStore.kt,231,1,17b3afd99ffc79980e852715c37345b1fd2b50f86931773e3c30dacdcc5cce64,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/RollingWebVtt.kt,86,1,65298845988e428a6e001b74bcccf2685849ba48160ad8498b60147715c62520,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/SceneCastRelay.kt,362,1,cc737fe5cffaf75dec953eabe7d120104ddf9040854a6508225e00ff99c6d064,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/WebVttCmaf.kt,87,1,b32c62089994b8ec65b4ee8556b64b1fbe106958c70567ddba5cfa66c3ad3028,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/BakedCastPresentationOwner.kt,205,1,3fb884b19ade56dafdcadbed821bc7b09d8bfb89eaa11a51c83980a0c7152798,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/BakedHlsExtractorFactory.kt,204,1,5a04956896c33fefaf9b65c64577da68a573615e8c1c99ebee5e75611164be21,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/BakedLiveWindowRecovery.kt,28,1,4166ee16baa28e28228f7e142e65807c7c77190bedd78c8c6cedde7c551a2e35,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/CaptionControlProtocol.kt,76,1,986c4f1cfdfcb06db9d5c1c1886edf8cb7d3dffd7e0c2865cf0ac27f3d46835b,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/CastConnectionService.kt,172,1,9df8a3b27e611cfeb554155ef072316961d355a26c7256de8e251f84af0113f8,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/CastTimingClockProbe.kt,134,1,4383cd101789bb831be9cc80cb88db92c887e25977de90cab4a1e965a884dd5c,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/DirectQualityProtocol.kt,47,1,475ff1f840ddd3fd9300e1a9fed2c3137b37164c12b94abf437e6d5f87e76c1e,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/ExternalDisplayController.kt,168,1,1061c49143c2ead270b98dab05a5288c4fad325fe2dc5874f99ef439c13e245d,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/FcastConnection.kt,169,1,a62774f5a9a523656e39c41f0721927abed8b109e71b447b03520c47d08407f5,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/FcastProtocol.kt,69,1,ec6112fd9ec5ec6737773c868bc503a40a08d971a2dec263ca4cebfeb09a0866,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/Miracast.kt,15,1,0ea6fbf1f08bd432eb7a92a72d70d54b7e9c6dd4e73ce8484cf8cf333cbf57ca,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/NativeAudioControl.kt,24,1,7cab799e66502bd8a321df61cc5de9067cfd7281781c91f5eaeb7570a58ee32d,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/PitwallDiscovery.kt,92,1,638b8ffbdd43d1b1ab4fa6e68394edfc3975ed810990aeab7868de87f3c680f3,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/PitwallPairingCode.kt,40,1,9a1bd0682ec6a2e2656f830bb0f5cd49835d35a84115b467407b0ebd2370e2bd,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/PitwallReceiverActivity.kt,1541,4,7056f5e1d74c1168b81f4962b7f0cb6a725c00aaf06c5e944f99594f293a62ee,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/PitwallRememberedPeers.kt,58,1,b8b06fefdb19a1145b4088cae1981bf3916f881aaf2515a72445e0099f48f35b,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/PitwallTls.kt,222,1,b13978f4b01017d6d5cf100d7c4ceea61333912e56754af451224d55e939f0e7,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/ReceiverCodecSelector.kt,12,1,75f816dd38f99712e3c9ea199f781976cc14f3d026ee164aea8d0644ddc087cc,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/ReceiverMediaPolicy.kt,37,1,3368453ac0f05dac3c22c118c1eabacabaf4677691451504aae408230bcf9913,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/ReceiverTimeline.kt,27,1,44052313987ec1402e6f4bb834f8bed8817418608b25338971c45ff0699ab8b5,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/ReceiverWidevine.kt,85,1,2eebce2a20cbaed154b0269a9f5367b9cc2812b62d6edb8870188d24ddda5a92,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/RemotePlaybackClock.kt,77,1,9fa59e77d59d1681cb4a5b424e4ab3d297a3110928219aae9d4e50f4aa495465,yes
+cast_scene,app/src/main/java/app/the predecessor project/cast/local/TimingMessageChunks.kt,56,1,a09c44ab2bf81e9e5c605b65453e2e5aa5c88da32088b825fc90c4b967c082a1,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/BakedAvcAccessUnit.kt,54,1,976aaa434c3d1a0d64af11bd1a33a7db430fa4b4e570349d78253c7734628b12,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/BakedCastCapturePacing.kt,43,1,1cdfe6dc1aaf296763ee9b989ffbbda6458f9b244c597d297cf7a7adef1c3898,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/BakedCastCaptureWorker.kt,242,1,47f01e4e2f5247b13ce7d10167904576d36cd8aecc450fb86b7087a3716a8451,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/BakedCastGpuCapture.kt,428,2,e55d2aa5d4c025134af64452ec48a8c7fcbb4b6c46878df977a48f1fb3969a86,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/BakedCastOverlay.kt,136,1,f4abf6265808067403920f58560b73769dc20143bc71d3e374073ca6511532b2,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/BakedFeedback.kt,108,1,82c9442fafca934dfeb5e7e8a855a49268d0bf3a9546eee8f775c30cc5dd6a03,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/BakedViewerRevisions.kt,109,1,b29db2261a9eee1f8cd57682c5e5bababe1105011921091cbab3a5c31d6103a4,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/BakedVisualOwner.kt,174,1,54811c40ada2b2ec5a865d967d490b5042c0e9df1e7aa067c1ebe54798f0dade,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/CaptureRequestLifetime.kt,20,1,1b2c3783857e96ae84ee5461f84afc4ba974e10788a80a2cd8f3712d7a8cd52f,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/DecoderBufferSizePolicy.kt,10,1,5a492d71489e01911a7d1de7273cb355725e8e81f9de0b8c2771d229a951ba9d,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/HudVideoFlow.kt,56,1,2ed9a4670f768b3772e7f40fb123dfdd5bf9396429062df73972561210884b30,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/InstalledAtlasDescriptor.kt,35,1,57ff941ba48a96d9cb20e42c5f6c62180407784d6ecddd1937d421a03dd328ca,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/LocalPreviewBufferPolicy.kt,58,1,7446e1f9b81602be3b3712900f52b318b6a5aec7128d222cb65a431c7677d9d0,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/ProducerRetirement.kt,37,1,8c9fab00bc64d3cdbdb1aba8b13e6c4e7cbeb104ad8f1e65ce7825e65f1eaeb0,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/ProtectedDecoderSceneView.kt,1082,3,348f2ace7b6d840b16f5fb5ce19ee8fe3ff0641bce68ab8f2e3046adbad5fc7d,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/ReplayClipEncoder.kt,327,1,6115a1f4b92dcc24c1a3839f9e2dbb12630fc7bb3fb121d27db4234fb4568172,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/RollingAtlasReplacementRequired.kt,5,1,82520b5d57b070c9c2ff11535d7fa59b05577154d7eca3082c9d9be74a1d9f67,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneAcquireFenceOrder.kt,14,1,bd223e91abf75efe8cca50cb1a3e16e4ece73b7e647b636d3550d2a28d8fc332,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneAsyncTextureLatch.kt,505,2,7a10e09d8fcbb85502dc597dfee050758a79742aecfc642646d579a653003189,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneAtlasFrameFence.kt,140,1,53a672cb6133f335ae3d959e31962224e332b3b8000bec09c32d5bf7174a22cc,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneBufferQueueEvidence.kt,36,1,d0622e175afa6cb58b75832f187c7e3222cd1500a77a6437b03952865a774f7c,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneCodecTimestampCorrelation.kt,307,1,2f01c049fe10d6bd7df349eec7169530b613d91079d1daca92b0b9f3c32543af,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneColorOnlyEgl.kt,80,1,6cc61c15be10425c9012c2c4f587654029edcbf38fabc42a986f4b76399a21c7,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneDecoderIngress.kt,66,1,10db2c6595b2bf085791ca221941a5cb7462832cac720180f7d256dc54a1836e,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneEglDisplays.kt,54,1,4ba9d21df683733faa51e84d1781f710947b0cb5a6c88ca693dede09afcec700,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneFenceDrainPolicy.kt,22,1,abfac60f34fac4ea55c373d2184251b6a826e65dd6bf09a4946f1ad9ee9628cc,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneFrameCadenceGate.kt,70,1,b9b9b9afcd0f4dfc68544b5f0be8fa76d6decc082881d1ae5069a77abc1eb92a,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneFrameDemand.kt,104,1,4b0fbfe240aa5ac5245226affe9db95d57c8b41d45e0ca917e43157dbf1c1260,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneFramePacing.kt,154,1,1c9c4cfb4926d196554da59473ae0bbca3b5003edec21f9af34182c774ff0a60,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneFrameRatePolicy.kt,59,1,d0312c1795343005f0bf71ea8f558682b36ffdac55431b28edb7d5eec64654b5,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneGraphicsOwners.kt,147,1,5f16bf58d06f85d29ad98289de06167c3ba69dbada94bb185514bf964f602be1,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneLatchAccess.kt,20,1,fcede381c64c80002a26679916c2647b3b0b7467868e996873b1a6787f1136e4,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneOutputReadiness.kt,43,1,3f18f14f848635eab54e60a8b129ba74cae9ed79a3d5fb69adf567407c35353d,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/ScenePipelineHealth.kt,39,1,fb60f15cec7161e9fb932ef5e5ec3a7ecfe38e327b6ed00d8fa35dea69db0c25,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneQuadBufferCache.kt,83,1,0482b06bd2fae565370d722cdc84bef5421cd6e3d7a4033f219bd96d1479754d,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneReleaseSteps.kt,20,1,505cddfb9e860b4ccafc401e9c8a98b40180896197a46c85ea39dc8190d18407,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SceneSurfaceLifetime.kt,32,1,38232ba0bc12ac889c72a17f2789979ae2dd330cd45809226e16e80d6a960b9b,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/SingleDecoderSceneView.kt,1398,4,9314622193cedb7089b6fc89ad3b346eca8cba9d91bc147210270db5f5769549,yes
+cast_scene,app/src/main/java/app/the predecessor project/scene/VideoScene.kt,123,1,03a9982298d5b0d674bc25145643f393de4416cf69c92586b781f1864821a5c5,yes
+cast_scene,web/cast/cast-scene-controller.mjs,181,1,ff05ac20837bc4ca4454ea27bc5e219c39e90c45d2bec6d952bd235d0dbb6a5b,yes
+cast_scene,web/cast/index.html,20,1,316c304a32ec88140f2781a86c6aedc622d64b94b50ae4ef142a71608b92334a,yes
+cast_scene,web/cast/overtake-receiver.mjs,72,1,3bed499fc04b4bc533c763f5c95dfb569eebd3547816cc6e8c21f1478732e41d,yes
+cast_scene,web/cast/receiver-model.mjs,44,1,d838bfd0106fab75eef76a1bc76d2da46dfa169dac13c58ea2489ccec08c2a7c,yes
+cast_scene,web/cast/receiver.mjs,201,1,a81ec31378996207858046e6d3a4be6b7d70e87b31c1c44e493df9db05df391b,yes
+cast_scene,web/cast/timing-receiver.mjs,409,2,57c51448bc3b31a18223629aa4763694f879d595ceee71c3ff262186075b204b,yes
+native_build,app/build.gradle.kts,330,2,71f80744edb0e7001cb6a9b009ccfe92fd6dc2c260c0e9c3e92151e5f505536f,yes
+native_build,app/src/debug/AndroidManifest.xml,7,1,6a937d76a354db15b10ef02c15529fb7d7cc0e1741d7391bd277d13f47ceb64c,yes
+native_build,app/src/debug/java/app/the predecessor project/R4UpgradeProof.kt,42,1,c826ca4e19c59201e1abb17b4d9122a49b38d1a5af956a03bc6b6622e1609281,yes
+native_build,app/src/debug/java/app/the predecessor project/scene/SingleDecoderSceneTestActivity.kt,25,1,d8bdc1cb04301b2bc7a9c11442c8f3f8c07c88730693867898a93f6c254219cd,yes
+native_build,app/src/debug/java/app/the predecessor project/tiled/ArchitectureG0Probe.java,112,1,f7a2dcad8b2a64abe252bf6fa57c7a49eb3dd5e8cad175ddd573291819cfc26d,yes
+native_build,app/src/main/AndroidManifest.xml,111,1,e464070af941cc8f249aa3211f4005c7e8d81cffa5a7ea5ba1097a91d7f4fcef,yes
+native_build,app/src/main/cpp/hud/hud_swappy.cpp,97,1,2d49e3756b45e54a6c8701f3207b1c6e166d3085d92ff760c4ba86b576c397f3,yes
+native_build,app/src/main/res/drawable/ic_pip_back.xml,6,1,d4d3a7a78ef278a941f37f1e0b83b1585bedb01d2b31a2a8227ef22c5c195801,yes
+native_build,app/src/main/res/drawable/ic_pip_forward.xml,6,1,8817a6b0460a177737e93950e64878882566cb0ba2397398817b2329c07f9f70,yes
+native_build,app/src/main/res/drawable/ic_pip_pause.xml,6,1,dad5f703511a22b34370fb537b597bdab494296599dc0a37ae167361f43f0f8c,yes
+native_build,app/src/main/res/drawable/ic_pip_play.xml,6,1,d0ca3d0f3994ecc7b5cae2a639d0223056415159ca6f9e992563b47e43e74b0c,yes
+native_build,app/src/main/res/layout/player_surface.xml,10,1,e5bce5048a9bb0ca32eafde08baa6cdd5b064b3ba693a747d6874f7aa8009a80,yes
+native_build,app/src/main/res/layout/player_texture.xml,10,1,e517d8ce7d11b980e6064dc4653a85468b78279c731e37fa5ee52fc611cb8748,yes
+native_build,app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml,6,1,4dcbacef1aaa294192dd7022a01259d696edf18986c2f5289333c299726dc02e,yes
+native_build,app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml,6,1,4dcbacef1aaa294192dd7022a01259d696edf18986c2f5289333c299726dc02e,yes
+native_build,app/src/main/res/values/ic_launcher_background.xml,4,1,b489357615fb8ccd699d8ac9b1b556766db6a98d037e1e9ba7ff57168d69e606,yes
+native_build,app/src/main/res/values/themes.xml,11,1,92ebf247453bbaffa736e2f83eacc469731c2afdd089265990bf48f1ca370954,yes
+native_build,app/src/main/res/xml/backup_rules.xml,6,1,79c95e65627c2b799e751b002828154cc6c64028dbdc43a3e8cf9c4431ff4ed7,yes
+native_build,app/src/main/res/xml/data_extraction_rules.xml,13,1,55a17b90f6828cc41e9f0a235495d5447ef7ed2ee061e656d144dff9d102ed3b,yes
+native_build,build.gradle.kts,5,1,f4bce48c8a8353e387a90b6979f80adff1b7d2f7d49defd945c4e6d1492aadc5,yes
+native_build,native/architecture-g/build.rs,9,1,9a111fd47d3d6fcfaf5caa478666b09cd722b8230616f2ac4d17b71de388fcd2,yes
+native_build,native/architecture-g/cmaf_control.cpp,69,1,a4673fd186286758940efee58b8fa19eba7c2e179715c54b0f71a12221e9c7a9,yes
+native_build,native/architecture-g/control.cpp,47,1,07f36a869212b4487bb12cc2b76cc42974f152f405869d9bbd34bbedc792656d,yes
+native_build,native/architecture-g/examples/m75_atlas_probe.rs,256,2,6e9c25736f4c2b40b24e1d1f95dfa5c900f1ccb1da20312a4e9ce6c26e93d1f9,yes
+native_build,native/architecture-g/src/annex_b.rs,137,1,34486d4e533b38c63046758afa5b90fced180f816d6accc48a7f03e428ccd951,yes
+native_build,native/architecture-g/src/atlas_job.rs,403,2,d3bd37e18512a5a830489930f93e42ef006269bf0463737b6a3bc73194bb6ea0,yes
+native_build,native/architecture-g/src/audio_metadata.rs,87,1,abdb2a7750d0fd98a14f23e1c70c96af93d9bdaf34094e4b94c948b41ccb689f,yes
+native_build,native/architecture-g/src/bin/baked_ts_fixture.rs,45,1,c24701cf4c6d1ffbec49cdfb3538c2ece98e455fa85f1940276f893391648f96,yes
+native_build,native/architecture-g/src/bin/bench.rs,22,1,ba0f24d5212b41768d9022d5bf4791a8a2c352651ad837c195392bbc5e802f36,yes
+native_build,native/architecture-g/src/bin/cmaf_bench.rs,35,1,9e57bcd33c6a41ee2fa4d30aad3fd7c866d10829d6379e47c21b5835df8fccbf,yes
+native_build,native/architecture-g/src/bin/feasibility_bench.rs,52,1,c08cefc08ed88286aa71568844ba0b1338474d63843fdcf712434e50e5e30fac,yes
+native_build,native/architecture-g/src/bin/gb_clear_grid.rs,940,5,a256a9d1a0ec8720d8feee00c3d2907492ec0fba04e65c6629673dec94088194,yes
+native_build,native/architecture-g/src/bin/slice_bench.rs,50,1,fef1de92b1df9ad6886925182aec67817af56dddd3f0a7a00ae9c0aad9ec5dde,yes
+native_build,native/architecture-g/src/bin/support/mod.rs,29,1,20d9f7caa320586f21369e01fc7b04cf128ef6e74af715bb729b1bc4b39b3386,yes
+native_build,native/architecture-g/src/bmff.rs,184,1,e2584881f83e97c39c06e5a60c415dfa71a574a7eb6a70f29265eb5e4da34cad,yes
+native_build,native/architecture-g/src/cbcs_metadata.rs,412,2,d4b9cdad749164b81e49883a7a3d110fc460f1e46cd9182727e6bb5e5f768dff,yes
+native_build,native/architecture-g/src/clear_atlas.rs,964,5,2eca0204d6ffa1f80a36e42bcf3ebf12c0fd76ef8d93ba218adae4d2a13a034b,yes
+native_build,native/architecture-g/src/clear_cmaf.rs,449,3,dbdae00fb011d0cf0d2ac741d94dd0505ca3df55de88278cd7dc4520e0caae33,yes
+native_build,native/architecture-g/src/clear_slice.rs,347,2,b5c0a072cec6b1fc2a0e8734a5e8642b310fa9deff126776e4cbb22cff360c86,yes
+native_build,native/architecture-g/src/cmaf_init.rs,192,1,e47f1402779a0ab0d1675205107ab464b95a78e4b2dbcebc005f248a6798174e,yes
+native_build,native/architecture-g/src/cmaf_input.rs,903,5,cc274f342243f3ab67cc502bbf15719a09d7539ab720b5b108091f741c14e7bc,yes
+native_build,native/architecture-g/src/compact_timing.rs,443,3,4b0e56bd419ae82aec6dab4f4fdced09929c898811cfd105d2fba26826d67ad0,yes
+native_build,native/architecture-g/src/engine.rs,1073,5,160e4339f61a1f9d366fef2359ff5d9036176870f4c10dd7a60c515a202609ec,yes
+native_build,native/architecture-g/src/feasibility.rs,107,1,48eefb0fa3d629683f2fba6f51db8854c03a17fde984a0974cda66626a50048f,yes
+native_build,native/architecture-g/src/fragment_storage.rs,1048,5,ee20e89e4a0e0b09ef574bd3f07138bf947c4d76636feb567bc5b8445f2d58db,yes
+native_build,native/architecture-g/src/hevc_nal.rs,111,1,654ce825f07e6d59b76d591b5e145ccc5a6a7e34d5d11b7d7c2aa32cb973f093,yes
+native_build,native/architecture-g/src/hevc_output.rs,507,3,724a40eaa24b1b8274ae8e9b44ea7e1bb6c31e3e25640fa2c8a92e42af2f2924,yes
+native_build,native/architecture-g/src/hevc_parameters.rs,395,2,f24d876136195c8983530ef5998035af853945829e134b205689b6ce7ea62da7,yes
+native_build,native/architecture-g/src/hevc_poc.rs,157,1,e5fa7f12d5c07434a349dd30ccbde968a1cc31856fcb1e8762c1d9e259fa1f34,yes
+native_build,native/architecture-g/src/hevc_prefix.rs,403,2,2068aac7d7d1026cc318eca1f5d712f1f063399fdb802a6b5eb414c477ff9b42,yes
+native_build,native/architecture-g/src/hevc_references.rs,232,2,424caba0b9dae4abb8d219cac2581c8fb7dc7a8c06c873138314ad9ff0051497,yes
+native_build,native/architecture-g/src/hevc_slice.rs,245,2,bf26399eeeda45b4a0eca442a55075f837c4dc857d04facd593f6bc1f6b44939,yes
+native_build,native/architecture-g/src/hot_path.rs,579,3,8fc3207f22d302d3a05fbfc5a73c5820c7f6923f722d9b750529cceb1df905ef,yes
+native_build,native/architecture-g/src/jni_bridge.rs,1889,9,1246e644420d415025e3a4a4c094f4137fe08e3d5b618664861e9b332326df83,yes
+native_build,native/architecture-g/src/lib.rs,215,1,0ebf13334c9a0bc73100509afaba07e509c9b2f0f26e5e9903b595adf9892f02,yes
+native_build,native/architecture-g/src/media_http.rs,334,2,a1624439123df55a285c69cc26c83fbc48fd7da25a80aa7315cf070d4cc3a578,yes
+native_build,native/architecture-g/src/overlay_geometry.rs,164,1,b5ee342f0d05244ce0c7127029ccf686a60406a6af5e154cec07084bd4dca9c0,yes
+native_build,native/architecture-g/src/progressive_network.rs,124,1,9cba448cea7e3beb91b180aa0dbf881df18aed96110f4cff32ba69e74504e74a,yes
+native_build,native/architecture-g/src/protected_header.rs,215,1,91f5a7d630d1050ef2802e54c6ed669ab9af11bc0cabb4ccf062c9c465c0890c,yes
+native_build,native/architecture-g/src/protected_init.rs,107,1,d209f56ba64e204f199611840b8636945efe051a0c342bee0a0fe18536a3e621,yes
+native_build,native/architecture-g/src/protected_plan.rs,399,2,aa592c15e3be6571037beffb186b2fdd5d9c82fd203a14952d880e4bf24bc391,yes
+native_build,native/architecture-g/src/replay_positions.rs,565,3,e4cfea08b7bb5e3d486c7500a422fbae3b7700e3876e9904f980eb4195d9267a,yes
+native_build,native/architecture-g/src/ts_mux.rs,221,2,8b1c4b49bd5945f804a0d6e66c03d1d4e9d02f69a9d8732f3edd04af551c496f,yes
+native_build,settings.gradle.kts,35,1,59d6a1712827a1b850f4b4cda4410a7979ad9652460992d4344719ab67bbc1f4,yes
+supplemental,app/proguard-instrumentation-proof.pro,13,1,574085b7ada444f6f242b1a47ea13046500ef864af2b8afb9270dcbb7ca9bae2,yes
+supplemental,app/proguard-rules.pro,21,1,d20aa6bb56092cacf7e427895928ce5288fe5b986c9726a4f9a7c18f7bd5aedd,yes
+supplemental,app/src/main/cpp/hud/CMakeLists.txt,22,1,7d546e91f0a0a4d84ce0b84d0cbc541221e59303c420b0c5b314e1c550853417,yes
+supplemental,experiments/plan-r-transport/Cargo.toml,12,1,6937f2d298ddc62fb2dfebf5bb386c0a52c33d83a1481b66eee341b851bd123e,yes
+supplemental,macrobenchmark/build.gradle.kts,28,1,fc30ce9a2db4d685ea5e65ff59a5c481871073d1ae55774a5858cee19026ec34,yes
+supplemental,native/architecture-g/.cargo/config.toml,2,1,539f5cfcd12068513c78ff4ab209b048ef997c5f144b372db804f2b35c02b80f,yes
+supplemental,native/architecture-g/Cargo.toml,18,1,eb7a33b4180d53de4a1ddf93c5d66937474afddc273a06775463bca77e317fda,yes
+supplemental,native/architecture-g/rust-toolchain.toml,5,1,464fba4a3cab00e72f5dddc34d0a2e478e1c68c54d0689f77cff420f7be620a2,yes
+supplemental,macrobenchmark/src/main/java/app/the predecessor project/macrobenchmark/PitwallFrameTimingBenchmark.kt,109,1,b5f29bff44ba1afc32716daa14b42ffada5b676e9c97aa94bae4cb82f7ad4e15,yes
+supplemental,macrobenchmark/src/main/AndroidManifest.xml,4,1,a4aa505c15ce61c8667900c819fd70bc8aac52db52ff8d913d74a556b4eb8a60,yes
+supplemental,app/src/benchmark/AndroidManifest.xml,8,1,33d03b734a7c70e5bbcee61b238db1c85033a96fc1ddad14380e45ea176a9f16,yes

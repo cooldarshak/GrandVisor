@@ -1,0 +1,132 @@
+app/src/main/assets/cast/pair.html	1	5	Pair code form one request; no playback cost
+app/src/main/assets/cast/receiver-model.mjs	1	44	Bounded crop and quad validation; only layout not frame
+app/src/main/assets/cast/receiver.html	1	6	Legacy LAN HLS WebGL shell
+app/src/main/assets/cast/receiver.mjs	1	54	Legacy LAN reuploads and redraws even paused; distinct from Build1142 route
+app/src/main/java/app/the predecessor project/cast/BakedAudioRecovery.kt	1	56	Rollback audio extraction cursor, cancellation+retry exact, binary search already present
+app/src/main/java/app/the predecessor project/cast/BakedCaptureDemand.kt	1	8	Bounded startup urgency, no pressure/cadence bypass
+app/src/main/java/app/the predecessor project/cast/BakedCastArchiveAudio.kt	1	236	Finite clear commentary HLS cached within owner, segment selection binary seek and sample reuse; must avoid authorization scope leak
+app/src/main/java/app/the predecessor project/cast/BakedCastDiskDirectory.kt	1	142	Clear-only retired media flat directory, OS lock + bounded scavenger, necessary ownership
+app/src/main/java/app/the predecessor project/cast/BakedCastDiskStore.kt	1	133	Lease-held disk range reads and bounded scratch, retired files charged until final reader; optional allocation not Samsung route
+app/src/main/java/app/the predecessor project/cast/BakedCastHlsSession.kt	1	192	Baked Cast only: startup admission 3 segments/12s media, rolling 20s, disk retention exact playlist promise; instant local target distinct; no arbitrary holdback reduction
+app/src/main/java/app/the predecessor project/cast/BakedCastLiveSession.kt	1	291	Baked live queue conflated publisher, 800ms ahead commentary wake, verified async retirement and clear 12s media startup; not local test
+app/src/main/java/app/the predecessor project/cast/BakedCastSegmentQueue.kt	1	185	Baked queue bounded exact media/bytes/owners; ready GOP only after AAC reaches boundary; CS2 repeat scans not local.
+app/src/main/java/app/the predecessor project/cast/BakedCastTransportStream.kt	1	182	MPEG-TS exact final allocation and continuity; merge ordered lanes rather than repeated sort only if measured.
+app/src/main/java/app/the predecessor project/cast/BakedProducerPressure.kt	1	25	Baked pressure hold respects user pause, 10s failure deadline, no dependent drop.
+app/src/main/java/app/the predecessor project/cast/CastDashPublication.kt	1	32	DASH adaptation/lease transactional publication, no changes to proof.
+app/src/main/java/app/the predecessor project/cast/CastMapCoverage.kt	1	21	Cast estimated timing only selects measured sample horizon; never video clock or fabricated motion.
+app/src/main/java/app/the predecessor project/cast/CastOptionsProvider.kt	1	17	Google receiver selection cold SDK route
+app/src/main/java/app/the predecessor project/cast/CastOverlayDeliveryPolicy.kt	1	31	Native authorized protected, clear baked only; consent for video-only
+app/src/main/java/app/the predecessor project/cast/CastOvertakeWire.kt	1	76	Bounded overtake extension worker, no media/credentials
+app/src/main/java/app/the predecessor project/cast/CastRecoveryPolicy.kt	1	77	Remote handoff requires matching ACK and playable load, not physical
+app/src/main/java/app/the predecessor project/cast/CastResourceCoordinator.kt	1	160	Replacement keeps incumbent relay until confirmation, bounded retirement inventory; relevant design precedent not substitute local exact fence
+app/src/main/java/app/the predecessor project/cast/CastRetirementInventory.kt	1	21	Bounded asynchronous retirement verified
+app/src/main/java/app/the predecessor project/cast/CastSceneProtocol.kt	1	59	Validate scene and crop before send/receive; logical identity only, no physical proof
+app/src/main/java/app/the predecessor project/cast/CastSceneTransitionPolicy.kt	1	42	Native Cast geometry change only if source identity unchanged; new count requires authorized load
+app/src/main/java/app/the predecessor project/cast/CastSessionCoordinator.kt	1	33	Independent preparation, connection, playback and clock epochs
+app/src/main/java/app/the predecessor project/cast/CastTimingEpochPolicy.kt	1	23	Timing packet initial epoch adoption and publish commit after complete encode
+app/src/main/java/app/the predecessor project/cast/CastTimingHealthPolicy.kt	1	83	Coverage health distinguishes stale map vs advancing video; pause not transport fault
+app/src/main/java/app/the predecessor project/cast/CastTimingLayer.kt	1	337	Native receiver uses real receiver clock and draw-only map, PlanJ profiles, separate packet state and cached tower worker; map clock/sampling remains distinct from local handset. No synthetic motion beyond measured sample.
+app/src/main/java/app/the predecessor project/cast/CastTimingProtocol.kt	1	348	Bounded immutable timing packets, measured interpolation only, geometry hash, logical table publication; no local playback effect. Prepared coefficients possible.
+app/src/main/java/app/the predecessor project/cast/CastTimingPublisher.kt	1	273	Sender publication 200ms map/500ms tower on owner, fingerprint cached, revalidate epoch after suspend; CS3 worker separation remains Cast-only.
+app/src/main/java/app/the predecessor project/cast/CastTimingReceiver.kt	1	294	Native receiver ordered async background decode; mutation generation guards stale seeks/load; accepted table separate from map; not physical video proof.
+app/src/main/java/app/the predecessor project/cast/ClearCaptionPlaylist.kt	1	85	Finite clear caption playlist strict bounds, sanitized output, no arbitrary metadata/key relay; no latency effect in 1142.
+app/src/main/java/app/the predecessor project/cast/CmafCastAudio.kt	1	248	Native audio sidecar captures aligned segments, format/crypto/clock exact; separate DASH parse per group; reuse only within authorized immutable owner.
+app/src/main/java/app/the predecessor project/cast/CmafCastText.kt	1	149	Clear fragmented text validation/discovery and bounded retention; no caption protection changes; prior U same group manifest sharing.
+app/src/main/java/app/the predecessor project/cast/ComposedCmafRelay.kt	1	209	Bounded relay socket workers, exact immutable reader ownership, explicit authorization revocation; HTTP1 relay separate from CDN transport, no change.
+app/src/main/java/app/the predecessor project/cast/GoogleCastPlayerButton.kt	1	57	Cast UI button/picker not playback hot
+app/src/main/java/app/the predecessor project/cast/GoogleReceiverStatsGate.kt	1	30	Remote stats bounded independent clocks, no handoff authorization
+app/src/main/java/app/the predecessor project/cast/GoogleTimingDrawGate.kt	1	40	Matching timing draw ACK only for issued epoch/frame geometry, not actual physical video
+app/src/main/java/app/the predecessor project/cast/GoogleTimingNegotiation.kt	1	47	Experimental clear-only negotiated timing; explicit capability and exact mode
+app/src/main/java/app/the predecessor project/cast/HlsCastText.kt	1	154	HLS source declared clear text, bounded recent 3 pieces and full playlist scan; CS4.
+app/src/main/java/app/the predecessor project/cast/NativeCastPrediction.kt	1	29	Six measured independent horizon batches; no extrapolation;
+app/src/main/java/app/the predecessor project/cast/NativeComposedCastSession.kt	1	263	Native Cast decoder-free sender, strictly 2–6 uniquely selected feeds, required primary audio and optional sidecar preparation, IO retirement. Not 1–8 local test.
+app/src/main/java/app/the predecessor project/cast/PitwallCastSheet.kt	1	111	Discovery/UI/dialog cold, explicit authorization confirmation
+app/src/main/java/app/the predecessor project/cast/PreparedCastClock.kt	1	11	Exact finite prepared coverage half-open interval
+app/src/main/java/app/the predecessor project/cast/ReceiverMotionSampler.kt	1	54	Packet-owned motion scratch, measured interpolation and engine transition log only
+app/src/main/java/app/the predecessor project/cast/ReceiverOvertakes.kt	1	60	Receiver overtake state wakes only if events pending or packets; no video readiness assertion
+app/src/main/java/app/the predecessor project/cast/RelayHttpRange.kt	1	19	Bounded byte range proof
+app/src/main/java/app/the predecessor project/cast/RelayMediaBudget.kt	1	58	Sidecar shared owner memory accounting and erase only last reader
+app/src/main/java/app/the predecessor project/cast/RelayResourceRetirement.kt	1	28	Specific interface binding and retired byte identity cleanup helper
+app/src/main/java/app/the predecessor project/cast/RelayResourceStore.kt	1	231	Immutable relay identity and quota, exact pinned lease retirement; scalar accounting optimization U CS6 no authorization change
+app/src/main/java/app/the predecessor project/cast/RollingWebVtt.kt	1	86	Clear cue normalization/timestamps bounds and clip, no synthesis; cold per segment
+app/src/main/java/app/the predecessor project/cast/SceneCastRelay.kt	1	362	Finite archive Cast validates authorized clear metadata, immutable playlist and source leases; repeated master/video manifest build; route local HTTP distinct from origin CDN.
+app/src/main/java/app/the predecessor project/cast/WebVttCmaf.kt	1	87	Fragmented clear text boxes exact capped extents/cues, not video route.
+app/src/main/java/app/the predecessor project/cast/local/BakedCastPresentationOwner.kt	1	205	Clear private display owns discarded sink (16px fallback), separate capture + verified retirement; preserve no secure pixels.
+app/src/main/java/app/the predecessor project/cast/local/BakedHlsExtractorFactory.kt	1	204	Adapter only for authenticated baked complete AVC/AAC producer PES/TS boundary; no generic media parsing shortcuts.
+app/src/main/java/app/the predecessor project/cast/local/BakedLiveWindowRecovery.kt	1	28	Bounded behind-live-window retry per READY and minute; separate from local progressive.
+app/src/main/java/app/the predecessor project/cast/local/CaptionControlProtocol.kt	1	76	Caption control preference only current load, no cue/media metadata
+app/src/main/java/app/the predecessor project/cast/local/CastConnectionService.kt	1	172	Explicit active Cast foreground/wake lock and generation ownership, retire independently; idle only after detachment
+app/src/main/java/app/the predecessor project/cast/local/CastTimingClockProbe.kt	1	134	Independent RTT/receiver clock estimate only, clamp and epoch gating; never qualifies physical frame
+app/src/main/java/app/the predecessor project/cast/local/DirectQualityProtocol.kt	1	47	Bounded source-declared quality offers, no above-cap fallback or fabricated rendition
+app/src/main/java/app/the predecessor project/cast/local/ExternalDisplayController.kt	1	168	External display timer even idle; no active user route in 1142 except potential idle poll, use events plus watchdog CS7; no security change.
+app/src/main/java/app/the predecessor project/cast/local/FcastConnection.kt	1	169	Bounded async control queue and one optional timing batch; enqueued not physical render; no socket on UI
+app/src/main/java/app/the predecessor project/cast/local/FcastProtocol.kt	1	69	Framed bounded JSON, UTF8 conversion; serialization split optimization safe only same verified limits.
+app/src/main/java/app/the predecessor project/cast/local/Miracast.kt	1	15	Public settings route launch; cold only
+app/src/main/java/app/the predecessor project/cast/local/NativeAudioControl.kt	1	24	Native audio indexes 0–5, current load scope
+app/src/main/java/app/the predecessor project/cast/local/PitwallDiscovery.kt	1	92	NSD discovery only user picker/receiver, sequential callback resolve and close; not local tested steady.
+app/src/main/java/app/the predecessor project/cast/local/PitwallPairingCode.kt	1	40	Physical certificate fingerprint handshake; no performance shortcut or trust bypass.
+app/src/main/java/app/the predecessor project/cast/local/PitwallReceiverActivity.kt	1	400	Receiver explicit one player, authorized load pending separate from existing owner; direct recovery rebind same secure/clear SurfaceView only; map coverage/status observations not physical evidence.
+app/src/main/java/app/the predecessor project/cast/local/PitwallReceiverActivity.kt	401	800	Receiver controls/load exact authenticated scope; relay-only preflight freezes old picture early; old entitlement conflict must remain fenced; no claim remote ACK equals physical.
+app/src/main/java/app/the predecessor project/cast/local/PitwallReceiverActivity.kt	801	1200	Preflight exact authenticated manifest on IO; player construction after prior release; codec/first-render ack vs physical; controller timeline allocation each map clock; preserve real TV own license.
+app/src/main/java/app/the predecessor project/cast/local/PitwallReceiverActivity.kt	1201	1541	Receiver terminal release old player before new; clear composed TextureView, protected SurfaceView, direct standard SurfaceView. Remote rendering ACK only first GL swap/direct callback; timing overlay ack logical.
+app/src/main/java/app/the predecessor project/cast/local/PitwallRememberedPeers.kt	1	58	Remembered peer exact pinned cert pairing, bounded and manual reconnect restrictions; cold.
+app/src/main/java/app/the predecessor project/cast/local/PitwallTls.kt	1	222	Mutual TLS installation identity, lazy pinned context, bounded explicit fallback; retain verification, no speed shortcut.
+app/src/main/java/app/the predecessor project/cast/local/ReceiverCodecSelector.kt	1	12	Hardware-only video codec selector; audio software allowed.
+app/src/main/java/app/the predecessor project/cast/local/ReceiverMediaPolicy.kt	1	37	Receiver exact authorized LAN media scope; no redirects/trust bypass.
+app/src/main/java/app/the predecessor project/cast/local/ReceiverTimeline.kt	1	27	Exact clock origin and pending controls scalars, no active codec owner; retain on seeks.
+app/src/main/java/app/the predecessor project/cast/local/ReceiverWidevine.kt	1	85	TV independently authorizes each one-to-six feed request and secure output; no credentials/pixel sharing or license shortcut.
+app/src/main/java/app/the predecessor project/cast/local/RemotePlaybackClock.kt	1	77	Remote estimator slews monotone, resets on explicit changes; not physical clock.
+app/src/main/java/app/the predecessor project/cast/local/TimingMessageChunks.kt	1	56	Bounded optional timing chunks duplicate JSON encode; preserve complete assembler proof.
+app/src/main/java/app/the predecessor project/scene/BakedAvcAccessUnit.kt	1	54	Clear AVC one final owned output; no codec buffer after release.
+app/src/main/java/app/the predecessor project/scene/BakedCastCapturePacing.kt	1	43	Baked 25fps max per producer request, source-time AAC and monotone media PTS; no change to local 50fps.
+app/src/main/java/app/the predecessor project/scene/BakedCastCaptureWorker.kt	1	242	Independent clear encoder owner, polls unchanged media clock every 40ms; event wake candidate U CS9; explicit secure guard each request and retirement.
+app/src/main/java/app/the predecessor project/scene/BakedCastGpuCapture.kt	1	400	Baked independent video and actual certified UI queue; 750/2000ms deadline and 16ms rerecord requests; no invented blank, producer detach verified.
+app/src/main/java/app/the predecessor project/scene/BakedCastGpuCapture.kt	401	428	GL owner program paint and shutdown, no foreign-name deletion.
+app/src/main/java/app/the predecessor project/scene/BakedCastOverlay.kt	1	136	Clear baked RenderNode certification based on actual transitive drawn picture, no unknown or incomplete reuse; not normal playback.
+app/src/main/java/app/the predecessor project/scene/BakedFeedback.kt	1	108	Baked-only focus/press animation certifies actual state, ordinary viewer unmodified.
+app/src/main/java/app/the predecessor project/scene/BakedViewerRevisions.kt	1	109	Baked registry validates role topology/generation and actual revision; cache topology only, fail closed unknown/animated child.
+app/src/main/java/app/the predecessor project/scene/BakedVisualOwner.kt	1	174	Actual leaf owner picture certification and clipped zero-area exception; allocation only baked route.
+app/src/main/java/app/the predecessor project/scene/CaptureRequestLifetime.kt	1	20	PixelCopy target outstanding lifetime, retain until callback
+app/src/main/java/app/the predecessor project/scene/DecoderBufferSizePolicy.kt	1	10	Exact decoder dimension request, reject invalid size and reset on new texture
+app/src/main/java/app/the predecessor project/scene/HudVideoFlow.kt	1	56	Clear-only scheduled GL flow observation, gap not physical diagnosis; seal and evidence distinct
+app/src/main/java/app/the predecessor project/scene/InstalledAtlasDescriptor.kt	1	35	Immutable atlas generation with label/crop descriptor independent layout
+app/src/main/java/app/the predecessor project/scene/LocalPreviewBufferPolicy.kt	1	58	Black sender preview 16px only; restore exact visible dimensions
+app/src/main/java/app/the predecessor project/scene/ProducerRetirement.kt	1	37	One native producer lifetime; detach before queue release and no lock-held release
+app/src/main/java/app/the predecessor project/scene/ProtectedDecoderSceneView.kt	1	400	Secure/clear SurfaceView owner separate, generation assert and attach fences; cadence lacks explicit geometry bypass and dedup; first submission not physical.
+app/src/main/java/app/the predecessor project/scene/ProtectedDecoderSceneView.kt	401	800	GL initialize requires verified protection, native holder lifetime drain; clear optional timestamp probe no actual identity stamp; clear-before-admission asymmetry V-CS1/3.
+app/src/main/java/app/the predecessor project/scene/ProtectedDecoderSceneView.kt	801	1082	First-frame advance only accepted submission; 5s probe.take reset means interval counters, not cumulative; retained clear probe destroy must abandon if lifetime invalid; SurfaceView per-quad and fail closed owner teardown.
+app/src/main/java/app/the predecessor project/scene/ReplayClipEncoder.kt	1	327	Clear optional enc/clip only, lazily bitmap upload, no local playback claim; nonblocking output drain except explicit finish, complete retirement.
+app/src/main/java/app/the predecessor project/scene/RollingAtlasReplacementRequired.kt	1	5	Replacement exception retains validated rolling clock obligation.
+app/src/main/java/app/the predecessor project/scene/SceneAcquireFenceOrder.kt	1	14	Acquire wait once per new image only after actual ordered wait, cannot skip fence.
+app/src/main/java/app/the predecessor project/scene/SceneAsyncTextureLatch.kt	1	400	Async latch owner acquires/retains exact GPU fences, drains obsolete notification rather than dropping, nonblocking local trySample; bounded 5s/15s quarantine; no relaxed waits.
+app/src/main/java/app/the predecessor project/scene/SceneAsyncTextureLatch.kt	401	505	Async bootstrap capability and fence probe before producer; disabled in all 95 Build1142 scenes, so optional branch not measured.
+app/src/main/java/app/the predecessor project/scene/SceneAtlasFrameFence.kt	1	140	Exact atlas owner/representation/callback-before-latch unique identity; cannot transfer across new generation solely same View; keep generation proof.
+app/src/main/java/app/the predecessor project/scene/SceneBufferQueueEvidence.kt	1	36	Stage logs explicitly distinguish BufferQueue pressure and actual physical scanout; no warning counts interpreted as dropped frames.
+app/src/main/java/app/the predecessor project/scene/SceneCodecTimestampCorrelation.kt	1	307	Exact metadata correlation owner/epoch and uniqueness, early vs late, ring scans candidate U CS10; physical observer does require valid timestamp.
+app/src/main/java/app/the predecessor project/scene/SceneColorOnlyEgl.kt	1	80	Cold EGL attachment-free config and discard swap request, no protected attr change.
+app/src/main/java/app/the predecessor project/scene/SceneDecoderIngress.kt	1	66	Dedicated ingress coalesces notices only, no blocking GL under lock; preserve producer draining; measured fallback path.
+app/src/main/java/app/the predecessor project/scene/SceneEglDisplays.kt	1	54	Exactly leased EGL display, keep separate protected contexts.
+app/src/main/java/app/the predecessor project/scene/SceneFenceDrainPolicy.kt	1	22	Async fence backoff 1/2/4ms, not active 1142; no arbitrary skip.
+app/src/main/java/app/the predecessor project/scene/SceneFrameCadenceGate.kt	1	70	Cadence guard only high-refresh healthy pending and bounded, TV60 unchanged; no reduction in physical target.
+app/src/main/java/app/the predecessor project/scene/SceneFrameDemand.kt	1	104	Explicit vs video demand, invalidated epochs preserve correct redraw; bounded contention not spin.
+app/src/main/java/app/the predecessor project/scene/SceneFramePacing.kt	1	154	Serialized metrics and exact interval reset; reported presented means unique submission under caller bool not physical; avoid sum/max errors.
+app/src/main/java/app/the predecessor project/scene/SceneFrameRatePolicy.kt	1	59	Frame-rate output vote only, no forced mode/decoder change.
+app/src/main/java/app/the predecessor project/scene/SceneGraphicsOwners.kt	1	147	Scalar resource owners and pending failure ledger; no driver bytes or physical proof; keep retirement fail closed.
+app/src/main/java/app/the predecessor project/scene/SceneLatchAccess.kt	1	20	Per-texture lock, no terminal wait on vendor-latch; optional branch disabled 1142.
+app/src/main/java/app/the predecessor project/scene/SceneOutputReadiness.kt	1	43	Output readiness is EGL swap ack only; prepared generation prevents stale producer connect.
+app/src/main/java/app/the predecessor project/scene/ScenePipelineHealth.kt	1	39	Acceleration requires two healthy actual GL windows and revokes on stale; no physical assertion.
+app/src/main/java/app/the predecessor project/scene/SceneQuadBufferCache.kt	1	83	Cached native direct quad arrays + triangle batch; already active clear path; port optional SurfaceView.
+app/src/main/java/app/the predecessor project/scene/SceneReleaseSteps.kt	1	20	Independent release failures tracked, no skipped owner teardown.
+app/src/main/java/app/the predecessor project/scene/SceneSurfaceLifetime.kt	1	32	SurfaceHolder actual invalidation requires drain in-flight EGL, no shortcut; distinct atlas lifetime.
+app/src/main/java/app/the predecessor project/scene/SingleDecoderSceneView.kt	1	400	Measured local TextureView renderer clear-only; app-looper attach and independent logical generation check; 32ms clear probe poll exact local owner; optional baked capture distinct.
+app/src/main/java/app/the predecessor project/scene/SingleDecoderSceneView.kt	401	800	Clear TextureView explicit layout redraw, skip already-submitted pix, stable render scene only same atlas; queued lifecycle and producer detach. Existing replay clip irrelevant to 1142.
+app/src/main/java/app/the predecessor project/scene/SingleDecoderSceneView.kt	801	1200	Actual tested synchronous ingress→latch→draw, exact atlas check before clear, presentation stamp separate and 5s interval reset; no real scanout. Current diagnostic failure count corrected; async branch not active.
+app/src/main/java/app/the predecessor project/scene/SingleDecoderSceneView.kt	1201	1398	Actual clear batch draw per changed geometry and exact input owner teardown; clock-stamp probe close terminal counters currently discarded.
+app/src/main/java/app/the predecessor project/scene/VideoScene.kt	1	123	Separate atlas identity vs window mapping; unchanged actual atlas can preserve prior layout on replacement; fixed TV bounded output exact translation, capture exempt.
+web/cast/cast-scene-controller.mjs	1	181	CAF adopted exact media required; 720 minimum per source except exact baked full image; 1142 mixed small tile source not route parity, ACK is canvas draw not photon.
+web/cast/index.html	1	20	CAF single hidden video and overlays, no physical evidence implicit.
+web/cast/overtake-receiver.mjs	1	72	Bounded overtake events, expiry/frame update; separate route.
+web/cast/receiver-model.mjs	1	44	Scene shape/crop validation and half-texel exact; source metadata only.
+web/cast/receiver.mjs	1	201	CAF modern video cache per actual frame, geometry per layout; HUD/permanent RAF extra cost; actual GL draw ack only, not scanout or moving identity; distinct route.
+web/cast/timing-receiver.mjs	1	400	CAF bounded timing, source clock interpolation, static map geometry cache but hot repeated repaint/label collision/EDGE projection; CS12 not Android local.
+web/cast/timing-receiver.mjs	401	409	Draw only actual bounded panel; clear timing packet state and generation proof maintained.

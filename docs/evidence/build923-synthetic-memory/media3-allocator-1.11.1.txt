@@ -1,0 +1,10 @@
+scope=HOST_REAL_MEDIA3_ALLOCATOR pinned_commit=8c6678b657ede1e7883fc164ef73ed483c7796c3 android_scheduler=NOT_MEASURED pss=NOT_MEASURED
+allocator semantics: free-only, active bytes intact, persistent retention target, subsequent target restore and terminal reset PASS
+allocator feeds=4 trim=false queueTrim=false peakMiB=64.00 meanMiB=64.00 finalFreeMiB=44 newlyAllocatedMiB=64.00 reusedBlocks=1472 trimmedMiB=0.00 trimEvents=0
+allocator feeds=4 trim=true queueTrim=false peakMiB=64.00 meanMiB=35.29 finalFreeMiB=2 newlyAllocatedMiB=152.00 reusedBlocks=64 trimmedMiB=130.00 trimEvents=3
+allocator feeds=4 trim=false queueTrim=true peakMiB=64.00 meanMiB=64.00 finalFreeMiB=44 newlyAllocatedMiB=64.00 reusedBlocks=1472 trimmedMiB=0.00 trimEvents=0
+allocator feeds=4 trim=true queueTrim=true peakMiB=64.00 meanMiB=33.55 finalFreeMiB=2 newlyAllocatedMiB=152.00 reusedBlocks=64 trimmedMiB=130.00 trimEvents=2
+allocator feeds=8 trim=false queueTrim=false peakMiB=128.00 meanMiB=128.00 finalFreeMiB=88 newlyAllocatedMiB=128.00 reusedBlocks=2944 trimmedMiB=0.00 trimEvents=0
+allocator feeds=8 trim=true queueTrim=false peakMiB=128.00 meanMiB=69.24 finalFreeMiB=2 newlyAllocatedMiB=308.00 reusedBlocks=64 trimmedMiB=266.00 trimEvents=3
+allocator feeds=8 trim=false queueTrim=true peakMiB=128.00 meanMiB=128.00 finalFreeMiB=88 newlyAllocatedMiB=128.00 reusedBlocks=2944 trimmedMiB=0.00 trimEvents=0
+allocator feeds=8 trim=true queueTrim=true peakMiB=128.00 meanMiB=65.69 finalFreeMiB=2 newlyAllocatedMiB=308.00 reusedBlocks=64 trimmedMiB=266.00 trimEvents=2

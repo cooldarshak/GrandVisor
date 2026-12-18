@@ -1,0 +1,44 @@
+{
+  "sourceCommit": "125fd5125a9dfd98bfede0157152dd0e4a94bfc9",
+  "abi": {
+    "arm64-v8a": {
+      "sha256": "d67511eda25508589b13971fcf4673ebb7f80108f95576aa0d25dd4fead2f7ae",
+      "bytes": 52505528,
+      "buildId": "b1cf30dcf48a4f756d9797ea0902cc26a03351e6",
+      "requiredJniExports": 86,
+      "loadAlignment": [
+        "0x4000",
+        "0x4000",
+        "0x4000",
+        "0x4000"
+      ]
+    },
+    "armeabi-v7a": {
+      "sha256": "eadac0a85a8eb546140cc43bcad74cee6c4e17f02675f6df1b33badd65d3f21d",
+      "bytes": 43938004,
+      "buildId": "1f5c18cfbfbf650f9448c60e7622c775ce855e86",
+      "requiredJniExports": 86,
+      "loadAlignment": []
+    },
+    "x86": {
+      "sha256": "22bd7e6f91438092d117f3deedf1e60906acd95f5d4c694e4b70d5b518c22bf3",
+      "bytes": 43623188,
+      "buildId": "d96faac8d46e7914cb86dff3ff9b8f7477ea922e",
+      "requiredJniExports": 86,
+      "loadAlignment": []
+    },
+    "x86_64": {
+      "sha256": "ec862722ec1df8746f784d3d8a9c96704cb5ee2a9e4c15040419a4355f6a873f",
+      "bytes": 51696104,
+      "buildId": "5173794d233eff3c6ace0996f6e80140cf3d2b70",
+      "requiredJniExports": 86,
+      "loadAlignment": [
+        "0x4000",
+        "0x4000",
+        "0x4000",
+        "0x4000"
+      ]
+    }
+  },
+  "scope": "fresh native root links; not APK packaging or device playback"
+}
