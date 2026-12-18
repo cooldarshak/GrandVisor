@@ -2314,10 +2314,15 @@ internal class HevcArchiveVodSession(
         val batch = ArchiveFetchBatch<FetchedFeed>(lane, sourceInputs.size)
         if(lane===fetchers)lane.corePoolSize=ArchiveNetworkParallelism.measured(nativeBudgetContext,sourceInputs.size)
         val fragmentBudget=reuseBudget()
-        if(fragmentBudget==0L&&lane===fetchers)finiteReuse?.trimFragments()
-        // Speculation may read a previously verified fresh cache entry, but
-        // cannot extend its lifetime or publish new cross-session copies.
-        val cacheTicket=if(fragmentBudget>0L&&lane===fetchers)finiteReuse?.fragmentTicket()else null
+        // A graph without its budget context cannot reuse media yet. That
+        // is not evidence of memory pressure on the incumbent graph.
+        if (fragmentBudget == 0L && lane === fetchers && nativeBudgetContext != null)
+            finiteReuse?.trimFragments()
+        // Most useful source bytes arrive on the incumbent lookahead lane.
+        // Allow it to fill spare slots only, never evict foreground media.
+        val snapshots = adaptiveVideoEligible && finiteReuse?.snapshotsEnabled() == true &&
+            networkCapture == null && transportAttempt == null
+        val cacheTicket=if(fragmentBudget>0L && (lane===fetchers || snapshots)) finiteReuse?.fragmentTicket() else null
         val transfers = if (fragmentBudget > 0L && adaptiveVideoEligible && networkCapture == null &&
             transportAttempt == null) finiteReuse?.activeTransfers() else null
         val sharedReads = BooleanArray(sourceInputs.size)
@@ -2456,7 +2461,15 @@ internal class HevcArchiveVodSession(
                     f.sampleTimings.firstOrNull()?.sampleFlags?.let{it and 0x10000L==0L}==true&&
                     !aborted.get()&&!closed&&!Thread.currentThread().isInterrupted){
                     publisher?.finish(bytes, response.metadataFreshness, fragmentNetworkScope())
-                    if (cacheTicket != null && response.metadataTtlMs > 0L)
+                    if (cacheTicket != null && snapshots && network != null && network == fragmentNetworkScope()) {
+                        val until = if (response.metadataTtlMs > 0L) freshUntil else response.snapshotUntilMs
+                        val stored = until > 0L && finiteReuse?.rememberReplayFragment(reuseKey,bytes,
+                            until-android.os.SystemClock.elapsedRealtime(),fragmentBudget,cacheTicket,network,
+                            optional=lane!==fetchers) == true
+                        if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                            "CAMERA_SOURCE_STORE group=$number lane=$i optional=${lane!==fetchers} " +
+                                "freshness=${response.metadataFreshness} stored=$stored")
+                    } else if (cacheTicket != null && lane===fetchers && response.metadataTtlMs > 0L)
                         finiteReuse?.rememberFragment(reuseKey,bytes,
                             freshUntil-android.os.SystemClock.elapsedRealtime(),fragmentBudget,cacheTicket)
                 }

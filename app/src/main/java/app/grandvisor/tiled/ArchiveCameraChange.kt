@@ -141,15 +141,6 @@ internal object ArchiveCameraChange {
         return ((bufferedMs / maxOf(1.0, speed.toDouble())).toLong() - 4_000L).coerceIn(0L, 8_000L)
     }
 
-    // Wall time, shared by the metadata and media admission checks. Never
-    // hold a paused replay or starve a camera indefinitely near the finish.
-    const val MAX_REFILL_MS = 8_000L
-    fun needsRefill(bufferedMs: Long, speed: Float, recentReadMs: Long, buffering: Boolean): Boolean {
-        if (!speed.isFinite() || speed <= 0f) return false
-        val reserve = if (recentReadMs >= 2_500L) 8_000L else 4_000L
-        return buffering || bufferedMs < reserve * speed.toDouble()
-    }
-
     const val MAX_PREPARATIONS = 2
     private const val MIN_ADAPTIVE_PREPARATION_MS = 3_000L
     private const val MAX_LOOKAHEAD_PREPARATION_MS = 10_000L

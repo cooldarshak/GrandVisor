@@ -72,7 +72,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val ys=y.rawVpsNals+y.rawSpsNals+y.rawPpsNals
         return xs.size==3&&ys.size==3&&xs.indices.all{xs[it].contentEquals(ys[it])}
     }
-    private data class PendingPlaylist(val playlist:HlsPlaylist,val expires:Long,val raw:ByteArray,val rawScope:Any?)
+    private data class PendingPlaylist(val playlist:HlsPlaylist,val expires:Long,val raw:ByteArray,val rawScope:Any?,val snapshot:Boolean=false)
     private val pendingFiniteMetadata=LinkedHashMap<FiniteArchiveMetadataReuse.PlaylistKey,PendingPlaylist>()
     @Volatile private var preparedProgrammePlaylists: PreparedArchivePlaylistStore? = null
     private fun publishFiniteMetadata(warmup: Boolean = false): Boolean {
@@ -85,13 +85,19 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         // This never populates the programme HTTP store or a picker warm receipt.
                         if (pending.rawScope != null && pending.rawScope == metadataScope())
                             reuse.rememberParse(key,pending.playlist,pending.raw,pending.rawScope)
+                    } else if (pending.snapshot) {
+                        // Keep only the parsed replay graph. Never serve raw HTTP
+                        // responses to programme loaders without explicit freshness.
+                        if (!warmup && pending.rawScope != null && pending.rawScope == metadataScope())
+                            reuse.rememberPlaylistUntil(key,pending.playlist,pending.expires,false,null,pending.rawScope)
                     } else if (reuse.rememberPlaylistUntil(key,pending.playlist,pending.expires,warmup,pending.raw,pending.rawScope)) stored = true
                 } finally { pending.raw.fill(0) }
             }
             pendingFiniteMetadata.clear()
         }
         initializations.values.forEach{init->
-            if(init.report.tracks.isNotEmpty() && init.report.tracks.none{it.encrypted} &&
+            if((!reuse.snapshotsEnabled() || init.reuseNetworkScope != null && init.reuseNetworkScope == metadataScope()) &&
+                init.report.tracks.isNotEmpty() && init.report.tracks.none{it.encrypted} &&
                 reuse.rememberInitUntil(FiniteArchiveMetadataReuse.InitKey(init.uri.toString(),init.offset,init.length),
                     init.bytes,init.reuseExpiresMs,warmup,init.reuseNetworkScope)) stored = true
         }
@@ -1263,6 +1269,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             if (store != null && app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
                 "ARCHIVE_PROGRAMME_PLAYLIST_STAGE store=${store.observationId} resource=${store.observationKey(uri)} result=${admission ?: "RAW_UNAVAILABLE"}")
             metadataSchedulerShadow?.cacheHit(1,false)
+            actionTrace?.switchTiming?.metadataHit(role)
             return hit.value
         }
         val acquisitionScope = store?.acquisitionScope() ?: metadataScope()
@@ -1295,9 +1302,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         try {
             if (ManifestProtocol.fromBody(response.bytes) == ManifestProtocol.DASH) throw ArchiveVodBackendRequired("DASH offer uses the existing CMAF/Widevine backend")
             if (ManifestProtocol.fromBody(response.bytes) != ManifestProtocol.HLS) throw PermanentCaptureException("Expected a real HLS playlist response")
-            // Without an advertised lifetime, validate a new response on every
-            // request. Memoize parsing only for exact, bounded, finite sources.
-            val parseKey = if (finiteReuse != null &&
+            val snapshot = !speculativeMetadata && finiteReuse?.snapshotsEnabled() == true &&
+                response.snapshotUntilMs > android.os.SystemClock.elapsedRealtime() &&
+                acquisitionScope != null && acquisitionScope == metadataScope() && response.uri == uri
+            val parseKey = if (!snapshot && finiteReuse != null &&
                 response.metadataFreshness == ArchiveResponseFreshness.Outcome.MISSING_LIFETIME &&
                 response.uri == uri && acquisitionScope != null && acquisitionScope == metadataScope() &&
                 response.bytes.size in 1..512*1024) key.forBody(response.bytes) else null
@@ -1326,12 +1334,13 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val finite = parsed is HlsMultivariantPlaylist || parsed is HlsMediaPlaylist && parsed.hasEndTag
             if (finiteReuse != null && finite && response.metadataTtlMs <= 0L)
                 finiteReuse.notePlaylistStoreNoFreshness(response.metadataFreshness)
-            if(finiteReuse!=null&&finite&&response.uri==uri&&(response.metadataTtlMs>0 || parseKey!=null)){
+            if(finiteReuse!=null&&finite&&response.uri==uri&&(response.metadataTtlMs>0 || parseKey!=null || snapshot)){
                 synchronized(pendingFiniteMetadata){
                     if(pendingFiniteMetadata.size<24 && response.bytes.size<=512*1024 &&
                         pendingFiniteMetadata.values.sumOf { it.raw.size } + response.bytes.size <= 2*1024*1024)
-                        pendingFiniteMetadata.put(parseKey ?: key,PendingPlaylist(parsed,expiresAt,response.bytes.copyOf(),
-                            acquisitionScope.takeIf { it != null && it == metadataScope() }))?.raw?.fill(0)
+                        pendingFiniteMetadata.put(parseKey ?: key,PendingPlaylist(parsed,
+                            if (snapshot) response.snapshotUntilMs else expiresAt,response.bytes.copyOf(),
+                            acquisitionScope.takeIf { it != null && it == metadataScope() },snapshot))?.raw?.fill(0)
                 }
             }
             return parsed
@@ -1507,12 +1516,17 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         }else null
         // Preserve the original server freshness deadline through parsing
         // and sidecar/video preparation. Never recreate a fresh relative TTL.
-        val expiresAt = response?.takeIf { it.uri == uri }?.metadataExpiresAtMs ?: 0L
+        val expiresAt = response?.takeIf { it.uri == uri }?.let {
+            if (!speculativeMetadata && finiteReuse?.snapshotsEnabled() == true && it.snapshotUntilMs > 0L &&
+                acquisitionScope != null && acquisitionScope == metadataScope()) it.snapshotUntilMs
+            else it.metadataExpiresAtMs
+        } ?: 0L
         val bytes=reused?:requireNotNull(response).bytes
         try {
             val report = CmafBoxInspector.inspect(bytes)
             if (report.errors.isNotEmpty() || !report.initializationSegmentPresent) throw PermanentCaptureException("${offer.feed.label}: invalid HLS CMAF initialization")
             hit?.confirmValidated(metadataScope())
+            if (hit != null) actionTrace?.switchTiming?.metadataHit(A4SwitchTiming.Role.INIT)
             if(hit!=null)metadataSchedulerShadow?.cacheHit(2,false)
             initializations.put(offer.feed.label, Init(uri, map.byteRangeOffset, map.byteRangeLength, bytes, report,
                 expiresAt,acquisitionScope.takeIf{it!=null && it==metadataScope()}))?.bytes?.fill(0)

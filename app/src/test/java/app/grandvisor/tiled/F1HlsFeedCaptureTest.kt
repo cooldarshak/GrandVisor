@@ -79,6 +79,35 @@ class F1HlsFeedCaptureTest {
         } finally { foreground.reset(); warm.reset(); cache.clear() }
     }
 
+    @Test fun addingCamerasReusesOnlyTheAuthorizedFiniteReplaySnapshot() = runBlocking<Unit> {
+        val files = network(4).files
+        for (policy in listOf("", "no-store", "no-cache", "max-age=0")) {
+            val net = Network(files, if (policy.isEmpty()) emptyMap() else mapOf("Cache-Control" to listOf(policy)))
+            val cache = FiniteArchiveMetadataReuse(replaySnapshots=true)
+            suspend fun prepare(count: Int, network: String, token: String = "auth") {
+                val capture = F1HlsFeedCapture(net.factory, finiteReuse=cache.scope("ua",token,"entitlement"),
+                    metadataScope={ network })
+                try {
+                    val session = capture.prepareVod(feeds(count),100,"channel-0")
+                    try { assertTrue(session.segment(0).isNotEmpty()) } finally { session.close() }
+                } finally { capture.reset() }
+            }
+            try {
+                prepare(2,"wifi")
+                prepare(4,"wifi")
+                val expected = if (policy.isEmpty()) 1 else 2
+                for (resource in listOf("master.m3u8","video.m3u8","init.mp4")) {
+                    assertEquals("$policy $resource",expected,net.requested.count { it=="https://media.test/f0/$resource" })
+                    assertEquals(1,net.requested.count { it=="https://media.test/f3/$resource" })
+                }
+                prepare(4,"mobile")
+                prepare(4,"mobile","other")
+                assertEquals(expected+2,net.requested.count { it=="https://media.test/f0/master.m3u8" })
+                assertEquals(expected+2,net.requested.count { it=="https://media.test/f0/init.mp4" })
+            } finally { cache.clear() }
+        }
+    }
+
     @Test fun missingLifetimeRefetchesAndReusesOnlyIdenticalFiniteParses() = runBlocking {
         for (policy in listOf("", "no-store", "no-cache", "max-age=0")) {
             val net=Network(network(4).files,if(policy.isEmpty()) emptyMap() else mapOf("Cache-Control" to listOf(policy)))
@@ -1817,6 +1846,41 @@ seg.m4s
             assertEquals(1,receipt.consumedFragments())
             assertNull(foreground.fragment(key,networkScope=network))
         } finally { capture.reset(); cache.clear() }
+    }
+
+    @Test fun completedFourCameraReadsLeaveOnlyTheFifthSegmentToDownload() = runBlocking<Unit> {
+        val files = archiveSwitchInputs(groupCount=3)
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val device = org.robolectric.Shadows.shadowOf(context.getSystemService(android.app.ActivityManager::class.java)!!)
+        device.setIsLowRamDevice(false)
+        device.setMemoryInfo(android.app.ActivityManager.MemoryInfo().apply {
+            availMem = 4L * 1024 * 1024 * 1024
+            threshold = 256L * 1024 * 1024
+        })
+        for (denied in listOf(false,true)) {
+            val net = Network(files, if (denied) mapOf("Cache-Control" to listOf("no-store")) else emptyMap())
+            val cache = FiniteArchiveMetadataReuse(replaySnapshots=true)
+            val scope = cache.scope("fixture-agent","fixture-auth","fixture-entitlement")
+            val network = Any()
+            try {
+                for (count in 4..5) {
+                    val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope,metadataScope={ network })
+                    try {
+                        capture.prepareVod(feeds(count),0,"channel-0",commentary="en").use { session ->
+                            session.configureNativeBudget(context)
+                            assertTrue(session.adaptiveVideoEligible)
+                            val before = net.requested.size
+                            session.prepareHandoffAt(2_000L,cameraChange=true)
+                            assertTrue(session.segment(1).isNotEmpty())
+                            val reads = net.requested.drop(before).filter { it.endsWith("/s1.m4s") }
+                            if (count == 5 && !denied)
+                                assertEquals(listOf("https://media.test/f4/s1.m4s"),reads)
+                            else assertEquals(count,reads.size)
+                        }
+                    } finally { capture.reset() }
+                }
+            } finally { cache.clear() }
+        }
     }
 
     @Test fun fifthFeedNeedsOnlyOneNewSegmentWhileFourMatchingReadsAreActive() = runBlocking<Unit> {

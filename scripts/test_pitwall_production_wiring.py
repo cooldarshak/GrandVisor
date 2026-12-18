@@ -24,7 +24,9 @@ class ProductionWiringTests(unittest.TestCase):
         retirement = session.split("fun retireVideoPrefetch()", 1)[1].split("}", 1)[0]
         self.assertIn("videoPrefetchRetired = true", retirement)
         self.assertIn("optionalDeferred(): Boolean = videoPrefetchRetired ||", session)
-        app = contents(base + "AppState.kt").split("suspend fun protectProgramme(", 1)[1]
+        app = contents(base + "AppState.kt").split("fun protectProgramme(", 1)[1]
+        self.assertNotIn("delay(", app.split('protectProgramme("metadata")', 1)[0])
+        self.assertNotIn("refillRemaining", app)
         self.assertLess(app.index('protectProgramme("metadata")'), app.index("capture.prepareVod("))
         clock = app.split("startupClock =", 1)[1].split("app.grandvisor.tiled.ArchiveStartupClock(", 1)[0]
         self.assertLess(clock.index("firstMediaCheck = false"), clock.index('protectProgramme("media")'))

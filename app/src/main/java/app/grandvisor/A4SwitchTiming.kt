@@ -57,6 +57,11 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         }
     }
 
+    fun metadataHit(role: Role) {
+        add(reads,64,JSONObject().put("role",role.name).put("source","CACHE")
+            .put("endMs",elapsedMs()).put("completed",true))
+    }
+
     fun reused(group: Int, lane: Int, queued: Long, waitMs: Long, bytes: Int, joined: Boolean) {
         add(reads,64,JSONObject().put("role","VIDEO").put("group",group).put("lane",lane)
             .put("source",if (joined) "JOINED" else "CACHE").put("workerQueueMs",queued)

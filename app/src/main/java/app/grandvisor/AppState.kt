@@ -6449,32 +6449,17 @@ class AppState(
             android.util.Log.e("GrandVisorSingleDecoder", "CAPTURE_RETIREMENT_UNVERIFIED replacementBlocked=true")
         }) {
             var optionalPause: AutoCloseable? = null
-            var refillRemaining = app.grandvisor.tiled.ArchiveCameraChange.MAX_REFILL_MS
             var firstMediaCheck = true
-            suspend fun protectProgramme(stage: String) {
+            fun protectProgramme(stage: String) {
                 if (!preserveProgramme || previousScene == null) return
                 val player = host.feed.playerOrNull ?: return
                 optionalPause?.close()
                 optionalPause = null
-                val policy = app.grandvisor.tiled.ArchiveCameraChange
-                val start = android.os.SystemClock.elapsedRealtime()
-                val initial = player.totalBufferedDuration
-                if (previousVideoGraph?.adaptiveVideoEligible == true && selected.size > 1 &&
-                    diagnosticAnchorMs == null && !bakedQualityReplacement) {
-                    while (playing && player.playWhenReady && host.feed.archiveSceneSession === previousScene &&
-                        android.os.SystemClock.elapsedRealtime() - start < refillRemaining &&
-                        (player.isPlaying || player.playbackState == androidx.media3.common.Player.STATE_BUFFERING) &&
-                        policy.needsRefill(player.totalBufferedDuration, playbackSpeed, previousScene.recentCameraReadMs(),
-                            player.playbackState == androidx.media3.common.Player.STATE_BUFFERING)) {
-                        kotlinx.coroutines.delay(100L)
-                        validateSelection()
-                    }
-                    val waited = android.os.SystemClock.elapsedRealtime() - start
-                    refillRemaining = (refillRemaining - waited).coerceAtLeast(0L)
-                    if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
-                        "CAMERA_REFILL stage=$stage initialMs=$initial bufferedMs=${player.totalBufferedDuration} " +
-                            "waitMs=$waited recentReadMs=${previousScene.recentCameraReadMs()}")
-                }
+                // Never gate user input on a refill. The reserve only controls
+                // optional lookahead. Demand reads continue with the original priority.
+                if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                    "CAMERA_REFILL stage=$stage bufferedMs=${player.totalBufferedDuration} " +
+                        "waitMs=0 recentReadMs=${previousScene.recentCameraReadMs()}")
                 if (player.isPlaying && host.feed.archiveSceneSession === previousScene)
                     optionalPause = previousScene.deferOptionalForCameraChange(player.totalBufferedDuration)
             }
@@ -13147,7 +13132,7 @@ class AppState(
     }
 
     private val finiteArchiveMetadataReuse = app.grandvisor.tiled.FiniteArchiveMetadataReuse(
-        nativeContext=context.applicationContext, ordinaryIndexOwner={ ordinaryArchiveEpoch })
+        nativeContext=context.applicationContext, ordinaryIndexOwner={ ordinaryArchiveEpoch }, replaySnapshots=true)
     internal fun requestViewerExit(source: CampaignExit.Source) {
         if (PlanRBenchmarkRequest.running && PlanRProductionBenchmark.interceptViewerExit(context, source)) return
         stopAll()

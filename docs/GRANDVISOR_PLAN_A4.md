@@ -1,6 +1,6 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 in progress.** Candidate #10 stopped on its third addition. Candidate #9 completed three full phone runs and met 35 of 60 timing targets. Camera addition speed and continuity remain open. The alternative player is on hold.
+**A4-01 in progress.** Candidate #11 completed both runs. 24 of 40 edits met the timing limits. Ordinary additions, buffer continuity and fast return to a single source remain open. The alternative player is on hold.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
@@ -24,6 +24,15 @@ Ship the first focused change against real picker, per-tile, map and TV actions 
 For a cold single add, propose the same 1.5 s goal as a cold replacement. Classify **before** activation by exact authorized media availability, clock alignment, usable boundary and readiness. Always report all-action latency and the fraction prepared. A hit acquired during the action does not make it prepared. Report p50, p95, worst, failures, interruptions, rejected and superseded counts. Do not drop failures from the outcome denominator. Under 20 independent observations per class gives exploratory p95 only. Generate repeats automatically on controlled fixtures. Compare F1 TV only if measured on the same device, race, network, speed and equivalent action, with external observation. No parity claim based on appearance.
 
 ### A4-01 implementation and S22 Ultra regression · open
+
+#### Cache diagnosis · candidate #11 · 768fbfc
+
+Both runs (828925299 and 829046964) completed 20 operations with 12 within limits each. Median submitted layout times were 28 ms for removal, 56 ms for re-addition, 1,853 ms for replacement and 3,215 ms for addition. No single-source return among ten met 650 ms. Four rebuffer episodes across the whole capture totalled 4,067 ms, including one before the first benchmark. Of 46 buffer checks, one waited 604 ms and the rest took at most 1 ms.
+
+* All 215 completed group fetch reports recorded zero cached or joined lanes. The switch summaries logged 76 video reads. The old metadata instrumentation only emitted network reads, so those numbers alone cannot count metadata hits. All 109 observed playlist freshness records lacked an explicit lifetime. That does not establish the headers on every fragment.
+* Previous playback reserved 16 MiB for source copies but only foreground reads could fill it. A background download could serve a simultaneous subscriber, then disappear. An identical verified playlist parse also saved no network time.
+* The next candidate removes the refill wait. Optional lookahead can fill unused source slots without evicting demand. Reuse is in memory on the current authorized finite replay. For missing lifetimes only, a local snapshot lasts up to 20 seconds from response headers, without renewal on hit. No raw playlist response is served on this basis. Honor explicit expiry, no-cache, no-store, redirect, cookies, network, entitlement, clear-content and memory checks. Inspect CAMERA_SOURCE_STORE and per-role CACHE events. No new download is authorized by a snapshot.
+* Traces 10 and 30 took 776 and 632 ms to arm but another 4,930 and 5,070 ms for the decoder callback. Neither had a future queued internal cut. Inspect provider single-feed packaging and presentation-time proof before claiming subsecond switches. Never infer a safe cut from cadence alone. Keep the original end-to-end limits and count every stall.
 
 #### Fourth camera regression · candidate #10 · 5094c5e
 

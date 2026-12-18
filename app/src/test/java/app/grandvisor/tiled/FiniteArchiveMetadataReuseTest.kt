@@ -207,6 +207,27 @@ class FiniteArchiveMetadataReuseTest{
         assertFalse(scope.hasFragments(listOf(a),8,null))
     }
 
+    @Test fun replayLookaheadCannotEvictDemandOrEscapeNetworkAndExpiry() {
+        var now=100L
+        val cache=FiniteArchiveMetadataReuse(replaySnapshots=true) { now }
+        val scope=cache.scope("ua","auth","entitlement")
+        val ticket=scope.fragmentTicket()!!
+        val key=FiniteArchiveMetadataReuse.FragmentKey("https://fixture/one",0,4,"init-a",0,1000,0)
+        val bytes=byteArrayOf(1,2,3,4)
+        assertTrue(scope.rememberReplayFragment(key,bytes,1000,8,ticket,"wifi",false))
+        val next=key.copy(uri="two")
+        assertTrue(scope.rememberReplayFragment(next,bytes,1000,8,ticket,"wifi",true))
+        assertFalse(scope.rememberReplayFragment(key.copy(uri="three"),bytes,1000,8,ticket,"wifi",true))
+        assertTrue(scope.hasFragments(listOf(key,next),8,"wifi"))
+        assertFalse(scope.hasFragments(listOf(key,next),8,"mobile"))
+        assertNull(scope.fragment(next,8,"mobile"))
+        assertArrayEquals(bytes,scope.fragment(next,8,"wifi"))
+        now=1100L
+        assertNull(scope.fragment(next,8,"wifi"))
+        cache.clear()
+        assertFalse(scope.rememberReplayFragment(next,bytes,1000,8,ticket,"wifi",true))
+    }
+
     @Test fun clearFragmentsAreExactBoundedAndGenerationScoped(){
         var now=100L
         val cache=FiniteArchiveMetadataReuse{now}

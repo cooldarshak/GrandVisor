@@ -34,11 +34,16 @@ internal object ArchiveResponseFreshness {
 
         val maxAges = directives.filter { directiveName(it) == "max-age" }
         val expires = header("Expires")
-        if (maxAges.isEmpty() && expires.isEmpty()) return Decision(Outcome.MISSING_LIFETIME)
 
         val dates = header("Date")
         val responseDate = if (dates.isEmpty()) receivedWallTimeMs else
             dates.singleOrNull()?.let(::parseHttpDate) ?: return Decision(Outcome.INVALID_HEADERS)
+        if (maxAges.isEmpty() && expires.isEmpty()) {
+            val ages = header("Age")
+            if (ages.isNotEmpty() && ages.singleOrNull()?.trim()?.let(::deltaMillis) == null)
+                return Decision(Outcome.INVALID_HEADERS)
+            return Decision(Outcome.MISSING_LIFETIME)
+        }
         val lifetime = if (maxAges.isNotEmpty()) {
             maxAges.singleOrNull()?.substringAfter('=', "")?.trim()?.removeSurrounding("\"")
                 ?.let(::deltaMillis) ?: return Decision(Outcome.INVALID_HEADERS)

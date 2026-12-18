@@ -17,6 +17,7 @@ internal class FiniteArchiveMetadataReuse(
     private val memoryLedger:app.grandvisor.MediaMemoryAccounting=app.grandvisor.MediaMemoryAccounting.process,
     private val nativeContext:android.content.Context?=null,
     private val ordinaryIndexOwner:()->Any?={ null },
+    private val replaySnapshots:Boolean=false,
     private val nowMs:()->Long={android.os.SystemClock.elapsedRealtime()}
 ){
     internal enum class IndexMode { OFF, SHADOW, CANDIDATE }
@@ -398,6 +399,9 @@ internal class FiniteArchiveMetadataReuse(
                                      private val expectedReceipt: WarmReceipt? = null){
         internal val pickerMaster get() = warmReceipt?.takeIf { it.isCurrent() }?.masterRead
         internal val selectedMaster get() = expectedReceipt?.takeIf { it.isCurrent() }?.masterRead
+        // Only the signed-in playback owner opts in. A snapshot is never a
+        // new offer or a source of authorization for a different network.
+        fun snapshotsEnabled() = owner.replaySnapshots && warmReceipt == null
         fun withWarmReceipt(): Pair<Scope, WarmReceipt> {
             val receipt = WarmReceipt(owner, epoch)
             return Scope(owner, epoch, warmReceipt = receipt) to receipt
@@ -444,6 +448,10 @@ internal class FiniteArchiveMetadataReuse(
             owner.fragment(epoch,key,budget,expectedReceipt,networkScope)
         fun rememberFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?=fragmentTicket())=
             owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket)
+        fun rememberReplayFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long,
+                                   network:Any,optional:Boolean):Boolean =
+            snapshotsEnabled() && owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket,
+                networkScope=network,optional=optional)
         fun rememberPickerFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?,networkScope:Any):Boolean =
             warmReceipt?.let { owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket,it,networkScope) } == true
         fun trimFragments()=owner.trimFragments(epoch)
@@ -538,13 +546,15 @@ internal class FiniteArchiveMetadataReuse(
         initLookup(epoch,key,speculative)?.bytes?.let(::copyPayload)
 
     /** Must be called with cache ownership held. */
-    private fun initLookup(epoch:Long,key:InitKey,speculative:Boolean):InitEntry? {
+    private fun initLookup(epoch:Long,key:InitKey,speculative:Boolean,network:Any?=null):InitEntry? {
         if (epoch != generation) {
             count(Lookup.STALE_SCOPE)
             return null
         }
         val prunedAt=prune()
-        val entry=selectIndexed(2,key,null,false,speculative,prunedAt){inits[key]?.takeIf{it.expires>prunedAt}}
+        val entry=selectIndexed(2,key,null,false,speculative,prunedAt){inits[key]?.takeIf{
+            it.expires>prunedAt && (!replaySnapshots || it.networkScope==null || it.networkScope==network)
+        }}
         count(if (entry == null) Lookup.INIT_MISS else Lookup.INIT_HIT)
         if (!speculative && entry?.unusedWarmup == true) {
             entry.unusedWarmup=false;count(Lookup.WARMED_INIT_USED)
@@ -558,7 +568,7 @@ internal class FiniteArchiveMetadataReuse(
         inits.entries.firstOrNull { it.key==key }?.value
     @Synchronized private fun initializationHit(epoch:Long,key:InitKey,speculative:Boolean,
             networkScope:Any?,expectedReceipt:WarmReceipt?):InitHit?{
-        val entry=initLookup(epoch,key,speculative)?:return null
+        val entry=initLookup(epoch,key,speculative,networkScope)?:return null
         val copy=copyPayload(entry.bytes)
         if(speculative || expectedReceipt==null || entry.receipt!==expectedReceipt ||
             networkScope==null || entry.networkScope!=networkScope || entry.receiptReported)
@@ -603,7 +613,7 @@ internal class FiniteArchiveMetadataReuse(
         val now=nowMs()
         return keys.all { key ->
             fragments.entries.any { (stored,entry) ->
-                stored==key && entry.expires>now && (entry.warmReceipt==null ||
+                stored==key && entry.expires>now && (entry.networkScope==null || entry.networkScope==network) && (entry.warmReceipt==null ||
                     entry.warmReceipt===expected && entry.networkScope==network)
             }
         }
@@ -628,7 +638,10 @@ internal class FiniteArchiveMetadataReuse(
             }
             accountFragments()
         }
-        val entry = fragments[key]?.takeIf { it.warmReceipt == null || it.warmReceipt === expected && it.networkScope == networkScope }
+        val entry = fragments[key]?.takeIf {
+            (it.networkScope == null || it.networkScope == networkScope) &&
+                (it.warmReceipt == null || it.warmReceipt === expected)
+        }
         count(if (entry == null) Lookup.FRAGMENT_MISS else Lookup.FRAGMENT_HIT)
         if(entry?.warmReceipt != null){
             fragments.remove(key)
@@ -643,15 +656,15 @@ internal class FiniteArchiveMetadataReuse(
         if(epoch==generation)clearFragmentsLocked()
     }
     @Synchronized private fun rememberFragment(epoch:Long,key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?,
-                                                warmReceipt:WarmReceipt?=null,networkScope:Any?=null):Boolean{
+                                                warmReceipt:WarmReceipt?=null,networkScope:Any?=null,optional:Boolean=false):Boolean{
         if(epoch!=generation||!mediaAllowed||ticket!=mediaEpoch||ttl<=0||bytes.isEmpty())return false
         val cap=budget.coerceIn(0L,MAX_FRAGMENT_BYTES)
         if(bytes.size.toLong()>cap||bytes.size>8*1024*1024)return false
         prune()
         // A speculative request may never replace an already useful demand entry.
-        if (warmReceipt != null) {
+        if (warmReceipt != null || optional) {
             val prior = fragments[key]
-            if (prior != null && prior.warmReceipt == null) return false
+            if (prior != null && (optional || prior.warmReceipt == null)) return false
             // Speculation cannot evict an unrelated foreground entry either.
             if (fragmentBytes - (prior?.bytes?.size ?: 0) + bytes.size > cap ||
                 (prior == null && fragments.size >= 8)) return false

@@ -8,17 +8,6 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
-    @Test fun lowBufferProtectsIncumbentAndScalesWithPlaybackSpeed() {
-        val policy = ArchiveCameraChange
-        assertTrue(policy.needsRefill(3300, 1f, 4600, false))
-        assertTrue(policy.needsRefill(5700, 1f, 4600, false))
-        assertFalse(policy.needsRefill(8000, 1f, 4600, false))
-        assertFalse(policy.needsRefill(4100, 1f, 300, false))
-        assertTrue(policy.needsRefill(4100, 2f, 300, false))
-        assertTrue(policy.needsRefill(8000, 1f, 300, true))
-        assertFalse(policy.needsRefill(0, 0f, 300, false))
-    }
-
     @Test fun firstProbeCanKeepDownloadingForAQueuedLaterCut() = runBlocking<Unit> {
         for (queued in listOf(true,false)) {
             val target = group(444)
