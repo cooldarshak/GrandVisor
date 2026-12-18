@@ -4923,7 +4923,8 @@ class AppState(
         val offer = sessions[sheet.contentId] ?: return result("NO_CACHED_OFFER")
         val stream = runCatching { offer.channelStream(candidate,sheet.contentId) }.getOrNull() ?: return result("CHANNEL_NOT_OFFERED")
         val visible = activeClearProjection(owner.installedArchiveAtlas)
-        if (visible != null && (visible.undoDeadlineMs ?: 0L) > android.os.SystemClock.elapsedRealtime() &&
+        if (visible?.undoDeadlineMs != null &&
+            (visible.removed.size == 1 || visible.undoDeadlineMs > android.os.SystemClock.elapsedRealtime()) &&
             visible.removed.any { it.channel == candidate && it.offer == stream })
             return result("ALREADY_DECODED_UNDO")
         // Only an explicit HLS alternative in the same offer is eligible when its primary
@@ -5360,19 +5361,6 @@ class AppState(
         val retained = tiles.filter { it !in freed }
         val priorProjection = activeClearProjection(binding.atlas)
         val previouslyRemoved = priorProjection?.removed.orEmpty()
-        val deadline = if (adaptive) {
-            if (additions.isNotEmpty() && priorProjection?.undoDeadlineMs == null) return null
-            val now = android.os.SystemClock.elapsedRealtime()
-            val buffered = host.feed.player.totalBufferedDuration
-            val speed = host.feed.player.playbackParameters.speed
-            val count = binding.atlas.sourceLabels.size
-            RetainedArchiveProjection.undoDeadline(now, priorProjection?.undoDeadlineMs, buffered,
-                speed, playbackThermalStatus, count).also { expiry ->
-                if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
-                    "CAMERA_UNDO_WINDOW sources=$count bufferedMs=$buffered thermal=$playbackThermalStatus " +
-                        "speed=$speed remainingMs=${expiry?.minus(now)}")
-            } ?: return null
-        } else null
         // Re-show a hidden window only after receiving the same authorized offer
         // again. A new token, route, camera or licence follows normal preparation.
         val restored = additions.map { (channel, offer) ->
@@ -5413,6 +5401,25 @@ class AppState(
                     !controlledPlaybackExperiment && retainedHeight != null -> binding.atlas.sourceLabels.size - 1
                     else -> 2
                 })) return null
+
+        // Re-adding the last hidden source is a layout change even after the
+        // timer fires, provided the original composition is still installed.
+        // Never arm a splice from a set of cameras to that same set.
+        val deadline = if (adaptive) {
+            if (!binding.atlas.ownsReplay(host.feed, archive.sourceLabels)) return null
+            val now = android.os.SystemClock.elapsedRealtime()
+            val buffered = host.feed.player.totalBufferedDuration
+            val speed = host.feed.player.playbackParameters.speed
+            val retention = RetainedArchiveProjection.adaptiveRetention(
+                now, priorProjection?.undoDeadlineMs, buffered, speed, playbackThermalStatus,
+                atlasLabels.size, requestedFeeds.size, previouslyRemoved.map { it.id }, restored.map { it.id })
+            if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
+                "CAMERA_UNDO_WINDOW sources=${atlasLabels.size} bufferedMs=$buffered thermal=$playbackThermalStatus " +
+                    "speed=$speed remainingMs=${retention?.retireAtMs?.minus(now)} " +
+                    "accepted=${retention != null} visibleAfter=${requestedFeeds.size}")
+            if (retention == null) return null
+            retention.retireAtMs
+        } else null
 
         val transition = if (pendingOffer) null else
             selectionTransitions.begin(binding, BatchSelectionIntent(freed.map { it.id }, emptyList()))

@@ -20,6 +20,27 @@ internal object RetainedArchiveProjection {
         return deadline.takeIf { remaining in 1..window && bufferedMs >= remaining + 4_000L }
     }
 
+    /** A null decision declines the edit. An accepted edit with no deadline
+     * shows every installed source, so there is nothing left to retire. */
+    data class Retention(val retireAtMs: Long?)
+
+    /** Called after the current owner, offer, tile binding and quality checks.
+     * The retirement clock budgets *hidden* sources. It does not establish
+     * whether the decoder has actually stopped producing a camera. */
+    fun adaptiveRetention(
+        nowMs: Long, priorDeadline: Long?, bufferedMs: Long, speed: Float, thermal: Int,
+        sources: Int, visibleAfter: Int, hiddenIds: List<Int>, restoredIds: List<Int>,
+    ): Retention? {
+        if (sources !in 2..8 || visibleAfter !in 1..sources || hiddenIds.size >= sources ||
+            hiddenIds.isNotEmpty() && priorDeadline == null || hiddenIds.distinct().size != hiddenIds.size ||
+            restoredIds.any { it !in hiddenIds } || restoredIds.distinct().size != restoredIds.size) return null
+        if (visibleAfter == sources) {
+            if (restoredIds.isEmpty() || hiddenIds.size != restoredIds.size) return null
+            return Retention(null)
+        }
+        return undoDeadline(nowMs, priorDeadline, bufferedMs, speed, thermal, sources)?.let(::Retention)
+    }
+
     /** Only exchange two identities in the same complete, disjoint installed set. */
     fun exchangeSlot(visible: List<Int>, hidden: List<Int>, outgoing: Int, incoming: Int,
                      sourceCount: Int): Int? {

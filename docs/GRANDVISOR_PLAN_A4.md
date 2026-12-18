@@ -1,6 +1,6 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 in progress.** The latest phone capture is from GrandVisor candidate #7 (1.0.2486). It stopped at four visible feeds when the fifth failed to start. Device qualification remains open. The alternative player is on hold.
+**A4-01 in progress.** The latest phone capture is from GrandVisor candidate #8 (1.0.2488). It reached five feeds and later stopped when restoring a hidden onboard. Device qualification remains open. The alternative player is on hold.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
@@ -24,6 +24,30 @@ Ship the first focused change against real picker, per-tile, map and TV actions 
 For a cold single add, propose the same 1.5 s goal as a cold replacement. Classify **before** activation by exact authorized media availability, clock alignment, usable boundary and readiness. Always report all-action latency and the fraction prepared. A hit acquired during the action does not make it prepared. Report p50, p95, worst, failures, interruptions, rejected and superseded counts. Do not drop failures from the outcome denominator. Under 20 independent observations per class gives exploratory p95 only. Generate repeats automatically on controlled fixtures. Compare F1 TV only if measured on the same device, race, network, speed and equivalent action, with external observation. No parity claim based on appearance.
 
 ### A4-01 implementation and S22 Ultra regression · open
+
+#### Restoring the last hidden camera · candidate #8 · run 820381578
+
+The 9,264-line log and benchmark report match commit `4edbb3c`. Of 20 planned edits, six met their internal limits, five were slow, one failed and eight never ran. The original selection was not restored. The measurements below end at the first matching moving layout submitted to EGL. Physical display and audible continuity remain unverified.
+
+| Action | Measured result |
+|---|---|
+| Add feeds up to five | 3,048 / 2,475 / 1,853 / 2,740 ms |
+| Close four tiles | 29 / 26 / 30 / 20 ms |
+| Add 1009, replace with 1016 | 5,734 / 5,725 ms |
+| Hide 1016 | 29 ms |
+| Show 1016 again | Failed after about 6.5 s |
+
+The four-to-five transition completed. No joined master or segment transfer was logged, so this trace cannot attribute the improvement to request sharing. The failure on `A4_READD_11` had a different cause.
+
+1. Lines 8143–8152 show a 5,710 ms buffer, a 1,000 ms retirement window and one visible tile in a two-source decoder. The picker recognized 1016 as still decoded at line 8179.
+2. Apply arrived 1,067 ms after removal. The existing offer was available immediately. The buffer had recovered to 16,159 ms. Line 8310 shows that expiry disallowed the layout edit even though retirement had not replaced the decoder.
+3. The player prepared the same 1080p programme and 540p onboard again. Group 449 was ready. Lines 8627–8643 show a refusal of the unchanged selection before a video switch could be armed.
+
+**Correction.** Revalidate the current owner, installed camera identities, authorized offers and renditions before deciding whether to keep any hidden sources. Showing every remaining hidden camera needs no further retention. Cancel the pending retirement in the same layout update. Whenever a camera stays hidden, the existing buffer, thermal and nonrenewable deadline rules still apply. A replaced owner or changed offer cannot use the old picture. Keep the unchanged-selection guard in the video switch path and the original one-second benchmark dwell.
+
+**Regression checks.** Replay the recorded expiry and activation times, including the exact boundary, changed quality, retired tiles and a subsequent removal. Exercise all 247 nonempty onboard subsets across two to eight installed sources before and after expiry. On device, expect a projected restoration of 1016 with advancing frames, no second preparation of the same pair and eventual retirement after the next removal. Require all 20 steps and restoration before scoring a complete run.
+
+**Separate findings.** Startup recorded three main-thread delays of 995, 975 and 712 ms. Buffer ownership and dead-handler warnings remain under A4-02. No crash, HTTP 5xx or media timeout was recorded for the failed selection. Keep the five latency misses in the results.
 
 #### Five-feed preflight on 1.0.2486 · candidate 7 · device qualification open
 

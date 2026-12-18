@@ -11,6 +11,76 @@ class RetainedArchiveProjectionTest {
     private val main = RetainedArchiveProjection.Feed(1, "main", 0, 1080)
     private val one = RetainedArchiveProjection.Feed(2, "one", 0, 1080)
 
+    @Test fun build8Readd11RestoresTheStillInstalledCameraAfterTheOneSecondWindow() {
+        val labels = listOf("channel-1033", "channel-1016")
+        val installed = InstalledClearTileBinding(labels, listOf(1 to labels[0], 2 to labels[1]))
+        val programme = RetainedArchiveProjection.Feed(1, labels[0], 1080, 1080)
+        val camera = RetainedArchiveProjection.Feed(2, labels[1], 540, 540)
+        val remove = 820_464_915L
+        val prior = checkNotNull(RetainedArchiveProjection.adaptiveRetention(
+            remove, null, 5_710, 1f, 0, 2, 1, emptyList(), emptyList()))
+        val expiry = checkNotNull(prior.retireAtMs)
+        assertEquals(remove + 1_000, expiry)
+        val readd = 820_465_982L
+        assertNull(RetainedArchiveProjection.undoDeadline(readd, expiry, 16_159, 1f, 0, 2))
+        fun restore(now: Long, feed: RetainedArchiveProjection.Feed, binding: InstalledClearTileBinding = installed)
+            : RetainedArchiveProjection.Retention? {
+            val selected = listOf(programme, feed)
+            if (!RetainedArchiveProjection.admitted(binding, 2, selected, 1080, 1080, restoring=true)) return null
+            return RetainedArchiveProjection.adaptiveRetention(
+                now, expiry, 16_159, 1f, 0, 2, selected.size, listOf(2), listOf(feed.tileId))
+        }
+        for (instant in listOf(expiry-1, expiry, readd, readd+3, readd+8_000)) {
+            assertNull(checkNotNull(restore(instant, camera)).retireAtMs)
+        }
+        assertNull(restore(readd, camera.copy(requestedHeight=1080)))
+        assertNull(restore(readd, camera.copy(tileId=3)))
+        assertNull(restore(readd, camera.copy(label="channel-1009")))
+        val retired = InstalledClearTileBinding(labels.take(1), listOf(1 to labels[0]))
+        assertNull(restore(readd, camera, retired))
+        // A new removal after a full restore owns a new bounded timer.
+        val next = RetainedArchiveProjection.adaptiveRetention(
+            readd+100, null, 16_159, 1f, 0, 2, 1, emptyList(), emptyList())
+        assertEquals(readd + 100 + RetainedArchiveProjection.UNDO_MS, next?.retireAtMs)
+    }
+
+    @Test fun lateRestoreCannotLeaveAnExpiredHiddenWindowOrInventAnIdentity() {
+        fun decide(now: Long, visible: Int, hidden: List<Int>, restored: List<Int>, deadline: Long? = 1000L) =
+            RetainedArchiveProjection.adaptiveRetention(now, deadline, 16_159, 1f, 0, 4, visible, hidden, restored)
+        assertEquals(1000L, decide(999, 3, listOf(2,3), listOf(3))?.retireAtMs)
+        assertNull(decide(1000, 3, listOf(2,3), listOf(3)))
+        assertNull(decide(1067, 3, listOf(3), listOf(3))) // exchange hides a different tile
+        assertNull(decide(1067, 2, listOf(3), emptyList()))
+        assertNull(decide(1067, 4, listOf(2,3), listOf(2)))
+        assertNull(decide(1067, 4, listOf(2,3), listOf(2,2)))
+        assertNull(decide(1067, 4, listOf(2,3), listOf(2,4)))
+        assertNull(decide(1067, 4, listOf(2,3), listOf(2,3), deadline=null))
+        assertNull(decide(1067, 4, emptyList(), emptyList()))
+        assertNull(checkNotNull(decide(1067, 4, listOf(2,3), listOf(3,2))).retireAtMs)
+    }
+
+    @Test fun onlyFullRestoresCanOutliveTheTimerForEveryInstalledCameraCount() {
+        for (count in 2..8) {
+            val auxiliary = (1 until count).toList()
+            val prior = checkNotNull(RetainedArchiveProjection.adaptiveRetention(
+                0, null, 16_000, 1f, 0, count, 1, emptyList(), emptyList()))
+            val deadline = checkNotNull(prior.retireAtMs)
+            for (mask in 1 until (1 shl auxiliary.size)) {
+                val restore = auxiliary.filter { mask and (1 shl (it - 1)) != 0 }
+                fun edit(time: Long) = RetainedArchiveProjection.adaptiveRetention(
+                    time, deadline, 16_000, 1f, 0, count, 1 + restore.size, auxiliary, restore)
+                val early = checkNotNull(edit(deadline - 1))
+                if (restore.size == auxiliary.size) {
+                    assertNull(early.retireAtMs)
+                    assertNull(checkNotNull(edit(deadline + 1)).retireAtMs)
+                } else {
+                    assertEquals(deadline, early.retireAtMs)
+                    assertNull(edit(deadline + 1))
+                }
+            }
+        }
+    }
+
     @Test fun s22BurstCanUndoButRepeatedTapsCannotExtendTheDeadline() {
         fun deadline(now:Long, prior:Long?=null, buffered:Long=12_000, speed:Float=1f,
                      thermal:Int=1, sources:Int=4) =
