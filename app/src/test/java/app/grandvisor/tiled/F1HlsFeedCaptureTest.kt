@@ -7,6 +7,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import app.grandvisor.ManifestProtocol
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -1692,6 +1693,107 @@ seg.m4s
             assertEquals(1,receipt.consumedFragments())
             assertNull(foreground.fragment(key,networkScope=network))
         } finally { capture.reset(); cache.clear() }
+    }
+
+    @Test fun fifthFeedNeedsOnlyOneNewSegmentWhileFourMatchingReadsAreActive() = runBlocking<Unit> {
+        val files = archiveSwitchInputs(groupCount=3)
+        val net = Network(files)
+        val cache = FiniteArchiveMetadataReuse()
+        val scope = cache.scope("fixture-agent","fixture-auth","fixture-entitlement")
+        val network = Any()
+        val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope,metadataScope={network})
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val manager = context.getSystemService(android.app.ActivityManager::class.java)!!
+        val device = org.robolectric.Shadows.shadowOf(manager)
+        device.setIsLowRamDevice(false)
+        device.setMemoryInfo(android.app.ActivityManager.MemoryInfo().apply {
+            availMem = 4L * 1024 * 1024 * 1024
+            threshold = 256L * 1024 * 1024
+        })
+        try {
+            capture.prepareVod(feeds(5),0,"channel-0",commentary="en").use { session ->
+                session.configureNativeBudget(context)
+                assertTrue(session.adaptiveVideoEligible)
+                val flights = scope.activeTransfers()!!
+                val programme = java.time.Instant.parse("2026-01-01T00:00:02Z").epochSecond * 1_000_000L
+                val active = (0..3).associate { index ->
+                    val root = "https://media.test/f$index/"
+                    val init = ClearCompositionCertificates.digest(files.getValue(root+"init.mp4"))
+                    val media = FiniteArchiveMetadataReuse.FragmentKey(root+"s1.m4s",0,
+                        C.LENGTH_UNSET.toLong(),init,2_000_000L,2_000_000L,0)
+                    val key = ArchiveFragmentFlights.Key(media,network,"channel-$index",programme)
+                    checkNotNull(flights.publish(key)) to files.getValue(root+"s1.m4s")
+                }.toMutableMap()
+                val next = async(kotlinx.coroutines.Dispatchers.IO) {
+                    session.prepareHandoffAt(2_000L,cameraChange=true)
+                }
+                try {
+                    kotlinx.coroutines.withTimeout(4000) {
+                        while (active.isNotEmpty() && !next.isCompleted) {
+                            for ((source,bytes) in active.toMap()) {
+                                if (synchronized(flights) { source.receiver != null }) {
+                                    source.finish(bytes,ArchiveResponseFreshness.Outcome.MISSING_LIFETIME,network)
+                                    active.remove(source)
+                                }
+                            }
+                            kotlinx.coroutines.delay(2)
+                        }
+                    }
+                    next.await()
+                    assertTrue(session.segment(1).isNotEmpty())
+                    assertEquals(listOf("https://media.test/f4/s1.m4s"),
+                        net.requested.filter { it.endsWith("/s1.m4s") })
+                    assertTrue(active.isEmpty())
+                } finally { active.keys.forEach { it.close() } }
+            }
+        } finally { capture.reset(); cache.clear() }
+    }
+
+    @Test fun applyJoinsOnlyTheActiveMasterReadWithoutCachingAnUnfreshResponse() = runBlocking<Unit> {
+        checkMasterTransfer(false)
+    }
+
+    @Test fun deniedMasterSharingFallsBackToForegroundValidation() = runBlocking<Unit> {
+        checkMasterTransfer(true)
+    }
+
+    private suspend fun checkMasterTransfer(noStore: Boolean) = kotlinx.coroutines.coroutineScope {
+        val headers = if (noStore) mapOf("Cache-Control" to listOf("no-store")) else emptyMap()
+        val net = Network(network(2).files, headers)
+        val cache = FiniteArchiveMetadataReuse()
+        val scope = cache.scope("fixture-agent","fixture-auth","fixture-entitlement")
+        val networkScope = Any()
+        val (warmScope, receipt) = scope.withWarmReceipt()
+        val warmer = F1HlsFeedCapture(net.factory,finiteReuse=warmScope,speculativeMetadata=true,metadataScope={networkScope})
+        val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope.expectingReceipt(receipt),metadataScope={networkScope})
+        val selected = feeds(2).last()
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        net.beforeOpen = { spec ->
+            if (spec.uri.toString() == selected.manifestUrl && first.compareAndSet(true,false)) {
+                started.complete(Unit)
+                val deadline = System.nanoTime() + 3_000_000_000L
+                while (!receipt.masterRead.waiting && System.nanoTime() < deadline) Thread.sleep(2)
+                assertTrue("Apply never subscribed to the picker request",receipt.masterRead.waiting)
+            }
+        }
+        try {
+            val preparation = async(kotlinx.coroutines.Dispatchers.IO) {
+                warmer.warmMetadata(selected,100,540){ true }
+            }
+            kotlinx.coroutines.withTimeout(3000) { started.await() }
+            assertFalse(receipt.masterRead.promote("https://other.test"))
+            assertTrue(receipt.masterRead.promote(selected.manifestUrl))
+            assertFalse(receipt.masterRead.promote(selected.manifestUrl))
+            capture.prepareVod(feeds(2),100,"channel-0").use { session ->
+                assertTrue(session.segment(0).isNotEmpty())
+            }
+            assertFalse(preparation.await())
+            assertEquals(if (noStore) 2 else 1,net.requested.count { it == selected.manifestUrl })
+            assertEquals(1,net.requested.count { it == "https://media.test/f1/video.m3u8" })
+            assertEquals(0, receipt.consumedPlaylists())
+            assertNull(receipt.masterRead.join(Uri.parse(selected.manifestUrl),networkScope,1))
+        } finally { capture.reset(); warmer.reset(); cache.clear() }
     }
 
     @Test fun warmedMetadataIsConsumedByActualVodPreparation() = runBlocking {

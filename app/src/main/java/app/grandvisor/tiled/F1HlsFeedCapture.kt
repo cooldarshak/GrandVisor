@@ -156,7 +156,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                              upcoming: PickerMediaWindow? = null, progress: WarmProgress? = null,
                              stillCurrent: () -> Boolean): Boolean = withContext(Dispatchers.IO) {
         require(speculativeMetadata && finiteReuse != null && height > 0)
-        fun admitted() = stillCurrent() && !Thread.currentThread().isInterrupted
+        fun admitted() = stillCurrent() && !Thread.currentThread().isInterrupted &&
+            finiteReuse.pickerMaster?.promoted != true
         if (!admitted()) return@withContext false
         val candidates = PickerReadCancellation.read { authorizedOffers(feed) }
         coroutineContext.ensureActive()
@@ -1264,8 +1265,28 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         }
         val acquisitionScope = store?.acquisitionScope() ?: metadataScope()
         val response = observeMetadataRead(1,key,acquisitionScope,MAX_MANIFEST_BYTES) {
-            reader.read(uri, MAX_MANIFEST_BYTES,
-                speculative = speculativeMetadata,cacheMetadata = finiteReuse!=null || acquisitionScope!=null)
+            val picker = if (master == null && speculativeMetadata && acquisitionScope != null)
+                finiteReuse?.pickerMaster?.takeIf { it.begin(uri,acquisitionScope) } else null
+            val selected = if (master == null && !speculativeMetadata && acquisitionScope != null)
+                finiteReuse?.selectedMaster else null
+            val joined = if (selected != null && acquisitionScope != null)
+                selected.join(uri, acquisitionScope, 1_800L) else null
+            if (joined != null && selected === finiteReuse?.selectedMaster && acquisitionScope == metadataScope() &&
+                (joined.metadataExpiresAtMs == 0L || joined.metadataExpiresAtMs > android.os.SystemClock.elapsedRealtime())) {
+                if (app.grandvisor.DiagnosticLogs.recording)
+                    android.util.Log.i("PitwallPlanT","PICKER_MASTER_JOINED bytes=${joined.bytes.size}")
+                joined
+            } else {
+                joined?.bytes?.fill(0)
+                var result: CmafHttpReader.Response? = null
+                try {
+                    reader.read(uri, MAX_MANIFEST_BYTES,
+                        speculative = speculativeMetadata,cacheMetadata = finiteReuse!=null || acquisitionScope!=null)
+                        .also { result = it }
+                } finally {
+                    picker?.finish(result,metadataScope())
+                }
+            }
         }
         val expiresAt = response.metadataExpiresAtMs
         try {

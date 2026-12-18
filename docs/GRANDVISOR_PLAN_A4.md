@@ -1,6 +1,8 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**Proposed for owner review · native-rust · documentation only.** Source snapshot 2345581d (prior repository commit/2345581d), application c8fff26f, signed test workflow #1226 (1.0.2452). The latest measured phone build is #1225 (1.0.2450). All A4 work is open except the explicitly held player alternative. Approval of this document does not promote a build.
+**A4-01 in progress.** The latest phone capture is from GrandVisor candidate #7 (1.0.2486). It stopped at four visible feeds when the fifth failed to start. Device qualification remains open. The alternative player is on hold.
+
+**Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
 **First outcome.** When a viewer removes a camera, the remaining moving pictures fill the chosen layout immediately. Adding a camera acknowledges the input immediately and shows the correct moving feed at the earliest safe opportunity. The race, commentary and captions keep going. F1 TV is the experience reference. Its implementation and exact latency are unknown.
 
@@ -22,6 +24,30 @@ Ship the first focused change against real picker, per-tile, map and TV actions 
 For a cold single add, propose the same 1.5 s goal as a cold replacement. Classify **before** activation by exact authorized media availability, clock alignment, usable boundary and readiness. Always report all-action latency and the fraction prepared. A hit acquired during the action does not make it prepared. Report p50, p95, worst, failures, interruptions, rejected and superseded counts. Do not drop failures from the outcome denominator. Under 20 independent observations per class gives exploratory p95 only. Generate repeats automatically on controlled fixtures. Compare F1 TV only if measured on the same device, race, network, speed and equivalent action, with external observation. No parity claim based on appearance.
 
 ### A4-01 implementation and S22 Ultra regression · open
+
+#### Five-feed preflight on 1.0.2486 · candidate 7 · device qualification open
+
+The 7,998-line device capture for run 818026053 shows the initial three manual closes reflowed in 112, 52 and 48 ms. Their control feedback submissions took 239, 130 and 92 ms. All three hidden sources retired before the scripted replay ladder began. The scripted test stopped on action four and did not restore the original view. The measurements below are time to moving EGL submission, not physical display measurements.
+
+| Requested feeds | From intent to first media read | From intent to motion | Camera preparation |
+|---|---:|---:|---|
+| 2 | 2.28 s | 8.80 s | 437 ready |
+| 3 | 5.23 s | 17.80 s | 439 missed, 441 ready |
+| 4 | 3.70 s | 16.61 s | 442 missed, 444 ready |
+| 5 | 5.70 s | Failed after 16.25 s | 445 missed, 447 timed out with two reads outstanding |
+
+The four actions recorded 68 fragment misses and zero hits. There were 25 verified playlist parse reuses and 40 missing-lifetime observations. The picker cancelled its first requests at 863, 677, 863 and 854 ms before headers arrived. A parse reuse still requires new bytes. The active four-feed scene and the five-feed candidate both fetched group 447. The incumbent finished at 20:09:53.865 while the replacement was still loading. The capture omits request URLs and headers, so it cannot establish the exact number of requests eligible to join. All five candidate lanes entered the read path. Lanes 0 and 4 were still in progress when the 7,588 ms timer expired. The original decoder continued rendering after the failure.
+
+Candidate behavior and checks
+
+* At Apply, let the exact selected foreground reader join an outstanding picker master request. Skip further speculative work on that request. A failed, redirected, expired or disallowed response goes back to foreground validation.
+* Let a replacement join an in-progress clear segment transfer when account, network, source label, URI, range, initialization digest, programme time and discontinuity match. Verify the bytes independently. A missing lifetime permits only simultaneous delivery. No stored media hit is recorded. Check PICKER_MASTER_JOINED and CAMERA_JOINED_TRANSFER alongside sourceJoinedReads, actual request counts and bytes.
+* Use recent cold read time to avoid an internal cut that is already too close. On the final attempt allow a later eligible cut in the same group inside the ten-second cap. The renderer still checks both streams and the unread queue before switching. Throttle optional prefetch using buffered surplus over four seconds. Leave mandatory reads independent.
+* The trace also includes 228 detach and 12 cancel ownership messages, and eight MediaCodec dead-handler warnings at startup and teardown. Track these separately under A4-02. No app crash or ANR was logged.
+
+Local regression run with HEVC and tiled HEVC fixtures enabled passed 233 targeted tests with zero skips. In `fifthFeedNeedsOnlyOneNewSegmentWhileFourMatchingReadsAreActive`, four simulated publishers supplied exact matching in-progress transfers. The five-feed session requested only the fifth segment over the test network and produced a nonempty composition. Separate picker cases checked one request for a simultaneous match and two for a no-store response. This establishes the eligible case. The actual provider match rate and time saved remain unknown.
+
+Release remains conditional on two complete replays with restoration, per-class sample counts, latency targets, audio continuity and physical presentation. A successful build or synthetic fixture alone cannot close these gates.
 
 #### Camera switching checkpoint · d50ff75 device evidence · open
 

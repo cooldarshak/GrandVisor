@@ -518,4 +518,61 @@ class ArchiveCameraChangeTest {
         assertTrue(ArchiveCameraChange.hasFutureCut(spec, now, 1f, stale + (cut + 1)))
         assertFalse(ArchiveCameraChange.hasFutureCut(spec, now, 2f, listOf(cut + 1)))
     }
+
+    @Test fun slowIncumbentSkipsDoomed445WithoutSkippingWarmOrFastInputs() = runBlocking<Unit> {
+        val parent = group(445)
+        val cuts = listOf(parent.startUs + 1_920_000L, parent.startUs + 3_840_000L)
+        val internal = parent.copy(startUs=cuts.first(),internalCut=true)
+        val at = 445 * 5760L + 559L
+        for ((duration,warm) in listOf(3377L to false,3377L to true,550L to false)) {
+            val loads = mutableListOf<Int>()
+            val result = ArchiveCameraChange.prepare(
+                next = { floor -> if (floor <= 445) internal else group(floor) },
+                speed = 1f, current = {}, positionMs = { at }, startupMediaPreparation = true,
+                coldCutTooClose = { ArchiveCameraChange.coldInternalCutTooClose(it,at,1f,cuts,duration) },
+                inputsReady = { warm }, laterCutQueued = { true },
+                load = { loads += it.group; true },
+            ) { _,_,_ -> }
+            val expected = if (duration == 3377L && !warm) 446 else 445
+            assertEquals(listOf(expected), loads)
+            assertEquals(expected, result?.group)
+        }
+    }
+
+    @Test fun final447ReadCanUseLaterQueuedCutWithinOriginalHardCap() = runBlocking<Unit> {
+        val parent = group(447)
+        val cut = parent.copy(startUs=parent.startUs+1_920_000L,internalCut=true)
+        var now = 447 * 5760L - 7938L - 2931L
+        val reports = mutableListOf<Triple<String,Int,Long>>()
+        val loads = mutableListOf<Int>()
+        val result = ArchiveCameraChange.prepare(
+            next = { floor ->
+                when {
+                    loads.isEmpty() -> group(445).copy(internalCut=true)
+                    loads.size == 1 -> group(maxOf(floor,446))
+                    else -> cut
+                }
+            }, speed=1f, current={}, positionMs={now}, startupMediaPreparation=true,
+            load = { target ->
+                loads += target.group
+                now += if (target.group == 445) 2931L else 8100L
+                true
+            },
+        ) { outcome,number,budget -> reports += Triple(outcome,number,budget) }
+        assertEquals(listOf(445,447),loads)
+        assertEquals("BOUNDARY_MOVED",reports.first().first)
+        assertEquals(Triple("READY",447,10_000L),reports.last())
+        assertEquals(cut,result)
+        assertTrue(ArchiveCameraChange.canArmAt(cut,now,1f))
+        assertFalse(ArchiveCameraChange.canArmAt(parent,now,1f))
+    }
+
+    @Test fun optionalReadsYieldOnlySurplusAndNeverSpendFourSecondReserve() {
+        assertEquals(0L,ArchiveCameraChange.optionalPauseMs(3053,1f))
+        assertEquals(0L,ArchiveCameraChange.optionalPauseMs(8000,2f))
+        assertEquals(1000L,ArchiveCameraChange.optionalPauseMs(5000,1f))
+        assertEquals(2000L,ArchiveCameraChange.optionalPauseMs(12000,2f))
+        assertEquals(8000L,ArchiveCameraChange.optionalPauseMs(27000,1f))
+        assertEquals(0L,ArchiveCameraChange.optionalPauseMs(27000,Float.NaN))
+    }
 }

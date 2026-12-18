@@ -38,6 +38,7 @@ internal class FiniteArchiveMetadataReuse(
     class WarmReceipt internal constructor(internal val owner: FiniteArchiveMetadataReuse, internal val epoch: Long) {
         companion object { private val ids=java.util.concurrent.atomic.AtomicLong() }
         internal val id=ids.incrementAndGet()
+        internal val masterRead = PickerMasterRead()
         private val consumed = java.util.concurrent.atomic.AtomicInteger()
         private val consumedInit = java.util.concurrent.atomic.AtomicInteger()
         private val consumedMedia = java.util.concurrent.atomic.AtomicInteger()
@@ -320,6 +321,7 @@ internal class FiniteArchiveMetadataReuse(
     }
 
     private var fragmentBytes=0L
+    private var flights = ArchiveFragmentFlights()
     private var mediaEpoch=0L
     private var mediaAllowed=true
     private fun accountFragments(){
@@ -327,6 +329,8 @@ internal class FiniteArchiveMetadataReuse(
             app.grandvisor.MediaMemoryAccounting.Kind.CLEAR_SOURCE,fragmentBytes)
     }
     private fun clearFragmentsLocked(){
+        flights.clear()
+        flights = ArchiveFragmentFlights()
         mediaEpoch++
         fragments.values.forEach{it.bytes.fill(0)}
         fragments.clear();fragmentBytes=0L;accountFragments()
@@ -392,6 +396,8 @@ internal class FiniteArchiveMetadataReuse(
     class Scope internal constructor(private val owner:FiniteArchiveMetadataReuse,private val epoch:Long,
                                      private val warmReceipt: WarmReceipt? = null,
                                      private val expectedReceipt: WarmReceipt? = null){
+        internal val pickerMaster get() = warmReceipt?.takeIf { it.isCurrent() }?.masterRead
+        internal val selectedMaster get() = expectedReceipt?.takeIf { it.isCurrent() }?.masterRead
         fun withWarmReceipt(): Pair<Scope, WarmReceipt> {
             val receipt = WarmReceipt(owner, epoch)
             return Scope(owner, epoch, warmReceipt = receipt) to receipt
@@ -428,6 +434,9 @@ internal class FiniteArchiveMetadataReuse(
             owner.rememberInit(epoch,key,bytes,ttl,false,proof)
         fun hasFragments(keys:List<FragmentKey>,budget:Long,network:Any?):Boolean =
             owner.hasFragments(epoch,keys,budget,expectedReceipt,network)
+        fun activeTransfers(): ArchiveFragmentFlights? = synchronized(owner) {
+            owner.flights.takeIf { epoch == owner.generation && owner.mediaAllowed }
+        }
         fun fragmentTicket():Long?=owner.fragmentTicket(epoch)
         fun fragment(key:FragmentKey,budget:Long=MAX_FRAGMENT_BYTES,networkScope:Any?=null):ByteArray?=
             fragmentHit(key,budget,networkScope)?.bytes

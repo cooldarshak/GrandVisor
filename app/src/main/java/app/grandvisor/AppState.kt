@@ -5032,7 +5032,16 @@ class AppState(
         fun exact()=PickerWarmSelectionPolicy.sameSourceWindow(matching!=null,warm.contentId==contentId,
             PlanRProduction.current===warm.trial,warm.height,currentHeight,warm.positionMs,positionMs) &&
             promotedPickerWarm===warm && warm.receipt.isCurrent() && warm.network==DefaultNetworkEpoch.snapshot()
+        var transferMaster = false
         try{
+            // Do not stall the other feeds or discard a still-running offer
+            // request. Only its exact foreground reader may join in parallel.
+            if (exact() && warm.job.isActive && warm.receipt.masterRead.promote(warm.uri)) {
+                transferMaster = true
+                if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                    "PICKER_WARM epoch=${warm.epoch} result=MASTER_IN_FLIGHT consumption=NOT_PROVEN")
+                return PickerWarmConsumption(warm.epoch,warm.receipt,null)
+            }
             val joinMs = warm.upcoming?.let { window ->
                 val owner = singleDecoderScenePlayer ?: return@let 0L
                 val player = owner.player
@@ -5066,7 +5075,7 @@ class AppState(
             return if (ready) PickerWarmConsumption(warm.epoch,warm.receipt,
                 warm.upcoming.takeIf { complete && warm.receipt.hasPreparedFragment }) else null
         }finally{
-            if(promotedPickerWarm===warm)retirePromotedPickerWarm()
+            if(!transferMaster && promotedPickerWarm===warm)retirePromotedPickerWarm()
         }
     }
 
@@ -6485,10 +6494,13 @@ class AppState(
                                                 programmeClockFeed.player.isPlaying && playing,
                                             upcomingCameraChange = preserveProgramme &&
                                                 previousVideoGraph?.adaptiveVideoEligible == true,
-                                            queuedCutsUs = previousVideoGraph?.queuedCutsUs.orEmpty())
+                                            queuedCutsUs = previousVideoGraph?.queuedCutsUs.orEmpty(),
+                                            recentReadMs = previousScene?.recentCameraReadMs() ?: 0L)
                                     }
                                 }) else null)
                         } finally {
+                            if (warmConsumption != null && promotedPickerWarm?.receipt === warmConsumption.receipt)
+                                retirePromotedPickerWarm()
                             if (warmConsumption != null && DiagnosticLogs.recording)
                                 android.util.Log.i("PitwallPlanT", "PICKER_WARM epoch=${warmConsumption.epoch} " +
                                     "result=FOREGROUND_LOOKUP consumption=${warmConsumption.receipt.consumedPlaylists()} " +

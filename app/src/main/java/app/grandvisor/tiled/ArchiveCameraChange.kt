@@ -134,6 +134,13 @@ internal object ArchiveCameraChange {
     }
 
     const val QUEUE_LEAD_MS = 350L
+    /** Leave four seconds of wall-clock programme in reserve. This affects
+     * only future speculative reads. Active reads and player demand continue. */
+    fun optionalPauseMs(bufferedMs: Long, speed: Float): Long {
+        if (bufferedMs <= 0L || !speed.isFinite() || speed <= 0f) return 0L
+        return ((bufferedMs / maxOf(1.0, speed.toDouble())).toLong() - 4_000L).coerceIn(0L, 8_000L)
+    }
+
     const val MAX_PREPARATIONS = 2
     private const val MIN_ADAPTIVE_PREPARATION_MS = 3_000L
     private const val MAX_LOOKAHEAD_PREPARATION_MS = 10_000L
@@ -179,6 +186,16 @@ internal object ArchiveCameraChange {
     private fun startupRunwayMs(spec: ArchiveVideoSplice.Spec<*>, speed: Float, targetMs: Long): Double =
         minOf(targetMs.toDouble(), ((spec.endUs - spec.startUs) / (1000.0 * speed) - QUEUE_LEAD_MS).coerceAtLeast(0.0))
 
+    /** Only skip an imminent internal cut when a recent cold transfer on
+     * the playing graph exceeded even the last available cut's runway. */
+    fun coldInternalCutTooClose(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float,
+                                cuts: List<Long>, recentReadMs: Long): Boolean {
+        if (!spec.internalCut || speed != 1f || recentReadMs <= 0 || positionMs < 0) return false
+        val last = cuts.filter { it >= spec.startUs && it < spec.endUs }.maxOrNull() ?: return false
+        return (last - ArchiveTimelineSearch.msToUs(positionMs)) / 1000L - QUEUE_LEAD_MS <
+            recentReadMs.coerceAtMost(6_000L)
+    }
+
     /** The first group can finish after the admissible point has passed.
      * Never repeat a failed group or transfer a stale lease to the renderer. */
     suspend fun <T : Any> prepare(
@@ -192,6 +209,7 @@ internal object ArchiveCameraChange {
         startupMediaPreparation: Boolean = false,
         inputsReady: (Int) -> Boolean = { false },
         shortPairProbe: Boolean = false,
+        coldCutTooClose: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         laterCutQueued: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         report: (String, Int, Long) -> Unit,
     ): ArchiveVideoSplice.Spec<T>? {
@@ -211,10 +229,11 @@ internal object ArchiveCameraChange {
         var lookedAhead = false
         // Startup needs a complete independent group. The final handoff may
         // use an already cached group, so it still tries the nearest boundary.
-        if (startupMediaPreparation && target.adaptive && !target.internalCut && positionMs != null &&
-            timeToBoundaryMs(target, positionMs(), speed) - QUEUE_LEAD_MS <
-                startupRunwayMs(target, speed, if (shortPairProbe) 1_500L else MIN_ADAPTIVE_PREPARATION_MS) &&
-            !laterCutQueued(target) && !inputsReady(target.group)) {
+        if (startupMediaPreparation && target.adaptive && positionMs != null &&
+            (if (target.internalCut) coldCutTooClose(target) else
+                timeToBoundaryMs(target, positionMs(), speed) - QUEUE_LEAD_MS <
+                    startupRunwayMs(target, speed, if (shortPairProbe) 1_500L else MIN_ADAPTIVE_PREPARATION_MS) &&
+                    !laterCutQueued(target)) && !inputsReady(target.group)) {
             laterBoundary(target)?.let { later ->
                 target = later
                 minimum = later.group
@@ -232,8 +251,15 @@ internal object ArchiveCameraChange {
             val readPosition = positionMs?.invoke()
 
             val baseBudget = if (spec.adaptive) preparationMs(spec.endUs - spec.startUs, speed) else 2_500L
-            val budget = if (lookedAhead && positionMs != null)
-                (timeToBoundaryMs(spec, positionMs(), speed) - QUEUE_LEAD_MS).toLong()
+            // A retry may still switch within the parent after its first IDR.
+            // The 50 ms watcher below requires a real queued cut to keep
+            // reading past the start. Never wait beyond the existing cap.
+            val finalProbe = startupMediaPreparation && spec.adaptive && attempt > 0 && speed == 1f
+            val budget = if (finalProbe && readPosition != null)
+                ((spec.endUs / 1000L) - readPosition - QUEUE_LEAD_MS)
+                    .coerceIn(baseBudget, MAX_LOOKAHEAD_PREPARATION_MS)
+            else if (lookedAhead && readPosition != null)
+                (timeToBoundaryMs(spec, readPosition, speed) - QUEUE_LEAD_MS).toLong()
                     .coerceIn(baseBudget, MAX_LOOKAHEAD_PREPARATION_MS)
             else baseBudget
             val loaded = withTimeoutOrNull(budget) {

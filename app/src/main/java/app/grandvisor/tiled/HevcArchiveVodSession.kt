@@ -225,6 +225,13 @@ internal class HevcArchiveVodSession(
     private val nativeBudgetObservation = NativeStitchingBudgetObservation()
     internal val bufferProduction = app.grandvisor.ArchiveForwardBufferPolicy.ProductionWindow()
     @Volatile private var nativeBudgetContext: android.content.Context? = null
+    private data class ObservedRead(val completedNs: Long, val durationMs: Long)
+    @Volatile private var lastColdRead: ObservedRead? = null
+
+    internal fun recentCameraReadMs(): Long = lastColdRead?.takeIf {
+        System.nanoTime() - it.completedNs in 0L..12_000_000_000L
+    }?.durationMs ?: 0L
+
     private val httpCoalescedBytes = java.util.concurrent.atomic.AtomicLong()
     private val media3DeliveredBytes = java.util.concurrent.atomic.AtomicLong()
     @Volatile private var nativeDemand: ArchiveBufferPolicy.NativeDemand? = null
@@ -447,9 +454,9 @@ internal class HevcArchiveVodSession(
     /** Give camera preparation brief headroom only when the incumbent has
      * buffered video. A warm read already in progress can still become demand. */
     internal fun deferOptionalForCameraChange(bufferedMs: Long, durationMs: Long? = null): AutoCloseable? {
-        if (durationMs == null && bufferedMs < 12_000L) return null
-        if (durationMs != null && (durationMs !in 1L..8_000L || bufferedMs < durationMs + 4_000L)) return null
-        val pause = OptionalPause(android.os.SystemClock.elapsedRealtime() + (durationMs ?: 3_000L))
+        val duration = durationMs ?: ArchiveCameraChange.optionalPauseMs(bufferedMs, nativeDemand?.speed ?: 1f)
+        if (duration !in 1L..8_000L || bufferedMs < duration + 4_000L) return null
+        val pause = OptionalPause(android.os.SystemClock.elapsedRealtime() + duration)
         optionalPause.set(pause)
         startupStage("CAMERA_OPTIONAL_PREFETCH_DEFERRED")
         return AutoCloseable { optionalPause.compareAndSet(pause,null) }
@@ -980,6 +987,8 @@ internal class HevcArchiveVodSession(
             positionMs = { currentClock.positionMs },
             startupMediaPreparation = true,
             inputsReady = ::localCameraInputs,
+            coldCutTooClose = { spec -> ArchiveCameraChange.coldInternalCutTooClose(
+                spec, currentClock.positionMs, clock.speed, currentClock.queuedCutsUs, currentClock.recentReadMs) },
             // Even if the start passes, this exact download can still serve
             // a later queued cut. The final claim checks both stream clocks.
             laterCutQueued = { target -> ArchiveCameraChange.hasFutureCut(
@@ -2281,6 +2290,9 @@ internal class HevcArchiveVodSession(
         // Speculation may read a previously verified fresh cache entry, but
         // cannot extend its lifetime or publish new cross-session copies.
         val cacheTicket=if(fragmentBudget>0L&&lane===fetchers)finiteReuse?.fragmentTicket()else null
+        val transfers = if (fragmentBudget > 0L && adaptiveVideoEligible && networkCapture == null &&
+            transportAttempt == null) finiteReuse?.activeTransfers() else null
+        val sharedReads = BooleanArray(sourceInputs.size)
         val cacheHits=BooleanArray(sourceInputs.size)
         val queueMs = LongArray(sourceInputs.size)
         val readMs = LongArray(sourceInputs.size)
@@ -2341,16 +2353,40 @@ internal class HevcArchiveVodSession(
             val uri=UriUtil.resolveToUri(input.playlist.baseUri,segment.url)
             val reuseKey=if(fragmentBudget>0L) fragmentKey(i,segment,uri,discontinuities[i]) else null
             val readStarted = System.nanoTime()
-            val hit=reuseKey?.let{finiteReuse?.fragmentHit(it,fragmentBudget,fragmentNetworkScope())}
-            val cachedSource=hit?.bytes
+            val network = if (reuseKey != null) fragmentNetworkScope() else null
+            val hit=reuseKey?.let{finiteReuse?.fragmentHit(it,fragmentBudget,network)}
+            val key = if (hit == null && transfers != null && reuseKey != null && network != null &&
+                input.playlist.hasProgramDateTime) ArchiveFragmentFlights.Key(
+                    reuseKey, network, input.label, input.playlist.startTimeUs + segment.relativeStartTimeUs)
+                else null
+            // Only the replacement may wait. Programme demand is always independent
+            // and keeps its original priority, cancellation and reader ownership.
+            val candidate = cameraGroupBeingPrepared == number
+            val joined = if (key != null && candidate) transfers?.join(key, fragmentBudget)?.take(5_760L)
+                else null
+            if (joined != null && app.grandvisor.DiagnosticLogs.recording)
+                android.util.Log.i("GrandVisorSingleDecoder", "CAMERA_JOINED_TRANSFER group=$number lane=$i bytes=${joined.size}")
+            if (key != null && candidate && (closed || aborted.get() || Thread.currentThread().isInterrupted ||
+                    network != fragmentNetworkScope() || transfers !== finiteReuse?.activeTransfers())) {
+                joined?.fill(0)
+                throw IOException("Camera transfer invalidated")
+            }
+            sharedReads[i] = joined != null
+            val cachedSource=hit?.bytes ?: joined
+            val publisher = if (key != null && !candidate) transfers?.publish(key) else null
             val progressiveFeed=networkCapture?.feed(i)
-            val response=if(cachedSource==null) traceSourceStage(app.grandvisor.PlanAActionTrace.Stage.BODY,
-                number, fetchEpoch, i) {
-                reader.read(uri,8*1024*1024, segment.byteRangeOffset,segment.byteRangeLength,
-                    speculative=speculativeOpen(), cacheMetadata=reuseKey!=null&&cacheTicket!=null,
-                    validateClearFraming=true,progressive=progressiveFeed,trackClearMemory=planRTrial==null,
-                    optionalReceipt=receipt,recoveryPriority=recoveryPriority(),programmeSegmentGroup=true)
-            } else null
+            val response = try {
+                if (cachedSource == null) traceSourceStage(app.grandvisor.PlanAActionTrace.Stage.BODY,
+                    number, fetchEpoch, i) {
+                    reader.read(uri,8*1024*1024, segment.byteRangeOffset,segment.byteRangeLength,
+                        speculative=speculativeOpen(), cacheMetadata=publisher!=null || (reuseKey!=null && cacheTicket!=null),
+                        validateClearFraming=true,progressive=progressiveFeed,trackClearMemory=planRTrial==null,
+                        optionalReceipt=receipt,recoveryPriority=recoveryPriority(),programmeSegmentGroup=true)
+                } else null
+            } catch (error: Throwable) {
+                publisher?.close()
+                throw error
+            }
             val bytes=cachedSource?:requireNotNull(response).bytes
             val inspectionOwner=Any()
             var published=false
@@ -2361,7 +2397,7 @@ internal class HevcArchiveVodSession(
                 app.grandvisor.MediaMemoryAccounting.process.record(inspectionOwner,
                     app.grandvisor.MediaMemoryAccounting.Kind.CLEAR_SOURCE,bytes.size.toLong())
             val freshUntil=response?.metadataExpiresAtMs?:0L
-            cacheHits[i]=cachedSource!=null
+            cacheHits[i]=hit!=null
             readMs[i] = (System.nanoTime() - readStarted) / 1_000_000L
             readBytes[i] = bytes.size
             if(response!=null){
@@ -2382,14 +2418,16 @@ internal class HevcArchiveVodSession(
                 // Cache bytes enter the progressive owner only after normal
                 // independent source inspection, and never count as a read.
                 if(cachedSource!=null)progressiveFeed?.cached(bytes)
-                if(reuseKey!=null&&cacheTicket!=null&&response!=null&&response.uri==uri&&response.metadataTtlMs>0L&&
+                if(reuseKey!=null && response!=null && response.uri==uri &&
                     report.tracks.none{it.encrypted}&&!f.sampleEncryptionBoxPresent&&
                     !f.sampleAuxiliarySizesPresent&&!f.sampleAuxiliaryOffsetsPresent&&
                     !f.sampleGroupEncryptionPresent&&f.timingComplete&&
                     f.sampleTimings.firstOrNull()?.sampleFlags?.let{it and 0x10000L==0L}==true&&
                     !aborted.get()&&!closed&&!Thread.currentThread().isInterrupted){
-                    finiteReuse?.rememberFragment(reuseKey,bytes,
-                        freshUntil-android.os.SystemClock.elapsedRealtime(),fragmentBudget,cacheTicket)
+                    publisher?.finish(bytes, response.metadataFreshness, fragmentNetworkScope())
+                    if (cacheTicket != null && response.metadataTtlMs > 0L)
+                        finiteReuse?.rememberFragment(reuseKey,bytes,
+                            freshUntil-android.os.SystemClock.elapsedRealtime(),fragmentBudget,cacheTicket)
                 }
                 if(prepareReference&&lane===fetchers){
                     proof=sourceInitialization.read{inits->
@@ -2414,6 +2452,7 @@ internal class HevcArchiveVodSession(
                 throw error
             } finally {
                 val retirement=ArchiveRetirementSteps(workerFailure)
+                retirement.run { publisher?.close() }
                 if(!published){
                     retirement.run{progressiveFeed?.decline()}
                     retirement.run{proof?.close()}
@@ -2433,11 +2472,14 @@ internal class HevcArchiveVodSession(
                 throw timeout
             }
             checkOpen()
+            if (adaptiveVideoEligible && !cacheHits.any { it } && !sharedReads.any { it }) {
+                lastColdRead = ObservedRead(System.nanoTime(), readMs.maxOrNull() ?: 0L)
+            }
             // Future.get publishes each worker's scalar timings. No URLs or headers.
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                 "ARCHIVE_VOD_FETCH_DETAIL segment=$number worker=${if (lane === prefetchFetchers) "PREFETCH" else "PLAYBACK"} " +
                     "feedQueueMs=${queueMs.joinToString(",")} feedReadMs=${readMs.joinToString(",")} " +
-                    "feedBytes=${readBytes.joinToString(",")} sourceCacheHits=${cacheHits.count{it}} sourceReuseBudget=$fragmentBudget workers=${lane.corePoolSize} submitOrder=${order.joinToString(",")} feedOrder=SOURCE_INDEX " +
+                    "feedBytes=${readBytes.joinToString(",")} sourceCacheHits=${cacheHits.count{it}} sourceJoinedReads=${sharedReads.count{it}} sourceReuseBudget=$fragmentBudget workers=${lane.corePoolSize} submitOrder=${order.joinToString(",")} feedOrder=SOURCE_INDEX " +
                     "groupElapsedMs=${(System.nanoTime() - fetchStartedNs) / 1_000_000L}")
             if (transportPhase != null) transportAttempt?.group(transportPhase,number,lane.corePoolSize,order.toList(),
                 cacheHits.count{it},lane===fetchers,queueMs,readMs,System.nanoTime()-fetchStartedNs)

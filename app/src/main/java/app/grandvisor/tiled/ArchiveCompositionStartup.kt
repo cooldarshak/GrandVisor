@@ -49,6 +49,7 @@ internal data class ArchiveStartupClock(
     val positionMs: Long, val speed: Float, val advancing: Boolean,
     val upcomingCameraChange: Boolean = false,
     val queuedCutsUs: List<Long> = emptyList(),
+    val recentReadMs: Long = 0,
 )
 
 /** Predict at most one following group. This is a prefetch hint, never a seek
