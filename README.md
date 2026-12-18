@@ -35,9 +35,16 @@ Watch the broadcast alongside your favourite drivers. Tap a car on the map to sw
 - **Phones and foldables** — Switch between light and dark themes. Double-tap a feed on a narrow screen to enlarge it. Laptop mode puts video above the hinge and race data below.
 - **TV** — Navigate with a remote, pair GrandVisor with your phone or use Google Cast on compatible receivers.
 
-## One player, one video decoder
+## How MultiView works
 
-GrandVisor demonstrated **eight feeds with one video decoder** in an Android replay benchmark.
+![Rust, Kotlin, Media3, HEVC and Android TV](branding/technology.svg)
+
+GrandVisor showed **eight feeds with one video decoder** in an Android replay benchmark. A decoder turns compressed video into pictures.
+
+| Four-camera example | Standard MultiView | Single decoder |
+| --- | --- | --- |
+| Video path | Four streams → four decoders | Four streams → one shared picture → one decoder |
+| When to use it | Up to four feeds, including older replays | Compatible HEVC replays, especially for larger layouts |
 
 ```mermaid
 flowchart LR
@@ -47,9 +54,9 @@ flowchart LR
     E["Map and timing"] --> D
 ```
 
-Rust packs compatible HEVC feeds into one picture without re-encoding them. Android decodes it once. You can move each camera window independently while playback continues.
+Rust packs matching moments from each feed together without re-encoding the video. Android decodes the shared picture once. You can then move and resize each camera independently while playback continues.
 
-Tiledmedia describes a similar single-player approach for F1 TV Premium. GrandVisor implements it independently using Rust, Kotlin and Android Media3. The number of feeds depends on the device and stream format.
+Tiledmedia describes a similar single-player approach for F1 TV Premium. GrandVisor implements it independently. The number of feeds depends on the device and stream format.
 
 ---
 
