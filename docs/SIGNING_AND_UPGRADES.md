@@ -10,7 +10,7 @@ credentials as `APK_SIGNING_KEYSTORE_BASE64`, `APK_SIGNING_STORE_PASSWORD`,
 `APK_SIGNING_KEY_ALIAS` and `APK_SIGNING_KEY_PASSWORD` Actions secrets.
 Use the original key backup. GitHub does not export existing repository
 secret values. Verify the previous APK with `apksigner verify --print-certs`
-and read its Android version code with `aapt dump badging`. Configure its
+and read its Android version code with `aapt dump badging`. Compare its
 public signer fingerprint and Android version code against the workflow's
 defaults. The signing certificate from the previous signed candidates and the
 version floor from build #1236 are the defaults. If the intended upgrade
