@@ -23,6 +23,27 @@ For a cold single add, propose the same 1.5 s goal as a cold replacement. Classi
 
 ### A4-01 implementation and S22 Ultra regression · open
 
+#### Camera switching checkpoint · d50ff75 device evidence · open
+
+Four reports and 16,504 log lines cover replay 1000010464. The three scheduled runs attempted 12 of 60 edits. Three rapid closes met the internal limit, six adds were slow and three actions were unverified. No run confirmed restoration. A fourth run closed before scheduling. Timings below measure advancing EGL submissions. They cannot certify what reached the display or the speakers.
+
+| Run | Completed adds in seconds | Stop and interpretation |
+|---|---|---|
+| 814375916 | — | Selection refused while retirement of four hidden sources overlapped setup. One visible feed alone was insufficient evidence of readiness. |
+| 814392082 | 8.816, 2.473, 3.731, 6.599 | Close submissions took 32, 29, 24 and 33 ms. The fourth did not qualify. Group 445 moved during preflight and the graph failed to settle. The log omits the new group number, so a newly queued earlier cut is a regression case to test, not a confirmed cause. |
+| 814544384 | — | Playback closed before any scheduled action. The reason is unknown. |
+| 814614391 | 14.558, 14.724 | Both 441 and 442 moved during ADD 2. The two successful adds spent 12.77 and 13.30 seconds reaching arm. The failure reached the trace as playback stopped. |
+
+**Candidate changes**
+
+* Fence setup and final restoration on single-source readiness. Keep rapid re-add intervals and unchanged F1 Live plus onboard selections. Report the upper bound to first observed single-source readiness separately from layout latency. Stop a failed retirement promptly.
+* Keep a pending parent stable when the queue learns about earlier cuts. Exclude expired cuts using the same playback lead at startup and handoff. On a cold retry use the observed playback advance to budget a forward move. A ready local group keeps priority. The attempt count, claim checks and output deadline remain in force. A forward move can cost another group of waiting.
+* Warm the parent that contains an available queued internal cut. Track its join deadline separately from the parent start. A short-lived, verified fragment can be useful even when the foreground must fetch metadata again. Keep the receipt, network, account, identity, encryption, expiry and memory checks. Speculative writes must leave demand entries intact.
+* Four picker warm-ups returned no reusable entry and two reported HTTP read exceptions after foreground cancellation. One other attempt lacked buffer headroom. Those outcomes do not establish whether the provider supplied a cacheable fragment. Check actual consumption and network bytes before crediting a gain.
+**Local verification** — 180 targeted Android unit and Robolectric tests passed with both independent and tiled HEVC fixtures enabled, zero skipped. Coverage includes advancing playback during a read, earlier queued cuts, prepared versus cold retries, one-use media transfer after metadata revalidation, cache pressure and selection transitions. Three branding checks passed separately.
+
+**Still required** — Repeat the complete sequence on hardware and verify actual source retirement, restoration, audio continuity, physical presentation and independent latency distributions under the criteria above. Cover host and programme removal, pinned quality, custom layouts, remote and map input, thermal pressure, re-add, seek and route interruption. Inspect the eight dead-thread lines and one retrograde timestamp under A4-02. No causal link to the two preflight failures is established.
+
 #### S22 Ultra #1234 · dd8e57f4 · regression, still open
 
 The three reports cover 43 of 60 planned edits. Content 1000010453 passed 13/20 internal motion limits. 1000010442 stopped on the fourth feed with two slow edits, one unverified and 17 unattempted, without restoring the original selection. 1000010464 passed 12/20, down from 14/20. On that replay restoring eight improved from 5,572 to 70 ms while replacement regressed from 41 to 3,783 ms. Different start positions, buffer state and thermal conditions prevent attributing the change to one cause. The two logs include 12 internal claims among 23 total camera queue claims across all activity. An internal claim alone does not establish timely presentation.

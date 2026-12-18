@@ -2535,7 +2535,7 @@ internal object PlanRProductionBenchmark {
             }
             return true
         }
-        private suspend fun runA401(allChannels:List<Channel>) {
+        private suspend fun runA401(allChannels:List<Channel>, anchor:Long) {
             val catalog=PlanA401.eligible(allChannels)
             val capacity=minOf(catalog.size,app.feedSelectionLimit)
             report.put("feedPolicy","F1_LIVE_AND_DRIVER_ONBOARDS_ONLY")
@@ -2553,7 +2553,13 @@ internal object PlanRProductionBenchmark {
             if(steps.isEmpty())throw Stopped("A4-01 needs at least two available feeds")
             report.put("capturedChannelOrder",capture!=null)
                 .put("qualityPolicy","CURRENT_USER_SETTINGS").put("physicalInput","NOT_INJECTED")
+            val baselineRevision=app.playbackActionErrorRevision
+            await("Initial single feed did not settle"){
+                if(app.playbackActionErrorRevision!=baselineRevision)throw StageTimeout("Initial camera retirement failed")
+                app.a401SingleReady()
+            }
             if(capture!=null)seek(PlanA401.REPLAY_MS-2_000L,"CAPTURED_REPLAY_POSITION")
+            else if(anchor<originalPosition)seek(anchor,"A4_REPLAY_RUNWAY")
             for((index,step) in steps.withIndex()){
                 guard()
                 val target=if(capture!=null) PlanA401.targetPosition(index) else null
@@ -2567,6 +2573,7 @@ internal object PlanRProductionBenchmark {
                 }
                 val chosen=step.slots.map { channels[it] }
                 val previous=app.latestSelectionId
+                val revision=app.playbackActionErrorRevision
                 val tileRemoval=index<ladder.size && step.operation=="REMOVE"
                 val name="A4_${if(tileRemoval) "TILE" else step.operation}_$index"
                 val position=app.castFramePositionMs
@@ -2589,7 +2596,8 @@ internal object PlanRProductionBenchmark {
                             // to retire. Fence the final change before starting a new picker.
                             if(step.dwellMs>0) delay((step.dwellMs-(SystemClock.elapsedRealtime()-started)).coerceAtLeast(0L))
                             else await("Return to single did not settle"){
-                                app.planA22SelectionSettled && app.planRScenarioPlaybackReady(1)
+                                if(app.playbackActionErrorRevision!=failure)throw StageTimeout("Camera retirement failed")
+                                app.a401SingleReady()
                             }
                             guard()
                             if(app.playbackActionErrorRevision!=failure)throw StageTimeout("Tile removal interrupted")
@@ -2597,6 +2605,14 @@ internal object PlanRProductionBenchmark {
                     }else{
                         pickerAction=PlanVPickerComparison.Input(step.dwellMs,step.dwellMs>0)
                         select(chosen,name)
+                    }
+                    // Preserve the intermediate re-add window. At the end of the
+                    // campaign restoration must seek a retired graph.
+                    if(index==steps.lastIndex && chosen.size==1) {
+                        await("Final single feed did not settle") {
+                            if(app.playbackActionErrorRevision!=revision)throw StageTimeout("Final camera retirement failed")
+                            app.a401SingleReady()
+                        }
                     }
                     ready=true
                     val until=SystemClock.elapsedRealtime()+4000
@@ -2617,6 +2633,13 @@ internal object PlanRProductionBenchmark {
                         .put("renditionHeights",JSONObject().also { sizes ->
                             labels.forEach { sizes.put(it,app.actualSourceRendition(it)?.second ?: JSONObject.NULL) }
                         })
+                    if(chosen.size==1 && row.has("handlerNs")){
+                        val elapsed=(System.nanoTime()-row.getLong("handlerNs"))/1e6
+                        val single=ready && app.a401SingleReady()
+                        row.put("singleSourceObserved",single)
+                            .put("handlerToSingleObservationUpperBoundMs",if(single)elapsed else JSONObject.NULL)
+                            .put("singleObservedWithin650ms",if(single)elapsed<650 else JSONObject.NULL)
+                    }
                     if(tileRemoval)row.put("inputKind","SCRIPTED_TILE_CLOSE")
                         .put("intervalTargetMs",step.dwellMs).put("dwellMs",0)
                     if(target!=null){
@@ -2746,8 +2769,7 @@ internal object PlanRProductionBenchmark {
                         await("Renderer feature did not activate",15_000L){PlanVOverlayComparison.rendererQualified(app.settings.planJRuntimeStatus,arm,overlay.rendererPair?.needsTower==true)}
                     }})
                 else if(a401){
-                    if(anchor<originalPosition)seek(anchor,"A4_REPLAY_RUNWAY")
-                    runA401(channels)
+                    runA401(channels,anchor)
                 }
                 else if(picker)PlanVPickerComparison.run(app,::guard,channels,anchor,actions,::seek){ selected,name,input->
                     pickerAction=input

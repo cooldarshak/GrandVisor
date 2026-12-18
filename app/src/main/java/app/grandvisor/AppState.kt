@@ -5041,7 +5041,7 @@ class AppState(
                 val graph = owner.archiveVideoGraph ?: return@let 0L
                 if (graph.nextPickerMediaWindow(at, speed) != window) 0L
                 else if (!player.isPlaying || !graph.adaptiveVideoEligible) 200L
-                else PickerWarmSelectionPolicy.joinBudgetMs(window.positionMs, at, speed,
+                else PickerWarmSelectionPolicy.joinBudgetMs(window.queueBoundaryMs, at, speed,
                     progressingPair = feeds.size == 2 && warm.feedCount == 2 && warm.progress.offerMatched)
             } ?: 200L
             // Preserve the original fragment join. Extra time is for metadata only.
@@ -5496,7 +5496,7 @@ class AppState(
                         continue
                     }
                     // Never replace a newer edit, seek, transfer or route.
-                    if (!playing || !owner.player.isPlaying || !planA22SelectionSettled || cameraPublication != null || inPip ||
+                    if (!playing || !owner.player.isPlaying || picker != null || !planA22SelectionSettled || cameraPublication != null || inPip ||
                         castingActive || castBusy || castPlaybackHandedOff || externalDisplayActive ||
                         externalDisplayRequested || replayClipRunning || replayClipRequested ||
                         controlledPlaybackExperiment) {
@@ -5970,9 +5970,8 @@ class AppState(
             initialGroup = candidate.preparedMovingCameraGroup ?: 0,
             positionMs = { host.player.currentPosition },
             laterCutQueued = { target ->
-                val future = host.player.currentPosition * 1000L +
-                    app.grandvisor.tiled.ArchiveCameraChange.queueLeadUs(speed)
-                speed == 1f && graph.queuedCutsUs.any { it > maxOf(target.startUs, future) && it < target.endUs }
+                app.grandvisor.tiled.ArchiveCameraChange.hasFutureCut(
+                    target, host.player.currentPosition, speed, graph.queuedCutsUs)
             },
             next = { minimumGroup ->
                 graph.nextSplice(candidate, host.player.currentPosition, retained, speed, minimumGroup)
@@ -7182,6 +7181,7 @@ class AppState(
                     }
                     return@launchCapture
                 }
+                finishSelectionTrace("ARCHIVE_FAILED_$failedAt", actionTrace)
                 if(clearHandoff.requiresRecovery&&!clearRestored)
                     startupRollbackGeneration=recoverAfterRollback()
                 else if(startup.sourceDecodersTouched&&!clearRestored)restore()
@@ -14594,6 +14594,15 @@ class AppState(
     internal val planRPreparationActive get()=archiveCompositionStarting||compositionHandoffOwner!=null||qualityRestartPending
     /** A recoverable diagnostic fallback is settled only once the ordinary
      * selection/retry/release owners have no more pending effects. */
+    // One visible tile can still be a projection of a larger decoder input.
+    internal fun a401SingleReady(): Boolean {
+        if (!planA22SelectionSettled || cameraUndoJob?.isActive == true ||
+            cameraPublication != null || compositionHandoffOwner != null || !planRScenarioPlaybackReady(1)) return false
+        val owner = benchmarkPlaybackOwner ?: return false
+        return owner.archiveVideoGraph?.adaptiveVideoEligible != true ||
+            (installedAtlasFor(owner)?.sourceLabels?.size ?: 0) == 1
+    }
+
     internal val planA22SelectionSettled get()=!busy&&!planRPreparationActive&&!benchmarkSeekPending&&
         compositionReleaseGateOwner==null&&selectionTransitions.pending==null&&!playbackWork.retryPending
     internal fun planA22AcknowledgeSettledSingle(contentId:Long,revision:Long):Boolean {

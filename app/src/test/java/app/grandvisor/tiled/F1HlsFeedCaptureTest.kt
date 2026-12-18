@@ -276,6 +276,7 @@ class F1HlsFeedCaptureTest {
         // log. synchronizedList protects add, not iteration. Give every
         // assertion one immutable snapshot taken under the same monitor.
         val requested: List<String> get() = synchronized(requestLog) { requestLog.toList() }
+        var onlyCacheMedia = false
         var beforeOpen: ((DataSpec) -> Unit)? = null
         val factory = DataSource.Factory {
             object : DataSource {
@@ -289,7 +290,8 @@ class F1HlsFeedCaptureTest {
                 }
                 override fun read(buffer: ByteArray, offset: Int, length: Int) = delegate!!.read(buffer, offset, length)
                 override fun getUri(): Uri? = delegate?.uri
-                override fun getResponseHeaders(): Map<String,List<String>> = headers
+                override fun getResponseHeaders(): Map<String,List<String>> =
+                    if (onlyCacheMedia && !uri.toString().endsWith(".m4s")) emptyMap() else headers
                 override fun close() { delegate?.close() }
             }
         }
@@ -1231,6 +1233,12 @@ seg.m4s
                 assertFalse(session.hasPreparedSeek(2_000L))
                 assertEquals(2_000L,session.nextPickerMediaWindow(1_500L,1f)?.positionMs)
                 assertEquals(4_000L,session.nextPickerMediaWindow(1_500L,1.5f)?.positionMs)
+                session.queuedCutsUs = listOf(1_850_000L,1_900_000L)
+                val current = checkNotNull(session.nextPickerMediaWindow(1_500L,1f))
+                assertEquals(0L,current.positionMs)
+                assertEquals(1_900L,current.queueBoundaryMs)
+                assertEquals(2_000L,session.nextPickerMediaWindow(1_550L,1f)?.positionMs)
+                assertEquals(4_000L,session.nextPickerMediaWindow(1_500L,1.5f)?.positionMs)
             }
             assertFalse(net.requested.any { it.endsWith("s0.m4s") })
         } finally { capture.reset() }
@@ -1643,6 +1651,14 @@ seg.m4s
     }
 
     @Test fun pickerWarmsOnlyTheMatchingProgrammedFragmentAndHandsItOverOnce() = runBlocking<Unit> {
+        checkPickerMedia(false)
+    }
+
+    @Test fun freshFragmentCanBeReusedAfterMetadataRequiresRevalidation() = runBlocking<Unit> {
+        checkPickerMedia(true)
+    }
+
+    private suspend fun checkPickerMedia(onlyMedia: Boolean) {
         val tileDir = System.getenv("GRANDVISOR_HEVC_TILE_FIXTURE_DIR")?.let(::File)
         assumeTrue("Tiled VOD fixtures are not configured", tileDir != null)
         val files = network(1,samplesPerFragment=50,annexBFile=File(tileDir!!,"source_vod_tiled_2x2.hevc"),
@@ -1651,6 +1667,7 @@ seg.m4s
         files[root+"video.m3u8"] = files.getValue(root+"video.m3u8").decodeToString()
             .replace("#EXT-X-MAP:","#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXT-X-MAP:").encodeToByteArray()
         val net = Network(files,mapOf("Cache-Control" to listOf("max-age=30")))
+        net.onlyCacheMedia = onlyMedia
         val cache = FiniteArchiveMetadataReuse()
         val scope = cache.scope("ua","auth","entitlement")
         val (speculative,receipt) = scope.withWarmReceipt()

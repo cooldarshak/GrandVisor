@@ -313,4 +313,19 @@ class FiniteArchiveMetadataReuseTest{
         cache.clear()
         assertEquals(1L,cache.lookupTotals().getValue("WARMED_INIT_DISCARDED"))
     }
+
+    @Test fun pickerCannotDisplaceForegroundOrPublishExpiredMedia() {
+        val cache = FiniteArchiveMetadataReuse { 100L }
+        val scope = cache.scope("ua","auth","entitlement")
+        val (warm, receipt) = scope.withWarmReceipt()
+        val key = FiniteArchiveMetadataReuse.FragmentKey("one",0,4,"init",0,1000,0)
+        val bytes = byteArrayOf(1,2,3,4)
+        scope.rememberFragment(key,bytes,1000,8)
+        val second = key.copy(uri="two")
+        assertFalse(warm.rememberPickerFragment(second,bytes,1000,6,warm.fragmentTicket(),"wifi"))
+        assertFalse(warm.rememberPickerFragment(second,bytes,0,8,warm.fragmentTicket(),"wifi"))
+        assertFalse(receipt.hasPreparedFragment)
+        assertArrayEquals(bytes,scope.fragment(key))
+        cache.clear()
+    }
 }

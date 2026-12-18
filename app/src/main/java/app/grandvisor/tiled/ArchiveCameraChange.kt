@@ -167,6 +167,12 @@ internal object ArchiveCameraChange {
         return (durationUs / (speed.toDouble() * 1000)).toLong().coerceIn(MIN_ADAPTIVE_PREPARATION_MS, 6_000L)
     }
 
+    fun hasFutureCut(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float, cuts: List<Long>): Boolean {
+        if (speed != 1f || positionMs < 0) return false
+        val earliest = maxOf(spec.startUs, ArchiveTimelineSearch.msToUs(positionMs) + queueLeadUs(speed))
+        return cuts.any { it > earliest && it < spec.endUs }
+    }
+
     private fun timeToBoundaryMs(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float): Double =
         (spec.startUs - ArchiveTimelineSearch.msToUs(positionMs)) / (1000.0 * speed)
 
@@ -221,6 +227,10 @@ internal object ArchiveCameraChange {
         val attempts = if (discardedGroup == null || positionMs != null) MAX_PREPARATIONS else 1
         repeat(attempts) { attempt ->
             val spec = target
+            // Newly queued cuts in the preceding parent cannot invalidate this read.
+            if (spec.adaptive) minimum = spec.group
+            val readPosition = positionMs?.invoke()
+
             val baseBudget = if (spec.adaptive) preparationMs(spec.endUs - spec.startUs, speed) else 2_500L
             val budget = if (lookedAhead && positionMs != null)
                 (timeToBoundaryMs(spec, positionMs(), speed) - QUEUE_LEAD_MS).toLong()
@@ -260,11 +270,19 @@ internal object ArchiveCameraChange {
             } else {
                 target = remaining
                 if (positionMs != null) {
-                    val runway = timeToBoundaryMs(remaining, positionMs(), speed) - QUEUE_LEAD_MS
+                    val now = positionMs()
+                    val runway = timeToBoundaryMs(remaining, now, speed) - QUEUE_LEAD_MS
                     val required = if (startupMediaPreparation)
                         startupRunwayMs(remaining, speed, preparationMs(remaining.endUs - remaining.startUs, speed))
                     else ADJACENT_RETRY_RUNWAY_MS.toDouble()
-                    if (!remaining.internalCut && runway < required && !laterCutQueued(remaining)) laterBoundary(remaining)?.let { later ->
+                    // On the last cold attempt, budget at least the read we just
+                    // observed. A later incumbent IDR is only a hint until indexed.
+                    val observedMs = (now - (readPosition ?: now)).coerceAtLeast(0L) / speed.toDouble()
+                    val tooClose = if (startupMediaPreparation)
+                        !inputsReady(remaining.group) && (runway < observedMs ||
+                            (!remaining.internalCut && runway < required && !laterCutQueued(remaining)))
+                    else !remaining.internalCut && runway < required && !laterCutQueued(remaining)
+                    if (tooClose) laterBoundary(remaining)?.let { later ->
                         target = later
                         minimum = later.group
                         lookedAhead = true

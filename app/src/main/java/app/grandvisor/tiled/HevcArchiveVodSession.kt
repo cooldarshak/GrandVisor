@@ -982,9 +982,8 @@ internal class HevcArchiveVodSession(
             inputsReady = ::localCameraInputs,
             // Even if the start passes, this exact download can still serve
             // a later queued cut. The final claim checks both stream clocks.
-            laterCutQueued = { target -> clock.speed == 1f && currentClock.queuedCutsUs.any {
-                it > target.startUs && it < target.endUs
-            } },
+            laterCutQueued = { target -> ArchiveCameraChange.hasFutureCut(
+                target, currentClock.positionMs, clock.speed, currentClock.queuedCutsUs) },
             // Two clear sources can often finish inside the nearest boundary
             // (S22 trace 17 took 771 ms). Keep the normal live clock, queue
             // lead and cancellation checks. Larger layouts keep full runway.
@@ -1221,12 +1220,22 @@ internal class HevcArchiveVodSession(
     }
 
     internal fun nextPickerMediaWindow(positionMs: Long, speed: Float): F1HlsFeedCapture.PickerMediaWindow? {
-        val group = groups[unopenedVideoGroup(positionMs, speed) ?: return null]
+        // Warm the parent actually targeted by nextSplice. A queued internal
+        // keyframe belongs to the current parent, not the next segment. Keep
+        // the media identity separate from the deadline for joining the read.
+        val lead = if (adaptiveVideoEligible && speed == 1f)
+            ArchiveTimelineSearch.msToUs(positionMs) + ArchiveCameraChange.queueLeadUs(speed) else null
+        val parent = lead?.let { groups.getOrNull(segmentAt(it)) }
+        val cut = if (parent != null && lead != null) queuedCutsUs.lastOrNull {
+            it > maxOf(parent.startUs, lead) && it < parent.startUs + parent.durationUs
+        } else null
+        val group = if (cut != null && parent != null) parent
+            else groups[unopenedVideoGroup(positionMs, speed) ?: return null]
         if (group.partIndex != null) return null
         val clock = sourceInputs.singleOrNull { it.label == clockLabel }?.playlist ?: return null
         if (!clock.hasProgramDateTime) return null
         return F1HlsFeedCapture.PickerMediaWindow((group.startUs + 999L) / 1_000L,
-            clock.startTimeUs + group.startUs, group.durationUs)
+            clock.startTimeUs + group.startUs, group.durationUs, ((cut ?: group.startUs) + 999L) / 1_000L)
     }
 
     // No media retained here. Only advertise boundaries that the active Media3

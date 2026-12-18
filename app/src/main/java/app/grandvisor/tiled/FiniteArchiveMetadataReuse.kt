@@ -640,7 +640,13 @@ internal class FiniteArchiveMetadataReuse(
         if(bytes.size.toLong()>cap||bytes.size>8*1024*1024)return false
         prune()
         // A speculative request may never replace an already useful demand entry.
-        if(warmReceipt!=null && fragments[key]?.let { it.warmReceipt == null } == true)return false
+        if (warmReceipt != null) {
+            val prior = fragments[key]
+            if (prior != null && prior.warmReceipt == null) return false
+            // Speculation cannot evict an unrelated foreground entry either.
+            if (fragmentBytes - (prior?.bytes?.size ?: 0) + bytes.size > cap ||
+                (prior == null && fragments.size >= 8)) return false
+        }
         // Replace the same response; never renew its lifetime on a cache hit.
         fragments.remove(key)?.let{fragmentBytes-=it.bytes.size;it.bytes.fill(0)}
         while(fragments.isNotEmpty()&&(fragmentBytes+bytes.size>cap||fragments.size>=8)){

@@ -475,4 +475,47 @@ class ArchiveCameraChangeTest {
         assertTrue(route.cancelBeforeRead("candidate"))
         assertFalse(route.yieldIndexLoad(176,180,true))
     }
+
+    @Test fun lateQueueDiscoveryCannotStealParent445DuringRemoval() = runBlocking<Unit> {
+        var loaded = false
+        val result = ArchiveCameraChange.prepare(
+            next = { minimum ->
+                if (loaded && minimum < 445) group(444).copy(internalCut = true) else group(445)
+            }, speed = 1f, current = {}, positionMs = { 445 * 5760L - 4200L },
+            startupMediaPreparation = true, inputsReady = { true },
+            load = { loaded = true; true },
+        ) { outcome, _, _ -> assertEquals("READY", outcome) }
+        assertEquals(445, result?.group)
+    }
+
+    @Test fun coldReadAfter441ReservesMeasuredRunwayButLocal442StillWins() = runBlocking<Unit> {
+        for (warm in listOf(true, false)) {
+            var now = 442 * 5760L - 570L - 3313L
+            val loaded = mutableListOf<Int>()
+            val result = ArchiveCameraChange.prepare(
+                next = { minimum -> group(maxOf(if (loaded.isEmpty()) 441 else 442, minimum)) },
+                speed = 1f, current = {}, positionMs = { now }, startupMediaPreparation = true,
+                inputsReady = { it == 442 && warm }, laterCutQueued = { true },
+                load = {
+                    loaded += it.group
+                    now += if (it.group == 441) 3313L else if (warm) 20L else 4576L
+                    true
+                },
+            ) { _,_,_ -> }
+            val expected = if (warm) 442 else 443
+            assertEquals(listOf(441, expected), loaded)
+            assertEquals(expected, result?.group)
+            assertTrue(ArchiveCameraChange.canArmAt(result!!, now, 1f))
+        }
+    }
+
+    @Test fun queuedCutMustClearLiveLeadAndStayInsideParent() {
+        val spec = group(441)
+        val now = spec.startUs / 1000L + 1570L
+        val cut = spec.startUs + 1920000L
+        val stale = listOf(spec.startUs, cut - 1, cut, spec.endUs)
+        assertFalse(ArchiveCameraChange.hasFutureCut(spec, now, 1f, stale))
+        assertTrue(ArchiveCameraChange.hasFutureCut(spec, now, 1f, stale + (cut + 1)))
+        assertFalse(ArchiveCameraChange.hasFutureCut(spec, now, 2f, listOf(cut + 1)))
+    }
 }
