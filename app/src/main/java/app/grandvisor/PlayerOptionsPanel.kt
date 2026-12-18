@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -41,10 +40,10 @@ internal fun PlayerOptionsPanel(
             Surface(
                 modifier = Modifier.align(Alignment.CenterEnd).widthIn(max = panelWidth)
                     .fillMaxWidth().fillMaxHeight(),
-                shape = RoundedCornerShape(22.dp),
+                shape = controlShape(22.dp),
                 color = UiInk.surface, contentColor = UiInk.primary,
             ) {
-                androidx.compose.foundation.layout.Column(Modifier.fillMaxSize(), content = content)
+                androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().panelFinish(22.dp), content = content)
             }
         }
     }

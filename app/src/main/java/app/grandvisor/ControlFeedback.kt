@@ -65,6 +65,7 @@ internal fun Modifier.controlFeedback(
     if (feedback == null) return this
     val style = LocalAppStyle.current
     val blue = UiInk.selection
+    val corner = minOf(radius, style.cornerLimit ?: radius)
     val dark = LocalAppearance.current == AppAppearance.DARK
     val yellow = if (dark) Color(0xFFFFD761) else Color(0xFFC68100)
     val red = if (dark) Color(0xFFFF6758) else Color(0xFFD34437)
@@ -74,12 +75,16 @@ internal fun Modifier.controlFeedback(
             val line = 2.dp.toPx()
             val inset = line / 2
             val maxRadius = (size.minDimension - line).coerceAtLeast(0f) / 2
-            val r = CornerRadius((radius.toPx() - inset).coerceIn(0f, maxRadius))
+            val r = CornerRadius((corner.toPx() - inset).coerceIn(0f, maxRadius))
             val outline = Size((size.width - line).coerceAtLeast(0f), (size.height - line).coerceAtLeast(0f))
             val brush = if (style == AppStyle.MERCURY) {
                 Brush.horizontalGradient(listOf(blue, Color.White, blue))
             } else if (style == AppStyle.DOT_MATRIX) {
                 Brush.horizontalGradient(listOf(blue, Color(0xFFAE91FF), Color(0xFFFF876C)))
+            } else if (style == AppStyle.PLASMA) {
+                Brush.horizontalGradient(listOf(blue, Color(0xFFAC7CFF), blue))
+            } else if (style != AppStyle.DEFAULT) {
+                Brush.horizontalGradient(listOf(blue.copy(.5f), blue, blue.copy(.85f)))
             } else if (selection) {
                 Brush.horizontalGradient(0f to blue, 0.56f to blue, 0.78f to yellow, 1f to red)
             } else {
@@ -94,13 +99,21 @@ internal fun Modifier.controlFeedback(
                     val duration = when (style) {
                         AppStyle.DEFAULT -> CONTROL_FEEDBACK_SWEEP_MS
                         AppStyle.DOT_MATRIX -> 340f
-                        AppStyle.MERCURY -> 480f
+                        AppStyle.MERCURY, AppStyle.LIQUID_GLASS -> 480f
+                        AppStyle.NEO_BRUTALISM, AppStyle.HARDWARE, AppStyle.BAUHAUS -> 95f
+                        AppStyle.PLASMA, AppStyle.SWISS, AppStyle.SKETCH -> 370f
+                        else -> 230f
                     }
                     val sweepProgress = (progress * CONTROL_FEEDBACK_MS / duration)
                         .coerceAtMost(1f)
-                    val travel = if (style == AppStyle.DOT_MATRIX) (sweepProgress * 16).toInt() / 16f else sweepProgress
+                    val travel = when (style) {
+                        AppStyle.DOT_MATRIX, AppStyle.RETRO, AppStyle.CRT -> (sweepProgress * 16).toInt() / 16f
+                        AppStyle.NEO_BRUTALISM, AppStyle.RISO -> (sweepProgress * 3).toInt() / 3f
+                        AppStyle.CLAY, AppStyle.SOFT_UI -> EaseOut.transform(sweepProgress)
+                        else -> sweepProgress
+                    }
                     val visibleWidth = size.width * (0.25f + 0.75f * travel)
-                    if (style == AppStyle.MERCURY) {
+                    if (style == AppStyle.MERCURY || style == AppStyle.LIQUID_GLASS) {
                         val x = (1.5f * travel - .25f) * size.width
                         clipRect(left = (x - size.width * .1f).coerceAtLeast(0f), right = x.coerceAtLeast(0f)) {
                             drawRoundRect(Color.White, cornerRadius = r, alpha = .16f * alpha)

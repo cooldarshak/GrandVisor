@@ -248,7 +248,7 @@ private fun PickCard(app: AppState, picker: FeedPicker, channel: Channel, modifi
         if (picked) UiInk.selectedSurface else UiInk.surfaceHigh,
         tween(if (reducedMotion) 0 else Motion.PRESS_MS * 2, easing = EaseOut), label = "pick",
     )
-    val shape = RoundedCornerShape(12.dp)
+    val shape = controlShape(12.dp)
     Box(
         modifier
             .semantics {
@@ -333,7 +333,7 @@ private fun SettingRow(label: String, value: String? = null, valueColor: Color =
             .fillMaxWidth()
             .padding(horizontal = 6.dp, vertical = 2.dp)
             .then(if (onClick != null) Modifier.pressable(scaleTo = 0.99f, selection = trailing != null, feedbackRadius = 18.dp, onClick = onClick) else Modifier)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(controlShape(18.dp))
             .background(if (selected) UiInk.selectedSurface
                 else Color.Transparent)
             .then(if (selected) Modifier.finish(18.dp) else Modifier)
@@ -425,15 +425,16 @@ private fun SettingsSection(
 ) {
     Column(Modifier.widthIn(max = 860.dp).fillMaxWidth()
         .padding(horizontal = 20.dp, vertical = 5.dp)
-        .clip(RoundedCornerShape(18.dp))
+        .clip(controlShape(18.dp))
         .background(MaterialTheme.colorScheme.surfaceContainerLow)) {
         Row(
             Modifier.fillMaxWidth().padding(4.dp)
                 .pressable(scaleTo = 0.99f, onClick = onExpand)
                 .semantics { role = Role.Button; stateDescription = if (expanded) "Expanded" else "Collapsed" }
-                .clip(RoundedCornerShape(14.dp))
+                .clip(controlShape(14.dp))
                 .background(if (expanded) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.44f)
                     else Color.Transparent)
+                .then(if (LocalAppStyle.current.cornerLimit != null) Modifier.finish(14.dp) else Modifier)
                 .heightIn(min = 76.dp).padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -670,13 +671,18 @@ fun SettingsScreen(app: AppState) {
                 }
             }
             item(key = "appearance") {
-                SettingsSection("Appearance", "${s.style.label} · ${s.appearance.label}", Icons.Rounded.Palette,
+                SettingsSection("Appearance", "${s.style.label} · ${s.style.resolve(s.appearance).label}", Icons.Rounded.Palette,
                     openSection == "appearance", { toggle("appearance") }) {
                     SettingsHint("Theme")
                     StyleChoices(s)
-                    SettingsHint("Color mode")
-                    AppAppearance.entries.forEach { appearance ->
-                        ChoiceRow(appearance.label, s.appearance == appearance) { s.updateAppearance(appearance) }
+                    val fixed = s.style.fixedMode
+                    if (fixed == null) {
+                        SettingsHint("Color mode")
+                        AppAppearance.entries.forEach { appearance ->
+                            ChoiceRow(appearance.label, s.appearance == appearance) { s.updateAppearance(appearance) }
+                        }
+                    } else {
+                        SettingsHint("${s.style.label} uses ${fixed.label} mode. Your color preference is saved.")
                     }
                 }
             }

@@ -1,6 +1,8 @@
 package app.grandvisor
 
 import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.Text
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.material.icons.Icons
@@ -25,6 +27,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import org.junit.Assert.assertEquals
@@ -51,9 +55,13 @@ class PlayerControlsFocusTest {
         try {
             rule.setContent {
                 AppTheme(settings.appearance, settings.style) {
-                    Column {
-                        StyleChoices(settings)
-                        SwitchRow("Test switch", true) {}
+                    LazyColumn {
+                        item {
+                            Column {
+                                StyleChoices(settings)
+                                SwitchRow("Test switch", true) {}
+                            }
+                        }
                     }
                 }
             }
@@ -63,7 +71,7 @@ class PlayerControlsFocusTest {
                 for (style in AppStyle.entries) {
                     if (style != AppStyle.DEFAULT) rule.onRoot().performKeyInput { pressKey(Key.DirectionDown) }
                     rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
-                    rule.onNodeWithText(style.label).assertIsFocused().assertIsSelected()
+                    rule.onNodeWithText(style.label).assertIsFocused().assertIsSelected().assertIsDisplayed()
                     rule.runOnIdle {
                         val restored = Settings(context)
                         assertEquals(mode, restored.appearance)
@@ -77,6 +85,35 @@ class PlayerControlsFocusTest {
                 settings.updateAppearance(initial)
             }
         }
+    }
+
+    @Test fun changingThemesKeepsTheSameFocusedActionAndPanelControls() {
+        val style = mutableStateOf(AppStyle.DEFAULT)
+        val mode = mutableStateOf(AppAppearance.DARK)
+        val focus = FocusRequester()
+        var activations = 0
+        rule.setContent {
+            AppTheme(mode.value, style.value) {
+                Column(Modifier.panelFinish(22.dp)) {
+                    Text("Belgian Grand Prix", style = UiType.largeTitle)
+                    PrimaryButton("Watch race", modifier = Modifier.focusRequester(focus)) { activations++ }
+                    PlayerSheetTabs(listOf("Track map", "Timing tower"), "Track map", {})
+                    SwitchRow("Team radio", true) {}
+                }
+            }
+        }
+        rule.runOnIdle { focus.requestFocus() }
+        val action = rule.onNodeWithText("Watch race")
+        val initialBounds = action.fetchSemanticsNode().boundsInRoot.size
+        for (appearance in AppAppearance.entries) for (theme in AppStyle.entries) {
+            rule.runOnIdle { mode.value = appearance; style.value = theme }
+            action.assertIsDisplayed().assertIsFocused()
+            assertEquals(initialBounds, action.fetchSemanticsNode().boundsInRoot.size)
+            rule.onNodeWithText("Track map").assertIsSelected().assertIsDisplayed()
+            rule.onNodeWithText("Team radio").assertIsOn().assertIsDisplayed()
+            rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
+        }
+        rule.runOnIdle { assertEquals(AppAppearance.entries.size * AppStyle.entries.size, activations) }
     }
 
     @Test fun compactControlsNavigateAndActivateWithTheRemote() {

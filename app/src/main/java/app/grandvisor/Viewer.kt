@@ -1265,7 +1265,7 @@ private fun PlayerRail(
     returnFocus: FocusRequester? = null,
 ) {
     Column(modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
-        .padding(end = 10.dp).shadow(3.dp, CircleShape, clip = false).background(UiInk.surface, CircleShape).finish(24.dp)
+        .padding(end = 10.dp).shadow(3.dp, controlShape(), clip = false).background(UiInk.surface, controlShape()).finish(24.dp)
         .padding(3.dp).focusProperties { if (returnFocus != null) left = returnFocus }.focusGroup(),
         horizontalAlignment = Alignment.CenterHorizontally) {
         PlaybackControl("Cameras", icon = Icons.Rounded.Videocam,
@@ -1312,7 +1312,7 @@ internal fun PlaybackControl(
             contentAlignment = Alignment.Center,
         ) {
             Box(
-                Modifier.height(30.dp).widthIn(min = 36.dp).clip(CircleShape)
+                Modifier.height(30.dp).widthIn(min = 36.dp).clip(controlShape())
                     .background(background).finish(15.dp)
                     .padding(horizontal = 6.dp),
                 contentAlignment = Alignment.Center,
@@ -1352,7 +1352,7 @@ private fun BottomChrome(
             // Keep the visual pill slim while each button gets a full remote and touch target.
             Box(Modifier.horizontalScroll(rememberScrollState())) {
                 Box(Modifier.matchParentSize().padding(vertical = 5.dp)
-                    .shadow(4.dp, CircleShape).background(UiInk.surface, CircleShape).finish(24.dp))
+                    .shadow(4.dp, controlShape()).background(UiInk.surface, controlShape()).finish(24.dp))
                 Row(Modifier.focusGroup().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     PlaybackControl("Back 10 seconds", icon = Icons.Rounded.Replay10) { app.skip(-10_000) }
                     PlaybackControl(if (app.playing) "Pause" else "Play",
@@ -2682,7 +2682,7 @@ internal fun <T> Segments(
     onPick: (T) -> Unit,
 ) {
     Row(modifier.clip(RoundedCornerShape(12.dp)).background(UiInk.surfaceLow).padding(3.dp)) {
-        val choiceShape = RoundedCornerShape(9.dp)
+        val choiceShape = controlShape(9.dp)
         options.forEach { option ->
             val on = option == chosen
             Box(
@@ -3267,9 +3267,9 @@ private fun LayoutSheet(app: AppState) {
                         Column(Modifier.then(hint).width(112.dp)
                             .semantics { role = Role.RadioButton; selected = app.layoutMode == mode }
                             .pressable(scaleTo = 1f, selection = true) { app.chooseLayout(mode) }
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(controlShape(12.dp))
                             .background(if (app.layoutMode == mode) UiInk.selectedSurface else UiInk.surfaceLow).finish(12.dp)
-                            .border(1.dp, if (app.layoutMode == mode) UiInk.selection else UiInk.outline, RoundedCornerShape(12.dp))
+                            .border(1.dp, if (app.layoutMode == mode) UiInk.selection else UiInk.outline, controlShape(12.dp))
                             .padding(8.dp)) {
                             LayoutPreview(mode, n, app.canvasSize.second >= app.canvasSize.first,
                                 app.towerOpen, app.mapMode == MapMode.TRACK, app.layoutMode == mode,

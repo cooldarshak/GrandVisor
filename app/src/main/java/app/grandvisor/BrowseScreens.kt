@@ -139,9 +139,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val CardShape = RoundedCornerShape(24.dp)
 private val Grayscale = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
-private val ButtonShape = RoundedCornerShape(28.dp)
 private val SidePadding = 20.dp
 
 /** Balance browsing section gaps on narrow portrait screens. */
@@ -174,7 +172,7 @@ fun PrimaryButton(
             }, enabled = enabled,
             modifier = modifier.tvFocusRing().heightIn(min = 56.dp)
                 .controlFeedback(feedback, selection, 28.dp).finish(28.dp),
-            shape = ButtonShape,
+            shape = controlShape(28.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = UiInk.accent, contentColor = UiInk.onAccent,
                 disabledContainerColor = UiInk.surfaceHigh, disabledContentColor = UiInk.tertiary,
@@ -203,7 +201,7 @@ fun SecondaryButton(text: String, modifier: Modifier = Modifier, onClick: () -> 
                 onClick()
             },
             modifier = modifier.tvFocusRing().heightIn(min = 56.dp).controlFeedback(feedback, radius = 28.dp).finish(28.dp),
-            shape = ButtonShape,
+            shape = controlShape(28.dp),
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
@@ -247,6 +245,7 @@ fun GlyphButton(
             modifier = modifier.tvFocusRing().size(48.dp)
                 .bakedVisual(role, listOf(icon, description, background, foreground))
                 .controlFeedback(feedback, selection, 24.dp).finish(24.dp),
+            shape = controlShape(),
             colors = IconButtonDefaults.filledTonalIconButtonColors(
                 containerColor = background,
                 contentColor = foreground,
@@ -295,11 +294,12 @@ private fun ArtCard(
             .width(width)
             .pressable(enabled = !upcoming, onClick = onClick)
             .graphicsLayer { alpha = if (dimmed || upcoming) 0.55f else 1f }
-            .clip(if (compactPortrait) RoundedCornerShape(20.dp) else CardShape)
+            .clip(controlShape(if (compactPortrait) 20.dp else 24.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .panelFinish(if (compactPortrait) 20.dp else 24.dp)
             .padding(8.dp)
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).sharedArt(artKey, cornerRadius = 18).clip(RoundedCornerShape(18.dp)).background(UiInk.surface)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).sharedArt(artKey, cornerRadius = 18).clip(controlShape(18.dp)).background(UiInk.surface)) {
             AsyncImage(
                 model = F1TvApi.picture(image, 640, 360),
                 contentDescription = null,
@@ -911,16 +911,16 @@ internal fun HomeScreen(app: AppState, focusHeaderOnEntry: () -> Boolean) {
                             heroFocused = it.hasFocus
                         }) { index ->
                             val pick = picks[index.mod(count)]
-                            val shape = RoundedCornerShape(28.dp)
+                            val shape = controlShape(28.dp)
                             if (wide) {
-                                Row(Modifier.fillMaxWidth().clip(shape).background(UiInk.surface),
+                                Row(Modifier.fillMaxWidth().clip(shape).background(UiInk.surface).panelFinish(28.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f).padding(24.dp)) { PickHero(app, pick) }
                                     HomeArtwork(pick, Modifier.weight(1f).height(250.dp)
                                         .clip(RoundedCornerShape(topStart = 30.dp, bottomStart = 30.dp)))
                                 }
                             } else {
-                                Column(Modifier.fillMaxWidth().clip(shape).background(UiInk.surface)) {
+                                Column(Modifier.fillMaxWidth().clip(shape).background(UiInk.surface).panelFinish(28.dp)) {
                                     HomeArtwork(pick, Modifier.fillMaxWidth().aspectRatio(2.25f)
                                         .clip(RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 30.dp)))
                                     Column(Modifier.padding(16.dp)) { PickHero(app, pick) }
@@ -1094,7 +1094,7 @@ internal fun BrowseNavigation(
     onDockFocusChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shape = CircleShape
+    val shape = controlShape()
     val recents = app.recents.firstOrNull()
     val reducedMotion = LocalReduceMotion.current
     val actions = listOf(
@@ -1173,7 +1173,7 @@ private fun PosterCard(item: CatalogItem, width: Dp, onClick: () -> Unit) {
             .width(width)
             .aspectRatio(2f / 3f)
             .pressable(onClick = onClick)
-            .clip(CardShape)
+            .clip(controlShape(24.dp))
             .background(UiInk.surface)
     ) {
         AsyncImage(
@@ -1273,7 +1273,7 @@ private fun PickHero(app: AppState, pick: Pick) {
         else -> weekend?.place.orEmpty()
     }
     Text(title, style = UiType.largeTitle.copy(
-        fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium,
+        fontFamily = LocalAppStyle.current.displayFace ?: FontFamily.Serif, fontWeight = FontWeight.Medium,
         fontSize = if (compactPortrait) 32.sp else 38.sp,
         lineHeight = if (compactPortrait) 36.sp else 43.sp),
         maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp).matrixGlyph())

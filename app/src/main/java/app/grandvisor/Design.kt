@@ -102,48 +102,25 @@ internal val LocalAppearance = compositionLocalOf { AppAppearance.DARK }
 
 /** App surfaces follow the appearance setting. Video HUD drawing keeps its own contrast. */
 internal object UiInk {
-    val background @Composable @ReadOnlyComposable get() = tone(0xFFF9F8F6, 0xFF151517,
-        0xFFF0F3F9, 0xFF080B11, 0xFFF5F4F1, 0xFF0D0D0F)
-    val surface @Composable @ReadOnlyComposable get() = tone(0xFFFCFBF9, 0xFF171719,
-        0xFFFCFDFF, 0xFF101722, 0xFFFFFFFF, 0xFF1C1D20)
-    val surfaceLow @Composable @ReadOnlyComposable get() = tone(0xFFF0EFED, 0xFF1D1D20,
-        0xFFE5EAF3, 0xFF151D2B, 0xFFEAEAEA, 0xFF212225)
-    val surfaceHigh @Composable @ReadOnlyComposable get() = tone(0xFFE9E8E6, 0xFF28282B,
-        0xFFDCE3F0, 0xFF222E42, 0xFFDADCE0, 0xFF303136)
-    val outline @Composable @ReadOnlyComposable get() = tone(0xFFCECDCB, 0xFF48484C,
-        0xFFACB8CB, 0xFF40516C, 0xFFB9BCC1, 0xFF55575C)
-    val primary @Composable @ReadOnlyComposable get() = tone(0xFF202023, 0xFFF5F5F4)
-    val secondary @Composable @ReadOnlyComposable get() = tone(0xFF515157, 0xFFC6C6CA)
-    val tertiary @Composable @ReadOnlyComposable get() = tone(0xFF66666C, 0xFFADADB3)
-    val accent @Composable @ReadOnlyComposable get() = tone(0xFF202023, 0xFFF1F1F3,
-        0xFF173E90, 0xFFA9CAFF, 0xFF25272C, 0xFFE1E4EB)
-    val onAccent @Composable @ReadOnlyComposable get() = tone(0xFFFFFFFF, 0xFF151518,
-        0xFFFFFFFF, 0xFF081631, 0xFFFFFFFF, 0xFF101114)
-    val selection @Composable @ReadOnlyComposable get() = tone(0xFF1757B5, 0xFF82B8FF,
-        0xFF104EB9, 0xFF96C7FF, 0xFFAD370F, 0xFFFF9368)
-    val selectedSurface @Composable @ReadOnlyComposable get() = tone(0xFFF0F4FA, 0xFF292D35,
-        0xFFD2E3FF, 0xFF1C3356, 0xFFFFE6DA, 0xFF42291F)
-    val live @Composable @ReadOnlyComposable get() = tone(0xFFB42119, 0xFFFF6258)
-
-    @Composable
-    @ReadOnlyComposable
-    private fun tone(
-        light: Long, dark: Long, matrixLight: Long = light, matrixDark: Long = dark,
-        mercuryLight: Long = light, mercuryDark: Long = dark,
-    ): Color {
-        val day = LocalAppearance.current == AppAppearance.LIGHT
-        return Color(when (LocalAppStyle.current) {
-            AppStyle.DEFAULT -> if (day) light else dark
-            AppStyle.DOT_MATRIX -> if (day) matrixLight else matrixDark
-            AppStyle.MERCURY -> if (day) mercuryLight else mercuryDark
-        })
-    }
+    val background @Composable @ReadOnlyComposable get() = LocalPalette.current.background
+    val surface @Composable @ReadOnlyComposable get() = LocalPalette.current.surface
+    val surfaceLow @Composable @ReadOnlyComposable get() = LocalPalette.current.surfaceLow
+    val surfaceHigh @Composable @ReadOnlyComposable get() = LocalPalette.current.surfaceHigh
+    val outline @Composable @ReadOnlyComposable get() = LocalPalette.current.outline
+    val primary @Composable @ReadOnlyComposable get() = LocalPalette.current.primary
+    val secondary @Composable @ReadOnlyComposable get() = LocalPalette.current.secondary
+    val tertiary @Composable @ReadOnlyComposable get() = LocalPalette.current.tertiary
+    val accent @Composable @ReadOnlyComposable get() = LocalPalette.current.accent
+    val onAccent @Composable @ReadOnlyComposable get() = LocalPalette.current.onAccent
+    val selection @Composable @ReadOnlyComposable get() = LocalPalette.current.selection
+    val selectedSurface @Composable @ReadOnlyComposable get() = LocalPalette.current.selectedSurface
+    val live @Composable @ReadOnlyComposable get() = LocalPalette.current.live
 }
 
 internal object UiType {
-    val largeTitle @Composable @ReadOnlyComposable get() = Type.largeTitle.copy(color = UiInk.primary)
-    val title1 @Composable @ReadOnlyComposable get() = Type.title1.copy(color = UiInk.primary)
-    val title2 @Composable @ReadOnlyComposable get() = Type.title2.copy(color = UiInk.primary)
+    val largeTitle @Composable @ReadOnlyComposable get() = Type.largeTitle.copy(color = UiInk.primary, fontFamily = LocalAppStyle.current.displayFace ?: Type.largeTitle.fontFamily)
+    val title1 @Composable @ReadOnlyComposable get() = Type.title1.copy(color = UiInk.primary, fontFamily = LocalAppStyle.current.displayFace ?: Type.title1.fontFamily)
+    val title2 @Composable @ReadOnlyComposable get() = Type.title2.copy(color = UiInk.primary, fontFamily = LocalAppStyle.current.displayFace ?: Type.title2.fontFamily)
     val headline @Composable @ReadOnlyComposable get() = Type.headline.copy(color = UiInk.primary)
     val body @Composable @ReadOnlyComposable get() = Type.body.copy(color = UiInk.primary)
     val subhead @Composable @ReadOnlyComposable get() = Type.subhead.copy(color = UiInk.secondary)
@@ -184,7 +161,8 @@ fun AppTheme(appearance: AppAppearance = AppAppearance.DARK, style: AppStyle = A
     CompositionLocalProvider(
         LocalBringIntoViewSpec provides PhoneScrolling,
         LocalReduceMotion provides reducedMotion,
-        LocalAppearance provides appearance,
+        LocalAppearance provides style.resolve(appearance),
+        LocalPalette provides style.paletteFor(appearance),
         LocalAppStyle provides style,
     ) { Theme(content) }
 }
@@ -260,16 +238,17 @@ fun Modifier.pressable(
         label = "press",
     )
     val visualRole=rememberBakedRole("press-feedback")
+    val focusColor = if (LocalAppStyle.current.cornerLimit == null) Color(0xFF168BFF) else UiInk.selection
     this
         .graphicsLayer { scaleX = scale; scaleY = scale }
-        .bakedVisual(visualRole,listOf(enabled,scaleTo,ringed),read={listOf(scale,ringed)})
+        .bakedVisual(visualRole,listOf(enabled,scaleTo,ringed,focusColor),read={listOf(scale,ringed)})
         .onFocusChanged { focused = it.isFocused }
         .drawWithContent {
             drawContent()
             if (ringed) {
                 val out = 3.dp.toPx()
                 drawRoundRect(
-                    Color(0xFF168BFF),
+                    focusColor,
                     Offset(-out, -out),
                     Size(size.width + 2 * out, size.height + 2 * out),
                     CornerRadius(12.dp.toPx()),
@@ -292,15 +271,16 @@ fun Modifier.tvFocusRing(): Modifier = composed {
     val keyboard = LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val ringed = focused && (isTv || keyboard)
     val visualRole=rememberBakedRole("focus-ring")
+    val focusColor = if (LocalAppStyle.current.cornerLimit == null) Color(0xFF168BFF) else UiInk.selection
     this
-        .bakedVisual(visualRole,listOf(ringed),read={listOf(ringed)})
+        .bakedVisual(visualRole,listOf(ringed,focusColor),read={listOf(ringed)})
         .onFocusChanged { focused = it.isFocused }
         .drawWithContent {
             drawContent()
             if (ringed) {
                 val out = 3.dp.toPx()
                 drawRoundRect(
-                    Color(0xFF168BFF),
+                    focusColor,
                     Offset(-out, -out),
                     Size(size.width + 2 * out, size.height + 2 * out),
                     CornerRadius(8.dp.toPx()),

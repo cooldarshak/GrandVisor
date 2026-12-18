@@ -243,7 +243,7 @@ class MainActivity : FragmentActivity() {
         if (!ownsController()) return
         controllerCompositionRetired = false
         setContent {
-            val appearance = app.settings.appearance
+            val appearance = app.settings.style.resolve(app.settings.appearance)
             androidx.compose.runtime.SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
                     isAppearanceLightStatusBars = appearance == AppAppearance.LIGHT

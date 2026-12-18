@@ -47,8 +47,23 @@ enum class AppAppearance(val label: String) {
     DARK("Dark"), LIGHT("Light")
 }
 
-enum class AppStyle(val label: String) {
-    DEFAULT("Default"), DOT_MATRIX("Dot Matrix"), MERCURY("Mercury")
+/** Names are persisted. A fixed palette never overwrites the user's preferred mode. */
+enum class AppStyle(val label: String, val fixedMode: AppAppearance? = null) {
+    DEFAULT("Default"), DOT_MATRIX("Dot Matrix"), MERCURY("Mercury"),
+    LIQUID_GLASS("Liquid Glass"),
+    SOFT_UI("Soft UI · Neumorphism", AppAppearance.LIGHT),
+    NEO_BRUTALISM("Neo-Brutalism", AppAppearance.LIGHT),
+    CLAY("Claymorphism", AppAppearance.LIGHT),
+    PLASMA("Plasma Glow", AppAppearance.DARK),
+    HARDWARE("Skeuomorphic Hardware", AppAppearance.LIGHT),
+    RETRO("Retro OS · 1-bit"),
+    SKETCH("Hand-drawn Sketch", AppAppearance.LIGHT),
+    BAUHAUS("Bauhaus Geometric", AppAppearance.LIGHT),
+    CRT("CRT Terminal", AppAppearance.DARK),
+    SWISS("Swiss Editorial"),
+    RISO("Risograph Print", AppAppearance.LIGHT);
+
+    fun resolve(preference: AppAppearance) = fixedMode ?: preference
 }
 
 class Settings(context: Context) {

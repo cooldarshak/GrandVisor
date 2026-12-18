@@ -23,6 +23,7 @@ import kotlin.math.abs
 internal fun Modifier.finish(radius: Dp): Modifier {
     val style = LocalAppStyle.current
     if (style == AppStyle.DEFAULT) return this
+    style.cornerLimit?.let { return themeFinish(style, LocalPalette.current, minOf(radius, it)) }
     val matrix = style == AppStyle.DOT_MATRIX
     val ink = UiInk.primary
     return drawWithCache {
@@ -87,10 +88,12 @@ internal fun Modifier.matrixGlyph(): Modifier {
 
 @Composable
 internal fun StyledSwitch(checked: Boolean) {
-    val matrix = LocalAppStyle.current == AppStyle.DOT_MATRIX
+    val style = LocalAppStyle.current
+    val matrix = style == AppStyle.DOT_MATRIX
     val progress = animateFloatAsState(if (checked) 1f else 0f,
         tween(if (LocalReduceMotion.current) 0 else if (matrix) 240 else 410), label = "Switch")
     val base = UiInk.surfaceHigh
+    val corner = style.cornerLimit
     val on = UiInk.selection
     val off = UiInk.secondary
     Canvas(Modifier.size(52.dp, 32.dp).finish(16.dp)) {
@@ -99,8 +102,17 @@ internal fun StyledSwitch(checked: Boolean) {
         val center = Offset(radius + (size.width - 2 * radius) * p, radius)
         val color = lerp(off, on, p)
         scale(if (layoutDirection == LayoutDirection.Rtl) -1f else 1f, 1f) {
-            drawRoundRect(base, cornerRadius = CornerRadius(radius))
-            if (matrix) {
+            drawRoundRect(base, cornerRadius = CornerRadius(minOf(radius, corner?.toPx() ?: radius)))
+            if (corner != null) {
+                val half = 10.dp.toPx()
+                val thumb = Size(half * 2, half * 2)
+                drawRoundRect(color, center - Offset(half, half), thumb, CornerRadius(minOf(half, corner.toPx())))
+                if (checked) {
+                    drawLine(base, center - Offset(0f, half / 2), center + Offset(0f, half / 2), 2.dp.toPx())
+                } else {
+                    drawCircle(base, half * .45f, center, style = Stroke(1.5.dp.toPx()))
+                }
+            } else if (matrix) {
                 drawCircle(color, 11.dp.toPx(), center)
                 for (i in -2..2) for (j in -2..2) {
                     if (if (checked) i*i+j*j <= 5 else i == 0) {
