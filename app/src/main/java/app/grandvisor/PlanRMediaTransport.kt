@@ -348,6 +348,17 @@ internal object PlanRMediaTransport {
         private var source:DataSource?=null
         private var provider:Provider?=null
         private var trial:PlanRProduction.Trial?=null
+        // Only matched client callbacks can measure request-to-response.
+        // An open() return, another attempt or a fallback is not wire timing.
+        internal fun headerWaitNs(requestId: Long): Long? {
+            val m = marker
+            val sent = m.requestHeadersNs
+            val received = m.responseObservedNs
+            if (requestId <= 0 || m.recoveryRequestId != requestId || m.fallback ||
+                m.responseEvidence != "OKHTTP_CALLBACK" || sent <= 0 || received < sent) return null
+            return received - sent
+        }
+
         private var marker=Marker()
         private var started=0L
         private var first=-1L

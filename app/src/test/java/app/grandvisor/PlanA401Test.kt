@@ -19,6 +19,60 @@ class PlanA401Test {
         .put("hasMovingRequestedEglEdge", true)
         .put("eglMotionEvidence", "MATCHED_ATLAS_MOTION")
 
+    @Test fun switchTimingPreservesParallelReadsAndBothArmAttemptsWithoutScoringAnUnobservedFrame() {
+        var time = 11_000_000L
+        val trace = A4SwitchTiming(time) { time }
+        trace.installed(setOf("main","one","two"),setOf("main"),listOf("main","one"))
+        trace.installed(setOf("main"),setOf("main"),listOf("main"))
+        trace.projected(1,3_000L)
+        val first = trace.Read(A4SwitchTiming.Role.MASTER)
+        time += 10_000_000L
+        val second = trace.Read(A4SwitchTiming.Role.VIDEO,449,1,3L)
+        time += 80_000_000L
+        first.finish(101,1,3,4,48,54,89,34_500_000L)
+        time += 10_000_000L
+        second.finish(2000,2,1,1,72,73,89)
+        trace.reused(449,2,0,1,256,false)
+        trace.group(449,90,6,1,listOf(0L,1_920_000L,3_840_000L))
+        trace.armed(449,5_760_000L,false,5_200,1f,emptyList())
+        trace.armed(449,7_680_000L,true,5_780,1f,listOf(7_680_000L))
+        val row = PlanA401.measure(remove,6,this.trace(120.0).put("switchTiming",trace.snapshot()),setOf("main"),false)
+        assertEquals("UNVERIFIED",row.getString("verdict"))
+        val timing = row.getJSONObject("switchTiming")
+        assertEquals(2,timing.getJSONObject("atIntent").getInt("incomingCount"))
+        assertEquals(1,timing.getJSONObject("atIntent").getInt("incomingAlreadyInstalled"))
+        assertEquals(3_000L,timing.getJSONObject("retention").getLong("remainingUndoBudgetMs"))
+        val reads = timing.getJSONArray("reads")
+        assertEquals(3,reads.length())
+        val a = reads.getJSONObject(0)
+        val b = reads.getJSONObject(1)
+        assertEquals(0.0,a.getDouble("beginMs"),0.0)
+        assertEquals(90.0,a.getDouble("endMs"),0.0)
+        assertEquals(34.5,a.getDouble("requestToResponseHeadersMs"),0.0)
+        assertEquals(50L,a.getLong("upstreamToFirstByteMs"))
+        assertEquals(35L,a.getLong("firstByteToCloseStartMs"))
+        assertEquals(10.0,b.getDouble("beginMs"),0.0)
+        assertEquals(100.0,b.getDouble("endMs"),0.0)
+        assertFalse(b.has("requestToResponseHeadersMs"))
+        assertEquals("CACHE",reads.getJSONObject(2).getString("source"))
+        assertFalse(reads.getJSONObject(2).has("requestId"))
+        assertEquals(90,timing.getJSONArray("groups").getJSONObject(0).getInt("fetchWallMs"))
+        assertEquals(1900.0,timing.getJSONArray("arms").getJSONObject(1).getDouble("expectedWaitMs"),0.0)
+    }
+
+    @Test fun boundedTimingDoesNotInventWireEvidenceOrCountFailedReadsAsDelivered() {
+        val trace = A4SwitchTiming(0L) { 1L }
+        repeat(65) { trace.Read(A4SwitchTiming.Role.INIT).finish(null) }
+        val snapshot = trace.snapshot()
+        assertEquals(1,snapshot.getInt("dropped"))
+        assertEquals(64,snapshot.getJSONArray("reads").length())
+        val item = snapshot.getJSONArray("reads").getJSONObject(0)
+        assertFalse(item.getBoolean("completed"))
+        assertTrue(item.isNull("bytes"))
+        assertFalse(item.has("upstreamToFirstByteMs"))
+        assertFalse(item.has("requestId"))
+    }
+
     @Test fun interruptedActionRetainsMatchedTimingWithoutScoringIt() {
         val row = PlanA401.measure(remove,6,trace(8770.0),setOf("main"),false)
         assertEquals("UNVERIFIED",row.getString("verdict"))

@@ -50,9 +50,15 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
             private var active = initial
             private var current = chunks(initial)
             private fun refreshCuts(queue: List<MediaChunk>) {
-                graph.queuedCutsUs = queue.takeLast(24).mapNotNull {
+                val cuts = queue.takeLast(24).mapNotNullTo(ArrayList<Long>()) {
                     (it as? ArchiveGopChunk)?.takeIf { part -> part.internal && part.isLoadCompleted }?.startTimeUs
                 }
+                // A completed prefix also proves the exact next continuation.
+                // A prepared replacement may claim it before the old tail has
+                // downloaded. claimBoundary still requires that same prefix.
+                val tail = queue.lastOrNull() as? ArchiveGopChunk
+                if (tail != null && tail.isLoadCompleted && !tail.part.last) cuts.add(tail.endTimeUs)
+                graph.queuedCutsUs = cuts
             }
 
             override fun updateManifest(newManifest: DashManifest, newPeriodIndex: Int) {
@@ -85,14 +91,12 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                     loadingChunk.chunkIndex >= boundary.toLong() &&
                     queue[queue.lastIndex-1].nextChunkIndex == loadingChunk.chunkIndex &&
                     loadingChunk.startTimeUs > playbackPositionUs && !loadingChunk.isLoadCompleted) {
-                    if (loadingChunk.chunkIndex == boundary.toLong() &&
-                        (graph.localVideoSplice.discardTimeUs() ?: loadingChunk.startTimeUs) == loadingChunk.startTimeUs)
-                        return true
-                    // The target may already be queued while a later group is
-                    // loading. Yield only if the full obsolete tail is present,
-                    // still ahead of playback and preceded by retained media.
+                    // All GOPs share the parent's chunkIndex. A load of GOP 2
+                    // is not an exact match for a whole-parent switch. Require
+                    // the actual cut and its prefix, even for the loading tail.
+                    // Media3 can ask for the same tail again before trimming.
                     val first = getPreferredQueueSize(playbackPositionUs, queue)
-                    if (first in 1 until queue.lastIndex &&
+                    if (first in 1..queue.lastIndex &&
                         (first..queue.lastIndex).all { queue[it-1].nextChunkIndex == queue[it].chunkIndex } &&
                         graph.localVideoSplice.yieldLaterLoad(boundary)) return true
                 }
@@ -140,9 +144,12 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 // A demanded parent may not have been composed by lookahead.
                 // Use the same loader to open it once before choosing chunk sizes.
                 // Do this only after this stream has demonstrated split support.
+                // A clipped seek can leave a whole parent at the queue tail.
+                // Recover on the next full group if this session proved support.
                 // No retry loop for an unsplittable parent or a cache eviction.
                 if (parts.isEmpty() && continuation == null && probedIndex != media.chunkIndex &&
-                    queue.lastOrNull() is ArchiveGopChunk && graph.localVideoSplice.discardFrom() == null) {
+                    queue.isNotEmpty() && graph.localVideoSplice.discardFrom() == null &&
+                    (queue.last() is ArchiveGopChunk || active.hasIndexedGops())) {
                     probedIndex = media.chunkIndex
                     out.chunk = ArchiveIndexLoad(active.videoChunkDataSource(graph).createDataSource(),media)
                     return

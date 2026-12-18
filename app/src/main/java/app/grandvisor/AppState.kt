@@ -5169,6 +5169,12 @@ class AppState(
             owner?.planSPresentation(),android.os.SystemClock.elapsedRealtime(),planA31SelectionEndpoints(),
             tiles.filter { it.contentId == contentId && it.channel in channels }
                 .associate { it.id to it.feed.sourceStream.profileLabel }, input, castFramePositionMs)
+        if (owner != null && owner.archiveVideoGraph?.adaptiveVideoEligible == true &&
+            tiles.isNotEmpty() && tiles.all { it.contentId == contentId }) {
+            installedAtlasFor(owner)?.takeIf { isInstalledClearSceneOwner(owner,it) }?.let { atlas ->
+                trace.switchTiming.installed(labels,tiles.map { it.feed.sourceStream.profileLabel }.toSet(),atlas.sourceLabels)
+            }
+        }
         selectionTrace = trace
         selectionCacheBaseline = finiteArchiveMetadataReuse.lookupTotals()
         observeSelectionOwner(owner,trace)
@@ -5494,6 +5500,9 @@ class AppState(
         cameraUndoJob?.cancel()
         cameraUndoJob = null
         val deadline = projection.undoDeadlineMs ?: return
+        val selectionId = selectionTrace?.id
+        val scheduled = android.os.SystemClock.elapsedRealtime()
+        selectionTrace?.switchTiming?.projected(projection.removed.size,deadline - scheduled)
         val owner = host.feed
         val atlas = owner.installedArchiveAtlas ?: return
         val graph = owner.archiveSceneSession ?: return
@@ -5522,7 +5531,8 @@ class AppState(
                     if (activeClearProjection(atlas) === projection && host in tiles && host.audible &&
                         host.feed === owner && !protectedRollingSceneActive && !isLive &&
                         decoderMode == DecoderMode.SINGLE) {
-                        android.util.Log.i("PitwallPlayback","CAMERA_UNDO_RETIRE hidden=${projection.removed.size}")
+                        android.util.Log.i("PitwallPlayback","CAMERA_UNDO_RETIRE hidden=${projection.removed.size} " +
+                            "selection=$selectionId deferredMs=${android.os.SystemClock.elapsedRealtime() - scheduled}")
                         startArchiveSingleDecoderComposition(host.contentId, preserveProgrammeOnSelection = true)
                     }
                     break
@@ -5946,7 +5956,8 @@ class AppState(
         programme: String,
         current: () -> Unit,
         trace: SelectionPresentationTrace?,
-        discardedGroup: Int? = null,
+        discarded: app.grandvisor.tiled.ArchiveVideoSplice.Spec<app.grandvisor.tiled.HevcArchiveVodSession>? = null,
+        retryBudgetMs: Long = 0L,
         block: (CameraBlock) -> Unit,
     ): app.grandvisor.tiled.ArchiveVideoSplice.Spec<app.grandvisor.tiled.HevcArchiveVodSession>? {
         if (host.installedArchiveProgrammeLabel != programme || !host.hasCameraProgramme(mutedAll)) {
@@ -5976,11 +5987,24 @@ class AppState(
             block(refusal)
             return null
         }
+        val discardedGroup = discarded?.group
         block(if (discardedGroup == null) CameraBlock.BOUNDARY else CameraBlock.DEADLINE)
         var readFailed = false
         var cached = false
         var startedNs = 0L
         val speed = host.player.playbackParameters.speed
+        if (discarded != null && discarded.source === candidate && retained == discarded.retainedSlots) {
+            current()
+            val pinStarted = System.nanoTime()
+            val later = graph.retryQueuedCut(discarded, host.player.currentPosition, speed)
+            if (later != null) {
+                trace?.recordCameraGroup(later.group, true, true, pinStarted, System.nanoTime(), retryBudgetMs, "READY")
+                android.util.Log.i("GrandVisorSingleDecoder",
+                    "CAMERA_REARM_CACHED_IDR group=${later.group} missedUs=${discarded.startUs} cutUs=${later.startUs}")
+                block(CameraBlock.QUEUE)
+                return later
+            }
+        }
         return app.grandvisor.tiled.ArchiveCameraChange.prepare(
             discardedGroup = discardedGroup,
             initialGroup = candidate.preparedMovingCameraGroup ?: 0,
@@ -6624,6 +6648,8 @@ class AppState(
                                         transferred=true
                                         cameraBlock = CameraBlock.SUBMISSION
                                         try {
+                                            actionTrace?.switchTiming?.armed(boundary.group, boundary.startUs,
+                                                boundary.internalCut, position, speed, previousVideoGraph.queuedCutsUs)
                                             session.startupStage("COMPATIBLE_VIDEO_SPLICE_ARMED")
                                             val ready=kotlinx.coroutines.withTimeoutOrNull(deadline - android.os.SystemClock.elapsedRealtime()){
                                                 while(previousVideoGraph.localVideoSplice.firstSubmission(session)==null){
@@ -6675,9 +6701,9 @@ class AppState(
                                     val retry = kotlinx.coroutines.withTimeoutOrNull(remaining) {
                                         prepareArchiveVideoSplice(host.feed, previousVideoGraph, previousScene,
                                             session, previousBinding, requireNotNull(preparedProgramme), ::validateSelection,
-                                            actionTrace,boundary.group) { cameraBlock = it }
+                                            actionTrace, boundary, remaining) { cameraBlock = it }
                                     } ?: break
-                                    if (retry.group <= boundary.group ||
+                                    if (retry.startUs <= boundary.startUs || retry.group < boundary.group ||
                                         android.os.SystemClock.elapsedRealtime() >= outputLimit) break
                                     session.startupStage("ADAPTIVE_UNREAD_BOUNDARY_REARMED")
                                     boundary = retry

@@ -51,6 +51,21 @@ class CmafHttpReaderTest {
     private fun reader(bytes: ByteArray, reported: Long, noProgress: Boolean = false) =
         CmafHttpReader(DataSource.Factory { BytesSource(bytes, reported, noProgress) })
 
+    @Test fun reportsActualReadOutcomesWithoutAnEndpointOrInventedProviderTime() {
+        val timing = app.grandvisor.A4SwitchTiming(System.nanoTime())
+        val bytes = byteArrayOf(4,5,6,7)
+        fun read(length: Long) = CmafHttpReader(DataSource.Factory { BytesSource(bytes,length) })
+            .read(uri,16,switchRead=timing.Read(app.grandvisor.A4SwitchTiming.Role.VIDEO,449,0))
+        assertArrayEquals(bytes,read(4L).bytes)
+        assertThrows(java.io.IOException::class.java) { read(6L) }
+        val reads = timing.snapshot().getJSONArray("reads")
+        assertEquals(2,reads.length())
+        assertEquals(4,reads.getJSONObject(0).getInt("bytes"))
+        assertEquals(false,reads.getJSONObject(0).has("requestId"))
+        assertEquals(false,reads.getJSONObject(1).getBoolean("completed"))
+        assertEquals(false,reads.toString().contains("f1.example"))
+    }
+
     @Test fun trackedReadChargesBeforeAllocationAndTransfersWithoutChangingTotal() {
         val accounting=app.grandvisor.MediaMemoryAccounting.process
         val kind=app.grandvisor.MediaMemoryAccounting.Kind.CLEAR_SOURCE

@@ -1,6 +1,7 @@
 package app.grandvisor.tiled
 
 import android.net.Uri
+import app.grandvisor.A4SwitchTiming
 import app.grandvisor.PickerReadCancellation
 import app.grandvisor.ManifestProtocol
 import androidx.media3.common.C
@@ -1249,7 +1250,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         return ArchiveCaptionSource(Uri.parse(offer.feed.manifestUrl), keys, renditions)
     }
 
-    private fun parse(uri: Uri, master: HlsMultivariantPlaylist? = null): HlsPlaylist {
+    private fun parse(uri: Uri, master: HlsMultivariantPlaylist? = null,
+                      role: A4SwitchTiming.Role = A4SwitchTiming.Role.PROGRAMME): HlsPlaylist {
         val key=FiniteArchiveMetadataReuse.PlaylistKey(uri.toString(),master)
         val store = preparedProgrammePlaylists
         finiteReuse?.playlistHit(key,speculativeMetadata,metadataScope(),requireNetworkScope=true,includeRaw=store!=null)?.let { hit ->
@@ -1281,7 +1283,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 var result: CmafHttpReader.Response? = null
                 try {
                     reader.read(uri, MAX_MANIFEST_BYTES,
-                        speculative = speculativeMetadata,cacheMetadata = finiteReuse!=null || acquisitionScope!=null)
+                        speculative = speculativeMetadata,cacheMetadata = finiteReuse!=null || acquisitionScope!=null,
+                        switchRead = actionTrace?.switchTiming?.Read(role))
                         .also { result = it }
                 } finally {
                     picker?.finish(result,metadataScope())
@@ -1344,7 +1347,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     }
 
     private fun loadOffers(feed: F1DashFeedCapture.Feed): List<Offer> {
-        val playlist = parse(Uri.parse(feed.manifestUrl))
+        val playlist = parse(Uri.parse(feed.manifestUrl),role = A4SwitchTiming.Role.MASTER)
         actual[feed.label] = ManifestProtocol.HLS
         android.util.Log.i("GrandVisorPlaybackOffer", "${feed.label}: actualManifest=HLS acquisition=NATIVE_HLS_CMAF")
         return when (playlist) {
@@ -1422,7 +1425,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     private fun loadMedia(offer: Offer): HlsMediaPlaylist {
         val key = FiniteArchiveMetadataReuse.PlaylistKey(offer.uri.toString(), offer.master)
         val playlist = vodPlaylists[key] ?: run {
-            val parsed = parse(offer.uri, offer.master) as? HlsMediaPlaylist ?: throw PermanentCaptureException("HLS variant did not return a media playlist")
+            val parsed = parse(offer.uri, offer.master, A4SwitchTiming.Role.VIDEO_PLAYLIST) as? HlsMediaPlaylist ?: throw PermanentCaptureException("HLS variant did not return a media playlist")
             if (parsed.hasEndTag) vodPlaylists[key] = parsed
             parsed
         }
@@ -1499,7 +1502,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val initCap=if(speculativeMetadata)64*1024 else MAX_INIT_BYTES
         val response=if(reused==null)observeMetadataRead(2,key,acquisitionScope,initCap) {
             reader.read(uri,initCap,map.byteRangeOffset,map.byteRangeLength,
-                speculative=speculativeMetadata,cacheMetadata=finiteReuse!=null&&playlist.hasEndTag)
+                speculative=speculativeMetadata,cacheMetadata=finiteReuse!=null&&playlist.hasEndTag,
+                switchRead = actionTrace?.switchTiming?.Read(A4SwitchTiming.Role.INIT))
         }else null
         // Preserve the original server freshness deadline through parsing
         // and sidecar/video preparation. Never recreate a fresh relative TTL.

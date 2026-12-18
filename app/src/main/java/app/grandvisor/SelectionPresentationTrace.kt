@@ -19,6 +19,7 @@ internal class SelectionPresentationTrace(
     private val inputReceipt:PlanA31InputReceipt? = null,
     private val selectionPositionMs:Long? = null,
 ) {
+    val switchTiming = A4SwitchTiming(startNs)
     private val actionStages=PlanAActionTrace(id,-1,-1,-1,startNs)
     // Keep pending metadata on the short-lived action. A retired player must
     // never retain a session through an unanswered codec callback.
@@ -357,6 +358,7 @@ internal class SelectionPresentationTrace(
                 else -> "SECOND_ADVANCING_FRAME_MISSING"
             })
             .put("cameraStartupPreparation",org.json.JSONArray((0 until startupCameraGroups.length()).map { startupCameraGroups.getJSONObject(it) }))
+            .put("switchTiming",switchTiming.snapshot())
             .put("cameraQueue",cameraQueue ?: JSONObject.NULL)
             .put("cameraPreparation",org.json.JSONArray((0 until cameraGroups.length()).map { cameraGroups.getJSONObject(it) }))
             .put("warmedMetadataConsumption",warmedMetadataConsumption?:JSONObject.NULL)

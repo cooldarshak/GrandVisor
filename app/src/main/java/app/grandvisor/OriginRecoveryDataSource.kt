@@ -83,6 +83,14 @@ internal class OriginRecoveryDataSource(
     private var trace=false
     private fun now()=android.os.SystemClock.elapsedRealtime()
     private fun elapsed(at:Long)=if(at<0L)-1L else (at-requestedAt).coerceAtLeast(0L)
+    // Keep the final attempt's request ID so the opaque A2 provider events
+    // and the selection can be matched without storing an endpoint or token.
+    internal fun finishSelectionRead(read: A4SwitchTiming.Read, bytes: Int?) {
+        read.finish(bytes, requestId, elapsed(admittedAt), elapsed(upstreamAt),
+            elapsed(headersAt), elapsed(firstBodyAt), elapsed(closeStartedAt),
+            (upstream as? PlanRMediaTransport.Source)?.headerWaitNs(requestId))
+    }
+
     private fun emit(event:String){
         if(!trace)return
         android.util.Log.i("PitwallPlayback","A2_MEDIA_REQUEST id=$requestId role=${if(speculative)"SPECULATIVE" else "MANDATORY"} event=$event failure=${failure?.name ?: "NONE"} wire=${if(upstreamAt<0L||failure==NetworkRetryBudget.Failure.NATIVE_ADMISSION)"NOT_OPENED" else "PROVIDER_EVIDENCE_REQUIRED"} startElapsedMs=$requestedAt admissionMs=${elapsed(admittedAt)} upstreamInvokedMs=${elapsed(upstreamAt)} openReturnedMs=${elapsed(headersAt)} firstBodyMs=${elapsed(firstBodyAt)} closeMs=${if(closeStartedAt<0L)-1L else (now()-closeStartedAt).coerceAtLeast(0L)} elapsedMs=${elapsed(now())}")

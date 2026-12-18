@@ -1,0 +1,89 @@
+package app.grandvisor
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Bounded diagnostics for one selection. No URLs, headers, identifiers for the
+ * account, response bodies or references to a player escape the read worker. */
+internal class A4SwitchTiming(private val startNs: Long, private val now: () -> Long = System::nanoTime) {
+    enum class Role { MASTER, VIDEO_PLAYLIST, PROGRAMME, INIT, VIDEO }
+    private val reads = ArrayList<JSONObject>()
+    private val groups = ArrayList<JSONObject>()
+    private val arms = ArrayList<JSONObject>()
+    private var dropped = 0
+    private var atIntent: JSONObject? = null
+    private var retention: JSONObject? = null
+
+    // Installed pictures and authorization to use them are separate facts.
+    // Never infer a warm hit from how quickly a later handoff completed.
+    @Synchronized fun installed(requested: Set<String>, visible: Set<String>, installed: List<String>) {
+        if (atIntent != null) return
+        val incoming = requested - visible
+        atIntent = JSONObject().put("installedCount",installed.size).put("visibleCount",visible.size)
+            .put("incomingCount",incoming.size).put("incomingAlreadyInstalled",incoming.count { it in installed })
+    }
+
+    @Synchronized fun projected(hidden: Int, remainingMs: Long) {
+        retention = JSONObject().put("hidden",hidden).put("atMs",elapsedMs())
+            .put("remainingUndoBudgetMs",remainingMs.coerceAtLeast(0L))
+    }
+
+    private fun elapsedMs() = (now() - startNs).coerceAtLeast(0L) / 1_000_000.0
+
+    inner class Read(private val role: Role, private val group: Int? = null, private val lane: Int? = null,
+                     private val queueMs: Long? = null) {
+        private val begin = elapsedMs()
+        fun finish(bytes: Int?, requestId: Long = 0, admitted: Long = -1, invoked: Long = -1,
+                   opened: Long = -1, firstBody: Long = -1, closeStarted: Long = -1, headerWaitNs: Long? = null) {
+            val end = elapsedMs()
+            val item = JSONObject().put("role", role.name).put("group",group).put("lane",lane)
+                .put("workerQueueMs",queueMs).put("beginMs",begin).put("endMs",end)
+                .put("completed",bytes != null).put("bytes",bytes ?: JSONObject.NULL)
+            if (requestId > 0) {
+                item.put("requestId",requestId)
+                if (headerWaitNs != null && headerWaitNs >= 0)
+                    item.put("requestToResponseHeadersMs",headerWaitNs / 1_000_000.0)
+                if (admitted >= 0) item.put("admissionMs",admitted)
+                if (invoked >= 0) {
+                    item.put("beforeUpstreamMs",invoked)
+                    if (opened >= invoked) item.put("openMs",opened - invoked)
+                    if (firstBody >= invoked) {
+                        item.put("upstreamToFirstByteMs",firstBody - invoked)
+                        if (closeStarted >= firstBody) item.put("firstByteToCloseStartMs",closeStarted - firstBody)
+                    }
+                }
+            }
+            add(reads,64,item)
+        }
+    }
+
+    fun reused(group: Int, lane: Int, queued: Long, waitMs: Long, bytes: Int, joined: Boolean) {
+        add(reads,64,JSONObject().put("role","VIDEO").put("group",group).put("lane",lane)
+            .put("source",if (joined) "JOINED" else "CACHE").put("workerQueueMs",queued)
+            .put("waitMs",waitMs).put("endMs",elapsedMs()).put("bytes",bytes).put("completed",true))
+    }
+
+    fun group(number: Int, fetchMs: Long, composeMs: Long, verifyMs: Long, starts: List<Long>) {
+        add(groups,4,JSONObject().put("group",number).put("fetchWallMs",fetchMs)
+            .put("composeMs",composeMs).put("verifyMs",verifyMs).put("readyMs",elapsedMs())
+            .put("pieceCount",starts.size).put("pieceStartsUs",JSONArray(starts.take(16))))
+    }
+
+    fun armed(group: Int, cutUs: Long, internal: Boolean, positionMs: Long, speed: Float, queued: List<Long>) {
+        val item = JSONObject().put("group",group).put("cutUs",cutUs).put("internal",internal)
+            .put("atMs",elapsedMs()).put("positionMs",positionMs).put("queuedCutsUs",JSONArray(queued.takeLast(24)))
+        if (speed.isFinite() && speed > 0 && positionMs >= 0)
+            item.put("expectedWaitMs",(cutUs / 1000.0 - positionMs).coerceAtLeast(0.0) / speed)
+        add(arms,2,item)
+    }
+
+    @Synchronized private fun add(list: MutableList<JSONObject>, limit: Int, item: JSONObject) {
+        if (list.size < limit) list.add(item) else dropped++
+    }
+
+    @Synchronized fun snapshot() = JSONObject()
+        .put("scope","FROM_INTENT_MS_PARALLEL_READS_CLIENT_OBSERVED")
+        .put("atIntent",atIntent).put("retention",retention)
+        .put("reads",JSONArray(reads)).put("groups",JSONArray(groups)).put("arms",JSONArray(arms))
+        .put("dropped",dropped)
+}

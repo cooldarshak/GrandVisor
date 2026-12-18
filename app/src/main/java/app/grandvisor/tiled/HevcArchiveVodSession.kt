@@ -1247,14 +1247,30 @@ internal class HevcArchiveVodSession(
             clock.startTimeUs + group.startUs, group.durationUs, ((cut ?: group.startUs) + 999L) / 1_000L)
     }
 
-    // No media retained here. Only advertise boundaries that the active Media3
-    // queue actually received as separate chunks, never extrapolate a GOP rate.
+    // No media retained here. Advertise only observed chunk starts and the
+    // exact next continuation after an independently verified, queued prefix.
     @Volatile internal var queuedCutsUs: List<Long> = emptyList()
     private val gopIndex = linkedMapOf<Int, Pair<java.lang.ref.WeakReference<Any>, List<ArchiveGop>>>()
+    internal fun hasIndexedGops() = synchronized(cacheLock) { gopIndex.isNotEmpty() }
     internal fun pieces(number: Int, lease: ArchiveFragmentLease? = null) = synchronized(cacheLock) {
         val entry = gopIndex[number]
         if (entry == null || lease != null && entry.first.get() !== lease.storageIdentity) emptyList()
         else entry.second
+    }
+
+    /** After an unclaimed switch, a later queued IDR can reuse the same
+     * verified parent. Never read it again or infer a cut from cadence. */
+    internal fun retryQueuedCut(
+        missed: ArchiveVideoSplice.Spec<HevcArchiveVodSession>, positionMs: Long, speed: Float,
+    ): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
+        if (!missed.adaptive || speed != 1f || positionMs < 0 ||
+            ArchiveTimelineSearch.msToUs(positionMs) < missed.startUs) return null
+        val later = nextSplice(missed.source, positionMs, missed.retainedSlots, speed, missed.group)
+            ?: return null
+        if (!later.internalCut || later.group != missed.group || later.startUs <= missed.startUs ||
+            later.endUs != missed.endUs || !missed.source.tryRetainCachedHandoffAt((later.startUs + 999L) / 1000L))
+            return null
+        return later
     }
 
     internal fun nextSplice(
@@ -1878,7 +1894,9 @@ internal class HevcArchiveVodSession(
                     inits[i], batches.map { it[i] }, input.label, validatedInitializations[i], listOf(inspectedMedia[i])) }
                 checkOpen()
                 if (!stitchVideo) NativeClearArchiveBridge.Produced(
-                    HevcClearCmafGridComposer.passThrough(composingFeeds.single(), transferMediaOwnership = true))
+                    HevcClearCmafGridComposer.passThrough(composingFeeds.single(), transferMediaOwnership = true,
+                        window = if (adaptiveVideoEligible)
+                            ArchiveGop.Window(groups[number].startUs,groups[number].durationUs) else null))
                 else {
                     val request = HevcClearCmafGridComposer.Request(
                         composingFeeds,
@@ -2026,9 +2044,13 @@ internal class HevcArchiveVodSession(
                 }
                 val pieces = if (adaptiveVideoEligible && !outputTrack.encrypted &&
                     !last.sampleEncryptionBoxPresent && !last.sampleGroupEncryptionPresent &&
-                    !last.sampleAuxiliarySizesPresent && !last.sampleAuxiliaryOffsetsPresent)
-                    ArchiveGop.inspect(outputSize,trackScale,groups[number].startUs,groups[number].durationUs,
-                        config.nalLengthSize,::readHeader) else emptyList()
+                    !last.sampleAuxiliarySizesPresent && !last.sampleAuxiliaryOffsetsPresent) {
+                    if (!stitchVideo) composed.sourcePieces else ArchiveGop.inspect(
+                        outputSize,trackScale,groups[number].startUs,groups[number].durationUs,
+                        config.nalLengthSize,::readHeader)
+                } else emptyList()
+                if (cameraGroupBeingPrepared == number) actionTrace?.switchTiming?.group(number,
+                    fetchMs, compositionMs, verificationMs, pieces.map { it.startUs })
                 if (app.grandvisor.DiagnosticLogs.recording && cameraGroupBeingPrepared == number)
                     android.util.Log.i("GrandVisorSingleDecoder",
                         "CAMERA_GOP_INDEX group=$number pieces=${pieces.size} starts=${pieces.map { it.startUs }}")
@@ -2375,13 +2397,15 @@ internal class HevcArchiveVodSession(
             val cachedSource=hit?.bytes ?: joined
             val publisher = if (key != null && !candidate) transfers?.publish(key) else null
             val progressiveFeed=networkCapture?.feed(i)
+            val timing = if (candidate) actionTrace?.switchTiming else null
             val response = try {
                 if (cachedSource == null) traceSourceStage(app.grandvisor.PlanAActionTrace.Stage.BODY,
                     number, fetchEpoch, i) {
                     reader.read(uri,8*1024*1024, segment.byteRangeOffset,segment.byteRangeLength,
                         speculative=speculativeOpen(), cacheMetadata=publisher!=null || (reuseKey!=null && cacheTicket!=null),
                         validateClearFraming=true,progressive=progressiveFeed,trackClearMemory=planRTrial==null,
-                        optionalReceipt=receipt,recoveryPriority=recoveryPriority(),programmeSegmentGroup=true)
+                        optionalReceipt=receipt,recoveryPriority=recoveryPriority(),programmeSegmentGroup=true,
+                        switchRead=timing?.Read(app.grandvisor.A4SwitchTiming.Role.VIDEO,number,i,queueMs[i]))
                 } else null
             } catch (error: Throwable) {
                 publisher?.close()
@@ -2400,6 +2424,7 @@ internal class HevcArchiveVodSession(
             cacheHits[i]=hit!=null
             readMs[i] = (System.nanoTime() - readStarted) / 1_000_000L
             readBytes[i] = bytes.size
+            if (cachedSource != null) timing?.reused(number,i,queueMs[i],readMs[i],bytes.size,joined != null)
             if(response!=null){
                 httpCoalescedBytes.addAndGet(response.coalescedCopyBytes)
                 fetchOrder.observe(i,bytes.size,readMs[i])

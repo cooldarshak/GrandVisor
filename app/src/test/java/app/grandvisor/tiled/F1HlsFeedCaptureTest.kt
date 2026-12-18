@@ -965,8 +965,83 @@ seg.m4s
     // Exercise the actual Media3 extractor and sample queue, including the
     // case where a previous layout has already filled the whole replay.
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun providerParentKeepsOriginalPayloadAndSwitchesToGridAtFirstQueuedIdr() = runBlocking<Unit> {
+        val files = archiveSwitchInputs().toMutableMap()
+        val prefix = ByteBuffer.allocate(16).putInt(16).putInt(0x73747970).putInt(0x636d6673).putInt(0).array()
+        for (lane in 0..1) {
+            val base = "https://media.test/f$lane/"
+            val init = files.getValue(base + "init.mp4")
+            val original = files.getValue(base + "s0.m4s")
+            val metadata = CmafBoxInspector.inspect(init)
+            val frames = CmafBoxInspector.inspect(original, metadata).fragments.single().sampleTimings
+            var offset = original.size - frames.sumOf { requireNotNull(it.sampleSizeBytes).toInt() }
+            // Three independent 1.92 s picture groups inside a 5.76 s provider
+            // parent. Include an AUD before the first slice of each IDR.
+            val group = frames.take(48).mapIndexed { index, frame ->
+                val end = offset + requireNotNull(frame.sampleSizeBytes).toInt()
+                val aud = if (index == 0) byteArrayOf(0,0,0,3,70,1,16) else byteArrayOf()
+                val data = aud + original.copyOfRange(offset,end)
+                offset = end
+                HevcClearCmafFragmentWriter.Sample(data,3600,0,requireNotNull(frame.sampleFlags))
+            }
+            val samples = group + group + group
+            fun parent(index: Int) = prefix + HevcClearCmafFragmentWriter.write(lane + 1L,
+                index + 1L, index * 518400L, samples, false, false)
+            for (index in 0..1) files[base + "s$index.m4s"] = parent(index)
+            for (name in listOf("video.m3u8", "en.m3u8")) {
+                files[base + name] = files.getValue(base + name).decodeToString()
+                    .replace("TARGETDURATION:2", "TARGETDURATION:6")
+                    .replace(Regex("#EXTINF:2(?:[.]0)?,"), "#EXTINF:5.76,").encodeToByteArray()
+            }
+            val bytes = files.getValue(base + "s1.m4s")
+            fun direct(body: ByteArray, duration: Long = 5_760_000L) = HevcClearCmafGridComposer.passThrough(
+                HevcClearCmafGridComposer.Feed(init,listOf(body),"channel-$lane"),true,
+                ArchiveGop.Window(5_760_000L,duration))
+            val output = direct(bytes)
+            assertSame(bytes,output.mediaFragments.single())
+            assertEquals(listOf(5_760_000L,7_680_000L,9_600_000L),output.sourcePieces.map { it.startUs })
+            val folder = System.getenv("GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR")?.let(::File)
+            if (folder != null) File(folder,"source-$lane.mp4").writeBytes(init + bytes)
+            ArchiveFragmentLease(bytes) {}.use { body ->
+                output.sourcePieces.forEachIndexed { index, part ->
+                    val out = ByteArray(part.size)
+                    part.read(body,out,0,0,out.size)
+                    val report = CmafBoxInspector.inspect(out,metadata).fragments.single()
+                    assertEquals(48,report.sampleCount)
+                    assertEquals(lane + 1L,report.trackId)
+                    assertEquals(518400L + index * 172800L,report.baseDecodeTimeTicks)
+                    assertEquals(2,ByteBuffer.wrap(out).getInt(20))
+                    val payload = ByteArrayOutputStream()
+                    group.forEach { payload.write(it.data) }
+                    assertArrayEquals(payload.toByteArray(),out.copyOfRange(out.size - payload.size(),out.size))
+                    if (folder != null) File(folder,"piece-$lane-$index.mp4").writeBytes(init + out)
+                }
+            }
+            assertTrue(direct(bytes,5_759_999L).sourcePieces.isEmpty())
+            val falseSync = bytes.copyOf()
+            ByteBuffer.wrap(falseSync).putInt(prefix.size + 92 + 16 + 8,0x02000000)
+            assertTrue(direct(falseSync).sourcePieces.isEmpty())
+            val auxiliary = ByteBuffer.allocate(20).putInt(20).putInt(0x70726674).array() + bytes
+            assertTrue(direct(auxiliary).sourcePieces.isEmpty())
+        }
+        val net = Network(files)
+        val primary = F1HlsFeedCapture(net.factory)
+        val added = F1HlsFeedCapture(net.factory)
+        try {
+            primary.prepareVod(feeds(1),0,"channel-0",commentary="en").use { root ->
+                added.prepareVod(feeds(2),0,"channel-0",commentary="en").use { grid ->
+                    assertTrue(root.adaptiveTimelineMatches(grid,"channel-0"))
+                    assertTrue(root.hasIndexedGops())
+                    assertEquals(listOf(0L,1_920_000L,3_840_000L),grid.pieces(0).map { it.startUs })
+                    verifyAdaptiveSampleStream(root,grid,internalCut=true)
+                }
+            }
+        } finally { primary.reset(); added.reset() }
+    }
+
     private fun verifyAdaptiveSampleStream(root: HevcArchiveVodSession, expanded: HevcArchiveVodSession,
-        interrupt: String? = null, continued: List<HevcArchiveVodSession> = emptyList()) {
+        interrupt: String? = null, continued: List<HevcArchiveVodSession> = emptyList(),
+        internalCut: Boolean = false) {
         val manifest = requireNotNull(root.preparedStaticManifest())
         val format = manifest.getPeriod(0).adaptationSets.single().representations.single().format
         val selection = androidx.media3.exoplayer.trackselection.FixedTrackSelection(
@@ -1012,6 +1087,54 @@ seg.m4s
             val slots=root.sourceLabels.indices.filterTo(mutableSetOf()) { slot ->
                 root.sourceLabels[slot] == expanded.sourceLabels.getOrNull(slot)
             }
+            if (internalCut) {
+                assertEquals(48,retained)
+                assertEquals(5_760_000L,root.nextSplice(expanded,1000,slots)?.startUs)
+                loadVideo()
+                assertEquals(96,samples.writeIndex)
+                // The second chunk is complete, and the last one is still pending.
+                val pending = androidx.media3.exoplayer.source.chunk.ChunkHolder()
+                source.getNextChunk(info,queue.last().endTimeUs,queue,pending)
+                assertEquals(listOf(1_920_000L,3_840_000L),root.queuedCutsUs)
+                val cut = requireNotNull(root.nextSplice(expanded,1000,slots))
+                assertTrue(cut.internalCut)
+                assertEquals(1_920_000L,cut.startUs)
+                // Reproduce #9. A continuation carries the parent's index,
+                // but cancelling it cannot recreate a consumed first piece.
+                val missed = cut.copy(startUs=0L,internalCut=false)
+                val tail = pending.chunk as ArchiveGopChunk
+                assertTrue(root.localVideoSplice.arm(missed))
+                repeat(60) {
+                    assertFalse(source.shouldCancelLoad(1_000_000L,tail,queue + tail))
+                }
+                assertTrue(root.localVideoSplice.cancelBeforeRead(expanded))
+                assertNull(root.retryQueuedCut(missed,1000,0.5f))
+                assertNull(root.retryQueuedCut(cut,1000,1f))
+                val next = requireNotNull(root.retryQueuedCut(missed,1900,1f))
+                assertEquals(3_840_000L,next.startUs)
+                assertEquals(next,root.retryQueuedCut(cut,1920,1f))
+                assertTrue(root.localVideoSplice.arm(next))
+                assertTrue(source.shouldCancelLoad(1_920_000L,tail,queue + tail))
+                assertFalse(source.shouldCancelLoad(1_920_000L,tail,queue + tail))
+                assertTrue(root.localVideoSplice.cancelBeforeRead(expanded))
+                assertNull(root.retryQueuedCut(missed,3800,1f))
+                assertEquals(cut,root.retryQueuedCut(missed,1000,1f))
+                assertTrue(expanded.hasRetainedHandoffAt(1920L))
+                assertTrue(root.localVideoSplice.arm(cut))
+                assertEquals(1,source.getPreferredQueueSize(1_000_000L,queue))
+                samples.discardUpstreamSamples(retained)
+                queue.removeAt(1)
+                loadVideo()
+                assertEquals(96,samples.writeIndex)
+                assertEquals(expanded.codecFormatId,samples.upstreamFormat?.id)
+                assertEquals(cut.startUs,queue.last().startTimeUs)
+                assertTrue(root.localVideoSplice.submitted(cut.startUs,System.nanoTime()))
+                assertNotNull(root.localVideoSplice.publish(expanded))
+                loadVideo()
+                assertEquals(144,samples.writeIndex)
+                assertEquals(5_760_000L,queue.last().endTimeUs)
+                return
+            }
             val change = requireNotNull(root.nextSplice(expanded,1000,slots))
             // Compare admissible boundaries on the actual two-second fixture.
             // The former minimum of 350 ms of media skipped the next IDR at 0.5x.
@@ -1034,6 +1157,7 @@ seg.m4s
             assertFalse(source.shouldCancelLoad(1_000_000L,tail,pending))
             assertTrue(root.localVideoSplice.arm(change))
             assertTrue(source.shouldCancelLoad(1_000_000L,tail,pending))
+            assertFalse(source.shouldCancelLoad(1_000_000L,tail,pending))
             assertFalse(source.shouldCancelLoad(tail.startTimeUs,tail,pending))
             assertFalse(source.shouldCancelLoad(1_000_000L,tail,listOf(tail)))
             assertFalse(source.shouldCancelLoad(1_000_000L,queue.first(),pending))

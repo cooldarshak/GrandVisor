@@ -76,6 +76,7 @@ internal object HevcClearCmafGridComposer {
         val sourceNalCopyBytesAvoided: Long = 0,
         val rewrittenTailStagingBytesAvoided: Long = 0,
         val reusedSourceHeaders: Int = 0,
+        val sourcePieces: List<ArchiveGop> = emptyList(),
     )
 
     internal data class SourceSample(
@@ -89,7 +90,8 @@ internal object HevcClearCmafGridComposer {
 
     internal data class SourceFragment(
         val baseDecodeTime: Long,
-        val samples: List<SourceSample>
+        val samples: List<SourceSample>,
+        val splittableSequence: Int? = null,
     )
 
     internal data class ParsedFeed(
@@ -106,6 +108,7 @@ internal object HevcClearCmafGridComposer {
         val annexBEquivalentBytes: Int,
         val cmafInspectorNanos: Long,
         val nalInspectorNanos: Long,
+        val syncIdrsVerified: Boolean = false,
     )
 
     /** One-use source proof produced on its own feed worker. It is not an
@@ -138,7 +141,8 @@ internal object HevcClearCmafGridComposer {
             feed.validatedInitialization,feed.mediaFragments.toList(),parseFeed(feed,index))
 
     /** A single clear source needs no stitching. Keep its bytes, after the same protection/syntax checks. */
-    fun passThrough(feed: Feed, transferMediaOwnership: Boolean = false): Output {
+    fun passThrough(feed: Feed, transferMediaOwnership: Boolean = false,
+                    window: ArchiveGop.Window? = null): Output {
         val parsed = parseFeed(feed, 0, retainSpans = false)
         try {
             val sps = parsed.config.sps.single()
@@ -149,7 +153,11 @@ internal object HevcClearCmafGridComposer {
                 if (transferMediaOwnership) feed.mediaFragments.toList() else feed.mediaFragments.map { it.copyOf() },
                 sps.width, sps.height, sps.displayWidth, sps.displayHeight,
                 parsed.fragments.sumOf { it.samples.size }, parsed.fragments.size, emptyList(),
-                sourceNalCopyBytesAvoided = parsed.validatedNalBytes)
+                sourceNalCopyBytesAvoided = parsed.validatedNalBytes,
+                sourcePieces = if (window != null && feed.mediaFragments.size == 1 && parsed.syncIdrsVerified)
+                    parsed.fragments.single().splittableSequence?.let {
+                        ArchiveGop.fromSource(parsed, window, it)
+                    }.orEmpty() else emptyList())
         } finally {
             releaseNalSpans(parsed)
         }
@@ -401,6 +409,7 @@ internal object HevcClearCmafGridComposer {
         val nalUnits = ArrayList<HevcBitstream.NalSpan>()
         val verifiedSliceHeaders = java.util.IdentityHashMap<HevcBitstream.NalSpan, HevcSliceHeaderParser.SliceHeader>()
         var firstVclType: Int? = null
+        var syncIdrsVerified = !retainSpans
         var validatedNalBytes = 0L
         var borrowedVclBytes = 0L
         var validatedAnnexBBytes = 0L
@@ -449,6 +458,9 @@ internal object HevcClearCmafGridComposer {
                         sampleLength = sample.length,
                         retainNalUnits = false
                     )
+                    if (syncIdrsVerified && (sample.flags and 0x10000L) == 0L &&
+                        (!accessUnit.isIdrPicture || accessUnit.slices.any { it.header.nalUnitType !in 19..20 }))
+                        syncIdrsVerified = false
                     var slice = 0
                     accessUnit.nalUnitRanges.forEachIndexed { nalIndex, nal ->
                         val verified = accessUnit.slices.getOrNull(slice)?.takeIf { it.nalIndex == nalIndex }
@@ -468,7 +480,8 @@ internal object HevcClearCmafGridComposer {
             return ParsedFeed(track, config, rawParameterSets, fragments, metadata,
                 nalUnits, verifiedSliceHeaders, firstVclType, validatedNalBytes, borrowedVclBytes, annexBEquivalentBytes,
                 cmafInspectorNanos = cmafInspectorNanos.coerceAtLeast(0L),
-                nalInspectorNanos = (System.nanoTime() - nalInspectStarted).coerceAtLeast(0L))
+                nalInspectorNanos = (System.nanoTime() - nalInspectStarted).coerceAtLeast(0L),
+                syncIdrsVerified = syncIdrsVerified)
         } catch (error: Throwable) {
             nalUnits.clear()
             throw error
@@ -552,7 +565,8 @@ internal object HevcClearCmafGridComposer {
         require(top.filter { it.type !in setOf("styp", "sidx", "emsg", "prft", "free") }.map { it.type } == listOf("moof", "mdat")) {
             "Expected one moof followed by one mdat with optional CMAF metadata boxes"
         }
-        val traf = boxes(bytes, moof.payloadStart, moof.end).singleOrNull { it.type == "traf" }
+        val moofChildren = boxes(bytes, moof.payloadStart, moof.end)
+        val traf = moofChildren.singleOrNull { it.type == "traf" }
             ?: error("Expected exactly one traf")
         val children = boxes(bytes, traf.payloadStart, traf.end)
         require(children.none { it.type in ENCRYPTION_BOXES }) {
@@ -638,7 +652,14 @@ internal object HevcClearCmafGridComposer {
         }
         require(!t.hasRemaining()) { "Unexpected trailing trun bytes" }
         require(cursor == mdat.end.toLong()) { "Sample sizes do not exactly cover the mdat payload" }
-        return SourceFragment(baseDecodeTime, samples)
+        // Do not discard events, clock references or unfamiliar metadata. A
+        // canonical fragment can only replace the known boxes checked above.
+        val mfhd = moofChildren.singleOrNull { it.type == "mfhd" }
+        val sequence = if (mfhd != null && mfhd.end - mfhd.payloadStart == 8 &&
+            moofChildren.size == 2 && children.size == 3 && top.last() == mdat &&
+            top.none { it.type == "emsg" || it.type == "prft" } &&
+            ByteBuffer.wrap(bytes).getInt(mfhd.payloadStart) == 0) ByteBuffer.wrap(bytes).getInt(mfhd.payloadStart + 4) else null
+        return SourceFragment(baseDecodeTime, samples, sequence)
     }
 
     private data class Box(val type: String, val start: Int, val payloadStart: Int, val end: Int)
