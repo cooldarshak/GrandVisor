@@ -136,14 +136,24 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 val continuation = (queue.lastOrNull() as? ArchiveGopChunk)?.takeUnless { it.part.last }?.endTimeUs
                 val index = queue.lastOrNull()?.nextChunkIndex ?: graph.segmentAt(loadUs).toLong()
                 if (index in 0L until graph.segmentCount.toLong()) {
-                    val candidate = graph.localVideoSplice.claimBoundary(index.toInt(), continuation)
+                    val indexedHead = (queue.firstOrNull() as? ArchiveGopChunk)
+                        ?.takeIf { it.isLoadCompleted }?.startTimeUs
+                    val candidate = graph.localVideoSplice.claimBoundary(index.toInt(), continuation, indexedHead)
                     if (candidate != null) {
                         val replacement = chunks(candidate)
                         current.release()
                         probedIndex = -1L
                         if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                             "CAMERA_QUEUE_CLAIM group=$index internalUs=$continuation")
-                        if (active !== candidate) active.retireVideoPrefetch()
+                        if (active !== candidate) {
+                            active.retireVideoPrefetch()
+                            // Optional cache bookkeeping must never abort a claimed reader.
+                            try { active.retainRemovedInputs(candidate,index.toInt()) }
+                            catch (failure: Exception) {
+                                android.util.Log.w("GrandVisorSingleDecoder",
+                                    "CAMERA_RETAIN_SKIPPED reason=${failure.javaClass.simpleName}")
+                            }
+                        }
                         active = candidate
                         current = replacement
                     }
@@ -195,6 +205,7 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
 
             override fun release() {
                 graph.queuedCutsUs = emptyList()
+                graph.localVideoSplice.invalidateQueueEvidence()
                 current.release()
             }
         }

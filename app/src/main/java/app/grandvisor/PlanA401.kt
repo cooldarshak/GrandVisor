@@ -184,6 +184,7 @@ internal object PlanA401 {
             .put("cameraQueue",trace.opt("cameraQueue") ?: JSONObject.NULL)
             .put("firstMovingFrameByFeed",trace.opt("firstMovingFrameByFeed") ?: JSONObject.NULL)
         trace.optJSONObject("cameraQueue")?.let { queue ->
+            A4SwitchPhases.report(timing,queue,(start-handler)/1e6)?.let { row.put("switchPhases",it) }
             val pts=queue.optLong("submittedPtsUs",-1)
             val position=trace.optLong("selectionPositionMs",-1)
             if (pts>=0 && position>=0) row.put("submittedLeadAtTapMs",pts/1000.0-position)

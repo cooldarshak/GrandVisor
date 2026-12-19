@@ -476,14 +476,24 @@ internal class TowerSpriteCache(private val density: Density, private val direct
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val widthCache = TowerTextWidthCache()
     private val textCache = TowerVisibleTextCache(showPitInLast=showPitInLast)
-    private var stripeSize = 0 to 0
+    private var stripeWidth = 0
+    private var stripeHeight = 0
+    // Only the common single-slice case is retained. Cache by display slot,
+    // so a driver changing position does not move the stripe with the car.
+    private val stripes = arrayOfNulls<OverlaySpritePlacement>(32)
     private val stripeAssets = mutableMapOf<Pair<Int, Int>, OverlaySpriteAsset>()
 
     private fun appendStripe(out: MutableList<OverlaySpritePlacement>, width: Int, height: Int, top: Int, slot: Int) {
-        val size = width to height
-        if (stripeSize != size) {
-            stripeSize = size
+        if (stripeWidth!=width || stripeHeight!=height) {
+            stripeWidth=width
+            stripeHeight=height
             stripeAssets.clear()
+            stripes.fill(null)
+        }
+        val single=slot in stripes.indices && width<=1024
+        if (single) stripes[slot]?.takeIf { it.y==top.toFloat() }?.let {
+            out.add(it)
+            return
         }
         val parity = slot % 2
         var left = 0
@@ -495,7 +505,9 @@ internal class TowerSpriteCache(private val density: Density, private val direct
             }
             // Native and legacy renderers can treat a stripe as a translated
             // shared asset during scrolling, just like the row text.
-            out += OverlaySpritePlacement(asset, left.toFloat(), top.toFloat())
+            val placement=OverlaySpritePlacement(asset, left.toFloat(), top.toFloat())
+            if (single) stripes[slot]=placement
+            out += placement
             left += slice
         }
     }

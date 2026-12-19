@@ -96,7 +96,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
             .put("pieceCount",starts.size).put("pieceStartsUs",JSONArray(starts.take(16))))
     }
 
-    fun armed(group: Int, cutUs: Long, internal: Boolean, positionMs: Long, speed: Float, queued: List<Long>) {
+    fun armed(group: Int, cutUs: Long, internal: Boolean, positionMs: Long, speed: Float, queued: List<Long>, pinnedIdr:Boolean=false) {
         val item = JSONObject().put("group",group).put("cutUs",cutUs).put("internal",internal)
             .put("atMs",elapsedMs()).put("positionMs",positionMs)
             .put("queuedCutCount",queued.size)
@@ -106,7 +106,8 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
             item.put("expectedWaitMs",wait).put("armedBoundaryBeyond500ms",wait>500.0)
             // Earlier queued cuts are hints only. They might not be IDRs
             // in the incoming media or might already have reached the codec.
-            val lead=app.grandvisor.tiled.ArchiveCameraChange.queueLeadUs(speed)
+            val lead=app.grandvisor.tiled.ArchiveCameraChange.indexedLeadUs(speed,pinnedIdr && internal)
+            item.put("pinnedIdr",pinnedIdr).put("queueLeadUs",lead)
             val earlier=queued.filter { it < cutUs && (it-lead)/1000.0 > positionMs }
             item.put("earlierQueuedCandidates",earlier.size).put("firstEarlierQueuedUs",earlier.minOrNull())
         }

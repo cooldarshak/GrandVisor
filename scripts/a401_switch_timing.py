@@ -1,5 +1,7 @@
 """Offline A4-01 timing audit. Read local summaries or a device ZIP without extraction."""
 import argparse
+from bisect import bisect_left
+from datetime import datetime
 import json
 import math
 from pathlib import Path
@@ -21,11 +23,42 @@ def summaries(path):
                 yield json.loads(archive.read(entry))
 
 
+def queue_ownership_windows(events, counts):
+    """Temporal context only. A SurfaceTexture log ID is not a Java surface ID."""
+    terminal = {}
+    warnings = []
+    for line, repeats in events.items():
+        is_terminal = "SCENE_TERMINAL_DETACH " in line or "SCENE_TERMINAL_RELEASE " in line
+        if not is_terminal and not ("BufferQueueProducer:" in line and
+                ("detachBuffer: slot" in line or "cancelBuffer: slot" in line)):
+            continue
+        try:
+            day, clock, pid = line.split(None, 3)[:3]
+            when = datetime.strptime("2000 " + day + " " + clock, "%Y %m-%d %H:%M:%S.%f")
+        except ValueError:
+            counts["ownershipUnknownTime"] += repeats
+            continue
+        if is_terminal:
+            terminal.setdefault(pid, []).append(when)
+        else:
+            warnings.append((pid, when, repeats))
+    for times in terminal.values():
+        times.sort()
+    for pid, when, repeats in warnings:
+        times = terminal.get(pid, [])
+        if not times:
+            counts["ownershipNoTerminalReceipt"] += repeats
+            continue
+        i = bisect_left(times, when)
+        near = any(abs((when - t).total_seconds()) <= .25 for t in times[max(i-1, 0):i+1])
+        counts["ownershipNearTerminal250ms" if near else "ownershipOutsideTerminal250ms"] += repeats
+
+
 def runtime_evidence(path):
     """Count direct logcat records once across overlapping exports in one ZIP."""
     events = Counter()
     pattern = re.compile(r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+ +\d+ +\d+ [A-Z] "
-                         r"(BufferQueueProducer|GrandVisorSingleDecoder|PitwallPlayback|PitwallFrames|PitwallPlanT|LegacyMessageQueue): ")
+                         r"(BufferQueueProducer|GrandVisorSingleDecoder|PitwallPlayback|PitwallFrames|PitwallPlanT|LegacyMessageQueue|Choreographer|app\.grandvisor): ")
     with zipfile.ZipFile(path) as archive:
         for entry in archive.infolist():
             if not entry.filename.endswith(".log.txt"):
@@ -78,6 +111,9 @@ def runtime_evidence(path):
                     if match and any(marker in line for marker in (
                         "BufferQueueProducer:", "SCENE_CODEC_INPUT_ATTACH ", "SCENE_CODEC_INPUT_DETACH ", "CAMERA_TRANSFER ",
                         "PICKER_WARM ", "CAMERA_CACHE_TIER ", "SCENE_TERMINAL_DETACH",
+                        "Choreographer: Skipped ", " GC freed ", "Long monitor contention with owner PitwallLogFlush ",
+                        "CAMERA_CLEANUP ", "CAMERA_RETAIN_INPUTS ", "CAMERA_RETAIN_SKIPPED ",
+                        "CAMERA_SEEK_REBUILD ", "SCENE_TERMINAL_RELEASE ", "ARCHIVE_SPLICE_RETIRE_FAILED ",
                         "PICKER_ADMISSION ", "CAMERA_UNDO_YIELD ", "PICKER_PARENT_CONSUMED ",
                         "CAMERA_PROJECTION_DECLINED ", "CAMERA_HOST_RETAINED ", "CAMERA_SEEK_REUSE ",
                         "CAMERA_LOCAL_INDEX ", "ARCHIVE_VOD_FETCH_DETAIL ", "CAMERA_METADATA_PLAN ", "A2_MEDIA_REQUEST ",
@@ -88,6 +124,7 @@ def runtime_evidence(path):
                         part[line] += 1
             events |= part
     counts = Counter()
+    queue_ownership_windows(events, counts)
     transfer_ms = {}
     for line in events.elements():
         fields = dict(re.findall(r"(\w+)=([\w.-]+)", line))
@@ -116,6 +153,37 @@ def runtime_evidence(path):
             counts["pickerParent_" + fields.get("role", "UNKNOWN")] += 1
         elif "CAMERA_CACHE_TIER " in line:
             counts["cacheTierBytes_"+fields.get("bytes","unknown")]+=1
+        elif "Choreographer: Skipped " in line:
+            skipped = re.search(r"Skipped (\d+) frames", line)
+            if skipped:
+                counts["choreographerSkipped"] += int(skipped[1])
+        elif " GC freed " in line:
+            counts["gcReports"] += 1
+            parts = re.search(r"paused ([\d.,a-z ]+?) total ",line)
+            if parts:
+                for duration, unit in re.findall(r"(\d+(?:\.\d+)?)(ms|us|s)", parts[1]):
+                    transfer_ms.setdefault("gcPause", []).append(float(duration)*{"us":.001,"ms":1,"s":1000}[unit])
+        elif "Long monitor contention with owner PitwallLogFlush " in line:
+            counts["logFlushContention"] += 1
+        elif "CAMERA_CLEANUP " in line:
+            lane = "cleanupOffThread" if fields.get("background") == "true" else "cleanupInline"
+            counts[lane] += 1
+            for key in ("workUs", "queuedUs"):
+                if key in fields:
+                    transfer_ms.setdefault(lane+"_"+key, []).append(int(fields[key])/1000)
+        elif "CAMERA_RETAIN_INPUTS " in line:
+            counts["undoKeys"] += int(fields.get("keys", 0))
+            counts["undoProtected"] += int(fields.get("retained", 0))
+        elif "CAMERA_RETAIN_SKIPPED " in line:
+            counts["undoProtectionError"] += 1
+        elif "ARCHIVE_SPLICE_RETIRE_FAILED " in line:
+            counts["cleanupError"] += 1
+        elif "SCENE_TERMINAL_RELEASE " in line:
+            counts["terminalRelease"] += 1
+            if "elapsedUs" in fields:
+                transfer_ms.setdefault("terminalRelease", []).append(int(fields["elapsedUs"])/1000)
+        elif "CAMERA_SEEK_REBUILD " in line:
+            counts["seekRebuilt"] += 1
         elif "SCENE_TERMINAL_DETACH" in line:
             counts["terminalDetachFailed" if "DETACH_FAILED" in line else "terminalDetach"]+=1
         elif "CAMERA_PROJECTION_DECLINED " in line:
@@ -127,7 +195,11 @@ def runtime_evidence(path):
         elif "BufferQueueProducer:" in line:
             for marker in ("dequeueBuffer: waitForFreeSlot", "detachBuffer: slot", "cancelBuffer: slot"):
                 if marker in line:
-                    counts[marker.split(":")[0]] += int(fields["repeats"]) if line.startswith("BUFFER_QUEUE_TIMEOUT ") else 1
+                    occurrences = int(fields["repeats"]) if line.startswith("BUFFER_QUEUE_TIMEOUT ") else 1
+                    counts[marker.split(":")[0]] += occurrences
+                    if marker.startswith("dequeueBuffer") and (fields.get("kind") == "NONBLOCKING_REFUSAL"
+                            or re.search(r"mDequeueTimeout:\s*0\b", line)):
+                        counts["nonblockingDequeues"] += occurrences
         elif "ARCHIVE_VOD_FETCH_DETAIL " in line:
             budget = int(fields.get("sourceReuseBudget", "0"))
             counts[f"groupsAt{budget//1048576}MiB"] += 1
@@ -140,7 +212,8 @@ def runtime_evidence(path):
                     counts[f"workers_{start}_to_{end}"] += 1
             counts["joinedReads"] += int(fields.get("sourceJoinedReads", "0"))
             # Cumulative within an owner. Never sum recurring snapshots.
-            for name in ("residentBytes","promotedBytes","peakBytes","promotions","deferredGroups"):
+            for name in ("residentBytes","promotedBytes","peakBytes","promotions","deferredGroups",
+                         "undoHits","reclaimedPlayedBytes","fullDeferrals"):
                 if name in fields:
                     counts["max_"+name] = max(counts["max_"+name], int(fields[name]))
         elif "CAMERA_STORE_DECLINED " in line:
@@ -198,6 +271,11 @@ def runtime_evidence(path):
                     transfer_ms.setdefault("surface_"+key[:-2],[]).append(int(fields[key])/1000)
         elif "SCENE_CODEC_RELEASE " in line:
             counts["lateReleaseCallbacks"] += int(fields.get("callbacksAfterReleaseTime", "0"))
+            for key in ("mediaBacksteps", "plannedBacksteps", "lateOverFrame"):
+                if key in fields:
+                    counts[key] += int(fields[key])
+            if "maxLateNs" in fields:
+                counts["maxLateNs"] = max(counts["maxLateNs"], int(fields["maxLateNs"]))
         elif "phase=REBUFFER " in line:
             counts["rebuffer"] += 1
             counts["rebufferMs"] += int(fields.get("durationMs", "0"))
@@ -223,6 +301,65 @@ def next_cut_ms(position_ms, cadence_ms, lead_ms):
     if position_ms < 0 or cadence_ms <= 0 or lead_ms < 0:
         raise ValueError("Invalid replay position, cadence or lead")
     return ((position_ms + lead_ms) // cadence_ms + 1) * cadence_ms - position_ms
+
+
+def paired_indexed_waits(row):
+    """Hold observed preparation and clock constant. Vary only queue lead.
+    This is an opportunity estimate. The recording cannot prove unread samples.
+    """
+    timing = row.get("switchTiming") or {}
+    if timing.get("dropped") or (timing.get("atIntent") or {}).get("playbackSpeed") != 1:
+        return None
+    arms = timing.get("arms") or []
+    if not arms or not arms[-1].get("internal"):
+        return None
+    arm = arms[-1]
+    starts = [g for g in timing.get("groups", []) if g.get("group") == arm.get("group")]
+    if len(starts) != 1 or not isinstance(arm.get("positionMs"), (int, float)):
+        return None
+    pieces = starts[0].get("pieceStartsUs", [])
+    queued = set(arm.get("queuedCutsUs", []))
+    common = sorted(queued.intersection(pieces[1:]))
+    if arm.get("cutUs") not in common:
+        return None
+    waits = [start/1000-arm["positionMs"] for start in common]
+    def first(lead):
+        return next((wait for wait in waits if wait > lead), None)
+    return first(350), first(225)
+
+
+def client_phases(row):
+    """Reconstruct comparable pre-arm occupancy from historical captures."""
+    timing = row.get("switchTiming") or {}
+    queue = row.get("cameraQueue") or {}
+    arms = timing.get("arms") or []
+    if timing.get("dropped") != 0 or not arms or arms[-1].get("group") != queue.get("group"):
+        return None
+    marks = [queue.get(k) for k in ("armedFromTapNs", "claimFromTapNs", "openedFromTapNs", "submittedFromTapNs")]
+    if any(not isinstance(v, int) or v < 0 for v in marks) or marks != sorted(marks):
+        return None
+    arm, claim, opened, callback = [v / 1e6 for v in marks]
+    intervals = []
+    for read in timing.get("reads", []):
+        if read.get("source") in ("CACHE", "JOINED"):
+            continue
+        start, end = read.get("beginMs"), read.get("endMs")
+        if not all(isinstance(v,(float,int)) and math.isfinite(v) for v in (start,end)) or not 0 <= start <= end:
+            return None
+        if start < arm:
+            intervals.append((start,min(arm,end)))
+    occupied = through = 0
+    for start,end in sorted(intervals):
+        occupied += max(0,end-max(through,start))
+        through = max(through,end)
+    result = dict(readUnionMs=occupied, otherPreArmMs=max(0, arm-occupied), armToClaimMs=claim-arm,
+                  claimToOpenMs=opened-claim, openToCallbackMs=callback-opened)
+    wait = arms[-1].get("expectedWaitMs")
+    if isinstance(wait, (float, int)) and math.isfinite(wait) and wait >= 0:
+        # A codec can queue the picture before its planned display time.
+        # Keep the sign. This residual includes clock estimation and playback stalls.
+        result.update(scheduledAtArmMs=wait, callbackMinusScheduleMs=callback-arm-wait)
+    return result
 
 
 def earlier_pieces(row, lead_ms=350):
@@ -390,6 +527,19 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
         if isinstance(r.get("selectionPositionMs"),(float,int)) and isinstance(r["cameraQueue"].get("submittedPtsUs"),int)))
     print("Handler to arm", stats(r.get("handlerToArmMs") for r in changes))
     print("Arm to callback", stats(r.get("armToCodecCallbackMs") for r in changes))
+    phases = [phase for row in changes if (phase := client_phases(row))]
+    if phases:
+        for name in dict.fromkeys(k for phase in phases for k in phase):
+            print("Client phase", name, stats(p.get(name) for p in phases))
+        offsets = [p["callbackMinusScheduleMs"] for p in phases if "callbackMinusScheduleMs" in p]
+        if offsets:
+            print("Codec callback later than estimated cut", sum(ms > 0 for ms in offsets), "of", len(offsets),
+                  "(includes clock drift and stalls)")
+    pairs = [pair for row in changes if (pair := paired_indexed_waits(row))]
+    if pairs:
+        print("Model only, 350 vs 225 ms on matched indexed starts",len(pairs),"pairs,",
+              sum(a is not None and b is not None and a>b for a,b in pairs),"earlier,",
+              sum(a is None and b is not None for a,b in pairs),"only within shorter lead")
     timing = [r["switchTiming"] for r in rows if r.get("switchTiming")]
     print("Rows with client read instrumentation", len(timing), "dropped events",
           sum(t.get("dropped", 0) for t in timing))

@@ -1,6 +1,6 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 remains open.** Both candidate #23 runs stopped while re-adding an onboard. The changes below address that interruption and redundant playlist reads. Media3 remains the playback owner. Physical acceptance still requires moving pictures, uninterrupted sound and measured input latency.
+**A4-01 device acceptance is pending.** Both candidate #24 runs reached the end. All 20 removals met the layout deadline. Only one of 16 additions met its deadline. The changes below address the nine follow-up items. Media3 owns playback, and the original thresholds still apply.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
@@ -24,6 +24,35 @@ Ship the first focused change against real picker, per-tile, map and TV actions 
 For a cold single add, propose the same 1.5 s goal as a cold replacement. Classify **before** activation by exact authorized media availability, clock alignment, usable boundary and readiness. Always report all-action latency and the fraction prepared. A hit acquired during the action does not make it prepared. Report p50, p95, worst, failures, interruptions, rejected and superseded counts. Do not drop failures from the outcome denominator. Under 20 independent observations per class gives exploratory p95 only. Generate repeats automatically on controlled fixtures. Compare F1 TV only if measured on the same device, race, network, speed and equivalent action, with external observation. No parity claim based on appearance.
 
 ### A4-01 implementation and S22 Ultra regression · open
+
+#### Candidate #24 investigation and implementation
+
+Source `760c3f5`, captures `916450407` and `916565371`. Run `python3 scripts/a401_switch_timing.py Benchmark.zip` on an exported ZIP. Results cover the recorded scripted input path. They cannot establish panel presentation or audible continuity.
+
+| Outcome | Recorded | Median | Worst |
+|---|---:|---:|---:|
+| Remove to submitted layout | 20 | 34.5 ms | 97.0 ms |
+| Add to motion | 16 | 3,190.2 ms | 5,721.4 ms |
+| Replace to motion | 2 | 3,772.0 ms | 3,773.7 ms |
+| Re-add to motion | 2 | 2,822.8 ms | 2,835.8 ms |
+
+The two runs recorded 40 of 40 actions and met 21 deadlines. Neither passed the full audit. Of ten returns to one feed, eight timed observations missed 650 ms and two were unresolved. Keep the single-source result separate from the visible layout change. Preserve rapid-edit supersessions.
+
+**Where time went.** Across 20 switches, median overlapping read time counted once before arming was 1,295 ms. Other time before arming was 464 ms. Median arm to queue claim was 11.8 ms, claim to open 7 ms and open to codec callback 1,673 ms. Medians are independent. The selected picture was due a median 1,757 ms after arming. Nineteen callbacks arrived before that estimate. Run 916450407 trace 17 was 769 ms later, coinciding with skipped UI frames and garbage collection. Neither the callback interval nor the residual isolates raw decoding cost.
+
+| Item | Implementation and evidence to check on the next candidate |
+|---|---|
+| 1. Earlier picture | Allow a 225 ms lead only at 1× with a pinned parent and matching indexed independent picture in both streams. Keep the standard 350 ms margin otherwise and retain Media3's unread-tail check. The fixed-clock comparison found one earlier opportunity in 16 matching cases, at 243 ms instead of 2,163 ms in group 274. This models availability. Confirm actual use through the arm and queue receipts. |
+| 2. Re-add | At queue claim, prefer already authorized compressed inputs for the removed cameras in the current and following groups for at most eight seconds. Preserve expiry, network ownership, pressure and hard limits. Compare protected keys with undo hits and motion latency. |
+| 3. Preparation | Reuse an unambiguous initialization read, overlap the exact new rendition with master discovery, resample available workers between batches and yield speculative work to playback and edits. Median camera read time was 411 ms alone and 797 ms with other reads at open. This is an association. Inspect actual overlapping windows and missed reads. |
+| 4. Capacity | #24 reported 171 source hits and stored 253 of 253 foreground writes. Background writes saw 291 byte-limit refusals. No group used 64 MiB. On wide layouts with recent capacity misses, allow 64 MiB if the incremental cost leaves 288 MiB of heap and system headroom is at least 2 GiB. Existing pressure checks still apply. Preserve rewind history, reclaim eligible older bytes and skip distant speculation without space. Compare tier residency, reclaims, hits and deferrals. |
+| 5. Retirement | Keep visible removal immediate. Protect the single-source preparation window from optional downloads. After publication and the last owner release, allow one retired video graph to finish cleanup off the UI thread. Measure work and queue time. No additional player or decoder is created. |
+| 6. Backward seek | Both backward jumps reinstalled the source and repeated programme playlist work, with 1,490 and 1,451 ms rebuffer episodes. Preserve audio and captions when the queue is clean or the exact seek predates the verified queue head. Reset the video timestamp floor together with its mapping. Rebuild on insufficient evidence. Check reuse, buffer time, actual sound and sync. |
+| 7. Surface ownership | All 212 detach/cancel warnings occurred within 250 ms of a terminal detach in the same process. All 660 dequeue refusals had zero timeout. These are distinct observations. Release an eligible terminal codec with its consumer attached, without an intermediate surface swap. Distinguish lateness relative to scheduled time from a regressing media timestamp or a callback after teardown. Track terminal and unrelated warnings separately. |
+| 8. Rendering | 4,589 of 14,980 recorded player frames were slow, including one 736 ms frame. Reuse GL timing storage, avoid redundant output configuration, reuse timing-tower stripe placements and keep the live sample clock independent of sprite construction. Compare frame tails, GC pauses, missed reports, map motion and tower updates. |
+| 9. Measurement | Record the read union, other preparation, queue, load, scheduled wait and signed callback residual. Reject invalid clock order or lost samples. Exercise isolated delays and real Media3 queues in CI with generated HEVC inputs. Keep the readiness, motion and continuity checks independent of this timing model. |
+
+Use identical replay, speed, quality and camera order for comparison. Report network and memory conditions, cache state before activation, route and sample counts. Keep F1 Live and driver onboards for the scripted camera actions. Validate manual, remote, motion and sound separately. Any timing miss remains a miss.
 
 #### Candidate #23 investigation and follow-up
 

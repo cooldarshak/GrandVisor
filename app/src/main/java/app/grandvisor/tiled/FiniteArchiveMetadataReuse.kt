@@ -116,7 +116,8 @@ internal class FiniteArchiveMetadataReuse(
     private val playlists=LinkedHashMap<PlaylistKey,PlaylistEntry>(16,.75f,true)
     private val inits=LinkedHashMap<InitKey,InitEntry>(8,.75f,true)
     private data class FragmentEntry(val bytes:ByteArray,val expires:Long,
-                                     val warmReceipt:WarmReceipt? = null,val networkScope:Any? = null, var optional:Boolean=false)
+                                     val warmReceipt:WarmReceipt? = null,val networkScope:Any? = null, var optional:Boolean=false,
+                                     var undoUntil:Long = 0L)
     private val fragments=LinkedHashMap<FragmentKey,FragmentEntry>(8,.75f,true)
     /** One retained backing per eligible clear metadata payload. The
      * platform parser still consumes a bounded copy; the cache does not
@@ -382,8 +383,16 @@ internal class FiniteArchiveMetadataReuse(
             app.grandvisor.MediaMemoryAccounting.Kind.CLEAR_SOURCE,fragmentBytes)
     }
     private var lastDemandBudget=0L
+    private var capacityMissMs: Long? = null
+    private var undoHits = 0L
+    private var playedReclaimed = 0L
+    private var fullDeferrals = 0L
     private fun clearFragmentsLocked(){
         lastDemandBudget=0L
+        capacityMissMs=null
+        undoHits=0L
+        playedReclaimed=0L
+        fullDeferrals=0L
         peakBytes=0L
         promotedBytes=0L
         promotedCount=0L
@@ -466,6 +475,28 @@ internal class FiniteArchiveMetadataReuse(
         fun retainedBytes() = synchronized(owner) {
             if (epoch==owner.generation && owner.mediaAllowed) owner.fragmentBytes else 0L
         }
+        fun recentlyFull():Boolean = synchronized(owner) {
+            epoch == owner.generation && owner.mediaAllowed &&
+                owner.capacityMissMs?.let { owner.nowMs()-it in 0L..8_000L } == true
+        }
+
+        // Protect just the removed inputs at the claim and the next parent.
+        // No pin on the decoder, no duplicate arrays and no change to freshness.
+        fun retainForUndo(keys:List<FragmentKey>, network:Any):Int = synchronized(owner) {
+            with(owner) {
+                if (epoch!=generation || !mediaAllowed || !replaySnapshots) return 0
+                val now = nowMs()
+                var retained = 0
+                for (key in keys.take(16)) {
+                    val entry = fragments.entries.firstOrNull { it.key==key }?.value ?: continue
+                    if (entry.expires<=now || entry.warmReceipt!=null || entry.networkScope!=network) continue
+                    entry.undoUntil=minOf(now+8_000L,entry.expires)
+                    retained++
+                }
+                retained
+            }
+        }
+
         fun withWarmReceipt(): Pair<Scope, WarmReceipt> {
             val receipt = WarmReceipt(owner, epoch)
             return Scope(owner, epoch, warmReceipt = receipt) to receipt
@@ -517,7 +548,8 @@ internal class FiniteArchiveMetadataReuse(
         fun sourceStats() = synchronized(owner) {
             with(owner) {
                 "cacheEpoch=$mediaEpoch residentBytes=$fragmentBytes peakBytes=$peakBytes residentEntries=${fragments.size} " +
-                    "promotedBytes=$promotedBytes promotions=$promotedCount deferredGroups=$deferredGroups"
+                    "promotedBytes=$promotedBytes promotions=$promotedCount deferredGroups=$deferredGroups " +
+                    "undoHits=$undoHits reclaimedPlayedBytes=$playedReclaimed fullDeferrals=$fullDeferrals"
             }
         }
         // Skip known duplicates and oversized ranges before issuing a picker
@@ -529,7 +561,7 @@ internal class FiniteArchiveMetadataReuse(
                 val cap=maxOf(lastDemandBudget,limit).coerceAtMost(MAX_FRAGMENT_BYTES)
                 val prior=fragments.entries.firstOrNull { it.key==key }?.value
                 val estimate=key.length.coerceAtLeast(1L)
-                val reclaimable=fragments.values.filter { it.optional && it.warmReceipt==null }
+                val reclaimable=fragments.values.filter { it.optional && it.warmReceipt==null && it.undoUntil<=nowMs() }
                 val fits=(prior==null || prior.warmReceipt!=null) &&
                     (prior!=null || fragments.size-reclaimable.size<entryLimit(cap)) && estimate<=limit &&
                     fragmentBytes-(prior?.bytes?.size?:0)-reclaimable.sumOf { it.bytes.size.toLong() }+estimate<=cap
@@ -544,7 +576,11 @@ internal class FiniteArchiveMetadataReuse(
                 if (!replaySnapshots || lastDemandBudget<=0 || estimate<=0) return true
                 prune()
                 val fits=estimate<=lastDemandBudget-fragmentBytes && fragments.size<entryLimit(lastDemandBudget)
-                if (!fits) deferredGroups++
+                if (!fits) {
+                    deferredGroups++
+                    fullDeferrals++
+                    capacityMissMs=nowMs()
+                }
                 fits
             }
         }
@@ -758,11 +794,7 @@ internal class FiniteArchiveMetadataReuse(
             // Trim background data before foreground and checked-picker
             // entries when a smaller graph requests a lower cache tier.
             evictOptional(cap, Int.MAX_VALUE, key)
-            val iterator=fragments.entries.iterator()
-            while(fragmentBytes>cap&&iterator.hasNext()){
-                val value=iterator.next().value
-                fragmentBytes-=value.bytes.size;value.bytes.fill(0);iterator.remove()
-            }
+            evictDemand(cap, Int.MAX_VALUE, key)
             accountFragments()
         }
         val entry = fragments[key]?.takeIf {
@@ -779,6 +811,10 @@ internal class FiniteArchiveMetadataReuse(
         }
         // A lookahead read of another lookahead must not pin it as
         // foreground data once its group is behind the live playhead.
+        if (!optional && entry != null && entry.undoUntil > nowMs()) {
+            undoHits++
+            entry.undoUntil=0L
+        }
         if (!optional && entry?.optional == true) {
             promotedBytes+=entry.bytes.size
             promotedCount++
@@ -793,10 +829,26 @@ internal class FiniteArchiveMetadataReuse(
         val iterator=fragments.entries.iterator()
         while ((fragmentBytes > room || fragments.size >= slots) && iterator.hasNext()) {
             val (key,entry)=iterator.next()
-            if (key==keep || !entry.optional || entry.warmReceipt!=null) continue
+            if (key==keep || !entry.optional || entry.warmReceipt!=null || entry.undoUntil>nowMs()) continue
             fragmentBytes-=entry.bytes.size
             iterator.remove()
             entry.bytes.fill(0)
+        }
+    }
+
+    // Drop the undo preference before exceeding a hard byte or entry cap.
+    private fun evictDemand(room:Long, slots:Int, keep:FragmentKey) {
+        val now=nowMs()
+        for (pass in 0..2) {
+            if (fragmentBytes<=room && fragments.size<slots) return
+            val it=fragments.entries.iterator()
+            while ((fragmentBytes>room || fragments.size>=slots) && it.hasNext()) {
+                val (key,entry)=it.next()
+                if (pass<2 && key==keep || pass==0 && entry.undoUntil>now) continue
+                fragmentBytes-=entry.bytes.size
+                entry.bytes.fill(0)
+                it.remove()
+            }
         }
     }
 
@@ -820,7 +872,7 @@ internal class FiniteArchiveMetadataReuse(
             if(prior!=null && (optional || prior.warmReceipt==null))return reject("DUPLICATE")
             if (warmReceipt != null && (fragmentBytes+bytes.size>cap || fragments.size>=slots)) {
                 val victims=fragments.entries.filter { (_,entry) ->
-                    entry.optional && entry.warmReceipt==null && entry.networkScope==networkScope
+                    entry.optional && entry.undoUntil<=nowMs() && entry.warmReceipt==null && entry.networkScope==networkScope
                 }.sortedByDescending { it.key.startUs }.map { it.key to it.value.bytes.size }
                 val needed=fragmentBytes-(prior?.bytes?.size?:0)+bytes.size-cap
                 if (victims.sumOf { it.second.toLong() } >= needed &&
@@ -843,15 +895,23 @@ internal class FiniteArchiveMetadataReuse(
                 val it=fragments.entries.iterator()
                 while(it.hasNext() && (fragmentBytes+bytes.size>cap || fragments.size>=slots)){
                     val (old,value)=it.next()
-                    if(!value.optional || value.networkScope!=networkScope ||
+                    if(value.warmReceipt!=null || value.undoUntil>nowMs() || value.networkScope!=networkScope ||
                         old.startUs>positionUs || old.durationUs>positionUs-old.startUs)continue
+                    // Do not let a played foreground response occupy the entire
+                    // rolling window. Keep ten seconds for rewind, and only age
+                    // this rendition on a fresh clock in its own discontinuity.
+                    if (!value.optional) {
+                        if (old.initDigest!=key.initDigest || old.discontinuity!=key.discontinuity ||
+                            positionUs-old.startUs-old.durationUs<10_000_000L || key.startUs<positionUs) continue
+                        playedReclaimed+=value.bytes.size
+                    }
                     fragmentBytes-=value.bytes.size
                     value.bytes.fill(0)
                     it.remove()
                 }
                 if (key.startUs >= positionUs && (fragmentBytes+bytes.size>cap || fragments.size>=slots)) {
                     val distant = fragments.entries.filter { (old, value) ->
-                        value.optional && value.warmReceipt == null && value.networkScope == networkScope &&
+                        value.optional && value.undoUntil<=nowMs() && value.warmReceipt == null && value.networkScope == networkScope &&
                             old.discontinuity == key.discontinuity && old.startUs > key.startUs
                     }.sortedByDescending { it.key.startUs }
                     // Do not destroy a useful tail when the incoming data
@@ -868,16 +928,16 @@ internal class FiniteArchiveMetadataReuse(
                 }
                 accountFragments()
             }
-            if(fragmentBytes-(prior?.bytes?.size?:0)+bytes.size>cap)return reject("BYTE_LIMIT")
+            if(fragmentBytes-(prior?.bytes?.size?:0)+bytes.size>cap) {
+                if (optional) capacityMissMs=nowMs()
+                return reject("BYTE_LIMIT")
+            }
             if(prior==null && fragments.size>=slots)return reject("ENTRY_LIMIT")
         }
         // Replace the same response; never renew its lifetime on a cache hit.
         fragments.remove(key)?.let{fragmentBytes-=it.bytes.size;it.bytes.fill(0)}
         evictOptional(cap-bytes.size,slots,key)
-        while(fragments.isNotEmpty()&&(fragmentBytes+bytes.size>cap||fragments.size>=slots)){
-            val it=fragments.entries.iterator();val old=it.next().value
-            fragmentBytes-=old.bytes.size;old.bytes.fill(0);it.remove()
-        }
+        evictDemand(cap-bytes.size,slots,key)
         fragments[key]=FragmentEntry(bytes.copyOf(),nowMs()+ttl.coerceAtMost(if(warmReceipt==null)MAX_TTL else 4_000L),warmReceipt,networkScope,optional)
         warmReceipt?.preparedFragment()
         fragmentBytes+=bytes.size
@@ -1018,12 +1078,18 @@ internal class FiniteArchiveMetadataReuse(
         }
         // Keeping already downloaded bytes does not require speculative downloads.
         fun replayBudget(available:Long,heap:Long,expansionAllowed:Boolean,wide:Boolean=false,
-                         retained:Long=0L):Long {
+                         retained:Long=0L, recentlyFull:Boolean=false):Long {
             // A cached byte has already reduced free heap. Give credit only
             // for retaining an existing tier, never for entering a larger one.
             fun room(cap:Long,threshold:Long) = heap>=threshold ||
                 retained>cap-BASE_FRAGMENT_BYTES && heap>=threshold-minOf(cap,retained)
-            if (wide && expansionAllowed && available >= 2048L*1024*1024 && room(MAX_FRAGMENT_BYTES,384L*1024*1024)) return MAX_FRAGMENT_BYTES
+            // For a measured capacity miss on a busy wide replay, charge the
+            // incremental allocation. Preserve 288 MiB AFTER filling the tier.
+            val incremental = MAX_FRAGMENT_BYTES-retained.coerceIn(0L,MAX_FRAGMENT_BYTES)
+            val pressuredWindow = recentlyFull && retained>=BASE_FRAGMENT_BYTES &&
+                heap>=288L*1024*1024+incremental
+            if (wide && expansionAllowed && available >= 2048L*1024*1024 &&
+                (room(MAX_FRAGMENT_BYTES,384L*1024*1024) || pressuredWindow)) return MAX_FRAGMENT_BYTES
             if (wide && expansionAllowed && available >= 1536L*1024*1024 && room(3*BASE_FRAGMENT_BYTES,288L*1024*1024)) return 3*BASE_FRAGMENT_BYTES
             if (available >= 1024L*1024*1024 && room(2*BASE_FRAGMENT_BYTES,320L*1024*1024)) return 2*BASE_FRAGMENT_BYTES
             return minOf(BASE_FRAGMENT_BYTES,available/32,heap/16).coerceAtLeast(0L)

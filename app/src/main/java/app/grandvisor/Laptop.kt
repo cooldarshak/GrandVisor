@@ -388,7 +388,9 @@ internal fun TimingTowerContents(
         val baseDensity = LocalDensity.current
         val contentScale = (maxWidth.value / 379f).coerceIn(0.25f, if (television) 1.75f else 1.25f)
         CompositionLocalProvider(
-            LocalDensity provides Density(baseDensity.density * contentScale, baseDensity.fontScale)
+            LocalDensity provides remember(baseDensity, contentScale) {
+                Density(baseDensity.density * contentScale, baseDensity.fontScale)
+            }
         ) {
             val listState = rememberLazyListState()
             val rowDrawClock=remember{TowerRowDrawClock(sampleMediaTimeMs)}
@@ -473,7 +475,7 @@ internal fun TimingTowerContents(
                     if (alternate && !rawComplete && cache!=null) {
                         // Header-only and unrelated recompositions must not dirty all rows.
                         val source = remember(cache, listState, timing.drivers, rows, tyres, speeds,
-                            speedUnit, onTop, normalizedSectors, preparedText, rowHeight, sampleMediaTimeMs) {
+                            speedUnit, onTop, normalizedSectors, preparedText, rowHeight, rowDrawClock) {
                             val layout = OverlayLayoutRevision()
                             OverlaySpriteSource({ layout.observe(listState.layoutInfo) }) { _, width, height ->
                             val out = ArrayList<OverlaySpritePlacement>()
@@ -487,7 +489,7 @@ internal fun TimingTowerContents(
                             }
                             cache.endFrame()
                                 OverlaySpriteFrame(width, height, out)
-                            }.withMediaTime{sampleMediaTimeMs}
+                            }.withMediaTime{rowDrawClock.read()}
                         }
                         OverlayMarkerHost(rendererMode, Modifier.fillMaxSize(), source, role = "tower",onRawPresented={rawPresented=it}) { rawPresented=false;nativeFailed = true }
                     }
@@ -520,10 +522,12 @@ internal fun TimingTowerContents(
                 }
             }
             if(capture!=null && cache!=null) {
-                val keys=listOf("session","track","counter")+header.weather.indices.map{"weather-$it"}+
-                    (0..7).map{"heading-$it"}+(if(rows.isNotEmpty())listOf("scroll")else emptyList())
+                val keys=remember(header.weather.size,rows.isNotEmpty()) {
+                    listOf("session","track","counter")+header.weather.indices.map{"weather-$it"}+
+                        (0..7).map{"heading-$it"}+(if(rows.isNotEmpty())listOf("scroll")else emptyList())
+                }
                 val source=remember(cache,capture,listState,timing.drivers,rows,tyres,speeds,speedUnit,onTop,
-                    normalizedSectors,preparedText,rowHeight,keys,sampleMediaTimeMs) {
+                    normalizedSectors,preparedText,rowHeight,keys,rowDrawClock) {
                     val layout=OverlayLayoutRevision()
                     var lastLayout=-1L;var lastText=-1L;var revision=0L
                     OverlaySpriteSource({
@@ -536,21 +540,24 @@ internal fun TimingTowerContents(
                         val out=ArrayList<OverlaySpritePlacement>()
                         val bounds=capture.rowsBounds()
                         if(bounds!=null && capture.append(keys,out)) {
-                            val rowSprites=ArrayList<OverlaySpritePlacement>()
+                            val rowStart=out.size
                             cache.beginFrame()
                             for(item in listState.layoutInfo.visibleItemsInfo) {
                                 val (number,state)=rows.getOrNull(item.index)?:continue
                                 if(item.key!=item.index)continue
-                                cache.append(rowSprites,(bounds.right-bounds.left).toInt().coerceAtLeast(1),
+                                cache.append(out,(bounds.right-bounds.left).toInt().coerceAtLeast(1),
                                     item.size,item.offset,timing.drivers[number],number,state,tyres[number],
                                     speeds[number]?.first,speeds[number]?.second,speedUnit,number==onTop,
                                     normalizedSectors[number],preparedText[number], stripeSlot = item.index)
                             }
                             cache.endFrame()
-                            rowSprites.forEach{out+=it.copy(x=it.x+bounds.left,y=it.y+bounds.top,clip=bounds)}
+                            for (index in rowStart until out.size) {
+                                val placement=out[index]
+                                out[index]=placement.copy(x=placement.x+bounds.left,y=placement.y+bounds.top,clip=bounds)
+                            }
                         }
                         OverlaySpriteFrame(width,height,out,ready=out.isNotEmpty())
-                    }.withMediaTime{sampleMediaTimeMs}
+                    }.withMediaTime{rowDrawClock.read()}
                 }
                 if(bakedOwned)BakedOwnedSpriteCanvas("tower",Modifier.fillMaxSize(),source,visible=fullVisible,onReady={rawPresented=it}){rawPresented=false;nativeFailed=true}
                 else OverlayMarkerHost(rendererMode,Modifier.fillMaxSize().zIndex(-1f),source,role="tower-full-raw",rawRequired=true,onRawPresented={rawPresented=it}){

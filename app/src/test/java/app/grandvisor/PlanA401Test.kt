@@ -6,6 +6,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanA401Test {
+    @Test fun controlledReadPreparationAndCallbackDelaysAreIndependentlyVisible() {
+        fun result(network:Int=300,prepare:Int=100,claim:Int=20,sync:Int=700,decoder:Int=10,
+                   missing:Boolean=false):JSONObject? {
+            val arm=network+prepare
+            val queue=JSONObject().put("group",274).put("armedFromTapNs",arm*1_000_000L)
+                .put("claimFromTapNs",(arm+claim)*1_000_000L)
+                .put("openedFromTapNs",(arm+claim+5)*1_000_000L)
+                .put("submittedFromTapNs",(arm+sync+decoder)*1_000_000L)
+            fun read(start:Int,end:Int)=JSONObject().put("completed",true).put("beginMs",start).put("endMs",end)
+            val timing=JSONObject().put("dropped",if(missing)1 else 0)
+                .put("arms",JSONArray().put(JSONObject().put("group",274).put("expectedWaitMs",sync)))
+                .put("reads",JSONArray().put(read(25,network)).put(read(0,network/2))
+                    .put(JSONObject().put("source","CACHE")).put(read(arm+100,arm+120)))
+            return A4SwitchPhases.report(timing,queue,12.0)
+        }
+        val control=checkNotNull(result())
+        assertEquals(300.0,control.getDouble("readUnionMs"),0.001)
+        assertEquals(100.0,control.getDouble("otherPreArmMs"),0.001)
+        assertEquals(685.0,control.getDouble("openToCallbackMs"),0.001)
+        assertEquals(10.0,control.getDouble("callbackMinusScheduleMs"),0.001)
+        assertEquals(600.0,result(network=600)!!.getDouble("readUnionMs"),0.001)
+        assertEquals(400.0,result(prepare=400)!!.getDouble("otherPreArmMs"),0.001)
+        assertEquals(80.0,result(claim=80)!!.getDouble("armToClaimMs"),0.001)
+        assertEquals(10.0,result(sync=900)!!.getDouble("callbackMinusScheduleMs"),0.001)
+        assertEquals(90.0,result(decoder=90)!!.getDouble("callbackMinusScheduleMs"),0.001)
+        assertNull(result(missing=true))
+        assertNull(result(claim=800))
+    }
+
     @Test fun pcmEvidenceCountsOnlyGapsAboveTwentyMillisecondsAndFencesFlushes() {
         val trace=ProgrammeSinkTrace()
         val id=trace.attach()

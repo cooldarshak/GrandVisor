@@ -537,7 +537,7 @@ class FeedPlayer(
         archiveForwardBuffers.retargetProduction(candidate.bufferProduction)
         if (publication.retiredSource == null) incumbent.retireVideoPrefetch()
         publication.retiredSource?.let { retired ->
-            try { retired.close() }
+            try { retired.retirePublishedVideo() }
             catch (error: Exception) {
                 android.util.Log.w("GrandVisorSingleDecoder", "ARCHIVE_SPLICE_RETIRE_FAILED class=${error.javaClass.simpleName}")
             }
@@ -1171,6 +1171,8 @@ class FeedPlayer(
                         "plannedReleaseBins13_19_23_30_45_100=${sample.plannedReleaseIntervals.compact()} " +
                         "plannedLeadP95UpperMs=${sample.plannedReleaseLead.percentileUpperMs(95)} " +
                         "callbacksAfterReleaseTime=${sample.callbacksAfterPlannedRelease} " +
+                        "maxLateNs=${sample.maxLateNs} lateOverFrame=${sample.lateOverFrame} " +
+                        "plannedBacksteps=${sample.releaseBacksteps} mediaBacksteps=${sample.ptsBacksteps} " +
                         "physicalPresentation=NOT_MEASURED")
                     lastCodecReleaseLogNs = now
                 }
@@ -1844,14 +1846,18 @@ class FeedPlayer(
         if (root != null && root !== session && archiveSceneSession === session &&
             session.adaptiveVideoEligible && player.playbackState == Player.STATE_READY &&
             player.playerError == null && positionMs in 0L..(Long.MAX_VALUE / 1000L) &&
-            root.localVideoSplice.rebaseForSeek(session, positionMs * 1000L)) {
+            sceneCodecCorrelation.atlasFence.rebasePublished(session.codecFormatId) {
+                root.localVideoSplice.rebaseForSeek(session, positionMs * 1000L)
+            }) {
             root.queuedCutsUs = emptyList()
             session.prioritizeSeek(positionMs)
-            sceneCodecCorrelation.atlasFence.clearFrames()
             seekFromControls(positionMs)
             android.util.Log.i("PitwallPlayback", "CAMERA_SEEK_REUSE targetMs=$positionMs")
             return
         }
+        if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
+            "CAMERA_SEEK_REBUILD targetMs=$positionMs ready=${player.playbackState == Player.STATE_READY} " +
+                "sameReader=${archiveSceneSession === session} adaptive=${session.adaptiveVideoEligible}")
         // A backwards splice rebuild bypasses the ordinary seek dispatch.
         // Start the exact video group while Media3 rebuilds the timeline.
         if (archiveSceneSession === session) session.primeCommittedSeek(positionMs)
@@ -3084,6 +3090,12 @@ class FeedPlayer(
         archiveCaptionSelected = false
         val protectedSource = protectedLiveDashSource
         protectedLiveDashSource = null
+        // Clearing a codec surface immediately before release can move every
+        // slot to a placeholder only to retire it a second time. On terminal
+        // clear replay release, Media3 can disconnect directly. The GL consumer
+        // remains attached until this application-looper call returns.
+        val directTerminal = terminalSurface != null && archive?.adaptiveVideoEligible==true &&
+            protectedSource==null && !player.isReleased
         // Media3 owns the codec producer and DRM session. Close it before
         // zeroing/releasing the DataSource's backing CMAF buffers. Closing the
         // source first raced in-flight Media3 reads and codec handoff during
@@ -3096,7 +3108,7 @@ class FeedPlayer(
                 // Disconnect Media3 while the GL consumer still owns the surface.
                 // GL alone releases its Surface and SurfaceTexture. A late view
                 // disposal skips the already released player.
-                if (terminalSurface != null && !player.isReleased) {
+                if (terminalSurface != null && !directTerminal && !player.isReleased) {
                     try {
                         player.clearVideoSurface(terminalSurface)
                         if (DiagnosticLogs.recording) Log.i("PitwallPlayback","SCENE_TERMINAL_DETACH surfaceId=${System.identityHashCode(terminalSurface)}")
@@ -3111,9 +3123,13 @@ class FeedPlayer(
                     try { directLifecycle.close() } finally { directPresentation.close() }
                 }
             } finally {
+                val started = System.nanoTime()
                 player.release()
                 playerReleased = true
                 playerReleaseConfirmed=true
+                if (directTerminal && DiagnosticLogs.recording) Log.i("PitwallPlayback",
+                    "SCENE_TERMINAL_RELEASE surfaceId=${System.identityHashCode(terminalSurface)} " +
+                        "mode=DIRECT elapsedUs=${(System.nanoTime()-started)/1000L}")
             }
         } finally {
             try {

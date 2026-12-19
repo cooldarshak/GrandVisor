@@ -12,7 +12,8 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     private var claimNs = 0L
     private var submissionNs = 0L
     data class Spec<T>(val source: T, val group: Int, val startUs: Long, val endUs: Long,
-                       val retainedSlots: Set<Int>, val adaptive: Boolean = false, val internalCut: Boolean = false)
+                       val retainedSlots: Set<Int>, val adaptive: Boolean = false, val internalCut: Boolean = false,
+                       val pinnedIdr: Boolean = false)
     data class Publication<T>(val retiredSource: T?)
 
     private var highestOpened = -1
@@ -37,6 +38,16 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     // land on samples from an earlier layout. Never infer this from wall time.
     private var cleanQueue: Spec<T>? = null
 
+    // Captured by Media3 on its playback thread at the exact reader change.
+    // A seek *before* this independently indexed queue prefix cannot be served
+    // by an old layout. ChunkSampleStream must reset its sample queue. Never
+    // treat currentPosition, buffered duration or the splice PTS as that proof.
+    private var claimHeadUs: Long? = null
+    @Synchronized fun invalidateQueueEvidence() {
+        claimHeadUs = null
+        cleanQueue = null
+    }
+
     @Synchronized fun observeQueueHead(source: T, group: Long, startUs: Long) {
         val current = published ?: return
         if (retired || pending != null || source !== current.source || adaptiveReader !== current) return
@@ -50,13 +61,16 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
 
     @Synchronized fun rebaseForSeek(source: T, targetUs: Long): Boolean {
         val current = published ?: return false
-        if (retired || pending != null || current !== cleanQueue || adaptiveReader !== current ||
+        if (retired || pending != null || adaptiveReader !== current ||
             current.source !== source || targetUs < 0 || targetUs > publishedSeekFloorUs) return false
+        // Require a full millisecond of separation to cover the exact-seek
+        // microsecond conversion. A target in the old prefix still rebuilds.
+        if (current !== cleanQueue && targetUs > (claimHeadUs ?: return false) - 1_000L) return false
         val wholeTimeline = current.copy(group = 0, startUs = 0L, internalCut = false)
         adaptiveReader = wholeTimeline
         published = wholeTimeline
         publishedSeekFloorUs = -1L
-        cleanQueue = null
+        invalidateQueueEvidence()
         return true
     }
 
@@ -104,12 +118,14 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     @Synchronized fun discardTimeUs(): Long? =
         pending?.takeIf { it.adaptive && !claimed && it.internalCut }?.startUs
 
-    @Synchronized fun claimBoundary(group: Int, continuationUs: Long? = null): T? {
+    @Synchronized fun claimBoundary(group: Int, continuationUs: Long? = null,
+                                    indexedHeadUs: Long? = null): T? {
         val change = pending ?: return null
         if (retired || !change.adaptive || claimed || change.group != group) return null
         if (continuationUs != change.startUs.takeIf { change.internalCut }) return null
         claimNs = nowNs()
         claimed = true
+        claimHeadUs = indexedHeadUs?.takeIf { it in 1L until change.startUs }
         adaptiveReader = change
         return change.source
     }

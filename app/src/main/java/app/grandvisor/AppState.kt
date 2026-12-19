@@ -5684,7 +5684,8 @@ class AppState(
             kotlinx.coroutines.yield() // finish the visible layout transaction before starting retirement
             val audioWait = RetainedArchiveProjection.AudioWait()
             val pause = graph.deferOptionalForCameraChange(owner.player.totalBufferedDuration,
-                (deadline - android.os.SystemClock.elapsedRealtime()).coerceIn(1L,RetainedArchiveProjection.UNDO_MS))
+                if (projection.tileIds.size==1) null else
+                    (deadline - android.os.SystemClock.elapsedRealtime()).coerceIn(1L,RetainedArchiveProjection.UNDO_MS))
             try {
                 while (clearProjection === projection && singleDecoderScenePlayer === owner &&
                     owner.archiveSceneSession === graph && owner.installedArchiveAtlas === atlas &&
@@ -6761,6 +6762,9 @@ class AppState(
                             val player = host.feed.player
                             previousVideoGraph?.nextPickerMediaWindow(player.currentPosition, player.playbackParameters.speed) == window
                         }?.positionMs ?: probePositionMs
+                        // The previous selection is immutable for this capture. The
+                        // deadline watcher reads it every 50ms on the main thread.
+                        val incumbentLabels = previousScene?.sourceLabels?.toSet().orEmpty()
                         val session = try {
                             capture.prepareVod(sourcePlan.feeds, capturePosition, programmeClockFeed.sourceStream.profileLabel,
                                 preferredHeight, settings.commentary, minimumHeight, captureHeights,
@@ -6771,7 +6775,7 @@ class AppState(
                                 compactTrialBaseline = compactTrialBaseline,
                                 startupContext = context,
                                 expectedWarmReceipt = warmConsumption?.receipt,
-                                incumbentLabels = previousScene?.sourceLabels?.toSet().orEmpty(),
+                                incumbentLabels = incumbentLabels,
                                 allowLocalCompatibleRung = allowLocalCompatibleRung,
                                 reservedAtlasSlots = reservedSlots,
                                 expandReservedAtlas = false,
@@ -6796,7 +6800,7 @@ class AppState(
                                                 previousVideoGraph?.adaptiveVideoEligible == true,
                                             queuedCutsUs = previousVideoGraph?.queuedCutsUs.orEmpty(),
                                             recentReadMs = previousScene?.recentCameraReadMs() ?: 0L,
-                                            incumbentLabels = previousScene?.sourceLabels?.toSet().orEmpty(),
+                                            incumbentLabels = incumbentLabels,
                                             programmeBufferMs = programmeClockFeed.player.totalBufferedDuration)
                                     }
                                 }) else null)
@@ -6922,7 +6926,7 @@ class AppState(
                                         cameraBlock = CameraBlock.SUBMISSION
                                         try {
                                             actionTrace?.switchTiming?.armed(boundary.group, boundary.startUs,
-                                                boundary.internalCut, position, speed, previousVideoGraph.queuedCutsUs)
+                                                boundary.internalCut, position, speed, previousVideoGraph.queuedCutsUs, boundary.pinnedIdr)
                                             session.startupStage("COMPATIBLE_VIDEO_SPLICE_ARMED")
                                             val ready=kotlinx.coroutines.withTimeoutOrNull(deadline - android.os.SystemClock.elapsedRealtime()){
                                                 while(previousVideoGraph.localVideoSplice.firstSubmission(session)==null){

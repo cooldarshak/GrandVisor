@@ -325,9 +325,18 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val prepareStartedMs = android.os.SystemClock.elapsedRealtime()
             val competing = app.grandvisor.MediaOriginRecovery.programmeReads.get() +
                 app.grandvisor.MediaOriginRecovery.preparationReads.get()
-            val startupWorkers=ArchiveCameraChange.metadataWorkers(
-                ArchiveNetworkParallelism.measured(productionContext,feeds.size),
-                programmeReserveMs,competing)
+            val workerLimit=ArchiveNetworkParallelism.measured(productionContext,feeds.size)
+            val startupWorkers=ArchiveCameraChange.metadataWorkers(workerLimit,programmeReserveMs,competing)
+            // A busy master read is not a reservation for every following
+            // stage. Resample only between joined waves. Keep shadow trials
+            // on their exact recorded capacity.
+            fun mediaWorkers():Int {
+                if (metadataSchedulerShadow!=null || programmeReserveMs<0) return startupWorkers
+                val remaining=(programmeReserveMs-(android.os.SystemClock.elapsedRealtime()-prepareStartedMs)).coerceAtLeast(0L)
+                return ArchiveCameraChange.metadataWorkers(workerLimit,remaining,
+                    app.grandvisor.MediaOriginRecovery.programmeReads.get() +
+                        app.grandvisor.MediaOriginRecovery.preparationReads.get())
+            }
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                 "CAMERA_METADATA_PLAN feeds=${feeds.size} workers=$startupWorkers reserveMs=$programmeReserveMs heat=$initialThermalStatus active=$competing")
             // The Rust scheduler is diagnostic-only here; make its modeled
@@ -342,6 +351,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             // Keep the same lane through the variant and its unambiguous init.
             val incoming = if (incumbentLabels.isEmpty()) emptySet() else
                 feeds.indices.filterTo(mutableSetOf()) { feeds[it].label !in incumbentLabels }
+            // An exact single-offer camera can fetch its variant and shared
+            // initialization during its master wave, even in a uniform grid.
+            // Only the unchanged common selection may consume that work.
+            val overlapped = java.util.concurrent.ConcurrentHashMap<String,LoadedVod>()
             val ladders = mapArchiveFeedsBounded(feeds, concurrency = startupWorkers, priority = incoming) { feed ->
                 runInterruptible {
                     val requested = exactHeights[feed.label]
@@ -354,15 +367,21 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     offersReady.accumulateAndGet(android.os.SystemClock.elapsedRealtime(), ::maxOf)
                     val media = if (independent) {
                         val selected = chooseIndividual(listOf(ladder), preferredHeights, preferredHeight, minimumHeight).single()
-                        selected to loadVodPlaylistAndSharedInit(selected)
-                    } else null
+                        loadVodPlaylistAndSharedInit(selected)
+                    } else {
+                        if (requested!=null && ladder.size==1 && feed.label !in incumbentLabels &&
+                            incumbentLabels.isNotEmpty() && programmeReserveMs>=8_000L &&
+                            ladder.single().format?.height==requested)
+                            overlapped[feed.label]=loadVodPlaylistAndSharedInit(ladder.single())
+                        null
+                    }
                     ladder to media
                 }
             }
             val offersReadyMs = offersReady.get()
             val (selected, playlists, inits, probeIndexes) = loadFittingVod(ladders.map { it.first }, preferredHeight, minimumHeight,
-                positionMs, clockLabel, preferredHeights, startupWorkers, ladders.mapNotNull { it.second },
-                allowLocalCompatibleRung, exactHeights, incoming)
+                positionMs, clockLabel, preferredHeights, ::mediaWorkers, ladders.mapNotNull { it.second },
+                allowLocalCompatibleRung, exactHeights, incoming, overlapped)
             val atlasSlots = if (expandReservedAtlas && reservedAtlasSlots == 2 && selected.size == 1)
                 expandedArchiveReservation(productionContext, selected.single().format, inits.single().report) ?: reservedAtlasSlots
             else reservedAtlasSlots
@@ -576,7 +595,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         }
     }
 
-    private fun loadVodPlaylistAndSharedInit(offer: Offer): HlsMediaPlaylist {
+    private data class LoadedVod(val offer:Offer, val playlist:HlsMediaPlaylist, val sharedInit:Init?)
+
+    private fun loadVodPlaylistAndSharedInit(offer: Offer): LoadedVod {
         val playlist = loadMedia(offer)
         val first = playlist.segments.firstOrNull()
         val map = first?.initializationSegment
@@ -592,10 +613,11 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     init.url == map.url && init.byteRangeOffset == map.byteRangeOffset &&
                     init.byteRangeLength == map.byteRangeLength
             }) {
-            loadInit(offer, playlist, first)
+            val shared=loadInit(offer, playlist, first)
             android.util.Log.i("PitwallArchive", "ARCHIVE_VOD_EXACT_INIT_OVERLAP")
+            return LoadedVod(offer,playlist,shared)
         }
-        return playlist
+        return LoadedVod(offer,playlist,null)
     }
 
     // Preserve the exact segment used for the admitted init, including
@@ -609,23 +631,26 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         perFeed: List<List<Offer>>, preferredHeight: Int, minimumHeight: Int,
         positionMs: Long, clockLabel: String,
         preferredHeights: Map<String, Int> = emptyMap(),
-        startupWorkers: Int,
-        preparedIndividual: List<Pair<Offer, HlsMediaPlaylist>>,
+        mediaWorkers: () -> Int,
+        preparedIndividual: List<LoadedVod>,
         allowLocalCompatibleRung: Boolean,
         exactHeights: Map<String, Int>,
         incoming: Set<Int>,
+        overlapped: Map<String,LoadedVod>,
     ): FittedVod {
         var offers = perFeed
         val independent = preparedIndividual.isNotEmpty()
         val manualHeight = preferredHeights.values.distinct().singleOrNull()?.takeIf { it > 0 }
         while (true) {
-            val selected = if (independent) preparedIndividual.map { it.first }
+            val selected = if (independent) preparedIndividual.map { it.offer }
                 else chooseCommon(offers, preferredHeight, perFeed.size, minimumHeight, manualHeight, allowLocalCompatibleRung)
-            val playlists = if (independent) preparedIndividual.map { it.second } else {
-                mapArchiveFeedsBounded(selected, concurrency = startupWorkers, priority = incoming) { offer ->
-                    runInterruptible { loadVodPlaylistAndSharedInit(offer) }
+            val loaded = if (independent) preparedIndividual else {
+                mapArchiveFeedsBounded(selected, concurrency = mediaWorkers(), priority = incoming) { offer ->
+                    overlapped[offer.feed.label]?.takeIf { it.offer === offer }
+                        ?: runInterruptible { loadVodPlaylistAndSharedInit(offer) }
                 }
             }
+            val playlists = loaded.map { it.playlist }
             // A live or still-finalizing feed is not a malformed finite replay.
             // Preserve the finite contract; hand off only after the exact
             // selected authorized playlists have actually been inspected.
@@ -641,14 +666,17 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 throw ArchivePlaylistPending("A selected feed has not published media segments yet")
             }
             if (playlists.any { !it.hasEndTag }) throw GrowingArchiveBackendRequired()
-            playlists.forEach { playlist ->
-                require(playlist.segments.none { it.fullSegmentEncryptionKeyUri != null || it.initializationSegment?.fullSegmentEncryptionKeyUri != null }) {
+            loaded.forEach { media ->
+                require(media.sharedInit!=null || media.playlist.segments.none { it.fullSegmentEncryptionKeyUri != null || it.initializationSegment?.fullSegmentEncryptionKeyUri != null }) {
                     "HLS AES-128 full-segment encryption is unsupported; no key is requested"
                 }
             }
             val probes = probeSegmentIndexes(selected, playlists, positionMs, clockLabel)
-            val inits = mapArchiveFeedsBounded(selected.indices.toList(),concurrency=startupWorkers,priority=incoming) { i ->
-                runInterruptible { loadInit(selected[i], playlists[i], playlists[i].segments[probes[i]]) }
+            // Shared was proven against every segment of this exact playlist.
+            // Rotating maps still resolve at the selected probe as before.
+            val inits = if (loaded.all { it.sharedInit!=null }) loaded.map { checkNotNull(it.sharedInit) }
+            else mapArchiveFeedsBounded(selected.indices.toList(),concurrency=mediaWorkers(),priority=incoming) { i ->
+                loaded[i].sharedInit ?: runInterruptible { loadInit(selected[i], playlists[i], playlists[i].segments[probes[i]]) }
             }
             val tracks = inits.map { it.report.tracks.singleOrNull { track -> track.handler == "vide" }
                 ?: throw PermanentCaptureException("HLS archive must contain one video track") }

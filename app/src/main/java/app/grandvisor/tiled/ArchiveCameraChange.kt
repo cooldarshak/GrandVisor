@@ -135,11 +135,35 @@ internal object ArchiveCameraChange {
     }
 
     const val QUEUE_LEAD_MS = 350L
+    // #24 maximum arm -> open 175 ms. Spend the smaller margin only on
+    // 1x queued internal IDRs with the exact composed parent already pinned.
+    const val PINNED_IDR_LEAD_US = 225_000L
+    fun indexedLeadUs(speed:Float, pinned:Boolean):Long =
+        if (pinned && speed == 1f) PINNED_IDR_LEAD_US else queueLeadUs(speed)
+
+    fun indexedCut(queued:List<Long>, starts:List<ArchiveGop>?, positionUs:Long, startUs:Long,
+                   endUs:Long, speed:Float, pinned:Boolean):Long? {
+        val margin = indexedLeadUs(speed,pinned && starts != null)
+        var first=endUs
+        for (time in queued) {
+            if (time<=startUs || time>=first || time-positionUs<=margin) continue
+            if (starts==null || starts.any { it.startUs==time }) first=time
+        }
+        return first.takeIf { it<endUs }
+    }
     /** Leave four seconds of wall-clock programme in reserve. This affects
      * only future speculative reads. Active reads and player demand continue. */
     fun optionalPauseMs(bufferedMs: Long, speed: Float): Long {
         if (bufferedMs <= 0L || !speed.isFinite() || speed <= 0f) return 0L
         return ((bufferedMs / maxOf(1.0, speed.toDouble())).toLong() - 4_000L).coerceIn(0L, 8_000L)
+    }
+
+    // Leave the normal warm path untouched at low reserve, after a seek,
+    // while paused, or when sampling is stale. Budget wall time at speed.
+    fun spareLookahead(demand: ArchiveBufferPolicy.NativeDemand?, nowMs: Long): Boolean {
+        if (demand == null || !demand.advancing || !indexedCutsAllowed(demand.speed)) return false
+        val age = nowMs-demand.observedMs
+        return age in 0L..2_000L && demand.bufferedMs >= (12_000L+age)*maxOf(1.0,demand.speed.toDouble())
     }
 
     // Only a stalled owner or a cold read competing for the last two
@@ -226,7 +250,7 @@ internal object ArchiveCameraChange {
     fun canArmAt(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float): Boolean {
         if (positionMs < 0 || !speed.isFinite() || speed <= 0f) return false
         val positionUs = ArchiveTimelineSearch.msToUs(positionMs)
-        val leadUs = if (spec.adaptive) queueLeadUs(speed) else 0L
+        val leadUs = if (spec.adaptive) indexedLeadUs(speed,spec.internalCut && spec.pinnedIdr) else 0L
         return spec.startUs > positionUs && spec.startUs - positionUs > leadUs
     }
 

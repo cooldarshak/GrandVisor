@@ -10,6 +10,41 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_same_parent_lead_model_is_not_a_synthetic_pass(self):
+        from scripts.a401_switch_timing import paired_indexed_waits
+        arm = dict(group=274, internal=True, positionMs=1677, cutUs=3840000,
+                   queuedCutsUs=[1920000,3840000])
+        row = dict(switchTiming=dict(atIntent=dict(playbackSpeed=1), arms=[arm],
+                   groups=[dict(group=274,pieceStartsUs=[0,1920000,3840000])]))
+        self.assertEqual((2163,243), paired_indexed_waits(row))
+        arm["queuedCutsUs"] = [3840000]
+        self.assertEqual((2163,2163), paired_indexed_waits(row))
+        arm["group"] = 275
+        self.assertIsNone(paired_indexed_waits(row))
+        self.assertNotIn("verdict",row)
+
+    def test_pre_arm_overlaps_and_incomplete_clocks(self):
+        from scripts.a401_switch_timing import client_phases
+        q = dict(group=1,armedFromTapNs=100000000,claimFromTapNs=120000000,
+                 openedFromTapNs=135000000,submittedFromTapNs=300000000)
+        reads = [dict(beginMs=15,endMs=50),dict(beginMs=35,endMs=80),dict(beginMs=95,endMs=105),
+                 dict(beginMs=110,endMs=200),dict(source="JOINED")]
+        timing = dict(dropped=0,arms=[dict(group=1)],reads=reads)
+        row = dict(cameraQueue=q,switchTiming=timing)
+        self.assertEqual(dict(readUnionMs=70,otherPreArmMs=30,armToClaimMs=20,
+                              claimToOpenMs=15,openToCallbackMs=165),client_phases(row))
+        timing["arms"][0]["expectedWaitMs"] = 225
+        self.assertEqual(-25, client_phases(row)["callbackMinusScheduleMs"])
+        timing["arms"][0]["expectedWaitMs"] = 120
+        self.assertEqual(80, client_phases(row)["callbackMinusScheduleMs"])
+        timing["arms"][0]["expectedWaitMs"] = float("nan")
+        self.assertNotIn("callbackMinusScheduleMs", client_phases(row))
+        timing["dropped"] = 1
+        self.assertIsNone(client_phases(row))
+        timing["dropped"] = 0
+        q["claimFromTapNs"] = -1
+        self.assertIsNone(client_phases(row))
+
     def test_group438_missing_earlier_piece_respects_lead_and_parent(self):
         from scripts.a401_switch_timing import earlier_pieces
         arm=dict(group=438,cutUs=2526720000,positionMs=2522896,queuedCutsUs=[2526720000])
@@ -116,7 +151,32 @@ class A401SwitchTimingTest(unittest.TestCase):
             with zipfile.ZipFile(path, "w") as archive:
                 for name in ("a", "b"):
                     archive.writestr(name + ".log.txt", "\n".join([raw, summary]))
-            self.assertEqual(runtime_evidence(path)[0]["dequeueBuffer"], 4)
+            counts, _ = runtime_evidence(path)
+            self.assertEqual(counts["dequeueBuffer"], 4)
+            self.assertEqual(counts["nonblockingDequeues"], 3)
+
+    def test_ownership_is_timed_in_same_process_only_and_stalls_are_separate(self):
+        lines = [
+            "12-19 23:59:59.950 11 90 W BufferQueueProducer: detachBuffer: slot 3",
+            "12-20 00:00:00.200 11 11 I PitwallPlayback: SCENE_TERMINAL_RELEASE mode=DIRECT",
+            "12-20 00:00:00.202 12 90 W BufferQueueProducer: cancelBuffer: slot 4",
+            "12-20 00:00:00.451 11 90 W BufferQueueProducer: detachBuffer: slot 5",
+            "12-20 00:00:00.452 11 90 W BufferQueueProducer: dequeueBuffer: waitForFreeSlot mDequeueTimeout: 0",
+            "12-20 00:00:00.452 11 11 I Choreographer: Skipped 32 frames!",
+            "12-20 00:00:00.462 11 91 I app.grandvisor: GC freed 24MB paused 200us,3.2ms total 172ms",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                for name in ("a", "b"):
+                    archive.writestr(name + ".log.txt", "\n".join(lines))
+            counts, times = runtime_evidence(path)
+            self.assertEqual(counts["ownershipNearTerminal250ms"], 1)
+            self.assertEqual(counts["ownershipOutsideTerminal250ms"], 1)
+            self.assertEqual(counts["ownershipNoTerminalReceipt"], 1)
+            self.assertEqual(counts["nonblockingDequeues"], 1)
+            self.assertEqual(counts["choreographerSkipped"], 32)
+            self.assertEqual(times["gcPause"], [.2, 3.2])
 
     def test_build23_rejections_are_not_motion_and_prune_cancellation_is_not_a_cache_hit(self):
         output = io.StringIO()
@@ -171,7 +231,7 @@ class A401SwitchTimingTest(unittest.TestCase):
                 archive.writestr("first.log.txt", "\n".join([log, log, "summary last=" + log, transfer]))
                 archive.writestr("second.log.txt", "\n".join([log, transfer, transfer.replace("COMPLETE","IOException")]))
             counts, times = runtime_evidence(path)
-            self.assertEqual(counts, {"cancelBuffer": 2, "cameraIncomplete": 1})
+            self.assertEqual(counts, {"cancelBuffer": 2, "cameraIncomplete": 1, "ownershipNoTerminalReceipt": 2})
             self.assertEqual(times, {"cameraWithOtherReadsAtOpen": [1.2]})
 
     def setUp(self):

@@ -1160,7 +1160,12 @@ seg.m4s
                     assertTrue(root.adaptiveTimelineMatches(grid,"channel-0"))
                     assertTrue(root.hasIndexedGops())
                     assertEquals(listOf(0L,1_920_000L,3_840_000L),grid.pieces(0).map { it.startUs })
-                    verifyAdaptiveSampleStream(root,grid,internalCut=true)
+                    val returning = F1HlsFeedCapture(net.factory)
+                    try {
+                        returning.prepareVod(feeds(1),0,"channel-0",commentary="en").use { single ->
+                            verifyAdaptiveSampleStream(root, grid, continued=listOf(single), internalCut=true)
+                        }
+                    } finally { returning.reset() }
                 }
             }
         } finally { primary.reset(); added.reset() }
@@ -1247,9 +1252,12 @@ seg.m4s
                 // The replacement and incumbent independently indexed these
                 // IDRs. Exercise each playback rate across both sides of the fence.
                 for (speed in listOf(.25f,.5f,1f,1.5f,2f)) {
-                    val leadUs=(350_000.0*speed).toLong()
                     assertEquals(cut,root.retryQueuedCut(missed,1000,speed))
-                    for (delta in -20L..20L) {
+                    assertTrue(expanded.hasRetainedHandoffAt(1920L))
+                    val leadUs=if (speed==1f) 225_000L else (350_000.0*speed).toLong()
+                    // Sweep both the original and pinned thresholds. The
+                    // unpinned 350 ms rule above still applies at every speed.
+                    for (delta in -145L..20L) {
                         val at=1920L-leadUs/1000+delta
                         assertEquals("speed=$speed positionMs=$at",
                             if (at*1000+leadUs < 1_920_000L) 1_920_000L else 3_840_000L,
@@ -1281,6 +1289,36 @@ seg.m4s
                 loadVideo()
                 assertEquals(144,samples.writeIndex)
                 assertEquals(5_760_000L,queue.last().endTimeUs)
+
+                // #24 returned to one camera, then sought behind a retained
+                // prefix. Trim the first GOP with the real SampleQueue, claim
+                // the last GOP, and verify that the old grid is unreachable.
+                val single = continued.single()
+                samples.discardTo(1_920_000L,true,false)
+                assertEquals(retained,samples.firstIndex)
+                queue.removeAt(0)
+                val last = requireNotNull(root.nextSplice(single,2500L,slots))
+                assertEquals(3_840_000L,last.startUs)
+                assertTrue(root.localVideoSplice.arm(last))
+                assertEquals(1,source.getPreferredQueueSize(2_500_000L,queue))
+                samples.discardUpstreamSamples(2*retained)
+                queue.removeAt(1)
+                loadVideo()
+                assertEquals(single.codecFormatId,samples.upstreamFormat?.id)
+                assertTrue(root.localVideoSplice.submitted(last.startUs,System.nanoTime()))
+                assertSame(expanded,root.localVideoSplice.publish(single)?.retiredSource)
+                assertFalse(root.localVideoSplice.rebaseForSeek(single,2_000_000L))
+                assertFalse(samples.seekTo(0L,false))
+                assertTrue(root.localVideoSplice.rebaseForSeek(single,0L))
+                single.prioritizeSeek(0L)
+                samples.reset(false)
+                queue.clear()
+                loadVideo()
+                assertTrue(samples.writeIndex>0)
+                assertEquals(0L,queue.single().startTimeUs)
+                assertEquals(single.codecFormatId,samples.upstreamFormat?.id)
+                assertTrue(samples.seekTo(0L,false))
+                assertFalse(root.localVideoSplice.acceptsReader(root,expanded))
                 return
             }
             val change = requireNotNull(root.nextSplice(expanded,1000,slots))

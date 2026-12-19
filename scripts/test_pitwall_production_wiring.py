@@ -54,7 +54,8 @@ class ProductionWiringTests(unittest.TestCase):
         base = "app/src/main/java/app/grandvisor/"
         chunks = contents(base + "tiled/AdaptiveArchiveChunks.kt")
         claim = chunks.split("if (candidate != null) {", 1)[1].split("active = candidate", 1)[0]
-        self.assertIn("if (active !== candidate) active.retireVideoPrefetch()", claim)
+        self.assertIn("if (active !== candidate) {", claim)
+        self.assertLess(claim.index("active.retireVideoPrefetch()"),claim.index("active.retainRemovedInputs("))
         session = contents(base + "tiled/HevcArchiveVodSession.kt")
         retirement = session.split("fun retireVideoPrefetch()", 1)[1].split("}", 1)[0]
         self.assertIn("videoPrefetchRetired = true", retirement)
@@ -202,7 +203,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if r.retirement.retiring(){return std::ptr::null_mut();}",native)
         archive=contents("app/src/main/java/app/grandvisor/tiled/HevcArchiveVodSession.kt")
         self.assertIn("retirement.run { synchronized(cacheLock) { preparedHandoff.clear() } }",archive)
-        self.assertIn("retirement.run { releaseOwner() }",archive)
+        self.assertIn("retirement.run { releaseOwner(publishedVideo) }",archive)
+        self.assertIn("if (!publishedVideo) return shutdown()",archive)
+        self.assertLess(archive.index("if (remaining == 0) { closed = true"),archive.index("ArchiveSpliceCleanup.process.retire"))
 
     def test_optional_playback_trim_keeps_cast_and_new_owner_generations(self):
         activity=contents("app/src/main/java/app/grandvisor/MainActivity.kt")
@@ -893,7 +896,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(reader.index("route.acceptsReader(graph, session, number)"),reader.index("source.completeLocalDelivery("))
         chunks = contents("app/src/main/java/app/grandvisor/tiled/AdaptiveArchiveChunks.kt")
         self.assertIn("session.videoChunkDataSource(graph)", chunks)
-        self.assertIn("graph.localVideoSplice.claimBoundary(index.toInt(), continuation)", chunks)
+        self.assertIn("graph.localVideoSplice.claimBoundary(index.toInt(), continuation, indexedHead)", chunks)
         self.assertIn("graph.localVideoSplice.discardTimeUs()", chunks)
         self.assertIn("it.startTimeUs == cut", chunks)
         self.assertIn("session.pieces(requireNotNull(deliveryNumber),body)", reader)

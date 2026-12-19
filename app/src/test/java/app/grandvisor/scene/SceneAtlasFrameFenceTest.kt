@@ -295,6 +295,37 @@ class SceneAtlasFrameFenceTest {
         assertSame(next, fence.sceneForSample(old))
         assertTrue(fence.attachedTo(surface, target))
         assertFalse(fence.allows(surface, previous.generation,100_000L,320_000L))
+        fence.clearFrames()
+        // A codec reset alone cannot roll back the active format's floor.
+        fence.codecFrame(target.codecFormatId,960,1080,10L,400_000L,390_000L)
+        assertFalse(fence.allows(surface,target.generation,400_000L,410_000L))
+        assertFalse(fence.rebasePublished("archive-grid-1"){ error("wrong owner") })
+        assertFalse(fence.rebasePublished("archive-grid-2"){ false })
+        assertFalse(fence.allows(surface,target.generation,400_000L,410_000L))
+        assertTrue(fence.rebasePublished("archive-grid-2"){ true })
+        assertFalse(fence.allows(surface,target.generation,400_000L,410_000L))
+        fence.codecFrame(target.codecFormatId,960,1080,10L,500_000L,490_000L)
+        assertTrue(fence.allows(surface,target.generation,500_000L,510_000L))
+        assertTrue(fence.recordSubmission(surface,target.generation,510_000L))
+    }
+
+    @Test fun regressingReleaseClockIsNotRegressingVideo() {
+        val atlas=descriptor("archive-grid-1")
+        val owner=Any()
+        val fence=SceneAtlasFrameFence()
+        fence.install(atlas)
+        fence.attach(owner,atlas.generation)
+        fence.acknowledgeOutput(owner)
+        fun frame(pts:Long,release:Long,latch:Long):Boolean {
+            fence.codecFrame(atlas.codecFormatId,1920,1080,pts,release,latch-1)
+            return fence.allows(owner,atlas.generation,release,latch) &&
+                fence.recordSubmission(owner,atlas.generation,latch)
+        }
+        assertTrue(frame(10_000,4_000_000,5_000_000))
+        assertTrue(frame(30_000,3_240_150,6_000_000))
+        assertFalse(frame(20_000,7_000_000,8_000_000))
+        fence.clearFrames()
+        assertTrue(frame(20_000,9_000_000,10_000_000))
     }
 
     @Test fun rapidResizesKeepOneSurfaceAndRequireFreshSubmissionAfterCodecReset() {

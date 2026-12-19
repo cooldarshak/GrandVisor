@@ -2,6 +2,11 @@
 
 Run from the repository root with FFmpeg and Kvazaar on PATH using
 python3 -m tools.fixtures.a401.generate
+
+The two source_vod files for the queue and IDR tests are the synthetic
+256x128 tiled outputs of tools/generate_hevc_tile_2x2_fixtures.py.
+Generate in a temporary directory with --output-dir and copy just the
+two source_vod*.hevc files here.
 """
 from pathlib import Path
 from tempfile import TemporaryDirectory

@@ -1218,10 +1218,13 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
             mapSpriteSource({ motion?.positionMs?.value ?: now }, background?.let { layers ->
                 { sprites -> layers.prepend(sprites, pulse.value) }
             }) { mediaTime, markers, labels ->
-                dotMotion.beginFrame(mediaTime,sharedClock?.epoch?.value?:0L)
+                val epoch=sharedClock?.epoch?.value?:0L
+                dotMotion.beginFrame(mediaTime,epoch)
+                val tracing=PlanIHudTrace.enabled()
+                val auditLabels=tracing && mediaTime%320L<40L
                 val maxLag = with(density) { 1.5.dp.toPx() }
                 fun present(number:String,state:LapState,x:Float,y:Float) {
-                    if(PlanIHudTrace.enabled() && mediaTime%320L<40L){
+                    if(auditLabels){
                         val label=names[number]
                         if(label!=null)exteriorLabels.audit(number,x,y,label.size.width,label.size.height,
                             with(density){0.5.dp.toPx()},auditOutline.value)
@@ -1233,8 +1236,6 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
                     val p = dotMotion.sample(number, raw.x, raw.y, maxLag)
                     present(number,state,p.x,p.y)
                 }
-                val tracing=PlanIHudTrace.enabled()
-                val epoch=sharedClock?.epoch?.value?:0L
                 val moving=dispatchMapPose<List<OverlayMotionCar>>(
                     fused={
                         if (rustPose==null || tracing) null else

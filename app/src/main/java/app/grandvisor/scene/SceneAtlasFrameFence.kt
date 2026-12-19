@@ -35,6 +35,7 @@ internal class SceneAtlasFrameFence {
     private var candidateFrame = false
     private var submitted = 0L
     private var lastSubmittedLatch = 0L
+    private var lastSubmittedPtsUs = -1L
     private var uniqueSubmissions = 0L
     private val pts = LongArray(128) { Long.MIN_VALUE }
     private val releases = LongArray(128)
@@ -187,8 +188,20 @@ internal class SceneAtlasFrameFence {
         return true
     }
 
+    // clearFrames alone deliberately retains the splice floor across a
+    // surface reset. A proven whole-timeline reader is the only exception.
+    // Fence the graph change and floor change together against codec callbacks.
+    @Synchronized fun rebasePublished(id:String, rebase:()->Boolean):Boolean {
+        if (staged!=null || installed?.codecFormatId!=id || !outputAcknowledged ||
+            compatibleSubmission!=null || !rebase()) return false
+        compatibleFloorPtsNs=0L
+        clearFrames()
+        return true
+    }
+
     @Synchronized fun clearFrames() {
         lastSubmittedLatch = 0L
+        lastSubmittedPtsUs = -1L
         next = 0L
         eligibleLatch = 0L
         candidateFrame = false
@@ -238,6 +251,10 @@ internal class SceneAtlasFrameFence {
             match = slot
         }
         if (match < 0 || !dimensionsMatch[match]) return false
+        // SurfaceTexture can use planned release time. A small backstep
+        // in that clock alone does not imply that the picture went back.
+        // Only reject an older, uniquely matched media PTS within one epoch.
+        if (pts[match]/1000L < lastSubmittedPtsUs) return false
         val change = staged
         candidateFrame = change != null && representations[match] == change.target.codecFormatId &&
             pts[match] >= change.startNs
@@ -260,6 +277,7 @@ internal class SceneAtlasFrameFence {
             latchNs != eligibleLatch) return false
         if (latchNs > lastSubmittedLatch) {
             lastSubmittedLatch = latchNs
+            lastSubmittedPtsUs = eligiblePtsUs
             uniqueSubmissions++
             if (staged == null || candidateFrame) {
                 val accepted = compatibleSubmission?.invoke(eligiblePtsUs, eligibleCallbackNs) ?: true

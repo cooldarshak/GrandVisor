@@ -4,6 +4,66 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FiniteArchiveMetadataReuseTest{
+    @Test fun measuredCapacityPressureChargesOnlyIncrementalBytesAndRequiresHeadroom() {
+        val mb = 1024L*1024
+        fun cap(heap:Long,used:Long,full:Boolean=true,available:Long=2100) =
+            FiniteArchiveMetadataReuse.replayBudget(available*mb,heap*mb,true,true,used*mb,full)/mb
+        assertEquals(64L,cap(321,31))
+        assertEquals(48L,cap(320,31))
+        assertEquals(48L,cap(321,31,false))
+        assertEquals(48L,cap(321,31,available=2047))
+        assertEquals(48L,cap(340,0))
+        assertEquals(8L,cap(128,64))
+    }
+
+    @Test fun removedInputsOutliveLruButNeverExpiryOrMemoryPressure() {
+        var now=0L
+        val owner=FiniteArchiveMetadataReuse(replaySnapshots=true){now}
+        val scope=owner.scope("ua","auth","ent")
+        val ticket=scope.fragmentTicket()!!
+        fun key(i:Int)=FiniteArchiveMetadataReuse.FragmentKey("m$i",0,1,"init",i*1000L,1000,0)
+        fun store(i:Int,optional:Boolean=false,position:Long?=null) =
+            scope.rememberReplayFragment(key(i),byteArrayOf(i.toByte()),12_000,2,ticket,"wifi",optional,position)
+        assertTrue(store(0,true))
+        assertTrue(store(1))
+        assertEquals(0,scope.retainForUndo(listOf(key(0)),"mobile"))
+        assertEquals(1,scope.retainForUndo(listOf(key(0)),"wifi"))
+        assertFalse(store(2,true))
+        assertTrue(scope.recentlyFull())
+        assertTrue(store(2))
+        assertNull(scope.fragment(key(1),2,"wifi"))
+        assertArrayEquals(byteArrayOf(0),scope.fragment(key(0),2,"wifi"))
+        assertTrue(scope.sourceStats().contains("undoHits=1"))
+        assertEquals(1,scope.retainForUndo(listOf(key(0)),"wifi"))
+        now=8_001
+        assertFalse(scope.recentlyFull())
+        assertTrue(store(3))
+        assertTrue(store(4))
+        assertNull(scope.fragment(key(0),2,"wifi"))
+        assertEquals(1,scope.retainForUndo(listOf(key(4)),"wifi"))
+        owner.constrainMedia(true)
+        assertNull(scope.fragment(key(4),2,"wifi"))
+        owner.clear()
+    }
+
+    @Test fun rollingWindowReclaimsOnlyPassedDemandBeyondRewind() {
+        val owner=FiniteArchiveMetadataReuse(replaySnapshots=true){1L}
+        val scope=owner.scope("ua","auth","ent")
+        val ticket=scope.fragmentTicket()!!
+        val key=FiniteArchiveMetadataReuse.FragmentKey("a",0,1,"init",0,1_000_000,0)
+        assertTrue(scope.rememberReplayFragment(key,byteArrayOf(1),20_000,1,ticket,"wifi",false))
+        val next=key.copy(startUs=15_000_000)
+        fun push(k:FiniteArchiveMetadataReuse.FragmentKey,at:Long) =
+            scope.rememberReplayFragment(k,byteArrayOf(2),20_000,1,ticket,"wifi",true,at)
+        assertFalse(push(next,10_999_999))
+        assertFalse(push(next.copy(discontinuity=1),11_000_000))
+        assertFalse(push(next.copy(initDigest="other"),11_000_000))
+        assertTrue(push(next,11_000_000))
+        assertNull(scope.fragment(key,1,"wifi"))
+        assertArrayEquals(byteArrayOf(2),scope.fragment(next,1,"wifi"))
+        owner.clear()
+    }
+
     @Test fun cachedBytesCanMaintainButCannotEnterTheNextTier(){
         val mb=1024L*1024
         fun cap(heap:Long,stored:Long,available:Long=2048,wide:Boolean=true) =

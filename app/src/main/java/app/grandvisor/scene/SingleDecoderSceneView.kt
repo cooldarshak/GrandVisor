@@ -654,6 +654,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         }
         playbackSpeed = normalizedSpeed
         val changed = scene != nextScene
+        val rateChanged = speedChanged || scene?.sourceFrameRate != nextScene.sourceFrameRate
         val firstBinding = scene == null
         val continuingInput = codecCorrelation?.atlasFence?.continuesInput(scene, nextScene) == true
         val atlasChanged = !continuingInput && scene?.let { !it.sameEncodedAtlasAs(nextScene) } == true
@@ -679,7 +680,9 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
             if (invalidatedEpoch == null) input?.let { attachDecoderInput(it, inputGeneration) }
         }
         if (changed || speedChanged || bindingChanged) {
-            main.post { if (!released) logDisplayMode(if (speedChanged) "speed-changed" else "source-changed") }
+            if (rateChanged || bindingChanged) main.post {
+                if (!released) logDisplayMode(if (speedChanged) "speed-changed" else "source-changed")
+            }
             val lifetime = surfaceLifetime.generation()
             val bindingEpoch = outputReadiness.generation()
             gl.post { guarded(lifetime) {
@@ -723,8 +726,8 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                             input?.let { attachDecoderInput(it, inputGeneration) }
                     }
                 }
-                recordGraphicsOwner()
-                applyOutputFrameRateHint()
+                if (bindingChanged) recordGraphicsOwner()
+                if (rateChanged || bindingChanged) applyOutputFrameRateHint()
                 scheduleDisplayFrame()
             } }
         }
@@ -1068,7 +1071,9 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         asyncFenceTotalNs += stats.fenceWaitTotalNs
     }
 
-    private data class DrawTiming(val glDrawNs: Long, val swapNs: Long, val newAsyncVideo: Boolean?)
+    // Owned and consumed synchronously on this GL looper.
+    private class DrawTiming(var glDrawNs:Long=0L, var swapNs:Long=0L, var newAsyncVideo:Boolean?=null)
+    private val drawTiming=DrawTiming()
 
     private fun draw(): DrawTiming? {
         val surfaceEpoch = renderEpoch
@@ -1258,7 +1263,10 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
             latchContentionDraws=0L
             lastLogNs = now
         }
-        return DrawTiming(swapStarted - drawStarted, swapCompleted - swapStarted, newAsyncVideo)
+        drawTiming.glDrawNs=swapStarted-drawStarted
+        drawTiming.swapNs=swapCompleted-swapStarted
+        drawTiming.newAsyncVideo=newAsyncVideo
+        return drawTiming
     }
 
     private fun atlasCurrent(model: VideoScene): Boolean = codecCorrelation?.atlasFence?.current(model.atlasGeneration) ?: (model.atlasGeneration == 0L)

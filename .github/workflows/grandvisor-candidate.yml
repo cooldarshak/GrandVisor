@@ -51,6 +51,7 @@ jobs:
       - name: Verify login, updater and playback regressions
         run: |
           export GRANDVISOR_HEVC_FIXTURE_DIR="$GITHUB_WORKSPACE/tools/fixtures/a401"
+          export GRANDVISOR_HEVC_TILE_FIXTURE_DIR="$GRANDVISOR_HEVC_FIXTURE_DIR"
           ./gradlew --no-daemon :app:testDebugUnitTest \
             --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' --tests '*ArchiveFetchOrderTest' \
             --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
@@ -60,12 +61,26 @@ jobs:
             --tests '*FiniteArchiveMetadataReuseTest' --tests '*PlanA4*' \
             --tests '*OriginRecoveryGateTest' --tests '*OriginRecoveryDataSourceTest' \
             --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
-            --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest'
+            --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest' --tests '*CodecReleaseTimingTest' \
+            --tests '*F1HlsFeedCaptureTest.providerParentKeepsOriginalPayloadAndSwitchesToGridAtFirstQueuedIdr' \
+            --tests '*F1HlsFeedCaptureTest.interruptedAdaptiveClaimRetiresQueuedAndOpenMedia3Readers' \
+            --tests '*F1HlsFeedCaptureTest.multipleCameraChangesKeepOneMedia3QueueAcrossExpansionAndShrink' \
+            --tests '*F1HlsFeedCaptureTest.committedCameraChangesReplaceQueuedSamplesAtActualArchiveSizes'
           python3 - <<'PYTEST'
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
               "build23JoiningVariantOrInitAlsoTransfersParsedParentsOnce",
+              "providerParentKeepsOriginalPayloadAndSwitchesToGridAtFirstQueuedIdr",
+              "interruptedAdaptiveClaimRetiresQueuedAndOpenMedia3Readers",
+              "multipleCameraChangesKeepOneMedia3QueueAcrossExpansionAndShrink",
+              "committedCameraChangesReplaceQueuedSamplesAtActualArchiveSizes",
+              "controlledReadPreparationAndCallbackDelaysAreIndependentlyVisible",
+              "exactBackSeekBeforeIndexedHeadResetsOnlyVideoMapping",
+              "build24Group274UsesEarlierDualIdrOnlyWhilePinned",
+              "regressingReleaseClockIsNotRegressingVideo",
+              "removedInputsOutliveLruButNeverExpiryOrMemoryPressure",
+              "publishedVideoCleanupIsBoundedAndRejectionFallsBackExactlyOnce",
               "stagedParentNeedsExactPromotionAndCannotOutliveItsOrigin",
               "reselectDuringRetirementPreflightRevokesOnlyThatOwnerAndDrainsBeforeReuse",
               "selectionCannotRevokeOrdinaryWorkOrClaimedRetirementEvenWithSameCameras",

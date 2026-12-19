@@ -8,6 +8,29 @@ class ArchiveVideoSpliceTest {
     private val candidate = Any()
     private val spec = ArchiveVideoSplice.Spec(candidate, 8, 8_000_000L, 9_000_000L, setOf(0, 2))
 
+    @Test fun exactBackSeekBeforeIndexedHeadResetsOnlyVideoMapping() {
+        for (head in listOf(null, -1L, 8_000_000L, 6_000_000L)) {
+            for (target in listOf(-1L, 0L, 5_999_000L, 5_999_001L, 6_000_000L, 7_000_000L)) {
+                val route = ArchiveVideoSplice<Any>()
+                assertTrue(route.arm(spec.copy(adaptive=true)))
+                assertSame(candidate,route.claimBoundary(8,indexedHeadUs=head))
+                route.opened(candidate,8,200)
+                assertTrue(route.submitted(8_050_000,201))
+                assertNotNull(route.publish(candidate))
+                assertFalse(route.rebaseForSeek(Any(),target))
+                val eligible = head == 6_000_000L && target in 0L..5_999_000L
+                assertEquals(eligible,route.rebaseForSeek(candidate,target))
+                if (eligible) {
+                    assertNull(route.sourceForSeekReset(target))
+                    assertSame(candidate,route.sourceFor(0))
+                } else {
+                    route.invalidateQueueEvidence()
+                    assertFalse(route.rebaseForSeek(candidate,0L))
+                }
+            }
+        }
+    }
+
     @Test fun seekReuseStartsExactlyWhenTheLastOldPrefixLeaves() {
         for (target in listOf(0L,8_499_999L,8_500_000L,8_510_000L)) {
             val route=ArchiveVideoSplice<Any>()
@@ -228,6 +251,52 @@ class ArchiveVideoSpliceTestGop {
     }
     private fun cuts(bytes:ByteArray) = ArchiveGop.inspect(bytes.size,1000,0,5760000,4) { offset,n ->
         bytes.copyOfRange(offset,offset+n)
+    }
+
+    @Test fun build24Group274UsesEarlierDualIdrOnlyWhilePinned() {
+        val parts=cuts(parent())
+        val queue=listOf(3_840_000L,1_920_000L)
+        fun cut(head:Long,pin:Boolean,starts:List<ArchiveGop>?=parts,speed:Float=1f)=
+            ArchiveCameraChange.indexedCut(queue,starts,head,0,5_760_000,speed,pin)
+        val now=1_677_000L // 243 ms to the first independent cut.
+        assertEquals(1_920_000L,cut(now,true))
+        assertEquals(3_840_000L,cut(now,false))
+        assertEquals(3_840_000L,cut(now,true,null))
+        assertEquals(3_840_000L,cut(now,true,parts.drop(2)))
+        assertEquals(3_840_000L,cut(now,true,parts,2f))
+        assertNull(cut(now,true,emptyList()))
+        assertEquals(3_840_000L,cut(1_695_000L,true))
+        val pin=ArchiveVideoSplice.Spec(Any(),0,1_920_000L,5_760_000L,setOf(0),true,true,true)
+        assertTrue(ArchiveCameraChange.canArmAt(pin,1677L,1f))
+        assertFalse(ArchiveCameraChange.canArmAt(pin,1695L,1f))
+        assertFalse(ArchiveCameraChange.canArmAt(pin.copy(internalCut=false),1677L,1f))
+        assertFalse(ArchiveCameraChange.canArmAt(pin.copy(pinnedIdr=false),1677L,1f))
+    }
+
+    @Test fun lookaheadAdmissionRequiresFreshAdvancingReserveAtCurrentSpeed() {
+        val sample=ArchiveBufferPolicy.NativeDemand(1000,13_000,1f,true,2000)
+        assertFalse(ArchiveCameraChange.spareLookahead(null,3000))
+        assertTrue(ArchiveCameraChange.spareLookahead(sample,3000))
+        assertFalse(ArchiveCameraChange.spareLookahead(sample,3001))
+        assertFalse(ArchiveCameraChange.spareLookahead(sample.copy(advancing=false),3000))
+        assertFalse(ArchiveCameraChange.spareLookahead(sample.copy(speed=2f),3000))
+        assertFalse(ArchiveCameraChange.spareLookahead(sample.copy(bufferedMs=60_000),4001))
+    }
+
+    @Test fun publishedVideoCleanupIsBoundedAndRejectionFallsBackExactlyOnce() {
+        val tasks=mutableListOf<Runnable>()
+        val cleanup=ArchiveSpliceCleanup { tasks.add(it) }
+        val order=mutableListOf<Pair<Int,Boolean>>()
+        cleanup.retire { order.add(1 to it) }
+        cleanup.retire { order.add(2 to it) }
+        assertEquals(listOf(2 to false),order)
+        tasks.single().run()
+        cleanup.retire { order.add(3 to it) }
+        assertEquals(2,tasks.size)
+        tasks.last().run()
+        ArchiveSpliceCleanup { throw java.util.concurrent.RejectedExecutionException() }
+            .retire { order.add(4 to it) }
+        assertEquals(listOf(2 to false,1 to true,3 to true,4 to false),order)
     }
 
     @Test fun threeIndependentIdrsRetainEveryPayloadByteAndDecodeClockOnRangeRetries() {
