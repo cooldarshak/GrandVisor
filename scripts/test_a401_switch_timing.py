@@ -6,10 +6,23 @@ import tempfile
 import unittest
 import zipfile
 
-from scripts.a401_switch_timing import analyze, next_cut_ms, summaries
+from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_evidence
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_device_evidence_keeps_real_duplicates_and_excludes_copied_diagnostics(self):
+        log = "12-19 12:40:25.357  5817  6260 E BufferQueueProducer: [MediaCodec.release] cancelBuffer: slot 3 is not owned"
+        transfer = ("12-19 12:40:25.358  5817  6260 I GrandVisorSingleDecoder: CAMERA_TRANSFER "
+                    "candidate=true activeAtOpen=3 camerasAtOpen=2 elapsedUs=1200 result=COMPLETE")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("first.log.txt", "\n".join([log, log, "summary last=" + log, transfer]))
+                archive.writestr("second.log.txt", "\n".join([log, transfer, transfer.replace("COMPLETE","IOException")]))
+            counts, times = runtime_evidence(path)
+            self.assertEqual(counts, {"cancelBuffer": 2, "cameraIncomplete": 1})
+            self.assertEqual(times, {"cameraWithOtherReadsAtOpen": [1.2]})
+
     def setUp(self):
         self.report = dict(kind="A4_01_SWITCHING", sourceSha="example", run=1, device="test",
                            playbackSpeed=1, plannedSwitches=2, switches=[dict(

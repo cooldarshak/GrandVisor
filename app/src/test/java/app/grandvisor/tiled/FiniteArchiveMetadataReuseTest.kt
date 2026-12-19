@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FiniteArchiveMetadataReuseTest{
+    @Test fun nearLookaheadCanReplaceOnlyMoreDistantSpeculationOnSameNetwork() {
+        val owner = FiniteArchiveMetadataReuse(replaySnapshots=true) { 1L }
+        val scope = owner.scope("ua","auth","ent")
+        val ticket = scope.fragmentTicket()!!
+        fun key(i:Int) = FiniteArchiveMetadataReuse.FragmentKey("m$i",0,1,"init",i*1000L,1000,0)
+        fun store(i:Int, optional:Boolean=true, network:String="n", position:Long?=0L) =
+            scope.rememberReplayFragment(key(i),byteArrayOf(1),500,2L,ticket,network,optional,position)
+        assertTrue(store(7,false))
+        assertTrue(store(6))
+        assertFalse(store(8))
+        assertFalse(store(3,network="other"))
+        assertFalse(store(3,position=null))
+        assertTrue(store(3))
+        assertNull(scope.fragment(key(6),2L,"n"))
+        assertNotNull(scope.fragment(key(7),2L,"n"))
+        assertNotNull(scope.fragment(key(3),2L,"n"))
+        owner.clear()
+    }
+
     @Test fun shrinkKeepsRequestedOldestReplayFragmentButStillEnforcesCap() {
         val owner = FiniteArchiveMetadataReuse(replaySnapshots=true) { 1L }
         val scope = owner.scope("ua","auth","ent")

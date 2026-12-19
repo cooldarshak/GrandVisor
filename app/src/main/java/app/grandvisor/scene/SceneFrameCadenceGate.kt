@@ -16,7 +16,7 @@ internal class SceneFrameCadenceGate {
     fun shouldDefer(frameTimeNs: Long, sourceFps: Double, displayHz: Float,
                     playbackSpeed: Float = 1f, thermalStatus: Int = Int.MAX_VALUE,
                     pipelineHealthy: Boolean = true, pendingAgeNs: Long = 0L,
-                    coalescedPending: Boolean = false): Boolean {
+                    coalescedPending: Boolean = false, ingressAgeNs: Long = 0L): Boolean {
         // Match the submitted cadence, NOT the unthinned media clock.
         // The current FrameThinner keeps accelerated 50fps footage near 50 output
         // frames/s. Never defer decoder SurfaceTexture.updateTexImage().
@@ -45,7 +45,10 @@ internal class SceneFrameCadenceGate {
         // picture beyond one output period. This never delays texture acquisition.
         val nextVsyncNs = (1_000_000_000.0 / displayHz).toLong()
         val outputPeriodNs = (1_000_000_000.0 / outputFps).toLong()
-        if (pendingAgeNs > 0 && pendingAgeNs >= (outputPeriodNs - nextVsyncNs).coerceAtLeast(0L)) {
+        // Include time the decoded frame spent waiting for GL before
+        // the frame-demand clock started. Never delay texture acquisition.
+        val age = pendingAgeNs.coerceAtLeast(0L) + ingressAgeNs.coerceIn(0L,outputPeriodNs)
+        if (age > 0 && age >= (outputPeriodNs - nextVsyncNs).coerceAtLeast(0L)) {
             consecutiveDeferrals = 0
             return false
         }

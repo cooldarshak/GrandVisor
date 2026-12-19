@@ -6,14 +6,22 @@ import java.nio.ByteBuffer
 internal class ArchiveGop private constructor(
     val startUs: Long, val endUs: Long, val last: Boolean,
     private val header: ByteArray, private val payload: Int, private val bytes: Int,
+    private val trailer: ByteArray? = null,
 ) {
-    val size get() = header.size + bytes
+    val size get() = header.size + bytes + (trailer?.size ?: 0)
 
     fun read(body: ArchiveFragmentLease, target: ByteArray, offset: Int, position: Int, count: Int) {
         require(position >= 0 && count in 0..size - position)
         val prefix = (header.size - position).coerceIn(0, count)
         if (prefix > 0) header.copyInto(target, offset, position, position + prefix)
-        if (count > prefix) body.readInto(target, offset + prefix, payload + (position + prefix - header.size), count - prefix)
+        val dataAt = position + prefix - header.size
+        val dataCount = (bytes - dataAt).coerceIn(0, count - prefix)
+        if (dataCount > 0) body.readInto(target, offset + prefix, payload + dataAt, dataCount)
+        val remaining = count - prefix - dataCount
+        if (remaining > 0) {
+            val at = dataAt + dataCount - bytes
+            requireNotNull(trailer).copyInto(target, offset + prefix + dataCount, at, at + remaining)
+        }
     }
 
     data class Window(val startUs: Long, val durationUs: Long) {
@@ -53,10 +61,17 @@ internal class ArchiveGop private constructor(
                 cursor += sample.length
             }
             // parseFragmentSamples already verified exact mdat coverage.
-            // The provider may append harmless free-space boxes. Never include
-            // their bytes in a virtual fragment or ignore a metadata box.
+            // Only the parser-validated clock may accompany trailing padding.
+            var clockPending = source.trailingClock
             val payloadEnd=cursor
             while (cursor < first.bytes.size) {
+                val clock = source.producerTime
+                if (clockPending && clock != null && first.bytes.size - cursor >= clock.size &&
+                    clock.indices.all { first.bytes[cursor + it] == clock[it] }) {
+                    cursor += clock.size
+                    clockPending = false
+                    continue
+                }
                 if (first.bytes.size-cursor < 8) return window.reject("TRAILING_DATA")
                 val box=ByteBuffer.wrap(first.bytes,cursor,8)
                 val length=box.int
@@ -64,6 +79,7 @@ internal class ArchiveGop private constructor(
                     return window.reject("TRAILING_BOX")
                 cursor+=length
             }
+            if (clockPending) return window.reject("TRAILING_CLOCK_MISSING")
             cursor=payloadEnd
             // Sizes, sample count, decode time and trun offset are patched per piece below.
             val head = ByteBuffer.allocate(92)
@@ -73,7 +89,8 @@ internal class ArchiveGop private constructor(
                 .putInt(60,0x1000000).putLong(64,source.baseDecodeTime)
                 .putInt(76,0x7472756e).putInt(80,0x1000f01)
             table.rewind()
-            return split(count, head, table, first.offset, cursor, scale, window.startUs, window.durationUs, nal, null, window, source.producerTime)
+            return split(count, head, table, first.offset, cursor, scale, window.startUs, window.durationUs, nal, null, window,
+                source.producerTime, source.trailingClock)
         }
 
         // Accept only our clear, single-trun writer. Reject open GOPs, composition
@@ -100,7 +117,7 @@ internal class ArchiveGop private constructor(
         private fun split(n: Int, head: ByteBuffer, table: ByteBuffer, payloadStart: Int,
                           size: Int, scale: Long, start: Long, duration: Long, nal: Int,
                           read: ((Int, Int) -> ByteArray)?, window: Window? = null,
-                          producerTime: ByteArray? = null): List<ArchiveGop> {
+                          producerTime: ByteArray? = null, trailingClock: Boolean = false): List<ArchiveGop> {
             val base = head.getLong(64)
             if (base < 0 || base > Long.MAX_VALUE-60*scale) return emptyList()
             var pos = payloadStart
@@ -156,8 +173,8 @@ internal class ArchiveGop private constructor(
                 h.putInt(72,20+16*count).putInt(84,count).putInt(88,h.capacity())
                 ArchiveGop(start+times[i]*1_000_000/scale,start+times[i+1]*1_000_000/scale,
                     i == cuts.lastIndex-1,
-                    if (i == 0 && producerTime != null) producerTime + h.array() else h.array(),
-                    offsets[i],bytes)
+                    if (i == 0 && producerTime != null && !trailingClock) producerTime + h.array() else h.array(),
+                    offsets[i],bytes, if (trailingClock && i == cuts.lastIndex-1) producerTime else null)
             }
         }
     }

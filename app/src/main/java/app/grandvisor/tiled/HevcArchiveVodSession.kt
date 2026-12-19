@@ -995,7 +995,6 @@ internal class HevcArchiveVodSession(
             // (S22 trace 17 took 771 ms). Keep the normal live clock, queue
             // lead and cancellation checks. Larger layouts keep full runway.
             shortPairProbe = sourceInputs.size == 2 && clock.speed == 1f,
-            wideStartup = sourceInputs.size >= 5,
             lastQueuedCutUs = { target -> currentClock.queuedCutsUs
                 .filter { it > target.startUs && it < target.endUs }.maxOrNull() },
         ) { outcome, group, budget ->
@@ -2326,7 +2325,11 @@ internal class HevcArchiveVodSession(
         val retainedProofs=mutableListOf<HevcClearCmafGridComposer.PreparedFeed>()
         val aborted = java.util.concurrent.atomic.AtomicBoolean(false)
         val batch = ArchiveFetchBatch<FetchedFeed>(lane, sourceInputs.size)
-        if(lane===fetchers)lane.corePoolSize=ArchiveNetworkParallelism.measured(nativeBudgetContext,sourceInputs.size)
+        if (lane === fetchers) {
+            val normal = ArchiveNetworkParallelism.measured(nativeBudgetContext,sourceInputs.size)
+            val clock = startupSourceClock?.first?.takeIf { cameraGroupBeingPrepared == number }
+            lane.corePoolSize = ArchiveCameraChange.candidateWorkers(normal,clock)
+        }
         val fragmentBudget=reuseBudget()
         // A graph without its budget context cannot reuse media yet. That
         // is not evidence of memory pressure on the incumbent graph.
@@ -2426,11 +2429,34 @@ internal class HevcArchiveVodSession(
             val response = try {
                 if (cachedSource == null) traceSourceStage(app.grandvisor.PlanAActionTrace.Stage.BODY,
                     number, fetchEpoch, i) {
-                    reader.read(uri,8*1024*1024, segment.byteRangeOffset,segment.byteRangeLength,
+                    val startNs = System.nanoTime()
+                    val concurrent = activeSourceReads.incrementAndGet()
+                    val cameras = if (candidate) activeCandidateReads.incrementAndGet() else activeCandidateReads.get()
+                    var outcome = "INTERRUPTED"
+                    var received = 0
+                    try {
+                        reader.read(uri,8*1024*1024, segment.byteRangeOffset,segment.byteRangeLength,
                         speculative=speculativeOpen(), cacheMetadata=publisher!=null || (reuseKey!=null && cacheTicket!=null),
                         validateClearFraming=true,progressive=progressiveFeed,trackClearMemory=planRTrial==null,
                         optionalReceipt=receipt,recoveryPriority=recoveryPriority(),programmeSegmentGroup=true,
-                        switchRead=timing?.Read(app.grandvisor.A4SwitchTiming.Role.VIDEO,number,i,queueMs[i]))
+                        switchRead=timing?.Read(app.grandvisor.A4SwitchTiming.Role.VIDEO,number,i,queueMs[i])).also {
+                            received = it.bytes.size
+                            outcome = "COMPLETE"
+                        }
+                    } catch (e: Throwable) {
+                        outcome = e.javaClass.simpleName
+                        throw e
+                    } finally {
+                        if (candidate) activeCandidateReads.decrementAndGet()
+                        activeSourceReads.decrementAndGet()
+                        if (app.grandvisor.DiagnosticLogs.recording) {
+                            val us = ((System.nanoTime() - startNs) / 1000L).coerceAtLeast(1L)
+                            android.util.Log.i("GrandVisorSingleDecoder",
+                                "CAMERA_TRANSFER group=$number lane=$i candidate=$candidate optional=${lane!==fetchers} " +
+                                "activeAtOpen=$concurrent camerasAtOpen=$cameras elapsedUs=$us bytes=$received " +
+                                "kbps=${received * 8000L / us} result=$outcome aborted=${aborted.get()}")
+                        }
+                    }
                 } else null
             } catch (error: Throwable) {
                 publisher?.close()
@@ -2906,6 +2932,10 @@ internal class HevcArchiveVodSession(
     }
 
     companion object {
+        // Cross-session pressure on the same network, including the
+        // incumbent, prefetch workers and the incoming camera graph.
+        private val activeSourceReads = java.util.concurrent.atomic.AtomicInteger()
+        private val activeCandidateReads = java.util.concurrent.atomic.AtomicInteger()
         private val nextAtlasDiagnosticSession = java.util.concurrent.atomic.AtomicLong()
         val MANIFEST_URI: Uri = Uri.parse("grandvisor-archive:///manifest.mpd")
         private fun scaleUs(us: Long, scale: Long): Long = scaleHevcMicrosToTicks(us, scale)

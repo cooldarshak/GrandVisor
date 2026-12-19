@@ -15,6 +15,28 @@ def contents(path):
 
 
 class ProductionWiringTests(unittest.TestCase):
+    def test_failed_camera_run_recovers_under_ownership_guards_without_overwriting_failure(self):
+        benchmark = contents("app/src/main/java/app/grandvisor/PlanRProductionBenchmark.kt")
+        recovery = benchmark.split("runA401(channels,anchor)", 1)[1].split("else if(picker)", 1)[0]
+        self.assertIn("catch (failure: StageTimeout)", recovery)
+        self.assertIn("withTimeoutOrNull(30_000L)", recovery)
+        self.assertLess(recovery.index("guard()"), recovery.index("select(originalChannels"))
+        self.assertIn("app.a401SingleReady()", recovery)
+        self.assertIn("app.tiles.map { it.channel } == originalChannels", recovery)
+        self.assertIn("throw cancel", recovery)
+        self.assertIn("throw failure", recovery)
+        self.assertNotIn("switches.put", recovery)
+
+    def test_recheck_player_after_transient_buffering_before_admitting_handoff(self):
+        state = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        recovery = state.split("suspend fun protectActivePlayer(", 1)[1].split("fun compatibleHostHandoff", 1)[0]
+        for check in ("validateSelection()", "archiveSceneSession !== previousScene", "playerOrNull !== player",
+                      "STATE_BUFFERING", "recoveryLeftMs", "CameraBlock.BUFFERING"):
+            self.assertIn(check, recovery)
+        self.assertIn("protectActivePlayer(mediaAdmission = true)", state)
+        self.assertIn("protectActivePlayer()\n                        val spec=videoSplice", state)
+        self.assertIn("host.feed.canRetainArchiveDecoder", state)
+
     def test_committed_archive_seeks_prime_only_the_exact_target(self):
         base = "app/src/main/java/app/grandvisor/"
         session = contents(base+"tiled/HevcArchiveVodSession.kt")
@@ -942,7 +964,10 @@ class ProductionWiringTests(unittest.TestCase):
         load_control = contents(prefix + "ArchiveMeasuredLoadControl.kt")
         self.assertIn("archive && !parameters.rebuffering", load_control)
         self.assertNotIn("archive && parameters.playWhenReady", load_control)
-        self.assertIn("protectedCompositionHost?.feed?.updateArchiveThermalStatus(playbackThermalStatus)", state)
+        self.assertIn("protectedCompositionHost?.feed?.updateArchiveThermalStatus(archiveWorkThermalStatus)", state)
+        self.assertIn("archiveWorkThermalStatus: Int get() = maxOf(thermal, playbackThermalStatus)", state)
+        self.assertIn("initialThermalStatus = archiveWorkThermalStatus", state)
+        self.assertIn("session.updateThermalStatus(archivePower?.currentThermalStatus ?: -1)", player)
         session = contents(prefix + "tiled/HevcArchiveVodSession.kt")
         self.assertIn("ArchiveTimelineSearch.floorIndex(", session)
         # Preserve thermal gating and require memory gating before scheduling

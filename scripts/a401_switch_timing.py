@@ -4,6 +4,8 @@ import json
 import math
 from pathlib import Path
 import statistics
+from collections import Counter
+import re
 import zipfile
 
 
@@ -17,6 +19,59 @@ def summaries(path):
                 if entry.file_size > 32 * 1024 * 1024:
                     raise ValueError("Oversized benchmark summary")
                 yield json.loads(archive.read(entry))
+
+
+def runtime_evidence(path):
+    """Count direct logcat records once across overlapping exports in one ZIP."""
+    events = Counter()
+    pattern = re.compile(r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+ +\d+ +\d+ [A-Z] "
+                         r"(BufferQueueProducer|GrandVisorSingleDecoder|PitwallPlayback): ")
+    with zipfile.ZipFile(path) as archive:
+        for entry in archive.infolist():
+            if not entry.filename.endswith(".log.txt"):
+                continue
+            if entry.file_size > 128 * 1024 * 1024:
+                raise ValueError("Oversized device log")
+            part = Counter()
+            with archive.open(entry) as stream:
+                for raw in stream:
+                    if len(raw) > 4096:
+                        continue
+                    line = raw.decode("utf-8", "replace").rstrip()
+                    match = pattern.match(line)
+                    if match and any(marker in line for marker in (
+                        "BufferQueueProducer:", "SCENE_CODEC_INPUT_DETACH ", "CAMERA_TRANSFER ",
+                        "CAMERA_SOURCE_CUT_REJECT ", "SCENE_CODEC_RELEASE ", "phase=REBUFFER ")):
+                        part[line] += 1
+            events |= part
+    counts = Counter()
+    transfer_ms = {}
+    for line in events.elements():
+        fields = dict(re.findall(r"(\w+)=([\w.-]+)", line))
+        if "BufferQueueProducer:" in line:
+            for marker in ("dequeueBuffer: waitForFreeSlot", "detachBuffer: slot", "cancelBuffer: slot"):
+                if marker in line:
+                    counts[marker.split(":")[0]] += 1
+        elif "SCENE_CODEC_INPUT_DETACH " in line:
+            counts["surfaceDetach"] += 1
+        elif "SCENE_CODEC_RELEASE " in line:
+            counts["lateReleaseCallbacks"] += int(fields.get("callbacksAfterReleaseTime", "0"))
+        elif "phase=REBUFFER " in line:
+            counts["rebuffer"] += 1
+            counts["rebufferMs"] += int(fields.get("durationMs", "0"))
+        elif "CAMERA_SOURCE_CUT_REJECT " in line:
+            counts["cutRejected_" + fields.get("reason", "unknown")] += 1
+        elif "CAMERA_TRANSFER " in line:
+            lane = ("camera" if fields.get("candidate") == "true" else
+                    "lookahead" if fields.get("optional") == "true" else "programme")
+            if fields.get("result") != "COMPLETE":
+                counts[lane + "Incomplete"] += 1
+                continue
+            overlap = int(fields.get("activeAtOpen", "1")) - int(fields.get("camerasAtOpen", "0"))
+            if lane == "camera" and overlap > 0:
+                lane = "cameraWithOtherReadsAtOpen"
+            transfer_ms.setdefault(lane, []).append(int(fields["elapsedUs"]) / 1000)
+    return counts, transfer_ms
 
 
 def next_cut_ms(position_ms, cadence_ms, lead_ms):
@@ -92,3 +147,11 @@ if __name__ == "__main__":
     parser.add_argument("--lead-ms",type=int,default=350)
     args = parser.parse_args()
     analyze((d for path in args.reports for d in summaries(path)),args.cadence_ms,args.lead_ms)
+
+    for path in args.reports:
+        if path.suffix.lower() == ".zip":
+            counts, times = runtime_evidence(path)
+            if counts:
+                print("Device log events (entire export)", dict(sorted(counts.items())))
+            for lane, values in sorted(times.items()):
+                print("Completed source reads", lane, stats(values))

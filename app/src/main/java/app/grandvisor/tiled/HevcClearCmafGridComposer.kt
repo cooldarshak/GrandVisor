@@ -94,6 +94,7 @@ internal object HevcClearCmafGridComposer {
         val splittableSequence: Int? = null,
         val producerTime: ByteArray? = null,
         val cutRejection: String? = null,
+        val trailingClock: Boolean = false,
     )
 
     internal data class ParsedFeed(
@@ -662,14 +663,13 @@ internal object HevcClearCmafGridComposer {
         // Do not discard events, clock references or unfamiliar metadata. A
         // canonical fragment can only replace the known boxes checked above.
         val mfhd = moofChildren.singleOrNull { it.type == "mfhd" }
-        // Keep a standard producer reference time exactly once, before
-        // the first virtual moof. Unknown events or track metadata still
-        // require whole-parent playback. No untrusted box text enters logs.
+        // Preserve a standard absolute clock once, on its original side of
+        // the payload. Never move timed events or stale byte-range indexes.
         val refs = top.filter { it.type == "prft" }
         val ref = refs.singleOrNull()
         val data = ByteBuffer.wrap(bytes)
         val producerTime = ref?.takeIf {
-            it.end <= moof.payloadStart - 8 && it.end - it.start in 28..32 &&
+            (it.end <= moof.start || it.start >= mdat.end) && it.end - it.start in 28..32 &&
                 it.payloadStart == it.start + 8 &&
                 data.getInt(it.payloadStart + 4).toLong() and 0xffffffffL == trackId &&
                 when (data.getInt(it.payloadStart)) {
@@ -682,13 +682,17 @@ internal object HevcClearCmafGridComposer {
             mfhd == null || mfhd.end - mfhd.payloadStart != 8 || data.getInt(mfhd.payloadStart) != 0 -> "BOX_MFHD"
             moofChildren.count { it.type != "free" } != 2 -> "BOX_MOOF_EXTRA"
             children.count { it.type != "free" } != 3 -> "BOX_TRAF_EXTRA"
-            top.last { it.type != "free" } != mdat -> "BOX_TRAILING"
+            top.any { it.start >= mdat.end && it.type == "emsg" } -> "TRAILING_EVENT"
+            top.any { it.start >= mdat.end && it.type == "sidx" } -> "TRAILING_INDEX"
+            top.any { it.start >= mdat.end && it.type == "styp" } -> "TRAILING_TYPE"
+            top.any { it.start >= mdat.end && it.type == "prft" } && producerTime == null -> "TRAILING_CLOCK_INVALID"
             top.any { it.type == "emsg" } -> "BOX_EVENT"
             refs.isNotEmpty() && producerTime == null -> "BOX_PRFT"
             else -> null
         }
         val sequence = if (rejection == null) data.getInt(requireNotNull(mfhd).payloadStart + 4) else null
-        return SourceFragment(baseDecodeTime, samples, sequence, producerTime, rejection)
+        return SourceFragment(baseDecodeTime, samples, sequence, producerTime, rejection,
+            ref != null && ref.start >= mdat.end && producerTime != null)
     }
 
     private data class Box(val type: String, val start: Int, val payloadStart: Int, val end: Int)

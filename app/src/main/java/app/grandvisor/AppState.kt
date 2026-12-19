@@ -3159,6 +3159,8 @@ class AppState(
     /** The phone's thermal status (PowerManager.THERMAL_STATUS_*). */
     var thermal by mutableIntStateOf(power?.currentThermalStatus ?: android.os.PowerManager.THERMAL_STATUS_NONE)
         private set
+    // Optional work must back off on real heat even if quality adaptation is disabled.
+    private val archiveWorkThermalStatus: Int get() = maxOf(thermal, playbackThermalStatus)
     val playbackThermalStatus: Int get() = VideoThermalBudget.effectiveStatus(thermal, settings.thermalPlaybackAdaptation)
 
     private val archiveTemperatureLane = kotlinx.coroutines.Dispatchers.IO.limitedParallelism(1)
@@ -3274,7 +3276,7 @@ class AppState(
         applyCaptionPreference()
         // The active finite archive owner also serves the local Cast relay.
         // Restrict only speculative work; never change its chosen rendition.
-        protectedCompositionHost?.feed?.updateArchiveThermalStatus(playbackThermalStatus)
+        protectedCompositionHost?.feed?.updateArchiveThermalStatus(archiveWorkThermalStatus)
         if (castPlaybackHandedOff) {
             tiles.forEach { it.feed.suspendForRemotePlayback(true) }
             return
@@ -5417,10 +5419,10 @@ class AppState(
             val buffered = host.feed.player.totalBufferedDuration
             val speed = host.feed.player.playbackParameters.speed
             val retention = RetainedArchiveProjection.adaptiveRetention(
-                now, priorProjection?.undoDeadlineMs, buffered, speed, playbackThermalStatus,
+                now, priorProjection?.undoDeadlineMs, buffered, speed, archiveWorkThermalStatus,
                 atlasLabels.size, requestedFeeds.size, previouslyRemoved.map { it.id }, restored.map { it.id })
             if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
-                "CAMERA_UNDO_WINDOW sources=${atlasLabels.size} bufferedMs=$buffered thermal=$playbackThermalStatus " +
+                "CAMERA_UNDO_WINDOW sources=${atlasLabels.size} bufferedMs=$buffered thermal=$archiveWorkThermalStatus " +
                     "speed=$speed remainingMs=${RetainedArchiveProjection.retirementDeadline(now,retention?.retireAtMs,requestedFeeds.size)?.minus(now)} " +
                     "accepted=${retention != null} visibleAfter=${requestedFeeds.size}")
             if (retention == null) return null
@@ -5516,10 +5518,17 @@ class AppState(
                     owner.archiveSceneSession === graph && owner.installedArchiveAtlas === atlas &&
                     tiles.map { it.id }.toSet() == projection.tileIds) {
                     val remaining = deadline - android.os.SystemClock.elapsedRealtime()
-                    if (remaining > 0 && playbackThermalStatus in 0..2 &&
+                    if (remaining > 0 && archiveWorkThermalStatus in 0..2 &&
                         owner.player.playbackParameters.speed == 1f &&
                         owner.player.totalBufferedDuration >= remaining + 4_000L) {
                         kotlinx.coroutines.delay(minOf(remaining,250L))
+                        continue
+                    }
+                    // Let the already visible programme refill before a cold
+                    // replacement competes for its remaining buffer.
+                    if (owner.player.totalBufferedDuration < 4_000L &&
+                        android.os.SystemClock.elapsedRealtime() - scheduled < 4_000L) {
+                        kotlinx.coroutines.delay(100L)
                         continue
                     }
                     // Never replace a newer edit, seek, transfer or route.
@@ -6300,6 +6309,32 @@ class AppState(
             fence.complete(Unit)
         }
         var cameraBlock = CameraBlock.ROUTE
+        // Do not turn transient Media3 starvation into an unsupported route.
+        // Share one finite recovery allowance across the entire selection.
+        var recoveryLeftMs = 3_000L
+        suspend fun protectActivePlayer(mediaAdmission: Boolean = false) {
+            if (!preserveProgramme || previousScene == null) return
+            val player = host.feed.playerOrNull ?: return
+            val start = android.os.SystemClock.elapsedRealtime()
+            while (true) {
+                validateSelection()
+                if (host.feed.archiveSceneSession !== previousScene || host.feed.playerOrNull !== player ||
+                    !playing || !player.playWhenReady || player.playerError != null) return
+                val stalled = player.playbackState == androidx.media3.common.Player.STATE_BUFFERING
+                val elapsed = android.os.SystemClock.elapsedRealtime() - start
+                val reserve = mediaAdmission && elapsed < 750L && player.isPlaying &&
+                    app.grandvisor.tiled.ArchiveCameraChange.yieldToProgramme(false,
+                        player.totalBufferedDuration, previousScene.recentCameraReadMs())
+                if ((!stalled && !reserve) || elapsed >= recoveryLeftMs) {
+                    recoveryLeftMs = (recoveryLeftMs - elapsed).coerceAtLeast(0L)
+                    if (elapsed > 0L && DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                        "CAMERA_PROGRAMME_YIELD elapsedMs=$elapsed stalled=$stalled bufferedMs=${player.totalBufferedDuration}")
+                    if (stalled) throw IOException(CameraBlock.BUFFERING.detail)
+                    return
+                }
+                kotlinx.coroutines.delay(25L)
+            }
+        }
         fun compatibleHostHandoff(session: app.grandvisor.tiled.HevcArchiveVodSession, splice: Boolean = false): Boolean =
             replacingActiveScene && previousScene != null &&
             host.feed.archiveSceneSession === previousScene && compactTrialBaseline == null &&
@@ -6531,13 +6566,14 @@ class AppState(
                                 reservedAtlasSlots = reservedSlots,
                                 expandReservedAtlas = false,
                                 exactHeights = exactLocalHeights,
-                                initialThermalStatus = playbackThermalStatus,
+                                initialThermalStatus = archiveWorkThermalStatus,
                                 startupClock = if (!reserveAtStartup && !castingActive && !castPlaybackHandedOff) ({
                                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                                         validateSelection()
                                         // Subsequent samples are the splice deadline watcher and must never wait.
                                         if (firstMediaCheck && previousVideoGraph?.adaptiveVideoEligible == true) {
                                             firstMediaCheck = false
+                                            protectActivePlayer(mediaAdmission = true)
                                             protectProgramme("media")
                                         }
                                         app.grandvisor.tiled.ArchiveStartupClock(
@@ -6548,7 +6584,8 @@ class AppState(
                                             upcomingCameraChange = preserveProgramme &&
                                                 previousVideoGraph?.adaptiveVideoEligible == true,
                                             queuedCutsUs = previousVideoGraph?.queuedCutsUs.orEmpty(),
-                                            recentReadMs = previousScene?.recentCameraReadMs() ?: 0L)
+                                            recentReadMs = previousScene?.recentCameraReadMs() ?: 0L,
+                                            programmeBufferMs = programmeClockFeed.player.totalBufferedDuration)
                                     }
                                 }) else null)
                         } finally {
@@ -6609,6 +6646,7 @@ class AppState(
                         validateSelection()
                         val session = requireNotNull(prepared)
                         compositionHandoffOwner = capture
+                        protectActivePlayer()
                         val spec=videoSplice
                         if(spec!=null && previousVideoGraph!=null && previousBinding!=null &&
                             compatibleHostHandoff(session, true) && host.feed.player.isPlaying){
@@ -7049,6 +7087,7 @@ class AppState(
                         if(programme!=(selected.firstOrNull{it.audible}?.feed?.sourceStream?.profileLabel?.takeIf{it in session.audioUris}?:session.clockLabel))
                             throw kotlinx.coroutines.CancellationException("Archive programme changed during preparation")
                         preparedProgramme=programme
+                        protectActivePlayer()
                         val timelineExperiment = settings.archiveTimelinePreflightExperiment && DiagnosticLogs.recording
                         if(allowPersistentVideoSplice && diagnosticAnchorMs==null && previousVideoGraph!=null && previousScene!=null && previousBinding!=null &&
                             playing && (!isTv || reservedReplacement || previousVideoGraph.adaptiveVideoEligible) && !inPip && !arranging && !handPlaced && !laptopActive &&

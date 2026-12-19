@@ -1071,9 +1071,27 @@ seg.m4s
                         assertEquals(48,CmafBoxInspector.inspect(out,metadata).fragments.single().sampleCount)
                     }
                 }
+                val appended = padded + ref
+                val trailing = direct(appended).sourcePieces
+                assertEquals(3,trailing.size)
+                ArchiveFragmentLease(appended) {}.use { body ->
+                    val last = trailing.last()
+                    val out = ByteArray(last.size)
+                    last.read(body,out,0,0,out.size)
+                    assertArrayEquals(ref,out.copyOfRange(out.size-length,out.size))
+                    val cross = ByteArray(length + 3)
+                    last.read(body,cross,0,out.size-cross.size,cross.size)
+                    assertArrayEquals(out.takeLast(cross.size).toByteArray(),cross)
+                    val end = ByteArray(3)
+                    last.read(body,end,0,out.size-3,3)
+                    assertArrayEquals(ref.takeLast(3).toByteArray(),end)
+                    assertEquals(48,CmafBoxInspector.inspect(out,metadata).fragments.single().sampleCount)
+                }
                 assertTrue(direct(ref + timed).sourcePieces.isEmpty())
+                assertTrue(direct(timed + ref).sourcePieces.isEmpty())
                 ByteBuffer.wrap(ref).putInt(12,lane+2)
                 assertTrue(direct(ref + bytes).sourcePieces.isEmpty())
+                assertTrue(direct(bytes + ref).sourcePieces.isEmpty())
             }
         }
         val net = Network(files)

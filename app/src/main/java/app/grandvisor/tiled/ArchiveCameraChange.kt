@@ -35,6 +35,7 @@ internal object ArchiveCameraChange {
 
     enum class Block(val detail: String) {
         ROUTE("This playback mode cannot switch cameras in place"),
+        BUFFERING("Playback is still buffering. The current cameras have been kept."),
         OWNER("The active playback session changed"),
         AUDIO("The programme audio track changed"),
         CAPTIONS("The caption track changed"),
@@ -141,6 +142,20 @@ internal object ArchiveCameraChange {
         return ((bufferedMs / maxOf(1.0, speed.toDouble())).toLong() - 4_000L).coerceIn(0L, 8_000L)
     }
 
+    // Only a stalled owner or a cold read competing for the last two
+    // seconds of programme needs backpressure. Hot edits never wait here.
+    fun yieldToProgramme(buffering: Boolean, bufferedMs: Long, recentReadMs: Long): Boolean =
+        buffering || bufferedMs in 0L until 500L ||
+            (recentReadMs >= 1_000L && bufferedMs in 0L until 2_000L)
+
+    // Never reduce the incumbent's lane. Limit new requests on the
+    // replacement graph only while the current programme risks starving.
+    fun candidateWorkers(normal: Int, clock: ArchiveStartupClock?): Int {
+        val buffer = clock?.programmeBufferMs ?: return normal
+        if (!clock.upcomingCameraChange || buffer < 0) return normal
+        return if (!clock.advancing || buffer < 4_000L * maxOf(1f,clock.speed)) minOf(normal,2) else normal
+    }
+
     const val MAX_PREPARATIONS = 2
     private const val MIN_ADAPTIVE_PREPARATION_MS = 3_000L
     private const val MAX_LOOKAHEAD_PREPARATION_MS = 10_000L
@@ -209,7 +224,6 @@ internal object ArchiveCameraChange {
         startupMediaPreparation: Boolean = false,
         inputsReady: (Int) -> Boolean = { false },
         shortPairProbe: Boolean = false,
-        wideStartup: Boolean = false,
         coldCutTooClose: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         laterCutQueued: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         lastQueuedCutUs: (ArchiveVideoSplice.Spec<T>) -> Long? = { null },
@@ -317,11 +331,11 @@ internal object ArchiveCameraChange {
                     // An interrupted multi-lane fetch provides only a lower bound.
                     // A queued IDR on the incumbent alone cannot guarantee the
                     // replacement can use it. Give the final cold read a full
-                    // runway when a wide transfer is still unfinished (#13).
-                    val interruptedWideRead = wideStartup && loaded == null && speed == 1f &&
+                    // runway when any transfer is still unfinished.
+                    val interruptedRead = loaded == null && speed == 1f &&
                         observedMs > 0 && runway < required
                     val tooClose = if (startupMediaPreparation)
-                        !inputsReady(remaining.group) && (interruptedWideRead ||
+                        !inputsReady(remaining.group) && (interruptedRead ||
                             (!viableCut && (runway < observedMs ||
                                 (!remaining.internalCut && runway < required && !laterCutQueued(remaining)))))
                     else !remaining.internalCut && runway < required && !laterCutQueued(remaining)

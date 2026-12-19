@@ -8,6 +8,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+    @Test fun limitOnlyCompetingCameraRequestsDuringStarvation() {
+        val clock = ArchiveStartupClock(10L,1f,true,true,programmeBufferMs=3737)
+        assertEquals(2,ArchiveCameraChange.candidateWorkers(8,clock))
+        assertEquals(1,ArchiveCameraChange.candidateWorkers(1,clock))
+        assertEquals(8,ArchiveCameraChange.candidateWorkers(8,null))
+        assertEquals(8,ArchiveCameraChange.candidateWorkers(8,clock.copy(upcomingCameraChange=false)))
+        assertEquals(8,ArchiveCameraChange.candidateWorkers(8,clock.copy(programmeBufferMs=22000)))
+        assertEquals(2,ArchiveCameraChange.candidateWorkers(8,clock.copy(speed=2f,programmeBufferMs=6000)))
+    }
+
+    @Test fun yieldingRequiresStarvationOrSlowTransfersWithLowReserve() {
+        assertTrue(ArchiveCameraChange.yieldToProgramme(true,87,0))
+        assertTrue(ArchiveCameraChange.yieldToProgramme(false,87,1900))
+        assertTrue(ArchiveCameraChange.yieldToProgramme(false,87,0))
+        assertFalse(ArchiveCameraChange.yieldToProgramme(false,1500,100))
+        assertFalse(ArchiveCameraChange.yieldToProgramme(false,22982,1900))
+    }
+
     @Test fun missed242UsesQueuedCutOf243BeforeSkippingTo244() = runBlocking<Unit> {
         val loads=mutableListOf<Int>()
         var now=242*5760L+2800
@@ -169,7 +187,7 @@ class ArchiveCameraChangeTest {
         check(ArchiveCameraChange.awaitPublication(null, { true }))
     }
 
-    @Test fun interruptedFiveLaneTransferReservesRunwayUnlessNextGroupIsLocal() = runBlocking<Unit> {
+    @Test fun interruptedTransferReservesRunwayUnlessNextGroupIsLocal() = runBlocking<Unit> {
         for (cached in listOf(false,true)) {
             var now = 2_547_750L
             val loads = mutableListOf<Int>()
@@ -178,7 +196,7 @@ class ArchiveCameraChangeTest {
                     if (loads.isEmpty()) group(442).copy(startUs=2_549_760_000L,internalCut=true)
                     else group(maxOf(floor,443))
                 },
-                speed=1f, current={}, positionMs={now}, startupMediaPreparation=true, wideStartup=true,
+                speed=1f, current={}, positionMs={now}, startupMediaPreparation=true,
                 inputsReady={ cached && it == 443 },
                 lastQueuedCutUs={ it.startUs + 3_840_000L },
                 laterCutQueued={ it.group == 443 },

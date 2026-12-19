@@ -16,7 +16,8 @@ internal object ArchiveNetworkParallelism {
         val thermal=runCatching{context.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus?:-1}.getOrDefault(-1)
         if(NativeStitchingDeviceBudget.observePressure(h))return feeds.coerceIn(1,4)
         return ArchiveForegroundWorkerPolicy.decide(feeds,Runtime.getRuntime().availableProcessors(),h.lowRam,h.lowMemory,
-            app.grandvisor.VideoThermalBudget.effectiveStatus(thermal),
+            // Concurrency is a resource guard independent of picture quality.
+            thermal,
             (h.available-h.threshold).coerceAtLeast(0),h.jvmHeadroom)
     }
 }

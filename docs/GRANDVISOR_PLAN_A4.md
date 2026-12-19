@@ -1,6 +1,6 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 in progress.** Candidate #13 completed one run and stopped during a five-feed addition in the second. Prioritize the time to the next safe picture and reuse of the current video group. The alternative player remains on hold.
+**A4-01 in progress.** Candidate #14 completed one of three runs. Two stopped during camera changes. Prioritize the time to the next safe picture and reuse of the current video group. The alternative player remains on hold.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
@@ -24,6 +24,24 @@ Ship the first focused change against real picker, per-tile, map and TV actions 
 For a cold single add, propose the same 1.5 s goal as a cold replacement. Classify **before** activation by exact authorized media availability, clock alignment, usable boundary and readiness. Always report all-action latency and the fraction prepared. A hit acquired during the action does not make it prepared. Report p50, p95, worst, failures, interruptions, rejected and superseded counts. Do not drop failures from the outcome denominator. Under 20 independent observations per class gives exploratory p95 only. Generate repeats automatically on controlled fixtures. Compare F1 TV only if measured on the same device, race, network, speed and equivalent action, with external observation. No parity claim based on appearance.
 
 ### A4-01 implementation and S22 Ultra regression · open
+
+#### Candidate #14 · dabc2ee · recovery and foreground priority
+
+Three 1× runs recorded 39 of 60 actions. Only the middle run completed. Eighteen met the internal limit, 19 were slow and two failed. Keep all 21 unattempted actions in the report. Median completed addition was 8.80 s. The export contains 17 rebuffer episodes totalling 57.572 s. Fetch group median rose from 337 ms in #13 to 1,943 ms in #14. These captures cannot separate network conditions from application contention.
+
+| Observation | Change | Device verification still required |
+|---|---|---|
+| Trace 20 declined the 8→4 projection at 3,737 ms of reserve. Group 460 became ready during a stall. Trace 42 also encountered a route refusal. | Permit a verified removal to hide slots without an undo extension. Delay cold retirement while starved for at most four seconds. Check temporary buffering separately before readiness checks and transfer. Keep the original programme and revalidate ownership. | Record display time separately from actual retirement. Verify the incumbent keeps playing and no obsolete selection publishes during a pause or seek. |
+| The foreground reached 87 ms of buffer before a new read. | During low reserve allow up to 750 ms for replenishment before cold media preparation. Budget at most three seconds total for media admission and buffering recovery. Limit competing startup workers to two under four seconds of wall-clock reserve. No minimum sleep for a healthy player. | Check overlap and repeat rebuffer counts under comparable bandwidth. Compare camera reads with and without other source reads active at open. |
+| Trace 46 lost groups 441 and 442 with four sources. | Apply bounded retry runway checks regardless of source count. Keep local groups eligible. No third transfer or relaxed cut validation. | Confirm four- and five-feed recovery and latency. |
+| Both partial runs left the original layout unrestored. | Attempt bounded recovery after action failure only while the run still owns a playing session. Keep failure rows, recovery outcome and restoration evidence separate. | Verify original channels, audible programme, layout, position and one decoder. Never overwrite a user or lifecycle interruption. |
+| All 56 source split rejections involved trailing boxes. | Preserve validated absolute producer timestamps after the final virtual payload. Keep unknown clocks, events and indexes on the whole-fragment path and identify their rejection separately. | Check actual box types on provider media. Earlier captures do not identify the trailing box. |
+| Six paired app input attaches, detaches and releases. All 324 dequeue refusals were nonblocking, 684 detach warnings (678 free slots, six acquired) around six output destructions, 26 cancel errors at codec release, 13 callbacks after planned release time. | Guard the async latch identity, time Media3 detach and include ingress latency in display pacing. Keep one decoder, existing owner checks and the 60 Hz path. | Check surface lifecycle, timestamps and presentation on phone and TV. Warning counts do not prove physical frame loss. |
+| Severe thermal status with automatic quality adaptation disabled. | Apply actual device heat to speculative work and concurrency. Keep picture quality under the user's existing policy. | Check sustained stalls, thermal levels, memory and hidden-camera retirement. |
+
+**Cache decision.** Keep the 32 MiB ceiling. It was active for 190/193 completed fetch groups. 182/273 optional stores succeeded and 30/98 video reads were cached or joined. Sixty-three byte-limit denials at 32 MiB are a reason to improve retention. They do not show that those bytes would have been requested before expiry. Minimum JVM headroom at clear-memory admission was 300.9 MiB, already below the 320 MiB threshold for expanding the cache. With fresh playback timing, prefer closer upcoming groups over more distant speculative entries on the same network and discontinuity. Preserve demand and picker reservations. Revisit 64 MiB only with evidence of useful evicted groups under sustained safe headroom.
+
+Run `python3 scripts/a401_switch_timing.py Benchmark.zip` on one build at a time. Device counts cover the whole export, including manual playback. The reader deduplicates overlapping log exports without treating diagnostic echoes as new system errors. Read concurrency is sampled at request start. Physical presentation and the release criteria above remain unverified.
 
 #### Candidate #13 · 02f2a6f · still open
 

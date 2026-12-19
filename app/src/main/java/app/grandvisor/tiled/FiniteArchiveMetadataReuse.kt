@@ -687,7 +687,8 @@ internal class FiniteArchiveMetadataReuse(
         if (warmReceipt != null || optional) {
             val prior=fragments[key]
             if(prior!=null && (optional || prior.warmReceipt==null))return reject("DUPLICATE")
-            // Only reclaim lookahead already passed by a fresh playback clock.
+            // Reclaim passed lookahead first. Near-term camera switches
+            // also outrank speculative groups farther into the same timeline.
             // The foreground and picker reservations are never victims.
             if (positionUs!=null && positionUs>=0 && optional &&
                 (fragmentBytes+bytes.size>cap || fragments.size>=slots)) {
@@ -699,6 +700,23 @@ internal class FiniteArchiveMetadataReuse(
                     fragmentBytes-=value.bytes.size
                     value.bytes.fill(0)
                     it.remove()
+                }
+                if (key.startUs >= positionUs && (fragmentBytes+bytes.size>cap || fragments.size>=slots)) {
+                    val distant = fragments.entries.filter { (old, value) ->
+                        value.optional && value.warmReceipt == null && value.networkScope == networkScope &&
+                            old.discontinuity == key.discontinuity && old.startUs > key.startUs
+                    }.sortedByDescending { it.key.startUs }
+                    // Do not destroy a useful tail when the incoming data
+                    // cannot fit even after all eligible victims are gone.
+                    if (distant.sumOf { it.value.bytes.size.toLong() } >= fragmentBytes + bytes.size - cap &&
+                        fragments.size - distant.size < slots) {
+                        for ((old,value) in distant) {
+                            if (fragmentBytes + bytes.size <= cap && fragments.size < slots) break
+                            fragments.remove(old)
+                            fragmentBytes -= value.bytes.size
+                            value.bytes.fill(0)
+                        }
+                    }
                 }
                 accountFragments()
             }

@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RetainedArchiveProjectionTest {
+    @Test fun lowReserveRemovalProjectsNowWithoutExtendingUndo() {
+        fun remove(thermal:Int, speed:Float=1f) = RetainedArchiveProjection.adaptiveRetention(
+            100L,null,3737L,speed,thermal,8,4,emptyList(),emptyList())
+        assertEquals(100L,remove(0)?.retireAtMs)
+        assertEquals(100L,remove(3)?.retireAtMs)
+        assertNull(remove(4))
+        assertNull(remove(0,2f))
+    }
+
     @Test fun onlySingleSurvivorsShortenTheBurstAndNeverExtendIt() {
         assertEquals(1200L,RetainedArchiveProjection.retirementDeadline(1000,9000,1))
         assertEquals(1100L,RetainedArchiveProjection.retirementDeadline(1000,1100,1))

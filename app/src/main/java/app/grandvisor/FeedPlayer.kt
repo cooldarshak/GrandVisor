@@ -2311,7 +2311,7 @@ class FeedPlayer(
             archiveCaptionSelected = false
             availableCaptionTracks = emptyList()
             archiveSelectedAudioUri = audioUri
-            session.updateThermalStatus(VideoThermalBudget.effectiveStatus(archivePower?.currentThermalStatus ?: -1))
+            session.updateThermalStatus(archivePower?.currentThermalStatus ?: -1)
             outputCadence.composedSingle = true
             videoSuppressedByProtectedComposition = false
             videoOn = !remotePlaybackSuspended

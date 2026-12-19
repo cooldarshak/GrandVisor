@@ -2769,7 +2769,41 @@ internal object PlanRProductionBenchmark {
                         await("Renderer feature did not activate",15_000L){PlanVOverlayComparison.rendererQualified(app.settings.planJRuntimeStatus,arm,overlay.rendererPair?.needsTower==true)}
                     }})
                 else if(a401){
-                    runA401(channels,anchor)
+                    try {
+                        runA401(channels,anchor)
+                    } catch (failure: StageTimeout) {
+                        // The failing row has already been recorded. Only attempt
+                        // repair while the original viewer still owns this run.
+                        report.put("recovery","PENDING")
+                        try {
+                            kotlinx.coroutines.withTimeoutOrNull(30_000L) {
+                                await("Recovery owner did not settle", 10_000L) {
+                                    app.planA22SelectionSettled && app.observedActiveVideoDecoders == 1 &&
+                                        app.benchmarkPlaybackOwner?.playerOrNull?.isPlaying == true
+                                }
+                                guard()
+                                expected = app.tiles.map { it.channel }.toSet()
+                                alternateSelection = null
+                                if (expected != originalChannels.toSet())
+                                    select(originalChannels,"A4_RECOVER_ORIGINAL_SELECTION")
+                                await("Recovery composition did not settle",10_000L) {
+                                    if (originalChannels.size == 1) app.a401SingleReady()
+                                    else app.planRScenarioPlaybackReady(originalChannels.size)
+                                }
+                                guard()
+                                visuals(originalVisual,"A4_RECOVER_VISUALS")
+                                seek(originalPosition.coerceIn(0L,app.durationMs-1L),"A4_RECOVER_POSITION")
+                                guard()
+                                restored = app.tiles.map { it.channel } == originalChannels && visual == originalVisual
+                                report.put("recovery", if (restored) "RESTORED" else "MISMATCH")
+                            } ?: report.put("recovery","TIMEOUT")
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (repair: Exception) {
+                            report.put("recovery",repair.javaClass.simpleName)
+                        }
+                        throw failure
+                    }
                 }
                 else if(picker)PlanVPickerComparison.run(app,::guard,channels,anchor,actions,::seek){ selected,name,input->
                     pickerAction=input

@@ -41,6 +41,11 @@ internal object RetainedArchiveProjection {
             if (restoredIds.isEmpty() || hiddenIds.size != restoredIds.size) return null
             return Retention(null)
         }
+        // A pure removal only hides already decoded slots. Under pressure
+        // start retirement immediately without granting an undo window.
+        if (restoredIds.isEmpty() && speed == 1f && thermal in 0..3 && nowMs >= 0 &&
+            bufferedMs >= 0 && (bufferedMs < 5_000L || thermal == 3) &&
+            (priorDeadline == null || priorDeadline > nowMs)) return Retention(nowMs)
         return undoDeadline(nowMs, priorDeadline, bufferedMs, speed, thermal, sources)?.let(::Retention)
     }
 

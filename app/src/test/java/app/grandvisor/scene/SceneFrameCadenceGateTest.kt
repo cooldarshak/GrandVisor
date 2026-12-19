@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SceneFrameCadenceGateTest {
+    @Test fun slowDecoderIngressConsumesTheDisplayWaitBudget() {
+        val gate = SceneFrameCadenceGate()
+        gate.onVideoDraw(1_000_000_000L)
+        assertFalse(gate.shouldDefer(1_008_333_333L,50.0,120f,pendingAgeNs=2_000_000L,ingressAgeNs=10_000_000L))
+        assertTrue(gate.shouldDefer(1_008_333_333L,50.0,120f,pendingAgeNs=2_000_000L,ingressAgeNs=1_000_000L))
+    }
+
     @Test fun oldPendingPictureIsNotDeferredBeyondOutputPeriod() {
         val gate = SceneFrameCadenceGate()
         val first = 1_000_000_000L

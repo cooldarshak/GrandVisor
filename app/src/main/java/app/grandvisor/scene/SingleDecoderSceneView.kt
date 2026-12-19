@@ -39,7 +39,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
     private val thread = HandlerThread("GrandVisorSingleScene", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
     private val gl = Handler(thread.looper)
     private var decoderIngress: SceneDecoderIngress? = null
-    private var asyncInput: SceneAsyncTextureLatch? = null
+    @Volatile private var asyncInput: SceneAsyncTextureLatch? = null
     // A proven runtime fault retires the optional shared-context path once.
     // Rebind through the existing renderer with the same DRM protection.
     private var asyncLatchDisabled = !independentLatchEnabled
@@ -56,6 +56,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
     private var ingressNotifications = 0L
     private var ingressCoalesced = 0L
     private var ingressMaxWaitNs = 0L
+    @Volatile private var ingressAgeNs = 0L
     private var asyncFenceWaits = 0L
     private var asyncFenceMaxNs = 0L
     private var asyncFenceTotalNs = 0L
@@ -171,11 +172,13 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         // surface callback. Retire local fences in either case. Only the
         // live player can accept a command to detach its decoder output.
         val playerReleased = owner.isReleased
+        val detachStart = System.nanoTime()
         if (!playerReleased) owner.clearVideoSurface(old)
+        val detachUs = (System.nanoTime() - detachStart) / 1_000L
         Log.i("GrandVisorSingleDecoder", "SCENE_CODEC_INPUT_DETACH " +
             "renderer=TextureView reason=$reason surfaceId=${System.identityHashCode(old)} " +
             "inputEpoch=$inputGeneration outputEpoch=${surfaceLifetime.generation()} " +
-            "owner=Media3 playerReleased=$playerReleased physicalQueueDepth=NOT_MEASURED")
+            "owner=Media3 playerReleased=$playerReleased detachUs=$detachUs physicalQueueDepth=NOT_MEASURED")
     }
 
     private fun attachDecoderInput(surface: Surface, epoch: Long) {
@@ -532,6 +535,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                     frameTimeNs, scene?.sourceFrameRate ?: 0.0, selectedDisplayHz,
                     playbackSpeed, thermalForOutput(), pipelineHealthy(),
                 pendingAgeNs = frameDemand.pendingAgeNs(callbackStarted),
+                ingressAgeNs = ingressAgeNs,
                 coalescedPending = frameDemand.hasCoalescedPendingVideo())) {
                 pacing.onPacingDeferred()
                 Trace.beginSection("PitwallPacingDefer")
@@ -907,6 +911,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
 
     private fun initializeDecoderInput(independent: SceneAsyncTextureLatch?, readinessEpoch: Long, lifetime: Long) {
         inputAtlasGeneration = renderScene?.atlasGeneration ?: Long.MIN_VALUE
+        ingressAgeNs = 0L
         asyncInput = independent
         val frames = independent?.frames ?: SurfaceTexture(texture)
         decoderTexture = frames
@@ -915,7 +920,8 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         renderScene?.let { applyDecoderBufferSize(frames, it.atlasWidth, it.atlasHeight) }
         if (independent != null) {
             independent.start(report = { event ->
-                if (!released && surfaceLifetime.matches(lifetime)) {
+                if (!released && asyncInput === independent && surfaceLifetime.matches(lifetime)) {
+                    ingressAgeNs = (event.latchedNs - event.lastNs).coerceAtLeast(0L)
                     pacing.onTextureLatched(event.latchedNs, event.latchedNs - event.startedNs,
                         event.timestampNs, callbackArrivalNs = event.lastNs)
                     codecCorrelation?.onTextureLatched(input, event.timestampNs, event.latchedNs)
@@ -968,6 +974,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                     rendered++
                     val latchedAt = System.nanoTime()
                     lastSyncLatchNs = latchedAt
+                    ingressAgeNs = (latchedAt - lastNs).coerceAtLeast(0L)
                     val sourceTimestampNs = frames.timestamp
                     pacing.onTextureLatched(latchedAt, latchedAt - latchStarted, sourceTimestampNs,
                         eglBindNs, callbackArrivalNs = lastNs)
@@ -1157,7 +1164,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
             duplicateAsyncSignals = 0L
             asyncFenceWaits = 0L; asyncFenceMaxNs = 0L; asyncFenceTotalNs = 0L
             val metrics = pacing.snapshotAndReset()
-            Log.i("GrandVisorSingleDecoder", "SCENE_DECODER_INGRESS notifications=$ingressNotifications coalesced=$ingressCoalesced maxGlWaitMs=${ingressMaxWaitNs / 1_000_000L}")
+            Log.i("GrandVisorSingleDecoder", "SCENE_DECODER_INGRESS notifications=$ingressNotifications async=${asyncInput!=null} lastIngressUs=${ingressAgeNs/1000L} coalesced=$ingressCoalesced maxGlWaitMs=${ingressMaxWaitNs / 1_000_000L}")
             ingressNotifications = 0; ingressCoalesced = 0; ingressMaxWaitNs = 0
             val expectedFps = SceneFrameRatePolicy.composedOutputHint(
                 scene?.sourceFrameRate ?: 0.0, playbackSpeed, selectedDisplayHz,
