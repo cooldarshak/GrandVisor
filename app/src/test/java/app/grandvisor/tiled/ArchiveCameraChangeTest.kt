@@ -8,6 +8,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+    @Test fun longQueueKeepsGroup438FirstInternalIdrEvenWithFiftySecondsBuffered() {
+        val first=2522880000L
+        val queue=List(27) { index -> first+index*1920000L }
+        fun internal(time:Long)=time.takeIf { (time-first)%5760000L!=0L }
+        val cuts=ArchiveCameraChange.completedCuts(queue,::internal)
+        val earliest=2522896000L+ArchiveCameraChange.queueLeadUs(1f)
+        assertEquals(2524800000L,cuts.first { it>earliest })
+        assertTrue(cuts.first() !in queue.takeLast(24))
+        assertEquals(18,cuts.size)
+        assertFalse(cuts.contains(first))
+        assertTrue(ArchiveCameraChange.completedCuts(listOf(first+1920000L),::internal).isEmpty())
+        val timing=app.grandvisor.A4SwitchTiming(0L){1L}
+        timing.armed(438,cuts.first(),true,2522896L,1f,cuts+List(24){2600000000L+it*1920000L})
+        val arm=timing.snapshot().getJSONArray("arms").getJSONObject(0)
+        assertEquals(42,arm.getInt("queuedCutCount"))
+        assertEquals(24,arm.getJSONArray("queuedCutsUs").length())
+        assertEquals(cuts.first(),arm.getJSONArray("queuedCutsUs").getLong(0))
+    }
+
     @Test fun manualThreeFeedProbeKeeps459WithRealRunwayAndRechecksLateCompletion() = runBlocking<Unit> {
         val clock=ArchiveStartupClock(2640382L+545L,1f,true,true,programmeBufferMs=25967)
         assertFalse(ArchiveCameraChange.shortStartupProbe(3,clock.copy(programmeBufferMs=5000)))

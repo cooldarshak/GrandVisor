@@ -206,7 +206,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val prepared = try {
             kotlinx.coroutines.withTimeoutOrNull(800L) {
                 PickerReadCancellation.read {
-                    admitted() && warmPickerFragment(playlist, next, init, network) {
+                    admitted() && warmPickerFragment(playlist, next, init, network, height) {
                         admitted() && metadataScope() == network
                     }
                 }
@@ -217,11 +217,11 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     }
 
     private fun warmPickerFragment(playlist: HlsMediaPlaylist, segment: HlsMediaPlaylist.Segment, init: Init,
-                                   network: Any, admitted: () -> Boolean): Boolean {
+                                   network: Any, height: Int, admitted: () -> Boolean): Boolean {
         val reuse = finiteReuse ?: return false
         val ticket = reuse.fragmentTicket() ?: return false
         val uri = UriUtil.resolveToUri(playlist.baseUri, segment.url)
-        val limit = 4 * 1024 * 1024
+        val limit = app.grandvisor.PickerWarmSelectionPolicy.videoLimit(height)
         val key = FiniteArchiveMetadataReuse.FragmentKey(uri.toString(),segment.byteRangeOffset,segment.byteRangeLength,
             ClearCompositionCertificates.digest(init.bytes),segment.relativeStartTimeUs,segment.durationUs,
             playlist.discontinuitySequence+segment.relativeDiscontinuitySequence)

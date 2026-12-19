@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PickerWarmSelectionPolicyTest {
+    @Test fun fullHdReadFitsObservedLargeGroupsWhileOtherSizesStayBounded() {
+        assertTrue(PickerWarmSelectionPolicy.videoLimit(1080)>=4_429_962)
+        assertEquals(4*1024*1024,PickerWarmSelectionPolicy.videoLimit(540))
+        assertEquals(5*1024*1024,PickerWarmSelectionPolicy.videoLimit(Int.MAX_VALUE))
+    }
+
     @Test fun forecastIsBoundedAndOnlyForAdvancingNormalSpeed() {
         assertEquals(1600L,PickerWarmSelectionPolicy.forecastMs(1000L,1f,true))
         assertEquals(1000L,PickerWarmSelectionPolicy.forecastMs(1000L,1f,false))

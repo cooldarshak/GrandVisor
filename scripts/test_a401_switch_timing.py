@@ -10,6 +10,20 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_group438_missing_earlier_piece_respects_lead_and_parent(self):
+        from scripts.a401_switch_timing import earlier_pieces
+        arm=dict(group=438,cutUs=2526720000,positionMs=2522896,queuedCutsUs=[2526720000])
+        group=dict(group=438,pieceStartsUs=[2522880000,2524800000,2526720000])
+        row=dict(switchTiming=dict(arms=[arm],groups=[group]))
+        self.assertEqual([1920],earlier_pieces(row))
+        arm["queuedCutsUs"].insert(0,2524800000)
+        self.assertEqual([],earlier_pieces(row))
+        arm["queuedCutsUs"]=[]
+        arm["positionMs"]=2524450
+        self.assertEqual([],earlier_pieces(row))
+        arm.update(positionMs=2522896,group=439)
+        self.assertEqual([],earlier_pieces(row))
+
     def test_standby_opportunity_excludes_wrong_height_and_late_edits(self):
         from scripts.a401_switch_timing import standby_opportunity
         def edit(sec,before,after,height):

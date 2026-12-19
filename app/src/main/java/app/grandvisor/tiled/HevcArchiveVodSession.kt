@@ -941,19 +941,23 @@ internal class HevcArchiveVodSession(
         val reuse = finiteReuse ?: return false
         val budget = reuseBudget()
         if (budget <= 0) return false
-        val keys = sourceInputs.mapIndexed { i, input ->
+        val keys = cameraKeys(number) ?: return false
+        return reuse.hasFragments(keys, budget, fragmentNetworkScope())
+    }
+
+    private fun cameraKeys(number:Int):List<FiniteArchiveMetadataReuse.FragmentKey>? {
+        return sourceInputs.mapIndexed { i, input ->
             val segment = sourceUnit(number, i)
-            val map = segment.initializationSegment ?: return false
+            val map = segment.initializationSegment ?: return null
             val expected = input.initializationMap
             if (segment.hasGapTag || segment.fullSegmentEncryptionKeyUri != null ||
                 map.fullSegmentEncryptionKeyUri != null || map.url != expected.url ||
                 map.byteRangeOffset != expected.byteRangeOffset || map.byteRangeLength != expected.byteRangeLength)
-                return false
+                return null
             val uri = UriUtil.resolveToUri(input.playlist.baseUri,segment.url)
             fragmentKey(i, segment, uri, input.playlist.discontinuitySequence + segment.relativeDiscontinuitySequence)
-                ?: return false
+                ?: return null
         }
-        return reuse.hasFragments(keys, budget, fragmentNetworkScope())
     }
 
     private fun fragmentKey(i:Int, segment:HlsMediaPlaylist.SegmentBase, uri:Uri, discontinuity:Int):
@@ -2378,9 +2382,12 @@ internal class HevcArchiveVodSession(
         require(sourceInputs.indices.all { i ->
             abs(sourceUnit(number, i).durationUs - groups[number].durationUs) <= 1_000L
         }) { "Archive segment $number has incompatible source durations" }
+        val localLanes = if (cameraGroupBeingPrepared==number && snapshots && fragmentBudget>0)
+            cameraKeys(number)?.let { finiteReuse?.prioritizeCamera(it,fragmentBudget,fragmentNetworkScope()) }
+                .orEmpty() else emptySet()
         val order=if(planRTrial?.profile==app.grandvisor.PlanRProductionProfile.SOURCE_ORDER)sourceInputs.indices.toList() else fetchOrder.order(
             LongArray(sourceInputs.size){i->sourceUnit(number, i).byteRangeLength},
-            IntArray(sourceInputs.size){i->sourceInputs[i].format?.bitrate?:0},groups[number].durationUs)
+            IntArray(sourceInputs.size){i->sourceInputs[i].format?.bitrate?:0},groups[number].durationUs,localLanes)
         for(i in order){
             val input=sourceInputs[i]
             val enqueuedNs = System.nanoTime()

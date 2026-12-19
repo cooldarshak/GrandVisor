@@ -194,6 +194,14 @@ internal object ArchiveCameraChange {
         return (deadlineMs - nowMs - QUEUE_LEAD_MS).coerceIn(0L,6_000L)
     }
 
+    internal inline fun <T> completedCuts(queue:List<T>, start:(T)->Long?):ArrayList<Long> {
+        val cuts=ArrayList<Long>()
+        // The first queued chunk has no prefix to retain. Media3 checks
+        // the renderer's current read index again at the actual discard.
+        for (index in 1 until queue.size) start(queue[index])?.let { cuts.add(it) }
+        return cuts
+    }
+
     fun queueLeadUs(speed: Float): Long {
         require(speed.isFinite() && speed > 0)
         // Lead is wall time. A fixed 350 ms of media at quarter speed

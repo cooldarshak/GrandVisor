@@ -78,7 +78,9 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
 
     fun armed(group: Int, cutUs: Long, internal: Boolean, positionMs: Long, speed: Float, queued: List<Long>) {
         val item = JSONObject().put("group",group).put("cutUs",cutUs).put("internal",internal)
-            .put("atMs",elapsedMs()).put("positionMs",positionMs).put("queuedCutsUs",JSONArray(queued.takeLast(24)))
+            .put("atMs",elapsedMs()).put("positionMs",positionMs)
+            .put("queuedCutCount",queued.size)
+            .put("queuedCutsUs",JSONArray(queued.asSequence().filter { it/1000.0>positionMs }.take(24).toList()))
         if (speed.isFinite() && speed > 0 && positionMs >= 0)
             item.put("expectedWaitMs",(cutUs / 1000.0 - positionMs).coerceAtLeast(0.0) / speed)
         add(arms,2,item)

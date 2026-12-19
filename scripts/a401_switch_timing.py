@@ -178,6 +178,26 @@ def next_cut_ms(position_ms, cadence_ms, lead_ms):
     return ((position_ms + lead_ms) // cadence_ms + 1) * cadence_ms - position_ms
 
 
+def earlier_pieces(row, lead_ms=350):
+    """Earlier indexed replacement starts absent from the queue snapshot.
+    Neither a matching incumbent IDR nor unread samples can be inferred.
+    """
+    timing=row.get("switchTiming") or {}
+    if timing.get("dropped"):
+        return []
+    gaps=[]
+    for arm in timing.get("arms",[]):
+        position,cut=arm.get("positionMs"),arm.get("cutUs")
+        if position is None or cut is None or "queuedCutsUs" not in arm:
+            continue
+        starts=[start for group in timing.get("groups",[]) if group.get("group")==arm.get("group")
+                for start in group.get("pieceStartsUs",[])[1:]
+                if (position+lead_ms)*1000 < start < cut and start not in arm["queuedCutsUs"]]
+        if starts:
+            gaps.append((cut-min(starts))/1000)
+    return gaps
+
+
 def standby_opportunity(rows, limit_ms=8000):
     """Optimistic ceiling for one previously authorized, same-height camera.
     No ID guessing. This cannot infer decoder capacity or freshness.
@@ -257,6 +277,9 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
         r["singleObservedWithin650ms"] is True for r in checked), "of",len(checked),
         "timed observations, unresolved",len(singles)-len(checked))
     for report in unique.values():
+        if report.get("playbackSpeed")==1:
+            gaps=[(r.get("traceId"),gap) for r in report["switches"] for gap in earlier_pieces(r)]
+            print("Earlier replacement starts absent from queue snapshot (trace, ms, eligibility unknown)",gaps)
         print("Same-height re-add opportunities inside 8s (optimistic, uninstalled only)",
               standby_opportunity(report["switches"]))
         for phase in ("SEEK","RESTORE","RAPID","ACTION"):

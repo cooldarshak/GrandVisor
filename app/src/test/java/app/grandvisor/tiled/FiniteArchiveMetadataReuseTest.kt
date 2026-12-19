@@ -441,6 +441,27 @@ class FiniteArchiveMetadataReuseTest{
         assertEquals(1L,cache.lookupTotals().getValue("WARMED_INIT_DISCARDED"))
     }
 
+    @Test fun groupSurvivesBudgetShrinkWithoutCountingSpeculativeHits() {
+        val cache=FiniteArchiveMetadataReuse(replaySnapshots=true){1L}
+        val scope=cache.scope("ua","auth","ent")
+        fun key(index:Int)=FiniteArchiveMetadataReuse.FragmentKey("group$index",0,1,"i",0,1000,0)
+        repeat(4) {
+            assertTrue(scope.rememberReplayFragment(key(it),byteArrayOf(it.toByte()),500,4,
+                scope.fragmentTicket()!!,"wifi",true))
+        }
+        val keys=listOf(key(0),key(1))
+        assertTrue(scope.hasFragments(keys,2,"wifi"))
+        assertEquals(emptySet<Int>(),scope.prioritizeCamera(keys,2,"other"))
+        assertEquals(setOf(0,1),scope.prioritizeCamera(keys,2,"wifi"))
+        assertTrue(scope.sourceStats().contains("promotions=0"))
+        assertArrayEquals(byteArrayOf(1),scope.fragment(key(1),2,"wifi"))
+        assertArrayEquals(byteArrayOf(0),scope.fragment(key(0),2,"wifi"))
+        assertNull(scope.fragment(key(2),2,"wifi"))
+        assertNull(scope.fragment(key(3),2,"wifi"))
+        assertTrue(scope.sourceStats().contains("promotions=2"))
+        cache.clear()
+    }
+
     @Test fun pickerCanReplaceDistantLookaheadAndOnlyExactForegroundCanJoin() {
         val cache=FiniteArchiveMetadataReuse(replaySnapshots=true) { 100L }
         val scope=cache.scope("ua","auth","entitlement")

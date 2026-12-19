@@ -40,15 +40,19 @@ internal class FiniteArchiveMetadataReuse(
         companion object { private val ids=java.util.concurrent.atomic.AtomicLong() }
         internal val id=ids.incrementAndGet()
         internal val masterRead = PickerMasterRead()
-        // One picker candidate per receipt. Signal completion only. The
-        // foreground must still fetch through the normal freshness checks.
-        private val finished = java.util.concurrent.CountDownLatch(1)
-        @Volatile private var pending: Pair<FragmentKey,Any>? = null
-        fun beginMedia(key: FragmentKey, network: Any) { pending = key to network }
-        fun endMedia() { finished.countDown() }
+        // One sequential media reader per picker. Give every transfer its
+        // own signal so a late completion cannot wake a different camera.
+        private class Pending(val key: FragmentKey,val network: Any) {
+            val finished=java.util.concurrent.CountDownLatch(1)
+        }
+        @Volatile private var pending:Pending?=null
+        fun beginMedia(key: FragmentKey, network: Any) { pending=Pending(key,network) }
+        fun endMedia() { pending?.finished?.countDown() }
         fun awaitMedia(key: FragmentKey, network: Any, budgetMs: Long): Boolean {
-            if (!isCurrent() || pending != (key to network)) return false
-            return finished.await(budgetMs,java.util.concurrent.TimeUnit.MILLISECONDS) &&
+            if (!isCurrent()) return false
+            val read=pending ?: return false
+            if (read.key!=key || read.network!=network) return false
+            return read.finished.await(budgetMs,java.util.concurrent.TimeUnit.MILLISECONDS) &&
                 isCurrent() && hasPreparedFragment
         }
         private val consumed = java.util.concurrent.atomic.AtomicInteger()
@@ -464,6 +468,11 @@ internal class FiniteArchiveMetadataReuse(
             owner.rememberInit(epoch,key,bytes,ttl,false,proof)
         fun hasFragments(keys:List<FragmentKey>,budget:Long,network:Any?):Boolean =
             owner.hasFragments(epoch,keys,budget,expectedReceipt,network)
+        // Touch the whole requested group before the first worker can
+        // shrink the LRU. This changes eviction order only. No bytes,
+        // expiry extension, counters or consumption receipts are produced.
+        fun prioritizeCamera(keys:List<FragmentKey>,budget:Long,network:Any?):Set<Int> =
+            owner.cameraLanes(epoch,keys,budget,expectedReceipt,network,true)
         fun activeTransfers(): ArchiveFragmentFlights? = synchronized(owner) {
             owner.flights.takeIf { epoch == owner.generation && owner.mediaAllowed }
         }
@@ -671,16 +680,26 @@ internal class FiniteArchiveMetadataReuse(
         mediaEpoch.takeIf{epoch==generation&&mediaAllowed}
     // Scheduling hint only. Do not consume a picker receipt, touch LRU order,
     // copy bytes or count hits. The normal read checks every condition again.
-    @Synchronized private fun hasFragments(epoch:Long,keys:List<FragmentKey>,budget:Long,
-                                            expected:WarmReceipt?,network:Any?):Boolean {
-        if (epoch!=generation || !mediaAllowed || keys.isEmpty() || fragmentBytes>budget) return false
+    private fun hasFragments(epoch:Long,keys:List<FragmentKey>,budget:Long,
+                             expected:WarmReceipt?,network:Any?):Boolean =
+        keys.isNotEmpty() && cameraLanes(epoch,keys,budget,expected,network,false).size==keys.size
+
+    @Synchronized private fun cameraLanes(epoch:Long, keys:List<FragmentKey>, budget:Long,
+            expected:WarmReceipt?, network:Any?, prioritize:Boolean):Set<Int> {
+        if (epoch!=generation || !mediaAllowed || keys.isEmpty() || budget<=0) return emptySet()
         val now=nowMs()
-        return keys.all { key ->
-            fragments.entries.any { (stored,entry) ->
-                stored==key && entry.expires>now && (entry.networkScope==null || entry.networkScope==network) && (entry.warmReceipt==null ||
-                    entry.warmReceipt===expected && entry.networkScope==network)
-            }
+        val lanes=mutableSetOf<Int>()
+        var room=budget.coerceAtMost(MAX_FRAGMENT_BYTES)
+        for ((i,key) in keys.withIndex()) {
+            val entry=fragments.entries.firstOrNull { it.key==key }?.value ?: continue
+            if (entry.expires<=now || entry.bytes.size>room ||
+                entry.networkScope!=null && entry.networkScope!=network ||
+                entry.warmReceipt!=null && (entry.warmReceipt!==expected || entry.networkScope!=network)) continue
+            room-=entry.bytes.size
+            lanes+=i
         }
+        if (prioritize) lanes.forEach { fragments[keys[it]] }
+        return lanes
     }
 
     @Synchronized private fun fragment(epoch:Long,key:FragmentKey,budget:Long,expected:WarmReceipt?,networkScope:Any?,optional:Boolean):FragmentHit?{

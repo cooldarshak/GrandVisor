@@ -9,6 +9,10 @@ internal object PickerWarmSelectionPolicy {
     fun forecastMs(positionMs:Long,speed:Float,moving:Boolean):Long =
         if (moving && speed==1f && positionMs in 0..Long.MAX_VALUE-600L) positionMs+600L else positionMs
 
+    // Observed full-HD VOD groups reached 4,429,962 bytes. Keep smaller
+    // selections at the old bound and reserve space for both copies.
+    fun videoLimit(height:Int):Int = (if(height>=1080) 5 else 4)*1024*1024
+
     fun sameSourceWindow(sourceStillSelected:Boolean,sameContent:Boolean,sameTrial:Boolean,
                          originalHeight:Int,currentHeight:Int,originalPositionMs:Long,currentPositionMs:Long):Boolean =
         sourceStillSelected&&sameContent&&sameTrial&&originalHeight>0&&originalHeight==currentHeight&&

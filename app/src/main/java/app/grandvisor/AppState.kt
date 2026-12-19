@@ -4879,7 +4879,7 @@ class AppState(
     }
 
     /** Experimental only until matched device measurements justify promotion.
-     * Warm one explicitly picked alternate from the current offer, never
+     * Warm up to two explicitly picked cameras from the current offer, never
      * initiate another PLAY or a decoder. */
     private fun warmPickedMetadata(sheet: FeedPicker, allowDiagnosticWarm:Boolean=false) {
         val candidate = sheet.selected.lastOrNull()
@@ -4970,18 +4970,60 @@ class AppState(
                     app.grandvisor.tiled.NativeStitchingDeviceBudget.observePressure(headroom)) return@withLock result("MEMORY_PRESSURE")
                 if (playbackThermalStatus !in 0..2 || thermal >= 4) return@withLock result("THERMAL")
                 val memory = app.grandvisor.tiled.SpeculativeMemoryAdmission.process.tryReserve(
-                    8L*1024*1024,app.grandvisor.tiled.SpeculativeMemoryAdmission.limit(headroom)) ?: return@withLock result("RESERVATION_DENIED")
+                    2L*PickerWarmSelectionPolicy.videoLimit(if(upcoming==null) 0 else height),
+                    app.grandvisor.tiled.SpeculativeMemoryAdmission.limit(headroom)) ?: return@withLock result("RESERVATION_DENIED")
                 memory.use {
                     val start = android.os.SystemClock.elapsedRealtime()
                     val factory = MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent,
                         mapOf("ascendontoken" to authToken,"entitlementtoken" to entitlement)))
                     val capture = app.grandvisor.tiled.F1HlsFeedCapture(factory,finiteReuse=warmScope,speculativeMetadata=true)
                     try {
+                        fun currentOffer() = pickerWarmStillOwned(epoch) && warmReceipt.isCurrent() &&
+                            DefaultNetworkEpoch.snapshot()==networkEpoch && PlanRProduction.current === trial &&
+                            PlanSProgressiveNetwork.observe(context)==network
                         val warmed = kotlinx.coroutines.withTimeoutOrNull(2_500L) {
-                            capture.warmMetadata(F1DashFeedCapture.Feed(stream.profileLabel,url,height),position,height,upcoming,progress) {
-                                pickerWarmStillOwned(epoch) && warmReceipt.isCurrent() && DefaultNetworkEpoch.snapshot()==networkEpoch &&
-                                    PlanRProduction.current === trial && PlanSProgressiveNetwork.observe(context) == network
-                            }
+                            capture.warmMetadata(F1DashFeedCapture.Feed(stream.profileLabel,url,height),position,height,
+                                upcoming,progress,::currentOffer)
+                        }
+                        // Use only spare time in the existing picker budget.
+                        // Reuse the same serial lane and never delay Apply for
+                        // another source. A secondary failure cannot invalidate
+                        // the primary camera or create a new PLAY authorization.
+                        val remaining=2500L-(android.os.SystemClock.elapsedRealtime()-start)
+                        if (warmed==true && progress.published && upcoming!=null && remaining>=500L && currentOffer()) {
+                            try {
+                                kotlinx.coroutines.withTimeoutOrNull(remaining) {
+                                    val extra=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                                        if (picker!==sheet || pickerWarmupEpoch.get()!=epoch || pickerWarmupAttempts>=2 ||
+                                            sessions[sheet.contentId]!==offer || owner!==benchmarkPlaybackOwner ||
+                                            owner.buffering || owner.player.totalBufferedDuration<12_000L ||
+                                            MediaOriginRecovery.programmeReads.get()>1 || thermal>=4 || playbackThermalStatus !in 0..2 ||
+                                            candidate !in sheet.selected || pickerMetadataHeight(sheet,stream.profileLabel)!=height ||
+                                            owner.archiveVideoGraph?.nextPickerMediaWindow(owner.player.currentPosition,
+                                                owner.player.playbackParameters.speed)?.programmeStartUs!=upcoming.programmeStartUs)
+                                            return@withContext null
+                                        val other=sheet.selected.lastOrNull { it!=candidate } ?: return@withContext null
+                                        val next=offer.channelStream(other,sheet.contentId)
+                                        if (next.licenseUrl!=null && next.authorizedHlsCandidateUrl==null ||
+                                            next.profileLabel in owner.archiveSceneSession?.sourceLabels.orEmpty()) return@withContext null
+                                        val uri=next.authorizedHlsCandidateUrl ?: next.url
+                                        val size=pickerMetadataHeight(sheet,next.profileLabel)
+                                        if (Uri.parse(uri).scheme!="https" || ManifestProtocol.fromUrl(uri)!=ManifestProtocol.HLS ||
+                                            PickerWarmSelectionPolicy.videoLimit(size)>PickerWarmSelectionPolicy.videoLimit(height))
+                                            return@withContext null
+                                        pickerWarmupAttempts++
+                                        other to F1DashFeedCapture.Feed(next.profileLabel,uri,size)
+                                    } ?: return@withTimeoutOrNull
+                                    val second=app.grandvisor.tiled.F1HlsFeedCapture(factory,finiteReuse=warmScope,speculativeMetadata=true)
+                                    try {
+                                        val used=second.warmMetadata(extra.second,position,checkNotNull(extra.second.preferredHeight),upcoming) {
+                                            currentOffer() && extra.first in sheet.selected && candidate in sheet.selected
+                                        }
+                                        result("ADDITIONAL channelId=${extra.first.channelId} stored=$used")
+                                    } finally { second.reset() }
+                                }
+                            } catch (cancel:kotlinx.coroutines.CancellationException) { throw cancel }
+                            catch (error:Exception) { result("ADDITIONAL_DECLINED type=${error.javaClass.simpleName}") }
                         }
                         val outcome = when(warmed) { true -> PickerWarmOutcome.STORED; false -> PickerWarmOutcome.DECLINED; null -> PickerWarmOutcome.TIMEOUT }
                         outcomeReceipt.set(outcome)
