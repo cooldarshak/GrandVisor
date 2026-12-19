@@ -13,6 +13,19 @@ internal object PickerWarmSelectionPolicy {
     // selections at the old bound and reserve space for both copies.
     fun videoLimit(height:Int):Int = (if(height>=1080) 5 else 4)*1024*1024
 
+    // Wake once at the next forecast boundary, or earlier on a new edit.
+    // A seek, manifest jump or duration change must not repurpose a receipt.
+    fun advanceWindow(startUs:Long,durationUs:Long,nextUs:Long):Boolean =
+        startUs>=0L && durationUs>0L && startUs<=Long.MAX_VALUE-durationUs &&
+            nextUs == startUs+durationUs
+
+    fun wakeMs(boundaryMs:Long,positionMs:Long,speed:Float):Long {
+        if (positionMs<0 || boundaryMs<positionMs || !speed.isFinite() || speed<=0f) return 2500L
+        val forecast = forecastMs(positionMs,speed,true)
+        return (((boundaryMs-forecast)/speed.toDouble()).toLong() -
+            app.grandvisor.tiled.ArchiveCameraChange.QUEUE_LEAD_MS).coerceIn(50L,2500L)
+    }
+
     fun sameSourceWindow(sourceStillSelected:Boolean,sameContent:Boolean,sameTrial:Boolean,
                          originalHeight:Int,currentHeight:Int,originalPositionMs:Long,currentPositionMs:Long):Boolean =
         sourceStillSelected&&sameContent&&sameTrial&&originalHeight>0&&originalHeight==currentHeight&&

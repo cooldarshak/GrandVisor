@@ -34,6 +34,26 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertEqual((0,2),standby_opportunity(start+[edit(11,[1],[1,2],540)]))
         self.assertEqual((0,2),standby_opportunity(start+[edit(8,[1],[1,2],1080)]))
 
+    def test_map_remote_and_touch_actions_keep_their_real_start_clocks(self):
+        lines = []
+        for source in ("ANDROID_POINTER_DISPATCH","NON_POINTER_BUTTON_ACTIVATION","MAP_REPLACE","MAP_REMOVE","MAP_ADD","TILE_MENU"):
+            receipt = dict(source=source,handlerNs=8000000,feedbackFrameCommitNs=11000000)
+            if source=="ANDROID_POINTER_DISPATCH":
+                receipt.update(touchDownDispatchNs=1000000,touchUpDispatchNs=5000000)
+            lines.append("SELECTION_RESULT "+json.dumps(dict(input=receipt,tapMonotonicNs=10000000,
+                hasMovingRequestedEglEdge=True,firstMovingRequestedAtlasEglMs=50)))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"capture.zip"
+            with zipfile.ZipFile(path,"w") as z:
+                z.writestr("player.log.txt","\n".join(lines))
+            _,times=runtime_evidence(path)
+        self.assertEqual([59],times["manual_ANDROID_POINTER_DISPATCH_down"])
+        self.assertEqual([55],times["manual_ANDROID_POINTER_DISPATCH_activation"])
+        for source in ("NON_POINTER_BUTTON_ACTIVATION","MAP_REPLACE","MAP_REMOVE","MAP_ADD","TILE_MENU"):
+            self.assertEqual([52],times["manual_"+source+"_handler"])
+            self.assertEqual([3],times["manual_"+source+"_feedback"])
+            self.assertNotIn("manual_"+source+"_down",times)
+
     def test_manual_only_exact_motion_separate_from_scripted(self):
         def row(source, proof):
             return "SELECTION_RESULT "+json.dumps(dict(input={"source":source},tapMonotonicNs=55,

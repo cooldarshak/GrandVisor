@@ -1243,7 +1243,7 @@ internal class HevcArchiveVodSession(
         // Warm the parent actually targeted by nextSplice. A queued internal
         // keyframe belongs to the current parent, not the next segment. Keep
         // the media identity separate from the deadline for joining the read.
-        val lead = if (adaptiveVideoEligible && speed == 1f)
+        val lead = if (adaptiveVideoEligible && ArchiveCameraChange.indexedCutsAllowed(speed))
             ArchiveTimelineSearch.msToUs(positionMs) + ArchiveCameraChange.queueLeadUs(speed) else null
         val parent = lead?.let { groups.getOrNull(segmentAt(it)) }
         val cut = if (parent != null && lead != null) queuedCutsUs.firstOrNull {
@@ -1274,7 +1274,7 @@ internal class HevcArchiveVodSession(
     internal fun retryQueuedCut(
         missed: ArchiveVideoSplice.Spec<HevcArchiveVodSession>, positionMs: Long, speed: Float,
     ): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
-        if (!missed.adaptive || speed != 1f || positionMs < 0 ||
+        if (!missed.adaptive || !ArchiveCameraChange.indexedCutsAllowed(speed) || positionMs < 0 ||
             ArchiveTimelineSearch.msToUs(positionMs) + ArchiveCameraChange.queueLeadUs(speed) < missed.startUs) return null
         val later = nextSplice(missed.source, positionMs, missed.retainedSlots, speed, missed.group)
             ?: return null
@@ -1288,7 +1288,7 @@ internal class HevcArchiveVodSession(
         next: HevcArchiveVodSession, positionMs: Long, retainedSlots: Set<Int>, speed: Float = 1f,
         minimumGroup: Int = 0, startupCuts: List<Long>? = null,
     ): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
-        if (adaptiveVideoEligible && speed == 1f) {
+        if (adaptiveVideoEligible && ArchiveCameraChange.indexedCutsAllowed(speed)) {
             val earliest = ArchiveTimelineSearch.msToUs(positionMs) + ArchiveCameraChange.queueLeadUs(speed)
             val current = segmentAt(earliest)
             if (current >= minimumGroup && current in groups.indices) {

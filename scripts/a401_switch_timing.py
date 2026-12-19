@@ -44,12 +44,27 @@ def runtime_evidence(path):
                             continue
                         receipt=edit.get("input")
                         source=receipt.get("source") if isinstance(receipt,dict) else None
-                        if source in ("ANDROID_POINTER_DISPATCH","TILE_HANDLER"):
+                        if source in ("ANDROID_POINTER_DISPATCH","NON_POINTER_BUTTON_ACTIVATION",
+                                      "TILE_HANDLER","TILE_MENU","MAP_ADD","MAP_REPLACE","MAP_REMOVE"):
                             ms=edit.get("firstMovingRequestedAtlasEglMs")
                             measured=(isinstance(ms,(float,int)) and math.isfinite(ms) and ms>=0 and
                                       edit.get("hasMovingRequestedEglEdge") is True)
                             if isinstance(edit.get("tapMonotonicNs"),int):
-                                part[f"MANUAL source={source} tap={edit['tapMonotonicNs']} ms={ms if measured else -1}"] = 1
+                                tap = edit["tapMonotonicNs"]
+                                details = ""
+                                handler = receipt.get("handlerNs")
+                                for field, key in (("handlerNs","handler"), ("touchDownDispatchNs","down"),
+                                                   ("touchUpDispatchNs","activation")):
+                                    tick = receipt.get(field)
+                                    if measured and isinstance(tick, int) and 0 < tick <= tap:
+                                        details += f" {key}={ms + (tap-tick)/1e6:.4f}"
+                                feedback = receipt.get("feedbackFrameCommitNs")
+                                if isinstance(handler, int) and isinstance(feedback, int) and 0 < handler <= feedback:
+                                    details += f" feedback={(feedback-handler)/1e6:.4f}"
+                                outcome = edit.get("outcome")
+                                if outcome in ("SUPERSEDED","OUTPUT_CHANGED","LOGGING_STOPPED","TIMEOUT"):
+                                    details += f" outcome={outcome}"
+                                part[f"MANUAL source={source} tap={tap} ms={ms if measured else -1}{details}"] = 1
                         continue
                     if len(raw) > 4096:
                         continue
@@ -62,6 +77,7 @@ def runtime_evidence(path):
                     match = pattern.match(line)
                     if match and any(marker in line for marker in (
                         "BufferQueueProducer:", "SCENE_CODEC_INPUT_ATTACH ", "SCENE_CODEC_INPUT_DETACH ", "CAMERA_TRANSFER ",
+                        "CAMERA_PROJECTION_DECLINED ", "CAMERA_HOST_RETAINED ", "CAMERA_SEEK_REUSE ",
                         "CAMERA_LOCAL_INDEX ", "ARCHIVE_VOD_FETCH_DETAIL ", "CAMERA_METADATA_PLAN ", "A2_MEDIA_REQUEST ",
                         "CAMERA_WINDOW ", "CAMERA_FEEDBACK ", "sending message to a Handler on a dead thread",
                         "CAMERA_STORE_DECLINED ", "CAMERA_SOURCE_STORE ", "VIEWER_FIRST_COMMIT ",
@@ -75,10 +91,21 @@ def runtime_evidence(path):
         fields = dict(re.findall(r"(\w+)=([\w.-]+)", line))
         if line.startswith("MANUAL "):
             lane="manual_"+fields["source"]
+            for key in ("handler","activation","down","feedback"):
+                if key in fields:
+                    transfer_ms.setdefault(lane+"_"+key,[]).append(float(fields[key]))
+            if "outcome" in fields:
+                counts[lane+"_"+fields["outcome"]] += 1
             if float(fields["ms"])>=0:
                 transfer_ms.setdefault(lane,[]).append(float(fields["ms"]))
             else:
                 counts[lane+"_unverified"]+=1
+        elif "CAMERA_PROJECTION_DECLINED " in line:
+            counts["projectionDeclined_"+fields.get("reason","unknown")] += 1
+        elif "CAMERA_HOST_RETAINED " in line:
+            counts["hostRetained"] += 1
+        elif "CAMERA_SEEK_REUSE " in line:
+            counts["seekReused"] += 1
         elif "BufferQueueProducer:" in line:
             for marker in ("dequeueBuffer: waitForFreeSlot", "detachBuffer: slot", "cancelBuffer: slot"):
                 if marker in line:

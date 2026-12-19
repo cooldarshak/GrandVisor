@@ -8,6 +8,24 @@ class ArchiveVideoSpliceTest {
     private val candidate = Any()
     private val spec = ArchiveVideoSplice.Spec(candidate, 8, 8_000_000L, 9_000_000L, setOf(0, 2))
 
+    @Test fun seekReuseStartsExactlyWhenTheLastOldPrefixLeaves() {
+        for (target in listOf(0L,8_499_999L,8_500_000L,8_510_000L)) {
+            val route=ArchiveVideoSplice<Any>()
+            assertTrue(route.arm(spec.copy(adaptive=true,internalCut=true,startUs=8_500_000L)))
+            assertSame(candidate,route.claimBoundary(8,8_500_000L))
+            route.opened(candidate,8,200)
+            assertTrue(route.submitted(8_510_000L,201))
+            assertNotNull(route.publish(candidate))
+            route.observeQueueHead(candidate,8,8_000_000)
+            assertFalse(route.rebaseForSeek(candidate,target))
+            route.observeQueueHead(candidate,8,8_500_000)
+            assertTrue(route.rebaseForSeek(candidate,target))
+            assertSame(candidate,route.sourceFor(0))
+            route.closeExcept(null)
+            assertFalse(route.rebaseForSeek(candidate,target))
+        }
+    }
+
     @Test fun rebaseRequiresCleanQueueAndExactPublishedReader() {
         val route = ArchiveVideoSplice<Any>()
         assertTrue(route.arm(spec.copy(adaptive=true)))
@@ -18,12 +36,12 @@ class ArchiveVideoSpliceTest {
         assertNotNull(route.publish(candidate))
         assertFalse(route.rebaseForSeek(candidate,1))
         route.observeQueueHead(Any(),9,9_000_000)
-        route.observeQueueHead(candidate,8,8_500_000)
+        route.observeQueueHead(candidate,8,7_999_999)
         assertFalse(route.rebaseForSeek(candidate,1))
         assertSame(candidate,route.sourceForSeekReset(1))
         route.observeQueueHead(candidate,9,9_000_000)
         assertFalse(route.rebaseForSeek(Any(),1))
-        assertFalse(route.rebaseForSeek(candidate,8_000_000))
+        assertFalse(route.rebaseForSeek(candidate,8_050_001))
         assertTrue(route.rebaseForSeek(candidate,1))
         assertNull(route.sourceForSeekReset(1))
         assertSame(candidate,route.sourceFor(0))

@@ -11,6 +11,10 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     private val groups = ArrayList<JSONObject>()
     private val arms = ArrayList<JSONObject>()
     private var dropped = 0
+    private val projectionDeclines = ArrayList<JSONObject>()
+    fun projectionDeclined(reason:String) = add(projectionDeclines,8,
+        JSONObject().put("reason",reason).put("atMs",elapsedMs()))
+
     private var preparedBeforeApply:Boolean?=null
     private var preparedFragments:Int?=null
     @Synchronized fun pickerPrepared(value:Boolean, count:Int?=null) {
@@ -27,6 +31,16 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         val incoming = requested - visible
         atIntent = JSONObject().put("installedCount",installed.size).put("visibleCount",visible.size)
             .put("incomingCount",incoming.size).put("incomingAlreadyInstalled",incoming.count { it in installed })
+    }
+
+    @Synchronized fun queueAtIntent(positionMs: Long, speed: Float, startsUs: List<Long>, advancing: Boolean) {
+        if (positionMs < 0 || !speed.isFinite() || speed <= 0f) return
+        val intent = atIntent ?: return
+        val lead = app.grandvisor.tiled.ArchiveCameraChange.queueLeadUs(speed)
+        val first = startsUs.filter { (it - lead)/1000.0 > positionMs }.minOrNull()
+        intent.put("playbackSpeed",speed.toDouble()).put("positionMs",positionMs).put("advancing",advancing)
+            .put("firstQueuedInternalStartUs",first ?: JSONObject.NULL)
+            .put("firstQueuedInternalWaitMs",if (first!=null && advancing) (first/1000.0-positionMs)/speed else JSONObject.NULL)
     }
 
     @Synchronized fun projected(hidden: Int, remainingMs: Long) {
@@ -103,6 +117,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
 
     @Synchronized fun snapshot() = JSONObject()
         .put("scope","FROM_INTENT_MS_PARALLEL_READS_CLIENT_OBSERVED")
+        .put("projectionDeclines",JSONArray(projectionDeclines))
         .put("pickerFragmentsStoredBeforeApply",preparedFragments)
         .put("pickerFragmentBeforeApply",preparedBeforeApply).put("atIntent",atIntent).put("retention",retention)
         .put("reads",JSONArray(reads)).put("groups",JSONArray(groups)).put("arms",JSONArray(arms))

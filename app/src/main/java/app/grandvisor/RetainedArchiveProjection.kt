@@ -5,6 +5,26 @@ package app.grandvisor
 internal object RetainedArchiveProjection {
     // One non-renewing window for the whole burst, never a timer per tap.
     // Leave four seconds of buffered programme for graph retirement.
+    /** Rebind only ordinary clear restores. The installed atlas and codec
+     * continue to belong to the same FeedPlayer throughout this transaction. */
+    fun compatibleRestore(previous: PlayInfo, next: PlayInfo, labels: List<String>): Boolean =
+        previous.licenseUrl == null && next.licenseUrl == null &&
+        previous.profileGroup == next.profileGroup && previous.profileLabel != next.profileLabel &&
+        previous.profileLabel in labels && next.profileLabel in labels &&
+        previous.allowHevcProfileProbe == next.allowHevcProfileProbe &&
+        previous.requestedPlatform == next.requestedPlatform && previous.playerType == next.playerType &&
+        previous.url.startsWith("https://") && next.url.startsWith("https://")
+
+    fun survivingHost(host: Int, programme: Int, selected: List<Int>, removed: Set<Int>): Int? {
+        if (host !in selected || programme !in selected || selected.distinct().size != selected.size ||
+            !selected.containsAll(removed)) return null
+        return when {
+            host !in removed -> host
+            programme !in removed -> programme
+            else -> selected.firstOrNull { it !in removed }
+        }
+    }
+
     const val UNDO_MS = 8_000L
     fun retirementDeadline(now:Long,deadline:Long?,visible:Int):Long? =
         if (visible == 1 && deadline != null && now >= 0L) minOf(deadline,now) else deadline
@@ -32,6 +52,7 @@ internal object RetainedArchiveProjection {
     fun adaptiveRetention(
         nowMs: Long, priorDeadline: Long?, bufferedMs: Long, speed: Float, thermal: Int,
         sources: Int, visibleAfter: Int, hiddenIds: List<Int>, restoredIds: List<Int>,
+        verifiedPartialReveal: Boolean = false,
     ): Retention? {
         if (sources !in 2..8 || visibleAfter !in 1..sources || hiddenIds.size >= sources ||
             hiddenIds.isNotEmpty() && priorDeadline == null || hiddenIds.distinct().size != hiddenIds.size ||
@@ -40,13 +61,32 @@ internal object RetainedArchiveProjection {
             if (restoredIds.isEmpty() || hiddenIds.size != restoredIds.size) return null
             return Retention(null)
         }
+        // An already advancing subset can be revealed even during the gap
+        // between expiry and retirement. Never extend or restart its budget.
+        if (verifiedPartialReveal && restoredIds.isNotEmpty() && nowMs >= 0 &&
+            priorDeadline != null && priorDeadline in 0L..nowMs &&
+            visibleAfter == sources - hiddenIds.size + restoredIds.size)
+            return Retention(priorDeadline)
         // A pure removal only hides already decoded slots. Under pressure
         // start retirement immediately without granting an undo window.
-        if (restoredIds.isEmpty() && speed == 1f && thermal in 0..3 && nowMs >= 0 &&
-            bufferedMs >= 0 && (bufferedMs < 5_000L || thermal == 3 ||
+        if (restoredIds.isEmpty() && speed in 0.25f..2f && thermal in 0..3 && nowMs >= 0 &&
+            bufferedMs >= 0 && (speed != 1f || bufferedMs < 5_000L || thermal == 3 ||
                 (priorDeadline != null && priorDeadline in 0..nowMs &&
                     hiddenIds.isNotEmpty() && visibleAfter < sources-hiddenIds.size))) return Retention(nowMs)
         return undoDeadline(nowMs, priorDeadline, bufferedMs, speed, thermal, sources)?.let(::Retention)
+    }
+
+    // Count only time spent waiting for an attached track on an eligible
+    // playing graph. A pause, PiP or surface handoff is not an audio failure.
+    class AudioWait {
+        private var last: Long? = null
+        private var elapsed = 0L
+        fun suspendClock() { last = null }
+        fun expired(now: Long): Boolean {
+            last?.let { elapsed += (now - it).coerceAtLeast(0L) }
+            last = now
+            return elapsed >= 2500L
+        }
     }
 
     /** Only exchange two identities in the same complete, disjoint installed set. */

@@ -212,6 +212,8 @@ internal object ArchiveCameraChange {
         return cuts
     }
 
+    fun indexedCutsAllowed(speed: Float) = speed.isFinite() && speed in 0.25f..2f
+
     fun queueLeadUs(speed: Float): Long {
         require(speed.isFinite() && speed > 0)
         // Lead is wall time. A fixed 350 ms of media at quarter speed
@@ -234,7 +236,7 @@ internal object ArchiveCameraChange {
     }
 
     fun hasFutureCut(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float, cuts: List<Long>): Boolean {
-        if (speed != 1f || positionMs < 0) return false
+        if (!indexedCutsAllowed(speed) || positionMs < 0) return false
         val earliest = maxOf(spec.startUs, ArchiveTimelineSearch.msToUs(positionMs) + queueLeadUs(speed))
         return cuts.any { it > earliest && it < spec.endUs }
     }
@@ -249,9 +251,9 @@ internal object ArchiveCameraChange {
      * the playing graph exceeded even the last available cut's runway. */
     fun coldInternalCutTooClose(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float,
                                 cuts: List<Long>, recentReadMs: Long): Boolean {
-        if (!spec.internalCut || speed != 1f || recentReadMs <= 0 || positionMs < 0) return false
+        if (!spec.internalCut || !indexedCutsAllowed(speed) || recentReadMs <= 0 || positionMs < 0) return false
         val last = cuts.filter { it >= spec.startUs && it < spec.endUs }.maxOrNull() ?: return false
-        return (last - ArchiveTimelineSearch.msToUs(positionMs)) / 1000L - QUEUE_LEAD_MS <
+        return (last - ArchiveTimelineSearch.msToUs(positionMs)) / (1000.0 * speed) - QUEUE_LEAD_MS <
             recentReadMs.coerceAtMost(6_000L)
     }
 
@@ -316,10 +318,10 @@ internal object ArchiveCameraChange {
             // A retry may still switch within the parent after its first IDR.
             // The 50 ms watcher below requires a real queued cut to keep
             // reading past the start. Never wait beyond the existing cap.
-            val finalProbe = startupMediaPreparation && spec.adaptive && speed == 1f &&
+            val finalProbe = startupMediaPreparation && spec.adaptive && indexedCutsAllowed(speed) &&
                 (attempt > 0 || laterCutQueued(spec))
             val budget = if (finalProbe && readPosition != null)
-                ((spec.endUs / 1000L) - readPosition - QUEUE_LEAD_MS)
+                (((spec.endUs / 1000.0 - readPosition) / speed).toLong() - QUEUE_LEAD_MS)
                     .coerceIn(baseBudget, MAX_LOOKAHEAD_PREPARATION_MS)
             else if (lookedAhead && readPosition != null)
                 (timeToBoundaryMs(spec, readPosition, speed) - QUEUE_LEAD_MS).toLong()
@@ -371,8 +373,8 @@ internal object ArchiveCameraChange {
                     // Use an observed later cut for the retry estimate only.
                     // nextSplice still has to verify both streams before arming.
                     val cutRunway = lastQueuedCutUs(remaining)?.takeIf {
-                        speed==1f && it>remaining.startUs && it<remaining.endUs
-                    }?.let { (it-ArchiveTimelineSearch.msToUs(now))/1000.0-QUEUE_LEAD_MS } ?: -1.0
+                        indexedCutsAllowed(speed) && it>remaining.startUs && it<remaining.endUs
+                    }?.let { (it-ArchiveTimelineSearch.msToUs(now))/(1000.0*speed)-QUEUE_LEAD_MS } ?: -1.0
                     val viableCut = cutRunway >= observedMs
                     // An interrupted multi-lane fetch provides only a lower bound.
                     // A queued IDR on the incumbent alone cannot guarantee the
@@ -381,7 +383,7 @@ internal object ArchiveCameraChange {
                     // work and ample programme buffer. Still verify both clocks.
                     val fullBackup = cutRunway >= maxOf(required,2*observedMs) &&
                         programmeReserveMs() >= 12_000L
-                    val interruptedRead = loaded == null && speed == 1f &&
+                    val interruptedRead = loaded == null && indexedCutsAllowed(speed) &&
                         observedMs > 0 && runway < required && !fullBackup
                     val tooClose = if (startupMediaPreparation)
                         !inputsReady(remaining.group) && (interruptedRead ||

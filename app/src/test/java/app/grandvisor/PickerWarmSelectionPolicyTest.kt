@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PickerWarmSelectionPolicyTest {
+    @Test fun rollingStandbyNeverFollowsAnUnrelatedSeekOrWaitsForApply() {
+        assertTrue(PickerWarmSelectionPolicy.advanceWindow(5000,5760,10760))
+        for (target in listOf(4999L,5000L,10761L,16520L))
+            assertFalse(PickerWarmSelectionPolicy.advanceWindow(5000,5760,target))
+        assertFalse(PickerWarmSelectionPolicy.advanceWindow(Long.MAX_VALUE,1,Long.MIN_VALUE))
+        assertEquals(970L,PickerWarmSelectionPolicy.wakeMs(1920,0,1f))
+        assertEquals(610L,PickerWarmSelectionPolicy.wakeMs(1920,0,2f))
+        assertEquals(50L,PickerWarmSelectionPolicy.wakeMs(1919,1900,1f))
+    }
+
     @Test fun fullHdReadFitsObservedLargeGroupsWhileOtherSizesStayBounded() {
         assertTrue(PickerWarmSelectionPolicy.videoLimit(1080)>=4_429_962)
         assertEquals(4*1024*1024,PickerWarmSelectionPolicy.videoLimit(540))

@@ -114,6 +114,9 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
             }
 
             override fun getPreferredQueueSize(positionUs: Long, queue: List<MediaChunk>): Int {
+                // The player can trim an old layout while the network buffer
+                // is full. No subsequent download is needed to prove eviction.
+                queue.firstOrNull()?.let { graph.localVideoSplice.observeQueueHead(active, it.chunkIndex, it.startTimeUs) }
                 val number = graph.localVideoSplice.discardFrom() ?: return queue.size
                 val cut = graph.localVideoSplice.discardTimeUs()
                 val first = queue.indexOfFirst { it.chunkIndex == number.toLong() &&

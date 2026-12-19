@@ -4,13 +4,72 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RetainedArchiveProjectionTest {
+    @Test fun everyHostAndAudioRemovalKeepsOnlyARealSurvivor() {
+        for (count in 1..8) {
+            val ids = (1..count).toList()
+            for (host in ids) for (audio in ids) for (mask in 0 until (1 shl count)) {
+                val removed = ids.filter { mask and (1 shl (it-1)) != 0 }.toSet()
+                val survivors = ids - removed
+                val expected = listOf(host,audio).firstOrNull { it in survivors } ?: survivors.firstOrNull()
+                assertEquals(expected,RetainedArchiveProjection.survivingHost(host,audio,ids,removed))
+            }
+        }
+        assertNull(RetainedArchiveProjection.survivingHost(1,1,listOf(1,1),setOf(1)))
+    }
+
+    @Test fun hostCannotInheritUnrelatedOrProtectedOrdinaryMedia() {
+        val old=PlayInfo("https://a.test/main.m3u8",null,"HLS",profileLabel="main")
+        val next=old.copy(url="https://a.test/driver.m3u8",profileLabel="driver")
+        fun accepts(feed:PlayInfo)=RetainedArchiveProjection.compatibleRestore(old,feed,listOf("main","driver"))
+        assertTrue(accepts(next))
+        assertFalse(accepts(old))
+        assertFalse(accepts(next.copy(licenseUrl="https://a.test/licence")))
+        assertFalse(accepts(next.copy(profileGroup="other")))
+        assertFalse(accepts(next.copy(profileLabel="other")))
+        assertFalse(accepts(next.copy(url="file:///wrong")))
+    }
+
     @Test fun lowReserveRemovalProjectsNowWithoutExtendingUndo() {
         fun remove(thermal:Int, speed:Float=1f) = RetainedArchiveProjection.adaptiveRetention(
             100L,null,3737L,speed,thermal,8,4,emptyList(),emptyList())
         assertEquals(100L,remove(0)?.retireAtMs)
         assertEquals(100L,remove(3)?.retireAtMs)
         assertNull(remove(4))
-        assertNull(remove(0,2f))
+        for (speed in listOf(.25f,.5f,1.5f,2f)) {
+            assertEquals(100L,remove(0,speed)?.retireAtMs)
+            assertEquals(100L,RetainedArchiveProjection.adaptiveRetention(
+                100L,null,20_000L,speed,0,8,4,emptyList(),emptyList())?.retireAtMs)
+        }
+        for (invalid in listOf(0f,Float.NaN,3f)) assertNull(remove(0,invalid))
+    }
+
+    @Test fun programmeBudgetSurvivesPlaybackInterruptionsWithoutResetting() {
+        val wait = RetainedArchiveProjection.AudioWait()
+        assertFalse(wait.expired(10))
+        assertFalse(wait.expired(2010))
+        wait.suspendClock()
+        assertFalse(wait.expired(62010))
+        assertFalse(wait.expired(62400))
+        wait.suspendClock()
+        assertFalse(wait.expired(100000))
+        assertFalse(wait.expired(100109))
+        assertTrue(wait.expired(100110))
+    }
+
+    @Test fun relayoutKeepsExactCameraAndQualityAndNeverExposesStaleControls() {
+        val ids = listOf(1 to "main",2 to "nor",3 to "ver")
+        val atlas = InstalledClearTileBinding(ids.map { it.second },ids)
+        for (height in listOf(1080,540,1080)) for (layout in listOf(ids.take(2),ids.take(2).reversed())) {
+            val feeds = layout.map { (id,label) -> RetainedArchiveProjection.Feed(id,label,height,height) }
+            assertTrue(RetainedArchiveProjection.admitted(atlas,3,feeds,height,height))
+            assertFalse(RetainedArchiveProjection.admitted(atlas,3,
+                feeds.map { it.copy(actualHeight=if (height==540) 1080 else 540) },height,height))
+            for (pipVisible in listOf(false,true)) for (submitted in listOf(false,true)) {
+                assertEquals(pipVisible && submitted,
+                    viewerTileControlVisible(false,pipVisible,true,submitted,false,false,false))
+                assertFalse(viewerTileControlVisible(true,pipVisible,true,submitted,false,false,false))
+            }
+        }
     }
 
     @Test fun onlySingleSurvivorsShortenTheBurstAndNeverExtendIt() {
@@ -74,6 +133,20 @@ class RetainedArchiveProjectionTest {
         assertNull(decide(1067, 4, listOf(2,3), listOf(2,3), deadline=null))
         assertNull(decide(1067, 4, emptyList(), emptyList()))
         assertNull(checkNotNull(decide(1067, 4, listOf(2,3), listOf(3,2))).retireAtMs)
+    }
+
+    @Test fun verifiedMovingSubsetCanRestoreWithoutExtendingOrTradingExpiredSlots() {
+        for (size in 3..8) {
+            val hidden = (1 until size).toList()
+            for (mask in 1 until (1 shl hidden.size)-1) {
+                val reveal=hidden.filter { mask and (1 shl (it-1)) != 0 }
+                fun deadline(visible:Int,verified:Boolean) = RetainedArchiveProjection.adaptiveRetention(
+                    101,100,12_000,1f,0,size,visible,hidden,reveal,verified)
+                assertEquals(100L,deadline(reveal.size+1,true)?.retireAtMs)
+                assertNull(deadline(reveal.size,true))
+                assertNull(deadline(reveal.size+1,false))
+            }
+        }
     }
 
     @Test fun onlyFullRestoresCanOutliveTheTimerForEveryInstalledCameraCount() {

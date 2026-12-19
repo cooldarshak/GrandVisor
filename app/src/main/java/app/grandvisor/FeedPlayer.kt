@@ -154,7 +154,43 @@ class FeedPlayer(
     descriptorOnly: Boolean = false,
 ) {
     /** Authorized per-channel F1 offer used by the DASH segment-only capture path. */
-    internal val sourceStream: PlayInfo = stream
+    @Volatile internal var sourceStream: PlayInfo = stream
+        private set
+
+    private val sameAuthorization = { token: String, plan: String, agent: String ->
+        token == ascendon && plan == entitlement && agent == userAgent
+    }
+
+    private fun ordinaryItem(stream: PlayInfo): MediaItem {
+        val isHls = when (ManifestProtocol.fromUrl(stream.url)) {
+            ManifestProtocol.HLS -> true
+            ManifestProtocol.DASH -> false
+            ManifestProtocol.UNKNOWN -> stream.streamType.contains("HLS", ignoreCase = true)
+        }
+        return MediaItem.Builder()
+            .setUri(stream.url)
+            .setMimeType(if (isHls) MimeTypes.APPLICATION_M3U8 else MimeTypes.APPLICATION_MPD)
+            .build()
+    }
+
+    /** Stage the direct restore descriptor without touching the running
+     * MediaSource. The caller commits synchronously on the playback UI thread. */
+    internal fun stageArchiveHost(next: FeedPlayer, token: String, plan: String, agent: String): (() -> Unit)? {
+        val target = next.sourceStream
+        val labels = archiveSceneSession?.sourceLabels ?: return null
+        if (this === next || !sameAuthorization(token,plan,agent) || !next.sameAuthorization(token,plan,agent) ||
+            !RetainedArchiveProjection.compatibleRestore(sourceStream,target,labels) ||
+            ManifestProtocol.fromUrl(target.url) == ManifestProtocol.UNKNOWN ||
+            archiveVideoGraph?.adaptiveVideoEligible != true || next.archiveVideoGraph != null ||
+            activeVideoDecoderCount != 1 || next.activeVideoDecoderCount != 0 ||
+            directPreloadOnly || next.directPreloadOnly || remotePlaybackSuspended) return null
+        val item = ordinaryItem(target)
+        return {
+            originalMediaItem = item
+            sourceStream = target
+            setVideoQuality(next.selectedVideoQuality)
+        }
+    }
 
     var status by mutableStateOf("Starting")
         private set
@@ -978,7 +1014,7 @@ class FeedPlayer(
         check(!offlineHudProof || (BuildConfig.DEBUG && stream.url == "https://offline.invalid/hud.mpd" &&
             stream.licenseUrl == null && ascendon.isEmpty() && entitlement.isEmpty() && !startWithVideo))
         if (stream.allowHevcProfileProbe) {
-            HevcFeedProfileCapture.registerFeed(stream.profileGroup, stream.profileLabel)
+            HevcFeedProfileCapture.registerFeed(sourceStream.profileGroup, sourceStream.profileLabel)
         }
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent(userAgent)
@@ -1006,7 +1042,7 @@ class FeedPlayer(
                     }
                     drmLevel = runCatching { drm.getPropertyString("securityLevel") }.getOrNull()?.takeIf { it.isNotBlank() } ?: "?"
                     if (stream.allowHevcProfileProbe) {
-                        HevcFeedProfileCapture.updateDrm(stream.profileGroup, stream.profileLabel, drmLevel, keysLoaded = false)
+                        HevcFeedProfileCapture.updateDrm(sourceStream.profileGroup, sourceStream.profileLabel, drmLevel, keysLoaded = false)
                     }
                     usesSoftwareDrm = drmLevel.equals("L3", ignoreCase = true)
                     if (forceL3 && !usesSoftwareDrm && drmWarning == null) {
@@ -1034,27 +1070,27 @@ class FeedPlayer(
                 CmafMetadataInspectingDataSource(
                     upstream = directMedia.createDataSource(),
                     shouldCaptureInit = {
-                        HevcFeedProfileCapture.shouldCaptureCmafInit(stream.profileGroup, stream.profileLabel)
+                        HevcFeedProfileCapture.shouldCaptureCmafInit(sourceStream.profileGroup, sourceStream.profileLabel)
                     },
                     shouldCaptureMedia = {
-                        HevcFeedProfileCapture.shouldCaptureCmaf(stream.profileGroup, stream.profileLabel)
+                        HevcFeedProfileCapture.shouldCaptureCmaf(sourceStream.profileGroup, sourceStream.profileLabel)
                     },
                     onCmafResponse = { bytes ->
                         val initReport = HevcFeedProfileCapture.cmafInitializationReport(
-                            stream.profileGroup, stream.profileLabel
+                            sourceStream.profileGroup, sourceStream.profileLabel
                         )
                         val report = runCatching { CmafBoxInspector.inspect(bytes, initReport) }.getOrNull()
                         if (report == null) {
-                            HevcFeedProfileCapture.recordCmafParseFailure(stream.profileGroup, stream.profileLabel)
+                            HevcFeedProfileCapture.recordCmafParseFailure(sourceStream.profileGroup, sourceStream.profileLabel)
                         } else {
-                            HevcFeedProfileCapture.recordCmafReport(stream.profileGroup, stream.profileLabel, report)
+                            HevcFeedProfileCapture.recordCmafReport(sourceStream.profileGroup, sourceStream.profileLabel, report)
                             ProtectedHevcLiveComposition.recordCmafResponse(
-                                stream.profileGroup, stream.profileLabel, bytes, report
+                                sourceStream.profileGroup, sourceStream.profileLabel, bytes, report
                             )
                         }
                     },
                     onCaptureSkipped = {
-                        HevcFeedProfileCapture.recordCmafCaptureSkipped(stream.profileGroup, stream.profileLabel)
+                        HevcFeedProfileCapture.recordCmafCaptureSkipped(sourceStream.profileGroup, sourceStream.profileLabel)
                     }
                 )
             }
@@ -1329,10 +1365,10 @@ class FeedPlayer(
             val snapshot = HevcFeedProfileProbe.inspect(
                 trackType,
                 format,
-                label = stream.profileLabel,
-                group = stream.profileGroup
+                label = sourceStream.profileLabel,
+                group = sourceStream.profileGroup
             ).copy(
-                deliveryType = stream.streamType
+                deliveryType = sourceStream.streamType
                     .uppercase()
                     .filter { it.isLetterOrDigit() || it == '_' || it == '-' }
                     .take(24)
@@ -1349,7 +1385,7 @@ class FeedPlayer(
                 HevcFeedProfileCapture.record(snapshot)
                 Log.i(
                     "GrandVisorF1FeedProfile",
-                    "source=$source label=${stream.profileLabel} mime=${format.sampleMimeType} " +
+                    "source=$source label=${sourceStream.profileLabel} mime=${format.sampleMimeType} " +
                         "csdCount=${format.initializationData.size}; $diagnostic"
                 )
             }
@@ -1454,7 +1490,7 @@ class FeedPlayer(
                 updateMemoryOwner()
                 if (stream.allowHevcProfileProbe) {
                     HevcFeedProfileCapture.updateVideoDecoder(
-                        stream.profileGroup, stream.profileLabel, decoderName
+                        sourceStream.profileGroup, sourceStream.profileLabel, decoderName
                     )
                 }
                 refresh()
@@ -1592,7 +1628,7 @@ class FeedPlayer(
                 playbackEvent("first-frame", "renderUptimeMs=$renderTimeMs positionMs=${eventTime.currentPlaybackPositionMs} decoder=$decoder")
                 if (stream.allowHevcProfileProbe) {
                     HevcFeedProfileCapture.updateFirstFrameRendered(
-                        stream.profileGroup, stream.profileLabel
+                        sourceStream.profileGroup, sourceStream.profileLabel
                     )
                 }
                 refresh()
@@ -1705,14 +1741,14 @@ class FeedPlayer(
                     if (chunk in 1_000..12_000) {
                         chunkMs = chunk
                         if (stream.allowHevcProfileProbe) {
-                            val deliveryType = stream.streamType
+                            val deliveryType = sourceStream.streamType
                                 .uppercase()
                                 .filter { it.isLetterOrDigit() || it == '_' || it == '-' }
                                 .take(24)
                                 .ifBlank { "UNKNOWN" }
                             HevcFeedProfileCapture.updateMediaChunkDuration(
-                                stream.profileGroup,
-                                stream.profileLabel,
+                                sourceStream.profileGroup,
+                                sourceStream.profileLabel,
                                 deliveryType,
                                 chunk
                             )
@@ -1724,21 +1760,13 @@ class FeedPlayer(
             override fun onDrmKeysLoaded(eventTime: AnalyticsListener.EventTime) {
                 licensed = true
                 if (stream.allowHevcProfileProbe) {
-                    HevcFeedProfileCapture.updateDrm(stream.profileGroup, stream.profileLabel, drmLevel, keysLoaded = true)
+                    HevcFeedProfileCapture.updateDrm(sourceStream.profileGroup, sourceStream.profileLabel, drmLevel, keysLoaded = true)
                 }
                 refresh()
             }
         })
 
-        val isHls = when (ManifestProtocol.fromUrl(stream.url)) {
-            ManifestProtocol.HLS -> true
-            ManifestProtocol.DASH -> false
-            ManifestProtocol.UNKNOWN -> stream.streamType.contains("HLS", ignoreCase = true)
-        }
-        val item = MediaItem.Builder()
-            .setUri(stream.url)
-            .setMimeType(if (isHls) MimeTypes.APPLICATION_M3U8 else MimeTypes.APPLICATION_MPD)
-            .build()
+        val item = ordinaryItem(stream)
         originalMediaItem = item
         if (directPreloadOnly) {
             // The Media3 player remains idle with no item: no video/audio/text

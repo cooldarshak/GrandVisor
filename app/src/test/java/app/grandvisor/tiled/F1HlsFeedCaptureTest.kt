@@ -1244,7 +1244,19 @@ seg.m4s
                     assertFalse(source.shouldCancelLoad(1_000_000L,tail,queue + tail))
                 }
                 assertTrue(root.localVideoSplice.cancelBeforeRead(expanded))
-                assertNull(root.retryQueuedCut(missed,1000,0.5f))
+                // The replacement and incumbent independently indexed these
+                // IDRs. Exercise each playback rate across both sides of the fence.
+                for (speed in listOf(.25f,.5f,1f,1.5f,2f)) {
+                    val leadUs=(350_000.0*speed).toLong()
+                    assertEquals(cut,root.retryQueuedCut(missed,1000,speed))
+                    for (delta in -20L..20L) {
+                        val at=1920L-leadUs/1000+delta
+                        assertEquals("speed=$speed positionMs=$at",
+                            if (at*1000+leadUs < 1_920_000L) 1_920_000L else 3_840_000L,
+                            root.nextSplice(expanded,at,slots,speed)?.startUs)
+                    }
+                }
+                assertNull(root.retryQueuedCut(missed,1000,Float.NaN))
                 assertNull(root.retryQueuedCut(cut,1000,1f))
                 val next = requireNotNull(root.retryQueuedCut(missed,1900,1f))
                 assertEquals(3_840_000L,next.startUs)

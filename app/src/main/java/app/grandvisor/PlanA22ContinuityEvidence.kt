@@ -98,6 +98,15 @@ internal fun planA25AudioContinuity(before:JSONObject?,after:JSONObject?,sameOwn
     }
     val sink = ProgrammeSinkTrace.verdict(before.optJSONObject("sink"),after.optJSONObject("sink"))
     result.put("deltas",JSONObject(deltas)).put("sinkProgress",sink)
+    val a = before.optJSONObject("sink")
+    val b = after.optJSONObject("sink")
+    if (a != null && b != null && a.optLong("owner") > 0 && a.optLong("owner")==b.optLong("owner") &&
+        a.optLong("pcmEdges",-1)>=0 && b.optLong("pcmEdges")>a.optLong("pcmEdges") &&
+        a.optLong("pcmGapsOver20ms",-1)>=0 && b.optLong("pcmGapsOver20ms",-1)>=a.optLong("pcmGapsOver20ms")) {
+        val gaps=b.getLong("pcmGapsOver20ms")-a.getLong("pcmGapsOver20ms")
+        result.put("pcmGapsOver20ms",gaps)
+        if (gaps>0) result.put("lastPcmGapUs",b.optLong("lastPcmGapUs"))
+    }
     return result.put("result",when {
         deltas.values.any { it>0 } || sink in setOf("OWNER_CHANGED","DISRUPTION") -> "AUDIO_DISRUPTION_EVENT_OBSERVED"
         (before.has("sink") || after.has("sink")) && sink != "ADVANCING" -> "UNVERIFIED"

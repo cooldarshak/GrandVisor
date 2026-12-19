@@ -203,6 +203,16 @@ internal object PlanA401 {
             "retainedEglByFeed","longestObservedEglGapWithinInteractionMs","firstMovingAtlasGeneration",
             "firstMovingCodecEpoch","firstMovingCodecPtsUs","eglMotionEvidence"))
             if(trace.has(key)) row.put(key,trace.opt(key))
+        val frames=trace.optJSONObject("firstMovingFrameByFeed")
+        val generation=trace.optLong("firstMovingAtlasGeneration",-1)
+        val codec=trace.optLong("firstMovingCodecEpoch",-1)
+        val pts=trace.optLong("firstMovingCodecPtsUs",-1)
+        row.put("allRequestedFramesVerified",if (frames==null || generation<0 || codec<0 || pts<0)
+            JSONObject.NULL else labels.all { label ->
+                val sample=frames.optJSONObject(label)
+                sample!=null && sample.optLong("atlasGeneration",-1)==generation &&
+                    sample.optLong("codecEpoch",-1)==codec && sample.optLong("programmePtsUs",-1) in 0..pts
+            })
         val layout=trace.optDouble("firstMatchingLayoutMs",Double.NaN)
         if(layout.isFinite() && layout>=0) row.put("handlerToMatchingLayoutMs",(start-handler)/1e6+layout)
         row.put("frameEvidenceScope",trace.optString("frameEvidenceScope","UNVERIFIED"))
@@ -251,6 +261,7 @@ internal object PlanA401 {
             gate("$index.motion",when(row.optString("verdict")) {
                 "WITHIN_INTERNAL_LIMIT" -> true; "SLOW" -> false; else -> null
             })
+            gate("$index.allFeeds",row.opt("allRequestedFramesVerified") as? Boolean)
             limit(row,"handlerToFeedbackSubmissionMs",100,"$index.feedback")
             limit(row,"longestObservedEglGapWithinInteractionMs",100,"$index.eglGap")
             if (row.optString("operation")=="REMOVE" || row.optString("activationEvidence")=="INSTALLED")
@@ -290,6 +301,11 @@ internal object PlanA401 {
                 else -> null
             })
             limit(action,"audioUnderrunDelta",0,"$name.underruns")
+            limit(action.optJSONObject("programmeAudioContinuity") ?: JSONObject(),
+                "pcmGapsOver20ms",0,"$name.pcmTimeline")
+            for (field in listOf("actionReadinessVerdict","geometryVerdict","programmeVerdict")) {
+                if (action.optString(field)=="FAIL") missed.put("$name.$field")
+            }
         }
         if(seeks==0) unknown.put("seekObservation")
         if(audio==0) unknown.put("audio")

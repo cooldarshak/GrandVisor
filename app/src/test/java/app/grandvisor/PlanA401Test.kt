@@ -6,8 +6,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanA401Test {
+    @Test fun pcmEvidenceCountsOnlyGapsAboveTwentyMillisecondsAndFencesFlushes() {
+        val trace=ProgrammeSinkTrace()
+        val id=trace.attach()
+        trace.configurePcm(id,48000,4)
+        trace.write(id,960,0)
+        trace.write(id,960,0)
+        val before=JSONObject().put("sink",trace.snapshot())
+        trace.write(id,1920,30000)
+        assertEquals(0,trace.snapshot().getInt("pcmGapsOver20ms"))
+        trace.write(id,1920,60001)
+        trace.flush(id)
+        trace.write(id,1920,1000000)
+        val after=JSONObject().put("sink",trace.snapshot())
+        val delta=planA25AudioContinuity(before,after,true,false)
+        assertEquals(1,delta.getInt("pcmGapsOver20ms"))
+        assertEquals(20001,delta.getLong("lastPcmGapUs"))
+        assertFalse(planA25AudioContinuity(after,after,true,false).has("pcmGapsOver20ms"))
+        trace.attach()
+        trace.write(id,1920,2000000)
+        assertEquals(0,trace.snapshot().getInt("pcmEdges"))
+    }
+
     @Test fun fastMotionAloneCannotPassContinuityOrRetirement() {
-        val row=JSONObject().put("verdict","WITHIN_INTERNAL_LIMIT").put("operation","REMOVE")
+        val row=JSONObject().put("verdict","WITHIN_INTERNAL_LIMIT").put("operation","REMOVE").put("allRequestedFramesVerified",true)
             .put("handlerToMatchingLayoutMs",101).put("handlerToFeedbackSubmissionMs",100)
             .put("longestObservedEglGapWithinInteractionMs",105).put("retirementCheck","SETTLE")
             .put("handlerToSingleObservationUpperBoundMs",650)
@@ -24,7 +46,7 @@ class PlanA401Test {
         seek.put("actionTotalMs",799)
         assertEquals("INCOMPLETE",audit().getString("status"))
         val edit=JSONObject().put("action","A4_REMOVE").put("audioUnderrunDelta",0)
-            .put("programmeAudioContinuity",JSONObject().put("result","NO_AUDIO_DISRUPTION_EVENT_OBSERVED"))
+            .put("programmeAudioContinuity",JSONObject().put("result","NO_AUDIO_DISRUPTION_EVENT_OBSERVED").put("pcmGapsOver20ms",0))
         actions.put(edit)
         assertEquals("WITHIN_OBSERVED_LIMITS",audit().getString("status"))
         assertEquals("UNVERIFIED",audit().getString("physicalAcceptance"))
@@ -93,6 +115,31 @@ class PlanA401Test {
         assertEquals("ALREADY_INSTALLED",measured(1).getString("preparedAtActivation"))
         assertEquals("SLOW",measured(1).getString("verdict"))
         assertEquals(500,measured(1).getInt("internalLimitMs"))
+    }
+
+    @Test fun inputTimeEvidenceDoesNotCountAlreadyConsumedOrPausedPictures() {
+        fun intent(playing:Boolean):JSONObject {
+            val timing=A4SwitchTiming(1L)
+            timing.installed(setOf("main","two"),setOf("main"),listOf("main"))
+            timing.queueAtIntent(1570L,1f,listOf(1920000L,3840000L),playing)
+            return timing.snapshot().getJSONObject("atIntent")
+        }
+        assertEquals(2270.0,intent(true).getDouble("firstQueuedInternalWaitMs"),0.001)
+        assertTrue(intent(false).isNull("firstQueuedInternalWaitMs"))
+    }
+
+    @Test fun everyCameraMustAdvanceInTheSamePublishedLayoutAndCodecEpoch() {
+        val image=JSONObject().put("atlasGeneration",9).put("codecEpoch",12).put("programmePtsUs",100)
+        val sample=trace(60.0).put("firstMovingFrameByFeed",JSONObject().put("main",image))
+            .put("firstMovingAtlasGeneration",9).put("firstMovingCodecEpoch",12).put("firstMovingCodecPtsUs",100)
+        fun confirmed()=PlanA401.measure(remove,6,sample,setOf("main"),true).getBoolean("allRequestedFramesVerified")
+        assertTrue(confirmed())
+        image.put("atlasGeneration",8)
+        assertFalse(confirmed())
+        image.put("atlasGeneration",9).put("codecEpoch",13)
+        assertFalse(confirmed())
+        image.put("codecEpoch",12).put("programmePtsUs",101)
+        assertFalse(confirmed())
     }
 
     private val remove = PlanA401.Step("REMOVE", listOf(0))

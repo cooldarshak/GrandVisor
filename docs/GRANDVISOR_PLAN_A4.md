@@ -25,6 +25,18 @@ For a cold single add, propose the same 1.5 s goal as a cold replacement. Classi
 
 ### A4-01 implementation and S22 Ultra regression · open
 
+#### Implementation after signed candidate #21
+
+| Area | Production change | Evidence and limits |
+|---|---|---|
+| Remove the host | On compatible clear adaptive replays a surviving tile adopts the installed playback owner and its surface. The ordinary restore descriptor follows the survivor. Programme transfer requires an attached track. | Exhaustive survivor selection through eight feeds. Different authorization, DRM, incompatible restores and unsupported layouts keep the guarded handoff. Projection rejections carry a reason. |
+| Retire and undo | A single survivor initiates retirement immediately. Off-speed removals skip deferred undo. A verified moving subset may return before retirement without renewing an expired lease. The audio wait budget excludes blocked playback. | Separate visible removal from actual source retirement. No second low-buffer wait before checking cached inputs. Capture still enforces the programme reserve. |
+| Add and replace | A checked choice can advance to the following compressed group within the original picker budget. Queued cuts use verified common access points from ¼× through 2× and preserve the wall-clock safety margin. | HEVC boundary sweep includes fractional-millisecond edges. A cache hit cannot authorize a different camera, create a keyframe or skip decoder work. No speculative playback of unchecked cameras. |
+| Seek | Recheck queue ownership on size evaluation. Allow reuse at the published cut once the last old prefix has left the queue. | Mixed prefixes, stale readers and incompatible mappings remain fenced. |
+| Evidence | Capture touch, remote, map and tile menu actions. Check the advancing picture for each requested camera against the same atlas and codec epoch. Measure PCM timestamp gaps above 20 ms across partial writes. | Missing PCM or frame evidence remains unverified. A submitted frame and PCM accepted by Media3 cannot prove panel scanout or sound at the speaker. |
+
+Keep the original limits and failed observations. Device qualification still needs actual touch and D-pad input, network transitions, pause, PiP and rotation during changes, and synchronized picture and audio observation. Report late cold changes even when only the next independent access point is safe. Do not label the device thresholds met on the strength of fixture runs.
+
 #### Implementation after signed candidate #20
 
 | Path | Production behavior | Evidence and limits |

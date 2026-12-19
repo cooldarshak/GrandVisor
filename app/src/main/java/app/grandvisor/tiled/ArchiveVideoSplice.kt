@@ -40,13 +40,18 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     @Synchronized fun observeQueueHead(source: T, group: Long, startUs: Long) {
         val current = published ?: return
         if (retired || pending != null || source !== current.source || adaptiveReader !== current) return
-        cleanQueue = current.takeIf { it.adaptive && group > it.group && startUs >= it.endUs }
+        // An internal splice can start halfway through a parent. Chunks in
+        // that parent before the cut belong to the incumbent. At and after
+        // the claimed IDR only the new reader could have produced the head.
+        cleanQueue = current.takeIf { it.adaptive && (
+            group == it.group.toLong() && startUs in it.startUs until it.endUs ||
+            group > it.group && startUs >= it.endUs) }
     }
 
     @Synchronized fun rebaseForSeek(source: T, targetUs: Long): Boolean {
         val current = published ?: return false
         if (retired || pending != null || current !== cleanQueue || adaptiveReader !== current ||
-            current.source !== source || targetUs < 0 || targetUs >= current.startUs) return false
+            current.source !== source || targetUs < 0 || targetUs > publishedSeekFloorUs) return false
         val wholeTimeline = current.copy(group = 0, startUs = 0L, internalCut = false)
         adaptiveReader = wholeTimeline
         published = wholeTimeline

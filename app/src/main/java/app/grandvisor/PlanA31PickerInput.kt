@@ -75,6 +75,7 @@ internal class PlanA31InputReceipt(private val touch:PlanA31PickerInput.Touch?,p
             .put("handlerNs",handlerNs).put("feedbackFrameCommitNs",commit ?: JSONObject.NULL)
             .put("feedbackScope",when {
                 commit == null -> JSONObject.NULL
+                source.startsWith("MAP_") || source=="TILE_MENU" -> "VIEWER_HWUI_FRAME_AFTER_CAMERA_INPUT"
                 source.endsWith("TILE_HANDLER") -> "VIEWER_HWUI_FRAME_SUBMITTED_AFTER_TILE_REMOVAL"
                 else -> "VIEWER_HWUI_FRAME_SUBMITTED_AFTER_PICKER_CLOSED"
             })
