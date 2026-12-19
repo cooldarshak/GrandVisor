@@ -50,14 +50,33 @@ jobs:
           echo "PITWALL_G0_JNI_LIB_DIR=$RUNNER_TEMP/grandvisor-jni" >> "$GITHUB_ENV"
       - name: Verify login, updater and playback regressions
         run: |
+          export GRANDVISOR_HEVC_FIXTURE_DIR="$GITHUB_WORKSPACE/tools/fixtures/a401"
           ./gradlew --no-daemon :app:testDebugUnitTest \
             --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' --tests '*ArchiveFetchOrderTest' \
             --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
+            --tests '*PlaybackTimingWorkCoordinatorTest' --tests '*F1HlsFeedCaptureTest.build23*' \
+            --tests '*F1HlsFeedCaptureTest.stagedParent*' \
             --tests '*ArchiveFragmentFlightsTest' --tests '*PickerWarmSelectionPolicyTest' \
             --tests '*FiniteArchiveMetadataReuseTest' --tests '*PlanA4*' \
             --tests '*OriginRecoveryGateTest' --tests '*OriginRecoveryDataSourceTest' \
             --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
             --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest'
+          python3 - <<'PYTEST'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          required = {
+              "build23JoiningVariantOrInitAlsoTransfersParsedParentsOnce",
+              "stagedParentNeedsExactPromotionAndCannotOutliveItsOrigin",
+              "reselectDuringRetirementPreflightRevokesOnlyThatOwnerAndDrainsBeforeReuse",
+              "selectionCannotRevokeOrdinaryWorkOrClaimedRetirementEvenWithSameCameras",
+          }
+          for path in Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml"):
+              for case in ET.parse(path).iter("testcase"):
+                  if all(case.find(tag) is None for tag in ("skipped", "failure", "error")):
+                      required.discard(case.get("name"))
+          if required:
+              raise SystemExit(f"Missing or skipped camera regressions {sorted(required)}")
+          PYTEST
           python3 -m unittest scripts.test_a401_switch_timing
       - name: Build with the existing GrandVisor signing key
         shell: bash

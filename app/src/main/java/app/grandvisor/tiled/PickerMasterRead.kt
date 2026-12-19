@@ -51,7 +51,8 @@ internal class PickerMasterRead {
                 (response.metadataFreshness == ArchiveResponseFreshness.Outcome.FRESH ||
                     response.metadataFreshness == ArchiveResponseFreshness.Outcome.MISSING_LIFETIME)) {
                 delivery = CmafHttpReader.Response(response.uri, response.bytes.copyOf(), 0L,
-                    response.metadataTtlMs, null, response.metadataExpiresAtMs, response.metadataFreshness)
+                    response.metadataTtlMs, null, response.metadataExpiresAtMs, response.metadataFreshness,
+                    response.snapshotUntilMs)
             }
         } finally {
             if (delivery == null) retire() else done.countDown()

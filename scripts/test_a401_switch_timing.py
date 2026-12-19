@@ -118,6 +118,33 @@ class A401SwitchTimingTest(unittest.TestCase):
                     archive.writestr(name + ".log.txt", "\n".join([raw, summary]))
             self.assertEqual(runtime_evidence(path)[0]["dequeueBuffer"], 4)
 
+    def test_build23_rejections_are_not_motion_and_prune_cancellation_is_not_a_cache_hit(self):
+        output = io.StringIO()
+        runs = []
+        for run, delta in ((1, 77), (2, 75)):
+            actions = [dict(action="A4_REMOVE_10", intentAtElapsedMs=100, result="READY"),
+                       dict(action="A4_READD_11", intentAtElapsedMs=100+delta,
+                            result="SELECTION_NOT_ADMITTED", actionTotalMs=2)]
+            runs.append(dict(self.report, run=run, actions=actions))
+        with contextlib.redirect_stdout(output):
+            analyze(runs)
+        for run, delta in ((1, 77), (2, 75)):
+            self.assertIn(f"Admission rejected {run} A4_READD_11 after A4_REMOVE_10 intent gap (ms) {delta} rejection (ms) 2",
+                          output.getvalue())
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "test.zip"
+            prefix = "12-19 22:49:01.247  9039  9039 I "
+            lines = ["PitwallPlayback: CAMERA_UNDO_YIELD generation=1 hidden=1",
+                     "PitwallPlanT: PICKER_PARENT_CONSUMED role=MASTER",
+                     "PitwallPlanT: PICKER_ADMISSION result=REJECTED reason=APPLY_SEEK"]
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("recording.log.txt", "\n".join(prefix + line for line in lines))
+            counts, _ = runtime_evidence(path)
+            self.assertEqual(1, counts["retirementYielded"])
+            self.assertEqual(1, counts["pickerParent_MASTER"])
+            self.assertEqual(1, counts["pickerRejected_APPLY_SEEK"])
+            self.assertEqual(0, counts["picker_fragmentConsumption"])
+
     def test_build22_promotions_and_cancelled_work_are_not_video_hits(self):
         prefix = "12-19 21:48:14.109 28265 28265 I PitwallPlanT: PICKER_WARM "
         lines = [prefix + f"epoch={e} result=PROMOTED" for e in (3,6,9,30,74,77,80)]

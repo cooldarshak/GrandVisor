@@ -66,6 +66,24 @@ class ProductionWiringTests(unittest.TestCase):
         clock = app.split("startupClock =", 1)[1].split("app.grandvisor.tiled.ArchiveStartupClock(", 1)[0]
         self.assertLess(clock.index("firstMediaCheck = false"), clock.index('protectProgramme("media")'))
 
+    def test_real_and_scripted_camera_edits_share_retirement_preemption(self):
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        picker = app.split("internal suspend fun planVScenarioPickerSelect(", 1)[1].split(
+            "internal val planRScenarioLayoutReady", 1)[0]
+        self.assertIn("planRPreparationActive && currentCameraRetirement(contentId) == null", picker)
+        self.assertEqual(2, picker.count("blocked()?.let"))
+        self.assertLess(picker.index("warmPickedMetadata(sheet"), picker.index("watchPicked(scripted = true)"))
+        warm = app.split("private fun warmPickedMetadata(", 1)[1].split("private fun promotePickerMetadata(", 1)[0]
+        self.assertLess(warm.index("prioritizeCameraEdit("), warm.index('"FOREGROUND_PREPARING"'))
+        apply = app.split("internal fun watchPicked(", 1)[1].split("private suspend fun awaitPreparedTimelines", 1)[0]
+        self.assertLess(apply.index("prioritizeCameraEdit("), apply.index("addFeeds("))
+        remove = app.split("private fun removeSelected(", 1)[1].split("private fun removeCommitted(", 1)[0]
+        self.assertLess(remove.index("prioritizeCameraEdit("), remove.index("projectFiniteArchiveSelection("))
+        capture = app.split("private fun startArchiveSingleDecoderComposition(", 1)[1]
+        self.assertLess(capture.index("markCameraRetirement"), capture.index("playbackWork.launchCapture("))
+        self.assertLess(capture.index("claimCameraHandoff"), capture.index("compositionHandoffOwner = capture"))
+        self.assertEqual(1, app.count("retirement = projection.retirement"))
+
     def test_picker_readd_checks_the_owned_picture_before_starting_another_graph(self):
         app = contents("app/src/main/java/app/grandvisor/AppState.kt")
         add = app.split("private fun addFeeds(", 1)[1].split("private suspend fun streamFor(", 1)[0]

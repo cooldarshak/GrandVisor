@@ -1318,6 +1318,26 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             return hit.value
         }
         val acquisitionScope = store?.acquisitionScope() ?: metadataScope()
+        val cameraPlaylist = role == A4SwitchTiming.Role.MASTER || role == A4SwitchTiming.Role.VIDEO_PLAYLIST
+        if (cameraPlaylist && !speculativeMetadata && finiteReuse != null &&
+            acquisitionScope != null && acquisitionScope == metadataScope()) {
+            val receipt = finiteReuse.selectedReads
+            val parent = receipt?.takeParent(key, acquisitionScope)
+            if (parent != null && receipt === finiteReuse.selectedReads && acquisitionScope == metadataScope()) {
+                // Publish to the shared cache only after normal finite clear
+                // validation. Preserve the original absolute expiry and no raw body.
+                synchronized(pendingFiniteMetadata) {
+                    if (pendingFiniteMetadata.size < 24 && key !in pendingFiniteMetadata)
+                        pendingFiniteMetadata[key] = PendingPlaylist(parent.value, parent.expiresAtMs,
+                            ByteArray(0), acquisitionScope, snapshot = true)
+                }
+                receipt.consumedPlaylist()
+                actionTrace?.switchTiming?.metadataHit(role)
+                if (app.grandvisor.DiagnosticLogs.recording)
+                    android.util.Log.i("PitwallPlanT","PICKER_PARENT_CONSUMED role=$role")
+                return parent.value
+            }
+        }
         val response = observeMetadataRead(1,key,acquisitionScope,MAX_MANIFEST_BYTES) {
             fun manifest(receipt:FiniteArchiveMetadataReuse.WarmReceipt?) = when {
                 master == null -> receipt?.masterRead
@@ -1386,6 +1406,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val finite = parsed is HlsMultivariantPlaylist || parsed is HlsMediaPlaylist && parsed.hasEndTag
             if (finiteReuse != null && finite && response.metadataTtlMs <= 0L)
                 finiteReuse.notePlaylistStoreNoFreshness(response.metadataFreshness)
+            if (cameraPlaylist && speculativeMetadata && snapshot && finite && acquisitionScope != null &&
+                response.bytes.size in 1..512*1024 && acquisitionScope == metadataScope())
+                finiteReuse?.pickerReads?.stageParent(key, parsed, response.snapshotUntilMs, acquisitionScope)
             if(finiteReuse!=null&&finite&&response.uri==uri&&(response.metadataTtlMs>0 || parseKey!=null || snapshot)){
                 synchronized(pendingFiniteMetadata){
                     if(pendingFiniteMetadata.size<24 && response.bytes.size<=512*1024 &&

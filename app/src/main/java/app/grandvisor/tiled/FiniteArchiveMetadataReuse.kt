@@ -45,7 +45,27 @@ internal class FiniteArchiveMetadataReuse(
         private val joined = java.util.concurrent.atomic.AtomicInteger()
         internal fun joinedRead() { joined.incrementAndGet() }
         fun joinedReads() = joined.get()
-        internal fun retireReads() {
+        // An in-progress init already has a checked master and variant.
+        // Hand these parsed objects to that same foreground transaction,
+        // never to another picker, HTTP client or programme loader.
+        private val parents = mutableMapOf<PlaylistKey, PlaylistHit>()
+        private var closed = false
+        @Synchronized internal fun stageParent(key: PlaylistKey, parsed: HlsPlaylist, until: Long, network: Any) {
+            if (closed || !owner.replaySnapshots || !isCurrent() || key.verifiedBody != null ||
+                parents.size >= 2 || until <= owner.nowMs() || owner.clearPlaylistWeight(parsed) == null) return
+            if (parsed is HlsMultivariantPlaylist && key.master != null) return
+            if (parsed is HlsMediaPlaylist && parsed.protectionSchemes != null) return
+            parents[key] = PlaylistHit(parsed, null, until, network)
+        }
+        @Synchronized internal fun takeParent(key: PlaylistKey, network: Any): PlaylistHit? {
+            if (closed || !isCurrent() || !(initRead.promoted || key.master == null && variantRead.promoted)) return null
+            val hit = parents[key] ?: return null
+            if (network != hit.rawScope || hit.expiresAtMs <= owner.nowMs()) return null
+            return parents.remove(key)
+        }
+        @Synchronized internal fun retireReads() {
+            closed = true
+            parents.clear()
             masterRead.retire()
             variantRead.retire()
             initRead.retire()
@@ -907,25 +927,30 @@ internal class FiniteArchiveMetadataReuse(
             indexObserver()?.prune(now,playlists.keys,inits.keys)
         return now
     }
+    private fun clearPlaylistWeight(value: HlsPlaylist): Int? {
+        if(value.tags.any{it.startsWith("#EXT-X-SESSION-KEY:")||
+            (it.startsWith("#EXT-X-KEY:")&&!it.contains("METHOD=NONE"))})return null
+        if(value is HlsMultivariantPlaylist && value.sessionKeyDrmInitData.isNotEmpty())return null
+        if(value is HlsMediaPlaylist && value.segments.any{it.drmInitData!=null||
+            it.fullSegmentEncryptionKeyUri!=null||it.initializationSegment?.drmInitData!=null||
+            it.initializationSegment?.fullSegmentEncryptionKeyUri!=null})return null
+        // Master parsing context is part of the key. A growing playlist is
+        // never admitted, even if a caller accidentally attempts to publish it.
+        val weight=when(value){
+            is HlsMediaPlaylist->if(value.hasEndTag)value.segments.size+1 else return null
+            is HlsMultivariantPlaylist->value.variants.size+value.audios.size+value.subtitles.size+1
+            else->return null
+        }
+        if(weight>MAX_PLAYLIST_WEIGHT)return null
+        return weight
+    }
+
     @Synchronized private fun rememberPlaylist(epoch:Long,key:PlaylistKey,value:HlsPlaylist,ttl:Long,warmup:Boolean,raw:ByteArray?,rawScope:Any?,expiresAtMs:Long?,receipt:WarmReceipt?,parseOnly:Boolean=false): Boolean {
         if (parseOnly != (key.verifiedBody != null)) return false
         val now=nowMs()
         val expires=if(expiresAtMs!=null) minOf(expiresAtMs,now+MAX_TTL) else now+ttl.coerceAtMost(MAX_TTL)
         if(epoch!=generation||expires<=now)return false
-        if(value.tags.any{it.startsWith("#EXT-X-SESSION-KEY:")||
-            (it.startsWith("#EXT-X-KEY:")&&!it.contains("METHOD=NONE"))})return false
-        if(value is HlsMultivariantPlaylist && value.sessionKeyDrmInitData.isNotEmpty())return false
-        if(value is HlsMediaPlaylist && value.segments.any{it.drmInitData!=null||
-            it.fullSegmentEncryptionKeyUri!=null||it.initializationSegment?.drmInitData!=null||
-            it.initializationSegment?.fullSegmentEncryptionKeyUri!=null})return false
-        // Master parsing context is part of the key. A growing playlist is
-        // never admitted, even if a caller accidentally attempts to publish it.
-        val weight=when(value){
-            is HlsMediaPlaylist->if(value.hasEndTag)value.segments.size+1 else return false
-            is HlsMultivariantPlaylist->value.variants.size+value.audios.size+value.subtitles.size+1
-            else->return false
-        }
-        if(weight>MAX_PLAYLIST_WEIGHT)return false
+        val weight = clearPlaylistWeight(value) ?: return false
         prune()
         val safeRaw=raw?.takeIf { rawScope != null }?.takeIf { it.size in 1..512*1024 && playlistRawBytes + it.size <= 2*1024*1024 }?.let(::storePayload)
         if (parseOnly) {

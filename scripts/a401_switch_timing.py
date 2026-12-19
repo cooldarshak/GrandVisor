@@ -78,6 +78,7 @@ def runtime_evidence(path):
                     if match and any(marker in line for marker in (
                         "BufferQueueProducer:", "SCENE_CODEC_INPUT_ATTACH ", "SCENE_CODEC_INPUT_DETACH ", "CAMERA_TRANSFER ",
                         "PICKER_WARM ", "CAMERA_CACHE_TIER ", "SCENE_TERMINAL_DETACH",
+                        "PICKER_ADMISSION ", "CAMERA_UNDO_YIELD ", "PICKER_PARENT_CONSUMED ",
                         "CAMERA_PROJECTION_DECLINED ", "CAMERA_HOST_RETAINED ", "CAMERA_SEEK_REUSE ",
                         "CAMERA_LOCAL_INDEX ", "ARCHIVE_VOD_FETCH_DETAIL ", "CAMERA_METADATA_PLAN ", "A2_MEDIA_REQUEST ",
                         "CAMERA_WINDOW ", "CAMERA_FEEDBACK ", "sending message to a Handler on a dead thread",
@@ -107,6 +108,12 @@ def runtime_evidence(path):
                 for key in ("joined","consumption","initConsumption","fragmentConsumption"):
                     if fields.get(key,"").isdigit():
                         counts["picker_"+key]+=int(fields[key])
+        elif "PICKER_ADMISSION " in line and fields.get("result") == "REJECTED":
+            counts["pickerRejected_" + fields.get("reason", "UNKNOWN")] += 1
+        elif "CAMERA_UNDO_YIELD " in line:
+            counts["retirementYielded"] += 1
+        elif "PICKER_PARENT_CONSUMED " in line:
+            counts["pickerParent_" + fields.get("role", "UNKNOWN")] += 1
         elif "CAMERA_CACHE_TIER " in line:
             counts["cacheTierBytes_"+fields.get("bytes","unknown")]+=1
         elif "SCENE_TERMINAL_DETACH" in line:
@@ -300,6 +307,17 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     for report in unique.values():
         if report.get("dependentStepsSkipped"):
             print("Run", report["run"], "skipped dependent steps", report["dependentStepsSkipped"])
+        # Keep each rejection attached to its actual predecessor in the same
+        # run. This is an admission interval, never a moving-camera timing.
+        history = report.get("actions", [])
+        for i, action in enumerate(history):
+            if action.get("result") != "SELECTION_NOT_ADMITTED":
+                continue
+            prior = history[i - 1] if i else {}
+            before, after = prior.get("intentAtElapsedMs"), action.get("intentAtElapsedMs")
+            gap = after - before if isinstance(before, int) and isinstance(after, int) and after >= before else None
+            print("Admission rejected", report["run"], action.get("action"), "after", prior.get("action"),
+                  "intent gap (ms)", gap, "rejection (ms)", action.get("actionTotalMs"))
     for row in rows:
         if row.get("failureReason"):
             print("Failed action", row.get("action"), row["failureReason"], "programme reserve before/after (ms)",

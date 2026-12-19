@@ -343,6 +343,65 @@ class PlaybackTimingWorkCoordinatorTest {
         assertEquals(listOf("old","next","installed","last"),history)
     }
 
+    @Test fun reselectDuringRetirementPreflightRevokesOnlyThatOwnerAndDrainsBeforeReuse() = runBlocking {
+        val work = PlaybackWorkCoordinator(this)
+        val projection = PlaybackWorkCoordinator.CameraRetirement()
+        val started = CompletableDeferred<Unit>()
+        val allowDrain = CompletableDeferred<Unit>()
+        val events = mutableListOf<String>()
+        fun source(name: String) = object : app.grandvisor.tiled.CmafCaptureLifecycle {
+            override fun reset() { events += "reset $name" }
+        }
+        val ticket = work.prepareCapture(source("prune"))
+        work.markCameraRetirement(ticket, projection)
+        work.launchCapture(this, ticket) {
+            started.complete(Unit)
+            try { awaitCancellation() } finally {
+                withContext(NonCancellable) { allowDrain.await(); events += "drain" }
+            }
+        }
+        started.await()
+        assertTrue(work.ownsCameraRetirement(projection))
+        assertFalse(work.yieldCameraRetirement(PlaybackWorkCoordinator.CameraRetirement()) { fail() })
+        assertTrue(work.yieldCameraRetirement(projection) { events += "revoke" })
+        assertNull(work.capture)
+        assertFalse(work.yieldCameraRetirement(projection) { fail() })
+        val successor = work.prepareCapture(source("next"))
+        work.launchCapture(this, successor) { events += "install" }
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) { work.claimCameraHandoff(ticket) }
+        yield()
+        assertEquals(listOf("revoke"), events)
+        allowDrain.complete(Unit)
+        withTimeout(2000) { while ("reset next" !in events) yield() }
+        assertEquals(listOf("revoke", "drain", "reset prune", "install", "reset next"), events)
+    }
+
+    @Test fun selectionCannotRevokeOrdinaryWorkOrClaimedRetirementEvenWithSameCameras() = runBlocking {
+        val work = PlaybackWorkCoordinator(this)
+        val projection = PlaybackWorkCoordinator.CameraRetirement()
+        fun source() = object : app.grandvisor.tiled.CmafCaptureLifecycle {
+            override fun reset() = Unit
+        }
+        val ordinary = work.prepareCapture(source())
+        work.launchCapture(this, ordinary) { awaitCancellation() }
+        assertFalse(work.yieldCameraRetirement(projection) { fail() })
+        assertTrue(work.ownsCapture(ordinary))
+        val ticket = work.prepareCapture(source())
+        work.markCameraRetirement(ticket, projection)
+        val claimed = CompletableDeferred<Unit>()
+        work.launchCapture(this, ticket) {
+            work.claimCameraHandoff(ticket)
+            claimed.complete(Unit)
+            awaitCancellation()
+        }
+        withTimeout(2000) { claimed.await() }
+        assertTrue(work.ownsCameraRetirement(projection))
+        assertFalse(work.yieldCameraRetirement(projection) { fail() })
+        assertTrue(work.ownsCapture(ticket))
+        work.cancelCapture()
+        assertFalse(work.ownsCameraRetirement(projection))
+    }
+
     @Test fun captureIsRetiredOnlyAfterItsOldWorkerStopsAndReplacementWaits() = runBlocking {
         val work = PlaybackWorkCoordinator(this)
         val firstStarted = CompletableDeferred<Unit>()

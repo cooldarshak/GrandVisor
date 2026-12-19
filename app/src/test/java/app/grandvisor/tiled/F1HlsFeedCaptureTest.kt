@@ -2171,6 +2171,51 @@ seg.m4s
             checkStageTransfer(resource,noStore)
     }
 
+    @Test fun build23JoiningVariantOrInitAlsoTransfersParsedParentsOnce() = runBlocking<Unit> {
+        for (resource in listOf("video.m3u8", "init.mp4")) {
+            checkStageTransfer(resource, false, replaySnapshots = true)
+            checkStageTransfer(resource, true, replaySnapshots = true)
+        }
+    }
+
+    @Test fun stagedParentNeedsExactPromotionAndCannotOutliveItsOrigin() {
+        var now = 100L
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots = true, nowMs = { now })
+        val scope = cache.scope("ua","auth","entitlement")
+        val uri = Uri.parse("https://fixture.test/master.m3u8")
+        val raw = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=10000\nv.m3u8\n".toByteArray()
+        val parsed = androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser().parse(uri,raw.inputStream())
+        val key = FiniteArchiveMetadataReuse.PlaylistKey(uri.toString(),null)
+        fun staged(): FiniteArchiveMetadataReuse.WarmReceipt {
+            val (_, receipt) = scope.withWarmReceipt()
+            receipt.stageParent(key, parsed, 200L, "wifi")
+            assertNull(receipt.takeParent(key,"wifi"))
+            assertTrue(receipt.variantRead.begin(Uri.parse("https://fixture.test/v.m3u8"),"wifi"))
+            assertTrue(receipt.promoteActive())
+            return receipt
+        }
+        val selected = staged()
+        assertNull(selected.takeParent(key.copy(uri="other"),"wifi"))
+        assertNull(selected.takeParent(key,"mobile"))
+        val hit = checkNotNull(selected.takeParent(key,"wifi"))
+        assertSame(parsed,hit.value)
+        assertNull(hit.raw)
+        assertEquals(200L,hit.expiresAtMs)
+        assertNull(selected.takeParent(key,"wifi"))
+        assertNull(scope.playlistHit(key))
+        val cancelled = staged()
+        cancelled.retireReads()
+        assertNull(cancelled.takeParent(key,"wifi"))
+        val expired = staged()
+        now = 200
+        assertNull(expired.takeParent(key,"wifi"))
+        now = 100
+        val stale = staged()
+        cache.scope("ua","new account","entitlement")
+        assertNull(stale.takeParent(key,"wifi"))
+        cache.clear()
+    }
+
     @Test fun build22ApplyDuringSlowInitRetainsTheOriginalRead() = runBlocking<Unit> {
         // Group 206, lane 4 took 2247 ms for initialization. Adopt it
         // 600 ms into the read and allow the normal foreground consumer
@@ -2179,10 +2224,10 @@ seg.m4s
     }
 
     private suspend fun checkStageTransfer(resource:String, noStore: Boolean,
-        responseMs:Long=260, applyMs:Long=0) = kotlinx.coroutines.coroutineScope {
+        responseMs:Long=260, applyMs:Long=0, replaySnapshots:Boolean=false) = kotlinx.coroutines.coroutineScope {
         val headers = if (noStore) mapOf("Cache-Control" to listOf("no-store")) else emptyMap()
         val net = Network(network(2).files, headers)
-        val cache = FiniteArchiveMetadataReuse()
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots = replaySnapshots)
         val scope = cache.scope("fixture-agent","fixture-auth","fixture-entitlement")
         val networkScope = Any()
         val (warmScope, receipt) = scope.withWarmReceipt()
@@ -2215,6 +2260,12 @@ seg.m4s
             preparation.await()
             assertEquals(if(noStore)2 else 1,net.requested.count { it == url })
             assertEquals(if(noStore)0 else 1,receipt.joinedReads())
+            if (replaySnapshots) {
+                val expected = if (noStore) 2 else 1
+                assertEquals(expected, net.requested.count { it == selected.manifestUrl })
+                assertEquals(expected, net.requested.count { it == "https://media.test/f1/video.m3u8" })
+                assertEquals(if (noStore) 0 else if (resource == "init.mp4") 2 else 1, receipt.consumedPlaylists())
+            }
         } finally { capture.reset(); warmer.reset(); cache.clear() }
     }
 

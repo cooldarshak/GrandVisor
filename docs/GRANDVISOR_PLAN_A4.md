@@ -1,6 +1,6 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 remains open.** Candidate #18 completed three 20-edit runs, with 36 of 60 actions inside the internal timing limits. Candidate changes below target the gap between a camera being ready and its first usable video frame. Media3 remains the playback owner.
+**A4-01 remains open.** Both candidate #23 runs stopped while re-adding an onboard. The changes below address that interruption and redundant playlist reads. Media3 remains the playback owner. Physical acceptance still requires moving pictures, uninterrupted sound and measured input latency.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
@@ -24,6 +24,30 @@ Ship the first focused change against real picker, per-tile, map and TV actions 
 For a cold single add, propose the same 1.5 s goal as a cold replacement. Classify **before** activation by exact authorized media availability, clock alignment, usable boundary and readiness. Always report all-action latency and the fraction prepared. A hit acquired during the action does not make it prepared. Report p50, p95, worst, failures, interruptions, rejected and superseded counts. Do not drop failures from the outcome denominator. Under 20 independent observations per class gives exploratory p95 only. Generate repeats automatically on controlled fixtures. Compare F1 TV only if measured on the same device, race, network, speed and equivalent action, with external observation. No parity claim based on appearance.
 
 ### A4-01 implementation and S22 Ultra regression · open
+
+#### Candidate #23 investigation and follow-up
+
+Both runs on dc5f3e2 stopped at `A4_READD_11`. The picker rejected each request in 2 ms, before the one-second selection interval, authorization request or a new camera trace. The previous removal actions returned in 15 and 11 ms. Their first matching moving layouts were submitted at 38.7 and 28.3 ms. The player then began removing the hidden camera from the decoder input. The previous picker check refused every edit during preparation, including this internal work. The export records a generic refusal. The event order and the code identify a sufficient reason for rejection.
+
+| Observation | First run | Second run |
+|---|---:|---:|
+| Time from remove intent to next picker intent | 77 ms | 75 ms |
+| Background preparation start → validation, local device time | 22:49:01.262 → 01.404 | 22:49:36.441 → 36.569 |
+| Programme reserve at rejection | 44.04 s | 34.43 s |
+| Recorded switches / planned | 12 / 20 | 12 / 20 |
+| Median addition to advancing layout, steps 0, 1, 2, 3 and 8 | 3.16 s | 2.41 s |
+| Actual single input observed at step 7, upper bound | 1.92 s | 1.23 s |
+| Rebuffer inside the recovery seek | 1.235 s | 0.738 s |
+
+The same five additions on #22 had a 5.03 s median. These are small samples. The first run also lacked evidence of motion for tile removal 6. Across both runs only 10 of 40 planned edits met internal limits. The remaining 16 unattempted edits and later rapid and seek checks are unverified. The two recovery seeks each recorded an audio disruption event. The 95 detach and 12 cancellation messages arrived at final teardown, after both refusals. There were four late release callbacks and one 738 ms app frame before the runs. Keep these signals separate from the picker refusal.
+
+| Change | Evidence required |
+|---|---|
+| Tag only background camera removal with an identity tied to the installed projection. A new selection of that onboard can revoke its unclaimed preparation. Apply and tile close share this priority. Resume cleanup with its original deadline if the edit is abandoned. | Confirm `CAMERA_UNDO_YIELD` where applicable, then verify the exact authorized offer, rendered owner, atlas, track and requested moving feeds. A yielded job alone earns no pass. |
+| Freeze the transfer claim before touching the decoder. Leave a claimed transfer to the existing publication and picture checks. Drain cancelled work before starting another capture. | Exercise unclaimed, claimed, stale, already cancelled and ordinary captures. A new replay, seek, quality change or unrelated preparation must still refuse the scripted edit. `PICKER_ADMISSION` identifies the refusal stage. |
+| When Apply adopts an active variant or init, hand over the already parsed parent playlist objects from that exact selection. Keep the original expiry, account, network and clear finite checks. | Exercise a paused variant and init with and without storage permission. Count `PICKER_PARENT_CONSUMED` separately from joined requests and actual video hits. Never give raw snapshot bytes to the programme HTTP loader. |
+
+Seven picker promotions produced four joined metadata reads and three consumed video fragments. Two of those fragments were ready before Apply. Neither reached moving video within 500 ms. Thirteen of fourteen arming attempts already had more than 500 ms until the chosen video boundary. The new code does not eliminate this wait. The signed workflow runs the camera regressions with two independent synthetic 50-frame feeds and rejects missing or skipped cases. Preserve the full sequence, input clocks, thresholds and recovery failure accounting.
 
 #### Build #22 evidence and follow-up
 

@@ -136,7 +136,9 @@ class AppState(
         val removed: List<RemovedAtlasFeed>,
         val layoutOnly: Boolean = true,
         val undoDeadlineMs: Long? = null,
-    )
+    ) {
+        val retirement = PlaybackWorkCoordinator.CameraRetirement()
+    }
     private var clearProjection: ClearProjection? = null
     private var cameraUndoJob: Job? = null
     private var submittedClearScene: app.grandvisor.scene.VideoScene? = null
@@ -4787,6 +4789,7 @@ class AppState(
     private fun cancelPickerWarmup(keepPromoted:Boolean=false) {
         if(!keepPromoted)retirePromotedPickerWarm()
         pickerWarmupEpoch.incrementAndGet()
+        pickerMetadataWarm?.receipt?.retireReads()
         pickerMetadataWarm=null
         pickerWarmupJob?.cancel()
         pickerWarmupJob = null
@@ -4896,6 +4899,7 @@ class AppState(
      * initiate another PLAY or a decoder. */
     private fun warmPickedMetadata(sheet: FeedPicker, allowDiagnosticWarm:Boolean=false) {
         val candidate = sheet.selected.lastOrNull()
+        if (candidate != null && picker === sheet) prioritizeCameraEdit(sheet.contentId, sheet.selected)
         if (PlanRProduction.current?.profile == PlanRProductionProfile.DIRECT_SOURCE_PRELOAD) {
             warmDirectPickedSource(sheet,candidate)
             return
@@ -5385,6 +5389,7 @@ class AppState(
             }
         }
         if (sheet.selected.isEmpty() && sheet.removing.isEmpty()) return reject("REJECTED_NO_CHANGE")
+        if (!fromStart) prioritizeCameraEdit(sheet.contentId)
         // Only an exact one-to-one direct replacement can consume the
         // staged owner. Detach it before closing the picker; all other
         // selection changes retire it with the existing warmup lifetime.
@@ -5628,13 +5633,50 @@ class AppState(
         }
     }
 
-    private fun scheduleCameraRetirement(host: Tile, projection: ClearProjection) {
+    private fun currentCameraRetirement(contentId: Long): ClearProjection? {
+        val projection = clearProjection ?: return null
+        if (!playbackWork.ownsCameraRetirement(projection.retirement) ||
+            qualityRestartPending || benchmarkSeekPending || busy || selectionTransitions.pending != null ||
+            playbackWork.retryPending || auth != AuthState.SIGNED_IN || isLive || inPip || browsing ||
+            castingActive || castBusy || castPlaybackHandedOff || externalDisplayActive ||
+            externalDisplayRequested || replayClipRunning || replayClipRequested ||
+            decoderMode != DecoderMode.SINGLE || tiles.any { it.contentId != contentId }) return null
+        val owner = singleDecoderScenePlayer ?: return null
+        if (owner.archiveVideoGraph?.adaptiveVideoEligible != true ||
+            protectedCompositionHost?.feed !== owner) return null
+        return activeClearProjection(owner.installedArchiveAtlas)?.takeIf { it === projection }
+    }
+
+    /** A visible edit takes priority over rebuilding the same replay with fewer
+     * sources. Only revoke unclaimed preflight. Keep the installed decoder,
+     * offer checks and original retirement deadline, including on dismissal. */
+    private fun prioritizeCameraEdit(contentId: Long, selected: Collection<Channel>? = null) {
+        if (!archiveCompositionStarting || cameraPublication != null) return
+        val projection = currentCameraRetirement(contentId) ?: return
+        if (selected != null && projection.removed.none { it.channel in selected }) return
+        val host = protectedCompositionHost ?: return
+        val owner = runningClearProgramme(contentId) ?: return
+        if (!app.grandvisor.tiled.retainIncumbentDuringSupersession(
+                owner === host.feed && owner.archiveSceneSession != null, owner.hasRenderedFirstFrame,
+                owner.activeVideoDecoderCount, observedActiveVideoDecoders,
+                compositionHandoffOwner != null, compositionReleaseGateOwner != null)) return
+        if (!playbackWork.yieldCameraRetirement(projection.retirement) {
+                archiveCompositionStarting = false
+                invalidateCompositionDiagnostic()
+            }) return
+        if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
+            "CAMERA_UNDO_YIELD generation=${projection.generation} hidden=${projection.removed.size}")
+        if (clearProjection === projection && protectedCompositionHost === host && playbackWork.capture == null)
+            scheduleCameraRetirement(host, projection, resume = true)
+    }
+
+    private fun scheduleCameraRetirement(host: Tile, projection: ClearProjection, resume: Boolean = false) {
         cameraUndoJob?.cancel()
         cameraUndoJob = null
         val deadline = projection.undoDeadlineMs ?: return
         val selectionId = selectionTrace?.id
         val scheduled = android.os.SystemClock.elapsedRealtime()
-        selectionTrace?.switchTiming?.projected(projection.removed.size,deadline - scheduled)
+        if (!resume) selectionTrace?.switchTiming?.projected(projection.removed.size,deadline - scheduled)
         val owner = host.feed
         val atlas = owner.installedArchiveAtlas ?: return
         val graph = owner.archiveSceneSession ?: return
@@ -5685,7 +5727,8 @@ class AppState(
                         }
                         android.util.Log.i("PitwallPlayback","CAMERA_UNDO_RETIRE hidden=${projection.removed.size} " +
                             "selection=$selectionId deferredMs=${android.os.SystemClock.elapsedRealtime() - scheduled}")
-                        startArchiveSingleDecoderComposition(host.contentId, preserveProgrammeOnSelection = true)
+                        startArchiveSingleDecoderComposition(host.contentId, preserveProgrammeOnSelection = true,
+                            retirement = projection.retirement)
                     }
                     break
                 }
@@ -6236,6 +6279,7 @@ class AppState(
         allowPersistentVideoSplice: Boolean = !controlledPlaybackExperiment,
         reservedStartupPositionMs: Long? = null,
         preserveProgrammeOnSelection: Boolean = false,
+        retirement: PlaybackWorkCoordinator.CameraRetirement? = null,
     ) {
         cancelQualityRestart()
         if (castPlaybackHandedOff) { applyVideoBudget(); return }
@@ -6407,6 +6451,7 @@ class AppState(
         singleDecoderDiagnostic = null
         val captureTicket=playbackWork.prepareCapture(capture)
         if(!playbackWork.ownsCapture(captureTicket))return
+        if (retirement != null) playbackWork.markCameraRetirement(captureTicket, retirement)
         if (reserveAtStartup) reservedArchiveStartupOwner = capture
         compactTrialPreparationOwner = capture.takeIf { compactTrialBaseline != null }
         val startup = ArchiveCompositionStartup(stage = { stage, elapsed ->
@@ -6812,6 +6857,7 @@ class AppState(
                         // the one decoder. The waiting quality job owns reconnection.
                         validateSelection()
                         val session = requireNotNull(prepared)
+                        if (retirement != null) playbackWork.claimCameraHandoff(captureTicket)
                         compositionHandoffOwner = capture
                         protectActivePlayer()
                         val spec=videoSplice
@@ -13229,6 +13275,7 @@ class AppState(
 
     private fun removeSelected(tile: Tile, actionTrace:SelectionPresentationTrace? = null) {
         if (tile !in tiles) return
+        prioritizeCameraEdit(tile.contentId)
         if (projectFiniteArchiveSelection(tile.contentId, listOf(tile))!=null) return
         val survivor = tiles.singleOrNull { it !== tile }
         // While a splice is armed, canRetainFiniteHost deliberately refuses
@@ -14783,15 +14830,29 @@ class AppState(
      * same requested selection and owner. No additional authorization. */
     internal suspend fun planVScenarioPickerSelect(contentId:Long,channels:List<Channel>,
         dwellMs:Long,warm:Boolean,expirePrepared:Boolean=false):Boolean {
-        if(!PlanRBenchmarkRequest.running || !planRScenarioRouteAllowed(contentId) ||
-            busy||planRPreparationActive||benchmarkSeekPending||picker!=null||
-            dwellMs !in 0L..2_500L||channels.isEmpty()||channels.size>feedSelectionLimit||
-            channels.distinct().size!=channels.size)return false
+        fun reject(reason: String): Boolean {
+            android.util.Log.i("PitwallPlanT", "PICKER_ADMISSION result=REJECTED reason=$reason")
+            return false
+        }
+        // A background prune can start between observing the new layout and
+        // opening the next picker. Let the ordinary selection path arbitrate
+        // that exact owner. Seeks, other preparations and route changes still fail.
+        fun blocked(): String? = when {
+            !PlanRBenchmarkRequest.running || !planRScenarioRouteAllowed(contentId) -> "ROUTE"
+            busy -> "BUSY"
+            benchmarkSeekPending -> "SEEK"
+            planRPreparationActive && currentCameraRetirement(contentId) == null -> "PREPARING"
+            else -> null
+        }
+        blocked()?.let { return reject("OPEN_$it") }
+        if (picker != null) return reject("PICKER_ACTIVE")
+        if (dwellMs !in 0L..2_500L || channels.isEmpty() || channels.size > feedSelectionLimit ||
+            channels.distinct().size != channels.size) return reject("INVALID_SELECTION")
         val current=tiles.map{it.channel}
         val catalogue=channelsByContent[contentId].orEmpty()
-        if(channels.any{it !in current&&it !in catalogue})return false
+        if(channels.any{it !in current&&it !in catalogue})return reject("CATALOGUE")
         val removed=tiles.filter{it.channel !in channels}
-        if(removed.any{it.audible})return false
+        if(removed.any{it.audible})return reject("PROGRAMME_REMOVAL")
         val original=tiles.map{it.id to it.feed}
         cancelPickerWarmup()
         pickerWarmupAttempts=0
@@ -14804,16 +14865,16 @@ class AppState(
             if(warm)warmPickedMetadata(sheet,allowDiagnosticWarm=true)
             if(dwellMs>0)kotlinx.coroutines.delay(dwellMs)
             if(expirePrepared){
-                if(!warm)return false
+                if(!warm)return reject("NO_WARMUP")
                 val obsolete=pickerWarmupJob
                 cancelPickerWarmup()
-                if(obsolete!=null&&kotlinx.coroutines.withTimeoutOrNull(250L){obsolete.join();true}!=true)return false
+                if(obsolete!=null&&kotlinx.coroutines.withTimeoutOrNull(250L){obsolete.join();true}!=true)
+                    return reject("WARMUP_DRAIN")
                 finiteArchiveMetadataReuse.discardUnusedPickerWarmups()
                 if(DiagnosticLogs.recording)android.util.Log.i("PitwallPlanT","PICKER_WARM result=EXPLICIT_WARM_INVALIDATION")
             }
-            if(picker!==sheet || tiles.map{it.id to it.feed}!=original ||
-                !PlanRBenchmarkRequest.running || !planRScenarioRouteAllowed(contentId) ||
-                busy || planRPreparationActive || benchmarkSeekPending)return false
+            if(picker!==sheet || tiles.map{it.id to it.feed}!=original) return reject("STALE_PICKER")
+            blocked()?.let { return reject("APPLY_$it") }
             watchPicked(scripted = true)
             return true
         } finally {
