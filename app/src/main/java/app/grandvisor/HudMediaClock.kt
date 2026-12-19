@@ -83,6 +83,11 @@ internal fun hudMediaSampleDue(frameNs:Long,priorNs:Long,motionRequired:Boolean,
     epochChanged || if(motionRequired) isOverlayDrawFrameDue(frameNs,priorNs)
     else isOverlayDrawFrameDue(frameNs,priorNs,MAP_RENDER_INTERVAL_MS*1_000_000L)
 
+// A stationary position cannot generate motion. Continue checking epochs
+// at every producer tick, without repeatedly querying Media3 for the same time.
+internal fun stationaryHudDue(frame:Long, prior:Long, stationary:Int, epochChanged:Boolean) =
+    epochChanged || stationary < 4 || isOverlayDrawFrameDue(frame,prior,48_000_000L)
+
 internal fun hudMetadataDue(eventDriven:Boolean,motionRequired:Boolean,discontinuity:Boolean,
                             frame:Long,previous:Long,changed:Boolean,stationary:Int):Boolean =
     eventDriven||!motionRequired||discontinuity||previous==Long.MIN_VALUE||
@@ -133,6 +138,7 @@ internal fun rememberHudMediaClock(app:AppState, coordinated:Boolean=OverlayAtla
             // A tower/driver metadata consumer does not need an
             // animation-rate player read. Keep seek epoch checks bounded
             // and immediately re-arm at motion cadence when a map mounts.
+            if (!eventDriven && !stationaryHudDue(frame,previous,stationary,changedEpoch)) return@sample 16L
             if(eventDriven||hudMediaSampleDue(frame,previous,motionRequired,changedEpoch)){
                 val sampled=probe.wantsSample()
                 val started=if(sampled)System.nanoTime()else 0L

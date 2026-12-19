@@ -150,6 +150,16 @@ internal object ArchiveCameraChange {
 
     // Never reduce the incumbent's lane. Limit new requests on the
     // replacement graph only while the current programme risks starving.
+    fun metadataWorkers(normal:Int, bufferMs:Long, competing:Int):Int {
+        if (bufferMs < 0) return normal
+        val ceiling = when {
+            bufferMs < 4000 -> 1
+            bufferMs < 8000 -> 2
+            else -> 4
+        }
+        return minOf(normal,ceiling,(4-competing).coerceAtLeast(1))
+    }
+
     fun candidateWorkers(normal: Int, clock: ArchiveStartupClock?): Int {
         val buffer = clock?.programmeBufferMs ?: return normal
         if (!clock.upcomingCameraChange || buffer < 0) return normal

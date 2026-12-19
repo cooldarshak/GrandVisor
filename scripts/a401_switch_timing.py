@@ -25,7 +25,7 @@ def runtime_evidence(path):
     """Count direct logcat records once across overlapping exports in one ZIP."""
     events = Counter()
     pattern = re.compile(r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+ +\d+ +\d+ [A-Z] "
-                         r"(BufferQueueProducer|GrandVisorSingleDecoder|PitwallPlayback): ")
+                         r"(BufferQueueProducer|GrandVisorSingleDecoder|PitwallPlayback|PitwallFrames): ")
     with zipfile.ZipFile(path) as archive:
         for entry in archive.infolist():
             if not entry.filename.endswith(".log.txt"):
@@ -38,9 +38,17 @@ def runtime_evidence(path):
                     if len(raw) > 4096:
                         continue
                     line = raw.decode("utf-8", "replace").rstrip()
+                    # DiagnosticHistory stores additional occurrences and a
+                    # sample, which is not an extra event. Merge before expanding.
+                    if re.match(r"^BUFFER_QUEUE_TIMEOUT repeats=[0-9]{1,9} .*last=.*BufferQueueProducer: .*dequeueBuffer: waitForFreeSlot", line):
+                        part[line] += 1
+                        continue
                     match = pattern.match(line)
                     if match and any(marker in line for marker in (
                         "BufferQueueProducer:", "SCENE_CODEC_INPUT_DETACH ", "CAMERA_TRANSFER ",
+                        "CAMERA_LOCAL_INDEX ", "ARCHIVE_VOD_FETCH_DETAIL ", "CAMERA_METADATA_PLAN ", "A2_MEDIA_REQUEST ",
+                        "CAMERA_STORE_DECLINED ", "CAMERA_SOURCE_STORE ", "VIEWER_FIRST_COMMIT ",
+                        "SINGLE_DECODER_SCENE ", "PitwallFrames: role=player ", "CAMERA_GOP_INDEX ",
                         "CAMERA_SOURCE_CUT_REJECT ", "SCENE_CODEC_RELEASE ", "phase=REBUFFER ")):
                         part[line] += 1
             events |= part
@@ -51,7 +59,49 @@ def runtime_evidence(path):
         if "BufferQueueProducer:" in line:
             for marker in ("dequeueBuffer: waitForFreeSlot", "detachBuffer: slot", "cancelBuffer: slot"):
                 if marker in line:
-                    counts[marker.split(":")[0]] += 1
+                    counts[marker.split(":")[0]] += int(fields["repeats"]) if line.startswith("BUFFER_QUEUE_TIMEOUT ") else 1
+        elif "ARCHIVE_VOD_FETCH_DETAIL " in line:
+            budget = int(fields.get("sourceReuseBudget", "0"))
+            counts[f"groupsAt{budget//1048576}MiB"] += 1
+            counts["sourceHits"] += int(fields.get("sourceCacheHits", "0"))
+            counts["joinedReads"] += int(fields.get("sourceJoinedReads", "0"))
+        elif "CAMERA_STORE_DECLINED " in line:
+            counts["storeDeclined_" + fields.get("reason", "unknown")] += 1
+        elif "CAMERA_SOURCE_STORE " in line:
+            role = "background" if fields.get("optional") == "true" else "foreground"
+            counts[role+"Attempts"] += 1
+            counts[role+"Stored"] += fields.get("stored") == "true"
+        elif "CAMERA_METADATA_PLAN " in line:
+            counts["metadataWorkers_" + fields.get("workers", "unknown")] += 1
+        elif "CAMERA_LOCAL_INDEX " in line:
+            counts["localIndexRebuilt" if int(fields["pieces"]) > 1 else "localIndexFallback"] += 1
+        elif "CAMERA_GOP_INDEX " in line:
+            counts["indexPieces_" + fields.get("pieces", "unknown")] += 1
+        elif "A2_MEDIA_REQUEST " in line:
+            role = "SPECULATIVE" if fields.get("role") == "SPECULATIVE" else fields.get("priority",fields.get("role","unknown"))
+            failure = fields.get("failure", "NONE")
+            if failure != "NONE":
+                counts[role+"_"+failure] += 1
+            if fields.get("event") == "ADMISSION_REJECTED" and "elapsedMs" in fields:
+                transfer_ms.setdefault(role+"_failedAdmissionMs",[]).append(int(fields["elapsedMs"]))
+            for name in ("admissionMs","firstBodyMs"):
+                value = int(fields.get(name,"-1"))
+                if value >= 0:
+                    transfer_ms.setdefault(role+"_"+name,[]).append(value)
+        elif "PitwallFrames: role=player " in line:
+            for key in ("frames","slow","frozen700ms","missedReports"):
+                counts["ui_"+key] += int(fields.get(key,"0"))
+            counts["ui_maxMs"] = max(counts["ui_maxMs"],int(fields.get("maxFrameMs","0")))
+        elif "VIEWER_FIRST_COMMIT " in line:
+            for key in ("composeUs","commitUs"):
+                if key in fields:
+                    transfer_ms.setdefault("viewer_"+key[:-2],[]).append(int(fields[key])/1000)
+        elif "SINGLE_DECODER_SCENE " in line:
+            for key in ("surfaceTimestampRegressions","displayGaps45ms","callbackGaps45ms"):
+                counts[key] += int(fields.get(key,"0"))
+            if "maxTimestampBackstepNs" in fields:
+                counts["maxTimestampBackstepNs"] = max(counts["maxTimestampBackstepNs"],
+                                                       int(fields["maxTimestampBackstepNs"]))
         elif "SCENE_CODEC_INPUT_DETACH " in line:
             counts["surfaceDetach"] += 1
         elif "SCENE_CODEC_RELEASE " in line:
@@ -104,6 +154,14 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
         raise ValueError("Analyze each build, device and speed separately")
     rows = [row for d in unique.values() for row in d["switches"]]
     planned = sum(d["plannedSwitches"] for d in unique.values())
+    for report in unique.values():
+        if report.get("dependentStepsSkipped"):
+            print("Run", report["run"], "skipped dependent steps", report["dependentStepsSkipped"])
+    for row in rows:
+        if row.get("failureReason"):
+            print("Failed action", row.get("action"), row["failureReason"], "programme reserve before/after (ms)",
+                  row.get("bufferBeforeMs"), row.get("bufferAfterMs"), "thermal", row.get("thermalBefore"))
+
     met = sum(row.get("verdict") == "WITHIN_INTERNAL_LIMIT" for row in rows)
     print(f"{len(unique)} runs, {len(rows)}/{planned} recorded, {met}/{planned} within app limits")
     print("Exploratory pooled timings. No physical presentation or release verdict.")
@@ -154,4 +212,4 @@ if __name__ == "__main__":
             if counts:
                 print("Device log events (entire export)", dict(sorted(counts.items())))
             for lane, values in sorted(times.items()):
-                print("Completed source reads", lane, stats(values))
+                print("Device timing", lane, stats(values))

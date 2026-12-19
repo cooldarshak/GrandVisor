@@ -280,6 +280,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         expandReservedAtlas: Boolean = false,
         exactHeights: Map<String, Int> = emptyMap(),
         initialThermalStatus: Int = -1,
+        programmeReserveMs: Long = -1L,
     ): HevcArchiveVodSession {
         var acquired: HevcArchiveVodSession? = null
         // A one-owner cache of exact, fresh authorized HLS bytes. Never
@@ -294,7 +295,13 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         try { return withContext(Dispatchers.IO) {
             require(feeds.size in 1..app.grandvisor.AppState.MAX_SINGLE_DECODER_FEEDS && feeds.map { it.label }.distinct().size == feeds.size)
             val prepareStartedMs = android.os.SystemClock.elapsedRealtime()
-            val startupWorkers=ArchiveNetworkParallelism.measured(productionContext,feeds.size)
+            val competing = app.grandvisor.MediaOriginRecovery.programmeReads.get() +
+                app.grandvisor.MediaOriginRecovery.preparationReads.get()
+            val startupWorkers=ArchiveCameraChange.metadataWorkers(
+                ArchiveNetworkParallelism.measured(productionContext,feeds.size),
+                programmeReserveMs,competing)
+            if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                "CAMERA_METADATA_PLAN feeds=${feeds.size} workers=$startupWorkers reserveMs=$programmeReserveMs heat=$initialThermalStatus active=$competing")
             // The Rust scheduler is diagnostic-only here; make its modeled
             // admission capacity match the bounded Kotlin worker policy used
             // by this exact preparation instead of its old fixed-four default.

@@ -62,6 +62,8 @@ class SceneFramePacingTest {
         assertEquals(1, window.slowLatches)
         assertEquals(22, window.maxLatchMs)
         assertEquals(1, window.surfaceTimestampRegressions)
+        assertEquals(10_000_000L, window.maxTimestampBackstepNs)
+        assertEquals(0L, stats.snapshotAndReset().maxTimestampBackstepNs)
         assertEquals(6, window.maxVsyncCallbackDelayMs)
     }
 

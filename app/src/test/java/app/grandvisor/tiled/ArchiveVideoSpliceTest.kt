@@ -2,10 +2,27 @@ package app.grandvisor.tiled
 
 import org.junit.Assert.*
 import org.junit.Test
+import kotlinx.coroutines.async
 
 class ArchiveVideoSpliceTest {
     private val candidate = Any()
     private val spec = ArchiveVideoSplice.Spec(candidate, 8, 8_000_000L, 9_000_000L, setOf(0, 2))
+
+    @Test fun onlyAcceptedSubmissionWakesThePendingGraph() = kotlinx.coroutines.runBlocking {
+        val route = ArchiveVideoSplice<Any>()
+        assertTrue(route.arm(spec.copy(adaptive=true)))
+        route.claimBoundary(8)
+        route.opened(candidate,8,200)
+        val waiter = async(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            route.waitForSubmission(candidate,1000)
+        }
+        assertFalse(route.submitted(8_050_000,199))
+        assertFalse(waiter.isCompleted)
+        assertTrue(route.submitted(8_050_000,201))
+        assertTrue(waiter.await())
+        route.invalidateSubmission(candidate)
+        assertFalse(route.waitForSubmission(candidate,1))
+    }
 
     @Test fun queueIntervalsRequireTheSameArmedGroupAndOrderedClocks() {
         var clock = 100L

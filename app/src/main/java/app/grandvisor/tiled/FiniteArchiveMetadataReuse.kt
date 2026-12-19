@@ -446,7 +446,7 @@ internal class FiniteArchiveMetadataReuse(
             owner.flights.takeIf { epoch == owner.generation && owner.mediaAllowed }
         }
         fun fragmentTicket():Long?=owner.fragmentTicket(epoch)
-        fun fragment(key:FragmentKey,budget:Long=MAX_FRAGMENT_BYTES,networkScope:Any?=null):ByteArray?=
+        fun fragment(key:FragmentKey,budget:Long=2*BASE_FRAGMENT_BYTES,networkScope:Any?=null):ByteArray?=
             fragmentHit(key,budget,networkScope)?.bytes
         fun fragmentHit(key:FragmentKey,budget:Long,networkScope:Any?,optional:Boolean=false):FragmentHit?=
             owner.fragment(epoch,key,budget,expectedReceipt,networkScope,optional)
@@ -681,7 +681,7 @@ internal class FiniteArchiveMetadataReuse(
         if(!mediaAllowed)return reject("PRESSURE")
         if(ttl<=0||bytes.isEmpty())return reject("EXPIRED_OR_EMPTY")
         val cap=budget.coerceIn(0L,MAX_FRAGMENT_BYTES)
-        val slots=if(cap>BASE_FRAGMENT_BYTES) 24 else 8
+        val slots=entryLimit(cap)
         if(bytes.size.toLong()>cap||bytes.size>8*1024*1024)return reject("OVERSIZE")
         prune()
         if (warmReceipt != null || optional) {
@@ -853,9 +853,17 @@ internal class FiniteArchiveMetadataReuse(
         private const val MAX_PLAYLIST_WEIGHT=12_000
         const val MAX_TTL=30_000L
         const val BASE_FRAGMENT_BYTES=16L*1024*1024
-        const val MAX_FRAGMENT_BYTES=2*BASE_FRAGMENT_BYTES
-        fun replayBudget(available:Long,heap:Long,cool:Boolean):Long {
-            if (cool && available >= 1024L*1024*1024 && heap >= 320L*1024*1024) return MAX_FRAGMENT_BYTES
+        const val MAX_FRAGMENT_BYTES=4*BASE_FRAGMENT_BYTES
+        fun entryLimit(cap:Long) = when {
+            cap >= MAX_FRAGMENT_BYTES -> 48
+            cap > BASE_FRAGMENT_BYTES -> 24
+            cap == BASE_FRAGMENT_BYTES -> 16
+            else -> 8
+        }
+        // Keeping already downloaded bytes does not require speculative downloads.
+        fun replayBudget(available:Long,heap:Long,expansionAllowed:Boolean,wide:Boolean=false):Long {
+            if (wide && expansionAllowed && available >= 2048L*1024*1024 && heap >= 448L*1024*1024) return MAX_FRAGMENT_BYTES
+            if (available >= 1024L*1024*1024 && heap >= 320L*1024*1024) return 2*BASE_FRAGMENT_BYTES
             return minOf(BASE_FRAGMENT_BYTES,available/32,heap/16).coerceAtLeast(0L)
         }
     }

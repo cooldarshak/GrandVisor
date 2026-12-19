@@ -75,7 +75,9 @@ internal class ArchiveGop private constructor(
                 if (first.bytes.size-cursor < 8) return window.reject("TRAILING_DATA")
                 val box=ByteBuffer.wrap(first.bytes,cursor,8)
                 val length=box.int
-                if (length !in 8..(first.bytes.size-cursor) || box.int != 0x66726565)
+                val type = box.int
+                if (length !in 8..(first.bytes.size-cursor) ||
+                    (type != 0x66726565 && !(cursor == source.localIndexAt && type == 0x73696478)))
                     return window.reject("TRAILING_BOX")
                 cursor+=length
             }
@@ -89,8 +91,12 @@ internal class ArchiveGop private constructor(
                 .putInt(60,0x1000000).putLong(64,source.baseDecodeTime)
                 .putInt(76,0x7472756e).putInt(80,0x1000f01)
             table.rewind()
-            return split(count, head, table, first.offset, cursor, scale, window.startUs, window.durationUs, nal, null, window,
-                source.producerTime, source.trailingClock)
+            val pieces = split(count, head, table, first.offset, cursor, scale, window.startUs, window.durationUs, nal, null, window,
+                source.producerTime, source.trailingClock, source.localIndexAt >= 0)
+            if (source.localIndexAt >= 0 && app.grandvisor.DiagnosticLogs.recording)
+                android.util.Log.i("GrandVisorSingleDecoder",
+                    "CAMERA_LOCAL_INDEX startUs=${window.startUs} pieces=${pieces.size} samples=$count")
+            return pieces
         }
 
         // Accept only our clear, single-trun writer. Reject open GOPs, composition
@@ -117,7 +123,7 @@ internal class ArchiveGop private constructor(
         private fun split(n: Int, head: ByteBuffer, table: ByteBuffer, payloadStart: Int,
                           size: Int, scale: Long, start: Long, duration: Long, nal: Int,
                           read: ((Int, Int) -> ByteArray)?, window: Window? = null,
-                          producerTime: ByteArray? = null, trailingClock: Boolean = false): List<ArchiveGop> {
+                          producerTime: ByteArray? = null, trailingClock: Boolean = false, rebuildIndex: Boolean = false): List<ArchiveGop> {
             val base = head.getLong(64)
             if (base < 0 || base > Long.MAX_VALUE-60*scale) return emptyList()
             var pos = payloadStart
@@ -161,6 +167,7 @@ internal class ArchiveGop private constructor(
             }
             if (pos != size || cuts.size < 2 || minPts != times.last() || maxPts != ticks ||
                 ticks*1_000_000 != duration*scale) return window?.reject("END_OR_DURATION") ?: emptyList()
+            if (rebuildIndex && ticks > 0xffffffffL) return window?.reject("INDEX_DURATION") ?: emptyList()
             cuts += n
             offsets += size
             times += ticks
@@ -171,9 +178,21 @@ internal class ArchiveGop private constructor(
                 h.put(head.array()).put(table.array(),16*cuts[i],16*count).putInt(bytes+8).putInt(0x6d646174)
                 h.putInt(0,h.capacity()-8).putInt(24,h.capacity()-32).putLong(64,base+times[i])
                 h.putInt(72,20+16*count).putInt(84,count).putInt(88,h.capacity())
+                // Index only this verified local moof + mdat. The provider
+                // fragment and its external references remain byte-identical.
+                val prefix = when {
+                    rebuildIndex -> ByteBuffer.allocate(52+h.capacity())
+                        .putInt(52).putInt(0x73696478).putInt(0x01000000)
+                        .putInt(head.getInt(44)).putInt(scale.toInt()).putLong(base+times[i])
+                        .putLong(0).putInt(1).putInt(h.capacity()+bytes)
+                        .putInt((times[i+1]-times[i]).toInt()).putInt(0x90000000.toInt())
+                        .put(h.array()).array()
+                    i == 0 && producerTime != null && !trailingClock -> producerTime + h.array()
+                    else -> h.array()
+                }
                 ArchiveGop(start+times[i]*1_000_000/scale,start+times[i+1]*1_000_000/scale,
                     i == cuts.lastIndex-1,
-                    if (i == 0 && producerTime != null && !trailingClock) producerTime + h.array() else h.array(),
+                    prefix,
                     offsets[i],bytes, if (trailingClock && i == cuts.lastIndex-1) producerTime else null)
             }
         }

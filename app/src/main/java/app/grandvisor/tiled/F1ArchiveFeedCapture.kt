@@ -54,6 +54,7 @@ internal class F1ArchiveFeedCapture(
                            expandReservedAtlas: Boolean = false,
                            exactHeights: Map<String, Int> = emptyMap(),
                            initialThermalStatus: Int = -1,
+                           programmeReserveMs: Long = -1L,
                            ): HevcArchiveVodSession {
         // A cancellation/reset of an older capture cannot zero an in-flight preparation's maps.
         val worker = F1HlsFeedCapture(factory, autoBandwidthBps = autoBandwidthBps,
@@ -64,7 +65,7 @@ internal class F1ArchiveFeedCapture(
         return prepareWithCaptureRetirement(
             prepare = { worker.prepareVod(feeds, positionMs, clockLabel, preferredHeight, commentary, minimumHeight,
                 preferredHeights, coldNativeProbe, primaryProgramme, compactTrialBaseline, startupClock, productionContext,
-                allowLocalCompatibleRung, reservedAtlasSlots, expandReservedAtlas, exactHeights, initialThermalStatus) },
+                allowLocalCompatibleRung, reservedAtlasSlots, expandReservedAtlas, exactHeights, initialThermalStatus, programmeReserveMs) },
             retire = {
                 val retirement=ArchiveRetirementSteps()
                 retirement.run { finiteOffers = worker.offeredSourceDimensions }

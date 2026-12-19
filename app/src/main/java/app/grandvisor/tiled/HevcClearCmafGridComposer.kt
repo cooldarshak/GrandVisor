@@ -95,6 +95,7 @@ internal object HevcClearCmafGridComposer {
         val producerTime: ByteArray? = null,
         val cutRejection: String? = null,
         val trailingClock: Boolean = false,
+        val localIndexAt: Int = -1,
     )
 
     internal data class ParsedFeed(
@@ -678,12 +679,17 @@ internal object HevcClearCmafGridComposer {
                     else -> false
                 }
         }?.let { bytes.copyOfRange(it.start,it.end) }
+        val indexes = top.filter { it.type == "sidx" && it.start >= mdat.end }
+        val localIndex = indexes.singleOrNull()?.takeIf {
+            refs.isEmpty() && it.payloadStart == it.start+8 &&
+                directIndex(data, it, trackId)
+        }
         val rejection = when {
             mfhd == null || mfhd.end - mfhd.payloadStart != 8 || data.getInt(mfhd.payloadStart) != 0 -> "BOX_MFHD"
             moofChildren.count { it.type != "free" } != 2 -> "BOX_MOOF_EXTRA"
             children.count { it.type != "free" } != 3 -> "BOX_TRAF_EXTRA"
             top.any { it.start >= mdat.end && it.type == "emsg" } -> "TRAILING_EVENT"
-            top.any { it.start >= mdat.end && it.type == "sidx" } -> "TRAILING_INDEX"
+            indexes.isNotEmpty() && localIndex == null -> "TRAILING_INDEX"
             top.any { it.start >= mdat.end && it.type == "styp" } -> "TRAILING_TYPE"
             top.any { it.start >= mdat.end && it.type == "prft" } && producerTime == null -> "TRAILING_CLOCK_INVALID"
             top.any { it.type == "emsg" } -> "BOX_EVENT"
@@ -692,7 +698,28 @@ internal object HevcClearCmafGridComposer {
         }
         val sequence = if (rejection == null) data.getInt(requireNotNull(mfhd).payloadStart + 4) else null
         return SourceFragment(baseDecodeTime, samples, sequence, producerTime, rejection,
-            ref != null && ref.start >= mdat.end && producerTime != null)
+            ref != null && ref.start >= mdat.end && producerTime != null, localIndex?.start ?: -1)
+    }
+
+    // A trailing index points forward. Never use it as proof of random access
+    // inside the preceding mdat. Accept only structurally valid direct indexes.
+    private fun directIndex(data: ByteBuffer, box: Box, track: Long): Boolean {
+        val size = box.end - box.start
+        if (size !in 44..(40+12*2048) || data.getInt(box.start) != size) return false
+        val input = data.duplicate().apply { position(box.payloadStart); limit(box.end) }
+        val version = input.int
+        if (input.int.toLong() and 0xffffffffL != track || input.int == 0) return false
+        when (version) {
+            0 -> { input.long }
+            0x1000000 -> if (input.long < 0 || input.long < 0) return false
+            else -> return false
+        }
+        val count = input.int
+        if (count !in 1..2048 || input.remaining() != 12*count) return false
+        repeat(count) {
+            if (input.int <= 0 || input.int == 0 || (input.int ushr 28 and 7) == 7) return false
+        }
+        return true
     }
 
     private data class Box(val type: String, val start: Int, val payloadStart: Int, val end: Int)

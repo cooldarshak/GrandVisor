@@ -290,7 +290,7 @@ internal class HevcArchiveVodSession(
         val headroom=runCatching{NativeStitchingDeviceBudget.sample(context)}.getOrNull()?:return 0L
         if(headroom.lowRam||headroom.lowMemory||NativeStitchingDeviceBudget.observePressure(headroom))return 0L
         return FiniteArchiveMetadataReuse.replayBudget(
-            headroom.available-headroom.threshold,headroom.jvmHeadroom,warmLimit>1)
+            headroom.available-headroom.threshold,headroom.jvmHeadroom,observedHeat in 0..3, sourceInputs.size >= 5)
     }
     private val compatibleMaps = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val cacheLock = Any()
@@ -813,7 +813,9 @@ internal class HevcArchiveVodSession(
     @Volatile private var warmTask: Future<*>? = null
     @Volatile private var warmLimit = ArchiveBufferPolicy.speculativeWarmLimit(-1)
 
+    @Volatile private var observedHeat = -1
     fun updateThermalStatus(status: Int) {
+        observedHeat = status
         val next = ArchiveBufferPolicy.speculativeWarmLimit(status)
         if (warmLimit == next) return
         warmLimit = next
@@ -2328,7 +2330,10 @@ internal class HevcArchiveVodSession(
         if (lane === fetchers) {
             val normal = ArchiveNetworkParallelism.measured(nativeBudgetContext,sourceInputs.size)
             val clock = startupSourceClock?.first?.takeIf { cameraGroupBeingPrepared == number }
-            lane.corePoolSize = ArchiveCameraChange.candidateWorkers(normal,clock)
+            val limit = ArchiveCameraChange.candidateWorkers(normal,clock)
+            lane.corePoolSize = if (clock?.upcomingCameraChange == true)
+                ArchiveCameraChange.metadataWorkers(limit,clock.programmeBufferMs ?: -1L,
+                    app.grandvisor.MediaOriginRecovery.programmeReads.get()) else limit
         }
         val fragmentBudget=reuseBudget()
         // A graph without its budget context cannot reuse media yet. That

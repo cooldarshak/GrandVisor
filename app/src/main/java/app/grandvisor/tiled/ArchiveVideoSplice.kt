@@ -1,6 +1,7 @@
 package app.grandvisor.tiled
 
 import java.io.IOException
+import kotlinx.coroutines.flow.first
 
 /** Routes unopened segments through a stable Media3 video graph. Publication
  * requires a submitted frame from the exact new boundary. */
@@ -19,6 +20,12 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     private var claimed = false
     private var openedAtNs = 0L
     private var firstSubmittedUs = -1L
+    private val submissionReady = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    suspend fun waitForSubmission(source:T, timeoutMs:Long):Boolean {
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { submissionReady.first { it } }
+        return firstSubmission(source) != null
+    }
     private var publishedSeekFloorUs = -1L
     @Volatile private var published: Spec<T>? = null
     @Volatile private var retired = false
@@ -109,6 +116,7 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
             ptsUs < route.startUs || ptsUs >= route.endUs) return false
         submissionNs = codecCallbackNs
         firstSubmittedUs = ptsUs
+        submissionReady.value = true
         return true
     }
 
@@ -117,6 +125,7 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     @Synchronized fun invalidateSubmission(source: T) {
         if (retired || pending?.source !== source || !claimed) return
         firstSubmittedUs = -1L
+        submissionReady.value = false
         submissionNs = 0L
     }
 
@@ -177,5 +186,6 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
         submissionNs = 0L
         openedAtNs = 0L
         firstSubmittedUs = -1L
+        submissionReady.value = false
     }
 }

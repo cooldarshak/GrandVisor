@@ -48,6 +48,11 @@ internal object PlanA401 {
         }
     }
 
+    // Never relabel a smaller switch as the failed one. A resumed
+    // action must begin from its exact scripted predecessor.
+    fun independentResume(steps:List<Step>, failed:Int, active:Set<Int>):Int? =
+        (failed+1 until steps.size).firstOrNull { steps[it-1].slots.toSet() == active }
+
     fun steps(available:Int):List<Step> = buildList {
         if (available < 2) return@buildList
         add(Step("ADD",listOf(0,1)))

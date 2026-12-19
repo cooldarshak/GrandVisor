@@ -10,6 +10,31 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_ui_cache_and_admission_evidence(self):
+        raw = "12-19 13:59:23.337 24505 24932 I "
+        lines = ["PitwallFrames: role=player frames=10 slow=2 frozen700ms=1 maxFrameMs=750",
+                 "GrandVisorSingleDecoder: ARCHIVE_VOD_FETCH_DETAIL sourceCacheHits=3 sourceReuseBudget=33554432",
+                 "PitwallPlayback: A2_MEDIA_REQUEST priority=PREPARATION failure=TIMEOUT admissionMs=31 firstBodyMs=-1"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("a.log.txt", "\n".join(raw+line for line in lines))
+            counts, samples = runtime_evidence(path)
+            self.assertEqual((counts["ui_maxMs"],counts["ui_frozen700ms"]),(750,1))
+            self.assertEqual((counts["groupsAt32MiB"],counts["sourceHits"]),(1,3))
+            self.assertEqual(counts["PREPARATION_TIMEOUT"],1)
+            self.assertEqual(samples, {"PREPARATION_admissionMs":[31]})
+
+    def test_compressed_queue_counts_across_overlapping_exports(self):
+        raw = "12-19 13:59:23.337 24505 24932 E BufferQueueProducer: dequeueBuffer: waitForFreeSlot"
+        summary = "BUFFER_QUEUE_TIMEOUT repeats=3 kind=NONBLOCKING_REFUSAL physicalPresentation=NOT_MEASURED last=" + raw
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                for name in ("a", "b"):
+                    archive.writestr(name + ".log.txt", "\n".join([raw, summary]))
+            self.assertEqual(runtime_evidence(path)[0]["dequeueBuffer"], 4)
+
     def test_device_evidence_keeps_real_duplicates_and_excludes_copied_diagnostics(self):
         log = "12-19 12:40:25.357  5817  6260 E BufferQueueProducer: [MediaCodec.release] cancelBuffer: slot 3 is not owned"
         transfer = ("12-19 12:40:25.358  5817  6260 I GrandVisorSingleDecoder: CAMERA_TRANSFER "

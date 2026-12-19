@@ -6,6 +6,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlaySampleScheduleTest {
+    @Test fun stationaryClockStillRespondsImmediatelyToSeekAndNormalPlayback() {
+        assertFalse(stationaryHudDue(20_000_000L,0L,4,false))
+        assertTrue(stationaryHudDue(20_000_000L,0L,0,false))
+        assertTrue(stationaryHudDue(1L,0L,4,true))
+        assertTrue(stationaryHudDue(48_000_000L,0L,4,false))
+    }
     @Test fun pausedClockDemandOnlySamplesOncePerExplicitEvent() {
         val demand=PausedHudSampleDemand()
         assertTrue(demand.consume())

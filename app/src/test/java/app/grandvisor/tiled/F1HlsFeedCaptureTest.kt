@@ -1046,6 +1046,38 @@ seg.m4s
                     if (folder != null) File(folder,"piece-$lane-$index.mp4").writeBytes(init + out)
                 }
             }
+            for (version in 0..1) {
+                val size = 44 + version*8
+                val index = ByteBuffer.allocate(size).putInt(size).putInt(0x73696478)
+                    .putInt(version shl 24).putInt(lane+1).putInt(90000)
+                if (version == 0) index.putInt(0).putInt(0) else index.putLong(0).putLong(0)
+                index.putInt(1).putInt(128).putInt(518400).putInt(0x90000000.toInt())
+                // Also run the real adaptive Media3 queue below with a v0
+                // trailer on group zero and a v1 trailer on group one.
+                files[base+"s$version.m4s"] = parent(version) + index.array()
+                val indexed = bytes + index.array()
+                val parts = direct(indexed).sourcePieces
+                assertEquals(3,parts.size)
+                ArchiveFragmentLease(indexed) {}.use { body ->
+                    parts.forEachIndexed { i, piece ->
+                        val out = ByteArray(piece.size)
+                        piece.read(body,out,0,0,out.size)
+                        val local = ByteBuffer.wrap(out)
+                        assertEquals(0x73696478,local.getInt(4))
+                        assertEquals(out.size-52,local.getInt(40))
+                        assertEquals(518400L+i*172800L,local.getLong(20))
+                        assertEquals(172800,local.getInt(44))
+                        if (folder != null) File(folder,"indexed-$version-$lane-$i.mp4").writeBytes(init+out)
+                        assertEquals(48,CmafBoxInspector.inspect(out,metadata).fragments.single().sampleCount)
+                    }
+                }
+                assertTrue(direct(indexed + index.array()).sourcePieces.isEmpty())
+                for ((offset,value) in listOf(8 to 1,12 to 0,16 to 0,size-16 to 2,size-12 to -1,size-8 to 0)) {
+                    val bad = index.array().copyOf()
+                    ByteBuffer.wrap(bad).putInt(offset,value)
+                    assertTrue(direct(bytes + bad).sourcePieces.isEmpty())
+                }
+            }
             val padded=bytes+ByteBuffer.allocate(12).putInt(12).putInt(0x66726565).putInt(0).array()
             assertEquals(output.sourcePieces.map { it.startUs },direct(padded).sourcePieces.map { it.startUs })
             assertTrue(direct(bytes,5_759_999L).sourcePieces.isEmpty())

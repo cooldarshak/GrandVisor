@@ -6,6 +6,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanA401Test {
+    @Test fun failureKeepsOnlyRowsWithTheirOriginalStartingSelection() {
+        val steps = PlanA401.ladder(8)+PlanA401.steps(8)
+        val four = setOf(0,1,2,3)
+        assertEquals((0..7).toList(),steps[14].slots)
+        assertEquals(16, PlanA401.independentResume(steps,14,four))
+        assertEquals(18, PlanA401.independentResume(steps,14,setOf(0)))
+        assertNull(PlanA401.independentResume(steps,18,setOf(0)))
+        assertNull(PlanA401.independentResume(steps,14,setOf(0,2,3,4)))
+    }
+
     @Test fun intentClassificationCannotUsePostActivationCacheHits() {
         val labels=listOf("main","second")
         fun measured(n:Int) = PlanA401.measure(PlanA401.Step("ADD",listOf(0,1)),6,

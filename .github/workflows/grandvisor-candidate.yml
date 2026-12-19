@@ -54,7 +54,11 @@ jobs:
             --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' \
             --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
             --tests '*ArchiveFragmentFlightsTest' --tests '*PickerWarmSelectionPolicyTest' \
-            --tests '*FiniteArchiveMetadataReuseTest' --tests '*PlanA4*'
+            --tests '*FiniteArchiveMetadataReuseTest' --tests '*PlanA4*' \
+            --tests '*OriginRecoveryGateTest' --tests '*OriginRecoveryDataSourceTest' \
+            --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
+            --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest'
+          python3 -m unittest scripts.test_a401_switch_timing
       - name: Build with the existing GrandVisor signing key
         shell: bash
         env:

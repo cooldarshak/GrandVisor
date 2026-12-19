@@ -8,6 +8,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+    @Test fun startupSharesCapacityWithCurrentPlayback() {
+        assertEquals(1,ArchiveCameraChange.metadataWorkers(4,3744,2))
+        assertEquals(2,ArchiveCameraChange.metadataWorkers(4,6500,2))
+        assertEquals(4,ArchiveCameraChange.metadataWorkers(4,-1,4))
+        assertEquals(3,ArchiveCameraChange.metadataWorkers(4,12000,1))
+    }
+
     @Test fun limitOnlyCompetingCameraRequestsDuringStarvation() {
         val clock = ArchiveStartupClock(10L,1f,true,true,programmeBufferMs=3737)
         assertEquals(2,ArchiveCameraChange.candidateWorkers(8,clock))

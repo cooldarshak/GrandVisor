@@ -3159,8 +3159,7 @@ class AppState(
     /** The phone's thermal status (PowerManager.THERMAL_STATUS_*). */
     var thermal by mutableIntStateOf(power?.currentThermalStatus ?: android.os.PowerManager.THERMAL_STATUS_NONE)
         private set
-    // Optional work must back off on real heat even if quality adaptation is disabled.
-    private val archiveWorkThermalStatus: Int get() = maxOf(thermal, playbackThermalStatus)
+    private val archiveWorkThermalStatus: Int get() = VideoThermalBudget.archiveStatus(thermal, settings.thermalPlaybackAdaptation)
     val playbackThermalStatus: Int get() = VideoThermalBudget.effectiveStatus(thermal, settings.thermalPlaybackAdaptation)
 
     private val archiveTemperatureLane = kotlinx.coroutines.Dispatchers.IO.limitedParallelism(1)
@@ -4921,7 +4920,10 @@ class AppState(
         if (decline != null) return result(decline)
         if (candidate == null) return result("NO_SELECTION")
         val owner = benchmarkPlaybackOwner ?: return result("NO_OWNER")
-        if (owner.player.totalBufferedDuration < 4_000L || owner.buffering) return result("FOREGROUND_BUFFER")
+        val reserveMs = owner.player.totalBufferedDuration
+        if (reserveMs < 4_000L || owner.buffering) return result("FOREGROUND_BUFFER reserveMs=$reserveMs")
+        val metadataOnly = reserveMs < 6_000L ||
+            MediaOriginRecovery.programmeReads.get() > 1
         val offer = sessions[sheet.contentId] ?: return result("NO_CACHED_OFFER")
         val stream = runCatching { offer.channelStream(candidate,sheet.contentId) }.getOrNull() ?: return result("CHANNEL_NOT_OFFERED")
         val visible = activeClearProjection(owner.installedArchiveAtlas)
@@ -4942,10 +4944,10 @@ class AppState(
         val (warmScope, warmReceipt) = metadataScope.withWarmReceipt()
         val height = pickerMetadataHeight(sheet, stream.profileLabel)
         val position = castFramePositionMs
-        val upcoming = owner.archiveVideoGraph?.takeIf {
+        val upcoming = owner.archiveVideoGraph?.takeUnless { metadataOnly }?.takeIf {
             it.adaptiveVideoEligible || it.selectedHeight == height && it.reservedAtlasSlots?.let { slots -> pickedCount(sheet) in 2..slots } == true
         }?.nextPickerMediaWindow(owner.player.currentPosition, owner.player.playbackParameters.speed)
-        result("SCHEDULED height=$height positionMs=$position")
+        result("SCHEDULED height=$height positionMs=$position reserveMs=$reserveMs metadataOnly=$metadataOnly heat=$archiveWorkThermalStatus")
         pickerWarmupCandidate = candidate
         pickerWarmupAttempts++
         val progress = app.grandvisor.tiled.F1HlsFeedCapture.WarmProgress()
@@ -4958,7 +4960,7 @@ class AppState(
                 val headroom = app.grandvisor.tiled.NativeStitchingDeviceBudget.sample(context) ?: return@withLock result("MEMORY_UNKNOWN")
                 if (headroom.lowRam || headroom.lowMemory ||
                     app.grandvisor.tiled.NativeStitchingDeviceBudget.observePressure(headroom)) return@withLock result("MEMORY_PRESSURE")
-                if (playbackThermalStatus !in 0..2) return@withLock result("THERMAL")
+                if (playbackThermalStatus !in 0..2 || thermal >= 4) return@withLock result("THERMAL")
                 val memory = app.grandvisor.tiled.SpeculativeMemoryAdmission.process.tryReserve(
                     8L*1024*1024,app.grandvisor.tiled.SpeculativeMemoryAdmission.limit(headroom)) ?: return@withLock result("RESERVATION_DENIED")
                 memory.use {
@@ -6502,6 +6504,9 @@ class AppState(
             }
             try {
                 protectProgramme("metadata")
+                val programmeReserveMs = if (preserveProgramme && playing)
+                    host.feed.playerOrNull?.let { (it.totalBufferedDuration / maxOf(1f,it.playbackParameters.speed)).toLong() }
+                        ?: -1L else -1L
                 // Limit early ownership to ordinary local finite clear offers.
                 // No permissions for protected, experimental or remote routes.
                 if (settings.nativeRustStitching && !isLive && !inPip && !castingActive && !castBusy &&
@@ -6567,6 +6572,7 @@ class AppState(
                                 expandReservedAtlas = false,
                                 exactHeights = exactLocalHeights,
                                 initialThermalStatus = archiveWorkThermalStatus,
+                                programmeReserveMs = programmeReserveMs,
                                 startupClock = if (!reserveAtStartup && !castingActive && !castPlaybackHandedOff) ({
                                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                                         validateSelection()
@@ -6721,8 +6727,12 @@ class AppState(
                                                         previousVideoGraph.localVideoSplice.discardFrom() == boundary.group)
                                                         return@withTimeoutOrNull false
                                                     if(host.feed.player.playerError!=null)throw IOException("Compatible video splice load failed")
-                                                    kotlinx.coroutines.delay(20L)
+                                                    // Wake on the actual swap, retaining a bounded watchdog for a
+                                                    // missed queue boundary or an owner that has gone away.
+                                                    previousVideoGraph.localVideoSplice.waitForSubmission(session,
+                                                        if(previousVideoGraph.localVideoSplice.discardFrom()==boundary.group)20L else 100L)
                                                 }
+                                                validateSelection()
                                                 true
                                             }
                                             if(ready==true){

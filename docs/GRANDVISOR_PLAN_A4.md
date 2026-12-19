@@ -1,6 +1,6 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 in progress.** Candidate #14 completed one of three runs. Two stopped during camera changes. Prioritize the time to the next safe picture and reuse of the current video group. The alternative player remains on hold.
+**A4-01 in progress.** Candidate #15 restored the viewer after a failed 4→8 change. Five actions went untested. Prioritize the time to the next safe picture and reuse of the current video group. The alternative player remains on hold.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
@@ -24,6 +24,23 @@ Ship the first focused change against real picker, per-tile, map and TV actions 
 For a cold single add, propose the same 1.5 s goal as a cold replacement. Classify **before** activation by exact authorized media availability, clock alignment, usable boundary and readiness. Always report all-action latency and the fraction prepared. A hit acquired during the action does not make it prepared. Report p50, p95, worst, failures, interruptions, rejected and superseded counts. Do not drop failures from the outcome denominator. Under 20 independent observations per class gives exploratory p95 only. Generate repeats automatically on controlled fixtures. Compare F1 TV only if measured on the same device, race, network, speed and equivalent action, with external observation. No parity claim based on appearance.
 
 ### A4-01 implementation and S22 Ultra regression · open
+
+#### Candidate #15 evidence and next implementation
+
+The device attempted 15 of 20 edits. Seven met internal timing limits, seven were slow and the 4→8 add failed during preparation. Five actions were missing. The original layout recovered. Five rebuffers totalled 13,793 ms. The three UI freezes peaked at 796 ms. These are baseline observations, not measurements of the changes below.
+
+| Evidence and decision | Implementation and remaining check |
+|---|---|
+| All 92 logged groups used 16 MiB. Only 6 of 91 optional writes succeeded. | Choose 32 MiB with at least 1 GiB OS surplus and 320 MiB heap headroom, independently of speculative depth. Allow 64 MiB only for five or more sources with at least 2 GiB surplus, 448 MiB heap headroom and known noncritical archive status. Bound the tiers at 16, 24 and 48 entries. Low-memory and authorization checks remain authoritative. Compare actual reuse, retention and GC, not write count alone. |
+| Five socket timeouts and one admission expiry. Median overlapping camera read 2,278 ms versus 557 ms without other reads. | Count active programme and candidate requests across captures. Limit master, playlist, initialization and video worker bursts from observed contention and buffer reserve. Below four seconds use one new worker. Reserve programme priority. After a transport failure only, a final camera retry behind an active programme probe can wait up to two admission windows, waking on progress. Ignore older socket failures after successful recovery. Measure admission, first byte and buffer loss separately. |
+| Manual picker work did not always reach the media cache. | Warm metadata alone when less than six seconds remain or multiple programme reads are active. Below four seconds protect the current programme. Keep scope, freshness and receipt verification. Compare warm consumption to foreground reads, including cancellations. |
+| Seventeen source cuts rejected a trailing index. | Validate one direct v0/v1 index and reconstruct local indexes from independently verified IDRs and sample timing. Preserve provider bytes. Reject ambiguous metadata, clock mixtures and invalid references. Record local reconstruction separately from generic GOP indexing. The export contains no original provider index bytes. Confirm the actual format and observed cut benefit on device. |
+| Submission and main-thread delays are separate. | Wake on an accepted swap receipt, retain bounded owner checks and reject stale latch epochs. Record timestamp backsteps without conflating PTS with a monotonic latch. Track startup composition and frame-commit intervals, move glow rotation reads to drawing and keep animated lift reads out of the video parent. Suppress redundant stationary map/tower clock reads, preserving immediate seek epochs and moving cadence. |
+| Thermal adaptation was disabled. | Follow the viewer's choice through severe for archive policy, preserve critical backoff and memory guards. Record thermal state and buffer before and after each action. No device-model overrides. |
+| One failed switch hid independent results. | Preserve the failed row and campaign failure. Resume only from a settled playing single-decoder owner matching an independent step's expected selection. Record skipped dependencies and retain the original restoration path. Continue using F1 Live and driver onboards. |
+| Compressed queue diagnostics omitted 353 events. | Merge overlapping exports and count repeat records once. Separate 482 queue refusals from playback stalls. Keep physical presentation unverified until actual display evidence exists. |
+
+Run `python3 scripts/a401_switch_timing.py Benchmark.zip` on each export separately. Compare matched edits by direction, starting channels, readiness, quality, speed and buffer. Examine the failed row before timing successful actions. Verify actual movement, continuous sound, UI responsiveness, memory stability and recovery before closing A4-01.
 
 #### Candidate #14 · dabc2ee · recovery and foreground priority
 

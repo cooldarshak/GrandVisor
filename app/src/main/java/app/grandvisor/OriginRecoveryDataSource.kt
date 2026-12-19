@@ -18,6 +18,10 @@ internal class OriginTruncatedBodyException(val originKey:String) :
  * continue using their original independent HttpDataSource. */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal object MediaOriginRecovery {
+    // Count only actual upstream ownership. Cache hits and origin waiters
+    // consume no transport capacity. The programme never waits on a candidate.
+    internal val programmeReads = java.util.concurrent.atomic.AtomicInteger()
+    internal val preparationReads = java.util.concurrent.atomic.AtomicInteger()
     private val gate = OriginRecoveryGate()
     fun configure(context: Context?) {
         PlanRMediaTransport.configure(context)
@@ -66,6 +70,8 @@ internal class OriginRecoveryDataSource(
         ?: (upstream as? HttpDataSource)?.responseCode ?: -1
     private var permit: OriginRecoveryGate.Permit? = null
     private var optionalLease:SpeculativeRequestSlots.Lease?=null
+    private var activeReads: java.util.concurrent.atomic.AtomicInteger? = null
+    private var competingAtOpen = 0
     private var reachable = false
     private var terminal:OriginRecoveryGate.Outcome?=null
     private var upstreamClosed=true
@@ -93,7 +99,7 @@ internal class OriginRecoveryDataSource(
 
     private fun emit(event:String){
         if(!trace)return
-        android.util.Log.i("PitwallPlayback","A2_MEDIA_REQUEST id=$requestId role=${if(speculative)"SPECULATIVE" else "MANDATORY"} event=$event failure=${failure?.name ?: "NONE"} wire=${if(upstreamAt<0L||failure==NetworkRetryBudget.Failure.NATIVE_ADMISSION)"NOT_OPENED" else "PROVIDER_EVIDENCE_REQUIRED"} startElapsedMs=$requestedAt admissionMs=${elapsed(admittedAt)} upstreamInvokedMs=${elapsed(upstreamAt)} openReturnedMs=${elapsed(headersAt)} firstBodyMs=${elapsed(firstBodyAt)} closeMs=${if(closeStartedAt<0L)-1L else (now()-closeStartedAt).coerceAtLeast(0L)} elapsedMs=${elapsed(now())}")
+        android.util.Log.i("PitwallPlayback","A2_MEDIA_REQUEST id=$requestId role=${if(speculative)"SPECULATIVE" else "MANDATORY"} event=$event failure=${failure?.name ?: "NONE"} wire=${if(upstreamAt<0L||failure==NetworkRetryBudget.Failure.NATIVE_ADMISSION)"NOT_OPENED" else "PROVIDER_EVIDENCE_REQUIRED"} startElapsedMs=$requestedAt admissionMs=${elapsed(admittedAt)} upstreamInvokedMs=${elapsed(upstreamAt)} openReturnedMs=${elapsed(headersAt)} firstBodyMs=${elapsed(firstBodyAt)} closeMs=${if(closeStartedAt<0L)-1L else (now()-closeStartedAt).coerceAtLeast(0L)} elapsedMs=${elapsed(now())} priority=$priority programmeAtOpen=$competingAtOpen probe=${permit?.probe}")
     }
     private companion object { val requestIds=AtomicLong() }
 
@@ -157,14 +163,14 @@ internal class OriginRecoveryDataSource(
             if (priority != OriginRecoveryPriority.PREPARATION || speculative || origin(dataSpec) == null ||
                 !upstreamClosed || permit != null || Thread.currentThread().isInterrupted ||
                 PlanRProduction.current?.comparison != null || !NetworkRetryBudget.isTransient(error)) throw error
-            return openOnce(dataSpec)
+            return openOnce(dataSpec,NetworkRetryBudget.isTransportFailure(error))
         }
     }
 
-    private fun openOnce(dataSpec: DataSpec): Long {
+    private fun openOnce(dataSpec: DataSpec, retryTransport:Boolean=false): Long {
         check(permit == null && optionalLease==null && upstreamClosed) { "Media origin request not closed" }
         reachable = false;terminal=null;upstreamClosed=true
-        requestId=0L;trace=false;failure=null
+        requestId=0L;trace=false;failure=null;competingAtOpen=0
         admittedAt=-1L;upstreamAt=-1L;headersAt=-1L;firstBodyAt=-1L;closeStartedAt=-1L
         val key=origin(dataSpec)
         bodyOrigin=key?.takeIf { dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET }
@@ -179,7 +185,7 @@ internal class OriginRecoveryDataSource(
         try {
             if(key!=null){
                 permit=gate.acquire(key,observation,speculative,nativeAdmission=nativeAdmission,priority=priority,
-                    programmeSegmentGroup=programmeSegmentGroup)
+                    programmeSegmentGroup=programmeSegmentGroup,retryAfterTransportFailure=retryTransport)
                 if(speculative)optionalLease=optionalSlots.reserve()?:throw OriginAdmissionException(
                     OriginAdmissionReason.SPECULATIVE_CAPACITY,"Speculative media admission capacity reached",key)
             }
@@ -194,6 +200,12 @@ internal class OriginRecoveryDataSource(
         }
         if (permit?.probe == true) probeStartedMs = android.os.SystemClock.elapsedRealtime()
         try {
+            competingAtOpen = MediaOriginRecovery.programmeReads.get()
+            if (nativeAdmission && key != null && !speculative) {
+                activeReads = if (priority == OriginRecoveryPriority.PROGRAMME)
+                    MediaOriginRecovery.programmeReads else MediaOriginRecovery.preparationReads
+                activeReads?.incrementAndGet()
+            }
             upstreamClosed=false
             if(trace)upstreamAt=now()
             val length = MediaRequestRole.withRole(if (speculative) PlanVRequestRole.SPECULATIVE else PlanVRequestRole.MANDATORY,
@@ -251,6 +263,8 @@ internal class OriginRecoveryDataSource(
             throw error
         }
         upstreamClosed=true
+        activeReads?.decrementAndGet()
+        activeReads=null
         optionalLease?.let(optionalSlots::release);optionalLease=null
         // A provider can discover failure while retiring the body and then
         // swallow the exception. Preserve any more specific read/open result.

@@ -1189,7 +1189,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                 "slowDraws18ms=${metrics.slowDraws} maxGlDrawMs=${metrics.maxDrawMs} " +
                 "slowLatches18ms=${metrics.slowLatches} maxLatchMs=${metrics.maxLatchMs} " +
                 "maxVsyncCallbackDelayMs=${metrics.maxVsyncCallbackDelayMs} " +
-                "surfaceTimestampRegressions=${metrics.surfaceTimestampRegressions} " +
+                "surfaceTimestampRegressions=${metrics.surfaceTimestampRegressions} maxTimestampBackstepNs=${metrics.maxTimestampBackstepNs} atlasEpoch=$inputAtlasGeneration " +
                 "drawsWithoutNewVideo=${metrics.noNewVideoDraws} " +
                 "videoDrawPacingDeferrals=${metrics.pacingDeferrals} " +
                 "coalescedTextureLatches=${frameDemand.takeCoalescedVideoArrivals()} " +

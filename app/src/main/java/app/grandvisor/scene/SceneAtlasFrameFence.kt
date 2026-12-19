@@ -219,6 +219,9 @@ internal class SceneAtlasFrameFence {
         val atlas = installed ?: return false
         if (owner == null || surface !== owner || surfaceGeneration != generation ||
             atlas.generation != generation || !outputAcknowledged || timestampNs <= 0L || latchNs <= 0L) return false
+        // Latch time is monotonic within the current surface epoch. PTS
+        // and release times are not interchangeable and may reset on seek.
+        if (latchNs < lastSubmittedLatch) return false
         // The texture has changed on this output. A rejected newer latch
         // cannot leave the previous image eligible for a delayed swap.
         eligibleLatch = 0L

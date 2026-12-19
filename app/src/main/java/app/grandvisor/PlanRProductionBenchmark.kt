@@ -2560,8 +2560,16 @@ internal object PlanRProductionBenchmark {
             }
             if(capture!=null)seek(PlanA401.REPLAY_MS-2_000L,"CAPTURED_REPLAY_POSITION")
             else if(anchor<originalPosition)seek(anchor,"A4_REPLAY_RUNWAY")
+            var firstFailure:StageTimeout?=null
+            var resumeAt=0
+            val skipped=JSONArray()
+            report.put("dependentStepsSkipped",skipped)
             for((index,step) in steps.withIndex()){
                 guard()
+                if(index<resumeAt){
+                    skipped.put(index)
+                    continue
+                }
                 val target=if(capture!=null) PlanA401.targetPosition(index) else null
                 // Align Apply to the original media clock, including the picker dwell.
                 // Never rewind a slow action to make its successor look faster.
@@ -2577,7 +2585,11 @@ internal object PlanRProductionBenchmark {
                 val tileRemoval=index<ladder.size && step.operation=="REMOVE"
                 val name="A4_${if(tileRemoval) "TILE" else step.operation}_$index"
                 val position=app.castFramePositionMs
+                val before=app.tiles.map { it.channel }
+                val bufferBefore=app.benchmarkPlaybackOwner?.playerOrNull?.totalBufferedDuration
+                val heatBefore=app.thermal
                 val started=SystemClock.elapsedRealtime()
+                var failed:StageTimeout?=null
                 var ready=false
                 try {
                     if(tileRemoval){
@@ -2621,12 +2633,20 @@ internal object PlanRProductionBenchmark {
                         if(app.selectionMeasurementDone(previous))break
                         delay(50)
                     }
+                } catch (failure: StageTimeout) {
+                    failed=failure
+                    if(firstFailure==null)firstFailure=failure
                 } finally {
                     pickerAction=null
                     val labels=app.tiles.map { it.feed.sourceStream.profileLabel }.toSet()
                     val row=PlanA401.measure(step,previous,app.planVLatestSelectionTrace(),labels,
                         ready && app.tiles.map{it.channel}.toSet()==chosen.toSet(),tileRemoval)
                         .put("action",name).put("positionBeforeActionMs",position)
+                        .put("stepIndex",index).put("priorChannelIds",JSONArray(before.map { it.channelId }))
+                        .put("failureReason",failed?.message ?: JSONObject.NULL)
+                        .put("bufferBeforeMs",bufferBefore ?: JSONObject.NULL)
+                        .put("bufferAfterMs",app.benchmarkPlaybackOwner?.playerOrNull?.totalBufferedDuration ?: JSONObject.NULL)
+                        .put("thermalBefore",heatBefore).put("thermalAfter",app.thermal)
                         .put("recordedActivationPositionMs",target ?: JSONObject.NULL)
                         .put("requestedChannelIds",JSONArray(chosen.map { it.channelId }))
                         .put("driverNumbers",JSONArray(chosen.mapNotNull { it.racingNumber }))
@@ -2652,7 +2672,22 @@ internal object PlanRProductionBenchmark {
                     }
                     switches.put(row)
                 }
+                if(failed!=null){
+                    // Keep cancellation, user input, thermal and global deadlines authoritative.
+                    guard()
+                    if (!app.planA22SelectionSettled || app.observedActiveVideoDecoders!=1 ||
+                        app.benchmarkPlaybackOwner?.playerOrNull?.isPlaying!=true) throw failed
+                    val current=app.tiles.map { it.channel }
+                    if(current!=before && current!=chosen)throw failed
+                    if(current.size==1 && !app.a401SingleReady())throw failed
+                    val active=current.map { channels.indexOf(it) }.toSet()
+                    resumeAt=PlanA401.independentResume(steps,index,active) ?: throw failed
+                    expected=current.toSet()
+                    alternateSelection=null
+                    report.put("lastResumeIndex",resumeAt)
+                }
             }
+            firstFailure?.let { throw it }
         }
 
         suspend fun executeCampaign() {

@@ -965,9 +965,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("archive && !parameters.rebuffering", load_control)
         self.assertNotIn("archive && parameters.playWhenReady", load_control)
         self.assertIn("protectedCompositionHost?.feed?.updateArchiveThermalStatus(archiveWorkThermalStatus)", state)
-        self.assertIn("archiveWorkThermalStatus: Int get() = maxOf(thermal, playbackThermalStatus)", state)
+        self.assertIn("archiveWorkThermalStatus: Int get() = VideoThermalBudget.archiveStatus(thermal, settings.thermalPlaybackAdaptation)", state)
         self.assertIn("initialThermalStatus = archiveWorkThermalStatus", state)
-        self.assertIn("session.updateThermalStatus(archivePower?.currentThermalStatus ?: -1)", player)
+        self.assertIn("session.updateThermalStatus(VideoThermalBudget.archiveStatus(archivePower?.currentThermalStatus ?: -1))", player)
         session = contents(prefix + "tiled/HevcArchiveVodSession.kt")
         self.assertIn("ArchiveTimelineSearch.floorIndex(", session)
         # Preserve thermal gating and require memory gating before scheduling

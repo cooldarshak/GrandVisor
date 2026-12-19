@@ -11,6 +11,49 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OriginRecoveryGateTest {
+    @Test fun candidateRetryWakesOnProgrammeProgressAfterOriginalAdmissionWindow() {
+        val now = AtomicLong()
+        val gate = OriginRecoveryGate(clockMs=now::get,waitMs=2000,cooldownMs=0)
+        outage(gate)
+        val active = gate.acquire(origin, ::observe)
+        val result = gate.acquire(origin, {
+            now.set(3100)
+            gate.complete(active,OriginRecoveryGate.Outcome.REACHABLE,observe())
+            observe()
+        }, priority=OriginRecoveryPriority.PREPARATION,retryAfterTransportFailure=true)
+        assertFalse(result.probe)
+        assertThrows(OriginAdmissionException::class.java) {
+            gate.acquire(origin,{now.addAndGet(2500);observe()},
+                priority=OriginRecoveryPriority.PREPARATION,retryAfterTransportFailure=true)
+        }
+    }
+
+    @Test fun queuedReadAdmittedAfterNewerProbeCanStillReportAnOutage() {
+        val gate = OriginRecoveryGate(cooldownMs=0)
+        val delayed = gate.acquire(origin, {
+            outage(gate)
+            val probe = gate.acquire(origin, ::observe)
+            gate.complete(probe,OriginRecoveryGate.Outcome.REACHABLE,observe())
+            observe()
+        })
+        gate.complete(delayed,OriginRecoveryGate.Outcome.TRANSIENT_FAILURE,observe())
+        assertTrue(gate.acquire(origin, ::observe).probe)
+    }
+
+    @Test fun lateSiblingTimeoutDoesNotRestartRecoveredOutage() {
+        val gate = OriginRecoveryGate(cooldownMs=0)
+        val old = gate.acquire(origin, ::observe)
+        outage(gate)
+        val probe = gate.acquire(origin, ::observe)
+        assertTrue(probe.probe)
+        gate.complete(probe, OriginRecoveryGate.Outcome.REACHABLE, observe())
+        gate.complete(old, OriginRecoveryGate.Outcome.TRANSIENT_FAILURE, observe())
+        val fresh = gate.acquire(origin, ::observe)
+        assertFalse(fresh.probe)
+        gate.complete(fresh, OriginRecoveryGate.Outcome.TRANSIENT_FAILURE, observe())
+        assertTrue(gate.acquire(origin, ::observe).probe)
+    }
+
     private val origin = "https://fixture:443"
     private val sequence = AtomicLong()
     private val network = AtomicLong(1)

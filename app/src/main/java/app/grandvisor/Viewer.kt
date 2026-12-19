@@ -307,6 +307,21 @@ internal fun OrdinaryReplayOwners(app: AppState) {
 @Composable
 fun ViewerScreen(app: AppState) {
     val view = LocalView.current
+    if (DiagnosticLogs.recording) {
+        val feeds = app.tiles.size
+        val timingReady = app.timing != null
+        val started = remember(feeds,timingReady) { System.nanoTime() }
+        DisposableEffect(view,started) {
+            val observer = view.viewTreeObserver
+            val applied = System.nanoTime()
+            val callback = Runnable {
+                android.util.Log.i("PitwallFrames","VIEWER_FIRST_COMMIT feeds=$feeds timing=$timingReady " +
+                    "composeUs=${(applied-started)/1000} commitUs=${(System.nanoTime()-applied)/1000} heat=${app.thermal}")
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 29 && view.isHardwareAccelerated && observer.isAlive) observer.registerFrameCommitCallback(callback)
+            onDispose { if (android.os.Build.VERSION.SDK_INT >= 29 && observer.isAlive) observer.unregisterFrameCommitCallback(callback) }
+        }
+    }
     OrdinaryReplayOwners(app)
     val pickerFeedback = app.selectionFeedbackTrace
     DisposableEffect(view, pickerFeedback) {
@@ -441,7 +456,7 @@ fun ViewerScreen(app: AppState) {
         app.radioDockArea != null
     // A fitted single picture already accounts for its reserved panels. Put the
     // controls over it so revealing them cannot shrink the picture a second time.
-    val lift by animateFloatAsState(
+    val liftState = animateFloatAsState(
         if (!fixedVideoGeometry && !app.automaticSingleFeedLayout && app.chromeVisible && !app.castControllerOnly && !app.arranging && !app.laptopActive) 1f else 0f,
         motion,
         label = "lift",
@@ -505,7 +520,7 @@ fun ViewerScreen(app: AppState) {
         val videoTransform = if (fixedVideoGeometry) Modifier else Modifier
             .graphicsLayer {
                 val side = 1f - sheetSide * AppState.VOTE_SHEET_WIDTH
-                val liftScale = if (app.inPip) 1f else 1f - lift * band / height
+                val liftScale = if (app.inPip) 1f else 1f - liftState.value * band / height
                 // Outer left-centre scale times inner bottom-centre scale and lift.
                 scaleX = side * liftScale
                 scaleY = scaleX
@@ -528,8 +543,8 @@ fun ViewerScreen(app: AppState) {
 
         }
 
-        if (!controllerOnly) ViewerLayers(app, width, height, videoTransform, lift, band, edgeInset,
-            cornerRadius, screenMotionMs, chromeMotionMs, cutouts, compactWidth, false, null, false, viewerOutput = output)
+        if (!controllerOnly) ViewerLayers(app, width, height, videoTransform, 0f, band, edgeInset,
+            cornerRadius, screenMotionMs, chromeMotionMs, cutouts, compactWidth, false, null, false, viewerOutput = output, liftState = liftState)
         if (PlanRBenchmarkRequest.running && !app.layoutSheetOpen) {
             Text(PlanRProductionBenchmark.status, Modifier.align(Alignment.TopCenter)
                 .zIndex(CHROME_Z + 1).background(Color.Black.copy(alpha = .75f)).padding(6.dp)
@@ -616,14 +631,16 @@ fun ViewerScreen(app: AppState) {
 @Composable
 internal fun ViewerLayers(
     app: AppState, width: Float, height: Float, videoTransform: Modifier,
-    lift: Float, band: Float, edgeInset: Float, cornerRadius: Float,
+    initialLift: Float, band: Float, edgeInset: Float, cornerRadius: Float,
     screenMotionMs: Int, chromeMotionMs: Int, cutouts: List<Rect>,
     compactWidth: Boolean, controllerOnly: Boolean, captureOverlay: BakedCastOverlay?,
     captureCaptions: Boolean,
     captureOwnership:BakedViewerRevisions?=null,
     viewerOutput: ViewerOutput? = null,
+    liftState: androidx.compose.runtime.State<Float>? = null,
 ) {
     val density = LocalDensity.current
+    val lift by (liftState ?: remember(initialLift) { androidx.compose.runtime.mutableFloatStateOf(initialLift) })
     val railFocus = remember { FocusRequester() }
     val audioFocus = remember { FocusRequester() }
     // Only HUD ownership changes. The video composition and its player
@@ -2391,21 +2408,22 @@ private fun Modifier.arrangeGestures(app: AppState, tile: Tile) = pointerInput(t
 @Composable
 private fun TargetGlow(on: Boolean, role:String) {
     val reducedMotion = LocalReduceMotion.current
+    if (!on && reducedMotion) return
     val alpha by animateFloatAsState(if (on) 1f else 0f,
         tween(if (reducedMotion) 0 else Motion.SCREEN_MS * 2, easing = EaseOut), label = "glow")
     if (alpha == 0f) return
     // A static bright focus border is still visible when Android removes
     // animations, but no infinite frame scheduling/CPU work remains.
-    val angle = if (reducedMotion) 0f else {
+    val rotation = if (reducedMotion) null else {
         val spin = rememberInfiniteTransition(label = "glow-spin")
-        val animated by spin.animateFloat(
+        spin.animateFloat(
             0f, 360f,
             infiniteRepeatable(tween(2_400, easing = androidx.compose.animation.core.LinearEasing)),
             label = "glow-angle",
         )
-        animated
     }
-    Canvas(Modifier.fillMaxSize().bakedVisual(role,listOf(alpha,angle,reducedMotion))) {
+    Canvas(Modifier.fillMaxSize().bakedVisual(role,listOf(alpha,reducedMotion)) { listOf(rotation?.value) }) {
+        val angle = rotation?.value ?: 0f
         // A sweep gradient can't be turned, so the bright stretch is moved round by building the
         // gradient's stops from the angle: bright at the angle, fading to nothing opposite it.
         val sweep = Brush.sweepGradient(

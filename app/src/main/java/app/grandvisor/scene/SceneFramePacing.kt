@@ -19,6 +19,7 @@ internal class SceneFramePacing {
         val maxLatchMs: Long,
         val maxVsyncCallbackDelayMs: Long,
         val surfaceTimestampRegressions: Long,
+        val maxTimestampBackstepNs: Long,
         val noNewVideoDraws: Long,
         val pacingDeferrals: Long,
         val callbackIntervals: TimingBuckets.Snapshot,
@@ -51,6 +52,7 @@ internal class SceneFramePacing {
     private var maxVsyncCallbackDelayMs = 0L
     private var lastSurfaceTimestampNs = 0L
     private var surfaceTimestampRegressions = 0L
+    private var maxTimestampBackstepNs = 0L
     private var noNewVideoDraws = 0L
     private var pacingDeferrals = 0L
     private var unavailableDraws = 0L
@@ -86,6 +88,7 @@ internal class SceneFramePacing {
         if (latchMs > 18L) slowLatches++
         if (lastSurfaceTimestampNs > 0L && surfaceTimestampNs > 0L && surfaceTimestampNs < lastSurfaceTimestampNs) {
             surfaceTimestampRegressions++
+            maxTimestampBackstepNs = maxOf(maxTimestampBackstepNs,lastSurfaceTimestampNs-surfaceTimestampNs)
         }
         if (lastSurfaceTimestampNs > 0L && surfaceTimestampNs > lastSurfaceTimestampNs) {
             textureTimestampIntervals.record(surfaceTimestampNs - lastSurfaceTimestampNs)
@@ -129,7 +132,7 @@ internal class SceneFramePacing {
     @Synchronized fun snapshotAndReset(): Snapshot {
         val result = Snapshot(latched, presented, callbackGaps, displayGaps, slowSwaps,
             slowDraws, slowLatches, maxCallbackGapMs, maxDisplayGapMs, maxSwapMs,
-            maxDrawMs, maxLatchMs, maxVsyncCallbackDelayMs, surfaceTimestampRegressions,
+            maxDrawMs, maxLatchMs, maxVsyncCallbackDelayMs, surfaceTimestampRegressions, maxTimestampBackstepNs,
             noNewVideoDraws, pacingDeferrals, callbackIntervals.snapshotAndReset(), textureTimestampIntervals.snapshotAndReset(),
             displayIntervals.snapshotAndReset(), allVsyncIntervals.snapshotAndReset(),
             eglBindDurations.snapshotAndReset(), latchDurations.snapshotAndReset(),
@@ -143,7 +146,7 @@ internal class SceneFramePacing {
         pacingDeferrals = 0
         unavailableDraws = 0
         maxCallbackGapMs = 0; maxDisplayGapMs = 0; maxSwapMs = 0
-        maxDrawMs = 0; maxLatchMs = 0; maxVsyncCallbackDelayMs = 0; surfaceTimestampRegressions = 0
+        maxDrawMs = 0; maxLatchMs = 0; maxVsyncCallbackDelayMs = 0; surfaceTimestampRegressions = 0; maxTimestampBackstepNs = 0L
         return result
     }
 

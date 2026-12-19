@@ -51,10 +51,14 @@ class FiniteArchiveMetadataReuseTest{
         }
     }
 
-    @Test fun expandedCacheRequiresBothMemoryMarginsAndCoolPlayback() {
+    @Test fun expandedCacheRequiresBothMemoryMarginsAndWideGraphForLargestTier() {
         val mb=1024L*1024
         assertEquals(32*mb,FiniteArchiveMetadataReuse.replayBudget(1024*mb,320*mb,true))
-        assertEquals(16*mb,FiniteArchiveMetadataReuse.replayBudget(1024*mb,320*mb,false))
+        assertEquals(32*mb,FiniteArchiveMetadataReuse.replayBudget(1024*mb,320*mb,false))
+        assertEquals(64*mb,FiniteArchiveMetadataReuse.replayBudget(2048*mb,448*mb,true,true))
+        assertEquals(32*mb,FiniteArchiveMetadataReuse.replayBudget(2048*mb,448*mb,false,true))
+        assertEquals(32*mb,FiniteArchiveMetadataReuse.replayBudget(2048*mb,448*mb,true,false))
+        assertEquals(48,FiniteArchiveMetadataReuse.entryLimit(64*mb))
         assertEquals(16*mb,FiniteArchiveMetadataReuse.replayBudget(800*mb,320*mb,true))
         assertEquals(8*mb,FiniteArchiveMetadataReuse.replayBudget(1024*mb,128*mb,true))
         val owner=FiniteArchiveMetadataReuse(replaySnapshots=true){ 1L }

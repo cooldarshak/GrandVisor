@@ -12,8 +12,8 @@ class TemperatureRoutes(unittest.TestCase):
         reviewed = {
             "PlanVTransportComparison.kt": "if (app.settings.thermalPlaybackAdaptation)",
             "tiled/F1HlsFeedCapture.kt": "VideoThermalBudget.effectiveStatus(power?.currentThermalStatus",
-            "tiled/ArchiveNetworkParallelism.kt": "thermal,\n            (h.available-h.threshold)",
-            "FeedPlayer.kt": "session.updateThermalStatus(archivePower?.currentThermalStatus",
+            "tiled/ArchiveNetworkParallelism.kt": "VideoThermalBudget.archiveStatus(thermal),\n            (h.available-h.threshold)",
+            "FeedPlayer.kt": "session.updateThermalStatus(VideoThermalBudget.archiveStatus(archivePower?.currentThermalStatus",
             "PlanJAutoBenchmark.kt": "app.settings.thermalPlaybackAdaptation && (power?.currentThermalStatus",
             "AppState.kt": "VideoThermalBudget.effectiveStatus(thermal, settings.thermalPlaybackAdaptation)",
             "PlanRProductionBenchmark.kt": "app.playbackThermalStatus",
