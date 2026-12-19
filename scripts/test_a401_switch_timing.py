@@ -10,11 +10,39 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_standby_opportunity_excludes_wrong_height_and_late_edits(self):
+        from scripts.a401_switch_timing import standby_opportunity
+        def edit(sec,before,after,height):
+            return dict(handlerNs=sec*10**9, priorChannelIds=before, requestedChannelIds=after,
+                        renditionHeights={"channel-2":height}, preparedAtActivation="NOT_INSTALLED")
+        start=[edit(1,[1],[1,2],540),edit(2,[1,2],[1],None)]
+        self.assertEqual((1,2),standby_opportunity(start+[edit(9,[1],[1,2],540)]))
+        self.assertEqual((0,2),standby_opportunity(start+[edit(11,[1],[1,2],540)]))
+        self.assertEqual((0,2),standby_opportunity(start+[edit(8,[1],[1,2],1080)]))
+
+    def test_manual_only_exact_motion_separate_from_scripted(self):
+        def row(source, proof):
+            return "SELECTION_RESULT "+json.dumps(dict(input={"source":source},tapMonotonicNs=55,
+                hasMovingRequestedEglEdge=proof,firstMovingRequestedAtlasEglMs=102.1))
+        lines=[row("ANDROID_POINTER_DISPATCH",True),row("TILE_HANDLER",False),row("APP_SCRIPTED_HANDLER",True)]
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"device.zip"
+            with zipfile.ZipFile(path,"w") as archive:
+                for name in ("1.log.txt","2.log.txt"):
+                    archive.writestr(name,"\n".join(lines))
+            counts,times=runtime_evidence(path)
+        self.assertEqual(times,{"manual_ANDROID_POINTER_DISPATCH":[102.1]})
+        self.assertEqual(counts["manual_TILE_HANDLER_unverified"],1)
+
     def test_snapshot_peaks_and_draw_breakdown(self):
         prefix = "12-19 13:59:23.337 24505 24932 I "
         lines = ["GrandVisorSingleDecoder: ARCHIVE_VOD_FETCH_DETAIL promotedBytes=90 deferredGroups=2",
                  "GrandVisorSingleDecoder: ARCHIVE_VOD_FETCH_DETAIL promotedBytes=100 deferredGroups=3",
                  "GrandVisorSingleDecoder: SCENE_CODEC_INPUT_ATTACH attachUs=1050 staleTotal=2",
+                 "GrandVisorSingleDecoder: CAMERA_WINDOW lane=2 origin=PICKER",
+                 "PitwallFrames: CAMERA_FEEDBACK trace=4 applyToDrawUs=700 drawToCommitUs=2900",
+                 "LegacyMessageQueue: Handler (android.media.MediaCodec$EventHandler) sending message to a Handler on a dead thread",
+                 "LegacyMessageQueue: java.lang.IllegalStateException: Handler (android.media.MediaCodec$EventHandler) sending message to a Handler on a dead thread",
                  "PitwallFrames: VIEWER_FIRST_COMMIT applyToDrawUs=-1 drawToCommitUs=9100"]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "test.zip"
@@ -27,6 +55,9 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertEqual(durations["surface_attach"],[1.05])
         self.assertNotIn("viewer_applyToDraw",durations)
         self.assertEqual(durations["viewer_drawToCommit"],[9.1])
+        self.assertEqual(durations["feedback_drawToCommit"],[2.9])
+        self.assertEqual(counts["selectedLane_PICKER"],1)
+        self.assertEqual(counts["deadMediaCodecHandler"],1)
 
     def test_ui_cache_and_admission_evidence(self):
         raw = "12-19 13:59:23.337 24505 24932 I "

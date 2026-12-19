@@ -441,6 +441,35 @@ class FiniteArchiveMetadataReuseTest{
         assertEquals(1L,cache.lookupTotals().getValue("WARMED_INIT_DISCARDED"))
     }
 
+    @Test fun pickerCanReplaceDistantLookaheadAndOnlyExactForegroundCanJoin() {
+        val cache=FiniteArchiveMetadataReuse(replaySnapshots=true) { 100L }
+        val scope=cache.scope("ua","auth","entitlement")
+        val ticket=scope.fragmentTicket()!!
+        val key=FiniteArchiveMetadataReuse.FragmentKey("one",0,4,"init",0,1000,0)
+        val bytes=byteArrayOf(1,2,3,4)
+        val optional=key.copy(uri="later",startUs=4000L)
+        assertTrue(scope.rememberReplayFragment(key,bytes,1000,8,ticket,"wifi",false))
+        assertTrue(scope.rememberReplayFragment(optional,bytes,1000,8,ticket,"wifi",true))
+        val (warm,receipt)=scope.withWarmReceipt()
+        val chosen=key.copy(uri="chosen")
+        val reader=scope.expectingReceipt(receipt)
+        warm.beginPicker(chosen,"wifi")
+        assertFalse(receipt.awaitMedia(chosen,"wifi",0))
+        assertTrue(warm.rememberPickerFragment(chosen,bytes,1000,8,ticket,"wifi"))
+        warm.endPicker()
+        assertFalse(reader.awaitPicker(chosen,"cell"))
+        assertFalse(reader.awaitPicker(key,"wifi"))
+        assertFalse(scope.awaitPicker(chosen,"wifi"))
+        assertTrue(reader.awaitPicker(chosen,"wifi"))
+        assertNull(scope.fragment(chosen,8,"wifi"))
+        assertArrayEquals(bytes,reader.fragment(chosen,8,"wifi"))
+        assertEquals(1,receipt.consumedFragments())
+        assertArrayEquals(bytes,scope.fragment(key,8,"wifi"))
+        assertNull(scope.fragment(optional,8,"wifi"))
+        cache.clear()
+        assertFalse(reader.awaitPicker(chosen,"wifi"))
+    }
+
     @Test fun pickerCannotDisplaceForegroundOrPublishExpiredMedia() {
         val cache = FiniteArchiveMetadataReuse { 100L }
         val scope = cache.scope("ua","auth","entitlement")

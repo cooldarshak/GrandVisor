@@ -3,6 +3,12 @@ package app.grandvisor
 /** A validated source playlist/init is independent of the number of other
  * selected cameras, but not of the effective requested rendition or position. */
 internal object PickerWarmSelectionPolicy {
+    // Forecast only the speculative read. A moving 1x picker normally
+    // spends at least one metadata round trip before video can be read.
+    // Never move the actual splice clock or add any delay to Apply.
+    fun forecastMs(positionMs:Long,speed:Float,moving:Boolean):Long =
+        if (moving && speed==1f && positionMs in 0..Long.MAX_VALUE-600L) positionMs+600L else positionMs
+
     fun sameSourceWindow(sourceStillSelected:Boolean,sameContent:Boolean,sameTrial:Boolean,
                          originalHeight:Int,currentHeight:Int,originalPositionMs:Long,currentPositionMs:Long):Boolean =
         sourceStillSelected&&sameContent&&sameTrial&&originalHeight>0&&originalHeight==currentHeight&&

@@ -226,23 +226,26 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             ClearCompositionCertificates.digest(init.bytes),segment.relativeStartTimeUs,segment.durationUs,
             playlist.discontinuitySequence+segment.relativeDiscontinuitySequence)
         if (!reuse.canPreparePicker(key,limit.toLong())) return false
-        val response = reader.read(uri,limit,segment.byteRangeOffset,segment.byteRangeLength,
-            speculative=true,cacheMetadata=true,validateClearFraming=true,trackClearMemory=true)
+        reuse.beginPicker(key,network)
         try {
-            val deadline = if (reuse.pickerSnapshotsEnabled() && response.snapshotUntilMs>0L)
-                response.snapshotUntilMs else response.metadataExpiresAtMs
-            if (!admitted() || response.uri != uri || deadline <= android.os.SystemClock.elapsedRealtime()) return false
-            val inspected = HevcClearCmafGridComposer.InspectedMedia.inspect(response.bytes,init.report)
-            val report = inspected.reportFor(response.bytes,init.report)
-            val fragment = report.fragments.singleOrNull() ?: return false
-            if (report.errors.isNotEmpty() || report.tracks.any { it.encrypted } ||
-                fragment.sampleEncryptionBoxPresent || fragment.sampleAuxiliarySizesPresent ||
-                fragment.sampleAuxiliaryOffsetsPresent || fragment.sampleGroupEncryptionPresent ||
-                !fragment.timingComplete || fragment.sampleTimings.firstOrNull()?.sampleFlags?.let { it and 0x10000L == 0L } != true ||
-                !admitted()) return false
-            return reuse.rememberPickerFragment(key,response.bytes,deadline-android.os.SystemClock.elapsedRealtime(),
-                maxOf(limit.toLong(),reuse.pickerBudget()),ticket,network)
-        } finally { response.bytes.fill(0);response.closeCharge() }
+            val response = reader.read(uri,limit,segment.byteRangeOffset,segment.byteRangeLength,
+                speculative=true,cacheMetadata=true,validateClearFraming=true,trackClearMemory=true)
+            try {
+                val deadline = if (reuse.pickerSnapshotsEnabled() && response.snapshotUntilMs>0L)
+                    response.snapshotUntilMs else response.metadataExpiresAtMs
+                if (!admitted() || response.uri != uri || deadline <= android.os.SystemClock.elapsedRealtime()) return false
+                val inspected = HevcClearCmafGridComposer.InspectedMedia.inspect(response.bytes,init.report)
+                val report = inspected.reportFor(response.bytes,init.report)
+                val fragment = report.fragments.singleOrNull() ?: return false
+                if (report.errors.isNotEmpty() || report.tracks.any { it.encrypted } ||
+                    fragment.sampleEncryptionBoxPresent || fragment.sampleAuxiliarySizesPresent ||
+                    fragment.sampleAuxiliaryOffsetsPresent || fragment.sampleGroupEncryptionPresent ||
+                    !fragment.timingComplete || fragment.sampleTimings.firstOrNull()?.sampleFlags?.let { it and 0x10000L == 0L } != true ||
+                    !admitted()) return false
+                return reuse.rememberPickerFragment(key,response.bytes,deadline-android.os.SystemClock.elapsedRealtime(),
+                    maxOf(limit.toLong(),reuse.pickerBudget()),ticket,network)
+            } finally { response.bytes.fill(0);response.closeCharge() }
+        } finally { reuse.endPicker() }
     }
 
     private fun expandedArchiveReservation(context: android.content.Context?, format: Format?,

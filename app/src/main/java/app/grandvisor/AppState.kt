@@ -4946,10 +4946,18 @@ class AppState(
         val position = castFramePositionMs
         val upcoming = owner.archiveVideoGraph?.takeUnless { metadataOnly }?.takeIf {
             it.adaptiveVideoEligible || it.selectedHeight == height && it.reservedAtlasSlots?.let { slots -> pickedCount(sheet) in 2..slots } == true
-        }?.nextPickerMediaWindow(owner.player.currentPosition, owner.player.playbackParameters.speed)
-        result("SCHEDULED height=$height positionMs=$position reserveMs=$reserveMs metadataOnly=$metadataOnly heat=$archiveWorkThermalStatus")
+        }?.let { graph ->
+            val player=owner.player
+            val speed=player.playbackParameters.speed
+            val at=player.currentPosition
+            graph.nextPickerMediaWindow(PickerWarmSelectionPolicy.forecastMs(at,speed,
+                graph.adaptiveVideoEligible && player.isPlaying),speed) ?: graph.nextPickerMediaWindow(at,speed)
+        }
+        result("SCHEDULED height=$height positionMs=$position reserveMs=$reserveMs metadataOnly=$metadataOnly heat=$archiveWorkThermalStatus windowMs=${upcoming?.positionMs} cutMs=${upcoming?.queueBoundaryMs}")
         pickerWarmupCandidate = candidate
         pickerWarmupAttempts++
+        val pause = if (upcoming != null && reserveMs >= 6500L)
+            owner.archiveSceneSession?.deferOptionalForCameraChange(reserveMs,2500L) else null
         val progress = app.grandvisor.tiled.F1HlsFeedCapture.WarmProgress()
         val outcomeReceipt = java.util.concurrent.atomic.AtomicReference(PickerWarmOutcome.PENDING)
         val job = scope.launch(kotlinx.coroutines.Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
@@ -4977,7 +4985,7 @@ class AppState(
                         }
                         val outcome = when(warmed) { true -> PickerWarmOutcome.STORED; false -> PickerWarmOutcome.DECLINED; null -> PickerWarmOutcome.TIMEOUT }
                         outcomeReceipt.set(outcome)
-                        result("${if(outcome==PickerWarmOutcome.DECLINED) "NO_REUSABLE_ENTRY" else outcome.name} elapsedMs=${android.os.SystemClock.elapsedRealtime()-start}")
+                        result("${if(outcome==PickerWarmOutcome.DECLINED) "NO_REUSABLE_ENTRY" else outcome.name} elapsedMs=${android.os.SystemClock.elapsedRealtime()-start} videoPrepared=${warmReceipt.hasPreparedFragment}")
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         outcomeReceipt.set(PickerWarmOutcome.CANCELLED)
                         result("CANCELLED")
@@ -4990,6 +4998,7 @@ class AppState(
             }
         }
         job.invokeOnCompletion { cause ->
+            pause?.close()
             val terminal=if(cause is kotlinx.coroutines.CancellationException)PickerWarmOutcome.CANCELLED
                 else if(cause!=null)PickerWarmOutcome.FAILED else PickerWarmOutcome.DECLINED
             if(outcomeReceipt.compareAndSet(PickerWarmOutcome.PENDING,terminal))
@@ -5037,12 +5046,12 @@ class AppState(
         fun exact()=PickerWarmSelectionPolicy.sameSourceWindow(matching!=null,warm.contentId==contentId,
             PlanRProduction.current===warm.trial,warm.height,currentHeight,warm.positionMs,positionMs) &&
             promotedPickerWarm===warm && warm.receipt.isCurrent() && warm.network==DefaultNetworkEpoch.snapshot()
-        var transferMaster = false
+        var keepPromoted = false
         try{
             // Do not stall the other feeds or discard a still-running offer
             // request. Only its exact foreground reader may join in parallel.
             if (exact() && warm.job.isActive && warm.receipt.masterRead.promote(warm.uri)) {
-                transferMaster = true
+                keepPromoted = true
                 if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
                     "PICKER_WARM epoch=${warm.epoch} result=MASTER_IN_FLIGHT consumption=NOT_PROVEN")
                 return PickerWarmConsumption(warm.epoch,warm.receipt,null)
@@ -5058,13 +5067,10 @@ class AppState(
                 else PickerWarmSelectionPolicy.joinBudgetMs(window.queueBoundaryMs, at, speed,
                     progressingPair = feeds.size == 2 && warm.feedCount == 2 && warm.progress.offerMatched)
             } ?: 200L
-            // Preserve the original fragment join. Extra time is for metadata only.
-            if (exact() && !warm.job.isCompleted) kotlinx.coroutines.withTimeoutOrNull(joinMs) {
-                if (joinMs <= 200L) warm.job.join() else {
-                    kotlinx.coroutines.withTimeoutOrNull(200L) { warm.job.join() }
-                    if (!warm.job.isCompleted && exact()) warm.progress.awaitMetadata(warm.job)
-                }
-            }
+            // Start foreground preparation as soon as metadata is available.
+            // Only the worker missing the exact video may wait on its publication.
+            if (exact() && !warm.job.isCompleted && !warm.progress.published)
+                kotlinx.coroutines.withTimeoutOrNull(joinMs) { warm.progress.awaitMetadata(warm.job) }
             val receipt=warm.outcome.get()
             val complete = warm.job.isCompleted && receipt == PickerWarmOutcome.STORED
             val ready = exact() && !warm.job.isCancelled && (complete ||
@@ -5077,10 +5083,11 @@ class AppState(
                     !warm.job.isCompleted -> "FOREGROUND_PRIORITY_CANCEL"
                     else -> "FOREGROUND_JOINED_NO_REUSABLE_ENTRY"
                 }} outcome=${receipt.name} joinBudgetMs=$joinMs consumption=NOT_PROVEN")
+            keepPromoted = ready && !complete && warm.upcoming != null
             return if (ready) PickerWarmConsumption(warm.epoch,warm.receipt,
-                warm.upcoming.takeIf { complete && warm.receipt.hasPreparedFragment }) else null
+                warm.upcoming.takeIf { keepPromoted || complete && warm.receipt.hasPreparedFragment }) else null
         }finally{
-            if(!transferMaster && promotedPickerWarm===warm)retirePromotedPickerWarm()
+            if(!keepPromoted && promotedPickerWarm===warm)retirePromotedPickerWarm()
         }
     }
 
@@ -5093,6 +5100,7 @@ class AppState(
     private var lastSelectionReport: JSONObject? = null
     internal fun planVLatestSelectionTrace():JSONObject? =
         selectionTrace?.report("IN_PROGRESS") ?: lastSelectionReport
+    internal fun completedSelection(id:Long) = lastSelectionReport?.takeIf { it.optLong("id",-1L)==id }
     internal val latestSelectionId get() = selectionTraceSerial
     // Poll only the completion bit. Serializing the whole trace every 50 ms
     // takes the same monitor the GL thread needs to record new frames.
@@ -5540,7 +5548,10 @@ class AppState(
                         castingActive || castBusy || castPlaybackHandedOff || externalDisplayActive ||
                         externalDisplayRequested || replayClipRunning || replayClipRequested ||
                         controlledPlaybackExperiment) {
-                        kotlinx.coroutines.delay(250L)
+                        // A one-camera retirement must not wait another quarter
+                        // second after a transient handoff fence clears.
+                        kotlinx.coroutines.delay(if (tiles.size==1 && playing && picker==null &&
+                            android.os.SystemClock.elapsedRealtime()-scheduled<1000L) 32L else 250L)
                         continue
                     }
                     if (activeClearProjection(atlas) === projection && host in tiles && host.audible &&

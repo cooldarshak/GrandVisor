@@ -40,6 +40,17 @@ internal class FiniteArchiveMetadataReuse(
         companion object { private val ids=java.util.concurrent.atomic.AtomicLong() }
         internal val id=ids.incrementAndGet()
         internal val masterRead = PickerMasterRead()
+        // One picker candidate per receipt. Signal completion only. The
+        // foreground must still fetch through the normal freshness checks.
+        private val finished = java.util.concurrent.CountDownLatch(1)
+        @Volatile private var pending: Pair<FragmentKey,Any>? = null
+        fun beginMedia(key: FragmentKey, network: Any) { pending = key to network }
+        fun endMedia() { finished.countDown() }
+        fun awaitMedia(key: FragmentKey, network: Any, budgetMs: Long): Boolean {
+            if (!isCurrent() || pending != (key to network)) return false
+            return finished.await(budgetMs,java.util.concurrent.TimeUnit.MILLISECONDS) &&
+                isCurrent() && hasPreparedFragment
+        }
         private val consumed = java.util.concurrent.atomic.AtomicInteger()
         private val consumedInit = java.util.concurrent.atomic.AtomicInteger()
         private val consumedMedia = java.util.concurrent.atomic.AtomicInteger()
@@ -456,6 +467,10 @@ internal class FiniteArchiveMetadataReuse(
         fun activeTransfers(): ArchiveFragmentFlights? = synchronized(owner) {
             owner.flights.takeIf { epoch == owner.generation && owner.mediaAllowed }
         }
+        fun beginPicker(key: FragmentKey, network: Any) { warmReceipt?.beginMedia(key,network) }
+        fun endPicker() { warmReceipt?.endMedia() }
+        fun awaitPicker(key: FragmentKey, network: Any) =
+            expectedReceipt?.awaitMedia(key,network,160L) == true
         fun sourceStats() = synchronized(owner) {
             with(owner) {
                 "cacheEpoch=$mediaEpoch residentBytes=$fragmentBytes peakBytes=$peakBytes residentEntries=${fragments.size} " +
@@ -471,9 +486,10 @@ internal class FiniteArchiveMetadataReuse(
                 val cap=maxOf(lastDemandBudget,limit).coerceAtMost(MAX_FRAGMENT_BYTES)
                 val prior=fragments.entries.firstOrNull { it.key==key }?.value
                 val estimate=key.length.coerceAtLeast(1L)
+                val reclaimable=fragments.values.filter { it.optional && it.warmReceipt==null }
                 val fits=(prior==null || prior.warmReceipt!=null) &&
-                    (prior!=null || fragments.size<entryLimit(cap)) && estimate<=limit &&
-                    fragmentBytes-(prior?.bytes?.size?:0)+estimate<=cap
+                    (prior!=null || fragments.size-reclaimable.size<entryLimit(cap)) && estimate<=limit &&
+                    fragmentBytes-(prior?.bytes?.size?:0)-reclaimable.sumOf { it.bytes.size.toLong() }+estimate<=cap
                 if(!fits) deferredGroups++
                 fits
             }
@@ -735,6 +751,23 @@ internal class FiniteArchiveMetadataReuse(
         if (warmReceipt != null || optional) {
             val prior=fragments[key]
             if(prior!=null && (optional || prior.warmReceipt==null))return reject("DUPLICATE")
+            if (warmReceipt != null && (fragmentBytes+bytes.size>cap || fragments.size>=slots)) {
+                val victims=fragments.entries.filter { (_,entry) ->
+                    entry.optional && entry.warmReceipt==null && entry.networkScope==networkScope
+                }.sortedByDescending { it.key.startUs }.map { it.key to it.value.bytes.size }
+                val needed=fragmentBytes-(prior?.bytes?.size?:0)+bytes.size-cap
+                if (victims.sumOf { it.second.toLong() } >= needed &&
+                    (prior!=null || fragments.size-victims.size<slots)) {
+                    for ((old,_) in victims) {
+                        if (fragmentBytes-(prior?.bytes?.size?:0)+bytes.size<=cap &&
+                            (prior!=null || fragments.size<slots)) break
+                        val victim=fragments.remove(old) ?: continue
+                        fragmentBytes-=victim.bytes.size
+                        victim.bytes.fill(0)
+                    }
+                    accountFragments()
+                }
+            }
             // Reclaim passed lookahead first. Near-term camera switches
             // also outrank speculative groups farther into the same timeline.
             // The foreground and picker reservations are never victims.

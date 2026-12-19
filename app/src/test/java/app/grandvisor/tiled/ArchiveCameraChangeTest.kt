@@ -13,6 +13,9 @@ class ArchiveCameraChangeTest {
         assertFalse(ArchiveCameraChange.shortStartupProbe(3,clock.copy(programmeBufferMs=5000)))
         assertFalse(ArchiveCameraChange.shortStartupProbe(3,clock.copy(recentReadMs=1800)))
         assertFalse(ArchiveCameraChange.shortStartupProbe(4,clock))
+        assertTrue(ArchiveCameraChange.shortStartupProbe(8,clock.copy(recentReadMs=800)))
+        assertFalse(ArchiveCameraChange.shortStartupProbe(8,clock.copy(recentReadMs=900)))
+        assertFalse(ArchiveCameraChange.shortStartupProbe(4,clock.copy(recentReadMs=800,programmeBufferMs=19000)))
         for (late in listOf(false,true)){
             var position=clock.positionMs
             val attempts=mutableListOf<Int>()

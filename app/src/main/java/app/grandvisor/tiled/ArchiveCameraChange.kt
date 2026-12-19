@@ -178,7 +178,8 @@ internal object ArchiveCameraChange {
     // 459. A fixed three-second estimate skipped it before reading a byte.
     // Permit the shorter probe for three sources only with a healthy clock.
     fun shortStartupProbe(sources:Int,clock:ArchiveStartupClock):Boolean =
-        clock.speed==1f && (sources==2 || sources==3 && clock.upcomingCameraChange &&
+        clock.speed==1f && (sources==2 || (sources==3 || sources in 4..8 && clock.recentReadMs in 1L..850L &&
+            (clock.programmeBufferMs ?: 0L)>=20_000L) && clock.upcomingCameraChange &&
             clock.advancing && (clock.programmeBufferMs ?: 0L)>=12_000L && clock.recentReadMs in 0..1500L)
 
     const val MAX_PREPARATIONS = 2

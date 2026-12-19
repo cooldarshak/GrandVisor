@@ -117,6 +117,10 @@ class MainActivity : FragmentActivity() {
         CrashReports.install(applicationContext)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // Initialize Coil's shared disk cache away from the first catalogue draw.
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            coil.Coil.imageLoader(applicationContext).diskCache
+        }
         playbackOwner = PlaybackLifetime.attach(applicationContext, this, browserIdentity = {
             val userAgent = WebSettings.getDefaultUserAgent(this).replace("; wv", "")
             val chromeMajor = WebView.getCurrentWebViewPackage()?.versionName?.substringBefore('.') ?: "140"

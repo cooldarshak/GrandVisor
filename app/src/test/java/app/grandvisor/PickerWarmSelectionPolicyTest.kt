@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PickerWarmSelectionPolicyTest {
+    @Test fun forecastIsBoundedAndOnlyForAdvancingNormalSpeed() {
+        assertEquals(1600L,PickerWarmSelectionPolicy.forecastMs(1000L,1f,true))
+        assertEquals(1000L,PickerWarmSelectionPolicy.forecastMs(1000L,1f,false))
+        assertEquals(1000L,PickerWarmSelectionPolicy.forecastMs(1000L,2f,true))
+        assertEquals(Long.MAX_VALUE,PickerWarmSelectionPolicy.forecastMs(Long.MAX_VALUE,1f,true))
+    }
+
     @Test fun sourceWarmCanSurviveOtherSelectionChangesOnlyAtExactRenditionAndReplayWindow(){
         fun matches(selected:Boolean=true,content:Boolean=true,trial:Boolean=true,height:Int=1080,position:Long=12_500)=
             PickerWarmSelectionPolicy.sameSourceWindow(selected,content,trial,1080,height,10_000,position)

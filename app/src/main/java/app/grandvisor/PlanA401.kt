@@ -86,6 +86,23 @@ internal object PlanA401 {
     }
     val rapidRemovals=listOf(2 to 2282L,3 to 1413L,1 to 2564L)
 
+    fun rapidEvidence(event:JSONObject, trace:JSONObject?, nextTap:Boolean) {
+        val id=event.optLong("traceId",-1)
+        val exact=trace?.takeIf { id>0 && it.optLong("id",-1)==id }
+        val outcome=exact?.optString("outcome")
+        val ms=exact?.optDouble("firstMovingRequestedAtlasEglMs") ?: Double.NaN
+        val proven=exact?.optBoolean("hasMovingRequestedEglEdge")==true && ms.isFinite() && ms>=0
+        event.put("motionEvidence",when {
+            exact==null -> "UNVERIFIED"
+            proven -> "MATCHED_MOTION"
+            outcome=="SUPERSEDED" -> "SUPERSEDED"
+            outcome=="LOGGING_STOPPED" || outcome=="OUTPUT_CHANGED" -> "CANCELLED"
+            nextTap && outcome=="IN_PROGRESS" -> "PENDING_AT_NEXT_TAP"
+            else -> "UNVERIFIED"
+        }).put("motionMs",if(proven) ms else JSONObject.NULL)
+            .put("traceOutcome",outcome ?: "UNKNOWN")
+    }
+
     fun sourcePath(timing:JSONObject?,retained:Boolean):String {
         if (retained) return "INSTALLED"
         val reads=timing?.optJSONArray("reads") ?: return "UNKNOWN"
@@ -145,6 +162,9 @@ internal object PlanA401 {
             step.operation=="REMOVE" -> "REMOVAL"
             timing?.optBoolean("pickerFragmentBeforeApply")==true && consumed -> "PREPARED_FRAGMENT_USED"
             timing?.optBoolean("pickerFragmentBeforeApply")==true -> "PREPARED_USE_UNPROVEN"
+            consumed -> "PICKER_USED_AFTER_APPLY"
+            path=="JOINED" -> "SHARED_READ"
+            path=="CACHE" -> "CACHED_VIDEO"
             path=="UPSTREAM" && timing?.opt("pickerFragmentBeforeApply")==false && installed==0 -> "COLD_VIDEO_READ"
             path=="MIXED" || installed>0 -> "MIXED"
             else -> "UNKNOWN"

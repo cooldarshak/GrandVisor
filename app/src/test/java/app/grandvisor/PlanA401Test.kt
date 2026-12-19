@@ -6,6 +6,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanA401Test {
+    @Test fun rapidMotionNeedsTheExactEditAndTwoFrameProof() {
+        val event=JSONObject().put("traceId",2)
+        val trace=JSONObject().put("id",1).put("firstMovingRequestedAtlasEglMs",42.5)
+            .put("hasMovingRequestedEglEdge",true).put("outcome","IN_PROGRESS")
+        PlanA401.rapidEvidence(event,trace,true)
+        assertEquals("UNVERIFIED",event.getString("motionEvidence"))
+        PlanA401.rapidEvidence(event,trace.put("id",2),true)
+        assertEquals("MATCHED_MOTION",event.getString("motionEvidence"))
+        PlanA401.rapidEvidence(event,trace.put("hasMovingRequestedEglEdge",false),true)
+        assertEquals("PENDING_AT_NEXT_TAP",event.getString("motionEvidence"))
+        assertTrue(event.isNull("motionMs"))
+        PlanA401.rapidEvidence(event,trace.put("outcome","SUPERSEDED"),false)
+        assertEquals("SUPERSEDED",event.getString("motionEvidence"))
+    }
+
     @Test fun manualBurstPreservesTheProgrammeAndReportsMixedReads() {
         val channels=listOf(1033,1007,1016,1020,1005,1011).mapIndexed { i,id ->
             if(i==0) Channel("F1 LIVE",id) else Channel("Driver",id,racingNumber=i)

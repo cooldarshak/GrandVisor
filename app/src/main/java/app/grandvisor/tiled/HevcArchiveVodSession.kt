@@ -2417,14 +2417,19 @@ internal class HevcArchiveVodSession(
             val reuseKey=if(fragmentBudget>0L) fragmentKey(i,segment,uri,discontinuities[i]) else null
             val readStarted = System.nanoTime()
             val network = if (reuseKey != null) fragmentNetworkScope() else null
-            val hit=reuseKey?.let{finiteReuse?.fragmentHit(it,fragmentBudget,network,optional=lane!==fetchers)}
+            val candidate = cameraGroupBeingPrepared == number
+            var hit=reuseKey?.let{finiteReuse?.fragmentHit(it,fragmentBudget,network,optional=lane!==fetchers)}
+            if (candidate && hit==null && reuseKey!=null && network!=null &&
+                finiteReuse?.awaitPicker(reuseKey,network)==true && network==fragmentNetworkScope() &&
+                !closed && !aborted.get() && !Thread.currentThread().isInterrupted) {
+                hit=finiteReuse?.fragmentHit(reuseKey,fragmentBudget,network)
+            }
             val key = if (hit == null && transfers != null && reuseKey != null && network != null &&
                 input.playlist.hasProgramDateTime) ArchiveFragmentFlights.Key(
                     reuseKey, network, input.label, input.playlist.startTimeUs + segment.relativeStartTimeUs)
                 else null
             // Only the replacement may wait. Programme demand is always independent
             // and keeps its original priority, cancellation and reader ownership.
-            val candidate = cameraGroupBeingPrepared == number
             val joined = if (key != null && candidate) transfers?.join(key, fragmentBudget)?.take(5_760L)
                 else null
             if (joined != null && app.grandvisor.DiagnosticLogs.recording)
@@ -2434,6 +2439,10 @@ internal class HevcArchiveVodSession(
                 joined?.fill(0)
                 throw IOException("Camera transfer invalidated")
             }
+            if (candidate && app.grandvisor.DiagnosticLogs.recording)
+                android.util.Log.i("GrandVisorSingleDecoder","CAMERA_WINDOW group=$number lane=$i cameraHash=${input.label.hashCode()} " +
+                    "startUs=${segment.relativeStartTimeUs} durationUs=${segment.durationUs} " +
+                    "origin=${when { hit?.pickerId!=null -> "PICKER"; hit!=null -> "CACHE"; joined!=null -> "SHARED"; else -> "NETWORK" }}")
             sharedReads[i] = joined != null
             val cachedSource=hit?.bytes ?: joined
             val publisher = if (key != null && !candidate) transfers?.publish(key) else null
@@ -2522,7 +2531,7 @@ internal class HevcArchiveVodSession(
                                 it.advancing && android.os.SystemClock.elapsedRealtime()-it.observedMs in 0L..2_000L
                             }?.let { ArchiveTimelineSearch.msToUs(it.positionMs) }) == true
                         if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
-                            "CAMERA_SOURCE_STORE group=$number lane=$i optional=${lane!==fetchers} " +
+                            "CAMERA_SOURCE_STORE group=$number lane=$i optional=${lane!==fetchers} cameraHash=${input.label.hashCode()} startUs=${segment.relativeStartTimeUs} bytes=${bytes.size} " +
                                 "freshness=${response.metadataFreshness} stored=$stored")
                     } else if (cacheTicket != null && lane===fetchers && response.metadataTtlMs > 0L)
                         finiteReuse?.rememberFragment(reuseKey,bytes,

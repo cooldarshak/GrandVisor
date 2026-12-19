@@ -342,15 +342,30 @@ fun ViewerScreen(app: AppState) {
     val pickerFeedback = app.selectionFeedbackTrace
     DisposableEffect(view, pickerFeedback) {
         val observer = view.viewTreeObserver
+        val applied = System.nanoTime()
+        var drawn = 0L
+        val firstDraw = if (pickerFeedback!=null && DiagnosticLogs.recording)
+            android.view.ViewTreeObserver.OnDrawListener { if(drawn==0L)drawn=System.nanoTime() } else null
         val callback = Runnable {
-            if (pickerFeedback != null && app.selectionFeedbackTrace === pickerFeedback && app.picker == null)
-                pickerFeedback.inputFrameCommitted(System.nanoTime())
+            val at=System.nanoTime()
+            if (firstDraw!=null && observer.isAlive) observer.removeOnDrawListener(firstDraw)
+            if (pickerFeedback != null && app.selectionFeedbackTrace === pickerFeedback && app.picker == null) {
+                pickerFeedback.inputFrameCommitted(at)
+                if (drawn in applied..at) android.util.Log.i("PitwallFrames",
+                    "CAMERA_FEEDBACK trace=${pickerFeedback.id} applyToDrawUs=${(drawn-applied)/1000} drawToCommitUs=${(at-drawn)/1000}")
+            }
         }.takeIf { pickerFeedback != null && view.isHardwareAccelerated && observer.isAlive }
         if (callback != null) {
+            if (firstDraw!=null) observer.addOnDrawListener(firstDraw)
             observer.registerFrameCommitCallback(callback)
             view.invalidate()
         }
-        onDispose { if (callback != null && observer.isAlive) observer.unregisterFrameCommitCallback(callback) }
+        onDispose {
+            if (callback != null && observer.isAlive) {
+                if (firstDraw!=null) observer.removeOnDrawListener(firstDraw)
+                observer.unregisterFrameCommitCallback(callback)
+            }
+        }
     }
     LaunchedEffect(app,PlanRBenchmarkRequest.request){
         PlanRBenchmarkRequest.executeIfRequested(app,view)

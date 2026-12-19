@@ -415,6 +415,10 @@ internal class OverlayFrameTicker(private val view: View,
         if (!attached||!visible) return
         try {
             val current = source
+            // A shared display tick and a local wake can land on one vsync.
+            // Structural invalidation still has priority over motion coalescing.
+            if (!dirty && frameTimeNanos==lastFrameNs && current?.contentRevision?.invoke()==lastRevision &&
+                motionAdmission==null && coordinated) return
             if (current != null && view.width > 0 && view.height > 0 && view.isShown &&
                 view.windowVisibility == View.VISIBLE) {
                 val now = current.frameClock?.beforeProducer(frameTimeNanos) ?: current.clock()

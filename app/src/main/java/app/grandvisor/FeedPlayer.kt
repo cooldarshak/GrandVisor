@@ -2140,9 +2140,19 @@ class FeedPlayer(
     }
 
     private fun buildArchiveVodSourceCandidate(session:HevcArchiveVodSession, programme:String):ArchiveVodSourceCandidate {
-        val candidateAtlas = installedArchiveAtlas?.takeIf {
-            archiveVodSession === session && it.codecFormatId == session.codecFormatId
-        } ?: archiveAtlasDescriptor(session)
+        val installed = installedArchiveAtlas
+        val candidateAtlas = when {
+            installed==null || installed.codecFormatId!=session.codecFormatId -> archiveAtlasDescriptor(session)
+            archiveVodSession === session -> installed
+            // A backward seek across a published cut still needs a new
+            // timeline, but the active camera graph already owns this input.
+            // A fresh descriptor resets old frame receipts on installation.
+            session.adaptiveVideoEligible && archiveSceneSession===session &&
+                archiveProgrammeLabel==programme && installed.ownsReplay(this,session.sourceLabels) &&
+                sceneCodecCorrelation.atlasFence.canReinstallInput(installed) ->
+                    archiveAtlasDescriptor(session,installed)
+            else -> archiveAtlasDescriptor(session)
+        }
         val audioUri = requireNotNull(session.audioUris[programme] ?: session.audioUri.takeIf { programme == session.clockLabel }) {
             "Archive native audio was not validated"
         }

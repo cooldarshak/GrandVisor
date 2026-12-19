@@ -25,7 +25,7 @@ def runtime_evidence(path):
     """Count direct logcat records once across overlapping exports in one ZIP."""
     events = Counter()
     pattern = re.compile(r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+ +\d+ +\d+ [A-Z] "
-                         r"(BufferQueueProducer|GrandVisorSingleDecoder|PitwallPlayback|PitwallFrames): ")
+                         r"(BufferQueueProducer|GrandVisorSingleDecoder|PitwallPlayback|PitwallFrames|LegacyMessageQueue): ")
     with zipfile.ZipFile(path) as archive:
         for entry in archive.infolist():
             if not entry.filename.endswith(".log.txt"):
@@ -35,6 +35,22 @@ def runtime_evidence(path):
             part = Counter()
             with archive.open(entry) as stream:
                 for raw in stream:
+                    if raw.startswith(b"SELECTION_RESULT {") and len(raw)<1024*1024:
+                        try:
+                            edit=json.loads(raw[17:])
+                        except (ValueError, UnicodeError):
+                            continue
+                        if not isinstance(edit,dict):
+                            continue
+                        receipt=edit.get("input")
+                        source=receipt.get("source") if isinstance(receipt,dict) else None
+                        if source in ("ANDROID_POINTER_DISPATCH","TILE_HANDLER"):
+                            ms=edit.get("firstMovingRequestedAtlasEglMs")
+                            measured=(isinstance(ms,(float,int)) and math.isfinite(ms) and ms>=0 and
+                                      edit.get("hasMovingRequestedEglEdge") is True)
+                            if isinstance(edit.get("tapMonotonicNs"),int):
+                                part[f"MANUAL source={source} tap={edit['tapMonotonicNs']} ms={ms if measured else -1}"] = 1
+                        continue
                     if len(raw) > 4096:
                         continue
                     line = raw.decode("utf-8", "replace").rstrip()
@@ -47,6 +63,7 @@ def runtime_evidence(path):
                     if match and any(marker in line for marker in (
                         "BufferQueueProducer:", "SCENE_CODEC_INPUT_ATTACH ", "SCENE_CODEC_INPUT_DETACH ", "CAMERA_TRANSFER ",
                         "CAMERA_LOCAL_INDEX ", "ARCHIVE_VOD_FETCH_DETAIL ", "CAMERA_METADATA_PLAN ", "A2_MEDIA_REQUEST ",
+                        "CAMERA_WINDOW ", "CAMERA_FEEDBACK ", "sending message to a Handler on a dead thread",
                         "CAMERA_STORE_DECLINED ", "CAMERA_SOURCE_STORE ", "VIEWER_FIRST_COMMIT ",
                         "SINGLE_DECODER_SCENE ", "PitwallFrames: role=player ", "CAMERA_GOP_INDEX ",
                         "CAMERA_SOURCE_CUT_REJECT ", "SCENE_CODEC_RELEASE ", "phase=REBUFFER ")):
@@ -56,7 +73,13 @@ def runtime_evidence(path):
     transfer_ms = {}
     for line in events.elements():
         fields = dict(re.findall(r"(\w+)=([\w.-]+)", line))
-        if "BufferQueueProducer:" in line:
+        if line.startswith("MANUAL "):
+            lane="manual_"+fields["source"]
+            if float(fields["ms"])>=0:
+                transfer_ms.setdefault(lane,[]).append(float(fields["ms"]))
+            else:
+                counts[lane+"_unverified"]+=1
+        elif "BufferQueueProducer:" in line:
             for marker in ("dequeueBuffer: waitForFreeSlot", "detachBuffer: slot", "cancelBuffer: slot"):
                 if marker in line:
                     counts[marker.split(":")[0]] += int(fields["repeats"]) if line.startswith("BUFFER_QUEUE_TIMEOUT ") else 1
@@ -102,6 +125,14 @@ def runtime_evidence(path):
             for key in ("frames","slow","frozen700ms","missedReports"):
                 counts["ui_"+key] += int(fields.get(key,"0"))
             counts["ui_maxMs"] = max(counts["ui_maxMs"],int(fields.get("maxFrameMs","0")))
+        elif "LegacyMessageQueue: Handler (android.media.MediaCodec$EventHandler)" in line:
+            counts["deadMediaCodecHandler"] += 1
+        elif "CAMERA_WINDOW " in line:
+            counts["selectedLane_"+fields.get("origin","unknown")] += 1
+        elif "CAMERA_FEEDBACK " in line:
+            for key in ("applyToDrawUs","drawToCommitUs"):
+                if key in fields and int(fields[key])>=0:
+                    transfer_ms.setdefault("feedback_"+key[:-2],[]).append(int(fields[key])/1000)
         elif "VIEWER_FIRST_COMMIT " in line:
             for key in ("composeUs","commitUs","applyToDrawUs","drawToCommitUs"):
                 if key in fields and int(fields[key])>=0:
@@ -145,6 +176,36 @@ def next_cut_ms(position_ms, cadence_ms, lead_ms):
     if position_ms < 0 or cadence_ms <= 0 or lead_ms < 0:
         raise ValueError("Invalid replay position, cadence or lead")
     return ((position_ms + lead_ms) // cadence_ms + 1) * cadence_ms - position_ms
+
+
+def standby_opportunity(rows, limit_ms=8000):
+    """Optimistic ceiling for one previously authorized, same-height camera.
+    No ID guessing. This cannot infer decoder capacity or freshness.
+    """
+    previous, removed = {}, {}
+    eligible = tested = 0
+    for row in rows:
+        at = row.get("handlerNs")
+        before = set(row.get("priorChannelIds") or ())
+        after = set(row.get("requestedChannelIds") or ())
+        heights = row.get("renditionHeights") or {}
+        if not at or not before or not after or row.get("verdict") == "UNVERIFIED":
+            previous, removed = {}, {}
+            continue
+        for channel in before - after:
+            removed[channel] = (at, previous.get(f"channel-{channel}"))
+        added = after - before
+        if added and row.get("preparedAtActivation") == "NOT_INSTALLED":
+            tested += 1
+            if len(added) == 1:
+                camera = next(iter(added))
+                start, height = removed.get(camera, (at, None))
+                if height and height == heights.get(f"channel-{camera}") and 0 < at-start <= limit_ms*1000000:
+                    eligible += 1
+        for channel in after:
+            removed.pop(channel, None)
+        previous = heights
+    return eligible, tested
 
 
 def stats(values):
@@ -196,6 +257,16 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
         r["singleObservedWithin650ms"] is True for r in checked), "of",len(checked),
         "timed observations, unresolved",len(singles)-len(checked))
     for report in unique.values():
+        print("Same-height re-add opportunities inside 8s (optimistic, uninstalled only)",
+              standby_opportunity(report["switches"]))
+        for phase in ("SEEK","RESTORE","RAPID","ACTION"):
+            actions = [a for a in report.get("actions",[]) if ((a.get("resources") or {}).get("phase")
+                       or ("RESTORE" if a.get("action","").startswith(("RESTORE_","A4_RECOVER_"))
+                           else "SEEK" if (a.get("seekTargetMs") or 0)>0 else None)) == phase]
+            if actions:
+                rx = [(a.get("resources") or {}).get("uidRxDelta") for a in actions]
+                print(report["run"],phase,stats(a.get("elapsedMs") for a in actions),
+                      "UID received bytes",sum(rx) if None not in rx else "unknown")
         if "rapidCameraStatus" in report:
             print("Rapid camera edits", report["run"], report["rapidCameraStatus"],report.get("rapidCameraEdits",[]))
         for key in ("javaUsedBytes","nativeAllocatedBytes"):

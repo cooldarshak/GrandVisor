@@ -1495,6 +1495,15 @@ internal object PlanRProductionBenchmark {
                 if (!saved) stageJournalFailures++
                 guard()
             }
+            fun resourceSample():JSONObject {
+                val runtime=Runtime.getRuntime()
+                return JSONObject().put("thermal",app.thermal)
+                    .put("javaHeapBytes",runtime.totalMemory()-runtime.freeMemory())
+                    .put("nativeHeapBytes",android.os.Debug.getNativeHeapAllocatedSize())
+                    .put("uidRxBytes",android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid()))
+                    .put("sampleMs",SystemClock.elapsedRealtime())
+            }
+            val resourcesBefore=if(a401) resourceSample() else null
             val start=SystemClock.elapsedRealtime()
             val intentNs=System.nanoTime()
             val uiBefore=PlanA22UiVisibility.snapshot(start)
@@ -1546,7 +1555,21 @@ internal object PlanRProductionBenchmark {
                     before.optJSONObject("programmeEvidence"),after.optJSONObject("programmeEvidence")) else null
                 val audioBefore=before.optJSONObject("decoderLifecycle")?.optLong("audioUnderruns",-1)?:-1
                 val audioAfter=after.optJSONObject("decoderLifecycle")?.optLong("audioUnderruns",-1)?:-1
+                val resourceWindow=resourcesBefore?.let { first ->
+                    val last=resourceSample()
+                    val rx=first.getLong("uidRxBytes")
+                    val endRx=last.getLong("uidRxBytes")
+                    JSONObject().put("before",first).put("after",last)
+                        .put("uidRxDelta",if(rx>=0 && endRx>=rx) endRx-rx else JSONObject.NULL)
+                        .put("phase",when {
+                            name.startsWith("RESTORE_") || name.startsWith("A4_RECOVER_") -> "RESTORE"
+                            scenarioSeekTargetMs!=null -> "SEEK"
+                            name.startsWith("A4_BURST") -> "RAPID"
+                            else -> "ACTION"
+                        })
+                }
                 actions.put(JSONObject().put("action",name).put("result",outcome)
+                    .put("resources",resourceWindow)
                     .put("actionId","$run:$traceCookie")
                     .put("videoBefore",before.optString("videoProtection","UNKNOWN"))
                     .put("videoAfter",after.optString("videoProtection","UNKNOWN"))
@@ -2755,6 +2778,9 @@ internal object PlanRProductionBenchmark {
                         .put("settledBeforeNextTap",app.planA22SelectionSettled)
                     tap=now
                     app.benchmarkRemoveTile(tile)
+                    // Read the terminated trace after dispatch, so serializing
+                    // diagnostics cannot delay the next scheduled input.
+                    PlanA401.rapidEvidence(event,app.completedSelection(event.getLong("traceId")),true)
                     event=JSONObject().put("feeds",expected.size-1).put("traceId",app.latestSelectionId)
                     edits.put(event)
                 }
@@ -2766,8 +2792,13 @@ internal object PlanRProductionBenchmark {
                 expected=checkNotNull(alternateSelection)
                 alternateSelection=null
                 event.put("settledMs",SystemClock.elapsedRealtime()-tap)
+                PlanA401.rapidEvidence(event,app.planVLatestSelectionTrace(),false)
             }
             picker(six.take(1),"A4_BURST_RETURN")
+            val finalEdit=edits.getJSONObject(edits.length()-1)
+            app.completedSelection(finalEdit.getLong("traceId"))?.let {
+                PlanA401.rapidEvidence(finalEdit,it,true)
+            }
             await("Rapid return did not retire"){app.a401SingleReady()}
             report.put("rapidCameraStatus","SETTLED")
         }

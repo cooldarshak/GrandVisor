@@ -8,6 +8,27 @@ class SceneAtlasFrameFenceTest {
         InstalledAtlasDescriptor(Any(), labels, 1920, 1080, 1920, 1088, 2,
             960, 1088, 960, 1080, emptyList(), 50.0, id)
 
+    @Test fun sameGraphSeekKeepsAcknowledgedInputButInvalidatesOldFrameEvidence() {
+        val fence=SceneAtlasFrameFence()
+        val first=descriptor("same")
+        val owner=Any()
+        fence.install(first)
+        fence.attach(owner,first.generation)
+        assertFalse(fence.canReinstallInput(first))
+        fence.acknowledgeOutput(owner)
+        assertTrue(fence.canReinstallInput(first))
+        fence.codecFrame(first.codecFormatId,1920,1080,10,5000,1)
+        assertTrue(fence.allows(owner,first.generation,5000,6000))
+        val next=InstalledAtlasDescriptor(first.owner,first.sourceLabels,1920,1080,1920,1088,2,
+            960,1088,960,1080,emptyList(),50.0,"same",first.generation)
+        fence.install(next)
+        assertFalse(fence.canReinstallInput(first))
+        assertTrue(fence.canReinstallInput(next))
+        assertFalse(fence.allows(owner,next.generation,5000,6000))
+        fence.detach(owner)
+        assertFalse(fence.canReinstallInput(next))
+    }
+
     @Test fun lateLatchCannotReplaceNewerOutputButResetAllowsSeek() {
         val fence = SceneAtlasFrameFence()
         val atlas = descriptor("archive-grid-1")

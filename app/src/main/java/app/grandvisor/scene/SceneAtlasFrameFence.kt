@@ -47,6 +47,10 @@ internal class SceneAtlasFrameFence {
             old.codecFormatId != next.codecFormatId && installed?.generation == next.atlasGeneration &&
             installed?.codecFormatId == next.codecFormatId && outputAcknowledged && surface != null
 
+    @Synchronized fun canReinstallInput(descriptor:InstalledAtlasDescriptor):Boolean =
+        installed===descriptor && staged==null && outputAcknowledged && surface!=null &&
+            surfaceGeneration==descriptor.generation
+
     @Synchronized fun installedDescriptor(): InstalledAtlasDescriptor? = installed
     @Synchronized fun attachedTo(owner:Any, descriptor:InstalledAtlasDescriptor):Boolean =
         installed === descriptor && surface === owner && surfaceGeneration == descriptor.generation
