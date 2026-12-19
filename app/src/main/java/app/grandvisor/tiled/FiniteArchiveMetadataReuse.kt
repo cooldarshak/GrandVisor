@@ -58,12 +58,13 @@ internal class FiniteArchiveMetadataReuse(
         private val consumed = java.util.concurrent.atomic.AtomicInteger()
         private val consumedInit = java.util.concurrent.atomic.AtomicInteger()
         private val consumedMedia = java.util.concurrent.atomic.AtomicInteger()
-        @Volatile internal var hasPreparedFragment = false
-            private set
+        private val prepared = java.util.concurrent.atomic.AtomicInteger()
+        internal val hasPreparedFragment get() = prepared.get() > 0
+        internal fun preparedFragments() = prepared.get()
         internal fun consumedPlaylist() { consumed.incrementAndGet() }
         internal fun consumedInitialization() { consumedInit.incrementAndGet() }
         internal fun consumedFragment() { consumedMedia.incrementAndGet() }
-        internal fun preparedFragment() { hasPreparedFragment = true }
+        internal fun preparedFragment() { prepared.incrementAndGet() }
         fun consumedPlaylists(): Int = consumed.get()
         fun consumedInitializations():Int = consumedInit.get()
         fun consumedFragments():Int = consumedMedia.get()

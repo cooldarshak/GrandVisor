@@ -219,6 +219,88 @@ internal object PlanA401 {
             .put("verdict",if(within) "WITHIN_INTERNAL_LIMIT" else "SLOW")
     }
 
+    // Internal observations are upper bounds or proxies. Keep absent evidence
+    // separate from violations and never turn a codec callback into scanout.
+    fun audit(rows:JSONArray, planned:Int, actions:JSONArray, restored:Boolean, rapid:String, edits:JSONArray?):JSONObject {
+        val missed=JSONArray()
+        val unknown=JSONArray()
+        fun gate(name:String, value:Boolean?) {
+            if (value==null) unknown.put(name) else if (!value) missed.put(name)
+        }
+        fun limit(row:JSONObject,key:String,max:Int,name:String,strict:Boolean=false) {
+            val value=row.optDouble(key,Double.NaN)
+            gate(name,if (!value.isFinite() || value<0) null else if(strict)value<max else value<=max)
+        }
+        gate("coverage",planned>0 && rows.length()==planned)
+        gate("restoration",restored)
+        gate("rapid",when(rapid) { "SETTLED" -> true; "INCOMPLETE" -> false; else -> null })
+        if (rapid=="SETTLED") {
+            if (edits==null || edits.length()!=rapidRemovals.size+1) unknown.put("rapid.coverage")
+            else for (index in 0 until edits.length()) {
+                val event=edits.optJSONObject(index)
+                when (event?.optString("motionEvidence")) {
+                    "MATCHED_MOTION" -> limit(event,"motionMs",if(index==0)2500 else 100,"rapid.$index",index==0)
+                    "SUPERSEDED","CANCELLED" -> missed.put("rapid.$index")
+                    else -> unknown.put("rapid.$index")
+                }
+            }
+        }
+        var settlements=0
+        for (index in 0 until rows.length()) {
+            val row=rows.optJSONObject(index) ?: run { unknown.put("switch.$index"); null } ?: continue
+            gate("$index.motion",when(row.optString("verdict")) {
+                "WITHIN_INTERNAL_LIMIT" -> true; "SLOW" -> false; else -> null
+            })
+            limit(row,"handlerToFeedbackSubmissionMs",100,"$index.feedback")
+            limit(row,"longestObservedEglGapWithinInteractionMs",100,"$index.eglGap")
+            if (row.optString("operation")=="REMOVE" || row.optString("activationEvidence")=="INSTALLED")
+                limit(row,"handlerToMatchingLayoutMs",100,"$index.layout")
+            if (row.optString("retirementCheck")=="SETTLE") {
+                settlements++
+                limit(row,"handlerToSingleObservationUpperBoundMs",650,"$index.singleObservation",true)
+            }
+        }
+        if(settlements==0) unknown.put("singleObservation")
+        var seeks=0
+        var audio=0
+        for (i in 0 until actions.length()) {
+            val action=actions.optJSONObject(i) ?: continue
+            val name=action.optString("action")
+            if (!name.startsWith("A4_") || name.startsWith("A4_RECOVER_")) continue
+            if (!action.isNull("seekTargetMs")) {
+                if (name!="A4_BACKWARD_SEEK") continue
+                seeks++
+                limit(action,"actionTotalMs",800,"$name.seekObservation",true)
+                gate("$name.seekReady",when(action.optString("actionReadinessVerdict")) {
+                    "PASS" -> true
+                    "FAIL" -> false
+                    else -> null
+                })
+                gate("$name.seekPosition",when(action.optString("seekCodecPositionEvidence")) {
+                    "CODEC_EVENT_POSITION_CONSISTENT_NOT_PRESENTATION" -> true
+                    "CODEC_EVENT_POSITION_OUTSIDE_WINDOW" -> false
+                    else -> null
+                })
+                continue
+            }
+            audio++
+            gate("$name.audio",when(action.optJSONObject("programmeAudioContinuity")?.optString("result")) {
+                "NO_AUDIO_DISRUPTION_EVENT_OBSERVED" -> true
+                "AUDIO_DISRUPTION_EVENT_OBSERVED" -> false
+                else -> null
+            })
+            limit(action,"audioUnderrunDelta",0,"$name.underruns")
+        }
+        if(seeks==0) unknown.put("seekObservation")
+        if(audio==0) unknown.put("audio")
+        return JSONObject().put("missed",missed).put("unknown",unknown)
+            .put("physicalAcceptance","UNVERIFIED").put("status",when {
+                missed.length()>0 -> "MISSED"
+                unknown.length()>0 -> "INCOMPLETE"
+                else -> "WITHIN_OBSERVED_LIMITS"
+            })
+    }
+
     fun summary(rows:JSONArray, planned:Int):String {
         val within=(0 until rows.length()).count { rows.optJSONObject(it)?.optString("verdict")=="WITHIN_INTERNAL_LIMIT" }
         val slow=(0 until rows.length()).count { rows.optJSONObject(it)?.optString("verdict")=="SLOW" }

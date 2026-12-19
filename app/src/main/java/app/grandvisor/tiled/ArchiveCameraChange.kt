@@ -182,6 +182,16 @@ internal object ArchiveCameraChange {
             (clock.programmeBufferMs ?: 0L)>=20_000L) && clock.upcomingCameraChange &&
             clock.advancing && (clock.programmeBufferMs ?: 0L)>=12_000L && clock.recentReadMs in 0..1500L)
 
+    // This changes only which group to fetch. The queue lead and the
+    // independent media/clock checks at publication remain mandatory.
+    fun probeRunwayMs(sources: Int, clock: ArchiveStartupClock): Long {
+        if (!shortStartupProbe(sources,clock)) return MIN_ADAPTIVE_PREPARATION_MS
+        if (!clock.advancing || !clock.upcomingCameraChange ||
+            (clock.programmeBufferMs ?: 0L) < 12_000L || clock.recentReadMs !in 1..850L) return 1500L
+        val margin = if (sources <= 3) 250L else 500L
+        return (clock.recentReadMs + margin).coerceIn(500L,1500L)
+    }
+
     const val MAX_PREPARATIONS = 2
     private const val MIN_ADAPTIVE_PREPARATION_MS = 3_000L
     private const val MAX_LOOKAHEAD_PREPARATION_MS = 10_000L
@@ -258,6 +268,7 @@ internal object ArchiveCameraChange {
         startupMediaPreparation: Boolean = false,
         inputsReady: (Int) -> Boolean = { false },
         shortPairProbe: Boolean = false,
+        probeMs: Long = if (shortPairProbe) 1500L else MIN_ADAPTIVE_PREPARATION_MS,
         coldCutTooClose: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         laterCutQueued: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         lastQueuedCutUs: (ArchiveVideoSplice.Spec<T>) -> Long? = { null },
@@ -283,7 +294,7 @@ internal object ArchiveCameraChange {
         if (startupMediaPreparation && target.adaptive && positionMs != null &&
             (if (target.internalCut) coldCutTooClose(target) else
                 timeToBoundaryMs(target, positionMs(), speed) - QUEUE_LEAD_MS <
-                    startupRunwayMs(target, speed, if (shortPairProbe) 1_500L else MIN_ADAPTIVE_PREPARATION_MS) &&
+                    startupRunwayMs(target, speed, probeMs) &&
                     !laterCutQueued(target)) && !inputsReady(target.group)) {
             laterBoundary(target)?.let { later ->
                 target = later

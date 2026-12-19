@@ -6,6 +6,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanA401Test {
+    @Test fun fastMotionAloneCannotPassContinuityOrRetirement() {
+        val row=JSONObject().put("verdict","WITHIN_INTERNAL_LIMIT").put("operation","REMOVE")
+            .put("handlerToMatchingLayoutMs",101).put("handlerToFeedbackSubmissionMs",100)
+            .put("longestObservedEglGapWithinInteractionMs",105).put("retirementCheck","SETTLE")
+            .put("handlerToSingleObservationUpperBoundMs",650)
+        val seek=JSONObject().put("action","A4_BACKWARD_SEEK")
+            .put("seekCodecPositionEvidence","CODEC_EVENT_POSITION_CONSISTENT_NOT_PRESENTATION").put("seekTargetMs",0)
+            .put("actionReadinessVerdict","PASS").put("actionTotalMs",800)
+        val actions=JSONArray().put(seek)
+        val rapid=JSONArray()
+        repeat(4) { rapid.put(JSONObject().put("motionEvidence","MATCHED_MOTION").put("motionMs",90)) }
+        fun audit()=PlanA401.audit(JSONArray().put(row),1,actions,true,"SETTLED",rapid)
+        assertEquals(4,audit().getJSONArray("missed").length())
+        row.put("handlerToMatchingLayoutMs",100).put("longestObservedEglGapWithinInteractionMs",100)
+            .put("handlerToSingleObservationUpperBoundMs",649)
+        seek.put("actionTotalMs",799)
+        assertEquals("INCOMPLETE",audit().getString("status"))
+        val edit=JSONObject().put("action","A4_REMOVE").put("audioUnderrunDelta",0)
+            .put("programmeAudioContinuity",JSONObject().put("result","NO_AUDIO_DISRUPTION_EVENT_OBSERVED"))
+        actions.put(edit)
+        assertEquals("WITHIN_OBSERVED_LIMITS",audit().getString("status"))
+        assertEquals("UNVERIFIED",audit().getString("physicalAcceptance"))
+        rapid.getJSONObject(1).put("motionEvidence","PENDING_AT_NEXT_TAP")
+        assertEquals("INCOMPLETE",audit().getString("status"))
+        edit.put("audioUnderrunDelta",1)
+        assertEquals("MISSED",audit().getString("status"))
+    }
+
     @Test fun rapidMotionNeedsTheExactEditAndTwoFrameProof() {
         val event=JSONObject().put("traceId",2)
         val trace=JSONObject().put("id",1).put("firstMovingRequestedAtlasEglMs",42.5)

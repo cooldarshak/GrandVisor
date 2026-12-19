@@ -7,8 +7,7 @@ internal object RetainedArchiveProjection {
     // Leave four seconds of buffered programme for graph retirement.
     const val UNDO_MS = 8_000L
     fun retirementDeadline(now:Long,deadline:Long?,visible:Int):Long? =
-        if (visible==1 && deadline!=null && now in 0..Long.MAX_VALUE-80L)
-            minOf(deadline,now+80L) else deadline
+        if (visible == 1 && deadline != null && now >= 0L) minOf(deadline,now) else deadline
     fun undoDeadline(nowMs: Long, priorDeadline: Long?, bufferedMs: Long, speed: Float,
                      thermal: Int, sources: Int): Long? {
         if (speed != 1f || thermal !in 0..2 || sources !in 2..8 || nowMs < 0) return null

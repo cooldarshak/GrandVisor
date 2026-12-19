@@ -268,6 +268,26 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     met = sum(row.get("verdict") == "WITHIN_INTERNAL_LIMIT" for row in rows)
     print(f"{len(unique)} runs, {len(rows)}/{planned} recorded, {met}/{planned} within app limits")
     print("Exploratory pooled timings. No physical presentation or release verdict.")
+    cohorts = {}
+    for row in rows:
+        before = row.get("priorChannelIds")
+        direction = f"{len(before) if isinstance(before, list) else '?'}->{row.get('targetFeeds', '?')}"
+        key = (row.get("operation") or "UNKNOWN", direction, row.get("activationEvidence") or "UNKNOWN",
+               row.get("inputKind") or "UNKNOWN", row.get("videoReadPath") or "UNKNOWN")
+        cohorts.setdefault(key, []).append(row)
+    for key, cohort in sorted(cohorts.items()):
+        good = sum(r.get("verdict") == "WITHIN_INTERNAL_LIMIT" for r in cohort)
+        failed = sum(bool(r.get("failureReason")) for r in cohort)
+        print("Cohort", *key, f"within={good}/{len(cohort)} failed={failed}",
+              stats(r.get("handlerToMovingLayoutSubmissionMs") for r in cohort))
+    for report in unique.values():
+        audit = report.get("switchAudit") or {}
+        print("Checks", report["run"], audit.get("status", "NOT_RECORDED"),
+              "missed", audit.get("missed", "unknown"), "unknown", audit.get("unknown", "unknown"))
+        arms = [arm for row in report["switches"] for arm in (row.get("switchTiming") or {}).get("arms", [])
+                if isinstance(arm.get("expectedWaitMs"), (int, float))]
+        print("Chosen boundaries beyond 500 ms at arm (all attempts)",
+              sum(arm["expectedWaitMs"] > 500 for arm in arms), "of", len(arms))
     for operation in ("ADD", "REPLACE", "READD", "REMOVE"):
         print(operation, stats(r.get("handlerToMovingLayoutSubmissionMs") for r in rows
                                if r.get("operation") == operation))
@@ -285,7 +305,7 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
         for phase in ("SEEK","RESTORE","RAPID","ACTION"):
             actions = [a for a in report.get("actions",[]) if ((a.get("resources") or {}).get("phase")
                        or ("RESTORE" if a.get("action","").startswith(("RESTORE_","A4_RECOVER_"))
-                           else "SEEK" if (a.get("seekTargetMs") or 0)>0 else None)) == phase]
+                           else "SEEK" if a.get("seekTargetMs") is not None else None)) == phase]
             if actions:
                 rx = [(a.get("resources") or {}).get("uidRxDelta") for a in actions]
                 print(report["run"],phase,stats(a.get("elapsedMs") for a in actions),

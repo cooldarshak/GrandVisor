@@ -129,6 +129,7 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                     return
                 }
                 refreshCuts(queue)
+                queue.firstOrNull()?.let { graph.localVideoSplice.observeQueueHead(active, it.chunkIndex, it.startTimeUs) }
                 val continuation = (queue.lastOrNull() as? ArchiveGopChunk)?.takeUnless { it.part.last }?.endTimeUs
                 val index = queue.lastOrNull()?.nextChunkIndex ?: graph.segmentAt(loadUs).toLong()
                 if (index in 0L until graph.segmentCount.toLong()) {

@@ -1923,12 +1923,23 @@ seg.m4s
         checkPickerMedia(false,true)
     }
 
-    @Test fun selectedPairUsesOneReceiptAndKeepsEachMediaIdentitySeparate() = runBlocking<Unit> {
+    @Test fun pickerEditsCoalesceAndPromotionWakesTheWaitingLane() = runBlocking<Unit> {
+        val progress = F1HlsFeedCapture.WarmProgress()
+        progress.selectionChanged()
+        progress.selectionChanged()
+        assertTrue(progress.awaitSelectionChange())
+        progress.promoted()
+        assertFalse(progress.awaitSelectionChange())
+        progress.selectionChanged()
+        assertFalse(progress.awaitSelectionChange())
+    }
+
+    @Test fun sevenSelectedOnboardsUsesOneReceiptAndKeepsEachMediaIdentitySeparate() = runBlocking<Unit> {
         val dir=System.getenv("GRANDVISOR_HEVC_TILE_FIXTURE_DIR")?.let(::File)
         assumeTrue("Tiled VOD fixtures are not configured",dir!=null)
-        val files=network(2,samplesPerFragment=50,annexBFile=File(dir!!,"source_vod_tiled_2x2.hevc"),
+        val files=network(7,samplesPerFragment=50,annexBFile=File(dir!!,"source_vod_tiled_2x2.hevc"),
             repeatIndependentGroups=2).files.toMutableMap()
-        val roots=List(2){"https://media.test/f$it/"}
+        val roots=List(7){"https://media.test/f$it/"}
         for (root in roots) files[root+"video.m3u8"]=files.getValue(root+"video.m3u8").decodeToString()
             .replace("#EXT-X-MAP:","#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXT-X-MAP:").encodeToByteArray()
         val net=Network(files,mapOf("Cache-Control" to listOf("max-age=30")))
@@ -1939,7 +1950,7 @@ seg.m4s
         try {
             val pdt=java.time.Instant.parse("2026-01-01T00:00:00Z").toEpochMilli()*1000L
             val upcoming=F1HlsFeedCapture.PickerMediaWindow(2000L,pdt+2000000L,2000000L)
-            for (feed in feeds(2)) {
+            for (feed in feeds(7)) {
                 val capture=F1HlsFeedCapture(net.factory,finiteReuse=warm,speculativeMetadata=true,metadataScope={network})
                 try { assertTrue(capture.warmMetadata(feed,100,128,upcoming){true}) }
                 finally { capture.reset() }
@@ -1953,7 +1964,7 @@ seg.m4s
                 assertArrayEquals(files.getValue(root+"s1.m4s"),foreground.fragment(key,networkScope=network))
                 assertNull(foreground.fragment(key,networkScope=network))
             }
-            assertEquals(2,receipt.consumedFragments())
+            assertEquals(7,receipt.consumedFragments())
         } finally { cache.clear() }
     }
 

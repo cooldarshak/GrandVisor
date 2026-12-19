@@ -14,8 +14,8 @@ class RetainedArchiveProjectionTest {
     }
 
     @Test fun onlySingleSurvivorsShortenTheBurstAndNeverExtendIt() {
-        assertEquals(1080L,RetainedArchiveProjection.retirementDeadline(1000,9000,1))
-        assertEquals(1030L,RetainedArchiveProjection.retirementDeadline(1000,1030,1))
+        assertEquals(1000L,RetainedArchiveProjection.retirementDeadline(1000,9000,1))
+        assertEquals(980L,RetainedArchiveProjection.retirementDeadline(1000,980,1))
         assertEquals(9000L,RetainedArchiveProjection.retirementDeadline(1000,9000,2))
         assertNull(RetainedArchiveProjection.retirementDeadline(1000,null,1))
     }

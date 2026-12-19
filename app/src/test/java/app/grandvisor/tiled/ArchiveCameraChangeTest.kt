@@ -27,6 +27,21 @@ class ArchiveCameraChangeTest {
         assertEquals(cuts.first(),arm.getJSONArray("queuedCutsUs").getLong(0))
     }
 
+    @Test fun measuredProbeOnlyAdvancesWithHealthyPlayback() = runBlocking<Unit> {
+        val clock = ArchiveStartupClock(0L,1f,true,true,programmeBufferMs=25000,recentReadMs=300)
+        assertEquals(550L,ArchiveCameraChange.probeRunwayMs(2,clock))
+        assertEquals(800L,ArchiveCameraChange.probeRunwayMs(8,clock))
+        assertEquals(1500L,ArchiveCameraChange.probeRunwayMs(2,clock.copy(recentReadMs=0)))
+        assertEquals(3000L,ArchiveCameraChange.probeRunwayMs(8,clock.copy(programmeBufferMs=9000)))
+        val source=Any()
+        val early=ArchiveVideoSplice.Spec(source,1,1_200_000,7_200_000,setOf(0),adaptive=true)
+        val later=early.copy(group=2,startUs=7_200_000,endUs=13_200_000)
+        val chosen=ArchiveCameraChange.prepare(next={ if(it<=1)early else later },speed=1f,current={},
+            load={true},positionMs={0L},startupMediaPreparation=true,
+            probeMs=ArchiveCameraChange.probeRunwayMs(2,clock),report={_,_,_->})
+        assertEquals(early,chosen)
+    }
+
     @Test fun manualThreeFeedProbeKeeps459WithRealRunwayAndRechecksLateCompletion() = runBlocking<Unit> {
         val clock=ArchiveStartupClock(2640382L+545L,1f,true,true,programmeBufferMs=25967)
         assertFalse(ArchiveCameraChange.shortStartupProbe(3,clock.copy(programmeBufferMs=5000)))

@@ -2210,7 +2210,9 @@ internal object PlanRProductionBenchmark {
                 }
             }
             if(a401){
-                val summary=PlanA401.summary(switches,plannedSwitches)
+                val gates=PlanA401.audit(switches,plannedSwitches,actions,restored,report.optString("rapidCameraStatus"),report.optJSONArray("rapidCameraEdits"))
+                report.put("switchAudit",gates)
+                val summary=PlanA401.summary(switches,plannedSwitches)+" · checks "+gates.getString("status")
                 report.put("switches",switches).put("plannedSwitches",plannedSwitches)
                     .put("attemptedSwitches",switches.length()).put("unattemptedSwitches",plannedSwitches-switches.length())
                     .put("timingSummary",summary).put("physicalAcceptance","UNVERIFIED")
@@ -2628,6 +2630,12 @@ internal object PlanRProductionBenchmark {
                 val started=SystemClock.elapsedRealtime()
                 var failed:StageTimeout?=null
                 var ready=false
+                var firstSingleNs:Long?=null
+                fun observeSingle():Boolean {
+                    if (!app.a401SingleReady()) return false
+                    if (firstSingleNs==null) firstSingleNs=System.nanoTime()
+                    return true
+                }
                 try {
                     if(tileRemoval){
                         action(name){
@@ -2646,7 +2654,7 @@ internal object PlanRProductionBenchmark {
                             if(step.dwellMs>0) delay((step.dwellMs-(SystemClock.elapsedRealtime()-started)).coerceAtLeast(0L))
                             else await("Return to single did not settle"){
                                 if(app.playbackActionErrorRevision!=failure)throw StageTimeout("Camera retirement failed")
-                                app.a401SingleReady()
+                                observeSingle()
                             }
                             guard()
                             if(app.playbackActionErrorRevision!=failure)throw StageTimeout("Tile removal interrupted")
@@ -2660,7 +2668,7 @@ internal object PlanRProductionBenchmark {
                     if(index==steps.lastIndex && chosen.size==1) {
                         await("Final single feed did not settle") {
                             if(app.playbackActionErrorRevision!=revision)throw StageTimeout("Final camera retirement failed")
-                            app.a401SingleReady()
+                            observeSingle()
                         }
                     }
                     ready=true
@@ -2691,8 +2699,10 @@ internal object PlanRProductionBenchmark {
                             labels.forEach { sizes.put(it,app.actualSourceRendition(it)?.second ?: JSONObject.NULL) }
                         })
                     if(chosen.size==1 && row.has("handlerNs")){
-                        val elapsed=(System.nanoTime()-row.getLong("handlerNs"))/1e6
-                        val single=ready && app.a401SingleReady()
+                        val single=ready && observeSingle()
+                        // Trace collection can wait four seconds after retirement.
+                        // Retain the first confirmed observation, never the end of logging.
+                        val elapsed=((firstSingleNs ?: System.nanoTime())-row.getLong("handlerNs"))/1e6
                         row.put("retirementCheck",if(index==steps.lastIndex || tileRemoval && step.dwellMs==0L)
                             "SETTLE" else "INTERMEDIATE")
                             .put("singleSourceObserved",single)
@@ -2737,6 +2747,11 @@ internal object PlanRProductionBenchmark {
                 }
             }
             else report.put("rapidCameraStatus","INSUFFICIENT_ONBOARDS")
+            // Exercise the published mapping after the timed edits. Runway
+            // setup and restoration are different operations and stay separate.
+            val currentMs=app.benchmarkPlaybackOwner?.playerOrNull?.currentPosition
+            if (currentMs != null && currentMs >= 10_000L && app.a401SingleReady())
+                seek(currentMs-10_000L,"A4_BACKWARD_SEEK")
         }
 
         private suspend fun runRapidCameraEdits(six:List<Channel>) {

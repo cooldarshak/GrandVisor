@@ -999,7 +999,7 @@ internal class HevcArchiveVodSession(
                 target, currentClock.positionMs, clock.speed, currentClock.queuedCutsUs) },
             // Only the initial estimate changes. Live clock and dual IDR
             // verification still decide whether a prepared group may arm.
-            shortPairProbe = ArchiveCameraChange.shortStartupProbe(sourceInputs.size,clock),
+            probeMs = ArchiveCameraChange.probeRunwayMs(sourceInputs.size,clock),
             programmeReserveMs = { currentClock.programmeBufferMs ?: -1L },
             lastQueuedCutUs = { target -> currentClock.queuedCutsUs
                 .filter { it > target.startUs && it < target.endUs }.maxOrNull() },

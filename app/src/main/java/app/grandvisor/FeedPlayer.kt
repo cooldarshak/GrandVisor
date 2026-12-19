@@ -1812,6 +1812,18 @@ class FeedPlayer(
 
     internal fun seekArchiveSplice(session: HevcArchiveVodSession, positionMs: Long, programme: String) {
         check(ownsArchiveSeekProgramme(programme))
+        val root = archiveVodSession
+        if (root != null && root !== session && archiveSceneSession === session &&
+            session.adaptiveVideoEligible && player.playbackState == Player.STATE_READY &&
+            player.playerError == null && positionMs in 0L..(Long.MAX_VALUE / 1000L) &&
+            root.localVideoSplice.rebaseForSeek(session, positionMs * 1000L)) {
+            root.queuedCutsUs = emptyList()
+            session.prioritizeSeek(positionMs)
+            sceneCodecCorrelation.atlasFence.clearFrames()
+            seekFromControls(positionMs)
+            android.util.Log.i("PitwallPlayback", "CAMERA_SEEK_REUSE targetMs=$positionMs")
+            return
+        }
         // A backwards splice rebuild bypasses the ordinary seek dispatch.
         // Start the exact video group while Media3 rebuilds the timeline.
         if (archiveSceneSession === session) session.primeCommittedSeek(positionMs)
@@ -2460,10 +2472,11 @@ class FeedPlayer(
         if (previous != next) player.trackSelectionParameters = next
     }
 
-    internal fun selectArchiveAudio(label: String): Boolean {
+    internal fun selectArchiveAudio(label: String, inPlaceOnly: Boolean = false): Boolean {
         val session = archiveSceneSession ?: return false
         val audio = session.audioUris[label] ?: return false
         if (session.programmePending(label)) return false
+        if (inPlaceOnly && captionsSelected && label !in archiveCaptionChildren) return false
         val captionReady = label !in session.trackOffersSnapshot().captions || label in archiveCaptionChildren
         // Cast handback and repeated selection must not rebuild the same video
         // source, reset its decoder, lose the current CC choice or restart audio.
@@ -2479,6 +2492,7 @@ class FeedPlayer(
             }
             archiveSelectedAudioUri = prior
         }
+        if (inPlaceOnly) return false
         // A muxed, unverified or unsupported audio rendition must remain
         // selectable through the original native-audio handoff. Never pretend
         // its timeline or track group is verified.

@@ -122,6 +122,19 @@ class A401SwitchTimingTest(unittest.TestCase):
                                    dict(role="VIDEO", completed=True, source="CACHE"),
                                    dict(role="VIDEO", completed=False, upstreamToFirstByteMs=300)]))])
 
+    def test_cohorts_keep_failed_edits_and_split_directions(self):
+        base = self.report["switches"][0]
+        base.update(priorChannelIds=[1], activationEvidence="COLD_VIDEO_READ")
+        self.report["switches"].extend([dict(base, failureReason="timeout", verdict="UNVERIFIED",
+                                            handlerToMovingLayoutSubmissionMs=None), dict(base, targetFeeds=8)])
+        self.report.update(plannedSwitches=3, switchAudit=dict(status="MISSED", missed=["1.motion"]))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            analyze([self.report])
+        self.assertIn("ADD 1->2 COLD_VIDEO_READ UNKNOWN UNKNOWN within=0/2 failed=1 n=1", out.getvalue())
+        self.assertIn("ADD 1->8 COLD_VIDEO_READ", out.getvalue())
+        self.assertIn("Checks 1 MISSED", out.getvalue())
+
     def test_exact_cut_at_lead_is_too_late(self):
         self.assertEqual(351,next_cut_ms(1569,1920,350))
         self.assertEqual(2270,next_cut_ms(1570,1920,350))

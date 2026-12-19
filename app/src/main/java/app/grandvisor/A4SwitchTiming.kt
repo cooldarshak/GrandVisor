@@ -12,7 +12,11 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     private val arms = ArrayList<JSONObject>()
     private var dropped = 0
     private var preparedBeforeApply:Boolean?=null
-    @Synchronized fun pickerPrepared(value:Boolean) { preparedBeforeApply=value }
+    private var preparedFragments:Int?=null
+    @Synchronized fun pickerPrepared(value:Boolean, count:Int?=null) {
+        preparedBeforeApply=value
+        preparedFragments=count
+    }
     private var atIntent: JSONObject? = null
     private var retention: JSONObject? = null
 
@@ -81,8 +85,15 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
             .put("atMs",elapsedMs()).put("positionMs",positionMs)
             .put("queuedCutCount",queued.size)
             .put("queuedCutsUs",JSONArray(queued.asSequence().filter { it/1000.0>positionMs }.take(24).toList()))
-        if (speed.isFinite() && speed > 0 && positionMs >= 0)
-            item.put("expectedWaitMs",(cutUs / 1000.0 - positionMs).coerceAtLeast(0.0) / speed)
+        if (speed.isFinite() && speed > 0 && positionMs >= 0) {
+            val wait=(cutUs / 1000.0 - positionMs).coerceAtLeast(0.0) / speed
+            item.put("expectedWaitMs",wait).put("armedBoundaryBeyond500ms",wait>500.0)
+            // Earlier queued cuts are hints only. They might not be IDRs
+            // in the incoming media or might already have reached the codec.
+            val lead=app.grandvisor.tiled.ArchiveCameraChange.queueLeadUs(speed)
+            val earlier=queued.filter { it < cutUs && (it-lead)/1000.0 > positionMs }
+            item.put("earlierQueuedCandidates",earlier.size).put("firstEarlierQueuedUs",earlier.minOrNull())
+        }
         add(arms,2,item)
     }
 
@@ -92,6 +103,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
 
     @Synchronized fun snapshot() = JSONObject()
         .put("scope","FROM_INTENT_MS_PARALLEL_READS_CLIENT_OBSERVED")
+        .put("pickerFragmentsStoredBeforeApply",preparedFragments)
         .put("pickerFragmentBeforeApply",preparedBeforeApply).put("atIntent",atIntent).put("retention",retention)
         .put("reads",JSONArray(reads)).put("groups",JSONArray(groups)).put("arms",JSONArray(arms))
         .put("dropped",dropped)

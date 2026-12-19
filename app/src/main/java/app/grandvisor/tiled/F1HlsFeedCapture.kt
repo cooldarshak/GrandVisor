@@ -145,6 +145,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                  val queueBoundaryMs: Long = positionMs)
 
     class WarmProgress {
+        private val edits = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+        fun selectionChanged() { edits.trySend(Unit) }
+        fun promoted() { edits.close() }
+        suspend fun awaitSelectionChange() = edits.receiveCatching().isSuccess
         @Volatile var offerMatched = false
             private set
         private val metadata = kotlinx.coroutines.CompletableDeferred<Boolean>()

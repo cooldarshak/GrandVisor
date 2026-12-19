@@ -2842,6 +2842,18 @@ class AppState(
     internal fun isInstalledClearSceneOwner(host: FeedPlayer, atlas: app.grandvisor.scene.InstalledAtlasDescriptor): Boolean =
         !protectedRollingSceneActive && singleDecoderScenePlayer === host && host.installedArchiveAtlas === atlas
 
+    private fun transferAttachedProgramme(owner: FeedPlayer, successor: Tile): Boolean {
+        if (successor !in tiles || owner !== singleDecoderScenePlayer ||
+            archiveAudioSelectionJob?.isActive == true || pendingArchiveAudioIntent != null ||
+            bakedCastSession != null || castingActive || castBusy || castPlaybackHandedOff ||
+            !owner.selectArchiveAudio(successor.feed.sourceStream.profileLabel, inPlaceOnly = true)) return false
+        applyComposedProgramme(tiles,successor,owner,!mutedAll,
+            select = { source,selected -> source.audible=selected },
+            feed = { it.feed }, setAudible = { feed,enabled -> feed.setAudible(enabled) })
+        applyCaptionPreference()
+        return true
+    }
+
     private class RemovalPreview(val atlas: app.grandvisor.scene.InstalledAtlasDescriptor, val survivor: Tile)
     private var removalPreview by mutableStateOf<RemovalPreview?>(null)
 
@@ -4895,6 +4907,7 @@ class AppState(
             pickerMetadataHeight(sheet, existing.label),
             existing.positionMs,castFramePositionMs) &&
             existing.outcome.get() in setOf(PickerWarmOutcome.PENDING, PickerWarmOutcome.STORED)) {
+            existing.progress.selectionChanged()
             if(DiagnosticLogs.recording)android.util.Log.i("PitwallPlanT",
                 "PICKER_WARM epoch=${existing.epoch} result=EXACT_EXISTING_ATTEMPT scheduledFeeds=${existing.feedCount} currentFeeds=${pickedCount(sheet)}")
             return
@@ -4914,7 +4927,7 @@ class AppState(
                 castingActive || castPlaybackHandedOff || decoderMode != DecoderMode.SINGLE -> "ROUTE"
             !playing || tiles.isEmpty() || tiles.any { it.contentId != sheet.contentId } -> "PLAYBACK_CONTEXT"
             planRPreparationActive || benchmarkSeekPending -> "FOREGROUND_PREPARING"
-            pickerWarmupAttempts >= 2 -> "PICKER_BUDGET"
+            pickerWarmupAttempts >= 8 -> "PICKER_BUDGET"
             else -> null
         }
         if (decline != null) return result(decline)
@@ -4970,7 +4983,7 @@ class AppState(
                     app.grandvisor.tiled.NativeStitchingDeviceBudget.observePressure(headroom)) return@withLock result("MEMORY_PRESSURE")
                 if (playbackThermalStatus !in 0..2 || thermal >= 4) return@withLock result("THERMAL")
                 val memory = app.grandvisor.tiled.SpeculativeMemoryAdmission.process.tryReserve(
-                    2L*PickerWarmSelectionPolicy.videoLimit(if(upcoming==null) 0 else height),
+                    2L*PickerWarmSelectionPolicy.videoLimit(if(upcoming==null) 0 else maxOf(height,1080)),
                     app.grandvisor.tiled.SpeculativeMemoryAdmission.limit(headroom)) ?: return@withLock result("RESERVATION_DENIED")
                 memory.use {
                     val start = android.os.SystemClock.elapsedRealtime()
@@ -4993,34 +5006,50 @@ class AppState(
                         if (warmed==true && progress.published && upcoming!=null && remaining>=500L && currentOffer()) {
                             try {
                                 kotlinx.coroutines.withTimeoutOrNull(remaining) {
-                                    val extra=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-                                        if (picker!==sheet || pickerWarmupEpoch.get()!=epoch || pickerWarmupAttempts>=2 ||
-                                            sessions[sheet.contentId]!==offer || owner!==benchmarkPlaybackOwner ||
-                                            owner.buffering || owner.player.totalBufferedDuration<12_000L ||
-                                            MediaOriginRecovery.programmeReads.get()>1 || thermal>=4 || playbackThermalStatus !in 0..2 ||
-                                            candidate !in sheet.selected || pickerMetadataHeight(sheet,stream.profileLabel)!=height ||
-                                            owner.archiveVideoGraph?.nextPickerMediaWindow(owner.player.currentPosition,
-                                                owner.player.playbackParameters.speed)?.programmeStartUs!=upcoming.programmeStartUs)
-                                            return@withContext null
-                                        val other=sheet.selected.lastOrNull { it!=candidate } ?: return@withContext null
-                                        val next=offer.channelStream(other,sheet.contentId)
-                                        if (next.licenseUrl!=null && next.authorizedHlsCandidateUrl==null ||
-                                            next.profileLabel in owner.archiveSceneSession?.sourceLabels.orEmpty()) return@withContext null
-                                        val uri=next.authorizedHlsCandidateUrl ?: next.url
-                                        val size=pickerMetadataHeight(sheet,next.profileLabel)
-                                        if (Uri.parse(uri).scheme!="https" || ManifestProtocol.fromUrl(uri)!=ManifestProtocol.HLS ||
-                                            PickerWarmSelectionPolicy.videoLimit(size)>PickerWarmSelectionPolicy.videoLimit(height))
-                                            return@withContext null
-                                        pickerWarmupAttempts++
-                                        other to F1DashFeedCapture.Feed(next.profileLabel,uri,size)
-                                    } ?: return@withTimeoutOrNull
-                                    val second=app.grandvisor.tiled.F1HlsFeedCapture(factory,finiteReuse=warmScope,speculativeMetadata=true)
-                                    try {
-                                        val used=second.warmMetadata(extra.second,position,checkNotNull(extra.second.preferredHeight),upcoming) {
-                                            currentOffer() && extra.first in sheet.selected && candidate in sheet.selected
+                                    val visited = mutableSetOf(candidate)
+                                    while (currentOffer() && pickerWarmupEpoch.get() == epoch) {
+                                        var extra: Pair<Channel,F1DashFeedCapture.Feed>? = null
+                                        val eligible = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                                            if (picker!==sheet || pickerWarmupEpoch.get()!=epoch || pickerWarmupAttempts>=8 ||
+                                                sessions[sheet.contentId]!==offer || owner!==benchmarkPlaybackOwner ||
+                                                owner.buffering || owner.player.totalBufferedDuration<12_000L ||
+                                                MediaOriginRecovery.programmeReads.get()>1 || thermal>=4 || playbackThermalStatus !in 0..2 ||
+                                                candidate !in sheet.selected || pickerMetadataHeight(sheet,stream.profileLabel)!=height ||
+                                                owner.archiveVideoGraph?.nextPickerMediaWindow(owner.player.currentPosition,
+                                                    owner.player.playbackParameters.speed)?.programmeStartUs!=upcoming.programmeStartUs)
+                                                return@withContext false
+                                            for (other in sheet.selected.asReversed()) {
+                                                if (!visited.add(other)) continue
+                                                val next = runCatching { offer.channelStream(other,sheet.contentId) }.getOrNull() ?: continue
+                                                if (next.licenseUrl != null && next.authorizedHlsCandidateUrl == null ||
+                                                    next.profileLabel in owner.archiveSceneSession?.sourceLabels.orEmpty()) continue
+                                                val uri = next.authorizedHlsCandidateUrl ?: next.url
+                                                if (Uri.parse(uri).scheme != "https" || ManifestProtocol.fromUrl(uri) != ManifestProtocol.HLS) continue
+                                                val size = pickerMetadataHeight(sheet,next.profileLabel)
+                                                pickerWarmupAttempts++
+                                                extra = other to F1DashFeedCapture.Feed(next.profileLabel,uri,size)
+                                                break
+                                            }
+                                            true
                                         }
-                                        result("ADDITIONAL channelId=${extra.first.channelId} stored=$used")
-                                    } finally { second.reset() }
+                                        if (!eligible) break
+                                        val request = extra
+                                        if (request == null) {
+                                            if (!progress.awaitSelectionChange()) break
+                                            continue
+                                        }
+                                        val second = app.grandvisor.tiled.F1HlsFeedCapture(factory,finiteReuse=warmScope,speculativeMetadata=true)
+                                        try {
+                                            val used = second.warmMetadata(request.second,position,checkNotNull(request.second.preferredHeight),upcoming) {
+                                                currentOffer() && request.first in sheet.selected && candidate in sheet.selected
+                                            }
+                                            result("ADDITIONAL channelId=${request.first.channelId} stored=$used")
+                                        } catch (cancel: kotlinx.coroutines.CancellationException) {
+                                            throw cancel
+                                        } catch (error: Exception) {
+                                            result("ADDITIONAL_DECLINED type=${error.javaClass.simpleName}")
+                                        } finally { second.reset() }
+                                    }
                                 }
                             } catch (cancel:kotlinx.coroutines.CancellationException) { throw cancel }
                             catch (error:Exception) { result("ADDITIONAL_DECLINED type=${error.javaClass.simpleName}") }
@@ -5070,6 +5099,7 @@ class AppState(
         }
         retirePromotedPickerWarm()
         promotedPickerWarm=warm
+        warm.progress.promoted()
         promotedPickerEpoch.set(warm.epoch)
         pickerWarmupJob=null
         pickerMetadataWarm=null
@@ -5356,7 +5386,7 @@ class AppState(
         }
         if (directCandidate != null) directPickerPreload = null
         val warmEpoch = pickerWarmupEpoch.get()
-        val preparedBeforeApply = pickerMetadataWarm?.receipt?.hasPreparedFragment == true
+        val preparedBeforeApply = pickerMetadataWarm?.receipt?.preparedFragments() ?: 0
         val promoted = directCandidate==null && promotePickerMetadata(sheet)
         cancelPickerWarmup(keepPromoted=promoted)
         // Silent tiles are swapped first, so the audio stays on the main broadcast.
@@ -5365,7 +5395,7 @@ class AppState(
         val adds = sheet.selected.toList()
         val actionTrace = traceSelection(sheet.contentId, tiles.filter { it !in freed && it.contentId == sheet.contentId }.map { it.channel } + adds,
             "PICKER_APPLY warmEpoch=$warmEpoch", inputReceipt)
-        actionTrace?.switchTiming?.pickerPrepared(promoted && preparedBeforeApply)
+        actionTrace?.switchTiming?.pickerPrepared(promoted && preparedBeforeApply > 0, if (promoted) preparedBeforeApply else 0)
         // One offer owner and one final composition. launchOffer deliberately
         // cancels its previous job, so launching switchFeed for each selected
         // replacement silently discarded all but the last operation.
@@ -5409,10 +5439,10 @@ class AppState(
         if (exchange && (!adaptive || !pendingOffer || freed.size != 1 || additions.size != 1 ||
             freed.single().pinned || freed.single().id == bigTileId || pendingNamedLayout != null)) return null
         if ((freed.isEmpty() && additions.isEmpty()) || freed.distinct().size != freed.size ||
-            freed.any { it !in tiles || it.audible } || auth != AuthState.SIGNED_IN ||
+            freed.any { it !in tiles || it.audible && (!adaptive || exchange) } || auth != AuthState.SIGNED_IN ||
             protectedRollingSceneActive || isTclG09() && !reserved || isLive || browsing || inPip || arranging ||
             handPlaced || laptopActive || radioOpen || singleDecoderFailure != null || focusTileId != null || activeNamedLayoutId != null ||
-            layoutMode !in listOf(LayoutMode.GRID, LayoutMode.FEATURED) && !(reserved && layoutMode == LayoutMode.TV) ||
+            layoutMode !in listOf(LayoutMode.GRID, LayoutMode.FEATURED) && !((reserved || adaptive) && layoutMode == LayoutMode.TV) ||
             (!pendingOffer && (busy || selectionTransitions.pending != null)) ||
             planRPreparationActive || benchmarkSeekPending || settings.compactClearAtlasTrial) return null
         val host = protectedCompositionHost ?: return null
@@ -5422,6 +5452,7 @@ class AppState(
         val programme = tiles.singleOrNull { it.audible } ?: return null
         val retained = tiles.filter { it !in freed }
         val priorProjection = activeClearProjection(binding.atlas)
+        val transferProgramme = programme in freed
         val previouslyRemoved = priorProjection?.removed.orEmpty()
         // Re-show a hidden window only after receiving the same authorized offer
         // again. A new token, route, camera or licence follows normal preparation.
@@ -5481,10 +5512,14 @@ class AppState(
                     "accepted=${retention != null} visibleAfter=${requestedFeeds.size}")
             if (retention == null) return null
             // A single visible feed should release the hidden atlas promptly.
-            // Still allow a short burst and never extend a previous deadline.
+            // Start retirement on the next dispatch for a single survivor.
             RetainedArchiveProjection.retirementDeadline(now,retention.retireAtMs,requestedFeeds.size)
         } else null
 
+        // A selected onboard can own commentary while the broadcast owns
+        // the decoder. Only transfer to an already attached track, after all
+        // projection guards. Unsupported audio keeps the ordinary handoff.
+        if (transferProgramme && !transferAttachedProgramme(host.feed, host)) return null
         val transition = if (pendingOffer) null else
             selectionTransitions.begin(binding, BatchSelectionIntent(freed.map { it.id }, emptyList()))
         if (transition != null && !selectionTransitions.isPending(transition)) return emptyList()
@@ -5565,6 +5600,7 @@ class AppState(
         val atlas = owner.installedArchiveAtlas ?: return
         val graph = owner.archiveSceneSession ?: return
         cameraUndoJob = scope.launch {
+            kotlinx.coroutines.yield() // finish the visible layout transaction before starting retirement
             val pause = graph.deferOptionalForCameraChange(owner.player.totalBufferedDuration,
                 (deadline - android.os.SystemClock.elapsedRealtime()).coerceIn(1L,RetainedArchiveProjection.UNDO_MS))
             try {
@@ -5596,7 +5632,8 @@ class AppState(
                             android.os.SystemClock.elapsedRealtime()-scheduled<1000L) 32L else 250L)
                         continue
                     }
-                    if (activeClearProjection(atlas) === projection && host in tiles && host.audible &&
+                    if (activeClearProjection(atlas) === projection && host in tiles &&
+                        tiles.singleOrNull { it.audible }?.feed?.sourceStream?.profileLabel == owner.installedArchiveProgrammeLabel &&
                         host.feed === owner && !protectedRollingSceneActive && !isLive &&
                         decoderMode == DecoderMode.SINGLE) {
                         android.util.Log.i("PitwallPlayback","CAMERA_UNDO_RETIRE hidden=${projection.removed.size} " +
@@ -5800,6 +5837,7 @@ class AppState(
                 }
             }
             var previewOwner: RemovalPreview? = null
+            var previewProgramme: Tile? = null
             try {
                 // No new PLAY request. Stage the original authorized direct source without
                 // tracks while the current finite atlas still presents the retained camera.
@@ -5812,6 +5850,13 @@ class AppState(
                     val atlas = checkNotNull(host.installedArchiveAtlas)
                     val origin = host.windowStartMs()
                     val quality = qualityFor(directSurvivor)
+                    // When the removed host is also audible, an already attached
+                    // survivor track lets the existing atlas fill the screen now.
+                    val outgoing = plan.removals.singleOrNull { it.audible && it.feed === host }
+                    if (outgoing != null && !directSurvivor.audible && !fromStart &&
+                        replacementOffers.isEmpty() && host.archiveVideoGraph?.adaptiveVideoEligible == true &&
+                        host.installedArchiveProgrammeLabel == outgoing.feed.sourceStream.profileLabel &&
+                        transferAttachedProgramme(host, directSurvivor)) previewProgramme = outgoing
                     val preview = RemovalPreview(atlas, directSurvivor)
                     removalPreview = preview
                     previewOwner = preview
@@ -6008,6 +6053,10 @@ class AppState(
                 // player that was never transferred into the selection.
                 if (previewOwner != null && removalPreview === previewOwner) {
                     removalPreview = null
+                    previewProgramme?.let { prior ->
+                        if (prior in tiles && prior.feed.installedArchiveAtlas === previewOwner.atlas &&
+                            previewOwner.survivor.audible && currentSelection()) transferAttachedProgramme(prior.feed, prior)
+                    }
                     layoutRequest++
                 }
                 val installed=tiles.map { it.feed }.toSet()
@@ -14780,8 +14829,12 @@ class AppState(
         if (!planA22SelectionSettled || cameraUndoJob?.isActive == true ||
             cameraPublication != null || compositionHandoffOwner != null || !planRScenarioPlaybackReady(1)) return false
         val owner = benchmarkPlaybackOwner ?: return false
-        return owner.archiveVideoGraph?.adaptiveVideoEligible != true ||
-            (installedAtlasFor(owner)?.sourceLabels?.size ?: 0) == 1
+        if (owner.archiveVideoGraph == null) return !singleDecoderSceneActive && observedActiveVideoDecoders == 1
+        val installed = installedAtlasFor(owner) ?: return false
+        val survivor = tiles.singleOrNull() ?: return false
+        return observedActiveVideoDecoders == 1 && installed.encodedSlots == 1 &&
+            installed.sourceLabels.singleOrNull() == survivor.feed.sourceStream.profileLabel &&
+            owner.archiveSceneSession?.sourceLabels == installed.sourceLabels
     }
 
     internal val planA22SelectionSettled get()=!busy&&!planRPreparationActive&&!benchmarkSeekPending&&
@@ -14908,7 +14961,11 @@ class AppState(
                 else {
                     val atlas = checkNotNull(clearOwner.installedArchiveAtlas)
                     clearSceneBinding = checkNotNull(previous).copy(atlas = atlas)
-                    clearProjection = checkNotNull(projection).copy(generation = atlas.generation)
+                    val restoredProjection = checkNotNull(projection).copy(generation = atlas.generation)
+                    clearProjection = restoredProjection
+                    selected.singleOrNull { it.feed === clearOwner }?.let {
+                        scheduleCameraRetirement(it, restoredProjection)
+                    }
                     submittedClearScene = null
                     stableClearScene = null
                     selectionTransitions.publishInstalled(clearSceneBinding)

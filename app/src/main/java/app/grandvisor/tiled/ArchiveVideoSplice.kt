@@ -33,6 +33,28 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     // retain the previous factory or a partial open past a boundary claim.
     @Volatile private var adaptiveReader: Spec<T>? = null
 
+    // Only Media3's retained queue can prove that a backward seek cannot
+    // land on samples from an earlier layout. Never infer this from wall time.
+    private var cleanQueue: Spec<T>? = null
+
+    @Synchronized fun observeQueueHead(source: T, group: Long, startUs: Long) {
+        val current = published ?: return
+        if (retired || pending != null || source !== current.source || adaptiveReader !== current) return
+        cleanQueue = current.takeIf { it.adaptive && group > it.group && startUs >= it.endUs }
+    }
+
+    @Synchronized fun rebaseForSeek(source: T, targetUs: Long): Boolean {
+        val current = published ?: return false
+        if (retired || pending != null || current !== cleanQueue || adaptiveReader !== current ||
+            current.source !== source || targetUs < 0 || targetUs >= current.startUs) return false
+        val wholeTimeline = current.copy(group = 0, startUs = 0L, internalCut = false)
+        adaptiveReader = wholeTimeline
+        published = wholeTimeline
+        publishedSeekFloorUs = -1L
+        cleanQueue = null
+        return true
+    }
+
     fun allowsLoad() = !retired
 
     fun acceptsReader(graph: T?, source: T, group: Int? = null): Boolean {
@@ -141,6 +163,7 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     @Synchronized fun publish(source: T): Publication<T>? {
         val first = firstSubmission(source) ?: return null
         val old = published?.source
+        cleanQueue = null
         published = pending
         publishedSeekFloorUs = first
         resetPending()
@@ -172,6 +195,7 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     @Synchronized fun closeExcept(retained: T?): List<T> {
         retired = true
         val removed = listOfNotNull(published?.source, pending?.source).filter { it !== retained }
+        cleanQueue = null
         published = null
         adaptiveReader = null
         resetPending()
