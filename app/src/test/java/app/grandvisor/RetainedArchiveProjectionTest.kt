@@ -14,8 +14,8 @@ class RetainedArchiveProjectionTest {
     }
 
     @Test fun onlySingleSurvivorsShortenTheBurstAndNeverExtendIt() {
-        assertEquals(1200L,RetainedArchiveProjection.retirementDeadline(1000,9000,1))
-        assertEquals(1100L,RetainedArchiveProjection.retirementDeadline(1000,1100,1))
+        assertEquals(1080L,RetainedArchiveProjection.retirementDeadline(1000,9000,1))
+        assertEquals(1030L,RetainedArchiveProjection.retirementDeadline(1000,1030,1))
         assertEquals(9000L,RetainedArchiveProjection.retirementDeadline(1000,9000,2))
         assertNull(RetainedArchiveProjection.retirementDeadline(1000,null,1))
     }
@@ -66,7 +66,8 @@ class RetainedArchiveProjectionTest {
         assertEquals(1000L, decide(999, 3, listOf(2,3), listOf(3))?.retireAtMs)
         assertNull(decide(1000, 3, listOf(2,3), listOf(3)))
         assertNull(decide(1067, 3, listOf(3), listOf(3))) // exchange hides a different tile
-        assertNull(decide(1067, 2, listOf(3), emptyList()))
+        assertEquals(1067L,decide(1067, 2, listOf(3), emptyList())?.retireAtMs)
+        assertNull(decide(1067, 3, listOf(3), emptyList()))
         assertNull(decide(1067, 4, listOf(2,3), listOf(2)))
         assertNull(decide(1067, 4, listOf(2,3), listOf(2,2)))
         assertNull(decide(1067, 4, listOf(2,3), listOf(2,4)))

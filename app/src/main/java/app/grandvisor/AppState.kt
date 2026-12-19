@@ -5306,6 +5306,7 @@ class AppState(
         }
         if (directCandidate != null) directPickerPreload = null
         val warmEpoch = pickerWarmupEpoch.get()
+        val preparedBeforeApply = pickerMetadataWarm?.receipt?.hasPreparedFragment == true
         val promoted = directCandidate==null && promotePickerMetadata(sheet)
         cancelPickerWarmup(keepPromoted=promoted)
         // Silent tiles are swapped first, so the audio stays on the main broadcast.
@@ -5314,6 +5315,7 @@ class AppState(
         val adds = sheet.selected.toList()
         val actionTrace = traceSelection(sheet.contentId, tiles.filter { it !in freed && it.contentId == sheet.contentId }.map { it.channel } + adds,
             "PICKER_APPLY warmEpoch=$warmEpoch", inputReceipt)
+        actionTrace?.switchTiming?.pickerPrepared(promoted && preparedBeforeApply)
         // One offer owner and one final composition. launchOffer deliberately
         // cancels its previous job, so launching switchFeed for each selected
         // replacement silently discarded all but the last operation.
@@ -5682,6 +5684,14 @@ class AppState(
             if (!currentSelection()) return@taskWithJob
             if (single && !fromStart &&
                 !awaitCameraPublication(::currentSelection)) return@taskWithJob
+            // A tile closed during a handoff could not project against the old
+            // owner. Retry once on the now published binding before rebuilding.
+            if (single && allowClearProjection && adds.isEmpty() && !fromStart &&
+                replacementOffers.isEmpty() && currentSelection() &&
+                projectFiniteArchiveSelection(contentId,freed,pendingOffer=true)!=null) {
+                selectionTransitions.accept(transition)
+                return@taskWithJob
+            }
             // Keep the outgoing rolling atlas installed while the surviving
             // feeds are validated. No offer or licence may be substituted.
             if (single && !fromStart && adds.isEmpty() && replacementOffers.isEmpty() &&

@@ -45,7 +45,7 @@ def runtime_evidence(path):
                         continue
                     match = pattern.match(line)
                     if match and any(marker in line for marker in (
-                        "BufferQueueProducer:", "SCENE_CODEC_INPUT_DETACH ", "CAMERA_TRANSFER ",
+                        "BufferQueueProducer:", "SCENE_CODEC_INPUT_ATTACH ", "SCENE_CODEC_INPUT_DETACH ", "CAMERA_TRANSFER ",
                         "CAMERA_LOCAL_INDEX ", "ARCHIVE_VOD_FETCH_DETAIL ", "CAMERA_METADATA_PLAN ", "A2_MEDIA_REQUEST ",
                         "CAMERA_STORE_DECLINED ", "CAMERA_SOURCE_STORE ", "VIEWER_FIRST_COMMIT ",
                         "SINGLE_DECODER_SCENE ", "PitwallFrames: role=player ", "CAMERA_GOP_INDEX ",
@@ -65,6 +65,10 @@ def runtime_evidence(path):
             counts[f"groupsAt{budget//1048576}MiB"] += 1
             counts["sourceHits"] += int(fields.get("sourceCacheHits", "0"))
             counts["joinedReads"] += int(fields.get("sourceJoinedReads", "0"))
+            # Cumulative within an owner. Never sum recurring snapshots.
+            for name in ("residentBytes","promotedBytes","peakBytes","promotions","deferredGroups"):
+                if name in fields:
+                    counts["max_"+name] = max(counts["max_"+name], int(fields[name]))
         elif "CAMERA_STORE_DECLINED " in line:
             counts["storeDeclined_" + fields.get("reason", "unknown")] += 1
         elif "CAMERA_SOURCE_STORE " in line:
@@ -93,8 +97,8 @@ def runtime_evidence(path):
                 counts["ui_"+key] += int(fields.get(key,"0"))
             counts["ui_maxMs"] = max(counts["ui_maxMs"],int(fields.get("maxFrameMs","0")))
         elif "VIEWER_FIRST_COMMIT " in line:
-            for key in ("composeUs","commitUs"):
-                if key in fields:
+            for key in ("composeUs","commitUs","applyToDrawUs","drawToCommitUs"):
+                if key in fields and int(fields[key])>=0:
                     transfer_ms.setdefault("viewer_"+key[:-2],[]).append(int(fields[key])/1000)
         elif "SINGLE_DECODER_SCENE " in line:
             for key in ("surfaceTimestampRegressions","displayGaps45ms","callbackGaps45ms"):
@@ -102,8 +106,14 @@ def runtime_evidence(path):
             if "maxTimestampBackstepNs" in fields:
                 counts["maxTimestampBackstepNs"] = max(counts["maxTimestampBackstepNs"],
                                                        int(fields["maxTimestampBackstepNs"]))
-        elif "SCENE_CODEC_INPUT_DETACH " in line:
-            counts["surfaceDetach"] += 1
+        elif "SCENE_CODEC_INPUT_DETACH " in line or "SCENE_CODEC_INPUT_ATTACH " in line:
+            attach = "SCENE_CODEC_INPUT_ATTACH " in line
+            counts["surfaceAttach" if attach else "surfaceDetach"] += 1
+            if "staleTotal" in fields:
+                counts["maxStaleIngress"] = max(counts["maxStaleIngress"], int(fields["staleTotal"]))
+            for key in ("attachUs","detachUs"):
+                if key in fields:
+                    transfer_ms.setdefault("surface_"+key[:-2],[]).append(int(fields[key])/1000)
         elif "SCENE_CODEC_RELEASE " in line:
             counts["lateReleaseCallbacks"] += int(fields.get("callbacksAfterReleaseTime", "0"))
         elif "phase=REBUFFER " in line:
@@ -169,9 +179,31 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
         print(operation, stats(r.get("handlerToMovingLayoutSubmissionMs") for r in rows
                                if r.get("operation") == operation))
     singles = [r for r in rows if r.get("targetFeeds") == 1]
+    checked = [r for r in singles if r.get("singleObservedWithin650ms") is not None]
     print("Single-source observations within 650 ms", sum(
-        r.get("singleObservedWithin650ms") is True for r in singles), "of", len(singles))
+        r["singleObservedWithin650ms"] is True for r in checked), "of",len(checked),
+        "timed observations, unresolved",len(singles)-len(checked))
+    for report in unique.values():
+        if "rapidCameraStatus" in report:
+            print("Rapid camera edits", report["run"], report["rapidCameraStatus"],report.get("rapidCameraEdits",[]))
+        for key in ("javaUsedBytes","nativeAllocatedBytes"):
+            values = [r["memoryAfter"][key] for r in report["switches"] if key in (r.get("memoryAfter") or {})]
+            if values:
+                print(report["run"],key,"first/peak/last",values[0],max(values),values[-1])
+    for check in ("INTERMEDIATE","SETTLE"):
+        group = [r for r in singles if r.get("retirementCheck")==check]
+        if group:
+            print(check,"single source observed",sum(r.get("singleSourceObserved") is True for r in group),"of",len(group))
+    for evidence in sorted({r["activationEvidence"] for r in rows if r.get("activationEvidence")}):
+        print("Activation evidence",evidence,stats(r.get("handlerToMovingLayoutSubmissionMs") for r in rows
+              if r.get("activationEvidence")==evidence))
+    for path in sorted({r["videoReadPath"] for r in rows if r.get("videoReadPath")}):
+        print("Read path",path,stats(r.get("handlerToMovingLayoutSubmissionMs") for r in rows
+              if r.get("videoReadPath")==path and r.get("operation")!="REMOVE"))
     changes = [r for r in rows if r.get("cameraQueue")]
+    print("Submitted media lead at selection",stats(
+        r["cameraQueue"]["submittedPtsUs"]/1000-r["selectionPositionMs"] for r in changes
+        if isinstance(r.get("selectionPositionMs"),(float,int)) and isinstance(r["cameraQueue"].get("submittedPtsUs"),int)))
     print("Handler to arm", stats(r.get("handlerToArmMs") for r in changes))
     print("Arm to callback", stats(r.get("armToCodecCallbackMs") for r in changes))
     timing = [r["switchTiming"] for r in rows if r.get("switchTiming")]

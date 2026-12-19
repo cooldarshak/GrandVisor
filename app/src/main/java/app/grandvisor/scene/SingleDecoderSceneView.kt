@@ -156,6 +156,9 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
      * Clear the producer on Media3's application thread BEFORE GL disposes
      * the consumer when the output is replaced, destroyed or released.
      * DequeueTimeout=0 is nonblocking, not proof of a network stall. */
+    private var attachmentSerial=0L
+    private var attachedAtNs=0L
+    private val staleIngress=java.util.concurrent.atomic.AtomicLong()
     private var attachedCodecPlayer: ExoPlayer? = null
     private var attachedCodecSurface: Surface? = null
     @Volatile private var inputGeneration = -1L
@@ -178,7 +181,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         Log.i("GrandVisorSingleDecoder", "SCENE_CODEC_INPUT_DETACH " +
             "renderer=TextureView reason=$reason surfaceId=${System.identityHashCode(old)} " +
             "inputEpoch=$inputGeneration outputEpoch=${surfaceLifetime.generation()} " +
-            "owner=Media3 playerReleased=$playerReleased detachUs=$detachUs physicalQueueDepth=NOT_MEASURED")
+            "owner=Media3 playerReleased=$playerReleased detachUs=$detachUs playerId=${System.identityHashCode(owner)} serial=$attachmentSerial heldMs=${(detachStart-attachedAtNs)/1000000} staleTotal=${staleIngress.get()} physicalQueueDepth=NOT_MEASURED")
     }
 
     private fun attachDecoderInput(surface: Surface, epoch: Long) {
@@ -196,16 +199,19 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                 gl.post { guarded(epoch) { if (input === surface && !released) scheduleDisplayFrame() } }
             } == false) return
         codecCorrelation?.attach(surface)
+        val attachStart=System.nanoTime()
         try { owner.setVideoSurface(surface) } catch (failure: Throwable) {
             codecCorrelation?.atlasFence?.detach(surface)
             codecCorrelation?.detach(surface)
             throw failure
         }
+        attachedAtNs=System.nanoTime()
+        attachmentSerial++
         attachedCodecPlayer = owner
         attachedCodecSurface = surface
         Log.i("GrandVisorSingleDecoder", "SCENE_CODEC_INPUT_ATTACH " +
             "renderer=TextureView surfaceId=${System.identityHashCode(surface)} " +
-            "inputEpoch=$epoch owner=Media3")
+            "inputEpoch=$epoch owner=Media3 playerId=${System.identityHashCode(owner)} serial=$attachmentSerial attachUs=${(attachedAtNs-attachStart)/1000} staleTotal=${staleIngress.get()}")
     }
     var onDisplaySelected: (Int?) -> Unit = {}
     var onFailure: (String) -> Unit = {}
@@ -927,7 +933,10 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                     codecCorrelation?.onTextureLatched(input, event.timestampNs, event.latchedNs)
                     latestAsyncLatchNs = event.latchedNs
                 }
-            }, signal = { guarded(lifetime) {
+            }, signal = {
+                if (released || !surfaceLifetime.matches(lifetime) || decoderTexture !== frames)
+                    staleIngress.incrementAndGet()
+                guarded(lifetime) {
                 if (asyncInput === independent && decoderTexture === frames) {
                     drainAsyncStats()
                     hasFrame = true
@@ -947,6 +956,8 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
             } }, failure = { error -> guarded(lifetime) { throw error } })
         } else {
         val ingress = SceneDecoderIngress(gl) { count, firstNs, lastNs ->
+            if (released || !surfaceLifetime.matches(lifetime) || decoderTexture !== frames)
+                staleIngress.addAndGet(count.toLong())
             guarded(lifetime) {
                 if (decoderTexture === frames && !released) {
                     val callbackStarted = System.nanoTime()

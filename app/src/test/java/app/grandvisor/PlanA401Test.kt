@@ -6,6 +6,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanA401Test {
+    @Test fun manualBurstPreservesTheProgrammeAndReportsMixedReads() {
+        val channels=listOf(1033,1007,1016,1020,1005,1011).mapIndexed { i,id ->
+            if(i==0) Channel("F1 LIVE",id) else Channel("Driver",id,racingNumber=i)
+        }
+        assertNull(PlanA401.rapidOrder(42L,channels))
+        assertNull(PlanA401.rapidOrder(1000010453L,channels.dropLast(1)))
+        assertEquals(channels,PlanA401.rapidOrder(1000010453L,channels.take(1)+channels.drop(1).reversed()))
+        val slots=(0..5).toMutableSet()
+        for ((remove,interval) in PlanA401.rapidRemovals) {
+            assertTrue(slots.remove(remove))
+            assertTrue(interval>0 && 0 in slots)
+        }
+        assertEquals(setOf(0,4,5),slots)
+        val reads=JSONArray()
+        val timing=JSONObject().put("reads",reads)
+        assertEquals("UNKNOWN",PlanA401.sourcePath(timing,false))
+        reads.put(JSONObject().put("role","VIDEO").put("completed",true).put("requestId",1))
+        assertEquals("UPSTREAM",PlanA401.sourcePath(timing,false))
+        reads.put(JSONObject().put("role","VIDEO").put("completed",true).put("source","CACHE"))
+        assertEquals("MIXED",PlanA401.sourcePath(timing,false))
+        assertEquals("INSTALLED",PlanA401.sourcePath(timing,true))
+        assertEquals("UNKNOWN",PlanA401.sourcePath(timing.put("dropped",1),false))
+    }
+
     @Test fun failureKeepsOnlyRowsWithTheirOriginalStartingSelection() {
         val steps = PlanA401.ladder(8)+PlanA401.steps(8)
         val four = setOf(0,1,2,3)

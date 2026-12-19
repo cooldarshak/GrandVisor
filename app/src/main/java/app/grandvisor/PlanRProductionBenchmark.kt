@@ -1477,7 +1477,9 @@ internal object PlanRProductionBenchmark {
                 val total = report.optInt("totalRequestedPairs",a2Pairs.size)
                 val seconds = (SystemClock.elapsedRealtime()-run).coerceAtLeast(0L)/1_000L
                 "${seconds/60}m ${seconds%60}s · $sealed/$total pairs verified · Step ${actions.length()+1} · $name"
-            } else if(a401 && name.startsWith("A4_") && name!="A4_REPLAY_RUNWAY") "A4-01 · ${switches.length()+1}/$plannedSwitches · $name" else name
+            } else if(a401 && name.startsWith("A4_BURST_")) "A4-01 · Rapid edits · ${name.removePrefix("A4_BURST_")}"
+            else if(a401 && name.startsWith("A4_") && name!="A4_REPLAY_RUNWAY" && switches.length()<plannedSwitches)
+                "A4-01 · ${switches.length()+1}/$plannedSwitches · $name" else name
             val session = stageSession
             if (session != null) {
                 report.put("lastStage",name)
@@ -2192,7 +2194,12 @@ internal object PlanRProductionBenchmark {
                 if(result=="COMPLETE"){
                     val skipped=report.optJSONArray("skippedFeedCounts")
                     val scope=if(skipped!=null && skipped.length()>0) " · skipped feed counts $skipped" else ""
-                    result=if(restored) "EGL only · $summary$scope" else "PARTIAL: restoration incomplete"
+                    val rapid=when(report.optString("rapidCameraStatus")){
+                        "SETTLED" -> " · rapid edits settled"
+                        "INSUFFICIENT_ONBOARDS" -> " · rapid edits unavailable"
+                        else -> " · rapid edits incomplete"
+                    }
+                    result=if(restored) "EGL only · $summary$scope$rapid" else "PARTIAL: restoration incomplete"
                 }
             }
             report.put("result",result).put("restoredOriginalSelectionAndVisualMode",restored)
@@ -2547,6 +2554,12 @@ internal object PlanRProductionBenchmark {
                 capacity>=5 && app.durationMs>PlanA401.REPLAY_MS+120_000
             }
             val channels=if(capture==null) catalog else capture+catalog.filterNot { it in capture }
+            fun memorySample():JSONObject {
+                val vm=Runtime.getRuntime()
+                return JSONObject().put("elapsedMs",SystemClock.elapsedRealtime()-run)
+                    .put("javaUsedBytes",vm.totalMemory()-vm.freeMemory())
+                    .put("nativeAllocatedBytes",android.os.Debug.getNativeHeapAllocatedSize())
+            }
             val ladder=PlanA401.ladder(capacity)
             val steps=ladder+PlanA401.steps(capacity)
             plannedSwitches=steps.size
@@ -2642,7 +2655,7 @@ internal object PlanRProductionBenchmark {
                     val row=PlanA401.measure(step,previous,app.planVLatestSelectionTrace(),labels,
                         ready && app.tiles.map{it.channel}.toSet()==chosen.toSet(),tileRemoval)
                         .put("action",name).put("positionBeforeActionMs",position)
-                        .put("stepIndex",index).put("priorChannelIds",JSONArray(before.map { it.channelId }))
+                        .put("memoryAfter",memorySample()).put("stepIndex",index).put("priorChannelIds",JSONArray(before.map { it.channelId }))
                         .put("failureReason",failed?.message ?: JSONObject.NULL)
                         .put("bufferBeforeMs",bufferBefore ?: JSONObject.NULL)
                         .put("bufferAfterMs",app.benchmarkPlaybackOwner?.playerOrNull?.totalBufferedDuration ?: JSONObject.NULL)
@@ -2656,7 +2669,9 @@ internal object PlanRProductionBenchmark {
                     if(chosen.size==1 && row.has("handlerNs")){
                         val elapsed=(System.nanoTime()-row.getLong("handlerNs"))/1e6
                         val single=ready && app.a401SingleReady()
-                        row.put("singleSourceObserved",single)
+                        row.put("retirementCheck",if(index==steps.lastIndex || tileRemoval && step.dwellMs==0L)
+                            "SETTLE" else "INTERMEDIATE")
+                            .put("singleSourceObserved",single)
                             .put("handlerToSingleObservationUpperBoundMs",if(single)elapsed else JSONObject.NULL)
                             .put("singleObservedWithin650ms",if(single)elapsed<650 else JSONObject.NULL)
                     }
@@ -2688,6 +2703,72 @@ internal object PlanRProductionBenchmark {
                 }
             }
             firstFailure?.let { throw it }
+            if(capacity>=6) {
+                val captured=PlanA401.rapidOrder(contentId,catalog)
+                report.put("rapidCapturedOrder",captured!=null)
+                try {
+                    runRapidCameraEdits(captured ?: channels.take(6))
+                } finally {
+                    if(report.optString("rapidCameraStatus")=="STARTED") report.put("rapidCameraStatus","INCOMPLETE")
+                }
+            }
+            else report.put("rapidCameraStatus","INSUFFICIENT_ONBOARDS")
+        }
+
+        private suspend fun runRapidCameraEdits(six:List<Channel>) {
+            val edits=JSONArray()
+            report.put("rapidCameraEdits",edits).put("rapidCameraStatus","STARTED")
+            suspend fun picker(target:List<Channel>,name:String){
+                pickerAction=PlanVPickerComparison.Input(0,false)
+                try { select(target,name) } finally { pickerAction=null }
+            }
+            report.put("rapidChannelIds",JSONArray(six.map { it.channelId }))
+            picker(six.take(4),"A4_BURST_BASE")
+            action("A4_BURST_4_6_5_4_3"){
+                val revision=app.playbackActionErrorRevision
+                fun healthy(){
+                    if(app.playbackActionErrorRevision!=revision)throw StageTimeout("Rapid camera change failed")
+                }
+                report.put("rapidPositionMs",app.castFramePositionMs)
+                var tap=SystemClock.elapsedRealtime()
+                alternateSelection=six.toSet()
+                if(!app.planVScenarioPickerSelect(checkNotNull(contentId),six,0,false))
+                    throw StageTimeout("Rapid addition refused")
+                var event=JSONObject().put("feeds",6).put("traceId",app.latestSelectionId)
+                edits.put(event)
+                for ((slot,interval) in PlanA401.rapidRemovals){
+                    await("Rapid selection did not publish",15_000L){
+                        healthy()
+                        app.tiles.map{it.channel}.toSet()==alternateSelection
+                    }
+                    expected=checkNotNull(alternateSelection)
+                    alternateSelection=null
+                    event.put("tilesObservedMs",SystemClock.elapsedRealtime()-tap)
+                    delay((interval-(SystemClock.elapsedRealtime()-tap)).coerceAtLeast(0L))
+                    guard()
+                    healthy()
+                    val tile=app.tiles.single{it.channel==six[slot] && !it.audible}
+                    alternateSelection=expected-tile.channel
+                    val now=SystemClock.elapsedRealtime()
+                    event.put("nextTapTargetMs",interval).put("nextTapActualMs",now-tap)
+                        .put("settledBeforeNextTap",app.planA22SelectionSettled)
+                    tap=now
+                    app.benchmarkRemoveTile(tile)
+                    event=JSONObject().put("feeds",expected.size-1).put("traceId",app.latestSelectionId)
+                    edits.put(event)
+                }
+                await("Rapid removals did not settle"){
+                    healthy()
+                    app.tiles.map{it.channel}.toSet()==alternateSelection && app.planA22SelectionSettled &&
+                        app.planRScenarioPlaybackReady(3) && app.observedActiveVideoDecoders==1
+                }
+                expected=checkNotNull(alternateSelection)
+                alternateSelection=null
+                event.put("settledMs",SystemClock.elapsedRealtime()-tap)
+            }
+            picker(six.take(1),"A4_BURST_RETURN")
+            await("Rapid return did not retire"){app.a401SingleReady()}
+            report.put("rapidCameraStatus","SETTLED")
         }
 
         suspend fun executeCampaign() {

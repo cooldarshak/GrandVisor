@@ -6,6 +6,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlaySampleScheduleTest {
+    @Test fun mapAndTowerShareOneTickButSeekPauseAndReplacementAreImmediate() {
+        val epoch=androidx.compose.runtime.mutableLongStateOf(1L)
+        val clock=HudMediaClock(0L,androidx.compose.runtime.mutableLongStateOf(0L),epoch)
+        var calls=0L
+        clock.tick={ ++calls }
+        repeat(3){clock.beforeProducer(100)}
+        assertEquals(1L,calls)
+        epoch.longValue++
+        clock.beforeProducer(100)
+        clock.signalDemand()
+        clock.beforeProducer(100)
+        clock.tick={ ++calls }
+        clock.beforeProducer(100)
+        assertEquals(4L,calls)
+        clock.setPlaybackPaused(true)
+        repeat(2){clock.beforeProducer(100)}
+        assertEquals(6L,calls)
+    }
+
     @Test fun stationaryClockStillRespondsImmediatelyToSeekAndNormalPlayback() {
         assertFalse(stationaryHudDue(20_000_000L,0L,4,false))
         assertTrue(stationaryHudDue(20_000_000L,0L,0,false))

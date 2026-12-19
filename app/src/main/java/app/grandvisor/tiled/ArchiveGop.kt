@@ -61,7 +61,7 @@ internal class ArchiveGop private constructor(
                 cursor += sample.length
             }
             // parseFragmentSamples already verified exact mdat coverage.
-            // Only the parser-validated clock may accompany trailing padding.
+            // Consume only the validated top-level boxes at their exact offsets.
             var clockPending = source.trailingClock
             val payloadEnd=cursor
             while (cursor < first.bytes.size) {
@@ -77,7 +77,8 @@ internal class ArchiveGop private constructor(
                 val length=box.int
                 val type = box.int
                 if (length !in 8..(first.bytes.size-cursor) ||
-                    (type != 0x66726565 && !(cursor == source.localIndexAt && type == 0x73696478)))
+                    (type != 0x66726565 && !(cursor == source.localIndexAt && type == 0x73696478) &&
+                        !(cursor == source.typeAt && type == 0x73747970)))
                     return window.reject("TRAILING_BOX")
                 cursor+=length
             }
@@ -93,9 +94,9 @@ internal class ArchiveGop private constructor(
             table.rewind()
             val pieces = split(count, head, table, first.offset, cursor, scale, window.startUs, window.durationUs, nal, null, window,
                 source.producerTime, source.trailingClock, source.localIndexAt >= 0)
-            if (source.localIndexAt >= 0 && app.grandvisor.DiagnosticLogs.recording)
+            if ((source.localIndexAt >= 0 || source.typeAt >= 0) && app.grandvisor.DiagnosticLogs.recording)
                 android.util.Log.i("GrandVisorSingleDecoder",
-                    "CAMERA_LOCAL_INDEX startUs=${window.startUs} pieces=${pieces.size} samples=$count")
+                    "CAMERA_LOCAL_INDEX startUs=${window.startUs} pieces=${pieces.size} samples=$count styp=${source.typeAt>=0} sidx=${source.localIndexAt>=0}")
             return pieces
         }
 
@@ -180,16 +181,14 @@ internal class ArchiveGop private constructor(
                 h.putInt(72,20+16*count).putInt(84,count).putInt(88,h.capacity())
                 // Index only this verified local moof + mdat. The provider
                 // fragment and its external references remain byte-identical.
-                val prefix = when {
-                    rebuildIndex -> ByteBuffer.allocate(52+h.capacity())
+                val indexedHeader = if (rebuildIndex) ByteBuffer.allocate(52+h.capacity())
                         .putInt(52).putInt(0x73696478).putInt(0x01000000)
                         .putInt(head.getInt(44)).putInt(scale.toInt()).putLong(base+times[i])
                         .putLong(0).putInt(1).putInt(h.capacity()+bytes)
                         .putInt((times[i+1]-times[i]).toInt()).putInt(0x90000000.toInt())
-                        .put(h.array()).array()
-                    i == 0 && producerTime != null && !trailingClock -> producerTime + h.array()
-                    else -> h.array()
-                }
+                        .put(h.array()).array() else h.array()
+                val prefix = if (i == 0 && producerTime != null && !trailingClock)
+                    producerTime + indexedHeader else indexedHeader
                 ArchiveGop(start+times[i]*1_000_000/scale,start+times[i+1]*1_000_000/scale,
                     i == cuts.lastIndex-1,
                     prefix,

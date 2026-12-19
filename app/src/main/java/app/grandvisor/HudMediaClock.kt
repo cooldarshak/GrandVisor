@@ -51,6 +51,7 @@ internal class HudMediaClock(initial: Long, val metadata: MutableLongState, val 
     fun park(wake: () -> Unit) { parked.add(wake) }
     fun unpark(wake: () -> Unit) { parked.remove(wake) }
     fun signalDemand() {
+        sampledEpoch=Long.MIN_VALUE
         if (parked.isEmpty()) return
         val ready = parked.toTypedArray()
         parked.clear()
@@ -60,10 +61,20 @@ internal class HudMediaClock(initial: Long, val metadata: MutableLongState, val 
         if (paused != value) { paused = value; signalDemand() }
     }
     var tick: ((Long) -> Long)? = null
+        set(value) {
+            if(field!==value) sampledEpoch=Long.MIN_VALUE
+            field=value
+        }
     var producerFrame = Long.MIN_VALUE
+    private var sampledEpoch=Long.MIN_VALUE
     fun beforeProducer(frame: Long): Long {
+        // Tower and map can run in one vsync. Preserve paused event delivery
+        // and invalidate on clock replacement, seek or explicit wake.
+        if (!paused && frame==producerFrame && sampledEpoch!=Long.MIN_VALUE && sampledEpoch==epoch.longValue) return current
         producerFrame = frame
-        tick?.invoke(frame)
+        val active=tick
+        active?.invoke(frame)
+        if(active!=null && active===tick) sampledEpoch=epoch.longValue
         return current
     }
 }

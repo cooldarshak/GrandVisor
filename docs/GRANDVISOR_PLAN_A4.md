@@ -1,6 +1,6 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 in progress.** Candidate #15 restored the viewer after a failed 4→8 change. Five actions went untested. Prioritize the time to the next safe picture and reuse of the current video group. The alternative player remains on hold.
+**A4-01 remains open.** Candidate #16 completed both 20-edit runs, with 26 of 40 actions inside the internal timing limits. Candidate changes below target the gap between a camera being ready and its first usable video frame. Media3 remains the playback owner.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
@@ -24,6 +24,33 @@ Ship the first focused change against real picker, per-tile, map and TV actions 
 For a cold single add, propose the same 1.5 s goal as a cold replacement. Classify **before** activation by exact authorized media availability, clock alignment, usable boundary and readiness. Always report all-action latency and the fraction prepared. A hit acquired during the action does not make it prepared. Report p50, p95, worst, failures, interruptions, rejected and superseded counts. Do not drop failures from the outcome denominator. Under 20 independent observations per class gives exploratory p95 only. Generate repeats automatically on controlled fixtures. Compare F1 TV only if measured on the same device, race, network, speed and equivalent action, with external observation. No parity claim based on appearance.
 
 ### A4-01 implementation and S22 Ultra regression · open
+
+#### Candidate #16 evidence and the next switching changes
+
+The two exports represent two distinct runs on the same build. Both restored the original selection. The 16 additions had a median of 2,864 ms and a worst of 7,315 ms. The 20 removals had a median of 31 ms and a worst of 70 ms. Two re-additions took about 58 ms on average. A hidden feed that is already moving cannot establish fresh camera performance.
+
+For 16 queued changes the median time to arm was 692 ms. Median time from arming to the codec callback was 1,895 ms. At 1× the submitted media timestamp minus the position at selection tracked the observed movement delay within 31 ms. The longest change submitted a picture 7,317 ms ahead of the starting position. A callback for that picture cannot show it earlier without changing race time. The logs recorded 71 trailing type rejections. They contain no original segment bytes, so matching the provider format on device remains an open check.
+
+| Work | Implementation and evidence to check |
+|---|---|
+| 1. Fragment metadata | Validate a single bounded segment type declaration, a direct v0/v1 index and a track-matched producer clock independently. Preserve the original fragment. Reconstruct a local index only for verified pieces, preserve one clock on its original side and decline unsafe cuts. Check local piece counts and all rejection reasons. |
+| 2. Boundary choice | Warm for the earliest eligible queued cut. Use the earliest verified common IDR on handoff and recheck the live clock. Keep the 350 ms lead. Measure media lead, elapsed arm time and callback separately. |
+| 3. Unread queue | Advertise the exact continuation of a completed prefix even while a contiguous internal tail loads. Media3 retains its read-index veto. No forced flush, seek or replacement of consumed frames. |
+| 4. Rapid edits | Recheck pure hides after publication against the current selection and installed graph. Allow a further removal after expiry only with immediate retirement and no renewed undo window. |
+| 5. Single survivor | Cap the remaining undo period at 80 ms instead of 200 ms. Retain low-buffer, owner and in-flight checks. Only four of ten historical single-feed checks actually observed retirement, all later than 650 ms. The other six are unresolved. |
+| 6. UI frame stages | Record composition, apply to first draw and draw to frame commit. An unavailable draw time stays unknown. Compare the same layouts and refresh rates. |
+| 7. Redraw work | Share one producer tick per moving HUD frame between map and tower. Respect explicit wake, pause and epoch changes. Rotate a reusable focus gradient instead of building new color stops on each draw. |
+| 8. Cache budget | Keep the constrained path and 32 MiB baseline. For five or more inputs allow 48 MiB with 1,536 MiB system margin and 288 MiB JVM margin, or 64 MiB with 2,048 and 384 MiB respectively. Preserve pressure and expansion guards. These are ceilings, never reservations. |
+| 9. Admission | Skip duplicate or impossible picker ranges and gate distant speculation using the observed input size and remaining space. Do not block demand, immediate programme lookahead or seeks. Revalidate at store time. |
+| 10. Decoder ownership | Correlate attach and detach by player, surface, serial and epoch. Record attach cost, hold time and stale ingress alongside callback and timestamp diagnostics. Vendor queue depth remains unknown. |
+| 11. Rapid replay | After the original scored sequence, run 4→6→5→4→3 and return to one when at least six eligible feeds exist. Use the recorded driver IDs on matching content, otherwise use eligible F1 Live and onboards. Target 2,282, 1,413 and 2,564 ms between taps. Record the actual intervals, position, trace IDs, settlement and missing coverage separately. Await tile existence before closing it. |
+| 12. Readiness | Separate already installed feeds, promoted picker fragments available before Apply and actually consumed, mixed reads, upstream video reads and unknowns. A cold video read describes observed read work only. A prepared fragment alone cannot prove full switch readiness. |
+| 13. Media timing | Compare submitted PTS with position at selection and each arm with its own playhead. Compare wall time only at the corresponding speed. |
+| 14. Useful memory | Track Java and native allocations after actions and cache occupancy, peak, deferred work and first foreground use of optional entries per fetch group. Counters reset with the cache. Compare peaks and deltas within one owner instead of adding repeated snapshots. |
+
+Run `python3 scripts/a401_switch_timing.py Benchmark.zip` per build. Keep rapid edits separate from the original denominator. Compare identical feed counts, playback position, cache readiness and quality. Check programme audio, visible freezes, feedback, queue warnings and sustained memory use alongside switching time. Record thermal data without changing user temperature preferences. A passing fixture or signed APK cannot establish the physical p95, actual queue ownership on a device or seamless audio.
+
+For the offline picture check, set `GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR` to a fresh writable directory when running the HEVC fixture test `F1HlsFeedCaptureTest.providerParentKeepsOriginalPayloadAndSwitchesToGridAtFirstQueuedIdr` with the fixture inputs enabled. Run `python3 scripts/a401_verify_cuts.py "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR"` with FFmpeg installed. The check compares 144 decoded pictures for each of two source lanes and two index versions. It fails on missing files, decode errors, missing pictures or different picture hashes. The Kotlin test checks timestamps separately.
 
 #### Candidate #15 evidence and next implementation
 

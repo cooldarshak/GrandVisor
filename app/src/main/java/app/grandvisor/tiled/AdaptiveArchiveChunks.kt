@@ -56,7 +56,11 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 // A completed prefix also proves the exact next continuation.
                 // A prepared replacement may claim it before the old tail has
                 // downloaded. claimBoundary still requires that same prefix.
-                val tail = queue.lastOrNull() as? ArchiveGopChunk
+                val loading = queue.lastOrNull() as? ArchiveGopChunk
+                val tail = if (loading != null && !loading.isLoadCompleted)
+                    (queue.getOrNull(queue.size-2) as? ArchiveGopChunk)?.takeIf {
+                        it.chunkIndex == loading.chunkIndex && it.endTimeUs == loading.startTimeUs && loading.internal
+                    } else loading
                 if (tail != null && tail.isLoadCompleted && !tail.part.last) cuts.add(tail.endTimeUs)
                 graph.queuedCutsUs = cuts
             }
@@ -74,6 +78,9 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
 
             override fun shouldCancelLoad(playbackPositionUs: Long, loadingChunk: Chunk,
                 queue: List<MediaChunk>): Boolean {
+                if (loadingChunk is ArchiveGopChunk && queue.lastOrNull()===loadingChunk &&
+                    loadingChunk.internal && !loadingChunk.isLoadCompleted &&
+                    loadingChunk.startTimeUs !in graph.queuedCutsUs) refreshCuts(queue)
                 // ChunkSampleStream checks that no renderer has read the loading
                 // chunk before asking us. Stop only the exact obsolete tail.
                 // The preceding chunk stays queued, so getNextChunk can claim

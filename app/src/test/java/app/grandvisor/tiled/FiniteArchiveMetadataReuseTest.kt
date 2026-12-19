@@ -51,6 +51,25 @@ class FiniteArchiveMetadataReuseTest{
         }
     }
 
+    @Test fun onlyFirstDemandPromotesAnOptionalEntryAndDistantWorkHonorsCapacity() {
+        val owner=FiniteArchiveMetadataReuse(replaySnapshots=true){ 1L }
+        val scope=owner.scope("ua","auth","ent")
+        val key=FiniteArchiveMetadataReuse.FragmentKey("m",0,1,"init",0,1000,0)
+        val cap=FiniteArchiveMetadataReuse.BASE_FRAGMENT_BYTES
+        assertNull(scope.fragment(key,cap,"n"))
+        assertTrue(scope.rememberReplayFragment(key,byteArrayOf(3,4),500,cap,scope.fragmentTicket()!!,"n",true,0L))
+        assertTrue(scope.canWarmDistant(cap-2))
+        assertFalse(scope.canWarmDistant(cap-1))
+        assertNotNull(scope.fragmentHit(key,cap,"n",true))
+        assertTrue(scope.sourceStats().contains("promotions=0"))
+        repeat(2){assertNotNull(scope.fragment(key,cap,"n"))}
+        assertTrue(scope.sourceStats().contains("promotedBytes=2 promotions=1 deferredGroups=1"))
+        val picker=scope.withWarmReceipt().first
+        assertFalse(picker.canPreparePicker(key,100L))
+        assertTrue(picker.canPreparePicker(key.copy(uri="new",length=-1L),100L))
+        assertFalse(picker.canPreparePicker(key.copy(uri="large",length=101L),100L))
+    }
+
     @Test fun expandedCacheRequiresBothMemoryMarginsAndWideGraphForLargestTier() {
         val mb=1024L*1024
         assertEquals(32*mb,FiniteArchiveMetadataReuse.replayBudget(1024*mb,320*mb,true))
@@ -59,6 +78,9 @@ class FiniteArchiveMetadataReuseTest{
         assertEquals(32*mb,FiniteArchiveMetadataReuse.replayBudget(2048*mb,448*mb,false,true))
         assertEquals(32*mb,FiniteArchiveMetadataReuse.replayBudget(2048*mb,448*mb,true,false))
         assertEquals(48,FiniteArchiveMetadataReuse.entryLimit(64*mb))
+        assertEquals(36,FiniteArchiveMetadataReuse.entryLimit(48*mb))
+        assertEquals(48*mb,FiniteArchiveMetadataReuse.replayBudget(1536*mb,288*mb,true,true))
+        assertEquals(64*mb,FiniteArchiveMetadataReuse.replayBudget(2048*mb,384*mb,true,true))
         assertEquals(16*mb,FiniteArchiveMetadataReuse.replayBudget(800*mb,320*mb,true))
         assertEquals(8*mb,FiniteArchiveMetadataReuse.replayBudget(1024*mb,128*mb,true))
         val owner=FiniteArchiveMetadataReuse(replaySnapshots=true){ 1L }

@@ -10,6 +10,24 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_snapshot_peaks_and_draw_breakdown(self):
+        prefix = "12-19 13:59:23.337 24505 24932 I "
+        lines = ["GrandVisorSingleDecoder: ARCHIVE_VOD_FETCH_DETAIL promotedBytes=90 deferredGroups=2",
+                 "GrandVisorSingleDecoder: ARCHIVE_VOD_FETCH_DETAIL promotedBytes=100 deferredGroups=3",
+                 "GrandVisorSingleDecoder: SCENE_CODEC_INPUT_ATTACH attachUs=1050 staleTotal=2",
+                 "PitwallFrames: VIEWER_FIRST_COMMIT applyToDrawUs=-1 drawToCommitUs=9100"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("a.log.txt", "\n".join(prefix+x for x in lines))
+            counts, durations = runtime_evidence(path)
+        self.assertEqual(counts["max_promotedBytes"],100)
+        self.assertEqual(counts["max_deferredGroups"],3)
+        self.assertEqual(counts["maxStaleIngress"],2)
+        self.assertEqual(durations["surface_attach"],[1.05])
+        self.assertNotIn("viewer_applyToDraw",durations)
+        self.assertEqual(durations["viewer_drawToCommit"],[9.1])
+
     def test_ui_cache_and_admission_evidence(self):
         raw = "12-19 13:59:23.337 24505 24932 I "
         lines = ["PitwallFrames: role=player frames=10 slow=2 frozen700ms=1 maxFrameMs=750",
@@ -81,6 +99,18 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertIn("VIDEO reads 3 failed 1 cache or joined 1",report)
         self.assertIn("upstreamToFirstByteMs n=1 median=150.0",report)
         self.assertIn("requestToResponseHeadersMs unknown",report)
+
+    def test_rapid_edits_do_not_inflate_pass_count_or_turn_unknown_retirement_into_failure(self):
+        self.report.update(rapidCameraStatus="INCOMPLETE", rapidCameraEdits=[dict(feeds=6)])
+        self.report["switches"][0].update(activationEvidence="MIXED",videoReadPath="MIXED",
+            cameraQueue=dict(submittedPtsUs=4000000))
+        self.report["switches"].append(dict(operation="REMOVE", targetFeeds=1,retirementCheck="INTERMEDIATE"))
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            analyze([self.report])
+        for text in ("2/2 recorded, 0/2 within app limits","0 timed observations, unresolved 1",
+                     "Rapid camera edits 1 INCOMPLETE","Activation evidence MIXED","lead at selection n=1 median=3000.0"):
+            self.assertIn(text,out.getvalue())
 
     def test_incompatible_evidence_is_not_combined(self):
         for field,value in (("playbackSpeed",2),("device","other"),("sourceSha","different")):

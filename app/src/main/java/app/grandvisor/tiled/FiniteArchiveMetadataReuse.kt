@@ -322,6 +322,10 @@ internal class FiniteArchiveMetadataReuse(
     }
 
     private var fragmentBytes=0L
+    private var peakBytes=0L
+    private var promotedBytes=0L
+    private var promotedCount=0L
+    private var deferredGroups=0L
     private var flights = ArchiveFragmentFlights()
     private var mediaEpoch=0L
     private var mediaAllowed=true
@@ -332,6 +336,10 @@ internal class FiniteArchiveMetadataReuse(
     private var lastDemandBudget=0L
     private fun clearFragmentsLocked(){
         lastDemandBudget=0L
+        peakBytes=0L
+        promotedBytes=0L
+        promotedCount=0L
+        deferredGroups=0L
         flights.clear()
         flights = ArchiveFragmentFlights()
         mediaEpoch++
@@ -444,6 +452,39 @@ internal class FiniteArchiveMetadataReuse(
             owner.hasFragments(epoch,keys,budget,expectedReceipt,network)
         fun activeTransfers(): ArchiveFragmentFlights? = synchronized(owner) {
             owner.flights.takeIf { epoch == owner.generation && owner.mediaAllowed }
+        }
+        fun sourceStats() = synchronized(owner) {
+            with(owner) {
+                "cacheEpoch=$mediaEpoch residentBytes=$fragmentBytes peakBytes=$peakBytes residentEntries=${fragments.size} " +
+                    "promotedBytes=$promotedBytes promotions=$promotedCount deferredGroups=$deferredGroups"
+            }
+        }
+        // Skip known duplicates and oversized ranges before issuing a picker
+        // request. Unknown lengths still undergo exact admission on publication.
+        fun canPreparePicker(key:FragmentKey,limit:Long):Boolean = synchronized(owner) {
+            with(owner) {
+                if(epoch!=generation || !mediaAllowed || warmReceipt==null)return false
+                prune()
+                val cap=maxOf(lastDemandBudget,limit).coerceAtMost(MAX_FRAGMENT_BYTES)
+                val prior=fragments.entries.firstOrNull { it.key==key }?.value
+                val estimate=key.length.coerceAtLeast(1L)
+                val fits=(prior==null || prior.warmReceipt!=null) &&
+                    (prior!=null || fragments.size<entryLimit(cap)) && estimate<=limit &&
+                    fragmentBytes-(prior?.bytes?.size?:0)+estimate<=cap
+                if(!fits) deferredGroups++
+                fits
+            }
+        }
+        // Demand, seeks and the next playback group bypass this advisory gate.
+        fun canWarmDistant(estimate:Long):Boolean = synchronized(owner) {
+            with(owner) {
+                if (epoch!=generation || !mediaAllowed) return false
+                if (!replaySnapshots || lastDemandBudget<=0 || estimate<=0) return true
+                prune()
+                val fits=estimate<=lastDemandBudget-fragmentBytes && fragments.size<entryLimit(lastDemandBudget)
+                if (!fits) deferredGroups++
+                fits
+            }
         }
         fun fragmentTicket():Long?=owner.fragmentTicket(epoch)
         fun fragment(key:FragmentKey,budget:Long=2*BASE_FRAGMENT_BYTES,networkScope:Any?=null):ByteArray?=
@@ -663,7 +704,11 @@ internal class FiniteArchiveMetadataReuse(
         }
         // A lookahead read of another lookahead must not pin it as
         // foreground data once its group is behind the live playhead.
-        if (!optional) entry?.optional=false
+        if (!optional && entry?.optional == true) {
+            promotedBytes+=entry.bytes.size
+            promotedCount++
+            entry.optional=false
+        }
         return entry?.let { FragmentHit(it.bytes.copyOf(),null,epoch) }
     }
     @Synchronized private fun trimFragments(epoch:Long){
@@ -732,6 +777,7 @@ internal class FiniteArchiveMetadataReuse(
         fragments[key]=FragmentEntry(bytes.copyOf(),nowMs()+ttl.coerceAtMost(if(warmReceipt==null)MAX_TTL else 4_000L),warmReceipt,networkScope,optional)
         warmReceipt?.preparedFragment()
         fragmentBytes+=bytes.size
+        peakBytes=maxOf(peakBytes,fragmentBytes)
         accountFragments()
         return true
     }
@@ -856,13 +902,15 @@ internal class FiniteArchiveMetadataReuse(
         const val MAX_FRAGMENT_BYTES=4*BASE_FRAGMENT_BYTES
         fun entryLimit(cap:Long) = when {
             cap >= MAX_FRAGMENT_BYTES -> 48
+            cap >= 3*BASE_FRAGMENT_BYTES -> 36
             cap > BASE_FRAGMENT_BYTES -> 24
             cap == BASE_FRAGMENT_BYTES -> 16
             else -> 8
         }
         // Keeping already downloaded bytes does not require speculative downloads.
         fun replayBudget(available:Long,heap:Long,expansionAllowed:Boolean,wide:Boolean=false):Long {
-            if (wide && expansionAllowed && available >= 2048L*1024*1024 && heap >= 448L*1024*1024) return MAX_FRAGMENT_BYTES
+            if (wide && expansionAllowed && available >= 2048L*1024*1024 && heap >= 384L*1024*1024) return MAX_FRAGMENT_BYTES
+            if (wide && expansionAllowed && available >= 1536L*1024*1024 && heap >= 288L*1024*1024) return 3*BASE_FRAGMENT_BYTES
             if (available >= 1024L*1024*1024 && heap >= 320L*1024*1024) return 2*BASE_FRAGMENT_BYTES
             return minOf(BASE_FRAGMENT_BYTES,available/32,heap/16).coerceAtLeast(0L)
         }

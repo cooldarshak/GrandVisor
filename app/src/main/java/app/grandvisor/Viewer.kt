@@ -314,12 +314,28 @@ fun ViewerScreen(app: AppState) {
         DisposableEffect(view,started) {
             val observer = view.viewTreeObserver
             val applied = System.nanoTime()
-            val callback = Runnable {
-                android.util.Log.i("PitwallFrames","VIEWER_FIRST_COMMIT feeds=$feeds timing=$timingReady " +
-                    "composeUs=${(applied-started)/1000} commitUs=${(System.nanoTime()-applied)/1000} heat=${app.thermal}")
+            var drawing=0L
+            val draw=android.view.ViewTreeObserver.OnDrawListener {
+                if(drawing==0L)drawing=System.nanoTime()
             }
-            if (android.os.Build.VERSION.SDK_INT >= 29 && view.isHardwareAccelerated && observer.isAlive) observer.registerFrameCommitCallback(callback)
-            onDispose { if (android.os.Build.VERSION.SDK_INT >= 29 && observer.isAlive) observer.unregisterFrameCommitCallback(callback) }
+            val callback = Runnable {
+                if(observer.isAlive)observer.removeOnDrawListener(draw)
+                val committed=System.nanoTime()
+                android.util.Log.i("PitwallFrames","VIEWER_FIRST_COMMIT feeds=$feeds timing=$timingReady " +
+                    "composeUs=${(applied-started)/1000} commitUs=${(committed-applied)/1000} heat=${app.thermal} " +
+                    "applyToDrawUs=${if(drawing>=applied)(drawing-applied)/1000 else -1} " +
+                    "drawToCommitUs=${if(drawing>=applied)(committed-drawing)/1000 else -1}")
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 29 && view.isHardwareAccelerated && observer.isAlive) {
+                observer.addOnDrawListener(draw)
+                observer.registerFrameCommitCallback(callback)
+            }
+            onDispose {
+                if (android.os.Build.VERSION.SDK_INT >= 29 && observer.isAlive) {
+                    observer.removeOnDrawListener(draw)
+                    observer.unregisterFrameCommitCallback(callback)
+                }
+            }
         }
     }
     OrdinaryReplayOwners(app)
@@ -2422,18 +2438,19 @@ private fun TargetGlow(on: Boolean, role:String) {
             label = "glow-angle",
         )
     }
+    val matrix=remember { android.graphics.Matrix() }
+    val colors=remember {
+        IntArray(GLOW_STOPS+1) { i ->
+            val fraction=i/GLOW_STOPS.toFloat()
+            GLOW.copy(alpha=(1f-minOf(fraction,1f-fraction)*3f).coerceIn(0f,1f)).toArgb()
+        }
+    }
+    val shader=remember { android.graphics.SweepGradient(0f,0f,colors,null) }
+    val sweep=remember(shader){ androidx.compose.ui.graphics.ShaderBrush(shader) }
     Canvas(Modifier.fillMaxSize().bakedVisual(role,listOf(alpha,reducedMotion)) { listOf(rotation?.value) }) {
-        val angle = rotation?.value ?: 0f
-        // A sweep gradient can't be turned, so the bright stretch is moved round by building the
-        // gradient's stops from the angle: bright at the angle, fading to nothing opposite it.
-        val sweep = Brush.sweepGradient(
-            colors = List(GLOW_STOPS + 1) { i ->
-                val f = (i / GLOW_STOPS.toFloat() - angle / 360f).mod(1f)
-                val d = minOf(f, 1f - f)
-                GLOW.copy(alpha = (1f - d * 3f).coerceIn(0f, 1f))
-            },
-            center = center,
-        )
+        matrix.setRotate(rotation?.value ?: 0f)
+        matrix.postTranslate(center.x,center.y)
+        shader.setLocalMatrix(matrix)
         val inset = 2.dp.toPx()
         val at = Offset(inset, inset)
         val frame = androidx.compose.ui.geometry.Size(size.width - 2 * inset, size.height - 2 * inset)

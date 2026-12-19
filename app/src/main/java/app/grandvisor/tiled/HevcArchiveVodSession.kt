@@ -1242,7 +1242,7 @@ internal class HevcArchiveVodSession(
         val lead = if (adaptiveVideoEligible && speed == 1f)
             ArchiveTimelineSearch.msToUs(positionMs) + ArchiveCameraChange.queueLeadUs(speed) else null
         val parent = lead?.let { groups.getOrNull(segmentAt(it)) }
-        val cut = if (parent != null && lead != null) queuedCutsUs.lastOrNull {
+        val cut = if (parent != null && lead != null) queuedCutsUs.firstOrNull {
             it > maxOf(parent.startUs, lead) && it < parent.startUs + parent.durationUs
         } else null
         val group = if (cut != null && parent != null) parent
@@ -1293,10 +1293,11 @@ internal class HevcArchiveVodSession(
                 val options = startupCuts ?: queuedCutsUs
                 // During startup the incumbent is only a hint. At handoff the
                 // replacement must independently prove the exact same IDR.
-                val cut = options.firstOrNull { time ->
+                val verified = if (startupCuts == null && options.isNotEmpty()) next.pieces(current) else emptyList()
+                val cut = options.asSequence().filter { time ->
                     time > earliest && time > group.startUs && time < end &&
-                        (startupCuts != null || next.pieces(current).any { it.startUs == time })
-                }
+                        (startupCuts != null || verified.any { it.startUs == time })
+                }.minOrNull()
                 if (cut != null) return ArchiveVideoSplice.Spec(next,current,cut,end,retainedSlots,true,true)
             }
         }
@@ -1600,6 +1601,7 @@ internal class HevcArchiveVodSession(
                         if (maxOf(1,candidate - number) > ArchiveBufferPolicy.memoryWarmLimit(warmLimit, currentMemory,
                             currentSizes.input, currentSizes.output)) break
                         if (!cache.canSpeculate(candidate, currentSizes.output)) break
+                        if (!seekTarget && candidate-number>1 && finiteReuse?.canWarmDistant(currentSizes.input)==false) break
                         val estimate = SpeculativeMemoryAdmission.charge(currentSizes.input, currentSizes.output)
                         if (ArchiveBufferPolicy.demandWarmLimit(2,currentLimit, nativeDemand,
                                 android.os.SystemClock.elapsedRealtime(), owners.get() == 1 && !baseReleased.get(),
@@ -2570,7 +2572,7 @@ internal class HevcArchiveVodSession(
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                 "ARCHIVE_VOD_FETCH_DETAIL segment=$number worker=${if (lane === prefetchFetchers) "PREFETCH" else "PLAYBACK"} " +
                     "feedQueueMs=${queueMs.joinToString(",")} feedReadMs=${readMs.joinToString(",")} " +
-                    "feedBytes=${readBytes.joinToString(",")} sourceCacheHits=${cacheHits.count{it}} sourceJoinedReads=${sharedReads.count{it}} sourceReuseBudget=$fragmentBudget workers=${lane.corePoolSize} submitOrder=${order.joinToString(",")} feedOrder=SOURCE_INDEX " +
+                    "feedBytes=${readBytes.joinToString(",")} sourceCacheHits=${cacheHits.count{it}} sourceJoinedReads=${sharedReads.count{it}} sourceReuseBudget=$fragmentBudget ${finiteReuse?.sourceStats().orEmpty()} workers=${lane.corePoolSize} submitOrder=${order.joinToString(",")} feedOrder=SOURCE_INDEX " +
                     "groupElapsedMs=${(System.nanoTime() - fetchStartedNs) / 1_000_000L}")
             if (transportPhase != null) transportAttempt?.group(transportPhase,number,lane.corePoolSize,order.toList(),
                 cacheHits.count{it},lane===fetchers,queueMs,readMs,System.nanoTime()-fetchStartedNs)

@@ -1054,8 +1054,33 @@ seg.m4s
                 index.putInt(1).putInt(128).putInt(518400).putInt(0x90000000.toInt())
                 // Also run the real adaptive Media3 queue below with a v0
                 // trailer on group zero and a v1 trailer on group one.
-                files[base+"s$version.m4s"] = parent(version) + index.array()
-                val indexed = bytes + index.array()
+                fun box(type:String, payload:ByteArray) = ByteBuffer.allocate(payload.size+8)
+                    .putInt(payload.size+8).put(type.toByteArray()).put(payload).array()
+                val type = box("styp","msdh".toByteArray()+ByteArray(4)+"msdhmsix".toByteArray())
+                val combo = if(version==0) type+index.array() else index.array()+type
+                files[base+"s$version.m4s"] = parent(version) + combo
+                assertEquals(3,direct(bytes+type).sourcePieces.size)
+                assertTrue(direct(bytes+type+type).sourcePieces.isEmpty())
+                assertTrue(direct(bytes+box("styp",ByteArray(8))).sourcePieces.isEmpty())
+                assertTrue(direct(bytes+box("styp","msdh12345".toByteArray())).sourcePieces.isEmpty())
+                assertTrue(direct(bytes+box("styp","fake1234".toByteArray())).sourcePieces.isEmpty())
+                val clock=ByteBuffer.allocate(28).putInt(28).putInt(0x70726674)
+                    .putInt(0).putInt(lane+1).putLong(123L).putInt(518400).array()
+                for (leading in listOf(false,true)) {
+                    val timed=if(leading) clock+bytes+combo else bytes+combo+clock
+                    val timedParts=direct(timed).sourcePieces
+                    assertEquals(3,timedParts.size)
+                    ArchiveFragmentLease(timed) {}.use { body ->
+                        val part=if(leading) timedParts.first() else timedParts.last()
+                        val out=ByteArray(part.size)
+                        part.read(body,out,0,0,out.size)
+                        assertArrayEquals(clock,if(leading) out.copyOf(clock.size) else out.takeLast(clock.size).toByteArray())
+                        assertEquals(48,CmafBoxInspector.inspect(out,metadata).fragments.single().sampleCount)
+                    }
+                    assertTrue(direct(timed+clock).sourcePieces.isEmpty())
+                }
+                val indexed = bytes + combo
+                assertSame(indexed,direct(indexed).mediaFragments.single())
                 val parts = direct(indexed).sourcePieces
                 assertEquals(3,parts.size)
                 ArchiveFragmentLease(indexed) {}.use { body ->
@@ -1460,11 +1485,11 @@ seg.m4s
                 assertFalse(session.hasPreparedSeek(2_000L))
                 assertEquals(2_000L,session.nextPickerMediaWindow(1_500L,1f)?.positionMs)
                 assertEquals(4_000L,session.nextPickerMediaWindow(1_500L,1.5f)?.positionMs)
-                session.queuedCutsUs = listOf(1_850_000L,1_900_000L)
+                session.queuedCutsUs = listOf(1_850_000L,1_900_000L,1_950_000L)
                 val current = checkNotNull(session.nextPickerMediaWindow(1_500L,1f))
                 assertEquals(0L,current.positionMs)
                 assertEquals(1_900L,current.queueBoundaryMs)
-                assertEquals(2_000L,session.nextPickerMediaWindow(1_550L,1f)?.positionMs)
+                assertEquals(2_000L,session.nextPickerMediaWindow(1_600L,1f)?.positionMs)
                 assertEquals(4_000L,session.nextPickerMediaWindow(1_500L,1.5f)?.positionMs)
             }
             assertFalse(net.requested.any { it.endsWith("s0.m4s") })

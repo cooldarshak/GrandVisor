@@ -75,6 +75,36 @@ internal object PlanA401 {
         }
     }
 
+    // Build 16 manual traces 51..54. Preserve the tap intervals, never
+    // close a tile that has not appeared or an unrelated replacement.
+    fun rapidOrder(content:Long?,catalog:List<Channel>):List<Channel>? {
+        if(content!=1000010453L || catalog.firstOrNull()?.channelId!=1033 ||
+            eligible(catalog)!=catalog)return null
+        return listOf(1033,1007,1016,1020,1005,1011).map { id ->
+            catalog.singleOrNull { it.channelId==id } ?: return null
+        }
+    }
+    val rapidRemovals=listOf(2 to 2282L,3 to 1413L,1 to 2564L)
+
+    fun sourcePath(timing:JSONObject?,retained:Boolean):String {
+        if (retained) return "INSTALLED"
+        val reads=timing?.optJSONArray("reads") ?: return "UNKNOWN"
+        if(timing.optInt("dropped")!=0)return "UNKNOWN"
+        val paths=mutableSetOf<String>()
+        for(i in 0 until reads.length()){
+            val read=reads.getJSONObject(i)
+            if(read.optString("role")!="VIDEO")continue
+            paths+=when {
+                !read.optBoolean("completed") -> "UNKNOWN"
+                read.optString("source")=="CACHE" -> "CACHE"
+                read.optString("source")=="JOINED" -> "JOINED"
+                read.optLong("requestId")>0 -> "UPSTREAM"
+                else -> "UNKNOWN"
+            }
+        }
+        return if(paths.size>1)"MIXED" else paths.singleOrNull()?:"UNKNOWN"
+    }
+
     fun measure(step:Step, previous:Long, trace:JSONObject?, labels:Set<String>, ready:Boolean,
                 tileRemoval:Boolean=false):JSONObject {
         val goal=when {
@@ -106,6 +136,19 @@ internal object PlanA401 {
         val incoming=intent?.optInt("incomingCount",-1) ?: -1
         val installed=intent?.optInt("incomingAlreadyInstalled",-1) ?: -1
         val retained=incoming>0 && installed==incoming
+        val timing=trace.optJSONObject("switchTiming")
+        val path=sourcePath(timing,retained)
+        val warm=trace.optJSONObject("warmedMetadataConsumption")
+        val consumed=warm?.optString("scope")=="EXACT_PROMOTED_PICKER_RECEIPT" && warm.optInt("fragments")>0
+        row.put("videoReadPath",path).put("activationEvidence",when {
+            retained -> "INSTALLED"
+            step.operation=="REMOVE" -> "REMOVAL"
+            timing?.optBoolean("pickerFragmentBeforeApply")==true && consumed -> "PREPARED_FRAGMENT_USED"
+            timing?.optBoolean("pickerFragmentBeforeApply")==true -> "PREPARED_USE_UNPROVEN"
+            path=="UPSTREAM" && timing?.opt("pickerFragmentBeforeApply")==false && installed==0 -> "COLD_VIDEO_READ"
+            path=="MIXED" || installed>0 -> "MIXED"
+            else -> "UNKNOWN"
+        })
         if (incoming>0 && installed in 0..incoming) {
             row.put("preparedAtActivation",when {
                 retained -> "ALREADY_INSTALLED"
@@ -121,6 +164,9 @@ internal object PlanA401 {
             .put("cameraQueue",trace.opt("cameraQueue") ?: JSONObject.NULL)
             .put("firstMovingFrameByFeed",trace.opt("firstMovingFrameByFeed") ?: JSONObject.NULL)
         trace.optJSONObject("cameraQueue")?.let { queue ->
+            val pts=queue.optLong("submittedPtsUs",-1)
+            val position=trace.optLong("selectionPositionMs",-1)
+            if (pts>=0 && position>=0) row.put("submittedLeadAtTapMs",pts/1000.0-position)
             val arm=queue.optLong("armedFromTapNs",-1)
             val callback=queue.optLong("submittedFromTapNs",-1)
             if(arm>=0) row.put("handlerToArmMs",(start-handler)/1e6+arm/1e6)

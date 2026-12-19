@@ -96,6 +96,7 @@ internal object HevcClearCmafGridComposer {
         val cutRejection: String? = null,
         val trailingClock: Boolean = false,
         val localIndexAt: Int = -1,
+        val typeAt: Int = -1,
     )
 
     internal data class ParsedFeed(
@@ -679,9 +680,13 @@ internal object HevcClearCmafGridComposer {
                     else -> false
                 }
         }?.let { bytes.copyOfRange(it.start,it.end) }
+        val types = top.filter { it.type == "styp" && it.start >= mdat.end }
+        val validatedType = types.singleOrNull()?.takeIf {
+            segmentType(data,it)
+        }
         val indexes = top.filter { it.type == "sidx" && it.start >= mdat.end }
         val localIndex = indexes.singleOrNull()?.takeIf {
-            refs.isEmpty() && it.payloadStart == it.start+8 &&
+            it.payloadStart == it.start+8 &&
                 directIndex(data, it, trackId)
         }
         val rejection = when {
@@ -690,7 +695,7 @@ internal object HevcClearCmafGridComposer {
             children.count { it.type != "free" } != 3 -> "BOX_TRAF_EXTRA"
             top.any { it.start >= mdat.end && it.type == "emsg" } -> "TRAILING_EVENT"
             indexes.isNotEmpty() && localIndex == null -> "TRAILING_INDEX"
-            top.any { it.start >= mdat.end && it.type == "styp" } -> "TRAILING_TYPE"
+            types.isNotEmpty() && validatedType == null -> "TRAILING_TYPE"
             top.any { it.start >= mdat.end && it.type == "prft" } && producerTime == null -> "TRAILING_CLOCK_INVALID"
             top.any { it.type == "emsg" } -> "BOX_EVENT"
             refs.isNotEmpty() && producerTime == null -> "BOX_PRFT"
@@ -698,7 +703,26 @@ internal object HevcClearCmafGridComposer {
         }
         val sequence = if (rejection == null) data.getInt(requireNotNull(mfhd).payloadStart + 4) else null
         return SourceFragment(baseDecodeTime, samples, sequence, producerTime, rejection,
-            ref != null && ref.start >= mdat.end && producerTime != null, localIndex?.start ?: -1)
+            ref != null && ref.start >= mdat.end && producerTime != null, localIndex?.start ?: -1, validatedType?.start ?: -1)
+    }
+
+    // Validate a bounded ISO segment declaration. Major brand, opaque
+    // minor version and zero or more four-byte compatible brands. Preserve
+    // the provider object verbatim and use only the verified sample table
+    // for local pieces. A type declaration cannot authorize a new cut.
+    private fun segmentType(data:ByteBuffer, box:Box):Boolean {
+        val size = box.end-box.start
+        if (box.payloadStart != box.start+8 || size !in 16..272 ||
+            size%4 != 0 || data.getInt(box.start)!=size) return false
+        var known = false
+        for (offset in box.payloadStart until box.end step 4) {
+            if (offset == box.payloadStart+4) continue
+            for (i in 0..3) if (data.get(offset+i).toInt() !in 32..126) return false
+            when (data.getInt(offset)) {
+                0x6d736468, 0x6d736978, 0x636d6673, 0x636d6663, 0x69736f36, 0x69736f6d, 0x64617368 -> known=true
+            }
+        }
+        return known
     }
 
     // A trailing index points forward. Never use it as proof of random access

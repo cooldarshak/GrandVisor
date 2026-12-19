@@ -11,6 +11,8 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     private val groups = ArrayList<JSONObject>()
     private val arms = ArrayList<JSONObject>()
     private var dropped = 0
+    private var preparedBeforeApply:Boolean?=null
+    @Synchronized fun pickerPrepared(value:Boolean) { preparedBeforeApply=value }
     private var atIntent: JSONObject? = null
     private var retention: JSONObject? = null
 
@@ -88,7 +90,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
 
     @Synchronized fun snapshot() = JSONObject()
         .put("scope","FROM_INTENT_MS_PARALLEL_READS_CLIENT_OBSERVED")
-        .put("atIntent",atIntent).put("retention",retention)
+        .put("pickerFragmentBeforeApply",preparedBeforeApply).put("atIntent",atIntent).put("retention",retention)
         .put("reads",JSONArray(reads)).put("groups",JSONArray(groups)).put("arms",JSONArray(arms))
         .put("dropped",dropped)
 }

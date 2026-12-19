@@ -222,6 +222,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val ticket = reuse.fragmentTicket() ?: return false
         val uri = UriUtil.resolveToUri(playlist.baseUri, segment.url)
         val limit = 4 * 1024 * 1024
+        val key = FiniteArchiveMetadataReuse.FragmentKey(uri.toString(),segment.byteRangeOffset,segment.byteRangeLength,
+            ClearCompositionCertificates.digest(init.bytes),segment.relativeStartTimeUs,segment.durationUs,
+            playlist.discontinuitySequence+segment.relativeDiscontinuitySequence)
+        if (!reuse.canPreparePicker(key,limit.toLong())) return false
         val response = reader.read(uri,limit,segment.byteRangeOffset,segment.byteRangeLength,
             speculative=true,cacheMetadata=true,validateClearFraming=true,trackClearMemory=true)
         try {
@@ -236,9 +240,6 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 fragment.sampleAuxiliaryOffsetsPresent || fragment.sampleGroupEncryptionPresent ||
                 !fragment.timingComplete || fragment.sampleTimings.firstOrNull()?.sampleFlags?.let { it and 0x10000L == 0L } != true ||
                 !admitted()) return false
-            val key = FiniteArchiveMetadataReuse.FragmentKey(uri.toString(),segment.byteRangeOffset,segment.byteRangeLength,
-                ClearCompositionCertificates.digest(init.bytes),segment.relativeStartTimeUs,segment.durationUs,
-                playlist.discontinuitySequence+segment.relativeDiscontinuitySequence)
             return reuse.rememberPickerFragment(key,response.bytes,deadline-android.os.SystemClock.elapsedRealtime(),
                 maxOf(limit.toLong(),reuse.pickerBudget()),ticket,network)
         } finally { response.bytes.fill(0);response.closeCharge() }
