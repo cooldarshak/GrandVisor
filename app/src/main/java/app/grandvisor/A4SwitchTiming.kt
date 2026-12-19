@@ -17,7 +17,9 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
 
     private var preparedBeforeApply:Boolean?=null
     private var preparedFragments:Int?=null
-    @Synchronized fun pickerPrepared(value:Boolean, count:Int?=null) {
+    private var promotedWarm:Boolean?=null
+    @Synchronized fun pickerPrepared(value:Boolean, count:Int?=null, promoted:Boolean=value) {
+        promotedWarm=promoted
         preparedBeforeApply=value
         preparedFragments=count
     }
@@ -118,7 +120,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     @Synchronized fun snapshot() = JSONObject()
         .put("scope","FROM_INTENT_MS_PARALLEL_READS_CLIENT_OBSERVED")
         .put("projectionDeclines",JSONArray(projectionDeclines))
-        .put("pickerFragmentsStoredBeforeApply",preparedFragments)
+        .put("pickerPromoted",promotedWarm).put("pickerFragmentsStoredBeforeApply",preparedFragments)
         .put("pickerFragmentBeforeApply",preparedBeforeApply).put("atIntent",atIntent).put("retention",retention)
         .put("reads",JSONArray(reads)).put("groups",JSONArray(groups)).put("arms",JSONArray(arms))
         .put("dropped",dropped)

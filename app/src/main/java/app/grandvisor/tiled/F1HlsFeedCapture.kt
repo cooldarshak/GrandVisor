@@ -31,11 +31,29 @@ import java.io.ByteArrayInputStream
 import kotlin.coroutines.coroutineContext
 
 /** Keep archive probing bounded on lower-memory TVs while retaining useful I/O concurrency. */
-private suspend fun <T, R> mapArchiveFeedsBounded(
+internal suspend fun <T, R> mapArchiveFeedsBounded(
     items: List<T>,
     concurrency: Int = 4,
+    priority: Set<Int> = emptySet(),
     block: suspend (T) -> R,
 ): List<R> = coroutineScope {
+    if (priority.isNotEmpty()) {
+        // Assign work when a worker actually starts. Launch order alone is
+        // insufficient on Dispatchers.IO. Restore source order for the atlas.
+        val order = items.indices.sortedBy { it !in priority }
+        val cursor = java.util.concurrent.atomic.AtomicInteger()
+        return@coroutineScope List(minOf(items.size,concurrency.coerceAtLeast(1))) {
+            async {
+                val outputs = mutableListOf<Pair<Int,R>>()
+                while (true) {
+                    val index=order.getOrNull(cursor.getAndIncrement()) ?: break
+                    coroutineContext.ensureActive()
+                    outputs += index to block(items[index])
+                }
+                outputs
+            }
+        }.awaitAll().flatten().sortedBy { it.first }.map { it.second }
+    }
     val permits = Semaphore(concurrency.coerceAtLeast(1))
     items.map { item -> async { permits.withPermit { block(item) } } }.awaitAll()
 }
@@ -169,7 +187,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                              stillCurrent: () -> Boolean): Boolean = withContext(Dispatchers.IO) {
         require(speculativeMetadata && finiteReuse != null && height > 0)
         fun admitted() = stillCurrent() && !Thread.currentThread().isInterrupted &&
-            finiteReuse.pickerMaster?.promoted != true
+            finiteReuse.pickerMaster?.promoted != true &&
+            finiteReuse.pickerReads?.variantRead?.promoted != true
         if (!admitted()) return@withContext false
         val candidates = PickerReadCancellation.read { authorizedOffers(feed) }
         coroutineContext.ensureActive()
@@ -289,6 +308,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         exactHeights: Map<String, Int> = emptyMap(),
         initialThermalStatus: Int = -1,
         programmeReserveMs: Long = -1L,
+        incumbentLabels: Set<String> = emptySet(),
     ): HevcArchiveVodSession {
         var acquired: HevcArchiveVodSession? = null
         // A one-owner cache of exact, fresh authorized HLS bytes. Never
@@ -320,7 +340,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val offersReady = java.util.concurrent.atomic.AtomicLong(prepareStartedMs)
             // Individual quality choices do not depend on another feed's master.
             // Keep the same lane through the variant and its unambiguous init.
-            val ladders = mapArchiveFeedsBounded(feeds, concurrency = startupWorkers) { feed ->
+            val incoming = if (incumbentLabels.isEmpty()) emptySet() else
+                feeds.indices.filterTo(mutableSetOf()) { feeds[it].label !in incumbentLabels }
+            val ladders = mapArchiveFeedsBounded(feeds, concurrency = startupWorkers, priority = incoming) { feed ->
                 runInterruptible {
                     val requested = exactHeights[feed.label]
                     val ladder = authorizedOffers(feed).let { offers ->
@@ -340,7 +362,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val offersReadyMs = offersReady.get()
             val (selected, playlists, inits, probeIndexes) = loadFittingVod(ladders.map { it.first }, preferredHeight, minimumHeight,
                 positionMs, clockLabel, preferredHeights, startupWorkers, ladders.mapNotNull { it.second },
-                allowLocalCompatibleRung, exactHeights)
+                allowLocalCompatibleRung, exactHeights, incoming)
             val atlasSlots = if (expandReservedAtlas && reservedAtlasSlots == 2 && selected.size == 1)
                 expandedArchiveReservation(productionContext, selected.single().format, inits.single().report) ?: reservedAtlasSlots
             else reservedAtlasSlots
@@ -591,6 +613,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         preparedIndividual: List<Pair<Offer, HlsMediaPlaylist>>,
         allowLocalCompatibleRung: Boolean,
         exactHeights: Map<String, Int>,
+        incoming: Set<Int>,
     ): FittedVod {
         var offers = perFeed
         val independent = preparedIndividual.isNotEmpty()
@@ -599,7 +622,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val selected = if (independent) preparedIndividual.map { it.first }
                 else chooseCommon(offers, preferredHeight, perFeed.size, minimumHeight, manualHeight, allowLocalCompatibleRung)
             val playlists = if (independent) preparedIndividual.map { it.second } else {
-                mapArchiveFeedsBounded(selected, concurrency = startupWorkers) { offer ->
+                mapArchiveFeedsBounded(selected, concurrency = startupWorkers, priority = incoming) { offer ->
                     runInterruptible { loadVodPlaylistAndSharedInit(offer) }
                 }
             }
@@ -624,7 +647,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 }
             }
             val probes = probeSegmentIndexes(selected, playlists, positionMs, clockLabel)
-            val inits = mapArchiveFeedsBounded(selected.indices.toList(),concurrency=startupWorkers) { i ->
+            val inits = mapArchiveFeedsBounded(selected.indices.toList(),concurrency=startupWorkers,priority=incoming) { i ->
                 runInterruptible { loadInit(selected[i], playlists[i], playlists[i].segments[probes[i]]) }
             }
             val tracks = inits.map { it.report.tracks.singleOrNull { track -> track.handler == "vide" }
@@ -1296,16 +1319,22 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         }
         val acquisitionScope = store?.acquisitionScope() ?: metadataScope()
         val response = observeMetadataRead(1,key,acquisitionScope,MAX_MANIFEST_BYTES) {
-            val picker = if (master == null && speculativeMetadata && acquisitionScope != null)
-                finiteReuse?.pickerMaster?.takeIf { it.begin(uri,acquisitionScope) } else null
-            val selected = if (master == null && !speculativeMetadata && acquisitionScope != null)
-                finiteReuse?.selectedMaster else null
+            fun manifest(receipt:FiniteArchiveMetadataReuse.WarmReceipt?) = when {
+                master == null -> receipt?.masterRead
+                role == A4SwitchTiming.Role.VIDEO_PLAYLIST -> receipt?.variantRead
+                else -> null
+            }
+            val picker = if (speculativeMetadata && acquisitionScope != null)
+                manifest(finiteReuse?.pickerReads)?.takeIf { it.begin(uri,acquisitionScope) } else null
+            val selected = if (!speculativeMetadata && acquisitionScope != null)
+                manifest(finiteReuse?.selectedReads) else null
             val joined = if (selected != null && acquisitionScope != null)
                 selected.join(uri, acquisitionScope, 1_800L) else null
-            if (joined != null && selected === finiteReuse?.selectedMaster && acquisitionScope == metadataScope() &&
+            if (joined != null && selected === manifest(finiteReuse?.selectedReads) && acquisitionScope == metadataScope() &&
                 (joined.metadataExpiresAtMs == 0L || joined.metadataExpiresAtMs > android.os.SystemClock.elapsedRealtime())) {
                 if (app.grandvisor.DiagnosticLogs.recording)
-                    android.util.Log.i("PitwallPlanT","PICKER_MASTER_JOINED bytes=${joined.bytes.size}")
+                    android.util.Log.i("PitwallPlanT","PICKER_METADATA_JOINED role=$role bytes=${joined.bytes.size}")
+                finiteReuse?.selectedReads?.joinedRead()
                 joined
             } else {
                 joined?.bytes?.fill(0)
@@ -1533,9 +1562,25 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val reused=hit?.bytes
         val initCap=if(speculativeMetadata)64*1024 else MAX_INIT_BYTES
         val response=if(reused==null)observeMetadataRead(2,key,acquisitionScope,initCap) {
-            reader.read(uri,initCap,map.byteRangeOffset,map.byteRangeLength,
-                speculative=speculativeMetadata,cacheMetadata=finiteReuse!=null&&playlist.hasEndTag,
-                switchRead = actionTrace?.switchTiming?.Read(A4SwitchTiming.Role.INIT))
+            val range = map.byteRangeOffset to map.byteRangeLength
+            val producer = if (speculativeMetadata && acquisitionScope != null)
+                finiteReuse?.pickerReads?.initRead?.takeIf { it.begin(uri,acquisitionScope,range) } else null
+            val selected = finiteReuse?.selectedReads
+            val joined = if (acquisitionScope != null && playlist.hasEndTag)
+                selected?.initRead?.join(uri,acquisitionScope,1800L,range) else null
+            if (joined != null && selected === finiteReuse?.selectedReads && acquisitionScope == metadataScope() &&
+                (joined.metadataExpiresAtMs == 0L || joined.metadataExpiresAtMs > android.os.SystemClock.elapsedRealtime())) {
+                selected?.joinedRead()
+                joined
+            } else {
+                joined?.bytes?.fill(0)
+                var result:CmafHttpReader.Response? = null
+                try {
+                    reader.read(uri,initCap,map.byteRangeOffset,map.byteRangeLength,
+                        speculative=speculativeMetadata,cacheMetadata=finiteReuse!=null&&playlist.hasEndTag,
+                        switchRead = actionTrace?.switchTiming?.Read(A4SwitchTiming.Role.INIT)).also { result=it }
+                } finally { producer?.finish(result,metadataScope()) }
+            }
         }else null
         // Preserve the original server freshness deadline through parsing
         // and sidecar/video preparation. Never recreate a fresh relative TTL.

@@ -323,4 +323,21 @@ class PlanA401Test {
         assertTrue(PlanA401.steps(PlanA401.eligible(listOf(main)+excluded).size).isEmpty())
         assertNull(PlanA401.capturedOrder(1000010464,listOf(main)+excluded))
     }
+
+    @Test fun sevenPromotionsWithoutPreparedOrConsumedVideoFailEvenWithJoinedMetadata() {
+        fun missed(ready:Boolean):String {
+            val rows=JSONArray()
+            repeat(7) {
+                rows.put(JSONObject().put("switchTiming",JSONObject().put("pickerPromoted",true)
+                    .put("pickerFragmentBeforeApply",ready))
+                    .put("warmedMetadataConsumption",JSONObject().put("scope","EXACT_PROMOTED_PICKER_RECEIPT")
+                    .put("fragments",if(ready) 1 else 0).put("joinedReads",1)))
+            }
+            return PlanA401.audit(rows,7,JSONArray(),true,"SETTLED",null).getJSONArray("missed").toString()
+        }
+        assertTrue(missed(false).contains("picker.preparedBeforeApply"))
+        assertTrue(missed(false).contains("picker.consumedVideo"))
+        assertFalse(missed(true).contains("picker."))
+    }
+
 }

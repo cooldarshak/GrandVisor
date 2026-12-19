@@ -119,10 +119,10 @@ internal class SelectionPresentationTrace(
         pickerDelivery = read
     }
     @Synchronized fun recordWarmedMetadataConsumption(epoch:Long,playlists:Int,initializations:Int,fragments:Int,
-                                                     receipt:Long=0L,prepared:Boolean=false){
+                                                     receipt:Long=0L,prepared:Boolean=false,joined:Int=0){
         if(epoch<=0||playlists<0||initializations<0||fragments<0)return
         warmedMetadataConsumption=JSONObject().put("scope","EXACT_PROMOTED_PICKER_RECEIPT")
-            .put("receipt",receipt).put("preparedFragment",prepared)
+            .put("receipt",receipt).put("preparedFragment",prepared).put("joinedReads",joined)
             .put("cacheEpoch",epoch).put("playlists",playlists).put("initializations",initializations).put("fragments",fragments)
     }
     @Synchronized fun directRendered(receipt:DirectSelectionFrameReceipt):Boolean {

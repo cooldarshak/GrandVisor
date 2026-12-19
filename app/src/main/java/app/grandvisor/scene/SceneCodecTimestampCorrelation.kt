@@ -71,6 +71,14 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         if (surfaceOwner !== owner) return
         shutdown()
     }
+    /** Take only the currently attached consumer. A late detach from a prior
+     * view cannot clear a replacement player surface. */
+    @Synchronized fun takeTerminalOutput(): Any? {
+        val current = surfaceOwner
+        shutdown()
+        return current
+    }
+
     @Synchronized fun shutdown() {
         active = false
         surfaceOwner = null

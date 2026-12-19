@@ -1497,7 +1497,10 @@ internal object PlanRProductionBenchmark {
             }
             fun resourceSample():JSONObject {
                 val runtime=Runtime.getRuntime()
+                val allocators=Media3MemoryOwners.snapshot()
                 return JSONObject().put("thermal",app.thermal)
+                    .put("mediaAllocatorCount",allocators.first).put("mediaAllocatedBytes",allocators.second)
+                    .put("javaHeapLimitBytes",runtime.maxMemory())
                     .put("javaHeapBytes",runtime.totalMemory()-runtime.freeMemory())
                     .put("nativeHeapBytes",android.os.Debug.getNativeHeapAllocatedSize())
                     .put("uidRxBytes",android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid()))
@@ -1622,7 +1625,7 @@ internal object PlanRProductionBenchmark {
         var rapidRequest:Pair<List<Channel>,Long>?=null
         data class ContinuitySeek(val dispatch:Long, val programme:FeedPlayer?, val starts:Long, val sink:JSONObject?)
         var continuitySeek:ContinuitySeek?=null
-        suspend fun selectOutcome(channels:List<Channel>,name:String):String? {
+        suspend fun selectOutcome(channels:List<Channel>,name:String,settle:(suspend ()->Unit)?=null):String? {
             if(rapidRequest==null && pickerAction==null && channels.toSet()==expected && app.tiles.map{it.channel}.toSet()==expected &&
                 app.planRScenarioPlaybackReady(channels.size))return null
             val measuresContinuity = a22 != null && (name.startsWith("A22_CONTINUITY_") ||
@@ -1809,6 +1812,7 @@ internal object PlanRProductionBenchmark {
                 }
                 if(explicitActionFailure==null) {
                     expected=channels.toSet();alternateSelection=null
+                    settle?.invoke()
                 } else if(explicitActionFailure=="TERMINAL_COMPOSITION_FAILURE" &&
                     app.planA22SelectionSettled&&app.observedActiveVideoDecoders==1&&
                     app.benchmarkPlaybackOwner?.playerOrNull?.isPlaying==true) {
@@ -2661,15 +2665,17 @@ internal object PlanRProductionBenchmark {
                         }
                     }else{
                         pickerAction=PlanVPickerComparison.Input(step.dwellMs,step.dwellMs>0)
-                        select(chosen,name)
-                    }
-                    // Preserve the intermediate re-add window. At the end of the
-                    // campaign restoration must seek a retired graph.
-                    if(index==steps.lastIndex && chosen.size==1) {
-                        await("Final single feed did not settle") {
-                            if(app.playbackActionErrorRevision!=revision)throw StageTimeout("Final camera retirement failed")
-                            observeSingle()
-                        }
+                        // Include final retirement in the audio and resource window.
+                        // Layout/motion clocks still come from the original handler.
+                        if (index==steps.lastIndex && chosen.size==1) {
+                            val problem=selectOutcome(chosen,name) {
+                                await("Final single feed did not settle") {
+                                    if(app.playbackActionErrorRevision!=revision)throw StageTimeout("Final camera retirement failed")
+                                    observeSingle()
+                                }
+                            }
+                            if (problem!=null) throw StageTimeout(problem)
+                        } else select(chosen,name)
                     }
                     ready=true
                     val until=SystemClock.elapsedRealtime()+4000

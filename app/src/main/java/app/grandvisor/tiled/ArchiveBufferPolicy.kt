@@ -271,7 +271,7 @@ internal class BoundedArchiveFragmentCache(
      * delivered resource for retry, including out-of-order close callbacks.
      * Older fully delivered readers retire only after their last lease closes.
      * Never evict unread warm-ahead or an active reader here. */
-    @Synchronized fun completeLocalDelivery(number: Int, lease: ArchiveFragmentLease, epoch: Long): Long {
+    @Synchronized fun completeLocalDelivery(number: Int, lease: ArchiveFragmentLease, epoch: Long, rewind: Boolean = false): Long {
         val current = entries[number] ?: return 0L
         if (current.identity !== lease.storageIdentity) return 0L
         current.localDeliveryEpoch = epoch
@@ -285,6 +285,7 @@ internal class BoundedArchiveFragmentCache(
         while (iterator.hasNext()) {
             val entry = iterator.next()
             if (entry.key >= newest || entry.value.localDeliveryEpoch != epoch) continue
+            if (rewind && newest-entry.key <= 2 && bytesRetained <= minOf(maxBytes,16L*1024*1024)) continue
             if (entry.value.readers != 0) {
                 entry.value.retireAfterLastReader = true
                 continue

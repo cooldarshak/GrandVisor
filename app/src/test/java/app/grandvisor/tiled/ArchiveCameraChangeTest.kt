@@ -754,4 +754,21 @@ class ArchiveCameraChangeTest {
         assertEquals(8000L,ArchiveCameraChange.optionalPauseMs(27000,1f))
         assertEquals(0L,ArchiveCameraChange.optionalPauseMs(27000,Float.NaN))
     }
+
+    @Test fun build22RetryReusesFourInputsAndTries207Before208OnlyWithReserve() = runBlocking<Unit> {
+        for (reserve in listOf(1000L,15000L)) {
+            var now = 207*5760L - 600L - 3313L
+            val loaded=mutableListOf<Int>()
+            val result=ArchiveCameraChange.prepare(
+                next={ minimum -> group(maxOf(if(loaded.isEmpty())206 else 207,minimum)) },
+                speed=1f,current={},positionMs={now},startupMediaPreparation=true,
+                laterCutQueued={true},lastQueuedCutUs={it.startUs+1920000L},
+                singleMissingReadMs={1217L},programmeReserveMs={reserve},
+                load={loaded+=it.group; now+=if(it.group==206)3313L else 10L; true}
+            ){_,_,_->}
+            assertEquals(listOf(206,if(reserve==1000L)208 else 207),loaded)
+            assertEquals(loaded.last(),result?.group)
+        }
+    }
+
 }

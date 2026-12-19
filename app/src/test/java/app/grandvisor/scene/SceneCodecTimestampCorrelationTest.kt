@@ -362,4 +362,17 @@ class SceneCodecTimestampCorrelationTest {
         assertEquals(1L, second.swapsAfterLatch)
         assertEquals(8.0, second.latchToSwap.maxMs, 0.001)
     }
+
+    @Test fun terminalSurfaceIsTakenOnceAndStaleViewDoesNotClearTheNewOne() {
+        val scene=SceneCodecTimestampCorrelation()
+        val old=Any()
+        val current=Any()
+        scene.attach(old)
+        scene.attach(current)
+        scene.detach(old)
+        assertSame(current,scene.takeTerminalOutput())
+        assertNull(scene.takeTerminalOutput())
+        assertFalse(scene.active)
+    }
+
 }

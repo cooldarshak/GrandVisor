@@ -25,7 +25,7 @@ def runtime_evidence(path):
     """Count direct logcat records once across overlapping exports in one ZIP."""
     events = Counter()
     pattern = re.compile(r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+ +\d+ +\d+ [A-Z] "
-                         r"(BufferQueueProducer|GrandVisorSingleDecoder|PitwallPlayback|PitwallFrames|LegacyMessageQueue): ")
+                         r"(BufferQueueProducer|GrandVisorSingleDecoder|PitwallPlayback|PitwallFrames|PitwallPlanT|LegacyMessageQueue): ")
     with zipfile.ZipFile(path) as archive:
         for entry in archive.infolist():
             if not entry.filename.endswith(".log.txt"):
@@ -77,6 +77,7 @@ def runtime_evidence(path):
                     match = pattern.match(line)
                     if match and any(marker in line for marker in (
                         "BufferQueueProducer:", "SCENE_CODEC_INPUT_ATTACH ", "SCENE_CODEC_INPUT_DETACH ", "CAMERA_TRANSFER ",
+                        "PICKER_WARM ", "CAMERA_CACHE_TIER ", "SCENE_TERMINAL_DETACH",
                         "CAMERA_PROJECTION_DECLINED ", "CAMERA_HOST_RETAINED ", "CAMERA_SEEK_REUSE ",
                         "CAMERA_LOCAL_INDEX ", "ARCHIVE_VOD_FETCH_DETAIL ", "CAMERA_METADATA_PLAN ", "A2_MEDIA_REQUEST ",
                         "CAMERA_WINDOW ", "CAMERA_FEEDBACK ", "sending message to a Handler on a dead thread",
@@ -100,6 +101,16 @@ def runtime_evidence(path):
                 transfer_ms.setdefault(lane,[]).append(float(fields["ms"]))
             else:
                 counts[lane+"_unverified"]+=1
+        elif "PICKER_WARM " in line:
+            counts["picker_"+fields.get("result","unknown")] += 1
+            if fields.get("result")=="FOREGROUND_LOOKUP":
+                for key in ("joined","consumption","initConsumption","fragmentConsumption"):
+                    if fields.get(key,"").isdigit():
+                        counts["picker_"+key]+=int(fields[key])
+        elif "CAMERA_CACHE_TIER " in line:
+            counts["cacheTierBytes_"+fields.get("bytes","unknown")]+=1
+        elif "SCENE_TERMINAL_DETACH" in line:
+            counts["terminalDetachFailed" if "DETACH_FAILED" in line else "terminalDetach"]+=1
         elif "CAMERA_PROJECTION_DECLINED " in line:
             counts["projectionDeclined_"+fields.get("reason","unknown")] += 1
         elif "CAMERA_HOST_RETAINED " in line:
@@ -195,6 +206,8 @@ def runtime_evidence(path):
             if lane == "camera" and overlap > 0:
                 lane = "cameraWithOtherReadsAtOpen"
             transfer_ms.setdefault(lane, []).append(int(fields["elapsedUs"]) / 1000)
+    if counts["picker_PROMOTED"] and not counts["picker_fragmentConsumption"]:
+        counts["pickerNoVideoUse" if counts["picker_FOREGROUND_LOOKUP"] else "pickerUseUnverified"] += 1
     return counts, transfer_ms
 
 

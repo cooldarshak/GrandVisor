@@ -991,7 +991,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if (closed || requestEpoch != productionEpoch || Thread.currentThread().isInterrupted || currentLimit == 0 || candidate - number > currentLimit) break", worker)
         owner_delivery="delivery.obtain(candidate, copyForCaller = false, owner = receipt)"
         self.assertLess(worker.index("candidate - number > currentLimit"), worker.index(owner_delivery))
-        self.assertLess(worker.index("if (!app.grandvisor.PlanRProduction.prefetch || optionalDeferred()) break"),
+        self.assertIn("deferRead(seekTarget:Boolean) = videoPrefetchRetired || (!seekTarget && optionalDeferred())",session)
+        self.assertLess(worker.index("if (!app.grandvisor.PlanRProduction.prefetch || deferRead(seekTarget)) break"),
                         worker.index(owner_delivery))
         self.assertRegex(session, r"if \(maxOf\(1,candidate - number\) > ArchiveBufferPolicy\.memoryWarmLimit\(warmLimit, currentMemory,\s*currentSizes\.input, currentSizes\.output\)\) break")
         policy = contents(prefix + "tiled/ArchiveBufferPolicy.kt")

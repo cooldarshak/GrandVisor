@@ -505,4 +505,16 @@ class FiniteArchiveMetadataReuseTest{
         assertArrayEquals(bytes,scope.fragment(key))
         cache.clear()
     }
+
+    @Test fun demandEvictsSpeculationBeforeOlderDemand() {
+        val cache=FiniteArchiveMetadataReuse(replaySnapshots=true){1L}
+        val scope=cache.scope("ua","auth","ent")
+        val ticket=scope.fragmentTicket()!!
+        fun key(i:Int)=FiniteArchiveMetadataReuse.FragmentKey("m$i",0,1,"init",i*1000L,1000,0)
+        for(i in 0..2) assertTrue(scope.rememberReplayFragment(key(i),byteArrayOf(1),500,2L,ticket,"n",i==1))
+        assertNotNull(scope.fragmentHit(key(0),2L,"n"))
+        assertNull(scope.fragmentHit(key(1),2L,"n"))
+        assertNotNull(scope.fragmentHit(key(2),2L,"n"))
+    }
+
 }

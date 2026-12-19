@@ -2152,6 +2152,72 @@ seg.m4s
         } finally { capture.reset(); warmer.reset(); cache.clear() }
     }
 
+    @Test fun promotedInitFinishingBeforeWorkerRemainsSingleUseWithExactRangeAndNetwork() {
+        val read=PickerMasterRead()
+        val uri=Uri.parse("https://media.test/f1/init.mp4")
+        val range=10L to 20L
+        assertTrue(read.begin(uri,"wifi",range))
+        assertTrue(read.promoteActive())
+        read.finish(CmafHttpReader.Response(uri,ByteArray(20),0L,0L,null,0L,
+            ArchiveResponseFreshness.Outcome.MISSING_LIFETIME),"wifi")
+        assertNull(read.join(uri,"cell",1,range))
+        assertNull(read.join(uri,"wifi",1,0L to 20L))
+        assertEquals(20,read.join(uri,"wifi",1,range)?.bytes?.size)
+        assertNull(read.join(uri,"wifi",1,range))
+    }
+
+    @Test fun applyAdoptsSlowVariantAndInitRequestsWithFreshnessChecks() = runBlocking {
+        for(resource in listOf("video.m3u8","init.mp4")) for(noStore in listOf(false,true))
+            checkStageTransfer(resource,noStore)
+    }
+
+    @Test fun build22ApplyDuringSlowInitRetainsTheOriginalRead() = runBlocking<Unit> {
+        // Group 206, lane 4 took 2247 ms for initialization. Adopt it
+        // 600 ms into the read and allow the normal foreground consumer
+        // to subscribe while the original server response is pending.
+        checkStageTransfer("init.mp4",false,responseMs=2247,applyMs=600)
+    }
+
+    private suspend fun checkStageTransfer(resource:String, noStore: Boolean,
+        responseMs:Long=260, applyMs:Long=0) = kotlinx.coroutines.coroutineScope {
+        val headers = if (noStore) mapOf("Cache-Control" to listOf("no-store")) else emptyMap()
+        val net = Network(network(2).files, headers)
+        val cache = FiniteArchiveMetadataReuse()
+        val scope = cache.scope("fixture-agent","fixture-auth","fixture-entitlement")
+        val networkScope = Any()
+        val (warmScope, receipt) = scope.withWarmReceipt()
+        val warmer = F1HlsFeedCapture(net.factory,finiteReuse=warmScope,speculativeMetadata=true,metadataScope={networkScope})
+        val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope.expectingReceipt(receipt),metadataScope={networkScope})
+        val selected = feeds(2).last()
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val url="https://media.test/f1/$resource"
+        val stage=if(resource=="init.mp4")receipt.initRead else receipt.variantRead
+        val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        net.beforeOpen = { spec ->
+            if (spec.uri.toString() == url && first.compareAndSet(true,false)) {
+                started.complete(Unit)
+                Thread.sleep(responseMs) // outlast the previous foreground cancellation budget
+                val deadline = System.nanoTime() + 3_000_000_000L
+                while (!stage.waiting && System.nanoTime() < deadline) Thread.sleep(2)
+                assertTrue("Apply never subscribed to the picker request",stage.waiting)
+            }
+        }
+        try {
+            val preparation = async(kotlinx.coroutines.Dispatchers.IO) {
+                warmer.warmMetadata(selected,100,540){ true }
+            }
+            kotlinx.coroutines.withTimeout(3000) { started.await() }
+            kotlinx.coroutines.delay(applyMs)
+            assertTrue(receipt.promoteActive())
+            capture.prepareVod(feeds(2),100,"channel-0").use { session ->
+                assertTrue(session.segment(0).isNotEmpty())
+            }
+            preparation.await()
+            assertEquals(if(noStore)2 else 1,net.requested.count { it == url })
+            assertEquals(if(noStore)0 else 1,receipt.joinedReads())
+        } finally { capture.reset(); warmer.reset(); cache.clear() }
+    }
+
     @Test fun warmedMetadataIsConsumedByActualVodPreparation() = runBlocking {
         val expiry = java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).plusSeconds(90)
             .format(java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)

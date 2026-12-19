@@ -40,6 +40,18 @@ internal class FiniteArchiveMetadataReuse(
         companion object { private val ids=java.util.concurrent.atomic.AtomicLong() }
         internal val id=ids.incrementAndGet()
         internal val masterRead = PickerMasterRead()
+        internal val variantRead = PickerMasterRead()
+        internal val initRead = PickerMasterRead()
+        private val joined = java.util.concurrent.atomic.AtomicInteger()
+        internal fun joinedRead() { joined.incrementAndGet() }
+        fun joinedReads() = joined.get()
+        internal fun retireReads() {
+            masterRead.retire()
+            variantRead.retire()
+            initRead.retire()
+        }
+        internal fun promoteActive() = masterRead.promoteActive() ||
+            variantRead.promoteActive() || initRead.promoteActive()
         // One sequential media reader per picker. Give every transfer its
         // own signal so a late completion cannot wake a different camera.
         private class Pending(val key: FragmentKey,val network: Any) {
@@ -423,8 +435,9 @@ internal class FiniteArchiveMetadataReuse(
     class Scope internal constructor(private val owner:FiniteArchiveMetadataReuse,private val epoch:Long,
                                      private val warmReceipt: WarmReceipt? = null,
                                      private val expectedReceipt: WarmReceipt? = null){
+        internal val pickerReads get() = warmReceipt?.takeIf { it.isCurrent() }
+        internal val selectedReads get() = expectedReceipt?.takeIf { it.isCurrent() }
         internal val pickerMaster get() = warmReceipt?.takeIf { it.isCurrent() }?.masterRead
-        internal val selectedMaster get() = expectedReceipt?.takeIf { it.isCurrent() }?.masterRead
         // Only the signed-in playback owner opts in. A snapshot is never a
         // new offer or a source of authorization for a different network.
         fun snapshotsEnabled() = owner.replaySnapshots && warmReceipt == null
@@ -722,6 +735,9 @@ internal class FiniteArchiveMetadataReuse(
             if (candidate != null && candidate.bytes.size <= cap &&
                 (candidate.networkScope == null || candidate.networkScope == networkScope) &&
                 (candidate.warmReceipt == null || candidate.warmReceipt === expected)) fragments[key]
+            // Trim background data before foreground and checked-picker
+            // entries when a smaller graph requests a lower cache tier.
+            evictOptional(cap, Int.MAX_VALUE, key)
             val iterator=fragments.entries.iterator()
             while(fragmentBytes>cap&&iterator.hasNext()){
                 val value=iterator.next().value
@@ -753,6 +769,17 @@ internal class FiniteArchiveMetadataReuse(
     @Synchronized private fun trimFragments(epoch:Long){
         if(epoch==generation)clearFragmentsLocked()
     }
+    private fun evictOptional(room:Long, slots:Int, keep:FragmentKey) {
+        val iterator=fragments.entries.iterator()
+        while ((fragmentBytes > room || fragments.size >= slots) && iterator.hasNext()) {
+            val (key,entry)=iterator.next()
+            if (key==keep || !entry.optional || entry.warmReceipt!=null) continue
+            fragmentBytes-=entry.bytes.size
+            iterator.remove()
+            entry.bytes.fill(0)
+        }
+    }
+
     @Synchronized private fun rememberFragment(epoch:Long,key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?,
                                                 warmReceipt:WarmReceipt?=null,networkScope:Any?=null,optional:Boolean=false,
                                                 positionUs:Long?=null):Boolean{
@@ -826,6 +853,7 @@ internal class FiniteArchiveMetadataReuse(
         }
         // Replace the same response; never renew its lifetime on a cache hit.
         fragments.remove(key)?.let{fragmentBytes-=it.bytes.size;it.bytes.fill(0)}
+        evictOptional(cap-bytes.size,slots,key)
         while(fragments.isNotEmpty()&&(fragmentBytes+bytes.size>cap||fragments.size>=slots)){
             val it=fragments.entries.iterator();val old=it.next().value
             fragmentBytes-=old.bytes.size;old.bytes.fill(0);it.remove()

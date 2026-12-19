@@ -3071,8 +3071,8 @@ class FeedPlayer(
         outputCadence.composedSingle = false
         outputDisplayOwner = null
         outputCadence.activeDisplayId = -1
+        val terminalSurface = sceneCodecCorrelation.takeTerminalOutput() as? android.view.Surface
         sceneCodecCorrelation.atlasFence.install(null)
-        sceneCodecCorrelation.shutdown()
         val archive = archiveVodSession
         installedComposedSource=null
         restoredArchiveOwner=null
@@ -3093,6 +3093,17 @@ class FeedPlayer(
         try {
             try {
                 directView = null
+                // Disconnect Media3 while the GL consumer still owns the surface.
+                // GL alone releases its Surface and SurfaceTexture. A late view
+                // disposal skips the already released player.
+                if (terminalSurface != null && !player.isReleased) {
+                    try {
+                        player.clearVideoSurface(terminalSurface)
+                        if (DiagnosticLogs.recording) Log.i("PitwallPlayback","SCENE_TERMINAL_DETACH surfaceId=${System.identityHashCode(terminalSurface)}")
+                    } catch (error:Exception) {
+                        Log.w("PitwallPlayback","SCENE_TERMINAL_DETACH_FAILED type=${error.javaClass.simpleName}")
+                    }
+                }
                 try {
                     registeredVideoMetadata?.let { player.clearVideoFrameMetadataListener(it) }
                 } finally {

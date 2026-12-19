@@ -275,6 +275,7 @@ internal object ArchiveCameraChange {
         laterCutQueued: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         lastQueuedCutUs: (ArchiveVideoSplice.Spec<T>) -> Long? = { null },
         programmeReserveMs: () -> Long = { -1L },
+        singleMissingReadMs: (Int) -> Long? = { null },
         report: (String, Int, Long) -> Unit,
     ): ArchiveVideoSplice.Spec<T>? {
         current()
@@ -385,7 +386,16 @@ internal object ArchiveCameraChange {
                         programmeReserveMs() >= 12_000L
                     val interruptedRead = loaded == null && indexedCutsAllowed(speed) &&
                         observedMs > 0 && runway < required && !fullBackup
-                    val tooClose = if (startupMediaPreparation)
+                    // A timed-out multi-camera batch is a poor estimate for
+                    // one missing lane. Keep the nearer parent only with measured
+                    // headroom at a queued IDR and programme buffer in reserve.
+                    val retryOne = startupMediaPreparation && cutRunway > 0 &&
+                        singleMissingReadMs(remaining.group)?.let { recent ->
+                            recent > 0 && cutRunway >= maxOf(1500.0,recent * 1.5) &&
+                                programmeReserveMs() >= 4000.0 + cutRunway * speed
+                        } == true
+                    val tooClose = if (startupMediaPreparation && retryOne) false
+                    else if (startupMediaPreparation)
                         !inputsReady(remaining.group) && (interruptedRead ||
                             (!viableCut && (runway < observedMs ||
                                 (!remaining.internalCut && runway < required && !laterCutQueued(remaining)))))

@@ -106,7 +106,7 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
                 // One detailed event per existing 2s aggregate window.
                 // All subsequent long frames still increment frozen and max.
                 if(frozen==1)Log.w("PitwallFrames","LONG_APP_WINDOW_FRAME role=$role " +
-                    "observedElapsedMs=$now intendedVsyncNs=$frameVsyncNs " +
+                    "observedElapsedMs=$now intendedVsyncNs=$frameVsyncNs firstDraw=$firstDraw heapUsed=${Runtime.getRuntime().let { it.totalMemory()-it.freeMemory() }} " +
                     "frameTimelineVsyncId=$lastFrameTimelineVsyncId " +
                     "totalNs=$duration layoutNs=${metrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION)} " +
                     "inputNs=${metrics.getMetric(FrameMetrics.INPUT_HANDLING_DURATION)} animationNs=${metrics.getMetric(FrameMetrics.ANIMATION_DURATION)} " +

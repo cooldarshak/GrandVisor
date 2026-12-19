@@ -10,17 +10,30 @@ import java.util.concurrent.TimeUnit
 internal class PickerMasterRead {
     private var url: String? = null
     private var network: Any? = null
+    private var range: Pair<Long,Long>? = null
+    @Synchronized fun promoteActive(): Boolean = url?.let { promote(it) } ?: false
     private val done = CountDownLatch(1)
+    private var retired = false
+    @Synchronized fun retire() {
+        retired = true
+        delivery?.bytes?.fill(0)
+        delivery = null
+        network = null
+        url = null
+        range = null
+        done.countDown()
+    }
     @Volatile var waiting = false
         private set
     private var delivery: CmafHttpReader.Response? = null
     @Volatile var promoted = false
         private set
 
-    @Synchronized fun begin(uri: Uri, scope: Any): Boolean {
+    @Synchronized fun begin(uri: Uri, scope: Any, bytes: Pair<Long,Long>? = null): Boolean {
         if (url != null || done.count == 0L) return false
         url = uri.toString()
         network = scope
+        range = bytes
         return true
     }
 
@@ -33,7 +46,7 @@ internal class PickerMasterRead {
     @Synchronized fun finish(response: CmafHttpReader.Response?, scope: Any?) {
         if (done.count == 0L) return
         try {
-            if (waiting && response != null && response.uri.toString() == url && scope == network &&
+            if (!retired && promoted && response != null && response.uri.toString() == url && scope == network &&
                 response.bytes.size in 1..512*1024 &&
                 (response.metadataFreshness == ArchiveResponseFreshness.Outcome.FRESH ||
                     response.metadataFreshness == ArchiveResponseFreshness.Outcome.MISSING_LIFETIME)) {
@@ -41,15 +54,18 @@ internal class PickerMasterRead {
                     response.metadataTtlMs, null, response.metadataExpiresAtMs, response.metadataFreshness)
             }
         } finally {
-            url = null
-            network = null
-            done.countDown()
+            if (delivery == null) retire() else done.countDown()
         }
     }
 
-    fun join(uri: Uri, scope: Any, timeoutMs: Long): CmafHttpReader.Response? {
+    // Reaching this object requires the exact foreground receipt.
+    // Apply can race a picker worker between two HTTP requests.
+    private fun promoteActiveFor(uri:Uri,scope:Any,bytes:Pair<Long,Long>?) =
+        network == scope && range == bytes && promote(uri.toString())
+
+    fun join(uri: Uri, scope: Any, timeoutMs: Long, bytes: Pair<Long,Long>? = null): CmafHttpReader.Response? {
         synchronized(this) {
-            if (!promoted || waiting || url != uri.toString() || network != scope) return null
+            if (retired || (!promoted && !promoteActiveFor(uri,scope,bytes)) || waiting || url != uri.toString() || network != scope || range != bytes) return null
             waiting = true
         }
         try {
@@ -58,8 +74,7 @@ internal class PickerMasterRead {
         } finally {
             synchronized(this) {
                 waiting = false
-                delivery?.bytes?.fill(0)
-                delivery = null
+                retire()
             }
         }
     }

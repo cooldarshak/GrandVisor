@@ -255,9 +255,23 @@ internal object PlanA401 {
                 }
             }
         }
+        var promotions=0
+        var prepared=0
+        var used=0
+        var joined=0
         var settlements=0
         for (index in 0 until rows.length()) {
             val row=rows.optJSONObject(index) ?: run { unknown.put("switch.$index"); null } ?: continue
+            val timing=row.optJSONObject("switchTiming")
+            if (timing?.optBoolean("pickerPromoted")==true) {
+                promotions++
+                if (timing.optBoolean("pickerFragmentBeforeApply")) prepared++
+                val warm=row.optJSONObject("warmedMetadataConsumption")
+                if (warm!=null && warm.optString("scope")=="EXACT_PROMOTED_PICKER_RECEIPT") {
+                    if (warm.optInt("fragments")>0) used++
+                    if (warm.optInt("joinedReads")>0) joined++
+                }
+            }
             gate("$index.motion",when(row.optString("verdict")) {
                 "WITHIN_INTERNAL_LIMIT" -> true; "SLOW" -> false; else -> null
             })
@@ -309,7 +323,13 @@ internal object PlanA401 {
         }
         if(seeks==0) unknown.put("seekObservation")
         if(audio==0) unknown.put("audio")
-        return JSONObject().put("missed",missed).put("unknown",unknown)
+        if (promotions>0) {
+            gate("picker.preparedBeforeApply",prepared>0)
+            gate("picker.consumedVideo",used>0)
+        }
+        return JSONObject().put("pickerPromotions",promotions).put("pickerPrepared",prepared)
+            .put("pickerVideoUsed",used).put("pickerMetadataJoined",joined)
+            .put("missed",missed).put("unknown",unknown)
             .put("physicalAcceptance","UNVERIFIED").put("status",when {
                 missed.length()>0 -> "MISSED"
                 unknown.length()>0 -> "INCOMPLETE"

@@ -25,6 +25,22 @@ For a cold single add, propose the same 1.5 s goal as a cold replacement. Classi
 
 ### A4-01 implementation and S22 Ultra regression · open
 
+#### Build #22 evidence and follow-up
+
+Candidate 66baa33 recorded 20/20 scripted changes with only 11 inside their limits. All ten removals passed visually. All eight ordinary adds and the replacement missed. Three manual additions took 5.43, 4.55 and 8.60 seconds. The device recorded seven promotions, five foreground cancellations and zero consumed picker fragments. A cached addition still took 3.84 seconds. The slowest change took 14.70 seconds including 8.34 seconds before arming. CPU composition occupied 57 ms of the final group. Keep this failed run as the baseline.
+
+| Work item | Change and regression coverage |
+|---|---|
+| Foreground handoff | Apply transfers the exact active master, variant or initialization read. Other foreground workers start immediately. Only the matching worker waits, within the bounded request lifetime. Check network, URI, range, account generation, freshness, single use and cancellation. Test the recorded 2,247 ms initialization delay. |
+| Camera priority and rapid edits | Schedule newly selected labels first through the bounded metadata and media lanes. Restore the original atlas order. Allow a superseding matching request to join an active candidate transfer. Do not join across clock, range, feed, network or authorization changes. Replay group 206 worker occupancy and the cancelled lane. |
+| Earlier cut | When only one source is missing, compare recent read time plus margin with the remaining queued keyframe runway and programme reserve before skipping another parent. Verify both video streams at the actual cut. Never assume an interrupted read succeeded. |
+| Cache and seek | Evict optional entries before demanded bytes during tier shrink and demand insertion. Record tier changes, available memory, retained bytes and feed count. Observed 125 group reports at 32 MiB and 13 at 48 MiB. Keep 64 MiB conditional on sufficient headroom. A small single-camera cache may retain two preceding delivered groups within existing limits. Committed seek priming can bypass speculative pause but never graph retirement. |
+| Single-source return | Shorten transient polling on single retirement. Include final graph retirement in the audio/resource observation window. Preserve the original input clock and separate layout and single-source limits. |
+| Output lifecycle | Take the current decoder surface once, explicitly disconnect it before releasing Media3, keep GL responsible for destruction. Verify that stale callbacks cannot take the replacement. The 116 ownership warnings in #22 coincided with teardown. Their disappearance requires platform logs. |
+| Profiling and acceptance | Record allocator count and bytes alongside heap and native measurements. Include first-draw and heap information on long window frames. Score actual prepared and consumed picker video separately from metadata joins. Re-run the log analyzer against the original ZIP. |
+
+Fixture timing is a replay of selected measured intervals. It cannot predict a new server response or establish device latency. Keep the 100/500/650/800 ms targets and all cold limits. No device success, 64 MiB activation, absence of leaks, or platform BufferQueue fix is inferred from a host test.
+
 #### Implementation after signed candidate #21
 
 | Area | Production change | Evidence and limits |

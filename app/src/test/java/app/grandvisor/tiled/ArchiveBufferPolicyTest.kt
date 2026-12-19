@@ -510,4 +510,18 @@ class ArchiveBufferPolicyTest {
         assertTrue(ArchiveBufferPolicy.warmFollowing(10, 20, ArchiveBufferPolicy.speculativeWarmLimit(3)).isEmpty())
         assertTrue(ArchiveBufferPolicy.warmFollowing(20, 20, ArchiveBufferPolicy.speculativeWarmLimit(6)).isEmpty())
     }
+
+    @Test fun rewindWindowIsBoundedAndCanStillBeTrimmedUnderPressure() {
+        val cache=BoundedArchiveFragmentCache(6,100)
+        for (i in 0..3) {
+            cache.put(i,byteArrayOf(1,2))
+            val lease=checkNotNull(cache.readLease(i))
+            try { cache.completeLocalDelivery(i,lease,1L,rewind=true) } finally { lease.close() }
+        }
+        assertFalse(cache.contains(0))
+        assertTrue(cache.contains(1))
+        assertEquals(4L,cache.trimBehind(3))
+        assertEquals(2L,cache.bytesRetained)
+    }
+
 }

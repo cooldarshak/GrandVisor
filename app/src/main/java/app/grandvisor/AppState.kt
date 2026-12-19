@@ -3448,6 +3448,7 @@ class AppState(
     private val promotedPickerEpoch=java.util.concurrent.atomic.AtomicLong(-1L)
     private fun retirePromotedPickerWarm(){
         promotedPickerEpoch.set(-1L)
+        promotedPickerWarm?.receipt?.retireReads()
         promotedPickerWarm?.job?.cancel()
         promotedPickerWarm=null
     }
@@ -5099,9 +5100,8 @@ class AppState(
         job.start()
     }
 
-    /** Adopt only the exact in-flight metadata lane selected by Watch. The
-     * foreground can wait briefly for this same bounded request, never a
-     * speculative candidate for another source, then cancels any slow warm.
+    /** Transfer the selected read without blocking other foreground work.
+     * Only the matching HTTP worker may wait on this receipt.
      * Actual playlist, init, rendition and media are still independently
      * validated by prepareVod at the current replay position. */
     private fun promotePickerMetadata(sheet:FeedPicker):Boolean {
@@ -5140,27 +5140,13 @@ class AppState(
         try{
             // Do not stall the other feeds or discard a still-running offer
             // request. Only its exact foreground reader may join in parallel.
-            if (exact() && warm.job.isActive && warm.receipt.masterRead.promote(warm.uri)) {
+            if (exact() && warm.job.isActive) {
                 keepPromoted = true
+                val adopted = warm.receipt.promoteActive()
                 if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
-                    "PICKER_WARM epoch=${warm.epoch} result=MASTER_IN_FLIGHT consumption=NOT_PROVEN")
-                return PickerWarmConsumption(warm.epoch,warm.receipt,null)
+                    "PICKER_WARM epoch=${warm.epoch} result=ASYNC_HANDOFF active=$adopted consumption=NOT_PROVEN")
+                return PickerWarmConsumption(warm.epoch,warm.receipt,warm.upcoming.takeIf { warm.progress.published })
             }
-            val joinMs = warm.upcoming?.let { window ->
-                val owner = singleDecoderScenePlayer ?: return@let 0L
-                val player = owner.player
-                val at = player.currentPosition
-                val speed = player.playbackParameters.speed
-                val graph = owner.archiveVideoGraph ?: return@let 0L
-                if (graph.nextPickerMediaWindow(at, speed) != window) 0L
-                else if (!player.isPlaying || !graph.adaptiveVideoEligible) 200L
-                else PickerWarmSelectionPolicy.joinBudgetMs(window.queueBoundaryMs, at, speed,
-                    progressingPair = feeds.size == 2 && warm.feedCount == 2 && warm.progress.offerMatched)
-            } ?: 200L
-            // Start foreground preparation as soon as metadata is available.
-            // Only the worker missing the exact video may wait on its publication.
-            if (exact() && !warm.job.isCompleted && !warm.progress.published)
-                kotlinx.coroutines.withTimeoutOrNull(joinMs) { warm.progress.awaitMetadata(warm.job) }
             val receipt=warm.outcome.get()
             val complete = warm.job.isCompleted && receipt == PickerWarmOutcome.STORED
             val ready = exact() && !warm.job.isCancelled && (complete ||
@@ -5170,9 +5156,9 @@ class AppState(
                     !exact() -> "FOREGROUND_SCOPE_MISMATCH"
                     complete && ready -> "FOREGROUND_JOINED_STORED"
                     ready -> "FOREGROUND_METADATA_ONLY"
-                    !warm.job.isCompleted -> "FOREGROUND_PRIORITY_CANCEL"
+                    !warm.job.isCompleted -> "FOREGROUND_SCOPE_ENDED"
                     else -> "FOREGROUND_JOINED_NO_REUSABLE_ENTRY"
-                }} outcome=${receipt.name} joinBudgetMs=$joinMs consumption=NOT_PROVEN")
+                }} outcome=${receipt.name} async=true consumption=NOT_PROVEN")
             keepPromoted = ready && !complete && warm.upcoming != null
             return if (ready) PickerWarmConsumption(warm.epoch,warm.receipt,
                 warm.upcoming.takeIf { keepPromoted || complete && warm.receipt.hasPreparedFragment }) else null
@@ -5417,7 +5403,7 @@ class AppState(
         val adds = sheet.selected.toList()
         val actionTrace = traceSelection(sheet.contentId, tiles.filter { it !in freed && it.contentId == sheet.contentId }.map { it.channel } + adds,
             "PICKER_APPLY warmEpoch=$warmEpoch", inputReceipt)
-        actionTrace?.switchTiming?.pickerPrepared(promoted && preparedBeforeApply > 0, if (promoted) preparedBeforeApply else 0)
+        actionTrace?.switchTiming?.pickerPrepared(promoted && preparedBeforeApply > 0, if (promoted) preparedBeforeApply else 0, promoted)
         // One offer owner and one final composition. launchOffer deliberately
         // cancels its previous job, so launching switchFeed for each selected
         // replacement silently discarded all but the last operation.
@@ -5680,7 +5666,7 @@ class AppState(
                         // A one-camera retirement must not wait another quarter
                         // second after a transient handoff fence clears.
                         kotlinx.coroutines.delay(if (tiles.size==1 && playing && picker==null &&
-                            android.os.SystemClock.elapsedRealtime()-scheduled<1000L) 32L else 250L)
+                            android.os.SystemClock.elapsedRealtime()-scheduled<1000L) 16L else 250L)
                         continue
                     }
                     if (activeClearProjection(atlas) === projection && host in tiles &&
@@ -6740,6 +6726,7 @@ class AppState(
                                 compactTrialBaseline = compactTrialBaseline,
                                 startupContext = context,
                                 expectedWarmReceipt = warmConsumption?.receipt,
+                                incumbentLabels = previousScene?.sourceLabels?.toSet().orEmpty(),
                                 allowLocalCompatibleRung = allowLocalCompatibleRung,
                                 reservedAtlasSlots = reservedSlots,
                                 expandReservedAtlas = false,
@@ -6764,6 +6751,7 @@ class AppState(
                                                 previousVideoGraph?.adaptiveVideoEligible == true,
                                             queuedCutsUs = previousVideoGraph?.queuedCutsUs.orEmpty(),
                                             recentReadMs = previousScene?.recentCameraReadMs() ?: 0L,
+                                            incumbentLabels = previousScene?.sourceLabels?.toSet().orEmpty(),
                                             programmeBufferMs = programmeClockFeed.player.totalBufferedDuration)
                                     }
                                 }) else null)
@@ -6772,13 +6760,13 @@ class AppState(
                                 retirePromotedPickerWarm()
                             if (warmConsumption != null && DiagnosticLogs.recording)
                                 android.util.Log.i("PitwallPlanT", "PICKER_WARM epoch=${warmConsumption.epoch} " +
-                                    "result=FOREGROUND_LOOKUP consumption=${warmConsumption.receipt.consumedPlaylists()} " +
+                                    "result=FOREGROUND_LOOKUP joined=${warmConsumption.receipt.joinedReads()} consumption=${warmConsumption.receipt.consumedPlaylists()} " +
                                     "initConsumption=${warmConsumption.receipt.consumedInitializations()} " +
                                     "fragmentConsumption=${warmConsumption.receipt.consumedFragments()}")
                             if(warmConsumption!=null)actionTrace?.recordWarmedMetadataConsumption(
                                 warmConsumption.receipt.epoch,warmConsumption.receipt.consumedPlaylists(),
                                 warmConsumption.receipt.consumedInitializations(),warmConsumption.receipt.consumedFragments(),
-                                warmConsumption.receipt.id,warmConsumption.receipt.hasPreparedFragment)
+                                warmConsumption.receipt.id,warmConsumption.receipt.hasPreparedFragment,warmConsumption.receipt.joinedReads())
                             if (playbackWork.capture === capture)
                                 recordQualityOffers(selected, capture.offeredSourceDimensions)
                         }

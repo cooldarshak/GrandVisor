@@ -118,6 +118,22 @@ class A401SwitchTimingTest(unittest.TestCase):
                     archive.writestr(name + ".log.txt", "\n".join([raw, summary]))
             self.assertEqual(runtime_evidence(path)[0]["dequeueBuffer"], 4)
 
+    def test_build22_promotions_and_cancelled_work_are_not_video_hits(self):
+        prefix = "12-19 21:48:14.109 28265 28265 I PitwallPlanT: PICKER_WARM "
+        lines = [prefix + f"epoch={e} result=PROMOTED" for e in (3,6,9,30,74,77,80)]
+        lines.extend(prefix + f"epoch={e} result=FOREGROUND_PRIORITY_CANCEL" for e in (3,6,9,74,80))
+        lines.append(prefix+"epoch=77 result=FOREGROUND_LOOKUP joined=1 fragmentConsumption=0")
+        lines.append("12-19 21:48:15.109 28265 28265 I GrandVisorSingleDecoder: CAMERA_CACHE_TIER bytes=50331648")
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"test.zip"
+            with zipfile.ZipFile(path,"w") as archive:
+                archive.writestr("recording.log.txt","\n".join(lines))
+            counts,_=runtime_evidence(path)
+            self.assertEqual(7,counts["picker_PROMOTED"])
+            self.assertEqual(5,counts["picker_FOREGROUND_PRIORITY_CANCEL"])
+            self.assertEqual(1,counts["pickerNoVideoUse"])
+            self.assertEqual(1,counts["cacheTierBytes_50331648"])
+
     def test_device_evidence_keeps_real_duplicates_and_excludes_copied_diagnostics(self):
         log = "12-19 12:40:25.357  5817  6260 E BufferQueueProducer: [MediaCodec.release] cancelBuffer: slot 3 is not owned"
         transfer = ("12-19 12:40:25.358  5817  6260 I GrandVisorSingleDecoder: CAMERA_TRANSFER "
