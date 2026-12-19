@@ -1,6 +1,6 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 in progress.** Candidate #12 completed all three runs. 37 of 60 actions met the internal limits. Prioritize the time to the next safe picture and reuse of the current video group. The alternative player remains on hold.
+**A4-01 in progress.** Candidate #13 completed one run and stopped during a five-feed addition in the second. Prioritize the time to the next safe picture and reuse of the current video group. The alternative player remains on hold.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
@@ -24,6 +24,28 @@ Ship the first focused change against real picker, per-tile, map and TV actions 
 For a cold single add, propose the same 1.5 s goal as a cold replacement. Classify **before** activation by exact authorized media availability, clock alignment, usable boundary and readiness. Always report all-action latency and the fraction prepared. A hit acquired during the action does not make it prepared. Report p50, p95, worst, failures, interruptions, rejected and superseded counts. Do not drop failures from the outcome denominator. Under 20 independent observations per class gives exploratory p95 only. Generate repeats automatically on controlled fixtures. Compare F1 TV only if measured on the same device, race, network, speed and equivalent action, with external observation. No parity claim based on appearance.
 
 ### A4-01 implementation and S22 Ultra regression · open
+
+#### Candidate #13 · 02f2a6f · still open
+
+The first 1× replay completed 20 actions, 12 within limits. The second recorded three slow additions and failed on the fourth action. Sixteen actions were never attempted. Keep the aborted run and the seven incomplete video reads in the evidence. The two builds therefore have different workloads.
+
+| Device evidence | #12 | #13 |
+|---|---:|---:|
+| Completed additions, median / max | 24, 3.156 / 11.515 s | 11, 3.213 / 5.739 s |
+| Removals, median / max | 30, 28.1 / 51.6 ms | 10, 34.8 / 49.5 ms |
+| Single-source retirement proven within 650 ms | 0/15 | 0/5 |
+| Optional source stores accepted | 47/526 | 75/238 |
+| Video cache hits + in-flight joins | 19 + 3 of 106 | 6 + 0 of 49 |
+| All resource hits + joins | 225 + 3 of 448 | 103 + 0 of 217 |
+| Rebuffer episodes around seeks | 2, 2.034 s total | 2, 2.090 s total |
+
+Only 52/144 completed fetch groups reported a 32 MiB budget. Of 163 declined optional stores, 156 were at 16 MiB (125 byte limits, 27 entry limits, four duplicates). Seven were at 32 MiB, all byte limits. The higher storage acceptance did not translate into higher video reuse. Capacity and eviction changed together. Thermal status reached severe with adaptation disabled before the second run failed.
+
+**Failure sequence.** Trace 28 attempted four to five feeds. Prefetch rejected most inputs for groups 442 and 443. The candidate lost both boundaries after 1.695 and 5.778 s respectively, with five then two video reads unfinished. No splice was armed. Preflight abandoned the edit and kept the previous selection. Network admission took only 2 and 5 ms. This does not identify why transfer slowed. All seven picker HTTP failures followed a foreground-priority cancellation for the same epoch by 3–9 ms. Count them separately from the foreground failures. Only one of ten scheduled picker jobs reported a joined stored result.
+
+**Changes to verify.** Initialize the candidate with the active thermal policy before its first lookup. Preserve a matching authorized entry when reducing capacity. Do not promote speculative hits to foreground. Sample the playing scene after a splice. When a wide cold transfer is cancelled mid-read, reserve adequate time on the final attempt without adding a sleep, a third attempt or a second decoder. Keep adjacent fully cached groups eligible.
+
+**Separate presentation limit.** Traces 25 and 26 hit all video inputs. Their preparation took 162 and 150 ms but arming to callback took 2.239 and 2.098 s. This includes waiting for the scheduled picture. All 56 logged single-source cut rejections used the generic BOX_LAYOUT reason. Preserve a validated top-level producer timestamp in the first virtual piece and distinguish rejection causes. The log cannot establish which box was present. Check the new reasons, actual moving frames, five-feed recovery, seek stalls, hidden-source retirement, manual and TV input, and sustained thermal behavior before closing. Preserve the original targets and count failures.
 
 #### Candidate #12 · 72a02c8 · implementation follow-up
 

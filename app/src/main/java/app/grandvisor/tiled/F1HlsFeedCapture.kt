@@ -279,6 +279,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         reservedAtlasSlots: Int? = null,
         expandReservedAtlas: Boolean = false,
         exactHeights: Map<String, Int> = emptyMap(),
+        initialThermalStatus: Int = -1,
     ): HevcArchiveVodSession {
         var acquired: HevcArchiveVodSession? = null
         // A one-owner cache of exact, fresh authorized HLS bytes. Never
@@ -448,6 +449,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 // Production preflight uses Rust even with a retained old scene.
                 productionContext?.let(preparedSession::enableColdProbe)
                 productionContext?.let(preparedSession::configureNativeBudget)
+                // This session reads shared source bytes before the player adopts it.
+                // Start with the incumbent policy instead of trimming to the unknown tier.
+                preparedSession.updateThermalStatus(initialThermalStatus)
                 // Keep all previously selectable programmes, but do not wait
                 // for every optional alternate's playlist before showing video.
                 // Primary audio and primary CC are independently validated so

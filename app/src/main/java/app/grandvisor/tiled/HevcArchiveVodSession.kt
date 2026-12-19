@@ -995,6 +995,7 @@ internal class HevcArchiveVodSession(
             // (S22 trace 17 took 771 ms). Keep the normal live clock, queue
             // lead and cancellation checks. Larger layouts keep full runway.
             shortPairProbe = sourceInputs.size == 2 && clock.speed == 1f,
+            wideStartup = sourceInputs.size >= 5,
             lastQueuedCutUs = { target -> currentClock.queuedCutsUs
                 .filter { it > target.startUs && it < target.endUs }.maxOrNull() },
         ) { outcome, group, budget ->
@@ -2400,7 +2401,7 @@ internal class HevcArchiveVodSession(
             val reuseKey=if(fragmentBudget>0L) fragmentKey(i,segment,uri,discontinuities[i]) else null
             val readStarted = System.nanoTime()
             val network = if (reuseKey != null) fragmentNetworkScope() else null
-            val hit=reuseKey?.let{finiteReuse?.fragmentHit(it,fragmentBudget,network)}
+            val hit=reuseKey?.let{finiteReuse?.fragmentHit(it,fragmentBudget,network,optional=lane!==fetchers)}
             val key = if (hit == null && transfers != null && reuseKey != null && network != null &&
                 input.playlist.hasProgramDateTime) ArchiveFragmentFlights.Key(
                     reuseKey, network, input.label, input.playlist.startTimeUs + segment.relativeStartTimeUs)

@@ -92,6 +92,8 @@ internal object HevcClearCmafGridComposer {
         val baseDecodeTime: Long,
         val samples: List<SourceSample>,
         val splittableSequence: Int? = null,
+        val producerTime: ByteArray? = null,
+        val cutRejection: String? = null,
     )
 
     internal data class ParsedFeed(
@@ -159,7 +161,7 @@ internal object HevcClearCmafGridComposer {
                     when {
                         feed.mediaFragments.size != 1 -> window.reject("MULTIPLE_FRAGMENTS")
                         !parsed.syncIdrsVerified -> window.reject("NON_IDR_SYNC")
-                        seq == null -> window.reject("BOX_LAYOUT")
+                        seq == null -> window.reject(parsed.fragments.singleOrNull()?.cutRejection ?: "BOX_LAYOUT")
                         else -> ArchiveGop.fromSource(parsed, window, seq)
                     }
                 })
@@ -660,12 +662,33 @@ internal object HevcClearCmafGridComposer {
         // Do not discard events, clock references or unfamiliar metadata. A
         // canonical fragment can only replace the known boxes checked above.
         val mfhd = moofChildren.singleOrNull { it.type == "mfhd" }
-        val sequence = if (mfhd != null && mfhd.end - mfhd.payloadStart == 8 &&
-            moofChildren.count { it.type != "free" } == 2 && children.count { it.type != "free" } == 3 &&
-            top.last { it.type != "free" } == mdat &&
-            top.none { it.type == "emsg" || it.type == "prft" } &&
-            ByteBuffer.wrap(bytes).getInt(mfhd.payloadStart) == 0) ByteBuffer.wrap(bytes).getInt(mfhd.payloadStart + 4) else null
-        return SourceFragment(baseDecodeTime, samples, sequence)
+        // Keep a standard producer reference time exactly once, before
+        // the first virtual moof. Unknown events or track metadata still
+        // require whole-parent playback. No untrusted box text enters logs.
+        val refs = top.filter { it.type == "prft" }
+        val ref = refs.singleOrNull()
+        val data = ByteBuffer.wrap(bytes)
+        val producerTime = ref?.takeIf {
+            it.end <= moof.payloadStart - 8 && it.end - it.start in 28..32 &&
+                it.payloadStart == it.start + 8 &&
+                data.getInt(it.payloadStart + 4).toLong() and 0xffffffffL == trackId &&
+                when (data.getInt(it.payloadStart)) {
+                    0 -> it.end - it.start == 28
+                    0x01000000 -> it.end - it.start == 32 && data.getLong(it.payloadStart + 16) >= 0
+                    else -> false
+                }
+        }?.let { bytes.copyOfRange(it.start,it.end) }
+        val rejection = when {
+            mfhd == null || mfhd.end - mfhd.payloadStart != 8 || data.getInt(mfhd.payloadStart) != 0 -> "BOX_MFHD"
+            moofChildren.count { it.type != "free" } != 2 -> "BOX_MOOF_EXTRA"
+            children.count { it.type != "free" } != 3 -> "BOX_TRAF_EXTRA"
+            top.last { it.type != "free" } != mdat -> "BOX_TRAILING"
+            top.any { it.type == "emsg" } -> "BOX_EVENT"
+            refs.isNotEmpty() && producerTime == null -> "BOX_PRFT"
+            else -> null
+        }
+        val sequence = if (rejection == null) data.getInt(requireNotNull(mfhd).payloadStart + 4) else null
+        return SourceFragment(baseDecodeTime, samples, sequence, producerTime, rejection)
     }
 
     private data class Box(val type: String, val start: Int, val payloadStart: Int, val end: Int)

@@ -448,8 +448,8 @@ internal class FiniteArchiveMetadataReuse(
         fun fragmentTicket():Long?=owner.fragmentTicket(epoch)
         fun fragment(key:FragmentKey,budget:Long=MAX_FRAGMENT_BYTES,networkScope:Any?=null):ByteArray?=
             fragmentHit(key,budget,networkScope)?.bytes
-        fun fragmentHit(key:FragmentKey,budget:Long,networkScope:Any?):FragmentHit?=
-            owner.fragment(epoch,key,budget,expectedReceipt,networkScope)
+        fun fragmentHit(key:FragmentKey,budget:Long,networkScope:Any?,optional:Boolean=false):FragmentHit?=
+            owner.fragment(epoch,key,budget,expectedReceipt,networkScope,optional)
         fun rememberFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?=fragmentTicket())=
             owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket)
         fun rememberReplayFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long,
@@ -623,7 +623,7 @@ internal class FiniteArchiveMetadataReuse(
         }
     }
 
-    @Synchronized private fun fragment(epoch:Long,key:FragmentKey,budget:Long,expected:WarmReceipt?,networkScope:Any?):FragmentHit?{
+    @Synchronized private fun fragment(epoch:Long,key:FragmentKey,budget:Long,expected:WarmReceipt?,networkScope:Any?,optional:Boolean):FragmentHit?{
         if (epoch != generation) {
             count(Lookup.STALE_SCOPE)
             return null
@@ -634,8 +634,14 @@ internal class FiniteArchiveMetadataReuse(
         }
         prune()
         val cap=budget.coerceIn(0L,MAX_FRAGMENT_BYTES)
-        if (expected == null) lastDemandBudget=cap
+        if (expected == null && !optional) lastDemandBudget=cap
         if(fragmentBytes>cap){
+            // Demand often asks for the oldest prefetched group first. Protect
+            // the authorized hit in access order before enforcing a lower cap.
+            val candidate = fragments.entries.firstOrNull { it.key == key }?.value
+            if (candidate != null && candidate.bytes.size <= cap &&
+                (candidate.networkScope == null || candidate.networkScope == networkScope) &&
+                (candidate.warmReceipt == null || candidate.warmReceipt === expected)) fragments[key]
             val iterator=fragments.entries.iterator()
             while(fragmentBytes>cap&&iterator.hasNext()){
                 val value=iterator.next().value
@@ -655,7 +661,9 @@ internal class FiniteArchiveMetadataReuse(
             entry.warmReceipt.consumedFragment()
             return FragmentHit(entry.bytes,entry.warmReceipt.id,epoch)
         }
-        entry?.optional=false
+        // A lookahead read of another lookahead must not pin it as
+        // foreground data once its group is behind the live playhead.
+        if (!optional) entry?.optional=false
         return entry?.let { FragmentHit(it.bytes.copyOf(),null,epoch) }
     }
     @Synchronized private fun trimFragments(epoch:Long){

@@ -4,6 +4,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FiniteArchiveMetadataReuseTest{
+    @Test fun shrinkKeepsRequestedOldestReplayFragmentButStillEnforcesCap() {
+        val owner = FiniteArchiveMetadataReuse(replaySnapshots=true) { 1L }
+        val scope = owner.scope("ua","auth","ent")
+        val ticket = scope.fragmentTicket()!!
+        fun key(i:Int) = FiniteArchiveMetadataReuse.FragmentKey("m$i",0,1,"init",i*1000L,1000,0)
+        for (i in 0..1) assertTrue(scope.rememberReplayFragment(key(i),byteArrayOf(i.toByte()),500,
+            2L,ticket,"wifi",true))
+        assertArrayEquals(byteArrayOf(0),scope.fragment(key(0),1L,"wifi"))
+        assertNull(scope.fragment(key(1),2L,"wifi"))
+        assertNull(scope.fragment(key(0),1L,"other"))
+        assertNull(scope.fragment(key(0),0L,"wifi"))
+        owner.clear()
+    }
+
+    @Test fun onlyForegroundReadPromotesLookaheadAfterPlayheadPasses() {
+        for (background in listOf(false,true)) {
+            val owner = FiniteArchiveMetadataReuse(replaySnapshots=true) { 1L }
+            val scope = owner.scope("ua","auth","ent")
+            val ticket = scope.fragmentTicket()!!
+            fun key(i:Int) = FiniteArchiveMetadataReuse.FragmentKey("m$i",0,1,"init",i*1000L,1000,0)
+            fun store(i:Int) = scope.rememberReplayFragment(key(i),byteArrayOf(1),500,1L,ticket,"n",true,1000L)
+            assertTrue(store(0))
+            assertNotNull(scope.fragmentHit(key(0),1L,"n",optional=background))
+            assertEquals(background,store(1))
+            owner.clear()
+        }
+    }
+
     @Test fun expandedCacheRequiresBothMemoryMarginsAndCoolPlayback() {
         val mb=1024L*1024
         assertEquals(32*mb,FiniteArchiveMetadataReuse.replayBudget(1024*mb,320*mb,true))

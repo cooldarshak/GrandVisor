@@ -1054,6 +1054,27 @@ seg.m4s
             assertTrue(direct(falseSync).sourcePieces.isEmpty())
             val auxiliary = ByteBuffer.allocate(20).putInt(20).putInt(0x70726674).array() + bytes
             assertTrue(direct(auxiliary).sourcePieces.isEmpty())
+            for (version in 0..1) {
+                val length = 28 + 4 * version
+                val ref = ByteBuffer.allocate(length).putInt(length).putInt(0x70726674)
+                    .putInt(version shl 24).putInt(lane + 1).putLong(123L)
+                    .apply { if (version == 0) putInt(518400) else putLong(518400L) }.array()
+                val timed = ref + bytes
+                val pieces = direct(timed).sourcePieces
+                assertEquals(3,pieces.size)
+                ArchiveFragmentLease(timed) {}.use { body ->
+                    pieces.forEachIndexed { index, piece ->
+                        val out = ByteArray(piece.size)
+                        piece.read(body,out,0,0,out.size)
+                        if (index == 0) assertArrayEquals(ref,out.copyOf(length))
+                        else assertEquals(0x6d6f6f66,ByteBuffer.wrap(out).getInt(4))
+                        assertEquals(48,CmafBoxInspector.inspect(out,metadata).fragments.single().sampleCount)
+                    }
+                }
+                assertTrue(direct(ref + timed).sourcePieces.isEmpty())
+                ByteBuffer.wrap(ref).putInt(12,lane+2)
+                assertTrue(direct(ref + bytes).sourcePieces.isEmpty())
+            }
         }
         val net = Network(files)
         val primary = F1HlsFeedCapture(net.factory)

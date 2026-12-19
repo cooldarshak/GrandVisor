@@ -6531,6 +6531,7 @@ class AppState(
                                 reservedAtlasSlots = reservedSlots,
                                 expandReservedAtlas = false,
                                 exactHeights = exactLocalHeights,
+                                initialThermalStatus = playbackThermalStatus,
                                 startupClock = if (!reserveAtStartup && !castingActive && !castPlaybackHandedOff) ({
                                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                                         validateSelection()
@@ -7089,7 +7090,9 @@ class AppState(
                 var readySince: Long? = null
                 while (true) {
                     val optionalDemand = host.feed.archiveOptionalDemand(playbackSpeed)
-                    prepared?.updateNativePlaybackDemand(host.feed.player.currentPosition,
+                    // A splice keeps the player but can replace its active source.
+                    // Retire passed lookahead against the scene being played.
+                    host.feed.archiveSceneSession?.updateNativePlaybackDemand(host.feed.player.currentPosition,
                         host.feed.player.totalBufferedDuration, playbackSpeed, playing && !host.feed.buffering,
                         optionalDemand.first, optionalDemand.second, optionalDemand.third)
                     host.feed.problem?.let { throw IOException("Composed playback failed: $it") }

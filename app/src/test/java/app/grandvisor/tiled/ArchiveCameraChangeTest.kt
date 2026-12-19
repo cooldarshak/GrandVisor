@@ -169,6 +169,34 @@ class ArchiveCameraChangeTest {
         check(ArchiveCameraChange.awaitPublication(null, { true }))
     }
 
+    @Test fun interruptedFiveLaneTransferReservesRunwayUnlessNextGroupIsLocal() = runBlocking<Unit> {
+        for (cached in listOf(false,true)) {
+            var now = 2_547_750L
+            val loads = mutableListOf<Int>()
+            val result = ArchiveCameraChange.prepare(
+                next = { floor ->
+                    if (loads.isEmpty()) group(442).copy(startUs=2_549_760_000L,internalCut=true)
+                    else group(maxOf(floor,443))
+                },
+                speed=1f, current={}, positionMs={now}, startupMediaPreparation=true, wideStartup=true,
+                inputsReady={ cached && it == 443 },
+                lastQueuedCutUs={ it.startUs + 3_840_000L },
+                laterCutQueued={ it.group == 443 },
+                load={
+                    loads += it.group
+                    if (it.group == 442) {
+                        now += 1695L
+                        kotlinx.coroutines.awaitCancellation()
+                    }
+                    true
+                }
+            ) { _,_,_ -> }
+            val target = if (cached) 443 else 444
+            assertEquals(listOf(442,target),loads)
+            assertEquals(target,result?.group)
+        }
+    }
+
     private fun group(i: Int) = ArchiveVideoSplice.Spec("candidate", i, i * 5_760_000L,
         (i + 1) * 5_760_000L, setOf(0), true)
 

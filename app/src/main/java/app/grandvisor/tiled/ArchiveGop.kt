@@ -73,7 +73,7 @@ internal class ArchiveGop private constructor(
                 .putInt(60,0x1000000).putLong(64,source.baseDecodeTime)
                 .putInt(76,0x7472756e).putInt(80,0x1000f01)
             table.rewind()
-            return split(count, head, table, first.offset, cursor, scale, window.startUs, window.durationUs, nal, null, window)
+            return split(count, head, table, first.offset, cursor, scale, window.startUs, window.durationUs, nal, null, window, source.producerTime)
         }
 
         // Accept only our clear, single-trun writer. Reject open GOPs, composition
@@ -99,7 +99,8 @@ internal class ArchiveGop private constructor(
         // access-unit inspector. For a stitched output check the emitted NALs.
         private fun split(n: Int, head: ByteBuffer, table: ByteBuffer, payloadStart: Int,
                           size: Int, scale: Long, start: Long, duration: Long, nal: Int,
-                          read: ((Int, Int) -> ByteArray)?, window: Window? = null): List<ArchiveGop> {
+                          read: ((Int, Int) -> ByteArray)?, window: Window? = null,
+                          producerTime: ByteArray? = null): List<ArchiveGop> {
             val base = head.getLong(64)
             if (base < 0 || base > Long.MAX_VALUE-60*scale) return emptyList()
             var pos = payloadStart
@@ -154,7 +155,9 @@ internal class ArchiveGop private constructor(
                 h.putInt(0,h.capacity()-8).putInt(24,h.capacity()-32).putLong(64,base+times[i])
                 h.putInt(72,20+16*count).putInt(84,count).putInt(88,h.capacity())
                 ArchiveGop(start+times[i]*1_000_000/scale,start+times[i+1]*1_000_000/scale,
-                    i == cuts.lastIndex-1,h.array(),offsets[i],bytes)
+                    i == cuts.lastIndex-1,
+                    if (i == 0 && producerTime != null) producerTime + h.array() else h.array(),
+                    offsets[i],bytes)
             }
         }
     }

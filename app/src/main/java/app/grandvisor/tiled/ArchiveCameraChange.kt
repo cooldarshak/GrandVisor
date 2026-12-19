@@ -209,6 +209,7 @@ internal object ArchiveCameraChange {
         startupMediaPreparation: Boolean = false,
         inputsReady: (Int) -> Boolean = { false },
         shortPairProbe: Boolean = false,
+        wideStartup: Boolean = false,
         coldCutTooClose: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         laterCutQueued: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         lastQueuedCutUs: (ArchiveVideoSplice.Spec<T>) -> Long? = { null },
@@ -313,9 +314,16 @@ internal object ArchiveCameraChange {
                         cut > remaining.startUs && cut < remaining.endUs &&
                             (cut - ArchiveTimelineSearch.msToUs(now)) / 1000.0 - QUEUE_LEAD_MS >= observedMs
                     } == true
+                    // An interrupted multi-lane fetch provides only a lower bound.
+                    // A queued IDR on the incumbent alone cannot guarantee the
+                    // replacement can use it. Give the final cold read a full
+                    // runway when a wide transfer is still unfinished (#13).
+                    val interruptedWideRead = wideStartup && loaded == null && speed == 1f &&
+                        observedMs > 0 && runway < required
                     val tooClose = if (startupMediaPreparation)
-                        !inputsReady(remaining.group) && !viableCut && (runway < observedMs ||
-                            (!remaining.internalCut && runway < required && !laterCutQueued(remaining)))
+                        !inputsReady(remaining.group) && (interruptedWideRead ||
+                            (!viableCut && (runway < observedMs ||
+                                (!remaining.internalCut && runway < required && !laterCutQueued(remaining)))))
                     else !remaining.internalCut && runway < required && !laterCutQueued(remaining)
                     if (tooClose) laterBoundary(remaining)?.let { later ->
                         target = later
