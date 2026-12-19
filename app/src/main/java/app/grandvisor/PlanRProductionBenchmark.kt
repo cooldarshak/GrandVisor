@@ -2545,7 +2545,8 @@ internal object PlanRProductionBenchmark {
         private suspend fun runA401(allChannels:List<Channel>, anchor:Long) {
             val catalog=PlanA401.eligible(allChannels)
             val capacity=minOf(catalog.size,app.feedSelectionLimit)
-            report.put("feedPolicy","F1_LIVE_AND_DRIVER_ONBOARDS_ONLY")
+            report.put("appVersion",BuildConfig.VERSION_NAME).put("appVersionCode",BuildConfig.VERSION_CODE)
+                .put("feedPolicy","F1_LIVE_AND_DRIVER_ONBOARDS_ONLY")
                 .put("driverCount",(catalog.size-1).coerceAtLeast(0))
                 .put("selectionLimit",app.feedSelectionLimit)
                 .put("skippedFeedCounts",JSONArray(listOf(2,3,4,5,8).filter { it>capacity }))

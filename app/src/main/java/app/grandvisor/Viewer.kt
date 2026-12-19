@@ -2996,6 +2996,7 @@ internal fun CampaignDiagnosticsControls(app: AppState) {
         PlayerSecondaryButton("Stop and save benchmark") { PlanRProductionBenchmark.stop() }
         return
     }
+    Text("Installed GrandVisor ${BuildConfig.VERSION_NAME} · ${BuildConfig.SOURCE_SHA.take(7)}",style=Type.footnote)
     PlayerSecondaryButton("Run A4-01 feed switching test") {
         PlanRProductionBenchmark.startA401(app)
     }

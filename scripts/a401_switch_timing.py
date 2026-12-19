@@ -64,6 +64,12 @@ def runtime_evidence(path):
             budget = int(fields.get("sourceReuseBudget", "0"))
             counts[f"groupsAt{budget//1048576}MiB"] += 1
             counts["sourceHits"] += int(fields.get("sourceCacheHits", "0"))
+            hits=int(fields.get("sourceCacheHits", "0"))
+            counts[f"hitsAt{budget//1048576}MiB"] += hits
+            if "initialWorkers" in fields and "workers" in fields:
+                start,end=int(fields["initialWorkers"]),int(fields["workers"])
+                if start!=end:
+                    counts[f"workers_{start}_to_{end}"] += 1
             counts["joinedReads"] += int(fields.get("sourceJoinedReads", "0"))
             # Cumulative within an owner. Never sum recurring snapshots.
             for name in ("residentBytes","promotedBytes","peakBytes","promotions","deferredGroups"):
@@ -162,6 +168,12 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     # Never pool different versions, playback rates or devices into one estimate.
     if len({(d["sourceSha"], d["device"], d["playbackSpeed"]) for d in unique.values()}) > 1:
         raise ValueError("Analyze each build, device and speed separately")
+    hashes = {d["apkSha256"] for d in unique.values() if d.get("apkSha256")}
+    if len(hashes)>1:
+        raise ValueError("Different APK hashes for one commit. Compare the exports separately.")
+    first=next(iter(unique.values()))
+    print("Source",first["sourceSha"],"version",first.get("appVersion","unknown"),
+          "APK SHA-256",next(iter(hashes),"unknown"))
     rows = [row for d in unique.values() for row in d["switches"]]
     planned = sum(d["plannedSwitches"] for d in unique.values())
     for report in unique.values():
@@ -236,7 +248,16 @@ if __name__ == "__main__":
     parser.add_argument("--cadence-ms",type=int,help="Optional hypothetical uniform IDR spacing at 1x")
     parser.add_argument("--lead-ms",type=int,default=350)
     args = parser.parse_args()
-    analyze((d for path in args.reports for d in summaries(path)),args.cadence_ms,args.lead_ms)
+    reports = []
+    identities = {}
+    for path in args.reports:
+        for d in summaries(path):
+            reports.append(d)
+            if d.get("apkSha256"):
+                identities.setdefault(d["apkSha256"],set()).add(path)
+    if any(len(paths)>1 for paths in identities.values()):
+        print("Same APK across exports. These are repeat measurements of one binary.")
+    analyze(reports,args.cadence_ms,args.lead_ms)
 
     for path in args.reports:
         if path.suffix.lower() == ".zip":

@@ -112,6 +112,14 @@ class A401SwitchTimingTest(unittest.TestCase):
                      "Rapid camera edits 1 INCOMPLETE","Activation evidence MIXED","lead at selection n=1 median=3000.0"):
             self.assertIn(text,out.getvalue())
 
+    def test_same_commit_different_apks_are_not_pooled(self):
+        with self.assertRaisesRegex(ValueError,"Different APK"):
+            analyze([dict(self.report,apkSha256="a"),dict(self.report,run=2,apkSha256="b")])
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            analyze([dict(self.report,appVersion="1.0.2504",apkSha256="a")])
+        self.assertIn("Source example version 1.0.2504 APK SHA-256 a",out.getvalue())
+
     def test_incompatible_evidence_is_not_combined(self):
         for field,value in (("playbackSpeed",2),("device","other"),("sourceSha","different")):
             with self.assertRaises(ValueError):

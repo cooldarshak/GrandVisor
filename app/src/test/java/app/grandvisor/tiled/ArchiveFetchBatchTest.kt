@@ -5,6 +5,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveFetchBatchTest {
+    @Test fun freedProgrammeCapacityWakesQueuedReadsBeforeFirstCameraFinishes(){
+        val pool=ThreadPoolExecutor(1,4,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(8))
+        val batch=ArchiveFetchBatch<Int>(pool,8)
+        val siblings=CountDownLatch(3)
+        val polls=java.util.concurrent.atomic.AtomicInteger()
+        try {
+            batch.submit(0){ check(siblings.await(3,TimeUnit.SECONDS));0 }
+            for(i in 1..7)batch.submit(i){siblings.countDown();i}
+            val start=System.nanoTime()
+            val result=batch.awaitAll({ if(polls.incrementAndGet()==1) 1 else 4 }){
+                ArchiveFetchDeadline.remainingNs(start,System.nanoTime(),4000)
+            }
+            assertEquals((0..7).toList(),result)
+            assertTrue(polls.get()>=2)
+            assertEquals(0L,batch.outstandingWorkers())
+        } finally {batch.cancel();pool.shutdownNow()}
+    }
+
     private fun lane()=ThreadPoolExecutor(2,2,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(4))
     @Test fun cancelledFutureIsNotActualProducerExitAndQueuedWorkNeverStarts(){
         val pool=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(4))

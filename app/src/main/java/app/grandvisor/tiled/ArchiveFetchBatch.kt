@@ -46,15 +46,28 @@ internal class ArchiveFetchBatch<T:Any>(private val lane:ThreadPoolExecutor, pri
             throw error
         }
     }
-    fun awaitAll(remainingNs:()->Long):List<T>{
+    // An initial limit can reflect unrelated programme reads that finish
+    // while this batch is queued. Recheck on the waiting thread, including
+    // when the only running camera worker is blocked in a socket read.
+    fun awaitAll(recheckWorkers:(()->Int)?=null,remainingNs:()->Long):List<T>{
         check(tasks.size==count)
         val results=HashMap<Int,T>(count)
         repeat(count){
-            val remaining=remainingNs()
-            if(remaining<=0L)throw TimeoutException("Archive group deadline expired")
-            val task=finished.poll(remaining,TimeUnit.NANOSECONDS)
-                ?:throw TimeoutException("Archive parallel feed capture exceeded its shared deadline")
-            val (index,value)=task.get()
+            var completed:FutureTask<Pair<Int,T>>?=null
+            while(completed==null){
+                val remaining=remainingNs()
+                if(remaining<=0L)throw TimeoutException("Archive group deadline expired")
+                val adjust=recheckWorkers!=null && lane.queue.isNotEmpty() && !lane.isShutdown
+                if(adjust){
+                    val desired=checkNotNull(recheckWorkers).invoke().coerceIn(1,lane.maximumPoolSize)
+                    if(desired!=lane.corePoolSize) lane.corePoolSize=desired
+                }
+                val wait=if(adjust) minOf(remaining,50_000_000L) else remaining
+                completed=finished.poll(wait,TimeUnit.NANOSECONDS)
+                if(completed==null && wait==remaining)
+                    throw TimeoutException("Archive parallel feed capture exceeded its shared deadline")
+            }
+            val (index,value)=completed.get()
             check(results.put(index,value)==null)
         }
         return List(count){results.getValue(it)}

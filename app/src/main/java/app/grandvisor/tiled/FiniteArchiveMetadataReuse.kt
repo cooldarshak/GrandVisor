@@ -414,6 +414,9 @@ internal class FiniteArchiveMetadataReuse(
         fun snapshotsEnabled() = owner.replaySnapshots && warmReceipt == null
         fun pickerSnapshotsEnabled() = owner.replaySnapshots && warmReceipt != null
         fun pickerBudget() = synchronized(owner) { owner.lastDemandBudget }
+        fun retainedBytes() = synchronized(owner) {
+            if (epoch==owner.generation && owner.mediaAllowed) owner.fragmentBytes else 0L
+        }
         fun withWarmReceipt(): Pair<Scope, WarmReceipt> {
             val receipt = WarmReceipt(owner, epoch)
             return Scope(owner, epoch, warmReceipt = receipt) to receipt
@@ -908,10 +911,15 @@ internal class FiniteArchiveMetadataReuse(
             else -> 8
         }
         // Keeping already downloaded bytes does not require speculative downloads.
-        fun replayBudget(available:Long,heap:Long,expansionAllowed:Boolean,wide:Boolean=false):Long {
-            if (wide && expansionAllowed && available >= 2048L*1024*1024 && heap >= 384L*1024*1024) return MAX_FRAGMENT_BYTES
-            if (wide && expansionAllowed && available >= 1536L*1024*1024 && heap >= 288L*1024*1024) return 3*BASE_FRAGMENT_BYTES
-            if (available >= 1024L*1024*1024 && heap >= 320L*1024*1024) return 2*BASE_FRAGMENT_BYTES
+        fun replayBudget(available:Long,heap:Long,expansionAllowed:Boolean,wide:Boolean=false,
+                         retained:Long=0L):Long {
+            // A cached byte has already reduced free heap. Give credit only
+            // for retaining an existing tier, never for entering a larger one.
+            fun room(cap:Long,threshold:Long) = heap>=threshold ||
+                retained>cap-BASE_FRAGMENT_BYTES && heap>=threshold-minOf(cap,retained)
+            if (wide && expansionAllowed && available >= 2048L*1024*1024 && room(MAX_FRAGMENT_BYTES,384L*1024*1024)) return MAX_FRAGMENT_BYTES
+            if (wide && expansionAllowed && available >= 1536L*1024*1024 && room(3*BASE_FRAGMENT_BYTES,288L*1024*1024)) return 3*BASE_FRAGMENT_BYTES
+            if (available >= 1024L*1024*1024 && room(2*BASE_FRAGMENT_BYTES,320L*1024*1024)) return 2*BASE_FRAGMENT_BYTES
             return minOf(BASE_FRAGMENT_BYTES,available/32,heap/16).coerceAtLeast(0L)
         }
     }

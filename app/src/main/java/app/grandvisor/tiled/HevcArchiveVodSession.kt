@@ -290,7 +290,7 @@ internal class HevcArchiveVodSession(
         val headroom=runCatching{NativeStitchingDeviceBudget.sample(context)}.getOrNull()?:return 0L
         if(headroom.lowRam||headroom.lowMemory||NativeStitchingDeviceBudget.observePressure(headroom))return 0L
         return FiniteArchiveMetadataReuse.replayBudget(
-            headroom.available-headroom.threshold,headroom.jvmHeadroom,observedHeat in 0..3, sourceInputs.size >= 5)
+            headroom.available-headroom.threshold,headroom.jvmHeadroom,observedHeat in 0..3, sourceInputs.size >= 5, finiteReuse.retainedBytes())
     }
     private val compatibleMaps = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val cacheLock = Any()
@@ -993,10 +993,10 @@ internal class HevcArchiveVodSession(
             // a later queued cut. The final claim checks both stream clocks.
             laterCutQueued = { target -> ArchiveCameraChange.hasFutureCut(
                 target, currentClock.positionMs, clock.speed, currentClock.queuedCutsUs) },
-            // Two clear sources can often finish inside the nearest boundary
-            // (S22 trace 17 took 771 ms). Keep the normal live clock, queue
-            // lead and cancellation checks. Larger layouts keep full runway.
-            shortPairProbe = sourceInputs.size == 2 && clock.speed == 1f,
+            // Only the initial estimate changes. Live clock and dual IDR
+            // verification still decide whether a prepared group may arm.
+            shortPairProbe = ArchiveCameraChange.shortStartupProbe(sourceInputs.size,clock),
+            programmeReserveMs = { currentClock.programmeBufferMs ?: -1L },
             lastQueuedCutUs = { target -> currentClock.queuedCutsUs
                 .filter { it > target.startUs && it < target.endUs }.maxOrNull() },
         ) { outcome, group, budget ->
@@ -2329,14 +2329,20 @@ internal class HevcArchiveVodSession(
         val retainedProofs=mutableListOf<HevcClearCmafGridComposer.PreparedFeed>()
         val aborted = java.util.concurrent.atomic.AtomicBoolean(false)
         val batch = ArchiveFetchBatch<FetchedFeed>(lane, sourceInputs.size)
+        var refreshWorkers:(()->Int)?=null
         if (lane === fetchers) {
             val normal = ArchiveNetworkParallelism.measured(nativeBudgetContext,sourceInputs.size)
-            val clock = startupSourceClock?.first?.takeIf { cameraGroupBeingPrepared == number }
-            val limit = ArchiveCameraChange.candidateWorkers(normal,clock)
-            lane.corePoolSize = if (clock?.upcomingCameraChange == true)
-                ArchiveCameraChange.metadataWorkers(limit,clock.programmeBufferMs ?: -1L,
-                    app.grandvisor.MediaOriginRecovery.programmeReads.get()) else limit
+            val snapshot = startupSourceClock?.takeIf { cameraGroupBeingPrepared==number && it.first.upcomingCameraChange }
+            if(snapshot!=null && (snapshot.first.programmeBufferMs ?: -1L)>=0 && normal>1){
+                refreshWorkers={
+                    ArchiveCameraChange.cameraReadLimit(normal,snapshot.first,
+                        (System.nanoTime()-snapshot.second)/1_000_000L,
+                        app.grandvisor.MediaOriginRecovery.programmeReads.get())
+                }
+            }
+            lane.corePoolSize=refreshWorkers?.invoke() ?: normal
         }
+        val initialWorkers=lane.corePoolSize
         val fragmentBudget=reuseBudget()
         // A graph without its budget context cannot reuse media yet. That
         // is not evidence of memory pressure on the incumbent graph.
@@ -2558,7 +2564,7 @@ internal class HevcArchiveVodSession(
             }
         } }
             val result = try {
-                batch.awaitAll { ArchiveFetchDeadline.remainingNs(fetchStartedNs,System.nanoTime()) }
+                batch.awaitAll(refreshWorkers) { ArchiveFetchDeadline.remainingNs(fetchStartedNs,System.nanoTime()) }
             } catch (timeout:java.util.concurrent.TimeoutException) {
                 android.util.Log.w("GrandVisorSingleDecoder","ARCHIVE_VOD_FETCH_TIMEOUT segment=$number " +
                     "groupTimeoutMs=${ArchiveFetchDeadline.GROUP_TIMEOUT_MS} worker=${if(lane===prefetchFetchers)"PREFETCH" else "PLAYBACK"}")
@@ -2572,7 +2578,7 @@ internal class HevcArchiveVodSession(
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                 "ARCHIVE_VOD_FETCH_DETAIL segment=$number worker=${if (lane === prefetchFetchers) "PREFETCH" else "PLAYBACK"} " +
                     "feedQueueMs=${queueMs.joinToString(",")} feedReadMs=${readMs.joinToString(",")} " +
-                    "feedBytes=${readBytes.joinToString(",")} sourceCacheHits=${cacheHits.count{it}} sourceJoinedReads=${sharedReads.count{it}} sourceReuseBudget=$fragmentBudget ${finiteReuse?.sourceStats().orEmpty()} workers=${lane.corePoolSize} submitOrder=${order.joinToString(",")} feedOrder=SOURCE_INDEX " +
+                    "feedBytes=${readBytes.joinToString(",")} sourceCacheHits=${cacheHits.count{it}} sourceJoinedReads=${sharedReads.count{it}} sourceReuseBudget=$fragmentBudget ${finiteReuse?.sourceStats().orEmpty()} workers=${lane.corePoolSize} initialWorkers=$initialWorkers submitOrder=${order.joinToString(",")} feedOrder=SOURCE_INDEX " +
                     "groupElapsedMs=${(System.nanoTime() - fetchStartedNs) / 1_000_000L}")
             if (transportPhase != null) transportAttempt?.group(transportPhase,number,lane.corePoolSize,order.toList(),
                 cacheHits.count{it},lane===fetchers,queueMs,readMs,System.nanoTime()-fetchStartedNs)

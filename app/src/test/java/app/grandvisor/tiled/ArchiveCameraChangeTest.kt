@@ -8,6 +8,60 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+    @Test fun manualThreeFeedProbeKeeps459WithRealRunwayAndRechecksLateCompletion() = runBlocking<Unit> {
+        val clock=ArchiveStartupClock(2640382L+545L,1f,true,true,programmeBufferMs=25967)
+        assertFalse(ArchiveCameraChange.shortStartupProbe(3,clock.copy(programmeBufferMs=5000)))
+        assertFalse(ArchiveCameraChange.shortStartupProbe(3,clock.copy(recentReadMs=1800)))
+        assertFalse(ArchiveCameraChange.shortStartupProbe(4,clock))
+        for (late in listOf(false,true)){
+            var position=clock.positionMs
+            val attempts=mutableListOf<Int>()
+            val selected=ArchiveCameraChange.prepare(
+                next={floor->group(maxOf(floor,((position+350)/5760+1).toInt()))},
+                speed=1f,current={},positionMs={position},startupMediaPreparation=true,
+                shortPairProbe=ArchiveCameraChange.shortStartupProbe(3,clock),
+                load={attempts+=it.group;position+=if(late && it.group==459) 2800L else 370L;true}
+            ){_,_,_->}
+            assertEquals(459,attempts.first())
+            assertTrue(ArchiveCameraChange.canArmAt(checkNotNull(selected),position,1f))
+            if(late)assertTrue(selected.group>459) else assertEquals(459,selected.group)
+        }
+    }
+
+    @Test fun group259ReclaimsCapacityAsProgrammeReadsFinish() {
+        val clock=ArchiveStartupClock(1491947L,1f,true,true,programmeBufferMs=22932L)
+        assertEquals(1,ArchiveCameraChange.cameraReadLimit(8,clock,0,4))
+        assertEquals(3,ArchiveCameraChange.cameraReadLimit(8,clock,250,1))
+        assertEquals(4,ArchiveCameraChange.cameraReadLimit(8,clock,350,0))
+        assertEquals(2,ArchiveCameraChange.cameraReadLimit(2,clock,350,0))
+        assertEquals(1,ArchiveCameraChange.cameraReadLimit(8,clock,20000,0))
+    }
+
+    @Test fun group259MayKeep260OnlyWithFullBackupAndProgrammeReserve() = runBlocking<Unit> {
+        for ((reserve,offset,expected) in listOf(Triple(22932L,3840L,260),
+            Triple(3999L,3840L,261),Triple(22932L,1920L,261))){
+            var now=1492934L
+            val attempts=mutableListOf<Int>()
+            val result=ArchiveCameraChange.prepare(
+                next={ floor -> if(attempts.isEmpty()) group(259).copy(startUs=1493760000L,internalCut=true)
+                    else group(maxOf(260,floor)) },
+                positionMs={now},speed=1f,current={},startupMediaPreparation=true,
+                laterCutQueued={ it.group==260 },lastQueuedCutUs={it.startUs+offset*1000},
+                programmeReserveMs={reserve},
+                load={
+                    attempts+=it.group
+                    if(it.group==259){
+                        now=1495396L
+                        kotlinx.coroutines.awaitCancellation()
+                    }
+                    true
+                }
+            ){_,_,_->}
+            assertEquals(listOf(259,expected),attempts)
+            assertEquals(expected,result?.group)
+        }
+    }
+
     @Test fun startupSharesCapacityWithCurrentPlayback() {
         assertEquals(1,ArchiveCameraChange.metadataWorkers(4,3744,2))
         assertEquals(2,ArchiveCameraChange.metadataWorkers(4,6500,2))

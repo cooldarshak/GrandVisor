@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FiniteArchiveMetadataReuseTest{
+    @Test fun cachedBytesCanMaintainButCannotEnterTheNextTier(){
+        val mb=1024L*1024
+        fun cap(heap:Long,stored:Long,available:Long=2048,wide:Boolean=true) =
+            FiniteArchiveMetadataReuse.replayBudget(available*mb,heap*mb,true,wide,stored*mb)/mb
+        assertEquals(64L,cap(330,56))
+        assertEquals(48L,cap(330,48))
+        assertEquals(48L,cap(250,40))
+        assertEquals(250*mb/16,FiniteArchiveMetadataReuse.replayBudget(2048*mb,250*mb,true,true,32*mb))
+        assertEquals(32L,cap(299,24,wide=false))
+        assertEquals(16L,cap(330,56,800))
+        assertEquals(8L,cap(128,64))
+    }
+
     @Test fun nearLookaheadCanReplaceOnlyMoreDistantSpeculationOnSameNetwork() {
         val owner = FiniteArchiveMetadataReuse(replaySnapshots=true) { 1L }
         val scope = owner.scope("ua","auth","ent")

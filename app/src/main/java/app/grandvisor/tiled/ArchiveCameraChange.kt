@@ -166,6 +166,21 @@ internal object ArchiveCameraChange {
         return if (!clock.advancing || buffer < 4_000L * maxOf(1f,clock.speed)) minOf(normal,2) else normal
     }
 
+    fun cameraReadLimit(normal:Int,clock:ArchiveStartupClock,elapsedMs:Long,competing:Int):Int {
+        val reserve=clock.programmeBufferMs ?: return normal
+        if(reserve<0 || !clock.upcomingCameraChange)return normal
+        val left=if(clock.advancing) (reserve - (elapsedMs.coerceAtLeast(0)*clock.speed.toDouble()).toLong()).coerceAtLeast(0L)
+            else reserve
+        return metadataWorkers(candidateWorkers(normal,clock),left,competing)
+    }
+
+    // Manual selection 52 had 25.9s buffered and 2.56s until group
+    // 459. A fixed three-second estimate skipped it before reading a byte.
+    // Permit the shorter probe for three sources only with a healthy clock.
+    fun shortStartupProbe(sources:Int,clock:ArchiveStartupClock):Boolean =
+        clock.speed==1f && (sources==2 || sources==3 && clock.upcomingCameraChange &&
+            clock.advancing && (clock.programmeBufferMs ?: 0L)>=12_000L && clock.recentReadMs in 0..1500L)
+
     const val MAX_PREPARATIONS = 2
     private const val MIN_ADAPTIVE_PREPARATION_MS = 3_000L
     private const val MAX_LOOKAHEAD_PREPARATION_MS = 10_000L
@@ -237,6 +252,7 @@ internal object ArchiveCameraChange {
         coldCutTooClose: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         laterCutQueued: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         lastQueuedCutUs: (ArchiveVideoSplice.Spec<T>) -> Long? = { null },
+        programmeReserveMs: () -> Long = { -1L },
         report: (String, Int, Long) -> Unit,
     ): ArchiveVideoSplice.Spec<T>? {
         current()
@@ -334,16 +350,19 @@ internal object ArchiveCameraChange {
                     // A missed first IDR need not cost a whole extra parent.
                     // Use an observed later cut for the retry estimate only.
                     // nextSplice still has to verify both streams before arming.
-                    val viableCut = speed == 1f && lastQueuedCutUs(remaining)?.let { cut ->
-                        cut > remaining.startUs && cut < remaining.endUs &&
-                            (cut - ArchiveTimelineSearch.msToUs(now)) / 1000.0 - QUEUE_LEAD_MS >= observedMs
-                    } == true
+                    val cutRunway = lastQueuedCutUs(remaining)?.takeIf {
+                        speed==1f && it>remaining.startUs && it<remaining.endUs
+                    }?.let { (it-ArchiveTimelineSearch.msToUs(now))/1000.0-QUEUE_LEAD_MS } ?: -1.0
+                    val viableCut = cutRunway >= observedMs
                     // An interrupted multi-lane fetch provides only a lower bound.
                     // A queued IDR on the incumbent alone cannot guarantee the
-                    // replacement can use it. Give the final cold read a full
-                    // runway when any transfer is still unfinished.
+                    // replacement can use it. Count a later IDR for an interrupted
+                    // probe only with a full retry window, twice the observed
+                    // work and ample programme buffer. Still verify both clocks.
+                    val fullBackup = cutRunway >= maxOf(required,2*observedMs) &&
+                        programmeReserveMs() >= 12_000L
                     val interruptedRead = loaded == null && speed == 1f &&
-                        observedMs > 0 && runway < required
+                        observedMs > 0 && runway < required && !fullBackup
                     val tooClose = if (startupMediaPreparation)
                         !inputsReady(remaining.group) && (interruptedRead ||
                             (!viableCut && (runway < observedMs ||

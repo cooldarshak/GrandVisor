@@ -25,6 +25,29 @@ For a cold single add, propose the same 1.5 s goal as a cold replacement. Classi
 
 ### A4-01 implementation and S22 Ultra regression · open
 
+#### Repeat capture on #16 and follow-up changes
+
+Both December 19 exports contain source 40a803c and the same APK digest beginning 32944880f4cb. Both new log headers identify 1.0.2504. The repeat capture cannot qualify 2470a56 (#17, 1.0.2506). Check the installed version and source on the test screen and in each new report. The offline analyzer identifies repeated binaries and refuses to pool different hashes even when the source commit matches.
+
+| Observation | Earlier capture | Repeat capture |
+|---|---:|---:|
+| Scored actions within limits | 26/40 | 26/40 |
+| Median addition, including installed feeds | 2,864 ms | 2,864 ms |
+| Slowest addition | 7,315 ms | 11,398 ms |
+| Video lane cache reads during switches | 29/60 | 24/68 |
+| 64 MiB budget groups across the export | 0/274 | 1/212 |
+| Stored optional source fragments | 187/589 | 95/465 |
+| Slow player frames across the export | 39.4% | 29.8% |
+| App-reported rebuffer time | 1,549 ms | 3,246 ms |
+
+Content 1000010453, selection 20, requested four to eight cameras at 1,491,947 ms. Group 259 started against four ongoing reads and kept a single worker. The last lane waited 1,775 ms before it started. The first probe moved past its last boundary. The next attempt used 261, submitting video 11,413 ms ahead of the tap position. Selection 52 was a manual one-to-three edit on content 1000010464. It took 9,186 ms, with the arm recorded about 945 ms after the tap and no queued internal cuts. The prior estimate bypassed group 459.
+
+* Recompute camera worker capacity as competing programme reads finish. Keep the measured device ceiling, programme reserve, original group deadline, source ordering and cancellation. Inspect initial and final worker counts.
+* For an interrupted probe, consider an adjacent parent with a queued backup only if the backup allows both a full retry window and twice the elapsed probe time, with at least 12 seconds of programme reserve. The next probe must prove its own IDR. Keep the two-attempt limit.
+* With three feeds, 1× playback, 12 seconds of reserve and no recent read over 1.5 seconds, allow the shorter initial estimate already used for two feeds. Recalculate the live boundary after preparation.
+* Account for already resident cache bytes when maintaining an existing tier. Do not use that credit to enter a larger tier. Preserve system memory checks and bounded foreground eviction.
+* Verify fresh device evidence for the rapid sequence, input feedback, real single-source retirement, queue warnings, audio and rebuffering. Whole-export counts include manual activity and unequal time spans. The 64 MiB ceiling was permitted for one six-lane group with zero hits at that instant. The export cannot tell how much of that ceiling was occupied.
+
 #### Candidate #16 evidence and the next switching changes
 
 The two exports represent two distinct runs on the same build. Both restored the original selection. The 16 additions had a median of 2,864 ms and a worst of 7,315 ms. The 20 removals had a median of 31 ms and a worst of 70 ms. Two re-additions took about 58 ms on average. A hidden feed that is already moving cannot establish fresh camera performance.
