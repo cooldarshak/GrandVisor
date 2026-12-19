@@ -95,6 +95,20 @@ internal object PlanA401 {
         if (labels.size!=step.slots.size || sources.length()!=labels.size ||
             (0 until sources.length()).map { sources.optString(it) }.toSet()!=labels)
             return unknown("WRONG_SOURCES")
+        // Classify from the installed graph at intent, never from eventual cache
+        // hits or elapsed time. Installation alone does not prove authorization.
+        val intent=trace.optJSONObject("switchTiming")?.optJSONObject("atIntent")
+        val incoming=intent?.optInt("incomingCount",-1) ?: -1
+        val installed=intent?.optInt("incomingAlreadyInstalled",-1) ?: -1
+        val retained=incoming>0 && installed==incoming
+        if (incoming>0 && installed in 0..incoming) {
+            row.put("preparedAtActivation",when {
+                retained -> "ALREADY_INSTALLED"
+                installed>0 -> "PARTIAL_INSTALL"
+                else -> "NOT_INSTALLED"
+            })
+            if (retained) row.put("internalLimitMs",500)
+        }
         val commit=input.optLong("feedbackFrameCommitNs")
         row.put("traceId",trace.getLong("id")).put("handlerNs",handler)
             .put("handlerToFeedbackSubmissionMs",if(commit>=handler)(commit-handler)/1e6 else JSONObject.NULL)
@@ -128,7 +142,7 @@ internal object PlanA401 {
         val elapsed=(start-handler)/1e6+moving
         // Keep matched diagnostics even if a guard interrupted the action. Never score it.
         if (!ready) return unknown("ACTION_FAILED").put("handlerToMovingLayoutSubmissionMs",elapsed)
-        val within=if(step.operation=="REMOVE") elapsed<=goal else elapsed<goal
+        val within=if(step.operation=="REMOVE") elapsed<=goal else if(retained) elapsed<=500 else elapsed<goal
         return row.put("handlerToMovingLayoutSubmissionMs",elapsed)
             .put("within500ms",if(step.operation=="REMOVE") JSONObject.NULL else elapsed<=500)
             .put("verdict",if(within) "WITHIN_INTERNAL_LIMIT" else "SLOW")

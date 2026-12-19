@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FiniteArchiveMetadataReuseTest{
+    @Test fun expandedCacheRequiresBothMemoryMarginsAndCoolPlayback() {
+        val mb=1024L*1024
+        assertEquals(32*mb,FiniteArchiveMetadataReuse.replayBudget(1024*mb,320*mb,true))
+        assertEquals(16*mb,FiniteArchiveMetadataReuse.replayBudget(1024*mb,320*mb,false))
+        assertEquals(16*mb,FiniteArchiveMetadataReuse.replayBudget(800*mb,320*mb,true))
+        assertEquals(8*mb,FiniteArchiveMetadataReuse.replayBudget(1024*mb,128*mb,true))
+        val owner=FiniteArchiveMetadataReuse(replaySnapshots=true){ 1L }
+        val scope=owner.scope("ua","auth","ent")
+        val ticket=scope.fragmentTicket()!!
+        fun key(i:Int)=FiniteArchiveMetadataReuse.FragmentKey("m$i",0,1,"init",i*1000L,1000,0)
+        fun put(i:Int,position:Long?=null)=scope.rememberReplayFragment(key(i),byteArrayOf(1),500,
+            32*mb,ticket,"n",i!=0,position)
+        for (i in 0..23) assertTrue(put(i))
+        assertFalse(put(24,1000L))
+        assertTrue(put(24,2000L))
+        assertNotNull(scope.fragment(key(0),32*mb,"n"))
+        assertNull(scope.fragment(key(1),32*mb,"n"))
+        owner.clear()
+    }
+
     @Test fun warmReceiptCannotRemainCurrentAcrossAccountReplacementOrClear(){
         val cache=FiniteArchiveMetadataReuse()
         val (_,first)=cache.scope("agent","account1","entitlement").withWarmReceipt()

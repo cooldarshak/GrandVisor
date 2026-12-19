@@ -68,7 +68,7 @@ internal class FiniteArchiveMetadataReuse(
     private val playlists=LinkedHashMap<PlaylistKey,PlaylistEntry>(16,.75f,true)
     private val inits=LinkedHashMap<InitKey,InitEntry>(8,.75f,true)
     private data class FragmentEntry(val bytes:ByteArray,val expires:Long,
-                                     val warmReceipt:WarmReceipt? = null,val networkScope:Any? = null)
+                                     val warmReceipt:WarmReceipt? = null,val networkScope:Any? = null, var optional:Boolean=false)
     private val fragments=LinkedHashMap<FragmentKey,FragmentEntry>(8,.75f,true)
     /** One retained backing per eligible clear metadata payload. The
      * platform parser still consumes a bounded copy; the cache does not
@@ -329,7 +329,9 @@ internal class FiniteArchiveMetadataReuse(
         memoryLedger.record(this,
             app.grandvisor.MediaMemoryAccounting.Kind.CLEAR_SOURCE,fragmentBytes)
     }
+    private var lastDemandBudget=0L
     private fun clearFragmentsLocked(){
+        lastDemandBudget=0L
         flights.clear()
         flights = ArchiveFragmentFlights()
         mediaEpoch++
@@ -402,6 +404,8 @@ internal class FiniteArchiveMetadataReuse(
         // Only the signed-in playback owner opts in. A snapshot is never a
         // new offer or a source of authorization for a different network.
         fun snapshotsEnabled() = owner.replaySnapshots && warmReceipt == null
+        fun pickerSnapshotsEnabled() = owner.replaySnapshots && warmReceipt != null
+        fun pickerBudget() = synchronized(owner) { owner.lastDemandBudget }
         fun withWarmReceipt(): Pair<Scope, WarmReceipt> {
             val receipt = WarmReceipt(owner, epoch)
             return Scope(owner, epoch, warmReceipt = receipt) to receipt
@@ -449,9 +453,9 @@ internal class FiniteArchiveMetadataReuse(
         fun rememberFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?=fragmentTicket())=
             owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket)
         fun rememberReplayFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long,
-                                   network:Any,optional:Boolean):Boolean =
+                                   network:Any,optional:Boolean,positionUs:Long?=null):Boolean =
             snapshotsEnabled() && owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket,
-                networkScope=network,optional=optional)
+                networkScope=network,optional=optional,positionUs=positionUs)
         fun rememberPickerFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?,networkScope:Any):Boolean =
             warmReceipt?.let { owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket,it,networkScope) } == true
         fun trimFragments()=owner.trimFragments(epoch)
@@ -630,6 +634,7 @@ internal class FiniteArchiveMetadataReuse(
         }
         prune()
         val cap=budget.coerceIn(0L,MAX_FRAGMENT_BYTES)
+        if (expected == null) lastDemandBudget=cap
         if(fragmentBytes>cap){
             val iterator=fragments.entries.iterator()
             while(fragmentBytes>cap&&iterator.hasNext()){
@@ -650,32 +655,55 @@ internal class FiniteArchiveMetadataReuse(
             entry.warmReceipt.consumedFragment()
             return FragmentHit(entry.bytes,entry.warmReceipt.id,epoch)
         }
+        entry?.optional=false
         return entry?.let { FragmentHit(it.bytes.copyOf(),null,epoch) }
     }
     @Synchronized private fun trimFragments(epoch:Long){
         if(epoch==generation)clearFragmentsLocked()
     }
     @Synchronized private fun rememberFragment(epoch:Long,key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?,
-                                                warmReceipt:WarmReceipt?=null,networkScope:Any?=null,optional:Boolean=false):Boolean{
-        if(epoch!=generation||!mediaAllowed||ticket!=mediaEpoch||ttl<=0||bytes.isEmpty())return false
+                                                warmReceipt:WarmReceipt?=null,networkScope:Any?=null,optional:Boolean=false,
+                                                positionUs:Long?=null):Boolean{
+        fun reject(reason:String):Boolean {
+            if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                "CAMERA_STORE_DECLINED reason=$reason optional=$optional entries=${fragments.size} bytes=$fragmentBytes budget=$budget")
+            return false
+        }
+        if(epoch!=generation||ticket!=mediaEpoch)return reject("STALE")
+        if(!mediaAllowed)return reject("PRESSURE")
+        if(ttl<=0||bytes.isEmpty())return reject("EXPIRED_OR_EMPTY")
         val cap=budget.coerceIn(0L,MAX_FRAGMENT_BYTES)
-        if(bytes.size.toLong()>cap||bytes.size>8*1024*1024)return false
+        val slots=if(cap>BASE_FRAGMENT_BYTES) 24 else 8
+        if(bytes.size.toLong()>cap||bytes.size>8*1024*1024)return reject("OVERSIZE")
         prune()
-        // A speculative request may never replace an already useful demand entry.
         if (warmReceipt != null || optional) {
-            val prior = fragments[key]
-            if (prior != null && (optional || prior.warmReceipt == null)) return false
-            // Speculation cannot evict an unrelated foreground entry either.
-            if (fragmentBytes - (prior?.bytes?.size ?: 0) + bytes.size > cap ||
-                (prior == null && fragments.size >= 8)) return false
+            val prior=fragments[key]
+            if(prior!=null && (optional || prior.warmReceipt==null))return reject("DUPLICATE")
+            // Only reclaim lookahead already passed by a fresh playback clock.
+            // The foreground and picker reservations are never victims.
+            if (positionUs!=null && positionUs>=0 && optional &&
+                (fragmentBytes+bytes.size>cap || fragments.size>=slots)) {
+                val it=fragments.entries.iterator()
+                while(it.hasNext() && (fragmentBytes+bytes.size>cap || fragments.size>=slots)){
+                    val (old,value)=it.next()
+                    if(!value.optional || value.networkScope!=networkScope ||
+                        old.startUs>positionUs || old.durationUs>positionUs-old.startUs)continue
+                    fragmentBytes-=value.bytes.size
+                    value.bytes.fill(0)
+                    it.remove()
+                }
+                accountFragments()
+            }
+            if(fragmentBytes-(prior?.bytes?.size?:0)+bytes.size>cap)return reject("BYTE_LIMIT")
+            if(prior==null && fragments.size>=slots)return reject("ENTRY_LIMIT")
         }
         // Replace the same response; never renew its lifetime on a cache hit.
         fragments.remove(key)?.let{fragmentBytes-=it.bytes.size;it.bytes.fill(0)}
-        while(fragments.isNotEmpty()&&(fragmentBytes+bytes.size>cap||fragments.size>=8)){
+        while(fragments.isNotEmpty()&&(fragmentBytes+bytes.size>cap||fragments.size>=slots)){
             val it=fragments.entries.iterator();val old=it.next().value
             fragmentBytes-=old.bytes.size;old.bytes.fill(0);it.remove()
         }
-        fragments[key]=FragmentEntry(bytes.copyOf(),nowMs()+ttl.coerceAtMost(if(warmReceipt==null)MAX_TTL else 4_000L),warmReceipt,networkScope)
+        fragments[key]=FragmentEntry(bytes.copyOf(),nowMs()+ttl.coerceAtMost(if(warmReceipt==null)MAX_TTL else 4_000L),warmReceipt,networkScope,optional)
         warmReceipt?.preparedFragment()
         fragmentBytes+=bytes.size
         accountFragments()
@@ -798,6 +826,11 @@ internal class FiniteArchiveMetadataReuse(
     companion object {
         private const val MAX_PLAYLIST_WEIGHT=12_000
         const val MAX_TTL=30_000L
-        const val MAX_FRAGMENT_BYTES=16L*1024*1024
+        const val BASE_FRAGMENT_BYTES=16L*1024*1024
+        const val MAX_FRAGMENT_BYTES=2*BASE_FRAGMENT_BYTES
+        fun replayBudget(available:Long,heap:Long,cool:Boolean):Long {
+            if (cool && available >= 1024L*1024*1024 && heap >= 320L*1024*1024) return MAX_FRAGMENT_BYTES
+            return minOf(BASE_FRAGMENT_BYTES,available/32,heap/16).coerceAtLeast(0L)
+        }
     }
 }

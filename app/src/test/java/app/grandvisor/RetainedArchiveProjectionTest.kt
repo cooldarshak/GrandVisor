@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RetainedArchiveProjectionTest {
+    @Test fun onlySingleSurvivorsShortenTheBurstAndNeverExtendIt() {
+        assertEquals(1200L,RetainedArchiveProjection.retirementDeadline(1000,9000,1))
+        assertEquals(1100L,RetainedArchiveProjection.retirementDeadline(1000,1100,1))
+        assertEquals(9000L,RetainedArchiveProjection.retirementDeadline(1000,9000,2))
+        assertNull(RetainedArchiveProjection.retirementDeadline(1000,null,1))
+    }
+
     private val binding = InstalledClearTileBinding(
         listOf("main", "one", "two", "three"),
         listOf(1 to "main", 2 to "one", 3 to "two", 4 to "three")

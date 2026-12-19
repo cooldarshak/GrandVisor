@@ -289,11 +289,8 @@ internal class HevcArchiveVodSession(
         val context=nativeBudgetContext?:return 0L
         val headroom=runCatching{NativeStitchingDeviceBudget.sample(context)}.getOrNull()?:return 0L
         if(headroom.lowRam||headroom.lowMemory||NativeStitchingDeviceBudget.observePressure(headroom))return 0L
-        // Reuse is demand-driven, not speculative warmup. The bounded
-        // budget may retain one larger group only on high-headroom devices.
-        return minOf(FiniteArchiveMetadataReuse.MAX_FRAGMENT_BYTES,
-            (headroom.available-headroom.threshold).coerceAtLeast(0L)/32,
-            headroom.jvmHeadroom/16)
+        return FiniteArchiveMetadataReuse.replayBudget(
+            headroom.available-headroom.threshold,headroom.jvmHeadroom,warmLimit>1)
     }
     private val compatibleMaps = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val cacheLock = Any()
@@ -998,6 +995,8 @@ internal class HevcArchiveVodSession(
             // (S22 trace 17 took 771 ms). Keep the normal live clock, queue
             // lead and cancellation checks. Larger layouts keep full runway.
             shortPairProbe = sourceInputs.size == 2 && clock.speed == 1f,
+            lastQueuedCutUs = { target -> currentClock.queuedCutsUs
+                .filter { it > target.startUs && it < target.endUs }.maxOrNull() },
         ) { outcome, group, budget ->
             if (probeStartedNs > 0L) actionTrace?.recordStartupCameraGroup(group,probeStartedNs,System.nanoTime(),budget,outcome)
             android.util.Log.i("GrandVisorSingleDecoder",
@@ -1270,7 +1269,7 @@ internal class HevcArchiveVodSession(
         missed: ArchiveVideoSplice.Spec<HevcArchiveVodSession>, positionMs: Long, speed: Float,
     ): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
         if (!missed.adaptive || speed != 1f || positionMs < 0 ||
-            ArchiveTimelineSearch.msToUs(positionMs) < missed.startUs) return null
+            ArchiveTimelineSearch.msToUs(positionMs) + ArchiveCameraChange.queueLeadUs(speed) < missed.startUs) return null
         val later = nextSplice(missed.source, positionMs, missed.retainedSlots, speed, missed.group)
             ?: return null
         if (!later.internalCut || later.group != missed.group || later.startUs <= missed.startUs ||
@@ -1337,6 +1336,7 @@ internal class HevcArchiveVodSession(
     fun prioritizeSeek(positionMs: Long) {
         val started = System.nanoTime()
         val target = segmentAt(ArchiveTimelineSearch.msToUs(positionMs))
+        queuedCutsUs = emptyList()
         nativeDemand = null // never use the pre-seek clock for the new target
         preparedMovingCameraGroup = null
         bufferProduction.reset()
@@ -1355,7 +1355,17 @@ internal class HevcArchiveVodSession(
         localProgressiveRetries.clear()
         localProgressivePoison=null
         preemptUnrelatedWarmup(target, seek = true)
+        // Start only the committed group, after fencing the old epoch. The
+        // loader promotes this same delivery if it arrives before completion.
+        primeCommittedSeek(positionMs)
         android.util.Log.i("GrandVisorSingleDecoder", "ARCHIVE_SEEK_COMMIT epoch=$productionEpoch targetMs=$positionMs segment=$target indexAndFenceMs=${(System.nanoTime() - started) / 1_000_000L}")
+    }
+
+    internal fun primeCommittedSeek(positionMs:Long) {
+        if (closed || positionMs < 0 || !adaptiveVideoEligible || nativeBudgetContext == null) return
+        val target = segmentAt(ArchiveTimelineSearch.msToUs(positionMs))
+        if (!hasPreparedSeek(positionMs) && target in groups.indices)
+            scheduleFollowingWarmup(target, productionEpoch, seekTarget = true)
     }
 
     // Cast/HTTP callers keep their existing independent mutable payload contract.
@@ -1543,9 +1553,9 @@ internal class HevcArchiveVodSession(
     }
 
     /** Optional admission and memory sampling run on the existing background worker. */
-    private fun scheduleFollowingWarmup(number: Int, requestEpoch: Long, trimOnWorker: Boolean = false) {
+    private fun scheduleFollowingWarmup(number: Int, requestEpoch: Long, trimOnWorker: Boolean = false, seekTarget: Boolean = false) {
         synchronized(warmLock) {
-            if (closed || requestEpoch != productionEpoch || number >= groups.lastIndex || optionalDeferred() ||
+            if (closed || requestEpoch != productionEpoch || (!seekTarget && number >= groups.lastIndex) || optionalDeferred() ||
                 !app.grandvisor.PlanRProduction.prefetch || warmTask?.isDone == false) return
             warmer.purge()
             try {
@@ -1571,18 +1581,21 @@ internal class HevcArchiveVodSession(
                         cache.memorySnapshot().unique, SpeculativeMemoryAdmission.charge(observed.input, observed.output))
                     if (memoryWarmLimit > 0 && budgetWarmLimit == 0)
                         android.util.Log.i("GrandVisorSingleDecoder", "ARCHIVE_OPTIONAL_PREFETCH_SUPPRESSED reason=QUALIFIED_COMPRESSED_FORECAST foregroundUnchanged=true")
-                    val next = ArchiveBufferPolicy.warmFollowing(number, groups.lastIndex, budgetWarmLimit)
+                    val next = if (seekTarget) {
+                        if (budgetWarmLimit == 0) return@submit
+                        number..number
+                    } else ArchiveBufferPolicy.warmFollowing(number, groups.lastIndex, budgetWarmLimit)
                     for (candidate in next) {
                         val currentLimit = ArchiveBufferPolicy.demandWarmLimit(1,warmLimit, nativeDemand,
                             android.os.SystemClock.elapsedRealtime(), owners.get() == 1 && !baseReleased.get())
-                        if (closed || requestEpoch != productionEpoch || Thread.currentThread().isInterrupted || candidate - number > currentLimit) break
+                        if (closed || requestEpoch != productionEpoch || Thread.currentThread().isInterrupted || currentLimit == 0 || candidate - number > currentLimit) break
                         if (!app.grandvisor.PlanRProduction.prefetch || optionalDeferred()) break
                         val currentMemory = nativeBudgetContext?.let { context ->
                             runCatching { NativeStitchingDeviceBudget.sample(context) }.getOrNull()
                         }
                         if (NativeStitchingDeviceBudget.observePressure(currentMemory)) break
                         val currentSizes = nativeBudgetObservation.sizes()
-                        if (candidate - number > ArchiveBufferPolicy.memoryWarmLimit(warmLimit, currentMemory,
+                        if (maxOf(1,candidate - number) > ArchiveBufferPolicy.memoryWarmLimit(warmLimit, currentMemory,
                             currentSizes.input, currentSizes.output)) break
                         if (!cache.canSpeculate(candidate, currentSizes.output)) break
                         val estimate = SpeculativeMemoryAdmission.charge(currentSizes.input, currentSizes.output)
@@ -2465,7 +2478,9 @@ internal class HevcArchiveVodSession(
                         val until = if (response.metadataTtlMs > 0L) freshUntil else response.snapshotUntilMs
                         val stored = until > 0L && finiteReuse?.rememberReplayFragment(reuseKey,bytes,
                             until-android.os.SystemClock.elapsedRealtime(),fragmentBudget,cacheTicket,network,
-                            optional=lane!==fetchers) == true
+                            optional=lane!==fetchers,positionUs=nativeDemand?.takeIf {
+                                it.advancing && android.os.SystemClock.elapsedRealtime()-it.observedMs in 0L..2_000L
+                            }?.let { ArchiveTimelineSearch.msToUs(it.positionMs) }) == true
                         if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                             "CAMERA_SOURCE_STORE group=$number lane=$i optional=${lane!==fetchers} " +
                                 "freshness=${response.metadataFreshness} stored=$stored")

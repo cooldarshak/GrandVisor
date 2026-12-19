@@ -16,7 +16,13 @@ internal class ArchiveGop private constructor(
         if (count > prefix) body.readInto(target, offset + prefix, payload + (position + prefix - header.size), count - prefix)
     }
 
-    data class Window(val startUs: Long, val durationUs: Long)
+    data class Window(val startUs: Long, val durationUs: Long) {
+        fun reject(reason: String): List<ArchiveGop> {
+            if (app.grandvisor.DiagnosticLogs.recording)
+                android.util.Log.i("GrandVisorSingleDecoder","CAMERA_SOURCE_CUT_REJECT startUs=$startUs reason=$reason")
+            return emptyList()
+        }
+    }
 
     companion object {
         /** A provider fragment may have an styp/sidx, compact tfhd defaults and
@@ -46,7 +52,19 @@ internal class ArchiveGop private constructor(
                     .putInt(sample.compositionOffset.toInt())
                 cursor += sample.length
             }
-            if (cursor != first.bytes.size) return emptyList()
+            // parseFragmentSamples already verified exact mdat coverage.
+            // The provider may append harmless free-space boxes. Never include
+            // their bytes in a virtual fragment or ignore a metadata box.
+            val payloadEnd=cursor
+            while (cursor < first.bytes.size) {
+                if (first.bytes.size-cursor < 8) return window.reject("TRAILING_DATA")
+                val box=ByteBuffer.wrap(first.bytes,cursor,8)
+                val length=box.int
+                if (length !in 8..(first.bytes.size-cursor) || box.int != 0x66726565)
+                    return window.reject("TRAILING_BOX")
+                cursor+=length
+            }
+            cursor=payloadEnd
             // Sizes, sample count, decode time and trun offset are patched per piece below.
             val head = ByteBuffer.allocate(92)
             head.putInt(4,0x6d6f6f66).putInt(8,16).putInt(12,0x6d666864).putInt(20,sequence)
@@ -55,7 +73,7 @@ internal class ArchiveGop private constructor(
                 .putInt(60,0x1000000).putLong(64,source.baseDecodeTime)
                 .putInt(76,0x7472756e).putInt(80,0x1000f01)
             table.rewind()
-            return split(count, head, table, first.offset, cursor, scale, window.startUs, window.durationUs, nal, null)
+            return split(count, head, table, first.offset, cursor, scale, window.startUs, window.durationUs, nal, null, window)
         }
 
         // Accept only our clear, single-trun writer. Reject open GOPs, composition
@@ -81,7 +99,7 @@ internal class ArchiveGop private constructor(
         // access-unit inspector. For a stitched output check the emitted NALs.
         private fun split(n: Int, head: ByteBuffer, table: ByteBuffer, payloadStart: Int,
                           size: Int, scale: Long, start: Long, duration: Long, nal: Int,
-                          read: ((Int, Int) -> ByteArray)?): List<ArchiveGop> {
+                          read: ((Int, Int) -> ByteArray)?, window: Window? = null): List<ArchiveGop> {
             val base = head.getLong(64)
             if (base < 0 || base > Long.MAX_VALUE-60*scale) return emptyList()
             var pos = payloadStart
@@ -98,8 +116,9 @@ internal class ArchiveGop private constructor(
                 val pts = ticks + table.int
                 if (step <= 0 || length !in (nal+2)..(size-pos) || i == 0 && !sync) return emptyList()
                 if (sync) {
-                    if (i > 0 && (minPts != times.last() || maxPts != ticks)) return emptyList()
-                    if (pts != ticks || ticks*1_000_000 % scale != 0L) return emptyList()
+                    if (i > 0 && (minPts != times.last() || maxPts != ticks)) return window?.reject("PTS_OVERLAP") ?: emptyList()
+                    if (pts != ticks) return window?.reject("SYNC_PTS_OFFSET") ?: emptyList()
+                    if (ticks*1_000_000 % scale != 0L) return window?.reject("INEXACT_CLOCK") ?: emptyList()
                     var cursor = pos
                     while (read != null && cursor < pos+length) {
                         if (pos+length-cursor < nal+2) return emptyList()
@@ -123,7 +142,7 @@ internal class ArchiveGop private constructor(
                 pos += length
             }
             if (pos != size || cuts.size < 2 || minPts != times.last() || maxPts != ticks ||
-                ticks*1_000_000 != duration*scale) return emptyList()
+                ticks*1_000_000 != duration*scale) return window?.reject("END_OR_DURATION") ?: emptyList()
             cuts += n
             offsets += size
             times += ticks

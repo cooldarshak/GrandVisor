@@ -98,7 +98,7 @@ internal class DirectFiniteArchiveTap(
         val ticket=scope.fragmentTicket()?:return null
         val headroom=NativeStitchingDeviceBudget.sample(context)?:return null
         if(headroom.lowRam||headroom.lowMemory||headroom.available<=headroom.threshold)return null
-        val budget=minOf(FiniteArchiveMetadataReuse.MAX_FRAGMENT_BYTES,
+        val budget=minOf(FiniteArchiveMetadataReuse.BASE_FRAGMENT_BYTES,
             (headroom.available-headroom.threshold)/32,headroom.jvmHeadroom/16)
         if(size>budget)return null
         val candidate=known?:candidate(spec)?:return null

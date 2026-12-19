@@ -8,6 +8,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+    @Test fun missed242UsesQueuedCutOf243BeforeSkippingTo244() = runBlocking<Unit> {
+        val loads=mutableListOf<Int>()
+        var now=242*5760L+2800
+        val parent=group(243)
+        val cut=parent.copy(startUs=parent.startUs+1920000,internalCut=true)
+        val result=ArchiveCameraChange.prepare(next={ floor ->
+            when {
+                floor>243 -> group(floor)
+                loads.isEmpty() -> group(242).copy(internalCut=true)
+                loads.size==1 -> parent
+                else -> cut
+            }
+        },speed=1f,current={},positionMs={now},startupMediaPreparation=true,
+            laterCutQueued={it.group==243},lastQueuedCutUs={cut.startUs},
+            load={ loads+=it.group;now+=if(loads.size==1)1904L else 1200L;true }
+        ) { _,_,_ -> }
+        assertEquals(listOf(242,243),loads)
+        assertEquals(cut,result)
+    }
+
     @Test fun firstProbeCanKeepDownloadingForAQueuedLaterCut() = runBlocking<Unit> {
         for (queued in listOf(true,false)) {
             val target = group(444)

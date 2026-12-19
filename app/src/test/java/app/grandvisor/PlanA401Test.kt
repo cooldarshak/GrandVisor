@@ -6,6 +6,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanA401Test {
+    @Test fun intentClassificationCannotUsePostActivationCacheHits() {
+        val labels=listOf("main","second")
+        fun measured(n:Int) = PlanA401.measure(PlanA401.Step("ADD",listOf(0,1)),6,
+            trace(550.0).put("requestedSources", JSONArray(labels)).put("switchTiming",
+                JSONObject().put("atIntent",JSONObject().put("incomingCount",1)
+                    .put("incomingAlreadyInstalled",n))),labels.toSet(),true)
+        assertEquals("NOT_INSTALLED",measured(0).getString("preparedAtActivation"))
+        assertEquals("ALREADY_INSTALLED",measured(1).getString("preparedAtActivation"))
+        assertEquals("SLOW",measured(1).getString("verdict"))
+        assertEquals(500,measured(1).getInt("internalLimitMs"))
+    }
+
     private val remove = PlanA401.Step("REMOVE", listOf(0))
     private fun trace(ms: Double) = JSONObject()
         .put("id", 7).put("tapMonotonicNs", 11_000_000L)

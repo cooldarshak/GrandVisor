@@ -5421,10 +5421,12 @@ class AppState(
                 atlasLabels.size, requestedFeeds.size, previouslyRemoved.map { it.id }, restored.map { it.id })
             if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
                 "CAMERA_UNDO_WINDOW sources=${atlasLabels.size} bufferedMs=$buffered thermal=$playbackThermalStatus " +
-                    "speed=$speed remainingMs=${retention?.retireAtMs?.minus(now)} " +
+                    "speed=$speed remainingMs=${RetainedArchiveProjection.retirementDeadline(now,retention?.retireAtMs,requestedFeeds.size)?.minus(now)} " +
                     "accepted=${retention != null} visibleAfter=${requestedFeeds.size}")
             if (retention == null) return null
-            retention.retireAtMs
+            // A single visible feed should release the hidden atlas promptly.
+            // Still allow a short burst and never extend a previous deadline.
+            RetainedArchiveProjection.retirementDeadline(now,retention.retireAtMs,requestedFeeds.size)
         } else null
 
         val transition = if (pendingOffer) null else

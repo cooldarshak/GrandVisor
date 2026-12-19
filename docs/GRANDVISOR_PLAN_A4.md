@@ -1,6 +1,6 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 in progress.** Candidate #11 completed both runs. 24 of 40 edits met the timing limits. Ordinary additions, buffer continuity and fast return to a single source remain open. The alternative player is on hold.
+**A4-01 in progress.** Candidate #12 completed all three runs. 37 of 60 actions met the internal limits. Prioritize the time to the next safe picture and reuse of the current video group. The alternative player remains on hold.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
@@ -24,6 +24,24 @@ Ship the first focused change against real picker, per-tile, map and TV actions 
 For a cold single add, propose the same 1.5 s goal as a cold replacement. Classify **before** activation by exact authorized media availability, clock alignment, usable boundary and readiness. Always report all-action latency and the fraction prepared. A hit acquired during the action does not make it prepared. Report p50, p95, worst, failures, interruptions, rejected and superseded counts. Do not drop failures from the outcome denominator. Under 20 independent observations per class gives exploratory p95 only. Generate repeats automatically on controlled fixtures. Compare F1 TV only if measured on the same device, race, network, speed and equivalent action, with external observation. No parity claim based on appearance.
 
 ### A4-01 implementation and S22 Ultra regression · open
+
+#### Candidate #12 · 72a02c8 · implementation follow-up
+
+Three captures at 1× completed 12, 13 and 12 in-limit actions out of 20. Removals passed 30/30, re-additions 3/3, replacements 0/3 and additions 4/24. Median addition took 3.156 s. Worst took 11.515 s. Two rebuffer events of 1.129 and 0.905 seconds coincided with the final backward seeks. All 15 returns to one tile lacked proof of single-source retirement by 650 ms.
+
+The switch event stream had 225 cache hits and three shared reads across 448 resource requests. Video alone had 19 hits and three joins out of 106. The full logs show 47 accepted and 479 rejected optional stores. These are storage decisions on already downloaded data, not 479 failed network requests. All 225 recorded non-low-memory budget samples exceeded 320 MiB heap headroom and 1 GiB available above threshold. The lowest recorded heap margin was about 327 MiB. This does not guarantee that every future sample can use the larger tier.
+
+| Work | Implementation and safeguards | Evidence still required |
+|---|---|---|
+| Single-source boundaries | Allow validated free-space padding around a canonical CMAF fragment. Keep events, timing, encryption, dependency and clock checks. Report rejected source cuts separately. | Inspect CAMERA_SOURCE_CUT_REJECT and eligible cuts for the six slow two-feed transitions. No evidence yet that padding was the cause. |
+| Missed boundary | Consider a later observed cut in the adjacent parent before skipping it. Reuse a verified matching cut inside the lead window. Retain final proof from both streams, ownership and deadlines. | Reproduce trace 30 without skipping a viable group or triggering unsafe claims. Compare expected media wait with callback time. |
+| Video cache | At most 32 MiB and 24 entries on cool devices with both margins, otherwise 16 MiB and eight entries or less. Low memory disables reuse. Under pressure reclaim already played optional entries first for new optional stores. Record CAMERA_STORE_DECLINED reasons. | Compare downloaded bytes, cache hits, pressure, thermal and stalls. A zero rejection rate is not a release requirement. Keep the direct capture path at 16 MiB. |
+| Picker | Apply the authorized short-lived snapshot policy on explicit picker selection. Separate the 4 MiB transfer ceiling from the shared cache budget. Preserve no-store, route, timing, expiry and entitlement checks. | Measure actual picker consumption and cancellations for manual and D-pad use. |
+| Single survivor | Request retirement after a maximum 200 ms undo window when only one tile remains. Do not extend shorter deadlines. Keep old pictures until the replacement is ready. | Measure true retirement, bursts and rapid re-additions. An earlier request does not prove earlier retirement. |
+| Seeks | Prime only the committed target through the existing bounded worker, including backward splice resets. Preserve epoch fencing, audio selection and exact seek. | Verify restoration latency and rebuffering for both paths, plus rapid consecutive seeks. |
+| Benchmark | Distinguish installed, partly installed and absent incoming sources using intent evidence. Apply a 500 ms cap for fully installed incoming feeds. Absent proof stays unknown. | Installation does not prove full media readiness. Need pre-activation proof, display and audio evidence before release. |
+
+The branch scan checked 332,838 lines in 1,809 tracked text files for relevant patterns and excluded 91 binary files. Manual review focused on switching, caching, warmup, playback, seek and measurement code. This is not a manual review of every file. BufferQueue ownership, physical presentation, sustained thermal behaviour and TV validation are still open.
 
 #### Cache diagnosis · candidate #11 · 768fbfc
 

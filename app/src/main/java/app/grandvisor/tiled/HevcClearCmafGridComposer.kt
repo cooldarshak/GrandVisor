@@ -154,10 +154,15 @@ internal object HevcClearCmafGridComposer {
                 sps.width, sps.height, sps.displayWidth, sps.displayHeight,
                 parsed.fragments.sumOf { it.samples.size }, parsed.fragments.size, emptyList(),
                 sourceNalCopyBytesAvoided = parsed.validatedNalBytes,
-                sourcePieces = if (window != null && feed.mediaFragments.size == 1 && parsed.syncIdrsVerified)
-                    parsed.fragments.single().splittableSequence?.let {
-                        ArchiveGop.fromSource(parsed, window, it)
-                    }.orEmpty() else emptyList())
+                sourcePieces = if (window == null) emptyList() else {
+                    val seq = parsed.fragments.singleOrNull()?.splittableSequence
+                    when {
+                        feed.mediaFragments.size != 1 -> window.reject("MULTIPLE_FRAGMENTS")
+                        !parsed.syncIdrsVerified -> window.reject("NON_IDR_SYNC")
+                        seq == null -> window.reject("BOX_LAYOUT")
+                        else -> ArchiveGop.fromSource(parsed, window, seq)
+                    }
+                })
         } finally {
             releaseNalSpans(parsed)
         }
@@ -656,7 +661,8 @@ internal object HevcClearCmafGridComposer {
         // canonical fragment can only replace the known boxes checked above.
         val mfhd = moofChildren.singleOrNull { it.type == "mfhd" }
         val sequence = if (mfhd != null && mfhd.end - mfhd.payloadStart == 8 &&
-            moofChildren.size == 2 && children.size == 3 && top.last() == mdat &&
+            moofChildren.count { it.type != "free" } == 2 && children.count { it.type != "free" } == 3 &&
+            top.last { it.type != "free" } == mdat &&
             top.none { it.type == "emsg" || it.type == "prft" } &&
             ByteBuffer.wrap(bytes).getInt(mfhd.payloadStart) == 0) ByteBuffer.wrap(bytes).getInt(mfhd.payloadStart + 4) else null
         return SourceFragment(baseDecodeTime, samples, sequence)

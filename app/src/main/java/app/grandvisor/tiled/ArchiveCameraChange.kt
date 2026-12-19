@@ -211,6 +211,7 @@ internal object ArchiveCameraChange {
         shortPairProbe: Boolean = false,
         coldCutTooClose: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         laterCutQueued: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
+        lastQueuedCutUs: (ArchiveVideoSplice.Spec<T>) -> Long? = { null },
         report: (String, Int, Long) -> Unit,
     ): ArchiveVideoSplice.Spec<T>? {
         current()
@@ -305,8 +306,15 @@ internal object ArchiveCameraChange {
                     // On the last cold attempt, budget at least the read we just
                     // observed. A later incumbent IDR is only a hint until indexed.
                     val observedMs = (now - (readPosition ?: now)).coerceAtLeast(0L) / speed.toDouble()
+                    // A missed first IDR need not cost a whole extra parent.
+                    // Use an observed later cut for the retry estimate only.
+                    // nextSplice still has to verify both streams before arming.
+                    val viableCut = speed == 1f && lastQueuedCutUs(remaining)?.let { cut ->
+                        cut > remaining.startUs && cut < remaining.endUs &&
+                            (cut - ArchiveTimelineSearch.msToUs(now)) / 1000.0 - QUEUE_LEAD_MS >= observedMs
+                    } == true
                     val tooClose = if (startupMediaPreparation)
-                        !inputsReady(remaining.group) && (runway < observedMs ||
+                        !inputsReady(remaining.group) && !viableCut && (runway < observedMs ||
                             (!remaining.internalCut && runway < required && !laterCutQueued(remaining)))
                     else !remaining.internalCut && runway < required && !laterCutQueued(remaining)
                     if (tooClose) laterBoundary(remaining)?.let { later ->

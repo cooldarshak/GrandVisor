@@ -1812,6 +1812,9 @@ class FeedPlayer(
 
     internal fun seekArchiveSplice(session: HevcArchiveVodSession, positionMs: Long, programme: String) {
         check(ownsArchiveSeekProgramme(programme))
+        // A backwards splice rebuild bypasses the ordinary seek dispatch.
+        // Start the exact video group while Media3 rebuilds the timeline.
+        if (archiveSceneSession === session) session.primeCommittedSeek(positionMs)
         startArchiveVodPlayback(session, positionMs, player.playWhenReady, programme,
             compatibleDecoderCandidate = canRetainArchiveDecoder(session, programme, adaptiveSplice = true))
     }

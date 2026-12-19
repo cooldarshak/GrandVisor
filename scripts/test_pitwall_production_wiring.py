@@ -15,6 +15,19 @@ def contents(path):
 
 
 class ProductionWiringTests(unittest.TestCase):
+    def test_committed_archive_seeks_prime_only_the_exact_target(self):
+        base = "app/src/main/java/app/grandvisor/"
+        session = contents(base+"tiled/HevcArchiveVodSession.kt")
+        player = contents(base+"FeedPlayer.kt")
+        hint, commit = session.split("fun hintSeek(",1)[1].split("fun prioritizeSeek(",1)
+        self.assertNotIn("primeCommittedSeek",hint)
+        self.assertLess(commit.index("productionEpoch++"),commit.index("primeCommittedSeek(positionMs)"))
+        self.assertIn("if (budgetWarmLimit == 0) return@submit",session)
+        self.assertIn("number..number",session)
+        splice = player.split("fun seekArchiveSplice(",1)[1].split("fun seekFromControls(",1)[0]
+        self.assertLess(splice.index("check(ownsArchiveSeekProgramme"),splice.index("session.primeCommittedSeek"))
+        self.assertLess(splice.index("session.primeCommittedSeek"),splice.index("startArchiveVodPlayback("))
+
     def test_camera_claim_retires_only_old_layout_and_refill_precedes_requests(self):
         base = "app/src/main/java/app/grandvisor/"
         chunks = contents(base + "tiled/AdaptiveArchiveChunks.kt")
@@ -950,12 +963,12 @@ class ProductionWiringTests(unittest.TestCase):
         # demand, not just reuse the limit captured by the scheduling thread.
         worker = session.split("for (candidate in next)", 1)[1].split("private fun preemptUnrelatedWarmup", 1)[0]
         self.assertRegex(worker, r"val currentLimit = ArchiveBufferPolicy\.demandWarmLimit\(1,warmLimit, nativeDemand,\s*android\.os\.SystemClock\.elapsedRealtime\(\), owners\.get\(\) == 1 && !baseReleased\.get\(\)\)")
-        self.assertIn("if (closed || requestEpoch != productionEpoch || Thread.currentThread().isInterrupted || candidate - number > currentLimit) break", worker)
+        self.assertIn("if (closed || requestEpoch != productionEpoch || Thread.currentThread().isInterrupted || currentLimit == 0 || candidate - number > currentLimit) break", worker)
         owner_delivery="delivery.obtain(candidate, copyForCaller = false, owner = receipt)"
         self.assertLess(worker.index("candidate - number > currentLimit"), worker.index(owner_delivery))
         self.assertLess(worker.index("if (!app.grandvisor.PlanRProduction.prefetch || optionalDeferred()) break"),
                         worker.index(owner_delivery))
-        self.assertRegex(session, r"if \(candidate - number > ArchiveBufferPolicy\.memoryWarmLimit\(warmLimit, currentMemory,\s*currentSizes\.input, currentSizes\.output\)\) break")
+        self.assertRegex(session, r"if \(maxOf\(1,candidate - number\) > ArchiveBufferPolicy\.memoryWarmLimit\(warmLimit, currentMemory,\s*currentSizes\.input, currentSizes\.output\)\) break")
         policy = contents(prefix + "tiled/ArchiveBufferPolicy.kt")
         self.assertIn("nativeArchiveWarmLimit", policy)
         self.assertIn("if(accepted)return actual", policy)

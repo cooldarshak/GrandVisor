@@ -1046,6 +1046,8 @@ seg.m4s
                     if (folder != null) File(folder,"piece-$lane-$index.mp4").writeBytes(init + out)
                 }
             }
+            val padded=bytes+ByteBuffer.allocate(12).putInt(12).putInt(0x66726565).putInt(0).array()
+            assertEquals(output.sourcePieces.map { it.startUs },direct(padded).sourcePieces.map { it.startUs })
             assertTrue(direct(bytes,5_759_999L).sourcePieces.isEmpty())
             val falseSync = bytes.copyOf()
             ByteBuffer.wrap(falseSync).putInt(prefix.size + 92 + 16 + 8,0x02000000)
@@ -1812,7 +1814,11 @@ seg.m4s
         checkPickerMedia(true)
     }
 
-    private suspend fun checkPickerMedia(onlyMedia: Boolean) {
+    @Test fun pickerUsesScopedFiniteSnapshotWithoutExplicitLifetime() = runBlocking<Unit> {
+        checkPickerMedia(false,true)
+    }
+
+    private suspend fun checkPickerMedia(onlyMedia: Boolean,snapshot:Boolean=false) {
         val tileDir = System.getenv("GRANDVISOR_HEVC_TILE_FIXTURE_DIR")?.let(::File)
         assumeTrue("Tiled VOD fixtures are not configured", tileDir != null)
         val files = network(1,samplesPerFragment=50,annexBFile=File(tileDir!!,"source_vod_tiled_2x2.hevc"),
@@ -1820,9 +1826,9 @@ seg.m4s
         val root = "https://media.test/f0/"
         files[root+"video.m3u8"] = files.getValue(root+"video.m3u8").decodeToString()
             .replace("#EXT-X-MAP:","#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXT-X-MAP:").encodeToByteArray()
-        val net = Network(files,mapOf("Cache-Control" to listOf("max-age=30")))
+        val net = Network(files,if(snapshot)emptyMap() else mapOf("Cache-Control" to listOf("max-age=30")))
         net.onlyCacheMedia = onlyMedia
-        val cache = FiniteArchiveMetadataReuse()
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots=snapshot)
         val scope = cache.scope("ua","auth","entitlement")
         val (speculative,receipt) = scope.withWarmReceipt()
         val network = Any()
