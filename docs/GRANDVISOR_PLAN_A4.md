@@ -2,6 +2,14 @@
 
 **Release decision — hold.** Build #33 completed 20 measured camera edits. Thirteen met their internal deadlines. This is the last device baseline here. An internal submission can precede the picture reaching the screen. Changes below span all eight milestones. The baseline supplies no acceptance credit for a new APK.
 
+### Resource and signing checks after 570e390
+
+The 100-cycle run records both selection IDs and checks that playback ownership is stable across each sampled return to one feed. Baseline and every fifth cycle include Media3 allocator use and free pool capacity, pending and failed retirements, application graphics object counts and media bytes by owner. These measures overlap process PSS. Never sum them or add pinned bytes to owned bytes.
+
+Run `python3 scripts/a4_resources.py report.json` on the resource summary. Version 1 cycle evidence requires 100 ordered pairs and 21 memory checkpoints. The report flags new retirement failures, pending final releases, and growth with a positive settled delta and positive median slopes over both the full run and its final half. A flag warrants investigation. A clean trend does not establish a leak-free process. Old exports without the counters can report PSS trends only.
+
+The signing workflow includes both the AVC header and graphics ownership classes in its Gradle filters. The host regression checks the required method inventory against those filters. Signing remains a separate manual workflow.
+
 ### Legacy replay selection after a876827
 
 When an ordinary AVC master has two clear HLS alternatives for the same channel, the first HEVC master can be incompatible with the rest of the grid. Recheck the other authorized master when the requested height or common size is unavailable. Preserve the original master for each variant, including audio, captions and cache identity. A usable first choice avoids the second request. The same device, authorization and independent video checks still apply.

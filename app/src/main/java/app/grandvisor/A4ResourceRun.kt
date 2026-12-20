@@ -21,6 +21,21 @@ internal enum class A4ResourceRun(val label:String, val budgetMs:Long) {
     }
 
     companion object {
+        fun cycleMemory(): JSONObject {
+            val counters = JSONObject()
+            Media3MemoryOwners.cycleCounters().forEach { (name,value) -> counters.put(name,value) }
+            app.grandvisor.scene.SceneGraphicsOwners.process.cycleCounters().forEach { (name,value) -> counters.put(name,value) }
+            val media = MediaMemoryAccounting.process.snapshot()
+            for (kind in MediaMemoryAccounting.Kind.entries) {
+                counters.put("${kind.name}OwnedBytes",media[kind]?.owned ?: 0L)
+                    .put("${kind.name}PinnedBytes",media[kind]?.pinned ?: 0L)
+            }
+            return counters
+        }
+
+        fun completedPair(previous:Long, added:Long, removed:Long):Boolean =
+            previous >= 0 && added > previous && removed > added
+
         // Every steady comparison starts each forward/reverse pair on the
         // same programme section, regardless of camera setup latency.
         fun steadyAnchorMs(index:Int,durationMs:Long,speed:Float):Long? {

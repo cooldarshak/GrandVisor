@@ -141,6 +141,39 @@ class Resources(unittest.TestCase):
         with self.assertRaises(ValueError):
             audit(report)
 
+    def test_cycle_measurements_match_distinct_edits_and_isolate_growth(self):
+        from a4_resources import OWNER_COUNTERS
+        report=fixture()
+        owners=report["resourceWindows"][0]["samples"][0]["owners"]
+        rows=[dict(cycle=i,owners=owners,selectionTrace=i*2) for i in range(101)]
+        for i,row in enumerate(rows):
+            if i:
+                row["addTrace"]=i*2-1
+            if i%5==0:
+                row["device"]=dict(elapsedMs=1000*i,pssKiB=100000 + (5000 if i==60 else 0))
+                row["memoryOwners"]=dict.fromkeys(OWNER_COUNTERS,0)
+        report.update(workload="CYCLES",cycleEvidenceVersion=1,completedCycles=100,resourceWindows=rows)
+        self.assertEqual("OBSERVED",audit(report)["cycleOwnership"])
+        for row in rows[::5]:
+            row["memoryOwners"]["allocatorUsedBytes"]=row["cycle"]*4096
+        rows[-1]["memoryOwners"].update(graphicsPending=1,allocatorFailures=1)
+        result=audit(report)
+        self.assertEqual(["allocatorUsedBytes"],result["risingSeries"])
+        self.assertEqual(4096,result["ownerSeries"]["allocatorUsedBytes"]["perCycle"])
+        self.assertEqual(["allocatorFailures","graphicsPending"],result["retirementFlags"])
+        self.assertEqual("REVIEW",result["cycleOwnership"])
+        for target,field,value in [(rows[88],"addTrace",176),(rows[3],"selectionTrace",5),
+                (rows[40]["device"],"elapsedMs",35000),(rows[45]["memoryOwners"],"decoderTextures",False),
+                (rows[50]["memoryOwners"],"graphicsFailures",2),(rows[25]["memoryOwners"],"SIDECARPinnedBytes",1)]:
+            old=target[field]
+            target[field]=value
+            with self.subTest(field=field),self.assertRaises(ValueError):
+                audit(report)
+            target[field]=old
+        del report["cycleEvidenceVersion"]
+        with self.assertRaises(ValueError):
+            audit(report)
+
     def test_retirement(self):
         report=fixture()
         report.update(workload='CYCLES',completedCycles=100,resourceWindows=[
@@ -148,6 +181,7 @@ class Resources(unittest.TestCase):
                                     hostGeneration=7,cast=False,radio=False,externalDisplay=False,selection=False),
                  device=dict(pssKiB=100000+i)) for i in range(101)])
         self.assertEqual(audit(report)['settledDeltaKiB'],90)
+        self.assertEqual(audit(report)['cycleOwnership'],'UNVERIFIED_LEGACY')
         report['resourceWindows'][19]['owners']['localPlayers']=2
         with self.assertRaises(ValueError):
             audit(report)

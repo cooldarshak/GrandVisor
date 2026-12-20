@@ -68,7 +68,7 @@ jobs:
           ./gradlew --no-daemon :app:testDebugUnitTest \
             --tests '*PickerFragmentTransferTest' --tests '*ArchiveDistantPressureTest' --tests '*PipHintTest' \
             --tests '*ViewerFeedbackFenceTest' --tests '*TowerRegionVisualKeysTest' --tests '*ViewerPainterProjectionTest' \
-            --tests '*OverlayPerformanceProbeTest' \
+            --tests '*OverlayPerformanceProbeTest' --tests '*HevcFeedProfileProbeTest' --tests '*SceneGraphicsOwnersTest' \
             --tests '*ArchiveAheadFetchTest' --tests '*DiagnosticHistoryTest' --tests '*PickerWindowTest' --tests '*SceneBufferQueueEvidenceTest' \
             --tests '*ArchiveSeekPairTest' --tests '*BoundedArchiveFragmentCacheTest' --tests '*ArchiveBufferPolicyTest' \
             --tests '*SceneFenceDrainPolicyTest' --tests '*FeedPickerLayoutPolicyTest' --tests '*PlanA31PickerInputTest' \
@@ -110,6 +110,8 @@ jobs:
               "terminalCleanupDoesNotIssueASecondReducerDecision",
               "retirementRequiresTwoConsecutiveEmptySamplesInOneGeneration",
               "resourceScreenRejectsMissingCountersAndKeepsEnergyIndependent",
+              "resourceCyclesRequireNewAddAndRemoveAndSeparateMemoryOwners",
+              "cycleSnapshotSeparatesPendingGraphicsFromFailedRelease",
               "dpadKeepsFocusOnTheDockWhileChangingTabs",
               "lateTvOverlayYieldsOnlyWhenBehindAndResumesAtNormalCadence",
               "televisionTransportTakesOneDownToFeedsAndLeftBackToPlay",

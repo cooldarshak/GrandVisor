@@ -3084,6 +3084,19 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("tools/validate_baked_rust_ts.py", workflow)
         self.assertIn("PITWALL_BAKED_TS_FIXTURE_DIR", workflow)
 
+    def test_every_candidate_junit_requirement_has_a_selected_class(self):
+        from fnmatch import fnmatchcase
+        workflow = contents(".github/workflows/grandvisor-candidate.yml")
+        selection, check = workflow.split(":app:testDebugUnitTest",1)[1].split("<<'PYTEST'",1)
+        patterns = re.findall(r"--tests '([^']+)'",selection)
+        required = set(re.findall(r'^ +"(\w+)",',check.split("PYTEST",1)[0],re.M))
+        self.assertIn("cycleSnapshotSeparatesPendingGraphicsFromFailedRelease",required)
+        self.assertIn("avcHeadersRejectIncompatibleInputsWithoutExposingMediaOrApprovingSamples",required)
+        for path in (ROOT/"app/src/test").rglob("*.kt"):
+            if any(fnmatchcase(path.stem,p) for p in patterns):
+                required.difference_update(re.findall(r"\bfun\s+(\w+)\(",path.read_text()))
+        self.assertEqual(set(),required,"Required tests outside the candidate Gradle filters")
+
     def test_candidate_signing_requires_both_emulator_routes(self):
         workflow = contents(".github/workflows/grandvisor-candidate.yml")
         candidate, matrix = workflow.split("\n  a4-emulator:", 1)

@@ -61,6 +61,64 @@ def owner_generation(owners):
     return generation
 
 
+MEDIA_KINDS = ("ARCHIVE_CACHE", "SHARED_FRAGMENT", "RELAY_EXCLUSIVE", "DASH_EXCLUSIVE",
+               "SIDECAR", "CLEAR_SOURCE", "PROTECTED_SOURCE", "BAKED_QUEUE")
+OWNER_COUNTERS = ("graphicsOwners", "graphicsPending", "graphicsFailures", "eglContexts",
+                  "eglWindows", "decoderTextures", "allocatorOwners", "allocatorPending",
+                  "allocatorFailures", "allocatorUsedBytes", "allocatorFreeBytes") + tuple(
+                      kind + field for kind in MEDIA_KINDS for field in ("OwnedBytes", "PinnedBytes"))
+
+
+def cycle_ownership(report, rows, pss):
+    # PSS includes allocations tracked by several counters. Never add these
+    # series together or treat pinned capacity as another allocation.
+    if "cycleEvidenceVersion" not in report:
+        check(not any("memoryOwners" in r or "selectionTrace" in r or "addTrace" in r for r in rows),
+              "Missing cycle evidence version")
+        return {"cycleOwnership": "UNVERIFIED_LEGACY"}
+    check(type(report["cycleEvidenceVersion"]) is int and report["cycleEvidenceVersion"] == 1,
+          "Unsupported cycle evidence")
+    previous = -1
+    samples = []
+    elapsed = -1
+    for i, row in enumerate(rows):
+        trace = row.get("selectionTrace")
+        check(type(trace) is int and trace >= 0, "Missing cycle trace")
+        if i:
+            added = row.get("addTrace")
+            check(type(added) is int and previous < added < trace, "Missing distinct add/remove")
+        previous = trace
+        if i % 5:
+            continue
+        now = row["device"].get("elapsedMs")
+        check(type(now) is int and now > elapsed, "Invalid cycle clock")
+        elapsed = now
+        owners = row.get("memoryOwners")
+        check(isinstance(owners, dict) and all(type(owners.get(k)) is int and owners[k] >= 0
+              for k in OWNER_COUNTERS), "Invalid allocation counters")
+        check(all(owners[k+"PinnedBytes"] <= owners[k+"OwnedBytes"] for k in MEDIA_KINDS),
+              "Pinned exceeds owned")
+        samples.append(owners)
+    series = {k: [sample[k] for sample in samples] for k in OWNER_COUNTERS}
+    series["pssKiB"] = pss
+    for k in ("graphicsFailures", "allocatorFailures"):
+        check(series[k] == sorted(series[k]), "Retirement failure counter reset")
+    issues = [k for k in ("graphicsFailures", "allocatorFailures") if series[k][-1] > series[k][0]]
+    issues.extend(k for k in ("graphicsPending", "allocatorPending") if series[k][-1])
+    details = {}
+    rising = []
+    for k, values in series.items():
+        delta = statistics.median(values[-3:])-statistics.median(values[:3])
+        slope = trend(values)/5
+        tail = trend(values[10:])/5
+        details[k] = dict(initial=values[0], final=values[-1], peak=max(values),
+                          settledDelta=delta, perCycle=slope, last50PerCycle=tail)
+        if delta > 0 and slope > 0 and tail > 0:
+            rising.append(k)
+    return dict(cycleOwnership="REVIEW" if issues or rising else "OBSERVED",
+                retirementFlags=issues, risingSeries=rising, ownerSeries=details)
+
+
 def audit(report):
     check(report['kind'] == 'A4_RESOURCES' and report['result'] == 'Resource sampling completed'
           and report['restoredOriginalSelectionAndVisualMode'] is True, 'Incomplete or unrestored')
@@ -77,7 +135,8 @@ def audit(report):
         for row in rows:
             owner_generation(row['owners'])
         pss = [r['device']['pssKiB'] for r in rows[::5]]
-        check(min(pss) > 0, 'PSS unavailable')
+        check(all(type(n) is int and n > 0 for n in pss), 'PSS unavailable')
+        result.update(cycle_ownership(report, rows, pss))
         result.update(peakKiB=max(pss), medianSlopeKiBPerCycle=trend(pss)/5, settledDeltaKiB=statistics.median(pss[-3:])-statistics.median(pss[:3]),
                       baselineToFinalKiB=pss[-1]-pss[0])
         return result

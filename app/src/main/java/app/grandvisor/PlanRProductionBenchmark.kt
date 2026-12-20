@@ -2743,14 +2743,30 @@ internal object PlanRProductionBenchmark {
             }
             settle(1)
             if(mode==A4ResourceRun.CYCLES){
+                report.put("cycleEvidenceVersion",1)
+                var previous=app.latestSelectionId
                 for (i in 0..100) {
+                    val row=JSONObject().put("cycle",i)
                     if(i>0) {
                         choose(2,"Cycle $i/100 · Add")
+                        val added=app.latestSelectionId
                         choose(1,"Cycle $i/100 · Remove")
+                        val removed=app.latestSelectionId
+                        if(!A4ResourceRun.completedPair(previous,added,removed))
+                            throw Stopped("Missing add or removal at cycle $i")
+                        row.put("addTrace",added)
+                        previous=removed
                     }
-                    val row=JSONObject().put("cycle",i).put("owners",app.planA31OwnerFence().json())
+                    val owners=app.planA31OwnerFence()
+                    row.put("selectionTrace",previous).put("owners",owners.json())
+                    if(i%5==0) {
+                        row.put("device",point().json())
+                        row.put("memoryOwners",withContext(Dispatchers.IO) { A4ResourceRun.cycleMemory() })
+                        guard()
+                        if(app.latestSelectionId!=previous || owners!=app.planA31OwnerFence() || !app.a401SingleReady())
+                            throw Stopped("Playback changed during memory measurement at cycle $i")
+                    }
                     evidence.put(row)
-                    if(i%5==0)row.put("device",point().json())
                     report.put("completedCycles",i)
                 }
                 return

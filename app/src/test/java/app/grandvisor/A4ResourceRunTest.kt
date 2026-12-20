@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class A4ResourceRunTest {
+    @Test fun resourceCyclesRequireNewAddAndRemoveAndSeparateMemoryOwners() {
+        assertTrue(A4ResourceRun.completedPair(0,1,2))
+        assertTrue(A4ResourceRun.completedPair(2,4,6))
+        assertFalse(A4ResourceRun.completedPair(2,2,3))
+        assertFalse(A4ResourceRun.completedPair(2,3,3))
+        assertFalse(A4ResourceRun.completedPair(2,4,3))
+        val counters=A4ResourceRun.cycleMemory()
+        for (field in listOf("graphicsPending","allocatorUsedBytes","allocatorFreeBytes",
+                "ARCHIVE_CACHEOwnedBytes","SHARED_FRAGMENTPinnedBytes"))
+            assertTrue(counters.getLong(field)>=0L)
+    }
+
+
     @Test fun matchedSteadyRunsUseIdenticalSectionsAcrossFeeds() {
         for(speed in listOf(1f,1.5f)) {
             val anchors=(0..17).map { checkNotNull(A4ResourceRun.steadyAnchorMs(it,600_000L,speed)) }
