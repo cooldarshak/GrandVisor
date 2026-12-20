@@ -1377,6 +1377,8 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
                 return@Canvas
             }
             labelPaint.clear()
+            val radius = dotSizeDp.dp.toPx()
+            val textPadding = 0.5.dp.toPx()
             fun driverLabel(number: String, p: Offset, alpha: Float) {
                 if (foregroundMode == TrackForegroundMode.DOTS_ONLY) return
                 val label = names[number]
@@ -1386,17 +1388,14 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
                     else PlanIHudTrace.quality("map-label-present",0.0,true)
                 }
                 if(label==null)return
-                val cell = exteriorLabels.place(number, p.x, p.y) ?: return
-                // Reference geometry: fixed horizontal team-colour underline,
-                // left-aligned white text and a white diagonal to the dot.
-                // The complete callout translates with the same smoothed dot; it never rotates.
-                val underlineY = cell.y + cell.h - exteriorLabels.underlineInset
-                val at = Offset(cell.x, underlineY - label.size.height - 0.5.dp.toPx())
-                drawFixedMapCallout(p, cell, exteriorLabels, dotSizeDp.dp.toPx(),
-                    Color(timing.drivers[number]?.color ?: android.graphics.Color.WHITE), alpha)
-                labelPaint.add(label, at, alpha)
+                exteriorLabels.withPlacement(p.x,p.y) { left,top,w,h ->
+                    val underlineY = top+h-exteriorLabels.underlineInset
+                    val at = Offset(left,underlineY-label.size.height-textPadding)
+                    drawFixedMapCallout(p,left,underlineY,w,exteriorLabels,radius,
+                        Color(timing.drivers[number]?.color ?: android.graphics.Color.WHITE),alpha)
+                    labelPaint.add(label,at,alpha)
+                }
             }
-            val radius = dotSizeDp.dp.toPx()
             val stopRadius = radius + 4.dp.toPx()
             fun presentMarker(car: OverlayMotionCar, p: Offset) {
                 val alpha = drawCar(timing, car.number, car.state, p, radius)
@@ -1466,11 +1465,15 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
  * to the destination, so the exact same diagonal and underline are recorded. */
 private fun DrawScope.drawFixedMapCallout(point: Offset, cell: LabelCell, cells: CircuitLabels,
     radius: Float, color: Color, alpha: Float) {
-    val y = cell.y + cell.h - cells.underlineInset
-    val left = Offset(cell.x, y)
-    val right = Offset(cell.x + cell.w, y)
+    drawFixedMapCallout(point,cell.x,cell.y+cell.h-cells.underlineInset,cell.w,cells,radius,color,alpha)
+}
+
+private fun DrawScope.drawFixedMapCallout(point:Offset,x:Float,y:Float,width:Float,cells:CircuitLabels,
+    radius:Float,color:Color,alpha:Float) {
+    val left = Offset(x, y)
+    val right = Offset(x + width, y)
     val dx = -cells.diagonalX; val dy = -cells.diagonalY
-    val distance = hypot(dx, dy)
+    val distance = cells.diagonalLength
     if (distance > radius && distance > 0f) {
         drawLine(Color.White, point + Offset(dx * radius / distance, dy * radius / distance),
             right, strokeWidth = 1.dp.toPx(), alpha = alpha)

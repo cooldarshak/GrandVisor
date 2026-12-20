@@ -100,9 +100,49 @@ def audit(report):
     return result
 
 
+def compare(control, candidate):
+    """Compare repeat positions, never pool reversed order or impute missing power."""
+    baseline, trial = audit(control), audit(candidate)
+    check(baseline["workload"] == trial["workload"] == "STEADY", "Need two steady runs")
+    for key in ("device", "tv", "contentId", "inputChannels", "playbackSpeed", "layout",
+                "mapMode", "tower", "thermalAdaptation", "order", "replayDurationMs"):
+        check(control[key] is not None and control[key] == candidate[key], "Changed " + key)
+    check(len(set(control["inputChannels"][:8])) == 8, "Missing channel identities")
+    check(control["apkSha256"] != candidate["apkSha256"], "Same APK")
+    check(baseline["bothOverlays"] == trial["bothOverlays"] ==
+          (control["mapMode"] != "OFF" and control["tower"] is True), "Overlay mismatch")
+    power = baseline["energyAvailable"] and trial["energyAvailable"]
+    deltas = []
+    for a, b in zip(control["resourceWindows"], candidate["resourceWindows"]):
+        check(a["startingThermal"] == b["startingThermal"] and a["sourceHeights"] == b["sourceHeights"]
+              and a["requestedMs"] == b["requestedMs"], "Thermal or rendition mismatch")
+        check(abs(a["positionMs"] - b["positionMs"]) <= 1000, "Replay positions differ by over 1 s")
+        for key in ("networkTransports", "displayRefreshHz", "brightnessSetting", "brightnessMode", "batteryPlugged"):
+            check(a["samples"][0]["deviceEvidence"][key] == b["samples"][0]["deviceEvidence"][key],
+                  "Changed " + key)
+        def values(row):
+            m = row["metrics"]
+            data = dict(cpuPctPoints=m["cpuPct"], peakPssKiB=m["peakPssKiB"],
+                        framesPerSecond=1000*m["renderedFrames"]/m["wallMs"])
+            if power:
+                data["batteryNwhPerFrame"] = m["batteryNwhPerFrame"]
+            return data
+        before, after = values(a), values(b)
+        deltas.append({k: after[k]-before[k] for k in before})
+    return dict(physicalAcceptance="UNVERIFIED", controlApk=control["apkSha256"],
+                candidateApk=candidate["apkSha256"], pairedEnergyAvailable=power,
+                candidateMinusControl=[dict(position=i+1, feeds=control["order"][i],
+                    **{k: interval([row[k] for row in deltas[i::6]]) for k in deltas[0]}) for i in range(6)])
+
+
 if __name__ == '__main__':
-    with open(sys.argv[1], encoding='utf8') as stream:
-        try:
-            print(json.dumps(audit(json.load(stream)),indent=2))
-        except (TypeError, KeyError, IndexError, ValueError) as error:
-            sys.exit('UNVERIFIED '+str(error))
+    if len(sys.argv) not in (2, 3):
+        sys.exit("Usage: a4_resources.py REPORT [CANDIDATE]")
+    try:
+        reports = []
+        for path in sys.argv[1:]:
+            with open(path, encoding="utf8") as stream:
+                reports.append(json.load(stream))
+        print(json.dumps(compare(*reports) if len(reports)==2 else audit(reports[0]), indent=2, allow_nan=False))
+    except (OSError, TypeError, KeyError, IndexError, ValueError) as error:
+        sys.exit("UNVERIFIED "+str(error))

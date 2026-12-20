@@ -1,9 +1,28 @@
 package app.grandvisor
 
+import app.grandvisor.scene.SceneGraphicsOwners
+
 import org.junit.Assert.*
 import org.junit.Test
 
 class PlanA31RetirementTest {
+
+    @Test fun pendingAndFailedGraphicsOwnersCannotProveCleanRetirement() {
+        val owners=SceneGraphicsOwners()
+        val id=owners.newId()
+        owners.record(id,SceneGraphicsOwners.Owner("test",1,1,1,1,1,16,16,16,16))
+        val initial=owners.retirementCheckpoint()
+        fun result(before:SceneGraphicsOwners.RetirementCheckpoint)=
+            org.json.JSONObject().put("result","ZERO_OBSERVED").also {
+                PlanA31Retirement.bindGraphics(it,before,owners)
+            }.getString("result")
+        owners.beginRetirement(id)
+        assertEquals("STILL_LIVE",result(initial))
+        owners.remove(id,1)
+        assertEquals("UNVERIFIED",result(initial))
+        assertEquals("ZERO_OBSERVED",result(owners.retirementCheckpoint()))
+    }
+
     private val engine=LongArray(12).also { it[11]=1 }
     private val fragments=LongArray(38).also { it[0]=5000 }
     private val hud=LongArray(5)

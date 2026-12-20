@@ -76,6 +76,8 @@ def reconcile(manifest, lines):
     operations = {key: row for row in manifest["operations"] for key in row["ids"]}
     counts = defaultdict(Counter)
     seen = set()
+    by_generation = defaultdict(Counter)
+    terminal_selection = {}
     applied_selection = set()
     reference_selection = set()
     seen_controls = set()
@@ -117,7 +119,13 @@ def reconcile(manifest, lines):
                 reasons.append("UNRECONCILED_CONTROL_EFFECT")
         if operation in ("selection.begin", "selection.accept", "selection.cancel") and "INVALID_IDENTITY" not in reasons:
             decision = (*key[:2], operation, event["generation"], event["ticket"])
+            if accepted == "true" and consumed != "true" and event.get("reason") != "STALE":
+                reasons.append("UNUSED_SELECTION_DECISION")
             if consumed == "true":
+                if operation != "selection.begin":
+                    terminal = (*key[:2], event["generation"], event["ticket"])
+                    if terminal_selection.setdefault(terminal, operation) != operation:
+                        reasons.append("CONFLICTING_SELECTION_OUTCOMES")
                 if decision in applied_selection:
                     reasons.append("DUPLICATE_SELECTION_CONSUMPTION")
                 if decision in reference_selection:
@@ -131,9 +139,16 @@ def reconcile(manifest, lines):
             findings.append({"operation": operation, "identity": key, "findings": reasons})
         else:
             scope = counts[operation]
+            group = by_generation[(*key[:2], event["generation"], operation, event.get("route", "UNKNOWN"))]
+            group["records"] += 1
+            group["rejected"] += invoked == "true" and accepted == "false"
+            group["acceptedUnused"] += accepted == "true" and consumed != "true"
+            if reference == "true":
+                group["fallback_" + event["reason"]] += 1
             for label, value in (("invoked", invoked), ("accepted", accepted),
                                  ("consumed", consumed), ("reference", reference)):
                 scope[label] += value == "true"
+                group[label] += value == "true"
             if operation == "session.control":
                 scope[{"COMPLETED": "effectCompleted", "FAILED": "effectFailed",
                        "SKIPPED": "effectSkipped"}.get(effect, "effectUnreported")] += 1
@@ -141,6 +156,9 @@ def reconcile(manifest, lines):
                     scope["nativeEffectCompleted"] += 1
             scope["records"] += 1
     return {"status": "FAIL" if findings else "OBSERVED_RECEIPTS_ONLY" if seen else "UNVERIFIED",
+            "generations": [dict(session=session, owner=owner, generation=generation,
+                                 operation=operation, route=route, **values)
+                            for (session, owner, generation, operation, route), values in by_generation.items()],
             "findings": findings, "operations": {
                 key: dict(counts[key]) if key in counts else {"status": "UNEXERCISED"} for key in operations}}
 

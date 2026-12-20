@@ -1439,6 +1439,7 @@ internal class HevcArchiveVodSession(
 
     // No media retained here. Advertise only observed chunk starts and the
     // exact next continuation after an independently verified, queued prefix.
+    @Volatile internal var queuedParentsUs: List<Long> = emptyList()
     @Volatile internal var queuedCutsUs: List<Long> = emptyList()
     @Volatile internal var rendererReadUs = -1L
     @Volatile internal var editReadAheadUntilMs = 0L
@@ -1458,7 +1459,7 @@ internal class HevcArchiveVodSession(
         val fence = ArchiveCameraChange.switchFenceUs(positionUs,speed,read)
         val evidence = ArchiveCameraChange.boundaryEvidence(positionUs,speed,read,queuedCutsUs,
             groups.getOrNull(segmentAt(positionUs)+1)?.startUs,groups.getOrNull(segmentAt(fence)+1)?.startUs,
-            selected?.startUs,selected?.pinnedIdr==true)
+            selected?.startUs,selected?.pinnedIdr==true || selected?.pinnedParent==true)
         val waitMs = evidence.firstUnreadUs?.let { (it-positionUs)/(1000.0*speed) }
         timing?.boundary(stage,positionUs,read,evidence,waitMs,selected?.startUs)
         android.util.Log.i("GrandVisorSingleDecoder",
@@ -1468,11 +1469,20 @@ internal class HevcArchiveVodSession(
     }
 
     private val gopIndex = linkedMapOf<Int, Pair<java.lang.ref.WeakReference<Any>, List<ArchiveGop>>>()
-    internal fun hasIndexedGops() = synchronized(cacheLock) { gopIndex.isNotEmpty() }
+    internal fun hasIndexedGops() = synchronized(cacheLock) { gopIndex.values.any { it.second.isNotEmpty() } }
     internal fun pieces(number: Int, lease: ArchiveFragmentLease? = null) = synchronized(cacheLock) {
         val entry = gopIndex[number]
         if (entry == null || lease != null && entry.first.get() !== lease.storageIdentity) emptyList()
         else entry.second
+    }
+
+    internal fun holdsIndexedParent(number:Int, startUs:Long, endUs:Long):Boolean = synchronized(cacheLock) {
+        if (closed || baseReleased.get() || owners.get()!=1 || !adaptiveVideoEligible) return@synchronized false
+        val group=groups.getOrNull(number) ?: return@synchronized false
+        val index=gopIndex[number] ?: return@synchronized false
+        group.partIndex==null && group.startUs==startUs && group.startUs+group.durationUs==endUs &&
+            (index.second.isEmpty() || (index.second.first().startUs==startUs && index.second.last().endUs==endUs)) &&
+            preparedHandoff.holds(number,productionEpoch,index.first.get())
     }
 
     /** After an unclaimed switch, a later queued IDR can reuse the same
@@ -1494,7 +1504,7 @@ internal class HevcArchiveVodSession(
             positionUs, fence, missed.endUs, speed, false) ?: return null
         if (!missed.source.tryRetainCachedHandoffAt((cut + 999L) / 1000L) ||
             !ArchiveCameraChange.unread(cut, rendererReadUs) || cut !in queuedCutsUs) return null
-        return missed.copy(startUs = cut, internalCut = true, pinnedIdr = false)
+        return missed.copy(startUs = cut, internalCut = true, pinnedIdr = false, pinnedParent = false)
     }
 
     /** A long prerequisite or a sidecar refresh can leave the handoff in
@@ -1540,6 +1550,15 @@ internal class HevcArchiveVodSession(
             if (current >= minimumGroup && current in groups.indices) {
                 val group = groups[current]
                 val end = group.startUs + group.durationUs
+                // segmentAt(fence)+1 skips the current parent even when its
+                // exact lease is already prepared. Only the installed graph
+                // supplies the actual renderer watermark and queue.
+                if (startupCuts==null &&
+                    ArchiveCameraChange.shortParentWindow(group.startUs,positionUs,speed,readUs,queuedParentsUs) &&
+                    next.holdsIndexedParent(current,group.startUs,end)) {
+                    return ArchiveVideoSplice.Spec(next,current,group.startUs,end,retainedSlots,
+                        adaptive=true,pinnedParent=true)
+                }
                 val options = startupCuts?.filter { ArchiveCameraChange.unread(it, readUs) } ?: unreadCuts()
                 // During startup the incumbent is only a hint. At handoff the
                 // replacement must independently prove the exact same IDR.
@@ -1593,6 +1612,7 @@ internal class HevcArchiveVodSession(
     fun prioritizeSeek(positionMs: Long) {
         val started = System.nanoTime()
         val target = segmentAt(ArchiveTimelineSearch.msToUs(positionMs))
+        queuedParentsUs = emptyList()
         queuedCutsUs = emptyList()
         rendererReadUs = -1L
         // Capture direction before resetting the clock. A seek promoted on
@@ -2402,12 +2422,13 @@ internal class HevcArchiveVodSession(
                             number, lane, input.bytes.size, outputSize, produced.nativeEpoch != null)
                     }
                 }
+                var verifiedParent=false
                 val pieces = if (adaptiveVideoEligible && !outputTrack.encrypted &&
                     !last.sampleEncryptionBoxPresent && !last.sampleGroupEncryptionPresent &&
                     !last.sampleAuxiliarySizesPresent && !last.sampleAuxiliaryOffsetsPresent) {
                     if (!stitchVideo) composed.sourcePieces else ArchiveGop.inspect(
                         outputSize,trackScale,groups[number].startUs,groups[number].durationUs,
-                        config.nalLengthSize,::readHeader)
+                        config.nalLengthSize,{ verifiedParent=true },::readHeader)
                 } else emptyList()
                 if (cameraGroupBeingPrepared == number) actionTrace?.switchTiming?.group(number,
                     fetchMs, compositionMs, verificationMs, pieces.map { it.startUs })
@@ -2538,7 +2559,7 @@ internal class HevcArchiveVodSession(
                         publishedFragment = output
                     }
                     gopIndex.remove(number)
-                    if (pieces.isNotEmpty()) {
+                    if (verifiedParent || pieces.isNotEmpty()) {
                         if (gopIndex.size >= 12) gopIndex.remove(gopIndex.keys.first())
                         val identity = nativeFragment?.storageIdentity ?: requireNotNull(outputBytes)
                         gopIndex[number] = java.lang.ref.WeakReference<Any>(identity) to pieces

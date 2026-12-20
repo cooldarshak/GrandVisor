@@ -1201,7 +1201,9 @@ internal class FiniteArchiveMetadataReuse(
 
     @Synchronized private fun rememberFragment(epoch:Long,key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?,
                                                 warmReceipt:WarmReceipt?=null,networkScope:Any?=null,optional:Boolean=false,
-                                                positionUs:Long?=null,programme:Boolean=false):Boolean{
+                                                positionUs:Long?=null,programme:Boolean=false,
+                                                // Default arguments run before this synchronized method acquires the lock.
+                                                receivedAt:Long=nowMs()):Boolean{
         fun reject(reason:String):Boolean {
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                 "CAMERA_STORE_DECLINED reason=$reason optional=$optional entries=${fragments.size} bytes=$fragmentBytes budget=$budget")
@@ -1210,6 +1212,13 @@ internal class FiniteArchiveMetadataReuse(
         if(epoch!=generation||ticket!=mediaEpoch)return reject("STALE")
         if(!mediaAllowed)return reject("PRESSURE")
         if(ttl<=0||bytes.isEmpty())return reject("EXPIRED_OR_EMPTY")
+        val lifetime=ttl.coerceAtMost(when {
+            warmReceipt != null -> 4_000L
+            replaySnapshots && networkScope != null -> PLAYBACK_WINDOW_MS
+            else -> MAX_TTL
+        })
+        val expires=receivedAt.coerceAtMost(Long.MAX_VALUE-lifetime)+lifetime
+        if(nowMs()>=expires)return reject("EXPIRED_WAITING")
         val cap=budget.coerceIn(0L,MAX_FRAGMENT_BYTES)
         val slots=entryLimit(cap)
         if(bytes.size.toLong()>cap||bytes.size>8*1024*1024)return reject("OVERSIZE")
@@ -1360,6 +1369,7 @@ internal class FiniteArchiveMetadataReuse(
                 }
             }
         }
+        if (nowMs()>=expires) return reject("EXPIRED_ADMISSION")
         // Replace the same response; never renew its lifetime on a cache hit.
         val replaced = fragments.remove(key)
         if (replaced != null) {
@@ -1370,12 +1380,13 @@ internal class FiniteArchiveMetadataReuse(
         evictOptional(cap-bytes.size,slots,key)
         evictDemand(cap-bytes.size,slots,key)
         val stored=bytes.copyOf()
+        if (nowMs()>=expires) {
+            stored.fill(0)
+            accountFragments()
+            return reject("EXPIRED_COPY")
+        }
         lookups.addAndGet(Lookup.FRAGMENT_STORE_BYTES.ordinal,stored.size.toLong())
-        fragments[key]=FragmentEntry(stored,nowMs()+ttl.coerceAtMost(when {
-            warmReceipt != null -> 4_000L
-            replaySnapshots && networkScope != null -> PLAYBACK_WINDOW_MS
-            else -> MAX_TTL
-        }),warmReceipt,networkScope,optional,programme=programme || replaced?.programme == true,
+        fragments[key]=FragmentEntry(stored,expires,warmReceipt,networkScope,optional,programme=programme || replaced?.programme == true,
             usage=FragmentUsage(mediaEpoch,bytes.size))
         storedBytes+=bytes.size
         if (app.grandvisor.DiagnosticLogs.recording) {

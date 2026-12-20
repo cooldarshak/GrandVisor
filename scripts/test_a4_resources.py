@@ -1,5 +1,5 @@
 import unittest
-from a4_resources import audit
+from a4_resources import audit, compare
 
 
 def fixture():
@@ -22,6 +22,30 @@ def fixture():
 
 
 class Resources(unittest.TestCase):
+    def test_matched_pairs_preserve_order_and_reject_confounds(self):
+        a,b=fixture(),fixture()
+        for report in (a,b):
+            report.update(tv=False,layout="MAIN",mapMode="TRACK",tower=True,thermalAdaptation=False,
+                          inputChannels=list(range(8)),replayDurationMs=7200000)
+            for i,r in enumerate(report["resourceWindows"]):
+                r["positionMs"]=i*65000
+        b["apkSha256"]="other"
+        for r in b["resourceWindows"][::6]:
+            r["metrics"]["cpuPct"]=90
+            for s in r["samples"]:
+                s["processCpuMs"]=s["elapsedMs"]*9//10
+        result=compare(a,b)
+        self.assertEqual(result["candidateMinusControl"][0]["cpuPctPoints"]["mean"],-10)
+        self.assertEqual(result["candidateMinusControl"][5]["cpuPctPoints"]["mean"],0)
+        self.assertFalse(result["pairedEnergyAvailable"])
+        with self.assertRaises(ValueError):
+            compare(a,a)
+        with self.assertRaises(ValueError):
+            compare(a,dict(b,inputChannels=list(reversed(range(8)))))
+        b["resourceWindows"][9]["positionMs"]+=1001
+        with self.assertRaises(ValueError):
+            compare(a,b)
+
     def test_unverified_energy(self):
         result=audit(fixture())
         self.assertTrue(result['withinCpuAndPss'])

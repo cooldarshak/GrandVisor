@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FiniteArchiveMetadataReuseTest{
+    @Test fun fragmentLifetimeIncludesAdmissionWaitAndDoesNotDisplaceValidBytes() {
+        var now=100L
+        var stall=false
+        val cache=FiniteArchiveMetadataReuse {
+            now.also { if(stall) { now+=10; stall=false } }
+        }
+        val scope=cache.scope("ua","auth","entitlement")
+        val key=FiniteArchiveMetadataReuse.FragmentKey("https://fixture/one",0,4,"init-a",0,1000,0)
+        val ticket=scope.fragmentTicket()
+        assertTrue(scope.rememberFragment(key,byteArrayOf(1),1000,8,ticket))
+        stall=true
+        assertFalse(scope.rememberFragment(key,byteArrayOf(2),10,8,ticket))
+        assertArrayEquals(byteArrayOf(1),scope.fragment(key))
+    }
+
     @Test fun exactTenSecondOnboardBeatsOtherPlayedBodiesAtCapacity() {
         val owner=FiniteArchiveMetadataReuse(replaySnapshots=true){1L}
         val scope=owner.scope("ua","auth","ent")

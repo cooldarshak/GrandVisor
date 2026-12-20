@@ -103,6 +103,7 @@ internal class ArchiveGop private constructor(
         // Accept only our clear, single-trun writer. Reject open GOPs, composition
         // overlap, mixed random access and imprecise clocks before advertising cuts.
         fun inspect(size: Int, scale: Long, start: Long, duration: Long, nal: Int,
+                    verifiedParent: (() -> Unit)? = null,
                     read: (Int, Int) -> ByteArray): List<ArchiveGop> {
             if (size < 116 || scale !in 1..1_000_000_000L || nal !in 1..4 ||
                 duration !in 1..60_000_000L || start !in 0..Long.MAX_VALUE-duration) return emptyList()
@@ -116,7 +117,7 @@ internal class ArchiveGop private constructor(
                 head.getInt(80) != 0x1000f01 || head.getInt(88) != 100+16*n || size <= 100+16*n) return emptyList()
             val table = ByteBuffer.wrap(read(92,16*n+8))
             if (table.getInt(16*n) != size-(92+16*n) || table.getInt(16*n+4) != 0x6d646174) return emptyList()
-            return split(n,head,table,100+16*n,size,scale,start,duration,nal,read)
+            return split(n,head,table,100+16*n,size,scale,start,duration,nal,read,verifiedParent=verifiedParent)
         }
 
         // For a provider track, every sync sample already passed the full
@@ -124,7 +125,8 @@ internal class ArchiveGop private constructor(
         private fun split(n: Int, head: ByteBuffer, table: ByteBuffer, payloadStart: Int,
                           size: Int, scale: Long, start: Long, duration: Long, nal: Int,
                           read: ((Int, Int) -> ByteArray)?, window: Window? = null,
-                          producerTime: ByteArray? = null, trailingClock: Boolean = false, rebuildIndex: Boolean = false): List<ArchiveGop> {
+                          producerTime: ByteArray? = null, trailingClock: Boolean = false, rebuildIndex: Boolean = false,
+                          verifiedParent: (() -> Unit)? = null): List<ArchiveGop> {
             val base = head.getLong(64)
             if (base < 0 || base > Long.MAX_VALUE-60*scale) return emptyList()
             var pos = payloadStart
@@ -166,9 +168,13 @@ internal class ArchiveGop private constructor(
                 if (ticks > 60*scale) return emptyList()
                 pos += length
             }
-            if (pos != size || cuts.size < 2 || minPts != times.last() || maxPts != ticks ||
+            if (pos != size || cuts.isEmpty() || minPts != times.last() || maxPts != ticks ||
                 ticks*1_000_000 != duration*scale) return window?.reject("END_OR_DURATION") ?: emptyList()
             if (rebuildIndex && ticks > 0xffffffffL) return window?.reject("INDEX_DURATION") ?: emptyList()
+            // The entire closed parent can be a switch point even when
+            // there is no second IDR. Never invent an interior continuation.
+            verifiedParent?.invoke()
+            if (cuts.size < 2) return window?.reject("END_OR_DURATION") ?: emptyList()
             cuts += n
             offsets += size
             times += ticks

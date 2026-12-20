@@ -2,6 +2,21 @@
 
 **Release decision — hold.** Build #33 completed 20 measured camera edits. Thirteen met their internal deadlines. This is the last device baseline here. An internal submission can precede the picture reaching the screen. Changes below span all eight milestones. The baseline supplies no acceptance credit for a new APK.
 
+### Implementation review after candidate 35
+
+| A4 | Change and verification | Remaining limit |
+|---|---|---|
+| 01 | Index completed parent starts separately from internal IDRs. Exclude the first entry, which has no retained prefix. At 1× only, allow a 225–350 ms switch window (lower bound exclusive) with a matching pinned lease, unchanged production epoch, verified closed parent and more than 60 ms of unread headroom. Recheck at arm. Keep Media3’s final read-index check. A single IDR never becomes a synthetic internal cut. | A replacement that has no independently decodable picture in time still misses its target. No change to the latency or continuity gates. |
+| 02 | Capture graphics owners and failure count before stop. Check both at each confirmation and on return. A pending release or new retirement failure prevents a clean verdict. | App-owned handles cannot establish what the display driver released. |
+| 03 | Charge lock wait and copy time to the original fragment lifetime. Reject expired admissions, wipe late copies and preserve cache counters in exported switch rows. | No increase to the 64 MiB ceiling. A metadata receipt alone earns no prepared video credit. |
+| 04 | Compare sequential pictures against an offline side-by-side AVC encode. Check every frame and each tile plane. | The positive control uses two input decodes and an encode. It is ineligible for the one-decoder goal. Keep the compatible fallback. |
+| 05 | Reconcile per-session, owner, playback generation, route and operation. Flag conflicting terminal decisions and unused accepted selections. Preserve explicit stale results separately. | A route without receipts remains unproven. The scalar sizing path remains Kotlin. |
+| 06 | Inline the moving label coordinates, cache each fixed diagonal length and use one geometry calculation for the draw path and diagnostic rectangles. | No new rendering backend enabled. CPU and visual effects need a matched comparison. |
+| 07 | Compare steady reports by forward and reverse position. Reject changed channels, order, rendition, settings, starting thermal state or replay offsets over one second. Report candidate minus control, including power only when supported on both sides. | The build fingerprint identifies a device configuration. It cannot prove the same physical unit. Check the unit and external conditions separately. |
+| 08 | Require the new regression methods by name and check 16 KiB APK alignment alongside the existing certificate and ABI checks. | Signing and ZIP alignment alone cannot qualify hardware playback or ELF compatibility. |
+
+For matched steady runs use `python3 scripts/a4_resources.py CONTROL.json CANDIDATE.json`. The six positions remain separate. Compare three paired differences at each position. The report does not promote a release.
+
 ### Engineering checkpoint after build 34
 
 | Area | Candidate code | Evidence still needed |

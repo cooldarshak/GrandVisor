@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchivePreparedHandoffTest {
+
+    @Test fun shortWindowRequiresLiveIndexedStorageInThisEpoch() {
+        var now=10L
+        var released=0
+        val slot=ArchivePreparedHandoff({now},10L)
+        val bytes=byteArrayOf(1)
+        slot.install(7,3L,ArchiveFragmentLease(bytes){released++})
+        assertTrue(slot.holds(7,3L,bytes))
+        assertFalse(slot.holds(7,4L,bytes))
+        assertFalse(slot.holds(8,3L,bytes))
+        assertFalse(slot.holds(7,3L,bytes.copyOf()))
+        assertFalse(slot.holds(7,3L,null))
+        now=20
+        assertFalse(slot.holds(7,3L,bytes))
+        assertNull(slot.take(7,3L))
+        slot.clear()
+        assertEquals(1,released)
+    }
+
     @Test fun failingPreparedLeaseDoesNotSkipIndependentBaseOwnerRelease() {
         val slot=ArchivePreparedHandoff({100L})
         val primary=AssertionError("prepared owner")

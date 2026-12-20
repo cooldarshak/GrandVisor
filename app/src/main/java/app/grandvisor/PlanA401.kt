@@ -253,7 +253,7 @@ internal object PlanA401 {
         val direct=trace.optDouble("firstRequestedDirectCodecCallbackMs",Double.NaN)
         if(step.slots.size==1 && direct.isFinite() && direct>=0)
             row.put("handlerToDirectCodecCallbackMs",(start-handler)/1e6+direct)
-        for(key in listOf("selectionPositionMs","uiWindow","switchTiming","cameraStartupPreparation","cameraPreparation","warmedMetadataConsumption",
+        for(key in listOf("selectionPositionMs","uiWindow","switchTiming","cacheLookupDeltas","cameraStartupPreparation","cameraPreparation","warmedMetadataConsumption",
             "retainedEglByFeed","hasTapEglEdge","tapTextureSwapAgeMs","longestObservedEglGapWithinInteractionMs","firstMovingAtlasGeneration",
             "firstMovingCodecEpoch","firstMovingCodecPtsUs","eglMotionEvidence"))
             if(trace.has(key)) row.put(key,trace.opt(key))

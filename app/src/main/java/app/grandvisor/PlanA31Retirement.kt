@@ -1,5 +1,7 @@
 package app.grandvisor
 
+import app.grandvisor.scene.SceneGraphicsOwners
+
 import android.os.SystemClock
 import app.grandvisor.tiled.NativeHotPath
 import app.grandvisor.tiled.NativeStitchingEngine
@@ -120,7 +122,19 @@ internal object PlanA31Retirement {
         }
     }
 
-    suspend fun afterStop(app:AppState,run:Long,budgetMs:Long):JSONObject {
+    fun bindGraphics(row:JSONObject, before:SceneGraphicsOwners.RetirementCheckpoint,
+                     owners:SceneGraphicsOwners=SceneGraphicsOwners.process) {
+        val after=owners.retirementCheckpoint()
+        val failures=after.failures-before.failures
+        val verified=failures==0L && after.ids.isEmpty()
+        row.put("graphicsOwnersBefore",before.ids.size).put("graphicsOwnersRemaining",after.ids.size)
+            .put("graphicsRetirementFailures",failures).put("graphicsRetirementVerified",verified)
+        if (row.optString("result")=="ZERO_OBSERVED" && !verified)
+            row.put("result",if (after.ids.isEmpty()) "UNVERIFIED" else "STILL_LIVE")
+    }
+
+    suspend fun afterStop(app:AppState,run:Long,budgetMs:Long,
+                          graphics:SceneGraphicsOwners.RetirementCheckpoint):JSONObject {
         val started=SystemClock.elapsedRealtime()
         // Preserve time to publish and notify even on interrupted campaigns.
         val limit=minOf(900L,budgetMs-(started-run)-2000L)
@@ -135,12 +149,14 @@ internal object PlanA31Retirement {
                 if (app.tiles.isNotEmpty()) break
                 attempts++
                 last=bindOwners(observed,before,app.planA31OwnerFence()).put("observedAtMs",SystemClock.elapsedRealtime()-run)
+                bindGraphics(last,graphics)
                 if(confirmation.accept(last,app.planA31OwnerFence())) break
                 delay(75L)
             }
         }
         if (app.tiles.isNotEmpty() || (last.optString("result")=="ZERO_OBSERVED" &&
             app.planA31OwnerFence().let { !it.empty || it.generation!=initial })) last.put("result","OWNERSHIP_CHANGED")
+        bindGraphics(last,graphics)
         return last.put("consecutiveZeroSamples",confirmation.consecutive).put("attempts",attempts).put("elapsedMs",SystemClock.elapsedRealtime()-started)
     }
 }

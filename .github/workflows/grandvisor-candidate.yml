@@ -63,7 +63,7 @@ jobs:
             --tests '*ArchiveMeasuredLoadControlMedia3Test' --tests '*A401*Test' --tests '*A4ResourceRunTest' --tests '*PlanA31RetirementTest' --tests '*SelectionTransitionCoordinatorTest' --tests '*BrowseLayoutPolicyTest' --tests '*RemoteFocusTest' --tests '*BrowseNavigationTest' \
             --tests '*TowerAccessibilitySummaryTest' --tests '*TowerSampleVisualTest' \
             --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' --tests '*ArchiveFetchOrderTest' \
-            --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
+            --tests '*ArchivePreparedHandoffTest' --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
             --tests '*PlaybackTimingWorkCoordinatorTest' \
             --tests '*ArchiveFragmentFlightsTest' --tests '*PickerWarmSelectionPolicyTest' \
             --tests '*MetadataIndexCandidateTest' --tests '*FiniteArchiveMetadataReuseTest' --tests '*PlanA4*' \
@@ -200,6 +200,11 @@ jobs:
               "providerParentKeepsOriginalPayloadAndSwitchesToGridAtFirstQueuedIdr",
               "interruptedAdaptiveClaimRetiresQueuedAndOpenMedia3Readers",
               "multipleCameraChangesKeepOneMedia3QueueAcrossExpansionAndShrink",
+              "oneClosedIdrProvesOnlyTheParentAndRejectsDamagedInput",
+              "shortParentOnlyAdvancesAnUnreadQueuedNormalSpeedBoundary",
+              "shortWindowRequiresLiveIndexedStorageInThisEpoch",
+              "fragmentLifetimeIncludesAdmissionWaitAndDoesNotDisplaceValidBytes",
+              "pendingAndFailedGraphicsOwnersCannotProveCleanRetirement",
               "committedCameraChangesReplaceQueuedSamplesAtActualArchiveSizes",
               "controlledReadPreparationAndCallbackDelaysAreIndependentlyVisible",
               "exactBackSeekBeforeIndexedHeadResetsOnlyVideoMapping",
@@ -226,7 +231,7 @@ jobs:
           if required:
               raise SystemExit(f"Missing or skipped camera regressions {sorted(required)}")
           PYTEST
-          PYTHONPATH=scripts python3 -m unittest scripts.test_a401_switch_timing scripts.test_a4_resources scripts.test_pitwall_queue_ownership
+          PYTHONPATH=scripts python3 -m unittest scripts.test_a401_switch_timing scripts.test_a4_resources scripts.test_pitwall_queue_ownership scripts.test_plan_a31_authority
       - name: Build with the existing GrandVisor signing key
         shell: bash
         env:
@@ -259,6 +264,7 @@ jobs:
           apk=app/build/outputs/apk/debug/app-debug.apk
           expected="$(tr -d ':' <<< "$BASELINE_SIGNER_SHA256" | tr '[:upper:]' '[:lower:]')"
           [[ "$expected" =~ ^[a-f0-9]{64}$ && "$BASELINE_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
+          "$tools/zipalign" -c -P 16 4 "$apk"
           signer="$("$tools/apksigner" verify --print-certs "$apk")"
           actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$signer")"
           [[ "$actual" == "$expected" ]] || { echo "::error::Signing certificate differs from the installed build"; exit 1; }

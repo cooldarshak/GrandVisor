@@ -13,7 +13,7 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     private var submissionNs = 0L
     data class Spec<T>(val source: T, val group: Int, val startUs: Long, val endUs: Long,
                        val retainedSlots: Set<Int>, val adaptive: Boolean = false, val internalCut: Boolean = false,
-                       val pinnedIdr: Boolean = false)
+                       val pinnedIdr: Boolean = false, val pinnedParent: Boolean = false)
     data class Publication<T>(val retiredSource: T?)
 
     private var highestOpened = -1
@@ -66,7 +66,7 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
         // Require a full millisecond of separation to cover the exact-seek
         // microsecond conversion. A target in the old prefix still rebuilds.
         if (current !== cleanQueue && targetUs > (claimHeadUs ?: return false) - 1_000L) return false
-        val wholeTimeline = current.copy(group = 0, startUs = 0L, internalCut = false)
+        val wholeTimeline = current.copy(group = 0, startUs = 0L, internalCut = false, pinnedParent = false, pinnedIdr = false)
         adaptiveReader = wholeTimeline
         published = wholeTimeline
         publishedSeekFloorUs = -1L

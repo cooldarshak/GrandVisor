@@ -5,6 +5,27 @@ import org.junit.Test
 import kotlinx.coroutines.async
 
 class ArchiveVideoSpliceTest {
+
+    @Test fun shortParentOnlyAdvancesAnUnreadQueuedNormalSpeedBoundary() {
+        fun eligible(pos:Long=7_750_000,read:Long=7_900_000,speed:Float=1f,queued:List<Long> = listOf(8_000_000L)) =
+            ArchiveCameraChange.shortParentWindow(8_000_000,pos,speed,read,queued)
+        assertTrue(eligible())
+        assertFalse(eligible(pos=7_775_000))
+        assertFalse(eligible(pos=7_649_999))
+        assertFalse(eligible(read=-1))
+        assertFalse(eligible(read=7_940_000))
+        assertFalse(eligible(speed=1.5f))
+        assertFalse(eligible(queued=emptyList()))
+        val target=spec.copy(adaptive=true,pinnedParent=true)
+        assertFalse(ArchiveCameraChange.canArmAt(spec.copy(adaptive=true),7750,1f))
+        assertTrue(ArchiveCameraChange.canArmAt(target,7750,1f))
+        assertFalse(ArchiveCameraChange.canArmAt(target,7775,1f))
+        val route=ArchiveVideoSplice<Any>()
+        assertTrue(route.arm(target))
+        assertNull(route.claimBoundary(8,8_000_000L))
+        assertSame(candidate,route.claimBoundary(8))
+    }
+
     private val candidate = Any()
     private val spec = ArchiveVideoSplice.Spec(candidate, 8, 8_000_000L, 9_000_000L, setOf(0, 2))
 
@@ -280,6 +301,26 @@ class ArchiveVideoSpliceTestGop {
     }
     private fun cuts(bytes:ByteArray) = ArchiveGop.inspect(bytes.size,1000,0,5760000,4) { offset,n ->
         bytes.copyOfRange(offset,offset+n)
+    }
+
+    @Test fun oneClosedIdrProvesOnlyTheParentAndRejectsDamagedInput() {
+        val bytes=parent()
+        val table=java.nio.ByteBuffer.wrap(bytes)
+        for(i in listOf(2,4)) {
+            table.putInt(92+16*i+8,65536)
+            for(j in listOf(0,6)) bytes[196+i*12+j+4]=2
+        }
+        fun verified():Boolean {
+            var valid=false
+            val parts=ArchiveGop.inspect(bytes.size,1000,0,5760000,4,{valid=true}) { at,n ->
+                bytes.copyOfRange(at,at+n)
+            }
+            assertTrue(parts.isEmpty())
+            return valid
+        }
+        assertTrue(verified())
+        bytes[200]=42
+        assertFalse(verified())
     }
 
     @Test fun build24Group274UsesEarlierDualIdrOnlyWhilePinned() {

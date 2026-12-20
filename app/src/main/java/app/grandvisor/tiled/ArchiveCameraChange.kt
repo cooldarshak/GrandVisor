@@ -219,6 +219,14 @@ internal object ArchiveCameraChange {
         return cutUs - switchFenceUs(ArchiveTimelineSearch.msToUs(positionMs),speed,readUs) > proofUs
     }
 
+    /** An already queued, verified first IDR can use the same submission
+     * margin as a verified internal IDR. Never infer it from segment cadence. */
+    fun shortParentWindow(startUs:Long, positionUs:Long, speed:Float, readUs:Long,
+                          queued:List<Long>):Boolean =
+        positionUs>=0 && speed==1f && readUs>=0 && startUs>positionUs &&
+            startUs-positionUs in (PINNED_IDR_LEAD_US+1)..queueLeadUs(speed) &&
+            unread(startUs,readUs) && startUs in queued
+
     fun indexedCut(queued:List<Long>, starts:List<ArchiveGop>?, positionUs:Long, startUs:Long,
                    endUs:Long, speed:Float, pinned:Boolean):Long? {
         val margin = indexedLeadUs(speed,pinned && starts != null)
@@ -388,7 +396,7 @@ internal object ArchiveCameraChange {
     fun canArmAt(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float): Boolean {
         if (positionMs < 0 || !speed.isFinite() || speed <= 0f) return false
         val positionUs = ArchiveTimelineSearch.msToUs(positionMs)
-        val leadUs = if (spec.adaptive) indexedLeadUs(speed,spec.internalCut && spec.pinnedIdr) else 0L
+        val leadUs = if (spec.adaptive) indexedLeadUs(speed, spec.internalCut && spec.pinnedIdr || !spec.internalCut && spec.pinnedParent) else 0L
         return spec.startUs > positionUs && spec.startUs - positionUs > leadUs
     }
 

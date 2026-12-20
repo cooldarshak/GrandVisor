@@ -23,11 +23,16 @@ internal class CircuitLabels(
     @Suppress("UNUSED_PARAMETER")
     fun block(x: Float, y: Float, w: Float, h: Float) = Unit
 
+    val diagonalLength = kotlin.math.hypot(diagonalX,diagonalY)
+    inline fun withPlacement(x:Float,y:Float,paint:(Float,Float,Float,Float)->Unit) {
+        if (valid && x.isFinite() && y.isFinite())
+            paint(x-diagonalX-labelWidth,y-diagonalY-labelHeight+underlineInset,labelWidth,labelHeight)
+    }
+
     @Suppress("UNUSED_PARAMETER")
     fun place(number: String, x: Float, y: Float): LabelCell? {
-        if (!valid || !x.isFinite() || !y.isFinite()) return null
-        return LabelCell(x - diagonalX - labelWidth,
-            y - diagonalY - labelHeight + underlineInset, labelWidth, labelHeight)
+        withPlacement(x,y) { left,top,w,h -> return LabelCell(left,top,w,h) }
+        return null
     }
     /** Diagnostic only: compare the actual text rectangle in screen coordinates.
      * Uses the same placement as the renderer and never changes its geometry. */

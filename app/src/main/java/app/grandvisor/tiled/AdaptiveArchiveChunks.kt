@@ -53,7 +53,12 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 // At 1.92 s per chunk the previous tail-only view lost the
                 // nearest IDR once the queue exceeded 46.08 s. Inspect the live
                 // Media3 queue without copying it. Only timestamps escape.
+                // A whole-parent discard needs a retained predecessor, just like
+                // an internal cut. Keep the evidence separate from continuations.
+                val parents = ArrayList<Long>()
                 val cuts = ArchiveCameraChange.completedCuts(queue) {
+                    if (it.isLoadCompleted && (it as? ArchiveGopChunk)?.internal != true)
+                        parents.add(it.startTimeUs)
                     (it as? ArchiveGopChunk)?.takeIf { part -> part.internal && part.isLoadCompleted }?.startTimeUs
                 }
                 // A completed prefix also proves the exact next continuation.
@@ -65,6 +70,7 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                         it.chunkIndex == loading.chunkIndex && it.endTimeUs == loading.startTimeUs && loading.internal
                     } else loading
                 if (tail != null && tail.isLoadCompleted && !tail.part.last) cuts.add(tail.endTimeUs)
+                graph.queuedParentsUs = parents
                 graph.queuedCutsUs = cuts
             }
 
@@ -219,6 +225,7 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 chunk !is ArchiveIndexLoad && current.onChunkLoadError(chunk, cancelable, error, policy)
 
             override fun release() {
+                graph.queuedParentsUs = emptyList()
                 graph.queuedCutsUs = emptyList()
                 graph.localVideoSplice.invalidateQueueEvidence()
                 current.release()

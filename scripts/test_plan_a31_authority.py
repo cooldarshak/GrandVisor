@@ -34,6 +34,22 @@ class OwnershipManifestTest(unittest.TestCase):
                          ["DUPLICATE_REFERENCE_WORK", "UNAUTHORIZED_FALLBACK"])
         self.assertEqual(rejected["findings"][1]["findings"], ["DUPLICATE_RECEIPT"])
 
+    def test_generation_and_terminal_receipts(self):
+        def event(seq, op="accept", gen=3):
+            return (f"A31_OWNER session=fixture operation=selection.{op} owner=1 generation={gen} "
+                    f"ticket=3 sequence={seq} invoked=true accepted=true consumed=true reference=false "
+                    "route=ORDINARY reason=NONE")
+        result = reconcile(self.manifest, [event(1), event(2, "cancel", 4)])
+        self.assertEqual([g["consumed"] for g in result["generations"]], [1, 1])
+        self.assertFalse(result["findings"])
+        conflict = reconcile(self.manifest, [event(1), event(2, "cancel")])
+        self.assertIn("CONFLICTING_SELECTION_OUTCOMES", conflict["findings"][0]["findings"])
+        unused = event(3).replace("consumed=true", "consumed=false")
+        self.assertEqual(reconcile(self.manifest, [unused])["status"], "FAIL")
+        stale = reconcile(self.manifest, [unused.replace("reason=NONE", "reason=STALE")])
+        self.assertEqual(stale["generations"][0]["acceptedUnused"], 1)
+        self.assertFalse(stale["findings"])
+
     def test_exported_receipts_are_bound_to_the_checked_apk(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

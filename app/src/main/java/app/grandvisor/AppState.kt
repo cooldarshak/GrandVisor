@@ -7356,6 +7356,14 @@ class AppState(
                                             return@arm
                                         }
                                         val readThrough = previousVideoGraph.rendererReadUs
+                                        if (boundary.pinnedParent &&
+                                            (!app.grandvisor.tiled.ArchiveCameraChange.shortParentWindow(
+                                                boundary.startUs,position*1000L,speed,readThrough,previousVideoGraph.queuedParentsUs) ||
+                                                !boundary.source.holdsIndexedParent(boundary.group,boundary.startUs,boundary.endUs))) {
+                                            missReason = "PARENT_PROOF_LOST"
+                                            cameraBlock = CameraBlock.QUEUE
+                                            return@arm
+                                        }
                                         if (boundary.adaptive && (!app.grandvisor.tiled.ArchiveCameraChange.unread(boundary.startUs, readThrough) ||
                                                 boundary.pinnedIdr && readThrough < 0)) {
                                             missReason = if (readThrough < 0) "RENDERER_RESET" else "RENDERER_ADVANCED"
@@ -7386,7 +7394,7 @@ class AppState(
                                                 }
                                             }
                                             actionTrace?.switchTiming?.armed(boundary.group, boundary.startUs,
-                                                boundary.internalCut, position, speed, previousVideoGraph.queuedCutsUs, boundary.pinnedIdr, previousVideoGraph.rendererReadUs)
+                                                boundary.internalCut, position, speed, previousVideoGraph.queuedCutsUs, boundary.pinnedIdr, previousVideoGraph.rendererReadUs, boundary.pinnedParent)
                                             session.startupStage("COMPATIBLE_VIDEO_SPLICE_ARMED")
                                             val budget = app.grandvisor.tiled.ArchiveCameraChange.SubmissionBudget(
                                                 android.os.SystemClock.elapsedRealtime(), deadline)
