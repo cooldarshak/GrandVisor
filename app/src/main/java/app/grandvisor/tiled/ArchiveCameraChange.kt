@@ -215,12 +215,22 @@ internal object ArchiveCameraChange {
         val waves = 1 + (missing - 1) / workers.coerceAtLeast(1)
         val floor = when {
             missing >= 4 -> 1400L
-            feeds == 4 -> 1200L
+            // A sole missing onboard alongside three exact hits is one
+            // request. Don't charge it a full four-source batch when there
+            // is a recent observed transfer cost.
+            feeds == 4 && (missing > 1 || recentMs <= 0L) -> 1200L
             else -> 0L
         }
         val read = maxOf(floor, recentMs.coerceIn(0, 4000))
         return if (read == 0L) 0 else minOf(6000L, waves * read + 100L)
     }
+
+    // Startup lookahead is optional. An edit should not open another
+    // group of speculative requests over an incumbent programme transfer.
+    fun canWarmDuringProof(clock: ArchiveStartupClock, elapsedMs: Long, competing: Int): Boolean =
+        clock.advancing && indexedCutsAllowed(clock.speed) && competing == 0 &&
+            elapsedMs >= 0 && (clock.programmeBufferMs ?: 0L) / maxOf(1.0,clock.speed.toDouble()) >=
+                4_000.0 + elapsedMs
 
     fun candidateWorkers(normal: Int, clock: ArchiveStartupClock?): Int {
         val buffer = clock?.programmeBufferMs ?: return normal
@@ -231,8 +241,11 @@ internal object ArchiveCameraChange {
     fun cameraReadLimit(normal:Int,clock:ArchiveStartupClock,elapsedMs:Long,competing:Int,feeds:Int=1):Int {
         val reserve=clock.programmeBufferMs ?: return normal
         if(reserve<0 || !clock.upcomingCameraChange)return normal
-        val left=if(clock.advancing) (reserve - (elapsedMs.coerceAtLeast(0)*clock.speed.toDouble()).toLong()).coerceAtLeast(0L)
-            else reserve
+        if (!clock.advancing || !indexedCutsAllowed(clock.speed)) return 1
+        // Compare deadlines in wall time. At 2x, 8 seconds of media is
+        // only four seconds of reserve, including the first handoff retry.
+        val left = ((reserve / maxOf(1.0, clock.speed.toDouble())).toLong() -
+            elapsedMs.coerceAtLeast(0L)).coerceAtLeast(0L)
         return editingWorkers(candidateWorkers(normal,clock),left,competing,feeds)
     }
 
@@ -297,6 +310,12 @@ internal object ArchiveCameraChange {
         return (durationUs / (speed.toDouble() * 1000)).toLong().coerceIn(MIN_ADAPTIVE_PREPARATION_MS, 6_000L)
     }
 
+    fun lastUsableCut(spec: ArchiveVideoSplice.Spec<*>, cuts: List<Long>, readUs: Long): Long? {
+        var last = -1L
+        for (cut in cuts) if (cut > last && cut > spec.startUs && cut < spec.endUs && unread(cut,readUs)) last = cut
+        return last.takeIf { it >= 0 }
+    }
+
     fun hasFutureCut(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float, cuts: List<Long>): Boolean {
         if (!indexedCutsAllowed(speed) || positionMs < 0) return false
         val earliest = maxOf(spec.startUs, ArchiveTimelineSearch.msToUs(positionMs) + queueLeadUs(speed))
@@ -314,7 +333,8 @@ internal object ArchiveCameraChange {
     fun coldInternalCutTooClose(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float,
                                 cuts: List<Long>, recentReadMs: Long): Boolean {
         if (!spec.internalCut || !indexedCutsAllowed(speed) || recentReadMs <= 0 || positionMs < 0) return false
-        val last = cuts.filter { it >= spec.startUs && it < spec.endUs }.maxOrNull() ?: return false
+        val last = lastUsableCut(spec,cuts,-1L)
+            ?: spec.startUs.takeIf { it in cuts } ?: return false
         return (last - ArchiveTimelineSearch.msToUs(positionMs)) / (1000.0 * speed) - QUEUE_LEAD_MS <
             recentReadMs.coerceAtMost(6_000L)
     }

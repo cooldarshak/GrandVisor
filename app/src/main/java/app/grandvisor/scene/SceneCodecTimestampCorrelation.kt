@@ -139,7 +139,8 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
     private var duplicate = 0L
     private var lastMatchedTimestamp = Long.MIN_VALUE
     private var lastObservedLatchNs = Long.MIN_VALUE
-    private var presentationGeneration = 0L
+    @Volatile internal var presentationGeneration = 0L
+        private set
     private val matchedLatchNs = LongArray(CAPACITY)
     private val matchedPtsUs = LongArray(CAPACITY)
     private val matchedCallbacksNs = LongArray(CAPACITY)

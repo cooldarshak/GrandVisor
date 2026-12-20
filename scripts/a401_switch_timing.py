@@ -103,11 +103,53 @@ def codec_generation_windows(events, counts):
             counts["staleOutsideRecordedRelease"] += n
 
 
+def codec_owner_events(events, counts):
+    """Keep client index leases separate from Android native BufferQueue slots."""
+    owners, codec_threads = set(), {}
+    for line in sorted(events):
+        if not any(marker in line for marker in ("CODEC_OWNER_", "CCodec ", "CCodec:",
+                "LegacyMessageQueue: Handler (android.media.MediaCodec$EventHandler)")):
+            continue
+        _, _, pid, tid, _ = line.split(None, 4)
+        thread = pid, tid
+        if re.search(r"CCodec *:", line):
+            match = re.search(r"allocate\(([^)]+)\)", line)
+            if match:
+                name = match[1].lower().split(".")
+                codec_threads[thread] = ("AAC" if "aac" in name else "HEVC" if "hevc" in name else "other")
+            elif "state->set(RELEASED)" in line:
+                codec_threads.pop(thread, None)
+        elif "LegacyMessageQueue:" in line:
+            counts["deadHandlerSender_" + codec_threads.get(thread, "unknown")] += events[line]
+        else:
+            fields = dict(re.findall(r"(\w+)=([\w.-]+)", line))
+            if fields.get("role") not in ("video", "audio") or not fields.get("generation", "").isdigit():
+                continue
+            identity = pid, fields["role"], fields["generation"]
+            if "CODEC_OWNER_STARTED " in line:
+                owners.add(identity)
+                counts["clientCodecStarted_" + fields["role"]] += 1
+            elif "CODEC_OWNER_RETIRED " in line:
+                if identity not in owners:
+                    counts["clientCodecMissingStart"] += 1
+                owners.discard(identity)
+                counts["clientCodecReleased_" + fields["role"] if fields.get("released") == "true"
+                       else "clientCodecReleaseUnconfirmed"] += 1
+                for key in ("leaseViolations", "reclaimedByCodec"):
+                    if fields.get(key, "").isdigit():
+                        counts[key] += int(fields[key])
+            elif "CODEC_OWNER_INVALID_RETURN " in line:
+                counts["clientInvalidIndexReturn"] += events[line]
+    # May simply be an active codec at the end of a partial recording.
+    if owners:
+        counts["clientCodecWithoutReleaseReceipt"] += len(owners)
+
+
 def runtime_evidence(path):
     """Count direct logcat records once across overlapping exports in one ZIP."""
     events = Counter()
     pattern = re.compile(r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+ +\d+ +\d+ [A-Z] "
-                         r"(MediaCodec|Codec2-OutputBufferQueue|BufferQueueProducer|GrandVisorSingleDecoder|PitwallPlayback|PitwallFrames|PitwallPlanT|LegacyMessageQueue|Choreographer|app\.grandvisor): ")
+                         r"(MediaCodec|CCodec *|Codec2-OutputBufferQueue|BufferQueueProducer|GrandVisorSingleDecoder|PitwallPlayback|PitwallFrames|PitwallPlanT|LegacyMessageQueue|Choreographer|app\.grandvisor): ")
     with zipfile.ZipFile(path) as archive:
         for entry in archive.infolist():
             if not entry.filename.endswith(".log.txt"):
@@ -167,10 +209,12 @@ def runtime_evidence(path):
                         "setting surface generation to ", "receiving stale buffer:", "SCENE_TERMINAL_BEGIN ",
                         "CAMERA_CACHE_LOOKUP ", "CAMERA_CACHE_DISPOSITION ", "CAMERA_CACHE_RESIDENT ",
                         "CAMERA_CUT_MISSED ", "CAMERA_REFILL ",
+                        "CODEC_OWNER_", "allocate(", "state->set(RELEASED)",
                         "BufferQueueProducer:", "SCENE_CODEC_INPUT_ATTACH ", "SCENE_CODEC_INPUT_DETACH ", "CAMERA_TRANSFER ",
                         "PICKER_WARM ", "CAMERA_CACHE_TIER ", "SCENE_TERMINAL_DETACH",
                         "Choreographer: Skipped ", " GC freed ", "Long monitor contention with owner PitwallLogFlush ",
                         "CAMERA_CLEANUP ", "CAMERA_RETAIN_INPUTS ", "CAMERA_RETAIN_SKIPPED ",
+                        "CAMERA_SEEK_SOURCE ", "CAMERA_SEEK_DELIVERY ", "CAMERA_AUDIO_UNDERRUN ", "CAMERA_RETENTION_COST ",
                         "CAMERA_SEEK_REBUILD ", "SCENE_TERMINAL_RELEASE ", "ARCHIVE_SPLICE_RETIRE_FAILED ",
                         "PICKER_ADMISSION ", "CAMERA_UNDO_YIELD ", "PICKER_PARENT_CONSUMED ",
                         "CAMERA_PROJECTION_DECLINED ", "CAMERA_HOST_RETAINED ", "CAMERA_SEEK_REUSE ",
@@ -184,6 +228,7 @@ def runtime_evidence(path):
     counts = Counter()
     queue_ownership_windows(events, counts)
     codec_generation_windows(events, counts)
+    codec_owner_events(events, counts)
     transfer_ms = {}
     for line in events.elements():
         fields = dict(re.findall(r"(\w+)=([\w.-]+)", line))
@@ -248,6 +293,33 @@ def runtime_evidence(path):
             counts["terminalRelease"] += 1
             if "elapsedUs" in fields:
                 transfer_ms.setdefault("terminalRelease", []).append(int(fields["elapsedUs"])/1000)
+        elif "CAMERA_RETENTION_COST " in line:
+            # These process/UID windows include all app work, not marginal
+            # per-source costs. Keep unknown network samples out of sums.
+            key = "retained_" + fields.get("hidden", "unknown") + "_"
+            counts[key+"windows"] += 1
+            for field in ("elapsedMs", "cpuMs", "heapDeltaBytes", "nativeDeltaBytes", "uidRxBytes"):
+                if field in fields and (field != "uidRxBytes" or int(fields[field]) >= 0):
+                    counts[key+field] += int(fields[field])
+                else:
+                    counts[key+"missing_"+field] += 1
+        elif "CAMERA_AUDIO_UNDERRUN " in line:
+            counts["programmeUnderruns"] += 1
+            if "callbackMs" in fields and "eventMs" in fields:
+                latency = int(fields["callbackMs"]) - int(fields["eventMs"])
+                if latency >= 0:
+                    transfer_ms.setdefault("underrunCallbackDelay", []).append(latency)
+        elif "CAMERA_SEEK_SOURCE " in line:
+            direction = "rewind" if fields.get("rewind") == "true" else "otherSeek"
+            counts[direction+"Sources"] += 1
+            for key in ("cacheHits", "cacheBytes", "joined", "networkReads"):
+                if key in fields:
+                    counts[direction+"_"+key] += int(fields[key])
+        elif "CAMERA_SEEK_DELIVERY " in line:
+            direction = "rewind" if fields.get("rewind") == "true" else "otherSeek"
+            counts[direction+"LocalReads"] += 1
+            if fields.get("reusedComposition") == "true":
+                counts[direction+"PriorCompositionRead"] += 1
         elif "CAMERA_SEEK_REBUILD " in line:
             counts["seekRebuilt"] += 1
         elif "SCENE_TERMINAL_DETACH" in line:
@@ -277,8 +349,16 @@ def runtime_evidence(path):
                 if start!=end:
                     counts[f"workers_{start}_to_{end}"] += 1
             counts["joinedReads"] += int(fields.get("sourceJoinedReads", "0"))
+            # Only divide stats from a single epoch and the same snapshot.
+            # A maximum from one owner may not match other owners' maxima.
+            if "storedBytes" in fields and "usefulBytes" in fields:
+                stored, useful = int(fields["storedBytes"]), int(fields["usefulBytes"])
+                if stored > 0 and 0 <= useful <= stored:
+                    counts["cacheUseSnapshots"] += 1
+                    counts["max_snapshotUsefulPermille"] = max(counts["max_snapshotUsefulPermille"],
+                                                                useful * 1000 // stored)
             # Cumulative within an owner. Never sum recurring snapshots.
-            for name in ("rewindProtected","rewindHits","residentBytes","promotedBytes","peakBytes","promotions","deferredGroups",
+            for name in ("storedBytes","usefulBytes","reusedBytes","rewindProtected","rewindHits","residentBytes","promotedBytes","peakBytes","promotions","deferredGroups",
                          "undoHits","reclaimedPlayedBytes","distantReclaimedBytes","fullDeferrals"):
                 if name in fields:
                     counts["max_"+name] = max(counts["max_"+name], int(fields[name]))
@@ -334,6 +414,9 @@ def runtime_evidence(path):
         elif "SINGLE_DECODER_SCENE " in line:
             for key in ("surfaceTimestampRegressions","displayGaps45ms","callbackGaps45ms"):
                 counts[key] += int(fields.get(key,"0"))
+            for key in ("crossEpochBacksteps", "timestampEpochTransitions"):
+                if key in fields:
+                    counts[key] += int(fields[key])
             if "maxTimestampBackstepNs" in fields:
                 counts["maxTimestampBackstepNs"] = max(counts["maxTimestampBackstepNs"],
                                                        int(fields["maxTimestampBackstepNs"]))
@@ -350,6 +433,9 @@ def runtime_evidence(path):
             for key in ("mediaBacksteps", "plannedBacksteps", "lateOverFrame"):
                 if key in fields:
                     counts[key] += int(fields[key])
+            for key in ("releaseCorrectionsTotal", "releaseDiscontinuitiesTotal"):
+                if key in fields:
+                    counts["max_" + key] = max(counts["max_" + key], int(fields[key]))
             if "maxLateNs" in fields:
                 counts["maxLateNs"] = max(counts["maxLateNs"], int(fields["maxLateNs"]))
         elif "phase=REBUFFER " in line:
@@ -576,9 +662,38 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     for key, cohort in sorted(cohorts.items()):
         good = sum(r.get("verdict") == "WITHIN_INTERNAL_LIMIT" for r in cohort)
         failed = sum(bool(r.get("failureReason")) for r in cohort)
+        sampled = [row["uiWindow"] for row in cohort if (row.get("uiWindow") or {}).get("frames")]
+        ui_total = sum(w["frames"] for w in sampled)
+        ui_late = sum(w.get("overDeadline", 0) for w in sampled)
         print("Cohort", *key, f"within={good}/{len(cohort)} failed={failed}",
-              stats(r.get("handlerToMovingLayoutSubmissionMs") for r in cohort))
+              stats(r.get("handlerToMovingLayoutSubmissionMs") for r in cohort),
+              f"UI late={ui_late}/{ui_total}" if ui_total else "UI unknown")
+    for path in sorted({r["prerequisiteReadPath"] for r in rows if r.get("prerequisiteReadPath")}):
+        changes = [r for r in rows if r.get("prerequisiteReadPath") == path and r.get("operation")!="REMOVE"]
+        if changes:
+            print("Prerequisite path", path, "video", dict(Counter(r.get("videoReadPath") for r in changes)),
+                  "handler to arm", stats(r.get("handlerToArmMs") for r in changes))
+    metadata = [r["switchTiming"] for r in rows if "pickerPlaylistsBeforeApply" in (r.get("switchTiming") or {})]
+    if metadata:
+        print("Promoted picker receipts at Apply", len(metadata),
+              "with playlist", sum(m.get("pickerPlaylistsBeforeApply", 0)>0 for m in metadata),
+              "with init", sum(m.get("pickerInitsBeforeApply", 0)>0 for m in metadata),
+              "with video", sum(bool(m.get("pickerFragmentBeforeApply")) for m in metadata))
     for report in unique.values():
+        if report.get("readinessCohorts"):
+            print("Readiness observed", report["run"], report["readinessCohorts"])
+        if report.get("pacingComparison"):
+            print("Supplemental pacing comparison", report["run"], report["pacingComparison"])
+        for row in report.get("pacingEdits", []):
+            print("Pacing probe", report["run"], row["action"], "deferred", row.get("pacedRenders"),
+                  "video", row.get("videoReadPath"), "prerequisites", row.get("prerequisiteReadPath"),
+                  "motion", row.get("handlerToMovingLayoutSubmissionMs"), "gap", row.get("longestObservedEglGapWithinInteractionMs"),
+                  "underruns", row.get("audioUnderrunDelta"), "UI", row.get("uiWindow"))
+        for row in report["switches"] + report.get("pacingEdits", []):
+            if row.get("audioUnderrunDelta"):
+                print("Underrun callback phases", report["run"], row["action"],
+                      dict(Counter(e["callbackPhase"] for e in row.get("audioUnderrunCallbacks", []))),
+                      "missing", row.get("missingUnderrunCallbacks"))
         audit = report.get("switchAudit") or {}
         print("Checks", report["run"], audit.get("status", "NOT_RECORDED"),
               "missed", audit.get("missed", "unknown"), "unknown", audit.get("unknown", "unknown"))
@@ -600,7 +715,7 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
             print("Earlier replacement starts absent from queue snapshot (trace, ms, eligibility unknown)",gaps)
         print("Same-height re-add opportunities inside 8s (optimistic, uninstalled only)",
               standby_opportunity(report["switches"]))
-        for phase in ("SEEK","RESTORE","RAPID","ACTION"):
+        for phase in ("SEEK","RESTORE","RAPID","ACTION","PACING"):
             actions = [a for a in report.get("actions",[]) if ((a.get("resources") or {}).get("phase")
                        or ("RESTORE" if a.get("action","").startswith(("RESTORE_","A4_RECOVER_"))
                            else "SEEK" if a.get("seekTargetMs") is not None else None)) == phase]
@@ -614,6 +729,9 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
             values = [r["memoryAfter"][key] for r in report["switches"] if key in (r.get("memoryAfter") or {})]
             if values:
                 print(report["run"],key,"first/peak/last",values[0],max(values),values[-1])
+    outcomes = Counter(r.get("retirementOutcome") for r in singles if r.get("retirementOutcome"))
+    if outcomes:
+        print("Retirement outcomes", dict(outcomes))
     for check in ("INTERMEDIATE","SETTLE"):
         group = [r for r in singles if r.get("retirementCheck")==check]
         if group:

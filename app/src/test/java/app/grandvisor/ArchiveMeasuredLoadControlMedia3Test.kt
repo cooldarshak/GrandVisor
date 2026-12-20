@@ -132,6 +132,54 @@ class ArchiveMeasuredLoadControlMedia3Test {
         }
     }
 
+    @Test fun cameraHoldStopsOnlyDistantWorkAndReleasesBeforeClaimOrExpiry() {
+        Route(guard = false).use { route ->
+            route.queueFiveGroups()
+            val now = SystemClock.elapsedRealtime()
+            assertTrue(route.continueLoading())
+            val allocated = route.backing.totalBytesAllocated
+            route.policy.beginCameraEdit(now)
+            assertFalse(route.continueLoading())
+            assertTrue(route.continueLoading(play = false))
+            assertTrue(route.continueLoading(rebuffer = true))
+            assertTrue(route.continueLoading(lastRebufferMs = now))
+            assertTrue(route.continueLoading(liveOffset = 1_000))
+            assertTrue(route.continueLoading(speed = 2f))
+            assertEquals(allocated, route.backing.totalBytesAllocated)
+            route.policy.startChild(14L,1,startedMs = now)
+            assertTrue(route.continueLoading())
+            route.policy.cancel(14L)
+            assertFalse(route.continueLoading())
+            route.policy.endCameraEdit()
+            assertTrue(route.continueLoading())
+            route.policy.beginCameraEdit(now)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(2_500L))
+            assertTrue(route.continueLoading())
+        }
+    }
+
+    @Test fun build27ProtectsAudioDuringTrace15AndNeverHoldsAStaleClock() {
+        val policy = ArchiveForwardBufferPolicy()
+        val scheduler = ArchiveForwardBufferPolicy.SchedulerWindow()
+        val epoch = scheduler.begin()
+        policy.bindProduction(ArchiveForwardBufferPolicy.ProductionWindow(),scheduler)
+        policy.select(true,1,-1)
+        val at = 963867680L
+        policy.beginCameraEdit(at - 2364L)
+        assertFalse(policy.deferDistantLoad(at,16_630_637L,1f))
+        scheduler.observe(epoch,at,3,0)
+        assertTrue(policy.deferDistantLoad(at,16_630_637L,1f))
+        assertFalse(policy.deferDistantLoad(at,7_478_426L,1f))
+        assertFalse(policy.deferDistantLoad(at,16_630_637L,1.5f))
+        assertFalse(policy.deferDistantLoad(at + 136L,16_630_637L,1f))
+        policy.beginCameraEdit(at)
+        scheduler.observe(epoch,at,3,2)
+        assertFalse(policy.deferDistantLoad(at,16_630_637L,1f))
+        scheduler.observe(epoch,at,3,0)
+        policy.reset()
+        assertFalse(policy.deferDistantLoad(at,16_630_637L,1f))
+    }
+
     @Test fun realDelegateAndSampleQueuesPreserveFallbackAndRetireAcrossSeek() {
         Route(guard = true).use { candidate ->
             Route(guard = false, wrapped = false).use { reference ->

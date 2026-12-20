@@ -18,6 +18,8 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
+import app.grandvisor.scene.AtlasReleaseClock
+import app.grandvisor.scene.OwnedCodecAdapterFactory
 import app.grandvisor.tiled.HevcBitstream
 import app.grandvisor.tiled.HevcParameterSets
 
@@ -128,6 +130,17 @@ internal fun tclCodedSizeChanged(oldFormat: Format, newFormat: Format): Boolean 
 internal class ArchiveRendererState(val current: () -> app.grandvisor.tiled.HevcArchiveVodSession?) {
     @Volatile var terminal = false
     val readAhead = ArchiveCameraReadAhead()
+    val releaseClock = AtlasReleaseClock()
+    val rawTiming = CodecReleaseTiming()
+    var onRendererReset: (() -> Unit)? = null
+
+    // Called on the renderer looper, after any late pre-seek output. An
+    // application-looper seek notification alone can arrive too early.
+    fun rendererReset() {
+        releaseClock.reset()
+        rawTiming.resetEpoch()
+        onRendererReset?.invoke()
+    }
 }
 
 private class ThinningVideoRenderer(
@@ -140,7 +153,11 @@ private class ThinningVideoRenderer(
     private val outputCadence: AdaptivePlaybackCadenceObserver,
     private val archive: ArchiveRendererState?,
 ) : MediaCodecVideoRenderer(
-    context, ComposedCodecBufferFactory(DefaultMediaCodecAdapterFactory(context), outputCadence, archive?.readAhead),
+    context, ComposedCodecBufferFactory(
+        if (archive == null) DefaultMediaCodecAdapterFactory(context)
+        else OwnedCodecAdapterFactory(context, DefaultMediaCodecAdapterFactory(context), audio = false,
+            onNewCodec = archive::rendererReset),
+        outputCadence, archive?.readAhead),
     selector, joiningMs, fallback, handler, listener,
     DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
 ) {
@@ -149,7 +166,7 @@ private class ThinningVideoRenderer(
     override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
         val graph = archive?.current?.invoke()
         archive?.readAhead?.begin(positionUs, elapsedRealtimeUs, graph?.editReadAheadUntilMs ?: 0L,
-            graph != null && !archive.terminal && playbackSpeed == 1f &&
+            CameraPacing.enabled && graph != null && !archive.terminal && playbackSpeed == 1f &&
                 state == androidx.media3.exoplayer.Renderer.STATE_STARTED, readingPositionUs)
         super.render(positionUs, elapsedRealtimeUs)
         // BaseRenderer includes the stream offset in its high-water mark.
@@ -264,6 +281,7 @@ private class ThinningVideoRenderer(
             rendererReadUs = -1L
             editReadAheadUntilMs = 0L
         }
+        archive?.rendererReset()
         super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame)
         thinner.reset()
     }
@@ -272,7 +290,8 @@ private class ThinningVideoRenderer(
         archive?.readAhead?.output(android.os.SystemClock.elapsedRealtimeNanos() / 1000L)
         if (thinner.keep(presentationTimeUs, playbackSpeed,
                 if(playbackSpeed<=1.15f)Float.NaN else outputCadence.outputFps(thinner.estimatedSourceFps(), playbackSpeed)))
-            super.renderOutputBufferV21(codec, index, presentationTimeUs, releaseTimeNs)
+            super.renderOutputBufferV21(codec, index, presentationTimeUs,
+                archive?.releaseClock?.submitMetadata(presentationTimeUs, releaseTimeNs) ?: releaseTimeNs)
         else skipOutputBuffer(codec, index, presentationTimeUs)
     }
 
@@ -294,6 +313,15 @@ internal class ThinningRenderersFactory(
     private val programmeTrace: ProgrammeSinkTrace? = null,
     private val archive: ArchiveRendererState? = null,
 ) : DefaultRenderersFactory(context) {
+    private val ownerContext = context.applicationContext
+
+    // The video renderer supplies its own adapter above. The default audio
+    // renderer uses this factory and retains its usual sink and Media3 policy.
+    override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory {
+        val fallback = super.getCodecAdapterFactory()
+        return if (archive == null) fallback else OwnedCodecAdapterFactory(ownerContext, fallback, audio = true)
+    }
+
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
         enableAudioOutputPlaybackParameters: Boolean): androidx.media3.exoplayer.audio.AudioSink? {
         val sink = super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParameters) ?: return null

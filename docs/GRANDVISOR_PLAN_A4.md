@@ -1,6 +1,6 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 device acceptance is pending.** On build #26 all 20 removals met the moving-layout deadline. Zero of 20 additions, replacements or re-additions reached 500 ms. Fast removal and an already-running camera are achievable. A cold input cannot reliably meet the same deadline when the next independently decodable frame is farther away. The changes below preserve the targets, existing thermal preferences, quality and single Media3 owner.
+**A4-01 device acceptance is pending.** Build #27 restored seven already-running feeds in 67.9 ms. Loading four new onboards into the same eight-feed layout took 3,769 ms. The two actions exercised different paths. Both runs missed the acceptance gates.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
@@ -24,6 +24,35 @@ Ship the first focused change against real picker, per-tile, map and TV actions 
 For a cold single add, propose the same 1.5 s goal as a cold replacement. Classify **before** activation by exact authorized media availability, clock alignment, usable boundary and readiness. Always report all-action latency and the fraction prepared. A hit acquired during the action does not make it prepared. Report p50, p95, worst, failures, interruptions, rejected and superseded counts. Do not drop failures from the outcome denominator. Under 20 independent observations per class gives exploratory p95 only. Generate repeats automatically on controlled fixtures. Compare F1 TV only if measured on the same device, race, network, speed and equivalent action, with external observation. No parity claim based on appearance.
 
 ### A4-01 implementation and S22 Ultra regression · open
+
+#### Candidate #27 investigation and changes
+
+Source `ad7d94d`, version 1.0.2526, runs `963828309` and `964104225`. Both finished. 23/40 individual edits met the internal motion deadline, including 19/20 removals. Addition median was 3,724 ms and worst was 7,604 ms. These are baseline measurements. No new device result is implied.
+
+**Why the eight-feed reveal was fast.** One clear replay atlas contains several camera pictures in a single decoded frame. The UI can draw any authorized subset by changing which rectangles it samples. The decoder keeps advancing all the pictures in the same time domain until a smaller composition takes over.
+
+| Trace | Visible change | What happened |
+|---|---|---|
+| 47 | 4 → 8 | Prepared the larger composition in 3,769 ms |
+| 48–50 | 8 → 4 → 2 → 1 | Hid seven rectangles in stages. The eight pictures were still installed. At 12:44:31.662, background retirement started. |
+| 51 | 1 → 8 | The next request arrived 76.67 ms after the prior Apply. Unclaimed retirement yielded at 12:44:31.688. All seven offers matched. Atlas generation 3 and codec epoch 3 continued, with video PTS advancing by 100 ms. No new media reads. Moving layout submitted after 67.9 ms. |
+| 18–19 in the other run | 1 → 8 | The smaller composition was already installed. Cached video still took 3,819 ms to prepare and submit. The replays differ, so this is an illustration rather than a controlled comparison. |
+
+Use the same installed-slot checks for picker adds, batch replacements, tile menus and map requests. Confirm session, route, source, offer, programme, quality, binding and ownership before editing. A mixed batch can exchange several silent windows, remove others and append more installed cameras. Keep the original hidden-source time budget. A single survivor starts background retirement promptly and a foreground edit may reclaim an uncommitted retirement. An open picker has a short grace with sufficient reserve. Never restart the timer for focus changes. Report process CPU, native and JVM heap deltas and UID traffic in `CAMERA_RETENTION_COST`, including sampling lag. The window includes other app work and network activity.
+
+A dormant or never-loaded camera, expired offer, incompatible quality change, different race, protected/live route or published retirement needs its ordinary authorized path. Permanently decoding the whole grid would defeat the active-source budget and single-source retirement criterion. Do not count a hidden decoder, frozen image or cached bytes as a successful reveal.
+
+| Area | Change and verification |
+|---|---|
+| Playback scheduling | Disable the #27 input throttle in playback. Reserve it for an isolated paired benchmark. Defer new distant loading only with an advancing 1× replay, adequate aggregate buffer, known queues and no pending load. Resume on expiry, seek or handoff. Audio underruns revoke pacing and suppress optional preparation during recovery. |
+| Prerequisites | Trace 9 re-fetched two masters just after the 20 s missing-lifetime window. Use up to 30 s from response headers for validated finite metadata without explicit freshness. Honor shorter declared deadlines and prohibitions. Coalesce matching requests within authorization, network, resource type and range. Protect master roots during wide edits. Overlap unambiguous single-rendition work. |
+| Transition | Start on deliberate picker intent, including sustained TV focus with sufficient reserve. Recheck the incumbent renderer watermark and observed queued random-access points. Resample available buffer before admitting more workers. Keep one Media3 owner and decoder. |
+| UI | Isolate map event sampling from marker motion, compute touch targets on demand, share stable tower rows, move picker selection reads into affected controls and run system probes off main. Keep accessibility and remote actions. |
+| Lifecycle and timestamps | Four late handler messages originated from AAC. Protect callback delivery through codec release, track output ownership per codec, keep raw timing alongside bounded release corrections, and reset the clock domain on seeks. Platform BufferQueue warnings still need independent measurement. |
+| Rewind and cache | Both observed rewind groups (16 and 448) had been evicted. Preserve eviction priority across short cursor gaps and temporarily retain a funded wide tier subject to current memory pressure. Keep 64 MiB maximum. Compare stored bytes, distinct consumed bytes and repeated reuse. Separate inspected source hits from actual local seek reads. |
+| Benchmark | Keep the F1 Live and onboard ladder unchanged. Record installed projection confirmation, metadata readiness, video path, UI, callback-phase audio deltas and superseded retirements. After rewind, repeat the same edit with and without pacing when runway allows. Exclude the pair from the original score. Withhold a delta for unequal conditions, incomplete motion or no pacing exposure. |
+
+Recheck the same acceptance table above on device. In particular, watch the six audio underruns in the second run, 239 display gaps over 45 ms across the export, 8 surface timestamp regressions and 0/8 timed retirements under 650 ms. The first long stall overlapped accessibility work and window recreation. The log cannot isolate a single cause. A superseded removal is never a successful retirement. Device evidence is needed for visible motion and audible continuity.
 
 #### Candidate #26 findings and implementation
 

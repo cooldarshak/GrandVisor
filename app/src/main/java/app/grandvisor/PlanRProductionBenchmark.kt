@@ -1565,6 +1565,7 @@ internal object PlanRProductionBenchmark {
                     JSONObject().put("before",first).put("after",last)
                         .put("uidRxDelta",if(rx>=0 && endRx>=rx) endRx-rx else JSONObject.NULL)
                         .put("phase",when {
+                            name.startsWith("PACING_") -> "PACING"
                             name.startsWith("RESTORE_") || name.startsWith("A4_RECOVER_") -> "RESTORE"
                             scenarioSeekTargetMs!=null -> "SEEK"
                             name.startsWith("A4_BURST") -> "RAPID"
@@ -1576,7 +1577,7 @@ internal object PlanRProductionBenchmark {
                     .put("actionId","$run:$traceCookie")
                     .put("videoBefore",before.optString("videoProtection","UNKNOWN"))
                     .put("videoAfter",after.optString("videoProtection","UNKNOWN"))
-                    .put("programmeAudioContinuity",if(name.startsWith("A4_")||name.startsWith("A22_CONTINUITY_")||
+                    .put("programmeAudioContinuity",if(name.startsWith("A4_")||name.startsWith("PACING_")||name.startsWith("A22_CONTINUITY_")||
                         name.startsWith("A22_REPLACE_")||name.startsWith("A22_RESTORE_AFTER_REPLACE_"))planA25AudioContinuity(
                         before.optJSONObject("decoderLifecycle"),after.optJSONObject("decoderLifecycle"),
                         beforeProgramme!=null&&beforeProgramme===app.captionSourceFeed,app.mutedAll) else JSONObject.NULL)
@@ -2340,6 +2341,7 @@ internal object PlanRProductionBenchmark {
             fun saveSummary() {
                 val suffix = if(a401) "-a401-summary" else if(qualification) "-a31-summary" else if(a22!=null) "-a22-summary"
                     else if(a3) "-a3-summary" else if(a2) "-a2-summary" else ""
+                if(a401)report.put("readinessCohorts",A401EditEvidence.cohorts(switches))
                 val saved = runCatching { save(context,run,report,suffix) }.isSuccess
                 if(a401)a401Saved=saved
                 android.util.Log.i("PitwallPlanR","PLAN_R_SCENARIO_REPORT run=$run saved=$saved")
@@ -2607,6 +2609,7 @@ internal object PlanRProductionBenchmark {
             var resumeAt=0
             val skipped=JSONArray()
             report.put("dependentStepsSkipped",skipped)
+            var previousOwner:FeedPlayer?=null
             for((index,step) in steps.withIndex()){
                 guard()
                 if(index<resumeAt){
@@ -2628,6 +2631,7 @@ internal object PlanRProductionBenchmark {
                 val tileRemoval=index<ladder.size && step.operation=="REMOVE"
                 val name="A4_${if(tileRemoval) "TILE" else step.operation}_$index"
                 val programmeAtInput=app.captionSourceFeed
+                val paced=CameraPacing.pacedRenders
                 val position=app.castFramePositionMs
                 val before=app.tiles.map { it.channel }
                 val bufferBefore=app.benchmarkPlaybackOwner?.playerOrNull?.totalBufferedDuration
@@ -2712,6 +2716,13 @@ internal object PlanRProductionBenchmark {
                         .put("renditionHeights",JSONObject().also { sizes ->
                             labels.forEach { sizes.put(it,app.actualSourceRendition(it)?.second ?: JSONObject.NULL) }
                         })
+                    row.put("pacingEnabled",CameraPacing.enabled).put("pacedRenders",CameraPacing.pacedRenders-paced)
+                    if(programmeAtInput!=null && programmeAtInput===app.captionSourceFeed &&
+                        lastAction?.optString("action")==name)programmeAtInput.a401AudioEvents.attach(row,lastAction)
+                    val owner=app.benchmarkPlaybackOwner
+                    A401EditEvidence.followRetirement(switches.optJSONObject(switches.length()-1),row,
+                        previousOwner!=null && previousOwner===owner,previousOwner?.lastSingleVideoRetirementNs ?: 0L)
+                    previousOwner=owner
                     if(chosen.size==1 && row.has("handlerNs")){
                         val single=ready && observeSingle()
                         // Trace collection can wait four seconds after retirement.
@@ -2727,6 +2738,11 @@ internal object PlanRProductionBenchmark {
                             .put("singleDecoderCount",finalOwner?.activeVideoDecoderCount ?: JSONObject.NULL)
                         row.put("retirementCheck",if(index==steps.lastIndex || tileRemoval && step.dwellMs==0L)
                             "SETTLE" else "INTERMEDIATE")
+                            .put("retirementOutcome",when {
+                                single -> "SINGLE_OBSERVED"
+                                finalOwner?.singleVideoRetirementFailed==true -> "FAILED"
+                                else -> "UNVERIFIED"
+                            })
                             .put("singleSourceObserved",single)
                             .put("handlerToSingleObservationUpperBoundMs",if(single)elapsed else JSONObject.NULL)
                             .put("singleObservedWithin650ms",if(single)elapsed<650 else JSONObject.NULL)
@@ -2774,7 +2790,81 @@ internal object PlanRProductionBenchmark {
             val currentMs=app.benchmarkPlaybackOwner?.playerOrNull?.currentPosition
             if (currentMs != null && currentMs >= 10_000L && app.a401SingleReady())
                 seek(currentMs-10_000L,"A4_BACKWARD_SEEK")
+            compareCameraPacing(channels.take(2),if(capture!=null)PlanA401.REPLAY_MS-2_000L else anchor)
         }
+
+        /** Within-run, supplemental pair. Repeat an ordinary picker edit on
+         * the same replay clock, keeping one decoder. Do not mix the probe
+         * into the original timing score, or change the user's settings. */
+        private suspend fun compareCameraPacing(pair:List<Channel>,target:Long) {
+            val probes=JSONArray()
+            report.put("pacingEdits",probes)
+            if (SystemClock.elapsedRealtime()-run>=240_000L || app.durationMs-target<30_000L ||
+                !app.a401SingleReady() || originalChannels!=pair.take(1)) {
+                report.put("pacingComparison",JSONObject().put("status","INSUFFICIENT_RUNWAY_OR_BASELINE"))
+                return
+            }
+            val original=CameraPacing.enabled
+            val step=PlanA401.Step("ADD",listOf(0,1),600)
+            val first=run%2L==0L
+            try {
+                for(enabled in listOf(first,!first)) {
+                    guard()
+                    val name=if(enabled)"PACING_ON" else "PACING_OFF"
+                    seek(target,name+"_POSITION")
+                    await("Pacing replay did not reach the paired input",15_000L) {
+                        app.a401SingleReady() && app.castFramePositionMs>=target+2_000L
+                    }
+                    val network=DefaultNetworkEpoch.snapshot()
+                    val before=app.latestSelectionId
+                    val owner=app.captionSourceFeed
+                    val heat=app.thermal
+                    val paced=CameraPacing.pacedRenders
+                    val row=JSONObject().put("action",name).put("pacingEnabled",enabled)
+                        .put("thermalBefore",heat).put("pairPositionMs",target)
+                        .put("priorChannelIds",JSONArray(originalChannels.map { it.channelId }))
+                        .put("requestedChannelIds",JSONArray(pair.map { it.channelId }))
+                        .put("networkEpoch",network.generation.takeIf { network.known })
+                        .put("bufferBeforeMs",app.benchmarkPlaybackOwner?.playerOrNull?.totalBufferedDuration)
+                    probes.put(row)
+                    var ready=false
+                    try {
+                        pickerAction=PlanVPickerComparison.Input(step.dwellMs,true)
+                        CameraPacing.enabled=enabled
+                        select(pair,name)
+                        val until=SystemClock.elapsedRealtime()+4000
+                        while(!app.selectionMeasurementDone(before) && SystemClock.elapsedRealtime()<until) {
+                            guard()
+                            delay(50)
+                        }
+                        ready=app.tiles.map { it.channel }.toSet()==pair.toSet()
+                    } finally {
+                        CameraPacing.enabled=original
+                        pickerAction=null
+                        val labels=app.tiles.map { it.feed.sourceStream.profileLabel }.toSet()
+                        val measured=PlanA401.measure(step,before,app.planVLatestSelectionTrace(),labels,ready,priorFeeds=1)
+                        for(key in measured.keys())row.put(key,measured.opt(key))
+                        val after=DefaultNetworkEpoch.snapshot()
+                        row.put("networkEpochAfter",after.generation.takeIf { after.known })
+                            .put("thermalAfter",app.thermal).put("pacedRenders",CameraPacing.pacedRenders-paced)
+                            .put("renditionHeights",JSONObject().also { heights ->
+                                labels.forEach { heights.put(it,app.actualSourceRendition(it)?.second ?: JSONObject.NULL) }
+                            })
+                        val action=actions.optJSONObject(actions.length()-1)?.takeIf { it.optString("action")==name }
+                        if(owner!=null && owner===app.captionSourceFeed)owner.a401AudioEvents.attach(row,action)
+                    }
+                    pickerAction=PlanVPickerComparison.Input(0,false)
+                    try {
+                        select(originalChannels,name+"_RESET")
+                        await("Pacing baseline did not settle") { app.a401SingleReady() }
+                    } finally { pickerAction=null }
+                }
+            } finally {
+                CameraPacing.enabled=original
+                report.put("pacingComparison",A401EditEvidence.comparePacing(probes))
+            }
+        }
+
 
         private suspend fun runRapidCameraEdits(six:List<Channel>) {
             val edits=JSONArray()

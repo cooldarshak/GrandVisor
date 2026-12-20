@@ -463,12 +463,18 @@ class FeedPlayer(
 
     internal val archiveVideoGraph: HevcArchiveVodSession? get() = archiveVodSession
 
+    private val programmeRecovery = ProgrammeRecovery()
+    internal val recoveringProgramme get() = programmeRecovery.active(android.os.SystemClock.elapsedRealtime())
+
     internal fun anticipateArchiveEdit() {
+        if (recoveringProgramme) return
         val graph = archiveVodSession ?: return
         val active = playerOrNull ?: return
         if (!graph.adaptiveVideoEligible || !active.isPlaying || active.playbackParameters.speed != 1f ||
             active.totalBufferedDuration < 4_000L || buffering || !hasRenderedFirstFrame) return
-        graph.editReadAheadUntilMs = android.os.SystemClock.elapsedRealtime() + 2_500L
+        val now = android.os.SystemClock.elapsedRealtime()
+        archiveForwardBuffers.beginCameraEdit(now)
+        if (CameraPacing.enabled) graph.editReadAheadUntilMs = now + 2_500L
     }
 
     internal val cameraReadAheadDeferrals get() = archiveRenderer.readAhead.deferredRenders
@@ -498,6 +504,9 @@ class FeedPlayer(
         fence.observeSplice({ incumbent.localVideoSplice.invalidateSubmission(spec.source) }) { pts, callback ->
             incumbent.localVideoSplice.submitted(pts, callback)
         }
+        // Resume Media3 loading immediately, including a replacement whose
+        // first chunk is already pinned. Never hold an armed queue claim.
+        archiveForwardBuffers.endCameraEdit()
         if (incumbent.localVideoSplice.arm(spec)) return true
         fence.cancelAdaptive()
         return false
@@ -531,6 +540,10 @@ class FeedPlayer(
         }
     }
 
+    // A later splice resets current retirement. Preserve its previous receipt
+    // on this owner for an intermediate removal followed immediately by Apply.
+    internal var lastSingleVideoRetirementNs = 0L
+        private set
     internal var singleVideoRetirementNs = 0L
         private set
     internal var singleVideoRetirementFailed = false
@@ -564,7 +577,7 @@ class FeedPlayer(
         // Source retirement is distinct from the visible layout update, a
         // subsequent polling observation, and physical display confirmation.
         if (next.encodedSlots == 1 && next.sourceLabels.size == 1 && !singleVideoRetirementFailed)
-            singleVideoRetirementNs = System.nanoTime()
+            singleVideoRetirementNs = System.nanoTime().also { lastSingleVideoRetirementNs = it }
         return true
     }
 
@@ -716,6 +729,7 @@ class FeedPlayer(
     internal var archiveReuseFormat: String? = null
         private set
     internal val videoDecoderLifecycleEvents get()=decoderReleaseRevision.value
+    internal val a401AudioEvents = A401AudioEvents()
     internal var observedAudioUnderruns=0L
         private set
     internal var audioTrackLifecycleEvents=0L
@@ -1165,7 +1179,8 @@ class FeedPlayer(
             playbackAllocator, PitwallPlayerMemoryPolicy.Role.FEED, archiveForwardBuffers,
             initialArchiveSoftBudgetMiB)
         Media3MemoryOwners.register(playbackAllocator, "feed-$diagnosticId", sourceAllocations)
-        val codecReleaseTiming = CodecReleaseTiming()
+        val codecReleaseTiming = archiveRenderer.rawTiming
+        archiveRenderer.onRendererReset = { sceneCodecCorrelation.reset() }
         var lastCodecReleaseLogNs = 0L
         val metadataListener = object : VideoFrameMetadataListener {
             override fun onVideoFrameAboutToBeRendered(
@@ -1176,9 +1191,15 @@ class FeedPlayer(
                 val now = System.nanoTime()
                 sceneCodecCorrelation.selectionTrace?.codecFrame(this@FeedPlayer,sceneCodecCorrelation,
                     format.id,format.width,format.height,presentationTimeUs)
+                // Media3 reports metadata immediately before renderOutputBufferV21.
+                // Match the actual release sent to the Surface while retaining
+                // the original schedule below, including every raw backstep.
+                val clock = archiveRenderer.releaseClock
+                val surfaceReleaseNs = clock.previewMetadata(presentationTimeUs, releaseTimeNs,
+                    archiveVodSession != null && outputCadence.composedSingle)
                 sceneCodecCorrelation.atlasFence.codecFrame(format.id, format.width, format.height,
-                    presentationTimeUs, releaseTimeNs, now)
-                sceneCodecCorrelation.onCodecFrame(presentationTimeUs, releaseTimeNs, now, format.id)
+                    presentationTimeUs, surfaceReleaseNs, now)
+                sceneCodecCorrelation.onCodecFrame(presentationTimeUs, surfaceReleaseNs, now, format.id)
                 if (!DiagnosticLogs.recording) return
                 archiveVodSession?.takeIf { format.id==it.codecFormatId }?.startupMediaStageOnce(
                     HevcArchiveVodSession.StartupMediaStage.MEDIA3_FIRST_VIDEO_FRAME_RELEASE_REQUEST)
@@ -1197,6 +1218,8 @@ class FeedPlayer(
                         "callbacksAfterReleaseTime=${sample.callbacksAfterPlannedRelease} " +
                         "maxLateNs=${sample.maxLateNs} lateOverFrame=${sample.lateOverFrame} " +
                         "plannedBacksteps=${sample.releaseBacksteps} mediaBacksteps=${sample.ptsBacksteps} " +
+                        "rendererEpoch=${clock.epoch} releaseCorrectionsTotal=${clock.corrected} " +
+                        "releaseDiscontinuitiesTotal=${clock.discontinuities} " +
                         "physicalPresentation=NOT_MEASURED")
                     lastCodecReleaseLogNs = now
                 }
@@ -1457,6 +1480,21 @@ class FeedPlayer(
                 bufferSizeMs: Long, elapsedSinceLastFeedMs: Long
             ) {
                 observedAudioUnderruns++
+                if (PlanRProductionBenchmark.runningPickerReplay)
+                    a401AudioEvents.record(observedAudioUnderruns,System.nanoTime(),elapsedSinceLastFeedMs)
+                val graph = archiveVideoGraph ?: return
+                val now = android.os.SystemClock.elapsedRealtime()
+                programmeRecovery.underrun(now)
+                archiveForwardBuffers.endCameraEdit()
+                graph.editReadAheadUntilMs = 0L
+                // Only suppress speculative work where the programme already has
+                // reserve. This session's optional pause expires on its own clock.
+                val reserve = playerOrNull?.totalBufferedDuration ?: 0L
+                archiveSceneSession?.deferOptionalForCameraChange(reserve, 2500L)
+                if (DiagnosticLogs.recording) Log.i("PitwallPlayback",
+                    "CAMERA_AUDIO_UNDERRUN owner=$diagnosticId eventMs=${eventTime.realtimeMs} " +
+                        "callbackMs=$now bufferMs=$bufferSizeMs lastFeedMs=$elapsedSinceLastFeedMs " +
+                        "reserveMs=$reserve pacing=${CameraPacing.enabled} pacedRenders=$cameraReadAheadDeferrals")
             }
 
             override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime,

@@ -108,6 +108,64 @@ class F1HlsFeedCaptureTest {
         }
     }
 
+    @Test fun build27TraceNineReusesFinitePrerequisitesAtTwentyPointTwoSecondsOnlyUntilOriginalDeadline() = runBlocking<Unit> {
+        for ((policy, expectedReads) in listOf("" to 1, "max-age=10" to 2, "no-store" to 2)) {
+            val headers = if (policy.isEmpty()) emptyMap() else mapOf("Cache-Control" to listOf(policy))
+            val net = Network(network(2).files, headers)
+            var now = android.os.SystemClock.elapsedRealtime()
+            val cache = FiniteArchiveMetadataReuse(replaySnapshots = true, nowMs = { now })
+            val scope = cache.scope("ua","auth","entitlement")
+            suspend fun edit() {
+                val capture = F1HlsFeedCapture(net.factory, finiteReuse = scope, metadataScope = { "wifi" })
+                try { capture.prepareVod(feeds(2), 100, "channel-0").close() }
+                finally { capture.reset() }
+            }
+            try {
+                edit()
+                val start = android.os.SystemClock.elapsedRealtime()
+                now = start + 20_249L
+                edit()
+                fun checkRequests(expected: Int) {
+                    for (feed in 0..1) for (resource in listOf("master.m3u8","video.m3u8","init.mp4"))
+                        assertEquals("$policy $resource",expected,net.requested.count { it=="https://media.test/f$feed/$resource" })
+                }
+                checkRequests(expectedReads)
+                now = start + FiniteArchiveMetadataReuse.MAX_TTL
+                edit()
+                checkRequests(expectedReads + 1)
+            } finally { cache.clear() }
+        }
+    }
+
+    @Test fun wideEditRetainsExactMasterWithoutExtendingExpiryOrClaimingAHit() {
+        var now = 100L
+        val owner = FiniteArchiveMetadataReuse(replaySnapshots = true, nowMs = { now })
+        val scope = owner.scope("ua","auth","ticket")
+        val uri = Uri.parse("https://fixture.test/master.m3u8")
+        val key = FiniteArchiveMetadataReuse.PlaylistKey(uri.toString(),null)
+        val parser = androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser()
+        val master = parser.parse(uri,"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=20000\nvideo.m3u8\n".byteInputStream())
+            as androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
+        val body = buildString {
+            append("#EXTM3U\n#EXT-X-TARGETDURATION:1\n")
+            repeat(1396) { append("#EXTINF:1,\ns$it.m4s\n") }
+            append("#EXT-X-ENDLIST\n")
+        }
+        val media = parser.parse(uri,body.byteInputStream())
+        fun addTrack(i:Int) = assertTrue(scope.rememberPlaylistUntil(
+            key.copy(uri="https://fixture.test/$i.m3u8",master=master),media,300L,false,null,"wifi"))
+        try {
+            assertTrue(scope.rememberPlaylistUntil(key,master,200L,false,null,"wifi"))
+            repeat(5,::addTrack)
+            scope.prioritizeMasters(setOf(uri.toString()),"wifi")
+            for (i in 5..8) addTrack(i)
+            assertEquals(0L,owner.lookupTotals()["PLAYLIST_HIT"])
+            assertSame(master,scope.playlist(key))
+            now = 200L
+            assertNull(scope.playlist(key))
+        } finally { owner.clear() }
+    }
+
     @Test fun missingLifetimeRefetchesAndReusesOnlyIdenticalFiniteParses() = runBlocking {
         for (policy in listOf("", "no-store", "no-cache", "max-age=0")) {
             val net=Network(network(4).files,if(policy.isEmpty()) emptyMap() else mapOf("Cache-Control" to listOf(policy)))
@@ -698,6 +756,27 @@ seg.m4s
             assertEquals((960 to 540), session.actualSourceDimensions.getValue("channel-0"))
             assertEquals((960 to 540), session.actualSourceDimensions.getValue("channel-1"))
         } finally { session.close(); capture.reset() }
+    }
+
+    @Test fun onlyRungForIncumbentCanLoadDuringIncomingMasterWithoutRepeatingInit() = runBlocking<Unit> {
+        val net = network(2)
+        val firstInit = java.util.concurrent.CountDownLatch(1)
+        net.beforeOpen = { spec ->
+            when (spec.uri.path) {
+                "/f0/init.mp4" -> firstInit.countDown()
+                "/f1/master.m3u8" -> assertTrue("Incumbent must not wait at the master barrier",
+                    firstInit.await(5,java.util.concurrent.TimeUnit.SECONDS))
+                else -> Unit
+            }
+        }
+        val capture = F1HlsFeedCapture(net.factory)
+        try {
+            capture.prepareVod(feeds(2), 0, "channel-0", programmeReserveMs = 11_000L,
+                incumbentLabels = setOf("channel-0")).use {
+                assertEquals(2,net.requested.count { uri -> uri.endsWith("init.mp4") })
+                assertEquals(2,net.requested.count { uri -> uri.endsWith("video.m3u8") })
+            }
+        } finally { capture.reset() }
     }
 
     @Test fun independentRenditionsLoadInitWhileAnotherMasterIsStillPending() = runBlocking {

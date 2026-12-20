@@ -320,6 +320,11 @@ internal class BoundedArchiveFragmentCache(
         return freed
     }
     @Synchronized fun contains(number: Int): Boolean = entries.containsKey(number)
+    // Match the first post-seek read to the exact pre-existing composition
+    // without leasing or keeping the underlying fragment alive.
+    @Synchronized fun identityAt(number:Int):java.lang.ref.WeakReference<Any>? =
+        entries.entries.firstOrNull { it.key==number }?.let { java.lang.ref.WeakReference(it.value.identity) }
+
     @Synchronized fun readCopy(number: Int): ByteArray? = entries[number]?.copyBytes()
 
     @Synchronized fun readLease(number: Int): ArchiveFragmentLease? {

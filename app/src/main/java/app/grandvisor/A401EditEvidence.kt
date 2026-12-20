@@ -1,0 +1,176 @@
+package app.grandvisor
+
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.abs
+
+/** Main-looper Media3 callback times, never a claim about audible output.
+ * Counters belong to one FeedPlayer. Missing or overwritten events remain visible. */
+internal class A401AudioEvents {
+    private data class Event(val serial:Long,val ns:Long,val sinceFeedMs:Long)
+    private val recent=ArrayDeque<Event>()
+    fun record(serial:Long,ns:Long,sinceFeedMs:Long) {
+        if (recent.size>=32) recent.removeFirst()
+        recent.addLast(Event(serial,ns,sinceFeedMs))
+    }
+    fun attach(row:JSONObject,action:JSONObject?) {
+        val first=action?.optJSONObject("before")?.optJSONObject("decoderLifecycle")
+            ?.optLong("audioUnderruns",-1) ?: return
+        val count=action.optLong("audioUnderrunDelta",-1)
+        val handler=row.optLong("handlerNs",-1)
+        if(first<0 || count<0 || handler<0)return
+        val arm=row.optDouble("handlerToArmMs",Double.NaN)
+        val callback=arm+row.optDouble("armToCodecCallbackMs",Double.NaN)
+        val moving=row.optDouble("handlerToMovingLayoutSubmissionMs",Double.NaN)
+        val events=JSONArray()
+        for(e in recent) if(e.serial>first && e.serial<=first+count) {
+            val time=(e.ns-handler)/1e6
+            events.put(JSONObject().put("fromHandlerMs",time).put("sinceLastFeedMs",e.sinceFeedMs)
+                .put("callbackPhase",when {
+                    time<0 -> "BEFORE_APPLY"
+                    time>=moving -> "AFTER_MOTION"
+                    time<arm -> "PREPARATION"
+                    time<callback -> "WAIT_FOR_CALLBACK"
+                    time>=callback -> "AFTER_CALLBACK"
+                    else -> "UNKNOWN"
+                }))
+        }
+        row.put("audioUnderrunDelta",count).put("audioUnderrunCallbacks",events)
+            .put("missingUnderrunCallbacks",count-events.length())
+    }
+}
+
+internal object A401EditEvidence {
+    /** Use all observed prerequisite reads, independently of VIDEO reads. Cache
+     * hits prove use, not readiness at input. Stored picker counts cover only
+     * the specific promoted receipt, not necessarily every requested source. */
+    fun prerequisitePath(timing:JSONObject?):String {
+        val reads=timing?.optJSONArray("reads") ?: return "UNKNOWN"
+        if(timing.optInt("dropped")!=0)return "UNKNOWN"
+        val paths=mutableSetOf<String>()
+        for(i in 0 until reads.length()) {
+            val read=reads.getJSONObject(i)
+            if(read.optString("role") !in parents)continue
+            paths+=when {
+                !read.optBoolean("completed")->"UNKNOWN"
+                read.optString("source")=="CACHE"->"CACHE"
+                read.optString("source")=="JOINED"->"JOINED"
+                read.optLong("requestId")>0->"UPSTREAM"
+                else->"UNKNOWN"
+            }
+        }
+        return when {
+            "UNKNOWN" in paths -> "UNKNOWN"
+            paths.size>1 -> "MIXED"
+            else -> paths.singleOrNull() ?: "NO_READ_OBSERVED"
+        }
+    }
+    private val parents=setOf("MASTER","VIDEO_PLAYLIST","INIT","PROGRAMME")
+
+    // This classifier describes observed inputs, not a promise of display.
+    // Keep mixed reads separate from a complete resident video hit.
+    private fun cohort(row:JSONObject):String {
+        val path=row.optString("videoReadPath")
+        return when {
+            row.optString("operation")=="REMOVE" -> "REMOVAL"
+            row.optBoolean("installedProjectionVerified") -> "INSTALLED"
+            row.optString("preparedAtActivation")=="PARTIAL_INSTALL" -> "PARTIAL"
+            path=="CACHE" -> "CACHED_VIDEO"
+            path=="MIXED" || path=="JOINED" -> "PARTIAL"
+            row.optString("activationEvidence")=="COLD_VIDEO_READ" -> "COLD_VIDEO"
+            else -> "UNKNOWN"
+        }
+    }
+
+    /** Runs on the summary writer. Count unknowns, don't silently promote
+     * missing action measurements to successful zero-latency edits. */
+    fun cohorts(rows:JSONArray):JSONObject {
+        val all=(0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
+        val result=JSONObject()
+        for((key,group) in all.groupBy(::cohort)) {
+            val observed=group.filter { it.optString("verdict") in listOf("WITHIN_INTERNAL_LIMIT","SLOW") }
+            val times=observed.map { it.optDouble("handlerToMovingLayoutSubmissionMs",Double.NaN) }
+                .filter { it.isFinite() && it>=0 }.sorted()
+            val windows=group.mapNotNull { it.optJSONObject("uiWindow") }
+            val audio=group.map { it.optLong("audioUnderrunDelta",-1) }.filter { it>=0 }
+            val counts=JSONObject().put("attempted",group.size).put("timed",times.size)
+                .put("withinInternalLimit",observed.count { it.optString("verdict")=="WITHIN_INTERNAL_LIMIT" })
+                .put("uiFrames",windows.sumOf { it.optInt("frames") })
+                .put("uiOverDeadline",windows.sumOf { it.optInt("overDeadline") })
+                .put("audioWindows",audio.size).put("audioUnderruns",audio.sum())
+                .put("prerequisitePaths",JSONObject(group.groupingBy {
+                    it.optString("prerequisiteReadPath","UNKNOWN")
+                }.eachCount()))
+            if(times.isNotEmpty())counts.put("medianMs",(times[(times.size-1)/2]+times[times.size/2])/2)
+            result.put(key,counts)
+        }
+        return result
+    }
+
+    fun followRetirement(row:JSONObject?,next:JSONObject,sameOwner:Boolean,lastRetiredNs:Long) {
+        if(row==null || row.optString("retirementCheck")!="INTERMEDIATE" ||
+            row.optBoolean("singleSourceObserved") || !row.isNull("failureReason"))return
+        val start=row.optLong("handlerNs",-1)
+        val end=next.optLong("handlerNs",-1)
+        if(start<0 || end<=start)return
+        val intent=next.optJSONObject("switchTiming")?.optJSONObject("atIntent")
+        val installed=intent?.optInt("installedCount",-1) ?: -1
+        row.put("nextApplyMs",(end-start)/1e6)
+            .put("retirementOutcome",when {
+                !sameOwner -> "OWNER_CHANGED"
+                row.optBoolean("videoRetirementFailed")->"FAILED"
+                lastRetiredNs in start..end -> {
+                    row.put("handlerToSingleVideoRetirementMs",(lastRetiredNs-start)/1e6)
+                    "RETIRED_BEFORE_NEXT_APPLY"
+                }
+                installed>1 && intent?.optInt("visibleCount")==1 &&
+                    intent.optInt("incomingCount")>0 -> "SUPERSEDED_STILL_INSTALLED"
+                else -> "UNVERIFIED"
+            })
+        // Never promote a video-only receipt to a full single-graph observation.
+    }
+
+    /** Supplemental only. Preserve every attempted edit and decline the
+     * paired delta if input, exposure or activation conditions differ. */
+    fun comparePacing(rows:JSONArray):JSONObject {
+        val result=JSONObject().put("scope","SAME_REPLAY_EDIT_OBSERVATIONAL")
+        fun reject(reason:String)=result.put("status",reason)
+        if(rows.length()!=2)return reject("INCOMPLETE")
+        val a=rows.getJSONObject(0)
+        val b=rows.getJSONObject(1)
+        if(a.opt("pacingEnabled") !is Boolean || b.opt("pacingEnabled") !is Boolean ||
+            a.getBoolean("pacingEnabled")==b.getBoolean("pacingEnabled"))return reject("NO_CONTRAST")
+        val on=if(a.getBoolean("pacingEnabled")) a else b
+        val off=if(a===on) b else a
+        if(on.optLong("pacedRenders",-1)<=0 || off.optLong("pacedRenders",-1)!=0L)return reject("NO_EXPOSURE")
+        for(key in listOf("requestedChannelIds","priorChannelIds","dwellMs","thermalBefore","thermalAfter",
+            "networkEpoch","networkEpochAfter","activationEvidence","videoReadPath","prerequisiteReadPath")) {
+            if(a.isNull(key) || b.isNull(key) || a.optString(key)=="UNKNOWN" ||
+                a.optString(key)!=b.optString(key))return reject("UNMATCHED_$key")
+        }
+        if(a.optLong("networkEpoch")!=a.optLong("networkEpochAfter"))return reject("NETWORK_CHANGED")
+        val ids=a.getJSONArray("requestedChannelIds")
+        for(i in 0 until ids.length()) {
+            val id=ids.optInt(i,-1)
+            if(id<=0)return reject("UNKNOWN_CHANNEL")
+            val key="channel-$id"
+            val height=a.optJSONObject("renditionHeights")?.optInt(key) ?: 0
+            if(height<=0 || b.optJSONObject("renditionHeights")?.optInt(key)!=height)return reject("UNMATCHED_RENDITION")
+        }
+        val first=a.optLong("selectionPositionMs",-1)
+        val second=b.optLong("selectionPositionMs",-1)
+        if(first<0 || second<0 || abs(first-second)>250)return reject("UNMATCHED_POSITION")
+        val deltas=JSONObject()
+        for(key in listOf("handlerToMovingLayoutSubmissionMs","handlerToArmMs","armToCodecCallbackMs",
+            "longestObservedEglGapWithinInteractionMs","audioUnderrunDelta")) {
+            val enabled=on.optDouble(key,Double.NaN)
+            val disabled=off.optDouble(key,Double.NaN)
+            if(!enabled.isFinite() || !disabled.isFinite() || enabled<0 || disabled<0)return reject("MISSING_$key")
+            deltas.put(key,enabled-disabled)
+        }
+        if(listOf(on,off).any { !it.optBoolean("allRequestedFramesVerified") ||
+                it.optString("verdict") !in listOf("WITHIN_INTERNAL_LIMIT","SLOW") })
+            return reject("UNVERIFIED_MOTION")
+        return result.put("status","MATCHED").put("enabledMinusDisabled",deltas)
+    }
+}

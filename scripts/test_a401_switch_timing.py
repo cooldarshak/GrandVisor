@@ -211,6 +211,31 @@ class A401SwitchTimingTest(unittest.TestCase):
             self.assertEqual(counts["choreographerSkipped"], 32)
             self.assertEqual(times["gcPause"], [.2, 3.2])
 
+    def test_codec_owners_are_generation_scoped_and_separate_from_native_queue_warnings(self):
+        events = [
+            "01.000 10 21 I CCodec  : allocate(c2.android.aac.decoder)",
+            "01.001 10 22 I CCodec  : allocate(c2.qti.hevc.decoder)",
+            "01.002 10 21 I PitwallPlayback: CODEC_OWNER_STARTED generation=1 role=audio",
+            "01.003 10 22 I PitwallPlayback: CODEC_OWNER_STARTED generation=2 role=video",
+            "01.100 10 21 W LegacyMessageQueue: Handler (android.media.MediaCodec$EventHandler) sending message to a Handler on a dead thread",
+            "01.101 10 22 W BufferQueueProducer: detachBuffer: slot 6",
+            "01.102 10 21 I PitwallPlayback: CODEC_OWNER_RETIRED generation=1 role=audio released=true leaseViolations=0 reclaimedByCodec=1",
+            "01.103 10 22 I GrandVisorSingleDecoder: SINGLE_DECODER_SCENE crossEpochBacksteps=1 timestampEpochTransitions=2",
+            "01.104 10 22 I GrandVisorSingleDecoder: SCENE_CODEC_RELEASE releaseCorrectionsTotal=3",
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "test.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("recording.log.txt", "\n".join("12-20 12:40:" + event for event in events))
+            counts, _ = runtime_evidence(path)
+            self.assertEqual(counts["deadHandlerSender_AAC"], 1)
+            self.assertEqual(counts["clientCodecReleased_audio"], 1)
+            self.assertEqual(counts["clientCodecWithoutReleaseReceipt"], 1)
+            self.assertEqual(counts["leaseViolations"], 0)
+            self.assertEqual(counts["reclaimedByCodec"], 1)
+            self.assertEqual(counts["crossEpochBacksteps"], 1)
+            self.assertEqual(counts["max_releaseCorrectionsTotal"], 3)
+
     def test_build23_rejections_are_not_motion_and_prune_cancellation_is_not_a_cache_hit(self):
         output = io.StringIO()
         runs = []
@@ -277,6 +302,47 @@ class A401SwitchTimingTest(unittest.TestCase):
                                    dict(role="VIDEO", completed=True, upstreamToFirstByteMs=150),
                                    dict(role="VIDEO", completed=True, source="CACHE"),
                                    dict(role="VIDEO", completed=False, upstreamToFirstByteMs=300)]))])
+
+    def test_seek_graph_input_and_first_read_are_independent_receipts(self):
+        prefix = "12-20 12:45:10.322 21270 21270 I GrandVisorSingleDecoder: "
+        lines = ["CAMERA_SEEK_REUSE epoch=1",
+                 "CAMERA_SEEK_SOURCE epoch=1 rewind=true cacheHits=2 joined=0 networkReads=1 cacheBytes=1024",
+                 "CAMERA_SEEK_DELIVERY epoch=1 rewind=true reusedComposition=false composedAtCommit=true",
+                 "CAMERA_SEEK_DELIVERY epoch=2 rewind=false reusedComposition=true composedAtCommit=true",
+                 "ARCHIVE_VOD_FETCH_DETAIL storedBytes=100 usefulBytes=75 reusedBytes=125",
+                 "ARCHIVE_VOD_FETCH_DETAIL storedBytes=500 usefulBytes=100 reusedBytes=200",
+                 "CAMERA_RETENTION_COST hidden=2 elapsedMs=300 cpuMs=45 heapDeltaBytes=-11 nativeDeltaBytes=0 uidRxBytes=-1",
+                 "CAMERA_AUDIO_UNDERRUN eventMs=24 callbackMs=120"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"replay.zip"
+            with zipfile.ZipFile(path,"w") as archive:
+                archive.writestr("1.log.txt","\n".join(prefix+l for l in lines))
+            counts,times=runtime_evidence(path)
+        self.assertEqual(1, counts["seekReused"])
+        self.assertEqual(2, counts["rewind_cacheHits"])
+        self.assertEqual(1024, counts["rewind_cacheBytes"])
+        self.assertEqual(1, counts["rewindLocalReads"])
+        self.assertEqual(0, counts["rewindPriorCompositionRead"])
+        self.assertEqual(1, counts["otherSeekPriorCompositionRead"])
+        self.assertEqual(750, counts["max_snapshotUsefulPermille"])
+        self.assertEqual(-11,counts["retained_2_heapDeltaBytes"])
+        self.assertEqual(1,counts["retained_2_missing_uidRxBytes"])
+        self.assertEqual([96],times["underrunCallbackDelay"])
+
+    def test_pacing_comparison_does_not_change_standard_cohorts(self):
+        edit=self.report["switches"][0]
+        edit.update(prerequisiteReadPath="UPSTREAM",videoReadPath="CACHE",action="A4_ADD_0",
+                    audioUnderrunDelta=1,audioUnderrunCallbacks=[dict(callbackPhase="PREPARATION")],
+                    uiWindow=dict(frames=30, overDeadline=2))
+        edit["switchTiming"].update(pickerPlaylistsBeforeApply=2,pickerInitsBeforeApply=1)
+        self.report.update(pacingEdits=[dict(action="PACING_ON",pacedRenders=1)],
+                           pacingComparison=dict(status="INCOMPLETE"))
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            analyze([self.report])
+        for text in ("1/2 recorded", "PACING_ON deferred 1", "UI late=2/30", "PREPARATION",
+                     "Prerequisite path UPSTREAM video {'CACHE': 1}", "with playlist 1 with init 1 with video 0"):
+            self.assertIn(text,out.getvalue())
 
     def test_build25_transfer_waste_keeps_fully_downloaded_attempts_separate(self):
         timing = self.report["switches"][0]["switchTiming"]

@@ -268,12 +268,13 @@ private fun isPopOutSized(view: android.view.View, width: Float, height: Float):
 }
 
 /** Room a row of controls between [top] and [bottom] leaves at its start and end for the camera. */
-private class Clearance(val start: Float, val end: Float)
+private data class Clearance(val start: Float, val end: Float)
 
 private fun clearOf(cutouts: List<android.graphics.Rect>, width: Float, top: Float, bottom: Float): Clearance {
     var start = 0f
     var end = 0f
-    cutouts.filter { it.bottom > top && it.top < bottom }.forEach { r ->
+    cutouts.forEach { r ->
+        if (r.bottom <= top || r.top >= bottom) return@forEach
         // Only a camera near a side pushes the buttons in. One near the middle (the cover
         // screen's) sits over the title; treating it as a right-side camera padded half the bar
         // away and pushed the map button off the screen.
@@ -671,9 +672,7 @@ internal fun ViewerLayers(
     liftState: androidx.compose.runtime.State<Float>? = null,
 ) {
     val density = LocalDensity.current
-    val lift by (liftState ?: remember(initialLift) { androidx.compose.runtime.mutableFloatStateOf(initialLift) })
-    val railFocus = remember { FocusRequester() }
-    val audioFocus = remember { FocusRequester() }
+    val lift = liftState ?: remember(initialLift) { androidx.compose.runtime.mutableFloatStateOf(initialLift) }
     // Only HUD ownership changes. The video composition and its player
     // remain outside the renderer generation and keep their stable keys.
     val localEligible=!controllerOnly && captureOverlay==null && captureOwnership==null && !app.castingActive && !app.externalDisplayActive && !app.castPlaybackHandedOff && app.bakedCastSession==null
@@ -739,7 +738,10 @@ internal fun ViewerLayers(
     // remain above fading controls. Only mount once the actual animation ends.
     val wantsIndependent=profile?.let{it.raw||it.panel!=PlanJProfileRegistry.PanelStrategy.INLINE}==true
     val surfaceReady=if(wantsIndependent){
-        val settled=!app.chromeVisible&&!app.arranging&&!app.voteSheetOpen&&!app.layoutSheetOpen&&!app.inPip&&kotlin.math.abs(lift)<.0001f&&!app.replayClipRequested&&!app.bakedQualityTransitionActive
+        val atRest by remember(lift) {
+            androidx.compose.runtime.derivedStateOf { kotlin.math.abs(lift.value) < .0001f }
+        }
+        val settled=!app.chromeVisible&&!app.arranging&&!app.voteSheetOpen&&!app.layoutSheetOpen&&!app.inPip&&atRest&&!app.replayClipRequested&&!app.bakedQualityTransitionActive
         var ready by remember(localScene,settled){mutableStateOf(false)}
         LaunchedEffect(localScene,settled){if(settled){delay(maxOf(screenMotionMs,chromeMotionMs).toLong()+48L);ready=true}}
         ready&&settled
@@ -783,7 +785,7 @@ internal fun ViewerLayers(
             app.mapLocked,app.towerLocked,app.inPip,app.laptopActive,app.layoutMode,
             app.trackLogoAnchored,app.chromeVisible,app.arranging,app.settings.overlayRendererMode,
             app.pitDriver,app.pitGapsToLeader,app.pitCircleFlipped,app.mapDotSizeDp,app.mapLabelSizeSp,
-            app.hinge,app.settings.mapDriverSelection,app.targetCount,lift,band,edgeInset,cornerRadius,
+            app.hinge,app.settings.mapDriverSelection,app.targetCount,lift.value,band,edgeInset,cornerRadius,
             app.countdownOverScreen,app.settings.captionAppearance,app.settings.subtitles,
             app.combinedOverlayPlan,app.castPlaybackHandedOff,app.externalDisplayActive,
             viewerOutput?.submitted,
@@ -966,7 +968,7 @@ internal fun ViewerLayers(
             if (app.trackLogoAnchored && app.towerOpen) app.timing?.takeIf { it.laps.isNotEmpty() }?.let { timing ->
                 // Keep the tracker visible and movable over the sidebar as well as over video.
                 Box(Modifier.zIndex(5e8f)) {
-                    TowerPanel(app, timing, width, height, feedScale = if (app.isTv) 1f else 1f - lift * band / height)
+                    ScaledTowerPanel(app, timing, width, height, lift, band)
                 }
             }
             // Above every tile (their z grows by one per touch), below the controls.
@@ -1007,7 +1009,7 @@ internal fun ViewerLayers(
         if (app.radioOpen && !controllerOnly) app.timing?.let { timing ->
             val docked = app.radioDockArea != null
             Box(Modifier.zIndex(CHROME_Z - 1).then(if (docked) Modifier.fillMaxSize().then(videoTransform) else Modifier)) {
-                RadioPanel(app, timing, width, height, feedScale = if (app.isTv) 1f else 1f - lift * band / height)
+                ScaledRadioPanel(app, timing, width, height, lift, band)
             }
         }
         // Laptop mode has the tower below the hinge already.
@@ -1019,11 +1021,11 @@ internal fun ViewerLayers(
                     Modifier.fillMaxSize().then(videoTransform)
                         .zIndex(CHROME_Z - 1)
                 ) {
-                    TowerPanel(app, timing, width, height, feedScale = if (app.isTv) 1f else 1f - lift * band / height)
+                    ScaledTowerPanel(app, timing, width, height, lift, band)
                 }
             } else {
                 Box(Modifier.zIndex(CHROME_Z - 1)) {
-                    TowerPanel(app, timing, width, height, feedScale = if (app.isTv) 1f else 1f - lift * band / height)
+                    ScaledTowerPanel(app, timing, width, height, lift, band)
                 }
             }
         }
@@ -1049,25 +1051,7 @@ internal fun ViewerLayers(
                 .padding(top = safeTop, start = 8.dp, end = 8.dp).fillMaxWidth(), baked = captureOverlay != null)
         }
 
-        val fade = tween<Float>(chromeMotionMs, easing = EaseOut)
-        val topBand = with(density) { 64.dp.toPx() }
-        val bottomBand = with(density) { 150.dp.toPx() }
-        AnimatedVisibility(
-            app.chromeVisible && !controllerOnly,
-            Modifier.zIndex(CHROME_Z).align(Alignment.TopCenter),
-            enter = fadeIn(fade), exit = fadeOut(fade),
-        ) { TopChrome(app, clearOf(cutouts, width, 0f, topBand)) }
-        AnimatedVisibility(
-            app.chromeVisible && !controllerOnly,
-            Modifier.zIndex(CHROME_Z).align(Alignment.CenterEnd),
-            enter = fadeIn(fade), exit = fadeOut(fade),
-        ) { PlayerRail(app, entryFocus = railFocus, returnFocus = audioFocus.takeUnless { app.arranging }) }
-        // The playback controls step aside while arranging, so the bottom feeds can be seen.
-        AnimatedVisibility(
-            app.chromeVisible && !app.arranging && !controllerOnly,
-            Modifier.zIndex(CHROME_Z).align(Alignment.BottomCenter),
-            enter = fadeIn(fade), exit = fadeOut(fade),
-        ) { BottomChrome(app, clearOf(cutouts, width, height - bottomBand, height), railFocus, audioFocus) }
+        ViewerChrome(app, controllerOnly, chromeMotionMs, cutouts, width, height)
 
         if (!app.replayClipRunning && !controllerOnly) Messages(app, Modifier.zIndex(CHROME_Z + 1).align(Alignment.Center))
         else if (app.replayClipRunning && !controllerOnly) Box(Modifier.fillMaxSize().zIndex(CHROME_Z + 3)
@@ -1080,7 +1064,7 @@ internal fun ViewerLayers(
 
         // The explanation overlay, above everything. Shown once by itself, the first time.
         if (!controllerOnly) Box(Modifier.fillMaxSize().zIndex(CHROME_Z + 2)) {
-            HelpOverlay(app, width, height, feedScale = if (app.isTv) 1f else 1f - lift * band / height, compact = with(density) { minOf(width, height).toDp() } < 600.dp)
+            HelpOverlay(app, width, height, feedScale = { if (app.isTv) 1f else 1f - lift.value * band / height }, compact = with(density) { minOf(width, height).toDp() } < 600.dp)
         }
         LaunchedEffect(Unit) {
             if (!controllerOnly && !app.helpSeen && !app.isTv) {
@@ -1092,6 +1076,53 @@ internal fun ViewerLayers(
         }
 
     }
+}
+
+// Read the lift animation only in the two panel owners that need drag geometry.
+// A camera edit or a moving panel must not rebuild every focusable playback control.
+@Composable
+private fun ScaledTowerPanel(app: AppState, timing: SessionTiming, width: Float, height: Float,
+    lift: androidx.compose.runtime.State<Float>, band: Float) {
+    TowerPanel(app, timing, width, height, if (app.isTv) 1f else 1f - lift.value * band / height)
+}
+
+@Composable
+private fun ScaledRadioPanel(app: AppState, timing: SessionTiming, width: Float, height: Float,
+    lift: androidx.compose.runtime.State<Float>, band: Float) {
+    RadioPanel(app, timing, width, height, if (app.isTv) 1f else 1f - lift.value * band / height)
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.ViewerChrome(
+    app: AppState, controllerOnly: Boolean, chromeMotionMs: Int, cutouts: List<Rect>,
+    width: Float, height: Float,
+) {
+    val density = LocalDensity.current
+    val railFocus = remember { FocusRequester() }
+    val audioFocus = remember { FocusRequester() }
+    val fade = remember(chromeMotionMs) { tween<Float>(chromeMotionMs, easing = EaseOut) }
+    val topBand = with(density) { 64.dp.toPx() }
+    val bottomBand = with(density) { 150.dp.toPx() }
+    val top = remember(cutouts, width, topBand) { clearOf(cutouts, width, 0f, topBand) }
+    val bottom = remember(cutouts, width, height, bottomBand) {
+        clearOf(cutouts, width, height - bottomBand, height)
+    }
+    AnimatedVisibility(
+        app.chromeVisible && !controllerOnly,
+        Modifier.zIndex(CHROME_Z).align(Alignment.TopCenter),
+        enter = fadeIn(fade), exit = fadeOut(fade),
+    ) { TopChrome(app, top) }
+    AnimatedVisibility(
+        app.chromeVisible && !controllerOnly,
+        Modifier.zIndex(CHROME_Z).align(Alignment.CenterEnd),
+        enter = fadeIn(fade), exit = fadeOut(fade),
+    ) { PlayerRail(app, entryFocus = railFocus, returnFocus = audioFocus.takeUnless { app.arranging }) }
+    // The playback controls step aside while arranging, so the bottom feeds can be seen.
+    AnimatedVisibility(
+        app.chromeVisible && !app.arranging && !controllerOnly,
+        Modifier.zIndex(CHROME_Z).align(Alignment.BottomCenter),
+        enter = fadeIn(fade), exit = fadeOut(fade),
+    ) { BottomChrome(app, bottom, railFocus, audioFocus) }
 }
 
 @Composable

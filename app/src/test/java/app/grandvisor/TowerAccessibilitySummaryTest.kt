@@ -107,6 +107,27 @@ class TowerAccessibilitySummaryTest {
         assertEquals(2, clicked)
     }
 
+    @Test fun retainedTowerActionUsesTheLatestDriverAndCallback() {
+        var revision by mutableIntStateOf(0)
+        val callbacks = mutableListOf<String>()
+        rule.setContent {
+            val captured = revision
+            val driver = if (captured < 2) "44" else "4"
+            TvTowerRow(null, driver, state, null, kmh = 180 + captured, gear = 5,
+                speedUnit = Settings.KMH, highlight = false, rowHeight = 34.dp,
+                onClick = { callbacks.add("$driver/$captured") })
+        }
+        val first = TowerAccessibilitySummary.prepare("44", state, null)
+        val second = TowerAccessibilitySummary.prepare("4", state, null)
+        rule.onNodeWithContentDescription(first).performClick()
+        rule.runOnIdle { revision = 1 }
+        rule.onNodeWithContentDescription(first).performClick()
+        rule.runOnIdle { revision = 2 }
+        rule.onNodeWithContentDescription(first).assertDoesNotExist()
+        rule.onNodeWithContentDescription(second).performClick()
+        rule.runOnIdle { assertEquals(listOf("44/0", "44/1", "4/2"), callbacks) }
+    }
+
     @Test fun phoneTowerScreenUsesTheCanvasRowWithOneAccessibleDriverAction() {
         val session = SessionTiming("Qualifying", mapOf("44" to DriverInfo("44", "HAM", android.graphics.Color.RED)),
             emptyMap(), emptyMap(), floatArrayOf(), false, emptyList(), 0L)

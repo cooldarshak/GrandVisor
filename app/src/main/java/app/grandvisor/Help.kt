@@ -69,7 +69,7 @@ private val RAIL_HELP = listOf(
  * new bounds.
  */
 @Composable
-fun HelpOverlay(app: AppState, width: Float, height: Float, feedScale: Float, compact: Boolean) {
+fun HelpOverlay(app: AppState, width: Float, height: Float, feedScale: () -> Float, compact: Boolean) {
     AnimatedVisibility(
         app.helpOpen,
         enter = fadeIn(tween(Motion.SCREEN_MS, easing = EaseOut)),
@@ -128,7 +128,8 @@ fun HelpOverlay(app: AppState, width: Float, height: Float, feedScale: Float, co
             val belowBar = if (bar.isEmpty()) 0f else barTop + gap + row * bar.size + gap
 
             // Where the feeds really are on screen.
-            val feeds = app.tiles.map { t -> t to onScreen(Rect(t.x, t.y, t.x + t.w, t.y + t.h), width, height, feedScale) }
+            val scale = feedScale()
+            val feeds = app.tiles.map { t -> t to onScreen(Rect(t.x, t.y, t.x + t.w, t.y + t.h), width, height, scale) }
                 .filter { (_, r) -> r.left < width && r.right > 0f }
             val radio = anchors["radio"]?.takeIf { app.radioOpen }
             // Big and small feeds only mean something on the big screen in main + strip.

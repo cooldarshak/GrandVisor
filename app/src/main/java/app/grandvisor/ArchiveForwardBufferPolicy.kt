@@ -94,6 +94,24 @@ internal class ArchiveForwardBufferPolicy(private val guardInFlightService: Bool
     private var captionChild = -1
     private var production: ProductionWindow? = null
     private var generation = 0L
+    private var editingUntilMs = -1L
+
+    // Media3 may otherwise fetch 50 seconds of the old layout while an edit
+    // is preparing. A fresh request can extend the lease, never a loader poll.
+    @Synchronized fun beginCameraEdit(nowMs: Long) {
+        if (eligible && nowMs in 0..Long.MAX_VALUE - 2_500L) editingUntilMs = nowMs + 2_500L
+    }
+
+    @Synchronized fun endCameraEdit() { editingUntilMs = -1L }
+
+    // The buffer is Media3's minimum across selected children. Do not use a
+    // video-only queue estimate to infer audio protection. Keep over twelve
+    // seconds after a full hold and never interfere with a pending load or a seek.
+    @Synchronized fun deferDistantLoad(nowMs: Long, bufferedUs: Long, speed: Float): Boolean =
+        eligible && editingUntilMs - nowMs in 1L..2_500L && nowMs >= 0 &&
+            speed == 1f && bufferedUs >= 15_000_000L && audioChild > 0 &&
+            pendingInventoryComplete && pending.isEmpty() && schedulerAgrees(nowMs)
+
     private data class Pending(val generation: Long, val lane: Lane, val startedMs: Long?,
                                val requestedBytes: Long?)
     private val pending = LinkedHashMap<Long, Pending>()
@@ -114,6 +132,7 @@ internal class ArchiveForwardBufferPolicy(private val guardInFlightService: Bool
      * Its audio/video ranges and outstanding load receipts still apply. */
     @Synchronized fun retargetProduction(window: ProductionWindow) {
         production = window
+        endCameraEdit()
     }
     /** Retire a session-owned production observer only on source ownership
      * retirement, not when changing its captions or selected audio lane. */
@@ -130,6 +149,7 @@ internal class ArchiveForwardBufferPolicy(private val guardInFlightService: Bool
     }
     @Synchronized fun reset(enabled: Boolean = eligible) {
         eligible = enabled
+        endCameraEdit()
         generation++
         pending.clear()
         pendingInventoryComplete = true

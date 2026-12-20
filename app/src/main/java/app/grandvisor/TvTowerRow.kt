@@ -82,34 +82,51 @@ internal fun TvTowerRow(
     val television=remember(context){isTvDevice(context)}
     val latestClick=rememberUpdatedState(onClick)
     val remote=remember{TowerRemoteSelection()}
-    val remoteKeys=if(television)Modifier.onFocusChanged{if(!it.isFocused)remote.reset()}
-        .onPreviewKeyEvent{event->
-            if(event.key!=Key.DirectionCenter&&event.key!=Key.Enter&&event.key!=Key.NumPadEnter)return@onPreviewKeyEvent false
-            when(event.type){
-                KeyEventType.KeyDown->{remote.down(number);true}
-                KeyEventType.KeyUp->{if(remote.up(number,event.nativeKeyEvent.isCanceled))latestClick.value();true}
-                else->false
+    val remoteKeys = remember(television, number) {
+        if (!television) Modifier else Modifier
+            .onFocusChanged { if (!it.isFocused) remote.reset() }
+            .onPreviewKeyEvent { event ->
+                if (event.key != Key.DirectionCenter && event.key != Key.Enter &&
+                    event.key != Key.NumPadEnter) return@onPreviewKeyEvent false
+                when (event.type) {
+                    KeyEventType.KeyDown -> { remote.down(number); true }
+                    KeyEventType.KeyUp -> {
+                        if (remote.up(number,event.nativeKeyEvent.isCanceled)) latestClick.value()
+                        true
+                    }
+                    else -> false
+                }
             }
-        }else Modifier
-    val watch=if(onVisualInteraction==null)Modifier else Modifier.onFocusChanged{if(it.isFocused)visualInteraction.value?.invoke()}.pointerInput(Unit){
-        awaitEachGesture{
-            awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
-            while(awaitPointerEvent(PointerEventPass.Final).changes.any{it.pressed}){}
-            visualInteraction.value?.invoke()
-        }
+    }
+    val watch = remember(onVisualInteraction != null) {
+        if (onVisualInteraction == null) Modifier else Modifier
+            .onFocusChanged { if (it.isFocused) visualInteraction.value?.invoke() }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    while (awaitPointerEvent(PointerEventPass.Final).changes.any { it.pressed }) {}
+                    visualInteraction.value?.invoke()
+                }
+            }
     }
     val summary = remember(driver?.tla, number, state.position, state.inPit, state.retired, state.stopped,
         state.lastLap?.time, state.bestLap?.time, state.ahead, state.toLeader, tyre?.compound, tyre?.laps) {
         TowerAccessibilitySummary.prepare(driver?.tla ?: number, state, tyre)
     }
-    val interaction=rememberBakedInteractionSource("tower-row:$number")
-    val click=if(interaction==null)Modifier.clickable(onClick=onClick)
-        else Modifier.clickable(interactionSource=interaction,indication=null,onClick=onClick)
+    // Gear/speed and short sector snapshots can change many times without altering
+    // the action or spoken text. Don't invalidate TalkBack/content capture for each one.
+    val accessibility = remember(summary) { Modifier.semantics { contentDescription = summary } }
+    val role = remember(number) { "tower-row:$number" }
+    val interaction=rememberBakedInteractionSource(role)
+    val click = remember(number, interaction) {
+        if (interaction == null) Modifier.clickable { latestClick.value() }
+        else Modifier.clickable(interactionSource = interaction, indication = null) { latestClick.value() }
+    }
     // Keep the same semantic, focus and clickable node when the raw plane
     // gives way to Compose, including during the first DOWN event.
     Box(Modifier.fillMaxWidth().height(rowHeight).then(watch).then(remoteKeys).tvFocusRing().then(click)
-        .bakedFeedback("tower-row:$number:feedback",interaction)
-        .semantics { contentDescription = summary }.clipToBounds()) {
+        .bakedFeedback(remember(role) { "$role:feedback" },interaction)
+        .then(accessibility).clipToBounds()) {
         if(renderContent) {
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     val widthCache = remember { TowerTextWidthCache() }

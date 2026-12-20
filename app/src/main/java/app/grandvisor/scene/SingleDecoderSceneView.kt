@@ -933,7 +933,8 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                     codecCorrelation?.terminal != true) {
                     ingressAgeNs = (event.latchedNs - event.lastNs).coerceAtLeast(0L)
                     pacing.onTextureLatched(event.latchedNs, event.latchedNs - event.startedNs,
-                        event.timestampNs, callbackArrivalNs = event.lastNs)
+                        event.timestampNs, callbackArrivalNs = event.lastNs,
+                        timestampEpoch = codecCorrelation?.presentationGeneration ?: 0L)
                     codecCorrelation?.onTextureLatched(input, event.timestampNs, event.latchedNs)
                     latestAsyncLatchNs = event.latchedNs
                 }
@@ -1001,7 +1002,8 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                     ingressAgeNs = (latchedAt - lastNs).coerceAtLeast(0L)
                     val sourceTimestampNs = frames.timestamp
                     pacing.onTextureLatched(latchedAt, latchedAt - latchStarted, sourceTimestampNs,
-                        eglBindNs, callbackArrivalNs = lastNs)
+                        eglBindNs, callbackArrivalNs = lastNs,
+                        timestampEpoch = codecCorrelation?.presentationGeneration ?: 0L)
                     codecCorrelation?.onTextureLatched(input, sourceTimestampNs, latchedAt)
                     // Keep latching for the TV producer. Submit a black local
                     // frame once, not a periodic moving video preview.
@@ -1216,6 +1218,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                 "slowDraws18ms=${metrics.slowDraws} maxGlDrawMs=${metrics.maxDrawMs} " +
                 "slowLatches18ms=${metrics.slowLatches} maxLatchMs=${metrics.maxLatchMs} " +
                 "maxVsyncCallbackDelayMs=${metrics.maxVsyncCallbackDelayMs} " +
+                "timestampEpochTransitions=${metrics.timestampEpochTransitions} crossEpochBacksteps=${metrics.crossEpochBacksteps} " +
                 "surfaceTimestampRegressions=${metrics.surfaceTimestampRegressions} maxTimestampBackstepNs=${metrics.maxTimestampBackstepNs} atlasEpoch=$inputAtlasGeneration " +
                 "drawsWithoutNewVideo=${metrics.noNewVideoDraws} " +
                 "videoDrawPacingDeferrals=${metrics.pacingDeferrals} " +

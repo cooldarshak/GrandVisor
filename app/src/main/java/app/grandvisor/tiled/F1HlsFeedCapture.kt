@@ -111,14 +111,20 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val ys=y.rawVpsNals+y.rawSpsNals+y.rawPpsNals
         return xs.size==3&&ys.size==3&&xs.indices.all{xs[it].contentEquals(ys[it])}
     }
-    private data class PendingPlaylist(val playlist:HlsPlaylist,val expires:Long,val raw:ByteArray,val rawScope:Any?,val snapshot:Boolean=false)
+    private data class PendingPlaylist(val playlist:HlsPlaylist,val expires:Long,val raw:ByteArray,val rawScope:Any?,
+                                       val snapshot:Boolean=false,val sourceSize:Int=raw.size)
     private val pendingFiniteMetadata=LinkedHashMap<FiniteArchiveMetadataReuse.PlaylistKey,PendingPlaylist>()
     @Volatile private var preparedProgrammePlaylists: PreparedArchivePlaylistStore? = null
-    private fun publishFiniteMetadata(warmup: Boolean = false): Boolean {
+    private fun publishFiniteMetadata(warmup: Boolean = false, selection: List<Offer> = emptyList()): Boolean {
         val reuse=finiteReuse?:return false
         var stored = false
         synchronized(pendingFiniteMetadata){
-            pendingFiniteMetadata.forEach{(key,pending)->
+            val entries = if (selection.size >= 4 && reuse.snapshotsEnabled() && pendingFiniteMetadata.isNotEmpty()) {
+                reuse.prioritizeMasters(selection.mapTo(mutableSetOf()) { it.feed.manifestUrl }, metadataScope())
+                // Newly fetched roots also outlive their least recently used children.
+                pendingFiniteMetadata.entries.sortedBy { it.value.playlist is HlsMultivariantPlaylist }
+            } else pendingFiniteMetadata.entries
+            entries.forEach { (key,pending) ->
                 try {
                     if (key.verifiedBody != null) {
                         // This never populates the programme HTTP store or a picker warm receipt.
@@ -136,7 +142,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             pendingFiniteMetadata.clear()
         }
         initializations.values.forEach{init->
-            if((!reuse.snapshotsEnabled() && !reuse.pickerSnapshotsEnabled() || init.reuseNetworkScope != null && init.reuseNetworkScope == metadataScope()) &&
+            if(init.reuseExpiresMs > 0L && (!reuse.snapshotsEnabled() && !reuse.pickerSnapshotsEnabled() || init.reuseNetworkScope != null && init.reuseNetworkScope == metadataScope()) &&
                 init.report.tracks.isNotEmpty() && init.report.tracks.none{it.encrypted} &&
                 reuse.rememberInitUntil(FiniteArchiveMetadataReuse.InitKey(init.uri.toString(),init.offset,init.length),
                     init.bytes,init.reuseExpiresMs,warmup,init.reuseNetworkScope)) stored = true
@@ -399,10 +405,13 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         val selected = chooseIndividual(listOf(ladder), preferredHeights, preferredHeight, minimumHeight).single()
                         loadVodPlaylistAndSharedInit(selected)
                     } else {
-                        if (requested!=null && ladder.size==1 && feed.label !in incumbentLabels &&
-                            incumbentLabels.isNotEmpty() && programmeReserveMs>=8_000L &&
-                            ladder.single().format?.height==requested)
-                            overlapped[feed.label]=loadVodPlaylistAndSharedInit(ladder.single())
+                        // A single available rendition cannot change while
+                        // waiting for the remaining masters. This also covers
+                        // exact incumbent slots whose prerequisites expired.
+                        if (ladder.size == 1 && incumbentLabels.isNotEmpty() &&
+                            programmeReserveMs >= 8_000L && (requested == null ||
+                                ladder.single().format?.height == requested))
+                            overlapped[feed.label] = loadVodPlaylistAndSharedInit(ladder.single())
                         null
                     }
                     ladder to media
@@ -604,7 +613,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 coroutineContext.ensureActive()
                 // Only a fully validated finite video session may promote the
                 // masters/initializations observed during this preparation.
-                publishFiniteMetadata()
+                publishFiniteMetadata(selection = selected)
                 acquired = session
                 session
             } catch (error: Throwable) {
@@ -1359,6 +1368,18 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         return ArchiveCaptionSource(Uri.parse(offer.feed.manifestUrl), keys, renditions)
     }
 
+    // Picker promotion is tried first; this also covers overlapping
+    // foreground edits, programme tracks and unrelated picker receipts.
+    private fun readPrerequisite(uri: Uri, network: Any?, role: A4SwitchTiming.Role,
+                                 range: Pair<Long, Long>? = null,
+                                 load: () -> CmafHttpReader.Response): CmafHttpReader.Response {
+        if (network == null || finiteReuse == null || metadataScope() != network) return load()
+        val flights = finiteReuse.metadataFlights() ?: throw java.io.IOException("Archive authorization ended")
+        val cap = if (role != A4SwitchTiming.Role.INIT) MAX_MANIFEST_BYTES
+            else if (speculativeMetadata) 64 * 1024 else MAX_INIT_BYTES
+        return flights.read(uri,network,role,range,metadataScope,actionTrace?.switchTiming,cap,load)
+    }
+
     private fun parse(uri: Uri, master: HlsMultivariantPlaylist? = null,
                       role: A4SwitchTiming.Role = A4SwitchTiming.Role.PROGRAMME): HlsPlaylist {
         val key=FiniteArchiveMetadataReuse.PlaylistKey(uri.toString(),master)
@@ -1406,6 +1427,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 manifest(finiteReuse?.pickerReads)?.takeIf { it.begin(uri,acquisitionScope) } else null
             val selected = if (!speculativeMetadata && acquisitionScope != null)
                 manifest(finiteReuse?.selectedReads) else null
+            val joinStart = if (selected != null) android.os.SystemClock.elapsedRealtime() else 0L
             val joined = if (selected != null && acquisitionScope != null)
                 selected.join(uri, acquisitionScope, 1_800L) else null
             if (joined != null && selected === manifest(finiteReuse?.selectedReads) && acquisitionScope == metadataScope() &&
@@ -1413,15 +1435,17 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 if (app.grandvisor.DiagnosticLogs.recording)
                     android.util.Log.i("PitwallPlanT","PICKER_METADATA_JOINED role=$role bytes=${joined.bytes.size}")
                 finiteReuse?.selectedReads?.joinedRead()
+                actionTrace?.switchTiming?.metadataJoined(role, android.os.SystemClock.elapsedRealtime() - joinStart)
                 joined
             } else {
                 joined?.bytes?.fill(0)
                 var result: CmafHttpReader.Response? = null
                 try {
-                    reader.read(uri, MAX_MANIFEST_BYTES,
-                        speculative = speculativeMetadata,cacheMetadata = finiteReuse!=null || acquisitionScope!=null,
-                        switchRead = actionTrace?.switchTiming?.Read(role))
-                        .also { result = it }
+                    readPrerequisite(uri, acquisitionScope, role) {
+                        reader.read(uri, MAX_MANIFEST_BYTES,
+                            speculative = speculativeMetadata,cacheMetadata = finiteReuse!=null || acquisitionScope!=null,
+                            switchRead = actionTrace?.switchTiming?.Read(role))
+                    }.also { result = it }
                 } finally {
                     picker?.finish(result,metadataScope())
                 }
@@ -1470,10 +1494,14 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             if(finiteReuse!=null&&finite&&response.uri==uri&&(response.metadataTtlMs>0 || parseKey!=null || snapshot)){
                 synchronized(pendingFiniteMetadata){
                     if(pendingFiniteMetadata.size<24 && response.bytes.size<=512*1024 &&
-                        pendingFiniteMetadata.values.sumOf { it.raw.size } + response.bytes.size <= 2*1024*1024)
+                        pendingFiniteMetadata.values.sumOf { it.sourceSize } + response.bytes.size <= 2*1024*1024)
+                        // A parsed snapshot can never serve an HTTP read. Keep
+                        // the admission weight, skip the full raw body copy.
                         pendingFiniteMetadata.put(parseKey ?: key,PendingPlaylist(parsed,
-                            if (snapshot) response.snapshotUntilMs else expiresAt,response.bytes.copyOf(),
-                            acquisitionScope.takeIf { it != null && it == metadataScope() },snapshot))?.raw?.fill(0)
+                            if (snapshot) response.snapshotUntilMs else expiresAt,
+                            if (snapshot) ByteArray(0) else response.bytes.copyOf(),
+                            acquisitionScope.takeIf { it != null && it == metadataScope() },
+                            snapshot,response.bytes.size))?.raw?.fill(0)
                 }
             }
             return parsed
@@ -1647,19 +1675,24 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val producer = if (speculativeMetadata && acquisitionScope != null)
                 finiteReuse?.pickerReads?.initRead?.takeIf { it.begin(uri,acquisitionScope,range) } else null
             val selected = finiteReuse?.selectedReads
+            val joinStart = if (selected != null) android.os.SystemClock.elapsedRealtime() else 0L
             val joined = if (acquisitionScope != null && playlist.hasEndTag)
                 selected?.initRead?.join(uri,acquisitionScope,1800L,range) else null
             if (joined != null && selected === finiteReuse?.selectedReads && acquisitionScope == metadataScope() &&
                 (joined.metadataExpiresAtMs == 0L || joined.metadataExpiresAtMs > android.os.SystemClock.elapsedRealtime())) {
                 selected?.joinedRead()
+                actionTrace?.switchTiming?.metadataJoined(A4SwitchTiming.Role.INIT, android.os.SystemClock.elapsedRealtime() - joinStart)
                 joined
             } else {
                 joined?.bytes?.fill(0)
                 var result:CmafHttpReader.Response? = null
                 try {
-                    reader.read(uri,initCap,map.byteRangeOffset,map.byteRangeLength,
-                        speculative=speculativeMetadata,cacheMetadata=finiteReuse!=null&&playlist.hasEndTag,
-                        switchRead = actionTrace?.switchTiming?.Read(A4SwitchTiming.Role.INIT)).also { result=it }
+                    readPrerequisite(uri, acquisitionScope.takeIf { playlist.hasEndTag },
+                        A4SwitchTiming.Role.INIT, range) {
+                        reader.read(uri,initCap,map.byteRangeOffset,map.byteRangeLength,
+                            speculative=speculativeMetadata,cacheMetadata=finiteReuse!=null&&playlist.hasEndTag,
+                            switchRead = actionTrace?.switchTiming?.Read(A4SwitchTiming.Role.INIT))
+                    }.also { result=it }
                 } finally { producer?.finish(result,metadataScope()) }
             }
         }else null

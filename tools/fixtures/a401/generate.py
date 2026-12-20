@@ -16,6 +16,12 @@ from tools.generate_hevc_fixtures import encode_feed, probe
 
 def main():
     with TemporaryDirectory() as temp:
+        aligned = Path(__file__).parent / "feed_aligned.hevc"
+        encode_feed("testsrc2=size=256x128:rate=25", Path(temp) / "aligned.yuv", aligned,
+                    width=256, height=128, frames=2)
+        meta = probe(aligned)
+        if (meta["width"], meta["height"], int(meta["nb_read_frames"])) != (256, 128, 2):
+            raise ValueError("Incomplete aligned eight-feed fixture")
         for label, color, x in (("a", "navy", "16*n"), ("b", "teal", "880-16*n")):
             source = (f"color={color}:size=960x540:rate=25[bg];"
                       f"color=white:size=64x64:rate=25[box];[bg][box]overlay=x={x}:y=200")

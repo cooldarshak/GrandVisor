@@ -175,9 +175,18 @@ internal object PlanA401 {
         val installed=intent?.optInt("incomingAlreadyInstalled",-1) ?: -1
         val retained=incoming>0 && installed==incoming
         val timing=trace.optJSONObject("switchTiming")
-        val path=sourcePath(timing,retained)
+        // A slot can be installed at input yet fail its authorization,
+        // quality or geometry checks. Keep the strict deadline and record
+        // whether a projection actually committed for this generation.
+        val applied=timing?.optJSONObject("projectionCommit")
+        val reused=retained && applied!=null && applied.optInt("restored",-1)==incoming &&
+            applied.optInt("visible",-1)==labels.size && applied.optLong("generation",-1)>=0 &&
+            applied.optLong("generation")==trace.optLong("firstMovingAtlasGeneration",-1)
+        if(retained)row.put("installedProjectionVerified",reused)
+        val path=sourcePath(timing,reused)
         val warm=trace.optJSONObject("warmedMetadataConsumption")
         val consumed=warm?.optString("scope")=="EXACT_PROMOTED_PICKER_RECEIPT" && warm.optInt("fragments")>0
+        row.put("prerequisiteReadPath",A401EditEvidence.prerequisitePath(timing))
         row.put("videoReadPath",path).put("activationEvidence",when {
             retained -> "INSTALLED"
             step.operation=="REMOVE" -> "REMOVAL"

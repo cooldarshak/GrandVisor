@@ -234,6 +234,38 @@ internal data class TowerSample(
         }
 }
 
+/** The timing card also tracks an onboard lap clock and gap. The tower has its own
+ * interval/leader columns and never renders those two fields. Preserve unchanged row
+ * identities on the worker so Compose can skip the row even when a neighbour changes.
+ * Never feed these presentation snapshots back to the timing sampler or Cast producer. */
+internal fun TowerSample.withStableTowerRows(prior: TowerSample?): TowerSample {
+    if (prior == null || prior.rows === rows || prior.rows.size != rows.size) return this
+    var stable: MutableList<Pair<String, CardState>>? = null
+    var allSame = true
+    for (slot in rows.indices) {
+        val old = prior.rows[slot]
+        val next = rows[slot]
+        if (old === next) continue
+        val before = old.second
+        val after = next.second
+        if (old.first != next.first || before.position != after.position ||
+            before.positionChange != after.positionChange || before.retired != after.retired ||
+            before.inPit != after.inPit || before.stopped != after.stopped ||
+            before.ahead != after.ahead || before.toLeader != after.toLeader ||
+            before.lastLap != after.lastLap || before.bestLap != after.bestLap ||
+            before.sectors != after.sectors || before.lapSectors != after.lapSectors) {
+            allSame = false
+            continue
+        }
+        if (stable == null) stable = rows.toMutableList()
+        stable[slot] = old
+    }
+    if (allSame && prior.header == header && prior.tyres === tyres &&
+        prior.speeds === speeds && prior.normalizedSectors === normalizedSectors &&
+        prior.preparedText == preparedText) return prior
+    return if (allSame) copy(rows = prior.rows) else if (stable != null) copy(rows = stable) else this
+}
+
 /** Live running order. The screen follows the same delayed picture clock as the map. */
 @Composable
 private fun TimingTower(app: AppState, timing: SessionTiming,admissionReason:String?="LAPTOP_HOST_NOT_ADMITTED",ownsBackdrop:Boolean=false) {
@@ -308,7 +340,7 @@ private fun TimingTowerMounted(app:AppState,timing:SessionTiming,admissionReason
                             text
                         }
                         val prior = previousPrepared
-                        val candidate = raw.copy(preparedText=prepared)
+                        val candidate = raw.copy(preparedText=prepared).withStableTowerRows(prior)
                         val result = when {
                             prior == null -> candidate
                             raw === previousRaw && prior.preparedText == prepared -> prior
@@ -404,18 +436,19 @@ internal fun TimingTowerContents(
             val rowDrawProbe = remember(television) {
                 OverlayPerformanceProbe(if (television) "tv-tower-row-draw" else "phone-tower-row-draw")
             }
-            val scrollHint by remember(listState, rows.size) {
+            val rowCount = rows.size
+            val scrollHint by remember(listState, rowCount) {
                 derivedStateOf {
                     val visible = listState.layoutInfo.visibleItemsInfo
                     val first = visible.firstOrNull()?.index?.plus(1) ?: 0
                     val last = visible.lastOrNull()?.index?.plus(1) ?: 0
                     when {
-                        first == 0 -> "${rows.size} DRIVERS"
-                        first == 1 && last >= rows.size -> "${rows.size} DRIVERS"
-                        first > 1 && last < rows.size -> "↑↓ $first–$last / ${rows.size} · SCROLL"
-                        first > 1 -> "↑ $first–$last / ${rows.size} · SCROLL"
-                        last < rows.size -> "↓ $first–$last / ${rows.size} · SCROLL"
-                        else -> "${rows.size} DRIVERS"
+                        first == 0 -> "${rowCount} DRIVERS"
+                        first == 1 && last >= rowCount -> "${rowCount} DRIVERS"
+                        first > 1 && last < rowCount -> "↑↓ $first–$last / ${rowCount} · SCROLL"
+                        first > 1 -> "↑ $first–$last / ${rowCount} · SCROLL"
+                        last < rowCount -> "↓ $first–$last / ${rowCount} · SCROLL"
+                        else -> "${rowCount} DRIVERS"
                     }
                 }
             }

@@ -106,6 +106,17 @@ internal class FiniteArchiveMetadataReuse(
                 it.warmReceipt === this && it.networkScope == network && it.expires > now
             }
         }
+        /** Count this receipt's validated resident prerequisites at Apply.
+         * Staged parents and in-flight reads are intentionally excluded. */
+        internal fun residentMetadata(network: Any): Pair<Int, Int> = synchronized(owner) {
+            if (!isCurrent()) return 0 to 0
+            val now = owner.nowMs()
+            owner.playlists.values.count {
+                it.receipt === this && it.rawScope == network && it.expires > now
+            } to owner.inits.values.count {
+                it.receipt === this && it.networkScope == network && it.expires > now
+            }
+        }
         fun consumedPlaylists(): Int = consumed.get()
         fun consumedInitializations():Int = consumedInit.get()
         fun consumedFragments():Int = consumedMedia.get()
@@ -113,7 +124,13 @@ internal class FiniteArchiveMetadataReuse(
     }
     // A cache transfer is not a verified composition. Only scalars travel
     // with the result, never the authority, URL or payload in diagnostics.
-    data class FragmentHit(val bytes:ByteArray,val pickerId:Long?,val cacheEpoch:Long)
+    // Detached usage token, no backing bytes, URI, or authority. A canceled
+    // group cannot count as useful, and rereads count only once in usefulBytes.
+    class FragmentUsage internal constructor(internal val ticket:Long,internal val size:Int) {
+        internal var used = false
+    }
+    data class FragmentHit(val bytes:ByteArray,val pickerId:Long?,val cacheEpoch:Long,
+                           val usage:FragmentUsage)
     data class DirectInitProof(val report:CmafBoxInspector.Report,val digest:String)
     private data class InitEntry(val bytes:MetadataPayload,val expires:Long,var unusedWarmup:Boolean=false,
                                  var directProof:DirectInitProof?=null,
@@ -126,7 +143,10 @@ internal class FiniteArchiveMetadataReuse(
     private val inits=LinkedHashMap<InitKey,InitEntry>(8,.75f,true)
     private data class FragmentEntry(val bytes:ByteArray,val expires:Long,
                                      val warmReceipt:WarmReceipt? = null,val networkScope:Any? = null, var optional:Boolean=false,
-                                     var undoUntil:Long = 0L, val programme:Boolean = false)
+                                     var undoUntil:Long = 0L, val programme:Boolean = false,
+                                     val usage: FragmentUsage, var cameraUntil:Long = 0L) {
+        fun reserved(now:Long) = undoUntil>now || cameraUntil>now || warmReceipt!=null
+    }
     private val fragments=LinkedHashMap<FragmentKey,FragmentEntry>(8,.75f,true)
     // Diagnostics only. Record a bounded numeric history, never keep addresses,
     // credentials or bodies beyond eviction. Never use these IDs for a hit.
@@ -433,12 +453,30 @@ internal class FiniteArchiveMetadataReuse(
     private var undoHits = 0L
     private var playedReclaimed = 0L
     private var fullDeferrals = 0L
+    private var storedBytes = 0L
+    private var usefulBytes = 0L
+    private var reusedBytes = 0L
+    private var wideTierAt:Long? = null
+    private var wideTier = 0L
+    private var distantBypassAt:Long? = null
+    // #27 lost both rewind targets when the UI stopped submitting a fresh
+    // position for >2 s. Hold the last reservation across one parent during
+    // churn. This older sample never authorizes new work or schedules media.
+    private fun retentionCursor(now:Long):Long? = playbackCursor?.takeIf {
+        it.generation == generation && it.media == mediaEpoch && it.positionUs>=0 && now-it.observedAt in 0L..8_000L
+    }?.positionUs
     private fun clearFragmentsLocked(){
         lastDemandBudget=0L
         removalHistory.clear()
         removalSerial=0L
         rewindKept=0L
         rewindHits=0L
+        storedBytes=0L
+        usefulBytes=0L
+        reusedBytes=0L
+        wideTierAt=null
+        wideTier=0L
+        distantBypassAt=null
         capacityMissMs=null
         playbackCursor=null
         distantReclaimed=0
@@ -455,10 +493,13 @@ internal class FiniteArchiveMetadataReuse(
         fragments.values.forEach{it.bytes.fill(0)}
         fragments.clear();fragmentBytes=0L;accountFragments()
     }
+    private var metadataFlights = ArchiveMetadataFlights()
     private var auth:ByteArray?=null
     @Volatile private var generation=0L
     private fun clearLocked(){
         generation++
+        metadataFlights.retire()
+        metadataFlights = ArchiveMetadataFlights()
         importedOwner = null
         indexShadow?.close();indexShadow=null
         auth?.fill(0);auth=null
@@ -522,6 +563,9 @@ internal class FiniteArchiveMetadataReuse(
         // Only the signed-in playback owner opts in. A snapshot is never a
         // new offer or a source of authorization for a different network.
         fun snapshotsEnabled() = owner.replaySnapshots && warmReceipt == null
+        internal fun metadataFlights() = synchronized(owner) {
+            if (epoch == owner.generation) owner.metadataFlights else null
+        }
         fun pickerSnapshotsEnabled() = owner.replaySnapshots && warmReceipt != null
         fun pickerBudget() = synchronized(owner) { owner.lastDemandBudget }
         fun retainedBytes() = synchronized(owner) {
@@ -533,6 +577,46 @@ internal class FiniteArchiveMetadataReuse(
             if (epoch == owner.generation && owner.mediaAllowed && owner.replaySnapshots)
                 owner.playbackCursor = PlaybackCursor(positionUs,owner.nowMs(),epoch,media)
         }
+
+        // Preserve a just-funded wide tier briefly while a removal switches to
+        // a smaller graph. Re-evaluate memory and expansion on every sample.
+        // A narrower graph cannot raise or renew this ceiling.
+        fun sourceBudget(available:Long,heap:Long,expansionAllowed:Boolean,wide:Boolean):Long = synchronized(owner) {
+            with(owner) {
+                if (epoch!=generation || !mediaAllowed) return 0L
+                val now=nowMs()
+                val recent=capacityMissMs?.let { now-it in 0L..8_000L } == true
+                val normal=replayBudget(available,heap,expansionAllowed,wide,fragmentBytes,recent)
+                if (wide && replaySnapshots && normal>2*BASE_FRAGMENT_BYTES) {
+                    wideTierAt=now
+                    wideTier=normal
+                } else if (!wide && expansionAllowed && wideTierAt?.let { now-it in 0L..8_000L }==true &&
+                    fragmentBytes>normal) {
+                    return minOf(wideTier,replayBudget(available,heap,true,true,fragmentBytes,recent))
+                }
+                normal
+            }
+        }
+
+        // Only foreground groups which passed source inspection count. The
+        // token remains valid for an in-flight copy evicted under the same
+        // ticket, and a reset retires all outstanding accounting.
+        fun consumedSources(receipts:Array<FragmentUsage?>): Unit = synchronized(owner) {
+            with(owner) {
+                if (epoch!=generation || !mediaAllowed) return
+                for (usage in receipts) {
+                    if (usage==null || usage.ticket!=mediaEpoch) continue
+                    reusedBytes+=usage.size
+                    if (!usage.used) {
+                        usefulBytes+=usage.size
+                        usage.used=true
+                    }
+                }
+            }
+        }
+
+        fun previousPlaybackPositionUs():Long? = if (epoch==owner.generation)
+            owner.retentionCursor(owner.nowMs()) else null
 
         fun recentlyFull():Boolean = synchronized(owner) {
             epoch == owner.generation && owner.mediaAllowed &&
@@ -565,6 +649,7 @@ internal class FiniteArchiveMetadataReuse(
         fun notePlaylistStoreNoFreshness(outcome: ArchiveResponseFreshness.Outcome) =
             owner.notePlaylistStoreNoFreshness(epoch, outcome)
         fun playlist(key:PlaylistKey,speculative:Boolean=false):HlsPlaylist?=owner.playlist(epoch,key,speculative)
+        internal fun prioritizeMasters(uris:Set<String>, network:Any?) = owner.prioritizeMasters(epoch,uris,network)
         fun playlistHit(key:PlaylistKey,speculative:Boolean=false,networkScope:Any?=null,
                         requireNetworkScope:Boolean=false,includeRaw:Boolean=true):PlaylistHit?=
             owner.playlistHit(epoch,key,speculative,networkScope,requireNetworkScope,expectedReceipt,includeRaw)
@@ -609,7 +694,8 @@ internal class FiniteArchiveMetadataReuse(
                 "cacheEpoch=$mediaEpoch residentBytes=$fragmentBytes peakBytes=$peakBytes residentEntries=${fragments.size} " +
                     "promotedBytes=$promotedBytes promotions=$promotedCount deferredGroups=$deferredGroups " +
                     "undoHits=$undoHits reclaimedPlayedBytes=$playedReclaimed fullDeferrals=$fullDeferrals " +
-                    "distantReclaimedBytes=$distantReclaimed rewindProtected=$rewindKept rewindHits=$rewindHits"
+                    "distantReclaimedBytes=$distantReclaimed rewindProtected=$rewindKept rewindHits=$rewindHits " +
+                    "storedBytes=$storedBytes usefulBytes=$usefulBytes reusedBytes=$reusedBytes"
             }
         }
         // Skip known duplicates and oversized ranges before issuing a picker
@@ -623,7 +709,7 @@ internal class FiniteArchiveMetadataReuse(
                 val estimate=key.length.coerceAtLeast(1L)
                 val now=nowMs()
                 val reclaimable=fragments.entries.filter { (old,entry) ->
-                    entry.warmReceipt==null && entry.undoUntil<=now &&
+                    !entry.reserved(now) &&
                         (network==null || entry.networkScope==network) &&
                         (!protectedProgramme(old,entry,cursor(now)) &&
                             (entry.optional || pickerVictim(old,entry,key,network,now)))
@@ -641,7 +727,11 @@ internal class FiniteArchiveMetadataReuse(
                 if (epoch!=generation || !mediaAllowed) return false
                 if (!replaySnapshots || lastDemandBudget<=0 || estimate<=0) return true
                 prune()
-                val fits=estimate<=lastDemandBudget-fragmentBytes && fragments.size<entryLimit(lastDemandBudget)
+                // A recent promoted read already had to bypass the cache.
+                // Do not let a stale higher tier immediately authorize another
+                // speculative group. Demand and committed seeks skip this gate.
+                val fits=distantBypassAt?.let { nowMs()-it in 0L..2_000L }!=true &&
+                    estimate<=lastDemandBudget-fragmentBytes && fragments.size<entryLimit(lastDemandBudget)
                 if (!fits) {
                     deferredGroups++
                     fullDeferrals++
@@ -653,8 +743,9 @@ internal class FiniteArchiveMetadataReuse(
         fun fragmentTicket():Long?=owner.fragmentTicket(epoch)
         fun fragment(key:FragmentKey,budget:Long=2*BASE_FRAGMENT_BYTES,networkScope:Any?=null):ByteArray?=
             fragmentHit(key,budget,networkScope)?.bytes
-        fun fragmentHit(key:FragmentKey,budget:Long,networkScope:Any?,optional:Boolean=false):FragmentHit?=
-            owner.fragment(epoch,key,budget,expectedReceipt,networkScope,optional)
+        fun fragmentHit(key:FragmentKey,budget:Long,networkScope:Any?,optional:Boolean=false,
+                        rewindFromUs:Long?=null):FragmentHit?=
+            owner.fragment(epoch,key,budget,expectedReceipt,networkScope,optional,rewindFromUs)
         fun rememberFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?=fragmentTicket())=
             owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket)
         fun rememberReplayFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long,
@@ -706,6 +797,20 @@ internal class FiniteArchiveMetadataReuse(
             validated!=null,playlists.keys,inits.keys,candidate=false,prunedAt=prunedAt)
         return validated
     }
+    // An evicted master orphans every variant keyed by its exact parse.
+    // On a wide edit, give those small active roots priority over sidecars
+    // before publishing the new graph. Touch the same index in both modes,
+    // without claiming a cache hit, consuming a receipt or extending expiry.
+    @Synchronized private fun prioritizeMasters(epoch:Long, uris:Set<String>, network:Any?) {
+        if (!replaySnapshots || epoch != generation || network == null || playlists.isEmpty()) return
+        val at = prune()
+        val roots = playlists.entries.mapNotNull { (key,entry) ->
+            key.takeIf { key.master == null && key.verifiedBody == null && key.uri in uris &&
+                entry.value is HlsMultivariantPlaylist && entry.rawScope == network && entry.expires > at }
+        }
+        for (key in roots) selectIndexed(1,key,network,true,true,at) { playlists[key] }
+    }
+
     private fun playlist(epoch:Long,key:PlaylistKey,speculative:Boolean):HlsPlaylist?=
         playlistHit(epoch,key,speculative,null,false,null,includeRaw=false)?.value
     @Synchronized private fun verifiedParse(epoch:Long,key:PlaylistKey,bytes:ByteArray,network:Any):HlsPlaylist? {
@@ -834,11 +939,17 @@ internal class FiniteArchiveMetadataReuse(
             room-=entry.bytes.size
             lanes+=i
         }
-        if (prioritize) lanes.forEach { fragments[keys[it]] }
+        if (prioritize) lanes.forEach { lane ->
+            fragments[keys[lane]]?.let { entry ->
+                // The other workers may promote or download a large source
+                // before this one opens. Reserve only exact validated lanes.
+                entry.cameraUntil=minOf(now+2_500L,entry.expires)
+            }
+        }
         return lanes
     }
 
-    @Synchronized private fun fragment(epoch:Long,key:FragmentKey,budget:Long,expected:WarmReceipt?,networkScope:Any?,optional:Boolean):FragmentHit?{
+    @Synchronized private fun fragment(epoch:Long,key:FragmentKey,budget:Long,expected:WarmReceipt?,networkScope:Any?,optional:Boolean,rewindFromUs:Long?):FragmentHit?{
         if (epoch != generation) {
             count(Lookup.STALE_SCOPE)
             return null
@@ -882,7 +993,7 @@ internal class FiniteArchiveMetadataReuse(
                     "optional=$optional cap=$cap programme=${entry?.programme}")
         }
         if (entry != null && !optional && entry.programme) {
-            val now = cursor(nowMs())
+            val now = rewindFromUs ?: cursor(nowMs())
             if (now != null && key.startUs < now - key.durationUs && protectedProgramme(key,entry,now)) rewindHits++
         }
         if(entry?.warmReceipt != null){
@@ -891,7 +1002,7 @@ internal class FiniteArchiveMetadataReuse(
             fragmentBytes-=entry.bytes.size
             accountFragments()
             entry.warmReceipt.consumedFragment()
-            return FragmentHit(entry.bytes,entry.warmReceipt.id,epoch)
+            return FragmentHit(entry.bytes,entry.warmReceipt.id,epoch,entry.usage)
         }
         // A lookahead read of another lookahead must not pin it as
         // foreground data once its group is behind the live playhead.
@@ -904,7 +1015,7 @@ internal class FiniteArchiveMetadataReuse(
             promotedCount++
             entry.optional=false
         }
-        return entry?.let { FragmentHit(it.bytes.copyOf(),null,epoch) }
+        return entry?.let { FragmentHit(it.bytes.copyOf(),null,epoch,it.usage) }
     }
     @Synchronized private fun trimFragments(epoch:Long){
         if(epoch==generation)clearFragmentsLocked()
@@ -913,8 +1024,8 @@ internal class FiniteArchiveMetadataReuse(
         val iterator=fragments.entries.iterator()
         while ((fragmentBytes > room || fragments.size >= slots) && iterator.hasNext()) {
             val (key,entry)=iterator.next()
-            if (key==keep || !entry.optional || entry.warmReceipt!=null || entry.undoUntil>nowMs() ||
-                protectedProgramme(key,entry,cursor(nowMs()))) continue
+            if (key==keep || !entry.optional || entry.reserved(nowMs()) ||
+                protectedProgramme(key,entry,retentionCursor(nowMs()))) continue
             removed(key,"OPTIONAL_EVICTED")
             fragmentBytes-=entry.bytes.size
             iterator.remove()
@@ -934,17 +1045,17 @@ internal class FiniteArchiveMetadataReuse(
     // Drop the undo preference before exceeding a hard byte or entry cap.
     private fun evictDemand(room:Long, slots:Int, keep:FragmentKey) {
         val now=nowMs()
-        val at=cursor(now)
+        val at=retentionCursor(now)
         // First discard inputs behind a ten second rewind. Then recycle
         // duplicate, already downloaded future segments before near samples.
         // If even the near set cannot fit, enforce the original hard limits.
-        for (pass in (if (at!=null) -3 else 0)..2) {
+        for (pass in (if (at!=null) -3 else 0)..3) {
             if (fragmentBytes<=room && fragments.size<slots) return
             val it=fragments.entries.iterator()
             while ((fragmentBytes>room || fragments.size>=slots) && it.hasNext()) {
                 val (key,entry)=it.next()
-                if ((pass<2 && key==keep) || (pass<=0 && entry.undoUntil>now) ||
-                    (pass<=0 && protectedProgramme(key,entry,at))) continue
+                if ((pass<3 && key==keep) || (pass<=0 && entry.reserved(now)) ||
+                    (pass<=1 && protectedProgramme(key,entry,at))) continue
                 if (pass<0) {
                     if (entry.warmReceipt!=null || at==null || key.durationUs<=0) continue
                     val delta=key.startUs-at
@@ -989,7 +1100,7 @@ internal class FiniteArchiveMetadataReuse(
             if (warmReceipt != null && (fragmentBytes+bytes.size>cap || fragments.size>=slots)) {
                 val now=nowMs()
                 val victims=fragments.entries.filter { (old,entry) ->
-                    entry.undoUntil<=now && entry.warmReceipt==null && entry.networkScope==networkScope &&
+                    !entry.reserved(now) && entry.networkScope==networkScope &&
                         (!protectedProgramme(old,entry,cursor(now)) &&
                             (entry.optional || pickerVictim(old,entry,key,networkScope,now)))
                 }.sortedByDescending { it.key.startUs }.map { it.key to it.value.bytes.size }
@@ -1016,7 +1127,7 @@ internal class FiniteArchiveMetadataReuse(
                 val it=fragments.entries.iterator()
                 while(it.hasNext() && (fragmentBytes+bytes.size>cap || fragments.size>=slots)){
                     val (old,value)=it.next()
-                    if(value.warmReceipt!=null || value.undoUntil>nowMs() || value.networkScope!=networkScope ||
+                    if(value.reserved(nowMs()) || value.networkScope!=networkScope ||
                         old.startUs>positionUs || old.durationUs>positionUs-old.startUs)continue
                     // Do not let a played foreground response occupy the entire
                     // rolling window. Keep ten seconds for rewind, and only age
@@ -1034,7 +1145,7 @@ internal class FiniteArchiveMetadataReuse(
                 }
                 if (key.startUs >= positionUs && (fragmentBytes+bytes.size>cap || fragments.size>=slots)) {
                     val distant = fragments.entries.filter { (old, value) ->
-                        value.optional && value.undoUntil<=nowMs() && value.warmReceipt == null && value.networkScope == networkScope &&
+                        value.optional && !value.reserved(nowMs()) && value.networkScope == networkScope &&
                             !protectedProgramme(old,value,positionUs) &&
                             old.discontinuity == key.discontinuity && old.startUs > key.startUs
                     }.sortedByDescending { it.key.startUs }
@@ -1063,13 +1174,13 @@ internal class FiniteArchiveMetadataReuse(
         // copy. It already went to Media3. Never displace the playhead or
         // rewind window just to hold that copy, even on the demand lane.
         val now = nowMs()
-        val at = cursor(now)
+        val at = retentionCursor(now)
         if (replaySnapshots && networkScope!=null && warmReceipt==null && !optional &&
             at!=null && key.durationUs>0 && key.startUs-at>=key.durationUs &&
             (fragmentBytes+bytes.size>cap || fragments.size>=slots) &&
             (programme || fragments.values.any { it.programme })) {
             fun reclaimable(old: FragmentKey, value: FragmentEntry) =
-                value.warmReceipt==null && value.undoUntil<=now && !protectedProgramme(old,value,at) &&
+                !value.reserved(now) && !protectedProgramme(old,value,at) &&
                     (old.startUs>key.startUs || old.startUs-at <= -10_000_000L-old.durationUs)
             var free=cap-fragmentBytes
             var freeSlots=slots-fragments.size
@@ -1082,6 +1193,7 @@ internal class FiniteArchiveMetadataReuse(
             if (free<bytes.size || freeSlots<1) {
                 rewindKept++
                 capacityMissMs=nowMs()
+                distantBypassAt=now
                 removed(key,"DISTANT_BYPASS")
                 return reject("DISTANT_BYPASS")
             }
@@ -1113,7 +1225,9 @@ internal class FiniteArchiveMetadataReuse(
             warmReceipt != null -> 4_000L
             replaySnapshots && networkScope != null -> PLAYBACK_WINDOW_MS
             else -> MAX_TTL
-        }),warmReceipt,networkScope,optional,programme=programme || replaced?.programme == true)
+        }),warmReceipt,networkScope,optional,programme=programme || replaced?.programme == true,
+            usage=FragmentUsage(mediaEpoch,bytes.size))
+        storedBytes+=bytes.size
         if (app.grandvisor.DiagnosticLogs.recording) {
             val trace=cacheTrace(key)
             trace.reason=null

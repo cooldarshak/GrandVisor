@@ -52,6 +52,7 @@ internal class ArchiveMeasuredLoadControl(
     private var reportedOverflow = "NONE"
     private var reportedTarget = -1L
     private val evidenceThrottle = ArchiveLoadEvidenceThrottle()
+    private var cameraHold = false
 
     /** Bounded decision samples for the actual Media3 loading path. No new
      * hold, pause rule, allocator cap, sample eviction or delegate override. */
@@ -96,6 +97,21 @@ internal class ArchiveMeasuredLoadControl(
             !rebufferRecently && parameters.targetLiveOffsetUs == C.TIME_UNSET)
             policy.target(now, parameters.playbackSpeed) else null
         val bytes = allocatedBytes()
+        // Use LoadControl so the playback loop checks again without relying
+        // on a loader callback. Clearing a ChunkHolder here could strand a
+        // non-loading period. Keep reevaluation and all current reads running.
+        val defer = normal && archive && parameters.playWhenReady && !parameters.rebuffering &&
+            !rebufferRecently && parameters.targetLiveOffsetUs == C.TIME_UNSET &&
+            policy.deferDistantLoad(now, parameters.bufferedDurationUs, parameters.playbackSpeed)
+        if (cameraHold != defer) {
+            cameraHold = defer
+            if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
+                "CAMERA_DISTANT_LOAD_HOLD enabled=$defer bufferedUs=${parameters.bufferedDurationUs}")
+        }
+        if (defer) {
+            observeDecision(now, parameters, archive, normal, false, bytes, target)
+            return false
+        }
         // One scalar transition log, not a per-call history. Mandatory time
         // coverage, unqualified delivery and in-flight loads may exceed the
         // soft threshold. Never interpret it as a hard allocator cap.

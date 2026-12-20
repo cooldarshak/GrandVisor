@@ -41,7 +41,23 @@ internal class ArchiveCameraReadAhead {
         if (!deferredThisRender) {
             deferredThisRender = true
             deferredRenders++
+            CameraPacing.recordDeferral()
         }
         return true
     }
+}
+
+/** Off in normal playback. Only the matched benchmark arm opts in. */
+internal object CameraPacing {
+    @Volatile var enabled = false
+    private val paced = java.util.concurrent.atomic.AtomicLong()
+    val pacedRenders: Long get() = paced.get()
+    fun recordDeferral() { paced.incrementAndGet() }
+}
+
+/** A recent audio starvation event revokes optional editing work, never demand or playback. */
+internal class ProgrammeRecovery {
+    @Volatile private var untilMs = 0L
+    fun underrun(nowMs: Long) { untilMs = nowMs + 2500L }
+    fun active(nowMs: Long) = nowMs < untilMs
 }

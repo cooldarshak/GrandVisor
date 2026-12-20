@@ -53,25 +53,37 @@ jobs:
           export GRANDVISOR_HEVC_FIXTURE_DIR="$GITHUB_WORKSPACE/tools/fixtures/a401"
           export GRANDVISOR_HEVC_TILE_FIXTURE_DIR="$GRANDVISOR_HEVC_FIXTURE_DIR"
           ./gradlew --no-daemon :app:testDebugUnitTest \
+            --tests '*ArchiveMetadataFlightsTest' --tests '*ArchiveSourceRetentionTest' --tests '*CodecOutputOwnershipTest' \
+            --tests '*ArchiveMeasuredLoadControlMedia3Test' --tests '*A401*Test' --tests '*RemoteFocusTest' \
+            --tests '*TowerAccessibilitySummaryTest' --tests '*TowerSampleVisualTest' \
             --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' --tests '*ArchiveFetchOrderTest' \
             --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
-            --tests '*PlaybackTimingWorkCoordinatorTest' --tests '*F1HlsFeedCaptureTest.build23*' \
-            --tests '*F1HlsFeedCaptureTest.stagedParent*' --tests '*F1HlsFeedCaptureTest.build26*' \
+            --tests '*PlaybackTimingWorkCoordinatorTest' \
             --tests '*ArchiveFragmentFlightsTest' --tests '*PickerWarmSelectionPolicyTest' \
             --tests '*FiniteArchiveMetadataReuseTest' --tests '*PlanA4*' \
             --tests '*OriginRecoveryGateTest' --tests '*OriginRecoveryDataSourceTest' \
             --tests '*SelectionPresentationTraceTest' --tests '*PlanA22ContinuityEvidenceTest' \
             --tests '*DiagnosticAppendQueueTest' --tests '*SceneCodecTimestampCorrelationTest' \
             --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
-            --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest' --tests '*CodecReleaseTimingTest' \
-            --tests '*F1HlsFeedCaptureTest.providerParentKeepsOriginalPayloadAndSwitchesToGridAtFirstQueuedIdr' \
-            --tests '*F1HlsFeedCaptureTest.interruptedAdaptiveClaimRetiresQueuedAndOpenMedia3Readers' \
-            --tests '*F1HlsFeedCaptureTest.multipleCameraChangesKeepOneMedia3QueueAcrossExpansionAndShrink' \
-            --tests '*F1HlsFeedCaptureTest.committedCameraChangesReplaceQueuedSamplesAtActualArchiveSizes'
+            --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest' --tests '*CodecReleaseTimingTest' --tests '*F1HlsFeedCaptureTest'
           python3 - <<'PYTEST'
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "eightFeedLocalManual1080UsesAuthorizedFittingRungWithoutFetchingImpossibleVariant",
+              "wideEditRetainsExactMasterWithoutExtendingExpiryOrClaimingAHit",
+              "onlyRungForIncumbentCanLoadDuringIncomingMasterWithoutRepeatingInit",
+              "build27ProtectsAudioDuringTrace15AndNeverHoldsAStaleClock",
+              "eightInstalledWindowsCanReturnTogetherWithoutRenewingTheirBudget",
+              "batchExchangesRetainOrderAndCannotInventCameraSlots",
+              "audioRecoveryOverridesSpeculationAndProductionPacingIsOff",
+              "cameraHoldStopsOnlyDistantWorkAndReleasesBeforeClaimOrExpiry",
+              "treatmentOrderDoesNotChangeComparisonAndUnmatchedInputsHaveNoEffectEstimate",
+              "recordedRewindTargetsSurviveClockSampleGapAndCommitOnDemand",
+              "build27TraceNineReusesFinitePrerequisitesAtTwentyPointTwoSecondsOnlyUntilOriginalDeadline",
+              "onlyOverlappingEquivalentReadsCanObtainAnIndependentBody",
+              "retiringAacOrVideoOwnerFencesAllCallbacksBeforeCodecRelease",
+              "movingCarTimeDoesNotRepublishUnchangedMapButFlagsAndSeekDo",
               "sixteenMillisecondRemovalKeepsFirstAudioSampleAndChecksOneMorePcmWrite",
               "textureViewSwapsQualifyWithoutASecondBenchmarkProbeOrDisplayTimestamps",
               "groups450And14SurviveRecordedBodySizesAndTierReduction",

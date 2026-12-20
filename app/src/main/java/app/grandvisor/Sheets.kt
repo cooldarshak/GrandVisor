@@ -86,6 +86,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
@@ -117,7 +118,7 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker) {
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Choose feeds", style = UiType.title2)
-                Text("${app.pickedCount(picker)} of ${app.feedSelectionLimit} selected", style = UiType.caption)
+                PickerSelectionCount(app, picker)
             }
             GlyphButton(Icons.Rounded.Close, "Close camera picker", Modifier.focusRequester(firstAction),
                 onClick = app::closePicker)
@@ -170,60 +171,73 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker) {
             }
         }
 
-        val adds = picker.selected.size
-        val drops = picker.removing.size
-        val context = LocalContext.current
-        val unaccepted: (PlanA31PickerInput.Touch) -> Unit = remember(picker, context) {
-            { touch ->
-                if (DiagnosticLogs.recording) {
-                    DiagnosticLogs.append(context, "A31_PICKER_INPUT " + org.json.JSONObject()
-                        .put("result", if (touch.upUptimeMs == null) "TOUCH_CANCELLED" else "TOUCH_UP_WITHOUT_HANDLER")
-                        .put("contentId", picker.contentId)
-                        .put("touchDownUptimeMs", touch.downUptimeMs)
-                        .put("touchDownDispatchNs", touch.downDispatchNs)
-                        .put("touchUpUptimeMs", touch.upUptimeMs ?: org.json.JSONObject.NULL)
-                        .put("touchUpDispatchNs", touch.upDispatchNs ?: org.json.JSONObject.NULL))
-                }
+        PickerActions(app, picker)
+    }
+}
+
+// Observe selection in the counter and footer, leaving grid composition, row keys,
+// pointer input and D-pad focus independent of the overall selection count.
+@Composable
+private fun PickerSelectionCount(app: AppState, picker: FeedPicker) {
+    Text("${app.pickedCount(picker)} of ${app.feedSelectionLimit} selected", style = UiType.caption)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PickerActions(app: AppState, picker: FeedPicker) {
+    val adds = picker.selected.size
+    val drops = picker.removing.size
+    val context = LocalContext.current
+    val unaccepted: (PlanA31PickerInput.Touch) -> Unit = remember(picker, context) {
+        { touch ->
+            if (DiagnosticLogs.recording) {
+                DiagnosticLogs.append(context, "A31_PICKER_INPUT " + org.json.JSONObject()
+                    .put("result", if (touch.upUptimeMs == null) "TOUCH_CANCELLED" else "TOUCH_UP_WITHOUT_HANDLER")
+                    .put("contentId", picker.contentId)
+                    .put("touchDownUptimeMs", touch.downUptimeMs)
+                    .put("touchDownDispatchNs", touch.downDispatchNs)
+                    .put("touchUpUptimeMs", touch.upUptimeMs ?: org.json.JSONObject.NULL)
+                    .put("touchUpDispatchNs", touch.upDispatchNs ?: org.json.JSONObject.NULL))
             }
         }
-        if (picker.live && app.tiles.isEmpty()) {
-            FlowRow(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                val fromStart = remember(picker, unaccepted) { PlanA31PickerInput(unaccepted) }
-                val live = remember(picker, unaccepted) { PlanA31PickerInput(unaccepted) }
-                PrimaryButton("From the start", enabled = adds > 0,
-                    modifier = if (DiagnosticLogs.recording) fromStart.observe(Modifier) else Modifier) {
-                    app.watchPicked(fromStart = true, input = fromStart)
-                }
-                PrimaryButton("Watch live", enabled = adds > 0,
-                    modifier = if (DiagnosticLogs.recording) live.observe(Modifier) else Modifier) {
-                    app.watchPicked(input = live)
-                }
+    }
+    if (picker.live && app.tiles.isEmpty()) {
+        FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val fromStart = remember(picker, unaccepted) { PlanA31PickerInput(unaccepted) }
+            val live = remember(picker, unaccepted) { PlanA31PickerInput(unaccepted) }
+            PrimaryButton("From the start", enabled = adds > 0,
+                modifier = if (DiagnosticLogs.recording) fromStart.observe(Modifier) else Modifier) {
+                app.watchPicked(fromStart = true, input = fromStart)
             }
-        } else {
-            val tileTest = app.layoutMode == LayoutMode.TILE_TEST
-            val picked = app.pickedCount(picker)
-            val input = remember(picker, unaccepted) { PlanA31PickerInput(unaccepted) }
-            val applyModifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
-            PrimaryButton(
-                when {
-                    tileTest && picked == 2 -> "Test these 2 feeds"
-                    tileTest -> "Choose exactly 2 feeds ($picked/2)"
-                    adds == 0 && drops == 0 -> "Pick a feed"
-                    app.tiles.isEmpty() -> if (adds == 1) "Watch 1 feed" else "Watch $adds feeds"
-                    drops == 0 -> if (adds == 1) "Add 1 feed" else "Add $adds feeds"
-                    adds == 0 -> if (drops == 1) "Remove 1 feed" else "Remove $drops feeds"
-                    else -> "Update feeds"
-                },
-                modifier = if (DiagnosticLogs.recording) input.observe(applyModifier) else applyModifier,
-                enabled = if (tileTest) channels != null && picked == 2 else adds > 0 || drops > 0,
-                selection = true,
-                onClick = { app.watchPicked(input = input) },
-            )
+            PrimaryButton("Watch live", enabled = adds > 0,
+                modifier = if (DiagnosticLogs.recording) live.observe(Modifier) else Modifier) {
+                app.watchPicked(input = live)
+            }
         }
+    } else {
+        val tileTest = app.layoutMode == LayoutMode.TILE_TEST
+        val picked = app.pickedCount(picker)
+        val input = remember(picker, unaccepted) { PlanA31PickerInput(unaccepted) }
+        val applyModifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
+        PrimaryButton(
+            when {
+                tileTest && picked == 2 -> "Test these 2 feeds"
+                tileTest -> "Choose exactly 2 feeds ($picked/2)"
+                adds == 0 && drops == 0 -> "Pick a feed"
+                app.tiles.isEmpty() -> if (adds == 1) "Watch 1 feed" else "Watch $adds feeds"
+                drops == 0 -> if (adds == 1) "Add 1 feed" else "Add $adds feeds"
+                adds == 0 -> if (drops == 1) "Remove 1 feed" else "Remove $drops feeds"
+                else -> "Update feeds"
+            },
+            modifier = if (DiagnosticLogs.recording) input.observe(applyModifier) else applyModifier,
+            enabled = if (tileTest) picker.channels != null && picked == 2 else adds > 0 || drops > 0,
+            selection = true,
+            onClick = { app.watchPicked(input = input) },
+        )
     }
 }
 
@@ -236,17 +250,20 @@ private fun PickCard(app: AppState, picker: FeedPicker, channel: Channel, modifi
     val dropping by remember(picker,channel) { derivedStateOf { channel in picker.removing } }
     val selected by remember(picker,channel) { derivedStateOf { channel in picker.selected } }
     val picked = selected || (playing && !dropping)
-    val (name, detail) = describe(channel)
-    val label = if (channel.racingNumber != null) channel.tla?.takeIf(String::isNotBlank)
-        ?: channel.racingNumber.toString()
-    else when (name) {
-        "International" -> "INT"
-        "Driver tracker" -> "Map"
-        else -> name
+    val (label, description) = remember(channel) {
+        val (name, detail) = describe(channel)
+        val label = if (channel.racingNumber != null) channel.tla?.takeIf(String::isNotBlank)
+            ?: channel.racingNumber.toString()
+        else when (name) {
+            "International" -> "INT"
+            "Driver tracker" -> "Map"
+            else -> name
+        }
+        val description = if (channel.racingNumber != null)
+            listOfNotNull(label, channel.driverName ?: channel.title, "Car ${channel.racingNumber}").distinct().joinToString(", ")
+        else listOfNotNull(name, detail).joinToString(", ")
+        label to description
     }
-    val description = if (channel.racingNumber != null)
-        listOfNotNull(label, channel.driverName ?: channel.title, "Car ${channel.racingNumber}").distinct().joinToString(", ")
-    else listOfNotNull(name, detail).joinToString(", ")
     val reducedMotion = LocalReduceMotion.current
     val background by animateColorAsState(
         if (picked) UiInk.selectedSurface else UiInk.surfaceHigh,
@@ -262,6 +279,7 @@ private fun PickCard(app: AppState, picker: FeedPicker, channel: Channel, modifi
                 if (dropping) stateDescription = "Will remove"
                 else if (playing) stateDescription = "Playing"
             }
+            .onFocusChanged { app.pickerFocusIntent(picker, channel, it.isFocused) }
             .pressable(scaleTo = 1f, selection = true,
                 onPressIntent = { app.pickerPressIntent(picker, channel, it) }) { app.togglePick(channel) }
             .clip(shape)

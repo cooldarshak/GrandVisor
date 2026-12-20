@@ -83,6 +83,35 @@ class ArchiveCameraChangeTest {
         }
     }
 
+    @Test fun singleIncomingFeedUsesMeasuredTransferWithoutChargingThreeCacheHits() {
+        assertEquals(532L,ArchiveCameraChange.forecastMs(4,3,1,432))
+        assertEquals(1300L,ArchiveCameraChange.forecastMs(4,3,1,0))
+        assertEquals(1300L,ArchiveCameraChange.forecastMs(4,2,2,432))
+        val clock = ArchiveStartupClock(50_000L,2f,true,true,programmeBufferMs=8_000L)
+        assertEquals(2,ArchiveCameraChange.cameraReadLimit(4,clock,0,0,4))
+        assertEquals(1,ArchiveCameraChange.cameraReadLimit(4,clock,1,0,4))
+        assertEquals(1,ArchiveCameraChange.cameraReadLimit(4,clock.copy(advancing=false),0,0,4))
+    }
+
+    @Test fun aQueuedStartIsUsefulOnlyInsideTheParentAndBeyondTheReadFence() {
+        val parent = group(6)
+        val first = parent.startUs + 1_920_000L
+        val second = first + 1_920_000L
+        val queue = listOf(parent.startUs,second,parent.endUs,first)
+        assertEquals(second,ArchiveCameraChange.lastUsableCut(parent,queue,first))
+        assertNull(ArchiveCameraChange.lastUsableCut(parent,queue,second-60_000L))
+        assertNull(ArchiveCameraChange.lastUsableCut(parent.copy(startUs=second),queue,-1L))
+    }
+
+    @Test fun optionalProofOverlapNeverBorrowsIncumbentAudioCapacity() {
+        val clock = ArchiveStartupClock(50_000L,2f,true,true,programmeBufferMs=9_000L)
+        assertTrue(ArchiveCameraChange.canWarmDuringProof(clock,500,0))
+        assertFalse(ArchiveCameraChange.canWarmDuringProof(clock,501,0))
+        assertFalse(ArchiveCameraChange.canWarmDuringProof(clock,500,1))
+        assertFalse(ArchiveCameraChange.canWarmDuringProof(clock.copy(programmeBufferMs=null),0,0))
+        assertFalse(ArchiveCameraChange.canWarmDuringProof(clock.copy(advancing=false),0,0))
+    }
+
     @Test fun group259ReclaimsCapacityAsProgrammeReadsFinish() {
         val clock=ArchiveStartupClock(1491947L,1f,true,true,programmeBufferMs=22932L)
         assertEquals(1,ArchiveCameraChange.cameraReadLimit(8,clock,0,4))

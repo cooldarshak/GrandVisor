@@ -40,13 +40,21 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     private var preparedBeforeApply:Boolean?=null
     private var preparedFragments:Int?=null
     private var promotedWarm:Boolean?=null
-    @Synchronized fun pickerPrepared(value:Boolean, count:Int?=null, promoted:Boolean=value) {
+    private var pickerParents:Pair<Int,Int>?=null
+    @Synchronized fun pickerPrepared(value:Boolean, count:Int?=null, promoted:Boolean=value, resident:Pair<Int,Int>?=null) {
+        pickerParents=resident
         promotedWarm=promoted
         preparedBeforeApply=value
         preparedFragments=count
     }
     private var atIntent: JSONObject? = null
     private var retention: JSONObject? = null
+    private var projection: JSONObject? = null
+
+    @Synchronized fun projectionCommitted(generation:Long,restored:Int,visible:Int) {
+        projection=JSONObject().put("generation",generation).put("restored",restored)
+            .put("visible",visible).put("atMs",elapsedMs())
+    }
 
     // Installed pictures and authorization to use them are separate facts.
     // Never infer a warm hit from how quickly a later handoff completed.
@@ -105,6 +113,13 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         }
     }
 
+    fun metadataJoined(role: Role, waitMs: Long) {
+        val end = elapsedMs()
+        add(reads,64,JSONObject().put("role",role.name).put("source","JOINED")
+            .put("waitMs",waitMs).put("beginMs",(end - waitMs).coerceAtLeast(0.0))
+            .put("endMs",end).put("completed",true))
+    }
+
     fun metadataHit(role: Role) {
         add(reads,64,JSONObject().put("role",role.name).put("source","CACHE")
             .put("endMs",elapsedMs()).put("completed",true))
@@ -148,7 +163,8 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     @Synchronized fun snapshot() = JSONObject()
         .put("scope","FROM_INTENT_MS_PARALLEL_READS_CLIENT_OBSERVED")
         .put("abandonedParents",JSONArray(moved)).put("forecasts",JSONArray(estimates)).put("missedCuts",JSONArray(missed))
-        .put("projectionDeclines",JSONArray(projectionDeclines))
+        .put("projectionDeclines",JSONArray(projectionDeclines)).put("projectionCommit",projection)
+        .put("pickerPlaylistsBeforeApply",pickerParents?.first).put("pickerInitsBeforeApply",pickerParents?.second)
         .put("pickerPromoted",promotedWarm).put("pickerFragmentsStoredBeforeApply",preparedFragments)
         .put("pickerFragmentBeforeApply",preparedBeforeApply).put("atIntent",atIntent).put("retention",retention)
         .put("reads",JSONArray(reads)).put("groups",JSONArray(groups)).put("arms",JSONArray(arms))

@@ -173,8 +173,11 @@ internal class CmafHttpReader(private val factory: DataSource.Factory) {
                 }
                 // Separate from HTTP freshness. Only validated finite clear playback
                 // may consume this local deadline. Never extend it on a cache hit.
+                // Two consecutive edits can straddle 20 s. Keep parsed
+                // replay metadata up to the metadata ceiling without widening
+                // the picker media window or explicit server lifetimes.
                 val snapshot = if (outcome == ArchiveResponseFreshness.Outcome.MISSING_LIFETIME)
-                    freshnessStart + 20_000L else 0L
+                    freshnessStart + (if (validateClearFraming) 20_000L else FiniteArchiveMetadataReuse.MAX_TTL) else 0L
                 return Response(finalUri ?: uri, bytes, copied, remaining, charge, expiry, outcome, snapshot,
                     if (snapshot > 0L) freshnessStart + FiniteArchiveMetadataReuse.PLAYBACK_WINDOW_MS else 0L)
                     .also { returned = bytes }

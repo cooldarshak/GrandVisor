@@ -52,11 +52,13 @@ internal object RetainedArchiveProjection {
     fun adaptiveRetention(
         nowMs: Long, priorDeadline: Long?, bufferedMs: Long, speed: Float, thermal: Int,
         sources: Int, visibleAfter: Int, hiddenIds: List<Int>, restoredIds: List<Int>,
-        verifiedPartialReveal: Boolean = false,
+        verifiedPartialReveal: Boolean = false, outgoingCount: Int = 0,
     ): Retention? {
         if (sources !in 2..8 || visibleAfter !in 1..sources || hiddenIds.size >= sources ||
             hiddenIds.isNotEmpty() && priorDeadline == null || hiddenIds.distinct().size != hiddenIds.size ||
             restoredIds.any { it !in hiddenIds } || restoredIds.distinct().size != restoredIds.size) return null
+        if (outgoingCount !in 0..(sources - hiddenIds.size) ||
+            outgoingCount > 0 && visibleAfter != sources - hiddenIds.size + restoredIds.size - outgoingCount) return null
         if (visibleAfter == sources) {
             if (restoredIds.isEmpty() || hiddenIds.size != restoredIds.size) return null
             return Retention(null)
@@ -67,7 +69,7 @@ internal object RetainedArchiveProjection {
         if (verifiedPartialReveal && restoredIds.isNotEmpty() && nowMs >= 0 &&
             priorDeadline != null && priorDeadline >= 0 && bufferedMs >= 0 &&
             speed in 0.25f..2f && thermal in 0..3 &&
-            visibleAfter == sources - hiddenIds.size + restoredIds.size) {
+            visibleAfter == sources - hiddenIds.size + restoredIds.size - outgoingCount) {
             val affordable = undoDeadline(nowMs, null, bufferedMs, speed, thermal, sources)
             return Retention(minOf(priorDeadline, affordable ?: nowMs))
         }
@@ -99,6 +101,27 @@ internal object RetainedArchiveProjection {
         if (visible.size + hidden.size != sourceCount || (visible + hidden).toSet().size != sourceCount ||
             incoming !in hidden) return null
         return visible.indexOf(outgoing).takeIf { it >= 0 }
+    }
+
+    // A short grace only while the picker is actually open. No renewal by
+    // focus changes or retirement retries, and never at the expense of audio.
+    fun holdForPicker(now: Long, installed: Long, deadline: Long, reserve: Long, recovering: Boolean): Boolean =
+        !recovering && now >= installed && now - installed < 500L && now - deadline < 500L &&
+            reserve >= 4_500L
+
+    /** Positions after removal of unpaired outgoing slots. Extra incoming
+     * cameras append. All source identities must be disjoint and installed. */
+    fun exchangeSlot(visible: List<Int>, hidden: List<Int>, outgoing: List<Int>, incoming: List<Int>,
+                     sourceCount: Int): List<Int>? {
+        if (sourceCount !in 2..8 || outgoing.isEmpty() || incoming.isEmpty() ||
+            outgoing.size >= visible.size || outgoing.distinct().size != outgoing.size ||
+            incoming.distinct().size != incoming.size || !visible.containsAll(outgoing) ||
+            !hidden.containsAll(incoming)) return null
+        val removals = outgoing.drop(incoming.size)
+        return outgoing.zip(incoming).map { (old, next) ->
+            val original = exchangeSlot(visible, hidden, old, next, sourceCount) ?: return null
+            original - removals.count { visible.indexOf(it) < original }
+        }
     }
 
     data class Feed(val tileId: Int, val label: String, val requestedHeight: Int, val actualHeight: Int?)

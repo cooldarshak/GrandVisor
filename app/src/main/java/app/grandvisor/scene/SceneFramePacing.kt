@@ -33,6 +33,8 @@ internal class SceneFramePacing {
         val callbackDelays: TimingBuckets.Snapshot,
         val glQueueDelays: TimingBuckets.Snapshot,
         val unavailableDraws: Long,
+        val timestampEpochTransitions: Long,
+        val crossEpochBacksteps: Long,
     )
 
     private var lastCallbackNs = 0L
@@ -51,6 +53,9 @@ internal class SceneFramePacing {
     private var maxLatchMs = 0L
     private var maxVsyncCallbackDelayMs = 0L
     private var lastSurfaceTimestampNs = 0L
+    private var lastTimestampEpoch = Long.MIN_VALUE
+    private var timestampEpochTransitions = 0L
+    private var crossEpochBacksteps = 0L
     private var surfaceTimestampRegressions = 0L
     private var maxTimestampBackstepNs = 0L
     private var noNewVideoDraws = 0L
@@ -72,7 +77,8 @@ internal class SceneFramePacing {
     @Synchronized fun onGlQueueProbe(delayNs: Long) { glQueueDelays.record(delayNs) }
 
     @Synchronized fun onTextureLatched(nowNs: Long, latchDurationNs: Long = 0L, surfaceTimestampNs: Long = 0L,
-                         eglBindNs: Long = 0L, callbackArrivalNs: Long = nowNs) {
+                         eglBindNs: Long = 0L, callbackArrivalNs: Long = nowNs,
+                         timestampEpoch: Long = 0L) {
         if (lastCallbackNs > 0 && callbackArrivalNs > lastCallbackNs) {
             callbackIntervals.record(callbackArrivalNs - lastCallbackNs)
             val gapMs = (callbackArrivalNs - lastCallbackNs) / 1_000_000L
@@ -86,6 +92,16 @@ internal class SceneFramePacing {
         eglBindDurations.record(eglBindNs)
         maxLatchMs = maxOf(maxLatchMs, latchMs)
         if (latchMs > 18L) slowLatches++
+        // A seek or codec reset permits a new PTS origin. Preserve interval
+        // statistics across camera edits and count epoch crossings separately.
+        if (surfaceTimestampNs > 0 && lastTimestampEpoch != timestampEpoch) {
+            if (lastSurfaceTimestampNs > 0) {
+                timestampEpochTransitions++
+                if (surfaceTimestampNs < lastSurfaceTimestampNs) crossEpochBacksteps++
+            }
+            lastSurfaceTimestampNs = 0
+            lastTimestampEpoch = timestampEpoch
+        }
         if (lastSurfaceTimestampNs > 0L && surfaceTimestampNs > 0L && surfaceTimestampNs < lastSurfaceTimestampNs) {
             surfaceTimestampRegressions++
             maxTimestampBackstepNs = maxOf(maxTimestampBackstepNs,lastSurfaceTimestampNs-surfaceTimestampNs)
@@ -138,13 +154,14 @@ internal class SceneFramePacing {
             eglBindDurations.snapshotAndReset(), latchDurations.snapshotAndReset(),
             glDrawDurations.snapshotAndReset(), eglSwapDurations.snapshotAndReset(),
             callbackDelays.snapshotAndReset(), glQueueDelays.snapshotAndReset(),
-            unavailableDraws)
+            unavailableDraws, timestampEpochTransitions, crossEpochBacksteps)
         // Retain timestamps so a boundary between windows does not hide a long stall.
         latched = 0; presented = 0; callbackGaps = 0; displayGaps = 0; slowSwaps = 0
         slowDraws = 0; slowLatches = 0
         noNewVideoDraws = 0
         pacingDeferrals = 0
         unavailableDraws = 0
+        timestampEpochTransitions = 0; crossEpochBacksteps = 0
         maxCallbackGapMs = 0; maxDisplayGapMs = 0; maxSwapMs = 0
         maxDrawMs = 0; maxLatchMs = 0; maxVsyncCallbackDelayMs = 0; surfaceTimestampRegressions = 0; maxTimestampBackstepNs = 0L
         return result
