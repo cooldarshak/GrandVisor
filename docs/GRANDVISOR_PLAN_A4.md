@@ -766,6 +766,21 @@ Goal is one Media3 player and one active video decoder even for Imola 2021. Repr
 * AppState currently chooses ARCHIVE_AVC_COMPATIBILITY for qualifying AVC-only offers. Investigate provider-composed output or a standards-compliant AVC composition feasibility test on clear fixtures. Require independent decode, pixel, timestamp, quality, power and hardware compatibility proof. Arbitrary independent AVC streams cannot simply be concatenated into one decodable picture.
 * Measure actual simultaneous players and decoder instances through start, add, remove, seek and teardown, including hidden or software decoding. Test sustained two- and four-feed motion, synchronization, commentary, subtitles and quality. If no safe single-decoder path exists, retain working compatibility, disclose the exact reason and leave this goal open. No DRM bypass, silent feature loss or unmeasured transcoding.
 
+### Legacy AVC evidence after 24f3199
+
+The December 16 Imola log for content 1000003917 shows ACN_1005 followed by ACN_1006 on International. The fallback reported one HLS URL. The selected video on channel 1025 was `avc1.4D402A`, 1920 × 1080 at 50 fps. This identifies one selected Main Profile stream. The log supplies neither a complete rendition inventory nor the slice and motion data for all cameras.
+
+The local replay selector now inherits the parent channel and licence for named offers, invalidates a previous AVC decision when the alternative list changes, and checks the second authorized alternative when the first has an unsupported ladder. A transport failure cannot trigger another alternative. None of these changes can create a missing rendition.
+
+Run `python3 scripts/a4_avc_slices.py` with FFmpeg, x264 and ffprobe. The experiment builds one taller AVC picture from equal-width slices, changes the first macroblock address, and restores byte alignment for CABAC. Input decodes serve only as pixel references. The combined stream is decoded once. The generated sources are 128 × 96, uncropped, with matching headers and deblocking disabled.
+
+| Synthetic input | Observation |
+|---|---|
+| Baseline at 25 fps and Main at 50 fps, all IDR, two and four cameras each | All 100 output pictures across four runs matched every plane. Frame dimensions and synthetic presentation times matched. No re-encoding. |
+| Baseline with inter-picture prediction, two cameras | Frame one matched. Later output differed by 189 bytes on the local encoder and decoder. The exact count can vary. The IDR-only experiment rejects this input. |
+
+Prediction can refer beyond the old edge of a camera into the neighbouring band. Real inputs can also have cropped macroblock rows, different reference histories, and filtering across slice boundaries. The positive fixtures prove only a restricted bitstream transformation. They do not qualify an Android decoder, a provider timeline, or an Imola stream. Keep the experiment offline. The single-decoder goal remains open on independent AVC until a compatible provider offer or a verified general composition path exists.
+
 ## A4-05 · Finish the agreed Rust migration
 
 Use app/src/main/assets/plan-a31-ownership.json and the existing source, packaging and runtime verifiers. Inventory every eligible ordinary caller, benchmark override, fallback, JNI export, compiled call site and ABI. Assign one authoritative decision and one platform effect per operation. The latest sample had 53 reference records each for selection begin/accept/cancel, 20 control and 73 seek. Establish whether each was a control, ineligible fallback or an outstanding migration. Map pose, rank and metadata consumption do not prove session ownership.

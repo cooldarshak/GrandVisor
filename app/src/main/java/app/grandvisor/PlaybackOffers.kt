@@ -43,7 +43,7 @@ internal object PlaybackOffers {
                 .ifEmpty { node.optJSONObject("metadata")?.optString("channel_id").orEmpty() }
                 .takeIf { it.isNotEmpty() }
         val owner = channelKey(channel)
-        fun visit(node: JSONObject, path: String, inheritedType: String, inheritedLicense: String?, depth: Int) {
+        fun visit(node: JSONObject, path: String, inheritedType: String, inheritedLicense: String?, depth: Int, named: Boolean = false) {
             if (depth > 4) return
             if (depth > 0 && channelKey(node)?.let { it != owner } == true) return
             val type = node.optString("streamType").takeUnless { it.isBlank() || it == "null" } ?: inheritedType
@@ -54,15 +54,17 @@ internal object PlaybackOffers {
                 val url = node.optString(key).takeIf { node.opt(key) is String && it.startsWith("https://") }
                 if (url != null) offers += PlaybackOffer(url, type, license, "$path.$key")
             }
-            for (key in listOf("offers", "variants", "sources", "streams", "urls")) {
+            val containers = listOf("offers", "variants", "sources", "streams", "urls")
+            // Visit named entries only after validating their parent channel and
+            // inheriting its licence. Never treat metadata as a playback variant.
+            if (named) node.keys().forEach { name ->
+                if (name !in containers && name != "metadata") {
+                    node.optJSONObject(name)?.let { visit(it, "$path.variant", type, license, depth + 1) }
+                }
+            }
+            for (key in containers) {
                 when (val child = node.opt(key)) {
-                    is JSONObject -> {
-                        visit(child, "$path.$key", type, license, depth + 1)
-                        // Named variants, e.g. urls.dash.url, remain scoped to this feed.
-                        child.keys().forEach { name ->
-                            child.optJSONObject(name)?.let { visit(it, "$path.$key.variant", type, license, depth + 1) }
-                        }
-                    }
+                    is JSONObject -> visit(child, "$path.$key", type, license, depth + 1, named = true)
                     is JSONArray -> for (i in 0 until child.length()) {
                         child.optJSONObject(i)?.let { visit(it, "$path.$key[$i]", type, license, depth + 1) }
                     }

@@ -21,7 +21,10 @@ internal object ArchiveCompositionSourcePolicy {
      * cannot put an entire replay into the compatibility route. */
     fun matchesOrdinaryAvcOffer(sources: List<PlayInfo>, inspected: F1DashFeedCapture.Feed): Boolean =
         sources.all { it.licenseUrl == null && ManifestProtocol.fromUrl(it.url) == ManifestProtocol.HLS } &&
-            sources.any { it.profileLabel == inspected.label && it.url == inspected.manifestUrl }
+            sources.any { source ->
+                source.profileLabel == inspected.label && source.url == inspected.manifestUrl &&
+                    source.hlsAlternatives?.forSource(source, source.url).orEmpty() == inspected.alternativeManifestUrls
+            }
 
     // This is the isolated sample export gate only. Ordinary composition
     // still verifies actual init and sample protection independently.

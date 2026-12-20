@@ -1802,13 +1802,19 @@ seg.m4s
         val other = main.manifestUrl.replace("master", "alternate")
         val files = archiveSwitchInputs(4).toMutableMap()
         files[other] = files.getValue(main.manifestUrl)
+        val unsupported = main.manifestUrl.replace("master", "unsupported")
+        files[unsupported] = """#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=1280x720,CODECS="vp09.00.40.08"
+unsupported-video.m3u8
+""".toByteArray()
         val master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=1280x720,CODECS=\"avc1.640028,mp4a.40.2\"\nvideo.m3u8\n"
         files[main.manifestUrl] = master.toByteArray()
         val network = Network(files)
         val capture = F1HlsFeedCapture(network.factory)
         try {
-            val withAlternate = main.copy(alternativeManifestUrls = listOf(other))
+            val withAlternate = main.copy(alternativeManifestUrls = listOf(unsupported, other))
             capture.prepareVod(listOf(withAlternate,feeds(2).last()), 0, main.label, commentary="en").close()
+            assertEquals(1,network.requested.count { it == unsupported })
             assertEquals(1,network.requested.count { it == other })
             try {
                 capture.prepareVod(listOf(main), 0, main.label).close()

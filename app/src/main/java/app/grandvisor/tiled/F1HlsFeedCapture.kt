@@ -1688,7 +1688,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     val sibling = feed.copy(manifestUrl = url, alternativeManifestUrls = emptyList())
                     selected = loadOffers(sibling, requireMaster = true)
                     break
-                } catch (_: AvcOnlyHlsOffer) {
+                } catch (_: PermanentCaptureException) {
+                    // This master has no usable rendition. Other explicitly
+                    // supplied masters may still qualify. Never retry I/O here.
                     continue
                 } catch (e: java.io.InterruptedIOException) {
                     throw e
