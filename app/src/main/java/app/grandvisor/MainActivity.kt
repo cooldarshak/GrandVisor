@@ -56,6 +56,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.draw.clipToBounds
@@ -371,20 +373,23 @@ class MainActivity : FragmentActivity() {
  * 16:9, growing out of the tile's place on screen (the source rect), with auto-enter on swipe
  * home while watching.
  */
-fun pipParams(context: Context, tile: Tile?, autoEnter: Boolean, playing: Boolean): PictureInPictureParams =
+internal data class PipHint(val autoEnter: Boolean, val playing: Boolean, val bounds: IntRect?) {
+    enum class Update { IMMEDIATE, GEOMETRY, UNCHANGED }
+
+    fun updateFrom(prior: PipHint?): Update = when {
+        prior == null || prior.autoEnter != autoEnter || prior.playing != playing -> Update.IMMEDIATE
+        prior.bounds != bounds -> Update.GEOMETRY
+        else -> Update.UNCHANGED
+    }
+}
+
+private fun pipParams(hint: PipHint, actions: List<RemoteAction>): PictureInPictureParams =
     PictureInPictureParams.Builder()
         .setAspectRatio(Rational(16, 9))
-        .setActions(
-            listOf(
-                pipAction(context, R.drawable.ic_pip_back, "Back 10 seconds", PIP_BACK, 1),
-                if (playing) pipAction(context, R.drawable.ic_pip_pause, "Pause", PIP_PLAY, 2)
-                else pipAction(context, R.drawable.ic_pip_play, "Play", PIP_PLAY, 2),
-                pipAction(context, R.drawable.ic_pip_forward, "Forward 10 seconds", PIP_FORWARD, 3),
-            )
-        )
+        .setActions(actions)
         .apply {
-            tile?.let { setSourceRectHint(Rect(it.x.toInt(), it.y.toInt(), (it.x + it.w).toInt(), (it.y + it.h).toInt())) }
-            setAutoEnterEnabled(autoEnter)
+            hint.bounds?.let { setSourceRectHint(Rect(it.left, it.top, it.right, it.bottom)) }
+            setAutoEnterEnabled(hint.autoEnter)
             setSeamlessResizeEnabled(false)
         }
         .build()
@@ -400,14 +405,39 @@ private fun pipAction(context: Context, icon: Int, title: String, action: String
     PendingIntent.getBroadcast(context, code, Intent(action).setPackage(context.packageName), PendingIntent.FLAG_IMMUTABLE),
 )
 
-/** Keeps the pop-out settings in step with what's on screen. */
+/** Do not register three new PendingIntents on each camera edit or drag. The
+ * actions belong to this Activity configuration and never outlive its scope. */
 @Composable
 private fun PipSetup(app: AppState) {
     val activity = androidx.activity.compose.LocalActivity.current ?: return
-    val tile = app.pipTile()
-    // Rounded so a drag doesn't send an update every frame.
-    LaunchedEffect(app.canPip, app.playing, tile?.id, tile?.x?.div(40)?.toInt(), tile?.y?.div(40)?.toInt(), tile?.w?.div(40)?.toInt()) {
-        activity.setPictureInPictureParams(pipParams(activity, tile, app.canPip, app.playing))
+    LaunchedEffect(activity, app) {
+        val back = pipAction(activity, R.drawable.ic_pip_back, "Back 10 seconds", PIP_BACK, 1)
+        val forward = pipAction(activity, R.drawable.ic_pip_forward, "Forward 10 seconds", PIP_FORWARD, 3)
+        val playingActions by lazy(LazyThreadSafetyMode.NONE) {
+            listOf(back, pipAction(activity, R.drawable.ic_pip_pause, "Pause", PIP_PLAY, 2), forward)
+        }
+        val pausedActions by lazy(LazyThreadSafetyMode.NONE) {
+            listOf(back, pipAction(activity, R.drawable.ic_pip_play, "Play", PIP_PLAY, 2), forward)
+        }
+        var applied: PipHint? = null
+        snapshotFlow {
+            val enabled = app.canPip
+            val tile = if (enabled || app.inPip) app.pipTile() else null
+            PipHint(enabled, app.playing, tile?.let {
+                IntRect(it.x.toInt(), it.y.toInt(), (it.x + it.w).toInt(), (it.y + it.h).toInt())
+            })
+        }.collectLatest { hint ->
+            // Set auto-enter and play/pause immediately. Collapse geometry-only
+            // bursts to their final bounds, including height-only resizes.
+            when (hint.updateFrom(applied)) {
+                PipHint.Update.UNCHANGED -> return@collectLatest
+                PipHint.Update.GEOMETRY -> kotlinx.coroutines.delay(80L)
+                PipHint.Update.IMMEDIATE -> Unit
+            }
+            val actions = if (hint.playing) playingActions else pausedActions
+            activity.setPictureInPictureParams(pipParams(hint, actions))
+            applied = hint
+        }
     }
 }
 
@@ -424,7 +454,7 @@ private fun Root(app: AppState) {
     PipSetup(app)
     val watching = app.tiles.isNotEmpty() && !app.browsing
     val picker = if (app.inPip) null else app.picker
-    val inlinePicker = watching && picker != null && rememberInlinePicker(app, picker)
+    val inlinePicker = picker != null && rememberInlinePicker(app, picker, watching)
     val handlesBack = handlesRootBack(app.backStack.size, app.tiles.isNotEmpty(),
         app.picker != null, app.tileMenu != null, app.mapSheetOpen)
     BackHandler(enabled = app.auth == AuthState.CHECKING) { app.cancelLogin() }

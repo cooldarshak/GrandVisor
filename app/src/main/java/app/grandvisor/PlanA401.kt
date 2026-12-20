@@ -112,6 +112,8 @@ internal object PlanA401 {
         event.put("requestedMissingFromAtlas",intent?.opt("requestedMissingFromAtlas"))
             .put("incomingRelativeToUi",intent?.opt("incomingCount"))
             .put("installedCount",intent?.opt("installedCount"))
+            .put("projectionDeclines",timing?.optJSONArray("projectionDeclines"))
+            .put("projectionCommit",timing?.optJSONObject("projectionCommit"))
             .put("uiWindow",exact?.optJSONObject("uiWindow"))
             .put("prerequisiteReadPath",A401EditEvidence.prerequisitePath(timing))
         val outcome=exact?.optString("outcome")
@@ -189,7 +191,20 @@ internal object PlanA401 {
         val reused=retained && applied!=null && applied.optInt("restored",-1)==incoming &&
             applied.optInt("visible",-1)==labels.size && applied.optLong("generation",-1)>=0 &&
             applied.optLong("generation")==trace.optLong("firstMovingAtlasGeneration",-1)
-        if(retained)row.put("installedProjectionVerified",reused)
+        if(retained) {
+            row.put("installedProjectionVerified",reused)
+            val declines=timing?.optJSONArray("projectionDeclines")
+            val rejection=declines?.optJSONObject(declines.length()-1)
+            row.put("installedProjectionOutcome",when {
+                reused -> "PROJECTED"
+                rejection!=null -> rejection.optString("reason","DECLINED")
+                else -> "UNVERIFIED"
+            })
+            if(!reused && rejection!=null) {
+                val at=rejection.optDouble("atMs",Double.NaN)
+                if(at.isFinite() && at>=0)row.put("handlerToInstalledDeclineMs",(start-handler)/1e6+at)
+            }
+        }
         val path=sourcePath(timing,reused)
         val warm=trace.optJSONObject("warmedMetadataConsumption")
         val consumed=warm?.optString("scope")=="EXACT_PROMOTED_PICKER_RECEIPT" && warm.optInt("fragments")>0
@@ -351,6 +366,14 @@ internal object PlanA401 {
         for (i in 0 until actions.length()) {
             val action=actions.optJSONObject(i) ?: continue
             val name=action.optString("action")
+            if (!action.isNull("seekTargetMs") && (supplemental!=null || action.has("postSeekAudio"))) {
+                val recovery=action.optJSONObject("postSeekAudio")
+                gate("$name.postSeekAudio",when(recovery?.optString("status")) {
+                    "RECOVERED" -> if(recovery.optBoolean("observed"))true else null
+                    "DISRUPTION" -> false
+                    else -> null
+                })
+            }
             if (!name.startsWith("A4_") || name.startsWith("A4_RECOVER_")) continue
             if (!action.isNull("seekTargetMs")) {
                 if (name!="A4_BACKWARD_SEEK") continue

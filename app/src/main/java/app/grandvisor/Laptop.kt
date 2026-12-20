@@ -334,7 +334,13 @@ private fun TimingTowerMounted(app:AppState,timing:SessionTiming,admissionReason
                             checkNotNull(previousPrepared).preparedText
                         } else {
                             tvText.beginFrame()
-                            val text=raw.rows.associate{(number,state)->number to tvText.prepare(number,source.drivers[number]?.tla?:number,state,raw.speeds[number]?.first,raw.speeds[number]?.second,unit,raw.normalizedSectors[number])}
+                            val text = buildMap(raw.rows.size) {
+                                for ((number, state) in raw.rows) {
+                                    val values = raw.speeds[number]
+                                    put(number, tvText.prepare(number, source.drivers[number]?.tla ?: number, state,
+                                        values?.first, values?.second, unit, raw.normalizedSectors[number]))
+                                }
+                            }
                             tvText.endFrame()
                             text
                         }
@@ -529,8 +535,9 @@ internal fun TimingTowerContents(
                     // A lead change must replace P1 in place, not scroll to the old leader.
                     items(count = rows.size, key = { it }) { slot ->
                         val (number, state) = rows[slot]
-                        val kmh = speeds[number]?.first
-                        val gear = speeds[number]?.second
+                        val telemetry = speeds[number]
+                        val kmh = telemetry?.first
+                        val gear = telemetry?.second
                         // Use the same single-Canvas row on phone and TV. The previous phone
                         // branch built hundreds of nested Text/Row/Canvas layout nodes on each
                         // timing sample. The native row preserves the broadcast columns,

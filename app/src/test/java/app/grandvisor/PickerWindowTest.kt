@@ -17,7 +17,6 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -31,12 +30,23 @@ class PickerWindowTest {
     @get:Rule val rule = createComposeRule()
 
     @Test fun onlyLocalTouchReplayCanShareTheViewerWindow() {
-        assertTrue(inlinePickerEligible(true, false, true, false, false))
-        assertFalse(inlinePickerEligible(false, false, true, false, false))
-        assertFalse(inlinePickerEligible(true, true, true, false, false))
-        assertFalse(inlinePickerEligible(true, false, false, false, false))
-        assertFalse(inlinePickerEligible(true, false, true, true, false))
-        assertFalse(inlinePickerEligible(true, false, true, false, true))
+        fun reason(watching: Boolean = true, live: Boolean = false, sameSession: Boolean = true,
+            localScene: Boolean = true, ordinaryViewer: Boolean = true, tv: Boolean = false,
+            touch: Boolean = true, exploring: Boolean? = false, raw: Boolean = false,
+            clearSurface: Boolean = false) = pickerHostReason(watching, live, sameSession,
+                localScene, ordinaryViewer, tv, touch, exploring, raw, clearSurface)
+        assertEquals(PickerHostReason.VIEWER_TOUCH, reason())
+        assertEquals(PickerHostReason.TV, reason(tv = true))
+        assertEquals(PickerHostReason.KEYBOARD, reason(touch = false))
+        assertEquals(PickerHostReason.ACCESSIBILITY_UNKNOWN, reason(exploring = null))
+        assertEquals(PickerHostReason.TOUCH_EXPLORATION, reason(exploring = true))
+        assertEquals(PickerHostReason.NOT_WATCHING, reason(watching = false))
+        assertEquals(PickerHostReason.LIVE, reason(live = true))
+        assertEquals(PickerHostReason.DIFFERENT_SESSION, reason(sameSession = false))
+        assertEquals(PickerHostReason.NO_LOCAL_SCENE, reason(localScene = false))
+        assertEquals(PickerHostReason.ALTERNATE_OUTPUT, reason(ordinaryViewer = false))
+        assertEquals(PickerHostReason.RAW_HUD, reason(raw = true))
+        assertEquals(PickerHostReason.CLEAR_SURFACE, reason(clearSurface = true))
     }
 
     @Test fun backdropClosesOnlyThePickerAndPanelPressesStayInside() {

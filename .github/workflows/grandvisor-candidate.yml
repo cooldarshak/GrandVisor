@@ -53,6 +53,9 @@ jobs:
           export GRANDVISOR_HEVC_FIXTURE_DIR="$GITHUB_WORKSPACE/tools/fixtures/a401"
           export GRANDVISOR_HEVC_TILE_FIXTURE_DIR="$GRANDVISOR_HEVC_FIXTURE_DIR"
           ./gradlew --no-daemon :app:testDebugUnitTest \
+            --tests '*PickerFragmentTransferTest' --tests '*ArchiveDistantPressureTest' --tests '*PipHintTest' \
+            --tests '*ViewerFeedbackFenceTest' --tests '*TowerRegionVisualKeysTest' --tests '*ViewerPainterProjectionTest' \
+            --tests '*OverlayPerformanceProbeTest' \
             --tests '*ArchiveAheadFetchTest' --tests '*DiagnosticHistoryTest' --tests '*PickerWindowTest' --tests '*SceneBufferQueueEvidenceTest' \
             --tests '*ArchiveSeekPairTest' --tests '*BoundedArchiveFragmentCacheTest' --tests '*ArchiveBufferPolicyTest' \
             --tests '*SceneFenceDrainPolicyTest' --tests '*FeedPickerLayoutPolicyTest' --tests '*PlanA31PickerInputTest' \
@@ -73,6 +76,42 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "build29CameraUsesThePickersActiveCmafBodyWithOneNetworkOpen",
+              "build29PostClaimCloseKeepsThePublisherAndBothNewOnboards",
+              "build29ReselectionSurvivesRetirementClaimUntilApply",
+              "build29Trace7DistinguishesLostLeadFromUnverifiedStarts",
+              "coalescesOnlyGeometryChangesIncludingHeightWithoutRepublishingEqualBounds",
+              "deadlineHonoursRendererReserveQueueLeadAndBoundedFallback",
+              "delayedSeekRestartCannotContaminateNextEditOrPostRestoreWatch",
+              "distantPressureCannotReopenTheSameColdLoadOrHoldAudioAndSeeks",
+              "earlierCacheOnlyProbeMustReproveOrUsePreparedFallback",
+              "freshChangesProtectWideTierOnlyWithRealPressureAndHeadroom",
+              "initialPlaybackAndEligibilityUpdatesAreImmediate",
+              "installedAtIntentDoesNotProvePruneWasCancelled",
+              "irreversibleClaimRetiresOldPicturesWithoutRevokingPrefixOrPublishingEarly",
+              "lateCommitIsValidOnceForTheAlreadyDrawnEditOnly",
+              "lateCommitOnlyCreditsOriginalTraceAndHandler",
+              "laterDrawCannotReplaceAnUnobservedOrUnqualifiedFirstFrame",
+              "manualBuild29ReadsJoinAfterOldTimeoutWithoutACopyOrSecondCacheUse",
+              "newlyResidentProbeStillRequiresReserveAndFreshRendererEvidence",
+              "noExtraRestartRebufferTrackChangePcmHoleOrCounterErrorCanPass",
+              "onlyExactMediaOwnerRenditionClockAndNetworkCanSubscribe",
+              "pendingMaskRequiresExactSourceAndNeverAdmitsAnOldLatchOrReopensAWindow",
+              "pickerHoldExpiresWithSelectionAuthorityOrPlaybackHeadroom",
+              "queueOverlapUsesMatchingSceneIntervalsAndKeepsNativeStaleSeparateFromReturns",
+              "queuedDeliveryIsWipedOnRetirementExpiryOrPressureBeforeTake",
+              "recordSupersededHideWithoutCountingRevealFeedbackAsItsOwn",
+              "recoveryWindowDoesNotReplaceTheOriginalSeekTimingLimit",
+              "rejectedDeliveryKeepsProducerOwnershipAndUnblocksForegroundFallback",
+              "repeated253And254AreDistantEvenWhenAdjacentToTheDownloadHead",
+              "retirementCanUseMeasuredSingleReadWithoutSkippingReachableParent",
+              "samplePressureSeparatesYieldReasonsWithoutChangingAnyValidLatch",
+              "slowerPacingCutIsReportedRatherThanDiscarded",
+              "sortedTilesKeepTheirListAndChangedOrderUsesOnlyMatchingSubmittedWindows",
+              "staleCaptureOrRejectedRenderCannotCommitAClose",
+              "staleOrReleasedOwnersAndCancelledOrDetachedWindowsCannotQualify",
+              "towerReusesMeasuredEndTimeWithoutLosingRegionSamples",
+              "unchangedWorkerSectorsAreReusedWithoutMutatingPreviousLapText",
               "groups450And14SurviveRecordedBodySizesAndTierReduction",
               "tierReductionKeepsBothRewindGroupsAndTheProgrammeThroughItsNextParent",
               "pairSurvivesTransientFourthOutputEvenWithoutRecentDeliveryCallbacks",

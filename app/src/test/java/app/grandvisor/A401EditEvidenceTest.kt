@@ -117,4 +117,20 @@ class A401EditEvidenceTest {
             assertFalse(A401EditEvidence.comparePacing(JSONArray().put(on).put(other)).has("enabledMinusDisabled"))
         }
     }
+
+    @Test fun slowerPacingCutIsReportedRatherThanDiscarded() {
+        fun edit(on:Boolean,cutUs:Long):JSONObject {
+            val row=probe(on).put("cameraQueue",JSONObject().put("group",248))
+            row.getJSONObject("switchTiming").put("arms",
+                JSONArray().put(JSONObject().put("group",248).put("cutUs",cutUs)))
+            return row
+        }
+        val off=edit(false,1432320000L)
+        fun compare(cutUs:Long)=A401EditEvidence.comparePacing(JSONArray(listOf(off,edit(true,cutUs))))
+        assertTrue(compare(1432320000L).getBoolean("sameArmedCut"))
+        val delayed=compare(1434240000L)
+        assertEquals("MATCHED",delayed.getString("status"))
+        assertFalse(delayed.getBoolean("sameArmedCut"))
+        assertEquals(1920000L,delayed.getLong("enabledMinusDisabledCutUs"))
+    }
 }

@@ -228,6 +228,9 @@ internal class SelectionPresentationTrace(
 
     @Synchronized fun uiFrame(nowNs: Long) { viewCallbackNs = nowNs }
     fun inputFrameCommitted(nowNs:Long) { inputReceipt?.frameCommitted(nowNs) }
+    // An already-drawn frame can commit after a subsequent Apply closes
+    // this trace. Expose only its own input snapshot, never the next trace.
+    fun inputSnapshot():JSONObject? = inputReceipt?.json("ACCEPTED")
 
     private var textureEvidence: Boolean? = if (textureEdge != null) true else null
     private var firstLayoutNs: Long? = null

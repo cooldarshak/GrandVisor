@@ -8,6 +8,35 @@ class ArchiveVideoSpliceTest {
     private val candidate = Any()
     private val spec = ArchiveVideoSplice.Spec(candidate, 8, 8_000_000L, 9_000_000L, setOf(0, 2))
 
+    @Test fun irreversibleClaimRetiresOldPicturesWithoutRevokingPrefixOrPublishingEarly() {
+        val route=ArchiveVideoSplice<Any>()
+        val original=Any()
+        val cache=BoundedArchiveFragmentCache()
+        cache.put(7,byteArrayOf(1,2))
+        cache.put(8,byteArrayOf(3,4))
+        val prefix=checkNotNull(cache.readLease(7))
+        val target=spec.copy(adaptive=true,internalCut=true,startUs=8_500_000L)
+        assertTrue(route.arm(target))
+        assertNull(route.claimBoundary(8,8_400_000L))
+        assertTrue(route.acceptsReader(original,original))
+        assertFalse(route.acceptsReader(original,candidate,8))
+        assertSame(candidate,route.claimBoundary(8,8_500_000L))
+        assertFalse(route.acceptsReader(original,original))
+        assertTrue(route.acceptsReader(original,candidate,8))
+        assertNull(route.publish(candidate))
+        cache.clear()
+        assertEquals(2L,cache.memorySnapshot().retiredPinned)
+        assertNull(cache.readLease(8))
+        val bytes=ByteArray(2)
+        prefix.readInto(bytes,0,0,2)
+        assertArrayEquals(byteArrayOf(1,2),bytes)
+        prefix.close()
+        assertEquals(0L,cache.memorySnapshot().unique)
+        route.opened(candidate,8,200)
+        assertTrue(route.submitted(8_510_000L,201))
+        assertNotNull(route.publish(candidate))
+    }
+
     @Test fun exactBackSeekBeforeIndexedHeadResetsOnlyVideoMapping() {
         for (head in listOf(null, -1L, 8_000_000L, 6_000_000L)) {
             for (target in listOf(-1L, 0L, 5_999_000L, 5_999_001L, 6_000_000L, 7_000_000L)) {

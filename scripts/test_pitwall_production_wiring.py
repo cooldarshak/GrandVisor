@@ -95,7 +95,7 @@ class ProductionWiringTests(unittest.TestCase):
             "private fun scheduleCameraRetirement", 1)
         decision = project.index("RetainedArchiveProjection.adaptiveRetention(")
         for guard in ('it.channel == channel } ?: return decline("NOT_INSTALLED")',
-                      'if (hidden.offer != offer) return decline("OFFER_CHANGED")', "isInstalledClearSceneOwner(", "RetainedArchiveProjection.admitted(",
+                      'if (hidden.offer != offer) return decline("OFFER_CHANGED")', "isInstalledClearSceneOwner(", "if (!fitsInstalledProjection(",
                       "binding.atlas.ownsReplay("):
             self.assertLess(project.index(guard), decision)
         self.assertNotIn("RetainedArchiveProjection.undoDeadline(", project)
@@ -103,6 +103,31 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(project.index("clearProjection = projection"), project.index("scheduleCameraRetirement("))
         self.assertLess(retirement.index("cameraUndoJob?.cancel()"),
                         retirement.index("projection.undoDeadlineMs ?: return"))
+
+    def test_build29_committed_picker_and_apply_share_projection_and_authority_guards(self):
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        fit = app.split("private fun fitsInstalledProjection(",1)[1].split("private fun reservePickerUndo(",1)[0]
+        for guard in ("settings::hasQualityOverride", "localHeights(", "archive.actualSourceDimensions",
+                      "return RetainedArchiveProjection.admitted(binding.tiles"):
+            self.assertIn(guard, fit)
+        reserve = app.split("private fun reservePickerUndo(",1)[1].split("private fun warmPickedMetadata(",1)[0]
+        for guard in ("sheet.selected.map", "slot.offer!=", "!fitsInstalledProjection(", "network==DefaultNetworkEpoch.snapshot()",
+                      "owner.archiveSceneSession===archive", "principal.entitlement==entitlement", "picker===sheet"):
+            self.assertIn(guard, reserve)
+        for method in ("fun togglePick(", "fun planVScenarioPickerSelect("):
+            body = app.split(method,1)[1].split("warmPickedMetadata(sheet",1)[0]
+            self.assertIn("sheet.undoReservation=reservePickerUndo(sheet)",body)
+        self.assertEqual(2, app.count("=reservePickerUndo(sheet)"))
+        self.assertIn("picker?.undoReservation?.remainingMs(projection.retirement", app)
+
+    def test_build29_staged_removal_requires_the_live_publication_and_active_splice(self):
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        stage = app.split("expansion.mask.staged(capture)",1)[1].split("expansion?.mask?.endStage(capture)",1)[0]
+        for guard in ("cameraPublication===publishing", "archiveSceneSession===previousScene",
+                      "archiveVideoGraph===previousVideoGraph", "reduceArchiveVideoSplice("):
+            self.assertIn(guard,stage)
+        remove = app.split("private fun hideDuringExpansion(",1)[1].split("private fun projectFiniteArchiveSelection(",1)[0]
+        self.assertLess(remove.index("ids, handoff)) return false"), remove.index("tiles.removeAll(remove)"))
 
     def test_single_camera_replacement_checks_existing_picture_before_composition(self):
         app = contents("app/src/main/java/app/grandvisor/AppState.kt")
@@ -115,7 +140,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("selectionTransitions.accept(transition)",switch[reuse:switch.index("val old = requestedOwner")])
         project = app.split("private fun projectFiniteArchiveSelection(",1)[1].split("private fun scheduleCameraRetirement",1)[0]
         self.assertLess(project.index('if (hidden.offer != offer) return decline("OFFER_CHANGED")'),project.index("exchangeSlot("))
-        self.assertLess(project.index("RetainedArchiveProjection.admitted"),project.index("tiles.removeAll(freed)"))
+        self.assertLess(project.index("if (!fitsInstalledProjection("),project.index("tiles.removeAll(freed)"))
 
     def test_a401_keeps_ordinary_owner_across_replay_seek_and_atlas_rebind(self):
         runner = contents("app/src/main/java/app/grandvisor/PlanRProductionBenchmark.kt")
@@ -989,10 +1014,15 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("archiveForwardBuffers.unbindProduction()", player)
         load_control = contents(prefix + "ArchiveMeasuredLoadControl.kt")
         self.assertIn("archive && !parameters.rebuffering", load_control)
-        self.assertNotIn("archive && parameters.playWhenReady", load_control.split("val defer = normal",1)[0])
-        self.assertIn("val defer = normal && archive && parameters.playWhenReady && !parameters.rebuffering",load_control)
-        self.assertIn("policy.deferDistantLoad(now, parameters.bufferedDurationUs, parameters.playbackSpeed)",load_control)
-        self.assertIn("bufferedUs >= 15_000_000L",contents(prefix+"ArchiveForwardBufferPolicy.kt"))
+        self.assertNotIn("archive && parameters.playWhenReady", load_control.split("val reason = if (normal",1)[0])
+        self.assertIn("val reason = if (normal && archive && parameters.playWhenReady && !parameters.rebuffering",load_control)
+        self.assertIn("policy.distantLoadHold(now, parameters.bufferedDurationUs, parameters.playbackSpeed)",load_control)
+        forward = contents(prefix+"ArchiveForwardBufferPolicy.kt")
+        self.assertIn("bufferedUs<15_000_000L", forward)
+        self.assertIn("!pendingInventoryComplete || pending.isNotEmpty()) return null", forward)
+        self.assertIn("scheduler!=null && bufferedUs>=20_000_000L", forward)
+        self.assertIn("production?.recentDistantPressure(nowMs)==true", forward)
+        self.assertIn("if (schedulerAgrees(nowMs)) reason else null", forward)
         self.assertIn("protectedCompositionHost?.feed?.updateArchiveThermalStatus(archiveWorkThermalStatus)", state)
         self.assertIn("archiveWorkThermalStatus: Int get() = VideoThermalBudget.archiveStatus(thermal, settings.thermalPlaybackAdaptation)", state)
         self.assertIn("initialThermalStatus = archiveWorkThermalStatus", state)

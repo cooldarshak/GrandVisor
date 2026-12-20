@@ -29,13 +29,32 @@ internal class ArchiveExpansion<T:Any>(
 
     /** No exchange, no newly added source removal, no audio transfer. Those
      * require new admission and must supersede the old capture as usual. */
-    fun hide(current:List<Pair<Int,T>>, requested:List<Int>):Boolean {
+    fun hide(current:List<Pair<Int,T>>, requested:List<Int>, handoff:Any? = null):Boolean {
         if (!eligible || !matches(current) || requested.isEmpty() ||
             requested.distinct().size!=requested.size || requested.any {
                 it==programme || it !in incumbent || it in hidden
             }) return false
+        // The decoder may already own this transfer. Change its staged
+        // visibility first, so a stale or detached surface cannot leave the
+        // UI claiming a removal that the renderer did not accept.
+        val active = stage
+        if (active != null || handoff != null) {
+            if (active == null || active.handoff !== handoff || !active.reduce(hidden + requested)) return false
+        }
         hidden.addAll(requested)
         return true
+    }
+
+    private class Stage(val handoff:Any, val reduce:(Set<Int>)->Boolean)
+    private var stage:Stage? = null
+
+    fun staged(handoff:Any, reduce:(Set<Int>)->Boolean) {
+        check(stage==null)
+        stage=Stage(handoff,reduce)
+    }
+
+    fun endStage(handoff:Any) {
+        if (stage?.handoff === handoff) stage=null
     }
 
     fun isHidden(id:Int) = id in hidden

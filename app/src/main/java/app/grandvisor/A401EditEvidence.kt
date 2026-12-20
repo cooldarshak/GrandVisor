@@ -119,7 +119,11 @@ internal object A401EditEvidence {
         if(start<0 || end<=start)return
         val intent=next.optJSONObject("switchTiming")?.optJSONObject("atIntent")
         val installed=intent?.optInt("installedCount",-1) ?: -1
+        val stillInstalled=installed>1 && intent?.optInt("visibleCount")==1 && intent.optInt("incomingCount")>0
+        val motion=next.optDouble("handlerToMovingLayoutSubmissionMs",Double.NaN)
+        val retireAfterApplyMs=(lastRetiredNs-end)/1e6
         row.put("nextApplyMs",(end-start)/1e6)
+            .put("multiSlotAtNextApply",if(sameOwner && installed>0)installed>1 else JSONObject.NULL)
             .put("retirementOutcome",when {
                 !sameOwner -> "OWNER_CHANGED"
                 row.optBoolean("videoRetirementFailed")->"FAILED"
@@ -127,8 +131,15 @@ internal object A401EditEvidence {
                     row.put("handlerToSingleVideoRetirementMs",(lastRetiredNs-start)/1e6)
                     "RETIRED_BEFORE_NEXT_APPLY"
                 }
-                installed>1 && intent?.optInt("visibleCount")==1 &&
-                    intent.optInt("incomingCount")>0 -> "SUPERSEDED_STILL_INSTALLED"
+                // Build 29: the old publication was already claimed. One
+                // hidden source was present at Apply but retired before the
+                // new motion. Slot presence alone did not prove cancellation.
+                stillInstalled && retireAfterApplyMs>0 && retireAfterApplyMs<=motion -> {
+                    row.put("handlerToSingleVideoRetirementMs",(lastRetiredNs-start)/1e6)
+                        .put("nextApplyToSingleVideoRetirementMs",retireAfterApplyMs)
+                    "RETIRED_DURING_NEXT_APPLY"
+                }
+                stillInstalled -> "SUPERSEDED_STILL_INSTALLED"
                 else -> "UNVERIFIED"
             })
         // Never promote a video-only receipt to a full single-graph observation.
@@ -221,6 +232,19 @@ internal object A401EditEvidence {
         if(listOf(on,off).any { !it.optBoolean("allRequestedFramesVerified") ||
                 it.optString("verdict") !in listOf("WITHIN_INTERNAL_LIMIT","SLOW") })
             return reject("UNVERIFIED_MOTION")
+        // A different armed cut can itself be a consequence of pacing.
+        // Report that outcome instead of excluding the slower treatment.
+        fun cut(row:JSONObject):Long? {
+            val arms=row.optJSONObject("switchTiming")?.optJSONArray("arms") ?: return null
+            val group=row.optJSONObject("cameraQueue")?.optInt("group",-1) ?: return null
+            if(group<0)return null
+            return (0 until arms.length()).mapNotNull { arms.optJSONObject(it) }
+                .singleOrNull { it.optInt("group",-1)==group }?.optLong("cutUs",-1)?.takeIf { it>=0 }
+        }
+        val enabledCut=cut(on)
+        val disabledCut=cut(off)
+        if(enabledCut!=null && disabledCut!=null)
+            result.put("sameArmedCut",enabledCut==disabledCut).put("enabledMinusDisabledCutUs",enabledCut-disabledCut)
         return result.put("status","MATCHED").put("enabledMinusDisabled",deltas)
     }
 }

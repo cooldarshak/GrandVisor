@@ -28,7 +28,11 @@ internal class SceneAtlasFrameFence {
         compatibleSubmission = submit
     }
 
-    private data class Change(val target: InstalledAtlasDescriptor, val scene: VideoScene, val startNs: Long, var submittedUs: Long = -1L)
+    private class Change(
+        val target: InstalledAtlasDescriptor, var scene: VideoScene, val startNs: Long,
+        val source: Any?, var hidden: Set<Int>, var submittedUs: Long = -1L,
+    )
+    private var reducedThroughNs = 0L
     private var staged: Change? = null
     private var publishedScene: VideoScene? = null
     private var sampleScene: VideoScene? = null
@@ -74,11 +78,13 @@ internal class SceneAtlasFrameFence {
     }
 
     @Synchronized fun stageAdaptive(previous: InstalledAtlasDescriptor, target: InstalledAtlasDescriptor,
-                                    scene: VideoScene, startUs: Long, hiddenTileIds: Set<Int> = emptySet()): Boolean {
+                                    scene: VideoScene, startUs: Long, hiddenTileIds: Set<Int> = emptySet(),
+                                    source: Any? = null): Boolean {
         if (installed !== previous || previous.owner !== target.owner || staged != null ||
             !outputAcknowledged || surface == null || target.generation != previous.generation ||
             target.codecFormatId == previous.codecFormatId || target.codecFormatId == null ||
             startUs !in 0..Long.MAX_VALUE / 1000 || scene.codecFormatId != target.codecFormatId ||
+            scene.atlasGeneration != target.generation || scene.sourceRevision != target.sourceRevision ||
             scene.windows.map { it.source }.sorted() != target.sourceLabels.indices.toList()) return false
         // Validate the entire source mapping before applying the visibility
         // mask. The GL thread can sample the target before Compose updates.
@@ -88,8 +94,46 @@ internal class SceneAtlasFrameFence {
                 ids.size == hiddenTileIds.size) return false
             scene.copy(windows = scene.windows.filterNot { it.id in hiddenTileIds })
         }
-        staged = Change(target, submitted, startUs * 1000)
+        staged = Change(target, submitted, startUs * 1000, source, hiddenTileIds.toSet())
         return true
+    }
+
+    enum class Reduction { REDUCED, UNCHANGED, NO_STAGE, WRONG_OWNER, OUTPUT_CHANGED, STALE_SOURCE, INVALID_MASK }
+
+    // Apply a cumulative visibility mask to the *same* armed source. This
+    // may race the first decoder latch or even the first successful swap.
+    // That swap proves the queue mapping only. A subsequent visibility
+    // change always needs its own fresh latch for scene/motion evidence.
+    @Synchronized fun reduceAdaptive(
+        previous: InstalledAtlasDescriptor, source: Any, formatId: String,
+        hiddenTileIds: Set<Int>, nowNs: () -> Long = System::nanoTime,
+        pending: () -> Boolean,
+    ): Reduction {
+        val change = staged ?: return Reduction.NO_STAGE
+        if (installed !== previous || change.target.owner !== previous.owner ||
+            change.target.generation != previous.generation) return Reduction.WRONG_OWNER
+        if (!outputAcknowledged || surface == null || surfaceGeneration != previous.generation)
+            return Reduction.OUTPUT_CHANGED
+        if (change.source !== source || change.target.codecFormatId != formatId || !pending())
+            return Reduction.STALE_SOURCE
+        val hidden = hiddenTileIds.toSet()
+        if (hidden.isEmpty() || !hidden.containsAll(change.hidden)) return Reduction.INVALID_MASK
+        if (hidden == change.hidden) return Reduction.UNCHANGED
+        val windows = change.scene.windows
+        val kept = windows.filterNot { it.id in hidden }
+        if (kept.isEmpty() || windows.map { it.id }.toSet().size != windows.size ||
+            windows.size - kept.size != hidden.size - change.hidden.size) return Reduction.INVALID_MASK
+        val before = change.scene
+        change.scene = before.copy(windows = kept)
+        change.hidden = hidden
+        if (sampleScene === before) sampleScene = change.scene
+        // Covers a delayed swap, a redraw of an already sampled texture,
+        // and a worker latch that has yet to reach allows(). Do not reset
+        // the loader's accepted boundary or discard any queued media.
+        reducedThroughNs = maxOf(reducedThroughNs,nowNs(),eligibleLatch,lastSubmittedLatch)
+        eligibleLatch = 0L
+        submitted = 0L
+        return Reduction.REDUCED
     }
 
     @Synchronized fun cancelAdaptive() {
@@ -208,6 +252,7 @@ internal class SceneAtlasFrameFence {
     }
 
     @Synchronized fun clearFrames() {
+        reducedThroughNs = 0L
         lastSubmittedLatch = 0L
         lastSubmittedPtsUs = -1L
         next = 0L
@@ -246,7 +291,7 @@ internal class SceneAtlasFrameFence {
             atlas.generation != generation || !outputAcknowledged || timestampNs <= 0L || latchNs <= 0L) return false
         // Latch time is monotonic within the current surface epoch. PTS
         // and release times are not interchangeable and may reset on seek.
-        if (latchNs < lastSubmittedLatch) return false
+        if (latchNs < lastSubmittedLatch || latchNs <= reducedThroughNs) return false
         // The texture has changed on this output. A rejected newer latch
         // cannot leave the previous image eligible for a delayed swap.
         eligibleLatch = 0L
@@ -282,7 +327,7 @@ internal class SceneAtlasFrameFence {
         if (generation == 0L) return installed == null
         if (owner == null || surface !== owner || surfaceGeneration != generation ||
             installed?.generation != generation || !outputAcknowledged || latchNs <= 0L ||
-            latchNs != eligibleLatch) return false
+            latchNs <= reducedThroughNs || latchNs != eligibleLatch) return false
         if (latchNs > lastSubmittedLatch) {
             lastSubmittedLatch = latchNs
             lastSubmittedPtsUs = eligiblePtsUs

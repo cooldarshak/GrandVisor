@@ -113,6 +113,22 @@ internal object RetainedArchiveProjection {
         return visible.indexOf(outgoing).takeIf { it >= 0 }
     }
 
+    /** An explicit selection may outlive the browsing grace. Its lifetime is
+     * measured from the original removal, never from the last picker input.
+     * Holding a window grants no playback permission. Apply must still resolve
+     * its exact offer, owner, quality and geometry. */
+    class PickerReservation(private val retirement:Any, private val current:()->Boolean) {
+        fun remainingMs(owner:Any, now:Long, installed:Long, deadline:Long,
+                        reserve:Long, speed:Float, underPressure:Boolean):Long {
+            if (owner!==retirement || now<installed || installed<0 || deadline<0 ||
+                underPressure || speed!=1f || reserve<6_000L) return 0L
+            val age=now-minOf(installed,deadline)
+            if (age>=SELECTED_UNDO_MS || !current()) return 0L
+            return SELECTED_UNDO_MS-age
+        }
+    }
+    private const val SELECTED_UNDO_MS = 1_750L
+
     // A short grace only while the picker is actually open. No renewal by
     // focus changes or retirement retries, and never at the expense of audio.
     fun holdForPicker(now: Long, installed: Long, deadline: Long, reserve: Long, recovering: Boolean): Boolean =

@@ -61,7 +61,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.DisposableEffect
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -110,16 +109,6 @@ private fun describe(channel: Channel): Pair<String, String?> = when (channel.ti
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FeedPickerSheet(app: AppState, picker: FeedPicker, inlinePicker: Boolean = false) {
-    // Log only a newly mounted host. Selection, scroll, focus and redraws do
-    // not emit markers. A switch to a platform dialog is a distinct mount.
-    if (remember(picker, inlinePicker) { DiagnosticLogs.recording }) {
-        val context = LocalContext.current
-        DisposableEffect(picker, inlinePicker) {
-            val host = if (inlinePicker) "VIEWER_WINDOW" else "PLATFORM_DIALOG"
-            DiagnosticLogs.append(context, "A401_PICKER_HOST host=$host contentId=${picker.contentId} openedNs=${System.nanoTime()}")
-            onDispose { }
-        }
-    }
     val fontScale = LocalDensity.current.fontScale
     PlayerOptionsPanel(app::closePicker, watching = app.tiles.isNotEmpty() && !app.browsing,
         preferredWidth = FeedPickerLayoutPolicy.panelWidthDp(fontScale).dp, inlinePicker = inlinePicker) {

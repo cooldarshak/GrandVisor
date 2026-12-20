@@ -2308,6 +2308,58 @@ seg.m4s
         } finally { capture.reset(); cache.clear() }
     }
 
+    @Test fun build29CameraUsesThePickersActiveCmafBodyWithOneNetworkOpen() = runBlocking<Unit> {
+        val net = Network(archiveSwitchInputs(groupCount=3))
+        val owner = FiniteArchiveMetadataReuse(replaySnapshots=true)
+        val scope = owner.scope("ua","auth","ticket")
+        val (picker,receipt) = scope.withWarmReceipt()
+        val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope.expectingReceipt(receipt),metadataScope={"wifi"})
+        val warmer = F1HlsFeedCapture(net.factory,finiteReuse=picker,speculativeMetadata=true,metadataScope={"wifi"})
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val device = org.robolectric.Shadows.shadowOf(context.getSystemService(android.app.ActivityManager::class.java)!!)
+        device.setIsLowRamDevice(false)
+        device.setMemoryInfo(android.app.ActivityManager.MemoryInfo().apply {
+            availMem = 4L * 1024 * 1024 * 1024
+            threshold = 256L * 1024 * 1024
+        })
+        try {
+            capture.prepareVod(feeds(3),0,"channel-0",commentary="en").use { session ->
+                session.configureNativeBudget(context)
+                val programme = java.time.Instant.parse("2026-01-01T00:00:02Z").epochSecond * 1_000_000L
+                val upcoming = F1HlsFeedCapture.PickerMediaWindow(2_000L,programme,2_000_000L)
+                val uri = "https://media.test/f2/s1.m4s"
+                val opened = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val release = java.util.concurrent.CountDownLatch(1)
+                net.beforeOpen = { spec ->
+                    if (spec.uri.toString()==uri && opened.complete(Unit))
+                        check(release.await(2,java.util.concurrent.TimeUnit.SECONDS))
+                }
+                val warm = async(kotlinx.coroutines.Dispatchers.IO) {
+                    warmer.warmMetadata(feeds(3).last(),100,128,upcoming) { true }
+                }
+                try {
+                    kotlinx.coroutines.withTimeout(3_000) { opened.await() }
+                    val next = async(kotlinx.coroutines.Dispatchers.IO) {
+                        session.prepareHandoffAt(2_000L,cameraChange=true,cameraClock=ArchiveStartupClock(
+                            0,1f,true,true,programmeBufferMs=20_000L))
+                    }
+                    kotlinx.coroutines.withTimeout(3_000) {
+                        while (receipt.media?.waiting != true && !next.isCompleted && !warm.isCompleted)
+                            kotlinx.coroutines.delay(2)
+                    }
+                    assertTrue(receipt.media?.waiting == true)
+                    release.countDown()
+                    next.await()
+                    assertTrue(warm.await())
+                    assertTrue(session.segment(1).isNotEmpty())
+                    assertEquals(1,net.requested.count { it==uri })
+                    assertEquals(1,receipt.consumedFragments())
+                    assertEquals(0,receipt.residentFragments("wifi"))
+                } finally { release.countDown() }
+            }
+        } finally { warmer.reset(); capture.reset(); owner.clear() }
+    }
+
     @Test fun completedFourCameraReadsLeaveOnlyTheFifthSegmentToDownload() = runBlocking<Unit> {
         val files = archiveSwitchInputs(groupCount=3)
         val context = org.robolectric.RuntimeEnvironment.getApplication()

@@ -380,6 +380,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                 castVideoSubmissions++
                 val now = System.nanoTime()
                 if (now - lastCastReportNs >= 5_000_000_000L) {
+                    drainAsyncStats()
                     Log.i("PitwallCast", "CAST_PRODUCER_OUTPUT owner=$graphicsOwnerId localVideoSubmissions=$localVideoSubmissions castVideoSubmissions=$castVideoSubmissions decoderFrames=$rendered localBlank=$senderBlankSubmitted physicalPresentation=NOT_MEASURED")
                     lastCastReportNs = now
                 }
@@ -946,7 +947,8 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                 }
                 guarded(lifetime) {
                 if (asyncInput === independent && decoderTexture === frames) {
-                    drainAsyncStats()
+                    // Never reacquire the decoder's image lock merely to
+                    // drain counters before scheduling a display callback.
                     hasFrame = true
                     if (suppressLocalPreview()) {
                         reducedPreviewInWindow = true
@@ -1072,8 +1074,10 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         if (observed == localBufferState.accepted) localBufferQueries = 0
     }
 
-    private fun drainAsyncStats() {
-        val stats = asyncInput?.takeStats() ?: return
+    // Once per diagnostic interval. A busy worker retains its counters
+    // for the next interval. Sampling or teardown must never wait here.
+    private fun drainAsyncStats(): Boolean {
+        val stats = asyncInput?.takeStats() ?: return false
         ingressNotifications += stats.notifications
         ingressCoalesced += stats.coalesced
         ingressMaxWaitNs = maxOf(ingressMaxWaitNs, stats.maxWaitNs)
@@ -1081,6 +1085,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         asyncFenceWaits += stats.fenceWaits
         asyncFenceMaxNs = maxOf(asyncFenceMaxNs, stats.maxFenceWaitNs)
         asyncFenceTotalNs += stats.fenceWaitTotalNs
+        return true
     }
 
     // Owned and consumed synchronously on this GL looper.
@@ -1186,10 +1191,13 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         }
         val now = System.nanoTime()
         if (now - lastLogNs >= 5_000_000_000L) {
-            drainAsyncStats()
-            if (asyncInput != null) Log.i("PitwallGraphics",
-                "SCENE_ASYNC_FENCE_WAIT owner=$graphicsOwnerId waits=$asyncFenceWaits " +
-                    "maxNs=$asyncFenceMaxNs totalNs=$asyncFenceTotalNs duplicateSignalsSkipped=$duplicateAsyncSignals vendorBytes=NOT_MEASURED")
+            val statsAvailable = drainAsyncStats()
+            asyncInput?.let { worker ->
+                Log.i("PitwallGraphics",
+                    "SCENE_ASYNC_FENCE_WAIT owner=$graphicsOwnerId waits=$asyncFenceWaits " +
+                        "maxNs=$asyncFenceMaxNs totalNs=$asyncFenceTotalNs duplicateSignalsSkipped=$duplicateAsyncSignals " +
+                        "statsDrained=$statsAvailable ${worker.takeSamplePressure()} vendorBytes=NOT_MEASURED")
+            }
             duplicateAsyncSignals = 0L
             asyncFenceWaits = 0L; asyncFenceMaxNs = 0L; asyncFenceTotalNs = 0L
             val metrics = pacing.snapshotAndReset()

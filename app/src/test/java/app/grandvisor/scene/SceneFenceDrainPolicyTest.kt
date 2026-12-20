@@ -30,4 +30,16 @@ class SceneFenceDrainPolicyTest{
             assertTrue(policy.localMaySample())
         }
     }
+
+    @Test fun samplePressureSeparatesYieldReasonsWithoutChangingAnyValidLatch() {
+        val pressure = SceneSamplePressure()
+        assertNull(pressure.account(null))
+        assertNull(pressure.account(SceneSamplePressure.FENCE))
+        repeat(2) { assertNull(pressure.account(SceneSamplePressure.INGRESS)) }
+        assertEquals(0L,pressure.account(0L))
+        assertEquals(1L,pressure.account(1L))
+        assertEquals(Long.MAX_VALUE,pressure.account(Long.MAX_VALUE))
+        assertEquals("latchLockBusy=1 sampleFencePending=1 ingressPriority=2 textureIneligible=1",pressure.drain())
+        assertEquals("latchLockBusy=0 sampleFencePending=0 ingressPriority=0 textureIneligible=0",pressure.drain())
+    }
 }

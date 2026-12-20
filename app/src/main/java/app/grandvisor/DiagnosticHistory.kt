@@ -45,7 +45,7 @@ internal class DiagnosticHistory {
             else->"UNKNOWN"
         }
         queueTotals.incrementAndGet(when(kind){"NONBLOCKING_REFUSAL"->0;"TIMED_DEQUEUE"->1;else->2})
-        if (wait == 0L) nativeQueues.nonblockingPoll()
+        if (wait == 0L) nativeQueues.nonblockingPoll(line)
         // Keep the observed producer/consumer pressure of each poll.
         // Previously, unlike states were all attributed to the last sample.
         val state = line.indexOf("dequeuedCount:", timeout)
@@ -68,6 +68,7 @@ internal class DiagnosticHistory {
         }.toMutableList()
         bursts.clear()
         nativeQueues.drain()?.let(summaries::add)
+        nativeQueues.drainCadence()?.let(summaries::add)
         if (repeatedFrameworkRateHints > 1) {
             summaries += "PLATFORM_FRAME_RATE_NAN repeats=${repeatedFrameworkRateHints - 1} " +
                 "last=${latestFrameworkRateHint.orEmpty()}"

@@ -136,17 +136,19 @@ internal fun TvTowerRow(
     val currentDensity = LocalDensity.current
     // A tower sample can be republished while this driver's fields stay identical. Keep the
     // formatted text, synthesized strip cells and accessibility description across those draws.
-    val sectorsForDraw = normalizedSectors ?: remember(state.sectors, state.lapSectors) {
-        List(3, state::towerSector)
-    }
-    // runningMs changes without changing any tower text. Keep formatting
-    // tied to the exact visible inputs, not the full timing snapshot.
-    val content = remember(number, driver?.tla, state.position, state.positionChange, state.retired, state.stopped,
-        state.inPit, state.lastLap?.time, state.bestLap?.time, state.ahead, state.toLeader,
-        kmh, gear, speedUnit, sectorsForDraw, showPitInLast, preparedText) {
-        Trace.beginSection("PitwallTowerTextPrepare")
-        try { preparedText ?: TowerRowText.prepare(driver?.tla ?: number, state, kmh, gear, speedUnit, sectorsForDraw, showPitInLast) }
-        finally { Trace.endSection() }
+    // The worker normally provided the complete row. Bypass the fallback's
+    // list synthesis, vararg keys and trace section on every speed update.
+    val content = preparedText ?: run {
+        val sectorsForDraw = normalizedSectors ?: remember(state.sectors, state.lapSectors) {
+            List(3, state::towerSector)
+        }
+        remember(number, driver?.tla, state.position, state.positionChange, state.retired, state.stopped,
+            state.inPit, state.lastLap?.time, state.bestLap?.time, state.ahead, state.toLeader,
+            kmh, gear, speedUnit, sectorsForDraw, showPitInLast, preparedText) {
+            Trace.beginSection("PitwallTowerTextPrepare")
+            try { TowerRowText.prepare(driver?.tla ?: number, state, kmh, gear, speedUnit, sectorsForDraw, showPitInLast) }
+            finally { Trace.endSection() }
+        }
     }
     // Keep dirty-field keys in a testable pure contract: sector-only changes
     // cannot invalidate the speed/position display list, and vice versa.
@@ -218,19 +220,26 @@ internal fun TvTowerRow(
                     )
                     if (tracing) Trace.endSection()
                 }
-                if (recordSample) recordProbe.record(System.nanoTime() - recordingStarted, 1, 1)
+                if (recordSample) {
+                    val end = System.nanoTime()
+                    recordProbe.record(end - recordingStarted, 1, 1, measuredEndNs = end)
+                }
             }
             if (hardware) {
                 val replayStarted = if (replaySample) System.nanoTime() else 0L
                 destination.drawRenderNode(retainedRegion.node)
-                if (replaySample) replayProbe.record(System.nanoTime() - replayStarted, 1, 0)
+                if (replaySample) {
+                    val end = System.nanoTime()
+                    replayProbe.record(end - replayStarted, 1, 0, measuredEndNs = end)
+                }
             }
         }
         // On hardware, changedRegions=0 means all three RenderNodes were
         // replayed with NO Kotlin text measuring or per-sector draw commands.
-        val elapsed=if(drawSample || traceActive)System.nanoTime()-startedNs else 0L
+        val endNs = if (drawSample || traceActive) System.nanoTime() else 0L
+        val elapsed = endNs - startedNs
         val mediaStamp=if(drawSample || traceActive)drawClock?.read()?:sampleMediaTimeMs else null
-        if(drawSample)drawProbe?.record(elapsed, fieldKeys.size, changedRegions,mediaTimeMs=mediaStamp)
+        if(drawSample)drawProbe?.record(elapsed, fieldKeys.size, changedRegions, mediaTimeMs=mediaStamp, measuredEndNs=endNs)
         if(destination.isHardwareAccelerated)hostedProof?.drawn("tower")
         if(planJ?.vector?.tower==PlanJProfileRegistry.TowerBackend.COMPOSE)
             planJ.activate("tower","COMPOSE",if(hardware)"retained_regions" else "direct_draw")

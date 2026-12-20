@@ -14,6 +14,18 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     private val estimates = ArrayList<JSONObject>()
     private val missed = ArrayList<JSONObject>()
     private val moved = ArrayList<JSONObject>()
+    private val boundaries = ArrayList<JSONObject>()
+
+    fun boundary(stage:String,positionUs:Long,readUs:Long,
+                 evidence:app.grandvisor.tiled.ArchiveCameraChange.BoundaryEvidence,
+                 minimumWaitMs:Double?,selectedUs:Long?) {
+        add(boundaries,6,JSONObject().put("stage",stage).put("atMs",elapsedMs())
+            .put("positionUs",positionUs).put("rendererReadUs",readUs)
+            .put("nextStartUs",evidence.nextStartUs ?: JSONObject.NULL)
+            .put("firstUnreadUs",evidence.firstUnreadUs ?: JSONObject.NULL)
+            .put("minimumWaitMs",minimumWaitMs ?: JSONObject.NULL)
+            .put("selectedUs",selectedUs ?: JSONObject.NULL).put("reason",evidence.reason))
+    }
 
     @Synchronized fun abandoned(group:Int, outcome:String) {
         // Completed groups can still be reused on a later edit. Count their
@@ -166,6 +178,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     @Synchronized fun snapshot() = JSONObject()
         .put("scope","FROM_INTENT_MS_PARALLEL_READS_CLIENT_OBSERVED")
         .put("abandonedParents",JSONArray(moved)).put("forecasts",JSONArray(estimates)).put("missedCuts",JSONArray(missed))
+        .put("boundaries",JSONArray(boundaries))
         .put("projectionDeclines",JSONArray(projectionDeclines)).put("projectionCommit",projection)
         .put("pickerPlaylistsBeforeApply",pickerParents?.first).put("pickerInitsBeforeApply",pickerParents?.second)
         .put("pickerPromoted",promotedWarm).put("pickerFragmentsStoredBeforeApply",preparedFragments)

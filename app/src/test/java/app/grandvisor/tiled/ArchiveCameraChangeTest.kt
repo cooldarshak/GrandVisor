@@ -8,6 +8,89 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+    @Test fun build29Trace7DistinguishesLostLeadFromUnverifiedStarts() {
+        val cuts = listOf(1_430_400_000L,1_432_320_000L)
+        val intent = ArchiveCameraChange.boundaryEvidence(1_429_283_000L,1f,1_429_860_000L,
+            cuts,1_434_240_000L,1_434_240_000L)
+        assertEquals(cuts.first(),intent.firstUnreadUs)
+        assertEquals("INCOMING_PROOF_REQUIRED",intent.reason)
+        val handoff = ArchiveCameraChange.boundaryEvidence(1_430_166_000L,1f,1_430_700_000L,
+            cuts,1_434_240_000L,1_434_240_000L,cuts.last())
+        assertEquals(cuts.first(),handoff.nextStartUs)
+        assertEquals(cuts.last(),handoff.firstUnreadUs)
+        assertEquals("RENDERER_FENCE",handoff.reason)
+        val missed = ArchiveCameraChange.boundaryEvidence(1_429_283_000L,1f,1_429_860_000L,
+            cuts,1_434_240_000L,1_434_240_000L,cuts.last())
+        assertEquals("EARLIER_UNVERIFIED",missed.reason)
+        val timing=app.grandvisor.A4SwitchTiming(0L) { 1L }
+        timing.boundary("INTENT",1_429_283_000L,1_429_860_000L,intent,1117.0,null)
+        timing.boundary("HANDOFF",1_430_166_000L,1_430_700_000L,handoff,2154.0,cuts.last())
+        val rows=timing.snapshot().getJSONArray("boundaries")
+        assertTrue(rows.getJSONObject(0).isNull("selectedUs"))
+        assertEquals("RENDERER_FENCE",rows.getJSONObject(1).getString("reason"))
+        assertEquals(2154.0,rows.getJSONObject(1).getDouble("minimumWaitMs"),0.0)
+    }
+
+    @Test fun newlyResidentProbeStillRequiresReserveAndFreshRendererEvidence() {
+        fun can(read:Long=1_429_860_000L,buffer:Long=8_000L,feeds:Int=4,speed:Float=1f) =
+            ArchiveCameraChange.earlierLocalProofAllowed(1_430_400_000L,1_429_283L,read,speed,buffer,feeds)
+        assertTrue(can())
+        assertFalse(can(read=-1L))
+        assertFalse(can(buffer=7999))
+        assertFalse(can(read=1_430_000_000L))
+        assertFalse(can(speed=2f))
+        assertTrue(can(buffer=4000,feeds=1))
+        assertFalse(can(buffer=3999,feeds=1))
+    }
+
+    @Test fun earlierCacheOnlyProbeMustReproveOrUsePreparedFallback() = runBlocking<Unit> {
+        val local=group(248).copy(startUs=1_430_400_000L,internalCut=true)
+        val fallback=group(249)
+        for (outcome in listOf("MATCH","EVICTED","MISMATCH","DISCARDED")) {
+            var verified=false
+            val loads=mutableListOf<Int>()
+            val result=ArchiveCameraChange.prepare(
+                initialGroup=249, discardedGroup=248.takeIf { outcome=="DISCARDED" },
+                firstLocalCut={ floor ->
+                    assertEquals(if (outcome=="DISCARDED") 249 else 248,floor)
+                    local
+                },
+                next={ if (verified && it<=248) local else fallback },
+                speed=1f, current={}, positionMs={1_429_283L},
+                load={ spec ->
+                    loads += spec.group
+                    verified=spec===local && outcome=="MATCH"
+                    spec===fallback || outcome!="EVICTED"
+                }
+            ) { _,_,_ -> }
+            when (outcome) {
+                "MATCH" -> { assertEquals(listOf(248),loads); assertEquals(local,result) }
+                "DISCARDED" -> { assertEquals(listOf(249),loads); assertEquals(fallback,result) }
+                else -> { assertEquals(listOf(248,249),loads); assertEquals(fallback,result) }
+            }
+        }
+    }
+
+    @Test fun retirementCanUseMeasuredSingleReadWithoutSkippingReachableParent() = runBlocking<Unit> {
+        val clock=ArchiveStartupClock(0L,1f,true,true,programmeBufferMs=6000,recentReadMs=300,
+            incumbentLabels=setOf("F1","LEC","NOR"))
+        fun runway(sample:ArchiveStartupClock=clock,label:String?="F1") =
+            ArchiveCameraChange.probeRunwayMs(1,sample,label)
+        assertEquals(550L,runway())
+        assertEquals(3000L,runway(label="VER"))
+        assertEquals(3000L,runway(label=null))
+        assertEquals(3000L,runway(clock.copy(programmeBufferMs=5999)))
+        assertEquals(3000L,runway(clock.copy(recentReadMs=0)))
+        assertEquals(3000L,runway(clock.copy(advancing=false)))
+        val near = group(249)
+        val far = group(250)
+        val result = ArchiveCameraChange.prepare(
+            next = { if (it<=249) near else far },speed=1f,current={},positionMs={near.startUs/1000-1200L},
+            load={true},probeMs=runway(),startupMediaPreparation=true
+        ) { _,_,_ -> }
+        assertEquals(near,result)
+    }
+
     @Test fun build25SkipsOnlyUnreachableColdParentsAndKeepsCachedCuts() = runBlocking<Unit> {
         for (id in listOf(222,275)) for (cached in listOf(false,true)) {
             val loaded = mutableListOf<Int>()

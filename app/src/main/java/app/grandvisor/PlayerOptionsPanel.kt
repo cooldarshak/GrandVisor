@@ -38,38 +38,64 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
-/** Only a touch-only, local replay can share the viewer window. Keep a platform focus
- * boundary for remotes, assistive services and any independent topmost HUD surface. */
-internal fun inlinePickerEligible(localReplay: Boolean, tv: Boolean, touch: Boolean,
-    assistiveService: Boolean, topmostHud: Boolean): Boolean =
-    localReplay && !tv && touch && !assistiveService && !topmostHud
+/** A background service (e.g. password manager) may enable accessibility without
+ * asking for touch exploration. Preserve the platform window for actual exploration,
+ * unknown accessibility state, keyboard/remote input and independent top surfaces. */
+internal enum class PickerHostReason {
+    VIEWER_TOUCH, TV, KEYBOARD, ACCESSIBILITY_UNKNOWN, TOUCH_EXPLORATION, NOT_WATCHING,
+    LIVE, DIFFERENT_SESSION, NO_LOCAL_SCENE, ALTERNATE_OUTPUT, RAW_HUD, CLEAR_SURFACE
+}
+
+internal fun pickerHostReason(
+    watching: Boolean, live: Boolean, sameSession: Boolean, localScene: Boolean, ordinaryViewer: Boolean,
+    tv: Boolean, touch: Boolean, touchExploration: Boolean?, topmostHud: Boolean, clearSurface: Boolean,
+): PickerHostReason = when {
+    tv -> PickerHostReason.TV
+    !touch -> PickerHostReason.KEYBOARD
+    touchExploration == null -> PickerHostReason.ACCESSIBILITY_UNKNOWN
+    touchExploration -> PickerHostReason.TOUCH_EXPLORATION
+    !watching -> PickerHostReason.NOT_WATCHING
+    live -> PickerHostReason.LIVE
+    !sameSession -> PickerHostReason.DIFFERENT_SESSION
+    !localScene -> PickerHostReason.NO_LOCAL_SCENE
+    !ordinaryViewer -> PickerHostReason.ALTERNATE_OUTPUT
+    topmostHud -> PickerHostReason.RAW_HUD
+    clearSurface -> PickerHostReason.CLEAR_SURFACE
+    else -> PickerHostReason.VIEWER_TOUCH
+}
 
 @Composable
-internal fun rememberInlinePicker(app: AppState, sheet: FeedPicker): Boolean {
+internal fun rememberInlinePicker(app: AppState, sheet: FeedPicker, watching: Boolean): Boolean {
     val context = LocalContext.current
     val service = remember(context) { context.getSystemService(AccessibilityManager::class.java) }
-        ?: return false
-    var accessible by remember(service) { mutableStateOf(service.isEnabled) }
-    DisposableEffect(service) {
-        val listener = AccessibilityManager.AccessibilityStateChangeListener { accessible = it }
-        service.addAccessibilityStateChangeListener(listener)
-        accessible = service.isEnabled
-        onDispose { service.removeAccessibilityStateChangeListener(listener) }
+    var exploring by remember(service) { mutableStateOf(service?.isTouchExplorationEnabled) }
+    if (service != null) DisposableEffect(service) {
+        val listener = AccessibilityManager.TouchExplorationStateChangeListener { exploring = it }
+        service.addTouchExplorationStateChangeListener(listener)
+        exploring = service.isTouchExplorationEnabled
+        onDispose { service.removeTouchExplorationStateChangeListener(listener) }
     }
-    // After a transition to platform focus, keep the dialog until dismissal so that
-    // a touch following a keyboard event cannot recreate it or lose a pending gesture.
-    var platformFocus by remember(sheet) { mutableStateOf(false) }
-    val eligible = inlinePickerEligible(
-        localReplay = !sheet.live && app.singleDecoderSceneActive && app.ordinaryNativeHud &&
-            !app.settings.clearSceneSurfaceExperiment && !app.castControllerOnly &&
-            app.tiles.any { it.contentId == sheet.contentId },
-        tv = app.isTv,
-        touch = LocalInputModeManager.current.inputMode == InputMode.Touch,
-        assistiveService = accessible,
-        topmostHud = app.settings.planJSelection.vector?.raw == true || OverlayAtlasExperiment.rawSurface,
+    // A keyboard or TalkBack enabled mid-edit hands focus to the system dialog.
+    // Never recreate the original panel if a subsequent event returns to touch.
+    var pinned by remember(sheet) { mutableStateOf<PickerHostReason?>(null) }
+    val touch = LocalInputModeManager.current.inputMode == InputMode.Touch
+    val reason = pinned ?: pickerHostReason(
+        watching, sheet.live, app.tiles.any { it.contentId == sheet.contentId }, app.singleDecoderSceneActive,
+        app.ordinaryNativeHud && !app.castControllerOnly, app.isTv, touch, exploring,
+        app.settings.planJSelection.vector?.raw == true || OverlayAtlasExperiment.rawSurface,
+        app.settings.clearSceneSurfaceExperiment,
     )
-    if (!eligible) androidx.compose.runtime.SideEffect { platformFocus = true }
-    return eligible && !platformFocus
+    val inline = reason == PickerHostReason.VIEWER_TOUCH
+    if (!inline && pinned == null) androidx.compose.runtime.SideEffect { pinned = reason }
+    if (remember(sheet, reason) { DiagnosticLogs.recording }) {
+        DisposableEffect(sheet, reason) {
+            val host = if (inline) "VIEWER_WINDOW" else "PLATFORM_DIALOG"
+            DiagnosticLogs.append(context, "A401_PICKER_HOST host=$host contentId=${sheet.contentId} openedNs=${System.nanoTime()}" +
+                " reason=$reason touch=$touch accessibilityEnabled=${service?.isEnabled} touchExploration=$exploring")
+            onDispose { }
+        }
+    }
+    return inline
 }
 
 /** Keep the existing D-pad modal for all panels except the local touch camera picker. */

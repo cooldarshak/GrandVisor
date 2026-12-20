@@ -33,7 +33,10 @@ internal class OverlayPerformanceProbe(
         return enabled
     }
 
-    fun record(durationNs: Long, count: Int, changedCount: Int, seekCount: Long = 0, mediaTimeMs: Long? = null) {
+    // A draw that already timed the operation can reuse that exact end stamp.
+    // Keep the original histograms, sample counts and per-owner evidence.
+    fun record(durationNs: Long, count: Int, changedCount: Int, seekCount: Long = 0, mediaTimeMs: Long? = null,
+        measuredEndNs: Long = Long.MIN_VALUE) {
         PlanIHudTrace.record(owner,durationNs,count,changedCount,mediaTimeMs)
         val capture=PlanJCaptureScope.id
         val logs=report!=null || capture!=null ||
@@ -42,7 +45,7 @@ internal class OverlayPerformanceProbe(
             if(startedMs!=Long.MIN_VALUE){reset(Long.MIN_VALUE);windowId=null}
             return
         }
-        val now = clockMs()
+        val now = if (measuredEndNs == Long.MIN_VALUE) clockMs() else measuredEndNs / 1_000_000L
         evidenceRecorder.record(this,owner,durationNs,count,changedCount,mediaTimeMs,now)
         if(!logs){
             if(startedMs!=Long.MIN_VALUE){reset(Long.MIN_VALUE);windowId=null}

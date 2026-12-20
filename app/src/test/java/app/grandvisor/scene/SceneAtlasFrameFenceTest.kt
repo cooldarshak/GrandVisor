@@ -26,6 +26,74 @@ class SceneAtlasFrameFenceTest {
         assertEquals(2,scene.windows.size)
     }
 
+    @Test fun pendingMaskRequiresExactSourceAndNeverAdmitsAnOldLatchOrReopensAWindow() {
+        val fence = SceneAtlasFrameFence()
+        val previous = descriptor("old")
+        val target = InstalledAtlasDescriptor(previous.owner,listOf("main","A","B","C"),1920,1080,1920,1088,
+            2,960,1088,960,1080,emptyList(),50.0,"new",previous.generation)
+        val windows = listOf(4,9,12,18).mapIndexed { slot,id -> VideoWindow(id,slot,0f,0f,480f,270f,1f) }
+        val old = previous.scene(960f,540f,windows.take(2))
+        val full = target.scene(960f,540f,windows)
+        val surface = Any()
+        val source = Any()
+        val splice = app.grandvisor.tiled.ArchiveVideoSplice<Any> { 1L }
+        val spec = app.grandvisor.tiled.ArchiveVideoSplice.Spec(source,1,20L,100L,setOf(0),true)
+        fun reduce(hidden: Set<Int>, now: Long, candidate: Any = source) =
+            fence.reduceAdaptive(previous,candidate,"new",hidden,{ now }) { splice.pendingAdaptive(candidate) }
+        val invalid = SceneAtlasFrameFence.Reduction.INVALID_MASK
+        fence.install(previous)
+        assertTrue(fence.attach(surface,previous.generation))
+        assertTrue(fence.acknowledgeOutput(surface))
+        assertFalse(fence.stageAdaptive(previous,target,full.copy(sourceRevision=old.sourceRevision),20L))
+        assertTrue(fence.stageAdaptive(previous,target,full,20L,source=source))
+        fence.observeSplice({ splice.invalidateSubmission(source) },splice::submitted)
+        assertEquals(SceneAtlasFrameFence.Reduction.STALE_SOURCE,reduce(setOf(9),1))
+        assertTrue(splice.arm(spec))
+        assertEquals(SceneAtlasFrameFence.Reduction.STALE_SOURCE,reduce(setOf(9),2,Any()))
+        assertEquals(SceneAtlasFrameFence.Reduction.REDUCED,reduce(setOf(9),3))
+        assertEquals(invalid,reduce(setOf(12),4))
+        assertEquals(invalid,reduce(setOf(9,99),4))
+        assertEquals(invalid,reduce(windows.map { it.id }.toSet(),4))
+        assertSame(source,splice.claimBoundary(1))
+        splice.opened(source,1,100L)
+        fence.codecFrame("new",1920,1080,30L,300_000L,290_000L)
+        assertTrue(fence.allows(surface,previous.generation,300_000L,310_000L))
+        val prior = fence.sceneForSample(old)
+        assertEquals(listOf(4,12,18),prior.windows.map { it.id })
+        // Interleave GL sampling and a second removal on the host.
+        assertEquals(SceneAtlasFrameFence.Reduction.REDUCED,reduce(setOf(9,12),320_000L))
+        assertFalse(fence.recordSubmission(surface,previous.generation,310_000L))
+        assertFalse(fence.allows(surface,previous.generation,300_000L,315_000L))
+        assertNull(splice.firstSubmission(source))
+        fence.codecFrame("new",1920,1080,40L,400_000L,390_000L)
+        assertTrue(fence.allows(surface,previous.generation,400_000L,410_000L))
+        val reduced = fence.sceneForSample(old)
+        assertEquals(listOf(4,18),reduced.windows.map { it.id })
+        assertEquals(listOf(0,3),reduced.windows.map { it.source })
+        assertEquals(target.sourceRevision,reduced.sourceRevision)
+        assertEquals(SceneAtlasFrameFence.Reduction.UNCHANGED,reduce(setOf(9,12),420_000L))
+        assertTrue(fence.recordSubmission(surface,previous.generation,410_000L))
+        assertFalse(fence.stagedSubmission(surface,prior,410_000L,40L))
+        assertTrue(fence.stagedSubmission(surface,reduced,410_000L,40L))
+        assertEquals(40L,splice.firstSubmission(source))
+        // An already accepted splice stays publishable without granting
+        // that earlier swap to a third, different visibility mask.
+        assertEquals(SceneAtlasFrameFence.Reduction.REDUCED,reduce(setOf(9,12,18),430_000L))
+        assertFalse(fence.recordSubmission(surface,previous.generation,410_000L))
+        assertNull(fence.submittedGeneration())
+        assertSame(target,fence.publishAdaptive("new",requireNotNull(splice.firstSubmission(source))))
+        assertNotNull(splice.publish(source))
+        assertFalse(splice.pendingAdaptive(source))
+        assertEquals(SceneAtlasFrameFence.Reduction.NO_STAGE,reduce(setOf(9),440_000L))
+        assertFalse(fence.allows(surface,previous.generation,400_000L,410_000L))
+        fence.codecFrame("new",1920,1080,50L,500_000L,490_000L)
+        assertTrue(fence.allows(surface,previous.generation,500_000L,510_000L))
+        assertEquals(listOf(4),fence.sceneForSample(old).windows.map { it.id })
+        assertTrue(fence.recordSubmission(surface,previous.generation,510_000L))
+        assertEquals(target.generation,fence.submittedGeneration())
+        assertEquals(4,full.windows.size)
+    }
+
     private fun descriptor(id: String, labels: List<String> = listOf("main", "onboard")) =
         InstalledAtlasDescriptor(Any(), labels, 1920, 1080, 1920, 1088, 2,
             960, 1088, 960, 1080, emptyList(), 50.0, id)

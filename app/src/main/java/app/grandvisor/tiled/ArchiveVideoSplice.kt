@@ -99,6 +99,11 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
         return true
     }
 
+    // Visibility may shrink from arm until publication, including after
+    // Media3 has claimed the source. No change of reader or admission.
+    @Synchronized fun pendingAdaptive(source: T): Boolean =
+        !retired && pending?.let { it.adaptive && it.source === source } == true
+
     // Only Media3 knows which queued, compressed groups the renderer has
     // already consumed. Ask it to trim the unread tail at a prepared keyframe.
     @Synchronized fun discardFrom(): Int? =

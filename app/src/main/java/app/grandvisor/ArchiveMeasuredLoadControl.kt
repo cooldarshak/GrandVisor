@@ -52,7 +52,7 @@ internal class ArchiveMeasuredLoadControl(
     private var reportedOverflow = "NONE"
     private var reportedTarget = -1L
     private val evidenceThrottle = ArchiveLoadEvidenceThrottle()
-    private var cameraHold = false
+    private var cameraHold: ArchiveForwardBufferPolicy.HoldReason? = null
 
     /** Bounded decision samples for the actual Media3 loading path. No new
      * hold, pause rule, allocator cap, sample eviction or delegate override. */
@@ -100,15 +100,15 @@ internal class ArchiveMeasuredLoadControl(
         // Use LoadControl so the playback loop checks again without relying
         // on a loader callback. Clearing a ChunkHolder here could strand a
         // non-loading period. Keep reevaluation and all current reads running.
-        val defer = normal && archive && parameters.playWhenReady && !parameters.rebuffering &&
-            !rebufferRecently && parameters.targetLiveOffsetUs == C.TIME_UNSET &&
-            policy.deferDistantLoad(now, parameters.bufferedDurationUs, parameters.playbackSpeed)
-        if (cameraHold != defer) {
-            cameraHold = defer
+        val reason = if (normal && archive && parameters.playWhenReady && !parameters.rebuffering &&
+            !rebufferRecently && parameters.targetLiveOffsetUs == C.TIME_UNSET)
+            policy.distantLoadHold(now, parameters.bufferedDurationUs, parameters.playbackSpeed) else null
+        if (cameraHold != reason) {
+            cameraHold = reason
             if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
-                "CAMERA_DISTANT_LOAD_HOLD enabled=$defer bufferedUs=${parameters.bufferedDurationUs}")
+                "CAMERA_DISTANT_LOAD_HOLD enabled=${reason!=null} bufferedUs=${parameters.bufferedDurationUs} reason=${reason ?: "NONE"}")
         }
-        if (defer) {
+        if (reason!=null) {
             observeDecision(now, parameters, archive, normal, false, bytes, target)
             return false
         }

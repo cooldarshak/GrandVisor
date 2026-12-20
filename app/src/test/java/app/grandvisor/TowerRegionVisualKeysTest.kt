@@ -17,6 +17,16 @@ class TowerRegionVisualKeysTest {
         ahead = "+0.670", bestLap = SectorCell("1:22.100", Pace.PURPLE)
     )
     private val tyre = Tyre("SOFT", 4)
+    @Test fun unchangedWorkerSectorsAreReusedWithoutMutatingPreviousLapText() {
+        val current = state.sectors
+        assertSame(current, visibleTowerSectors(current))
+        val previous = current.toMutableList().also { it[0] = it[0]!!.copy(previousTime = "31.1") }
+        val visible = visibleTowerSectors(previous)
+        assertEquals(current, visible)
+        assertSame(current[1], visible[1])
+        assertEquals("31.1", previous[0]?.previousTime)
+    }
+
     @Test fun timingTowerStripeFollowsDisplaySlot() {
         assertEquals(androidx.compose.ui.graphics.Color(0xFF202020), towerStripeColor(0))
         assertEquals(androidx.compose.ui.graphics.Color.Black, towerStripeColor(1))

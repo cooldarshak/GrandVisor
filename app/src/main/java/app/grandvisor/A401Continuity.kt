@@ -33,6 +33,35 @@ internal class A401Continuity(private val now:()->Long=SystemClock::elapsedRealt
 }
 
 internal object A401InstalledProbe {
+    fun captureLateFeedback(edit:JSONObject,trace:SelectionPresentationTrace?) {
+        if(trace==null || edit.optLong("traceId",-1)!=trace.id ||
+            !edit.isNull("handlerToFeedbackSubmissionMs"))return
+        val input=trace.inputSnapshot() ?: return
+        val handler=input.optLong("handlerNs",-1)
+        val commit=input.optLong("feedbackFrameCommitNs",-1)
+        if(handler<=0 || handler!=edit.optLong("handlerNs",-1) || commit<handler ||
+            input.optString("source")!="APP_SCRIPTED_HANDLER")return
+        edit.put("handlerToFeedbackSubmissionMs",(commit-handler)/1e6)
+            .put("feedbackWithin100ms",commit-handler<=100_000_000L)
+            .put("feedbackReceiptAfterTraceClose",true)
+    }
+
+    fun receipts(report:JSONObject,hide:JSONObject,reveal:JSONObject) {
+        val first=hide.optLong("handlerNs",-1)
+        val second=reveal.optLong("handlerNs",-1)
+        if(first<0 || second<=first)return
+        val interval=(second-first)/1e6
+        report.put("betweenHandlersMs",interval)
+        val moving=hide.optDouble("handlerToMovingLayoutSubmissionMs",Double.NaN)
+        if(moving.isFinite() && moving in 0.0..interval)
+            report.put("hideMotionToRevealHandlerMs",interval-moving)
+        val feedback=hide.optDouble("handlerToFeedbackSubmissionMs",Double.NaN)
+        report.put("hideFeedbackObservation",when {
+            !feedback.isFinite() || feedback<0 -> "NO_RECEIPT_OBSERVED"
+            feedback<=interval -> "COMMITTED_BEFORE_REVEAL_HANDLER"
+            else -> "COMMITTED_AFTER_REVEAL_HANDLER"
+        })
+    }
     /** Both windows must be on the very same advancing atlas. Even a fast
      * replacement must not count if it rebuilt or changed the codec epoch.
      * HWUI feedback has its own gates: immediate reveal can supersede the

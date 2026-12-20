@@ -64,10 +64,20 @@ internal fun towerRegionVisualKeys(
     sectors = TowerRegionVisualKeys.Sector(
         // Previous-lap text is used elsewhere, never painted by this row.
         // A previousTime-only update must not re-record visible mini-sectors.
-        prepared.sectors.map { cell -> if (cell == null || cell.previousTime.isEmpty()) cell else cell.copy(previousTime = "") },
+        visibleTowerSectors(prepared.sectors),
         density, fontScale,
     ),
     tyre = TowerRegionVisualKeys.TyreRegion(
         tyre?.compound, tyre?.laps, density, fontScale,
     ),
 )
+
+
+// The worker publishes immutable lists. Speed-only updates can retain those
+// cells directly. Copy only when hiding previous-lap text from the draw key.
+internal fun visibleTowerSectors(sectors: List<SectorCell?>): List<SectorCell?> {
+    if (sectors.none { !it?.previousTime.isNullOrEmpty() }) return sectors
+    return sectors.map { cell ->
+        if (cell == null || cell.previousTime.isEmpty()) cell else cell.copy(previousTime = "")
+    }
+}

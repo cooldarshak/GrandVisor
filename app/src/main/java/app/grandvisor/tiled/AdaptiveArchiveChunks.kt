@@ -148,7 +148,10 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                         if (active !== candidate) {
                             active.retireVideoPrefetch()
                             // Optional cache bookkeeping must never abort a claimed reader.
-                            try { active.retainRemovedInputs(candidate,index.toInt()) }
+                            try {
+                                active.retainRemovedInputs(candidate,index.toInt())
+                                active.releaseClaimedVideo(graph,candidate,index.toInt())
+                            }
                             catch (failure: Exception) {
                                 android.util.Log.w("GrandVisorSingleDecoder",
                                     "CAMERA_RETAIN_SKIPPED reason=${failure.javaClass.simpleName}")

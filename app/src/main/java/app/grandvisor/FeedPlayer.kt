@@ -501,7 +501,8 @@ class FeedPlayer(
         val previous = installedArchiveAtlas ?: return false
         if (spec.adaptive) {
             val next = archiveAtlasDescriptor(spec.source, previous)
-            if (!fence.stageAdaptive(previous, next, next.scene(width, height, windows), spec.startUs, hiddenTileIds)) return false
+            if (!fence.stageAdaptive(previous, next, next.scene(width, height, windows),
+                    spec.startUs, hiddenTileIds, spec.source)) return false
         }
         fence.observeSplice({ incumbent.localVideoSplice.invalidateSubmission(spec.source) }) { pts, callback ->
             incumbent.localVideoSplice.submitted(pts, callback)
@@ -512,6 +513,34 @@ class FeedPlayer(
         if (incumbent.localVideoSplice.arm(spec)) return true
         fence.cancelAdaptive()
         return false
+    }
+
+    internal fun reduceArchiveVideoSplice(
+        incumbent: HevcArchiveVodSession, candidate: HevcArchiveVodSession, hiddenTileIds: Set<Int>,
+    ): Boolean {
+        val previous = installedArchiveAtlas
+        val splice = incumbent.localVideoSplice
+        val result = when {
+            archiveVodSession !== incumbent || previous == null || previous.owner !== this ->
+                app.grandvisor.scene.SceneAtlasFrameFence.Reduction.WRONG_OWNER
+            archivedSpliceOutputUnavailable() -> app.grandvisor.scene.SceneAtlasFrameFence.Reduction.OUTPUT_CHANGED
+            else -> sceneCodecCorrelation.atlasFence.reduceAdaptive(previous,candidate,candidate.codecFormatId,
+                hiddenTileIds) { splice.pendingAdaptive(candidate) }
+        }
+        val accepted = result == app.grandvisor.scene.SceneAtlasFrameFence.Reduction.REDUCED ||
+            result == app.grandvisor.scene.SceneAtlasFrameFence.Reduction.UNCHANGED
+        if (!accepted || DiagnosticLogs.recording) {
+            val state = when {
+                !splice.pendingAdaptive(candidate) -> "NO_PENDING"
+                splice.firstSubmission(candidate) != null -> "SUBMITTED"
+                splice.discardFrom() != null -> "ARMED"
+                else -> "CLAIMED"
+            }
+            Log.println(if (accepted) Log.INFO else Log.WARN, "PitwallPlayback",
+                "CAMERA_STAGED_REDUCTION result=$result state=$state hidden=${hiddenTileIds.size} " +
+                    "generation=${previous?.generation} candidate=${candidate.codecFormatId}")
+        }
+        return accepted
     }
 
     internal fun cancelArchiveVideoSplice(incumbent: HevcArchiveVodSession, candidate: HevcArchiveVodSession): Boolean {

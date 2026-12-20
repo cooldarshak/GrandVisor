@@ -272,10 +272,12 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             nextMap.byteRangeOffset != map.byteRangeOffset || nextMap.byteRangeLength != map.byteRangeLength)
             return@withContext stored
         val network = metadataScope() ?: return@withContext stored
+        val mediaTimeout = if (height >= 1080) 1_600L else 1_200L
+        val mediaUntil = android.os.SystemClock.elapsedRealtime() + mediaTimeout
         val prepared = try {
-            kotlinx.coroutines.withTimeoutOrNull(if (height >= 1080) 1_600L else 1_200L) {
+            kotlinx.coroutines.withTimeoutOrNull(mediaTimeout) {
                 PickerReadCancellation.read {
-                    admitted() && warmPickerFragment(playlist, next, init, network, height) {
+                    admitted() && warmPickerFragment(playlist, next, init, network, feed.label, height, mediaUntil) {
                         admitted() && metadataScope() == network
                     }
                 }
@@ -286,7 +288,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     }
 
     private fun warmPickerFragment(playlist: HlsMediaPlaylist, segment: HlsMediaPlaylist.Segment, init: Init,
-                                   network: Any, height: Int, admitted: () -> Boolean): Boolean {
+                                   network: Any, label: String, height: Int, mediaUntil: Long,
+                                   admitted: () -> Boolean): Boolean {
         val reuse = finiteReuse ?: return false
         val ticket = reuse.fragmentTicket() ?: return false
         val uri = UriUtil.resolveToUri(playlist.baseUri, segment.url)
@@ -295,7 +298,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             ClearCompositionCertificates.digest(init.bytes),segment.relativeStartTimeUs,segment.durationUs,
             playlist.discontinuitySequence+segment.relativeDiscontinuitySequence)
         if (!reuse.canPreparePicker(key,limit.toLong(),network)) return false
-        reuse.beginPicker(key,network)
+        val source = PickerFragmentTransfer.Source(key,network,label,height,playlist.baseUri,
+            playlist.startTimeUs + segment.relativeStartTimeUs)
+        val transfer = reuse.beginPicker(source,ticket,mediaUntil) ?: return false
+        var handedOff = false
         try {
             val response = reader.read(uri,limit,segment.byteRangeOffset,segment.byteRangeLength,
                 speculative=true,cacheMetadata=true,validateClearFraming=true,trackClearMemory=true)
@@ -311,10 +317,17 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     fragment.sampleAuxiliaryOffsetsPresent || fragment.sampleGroupEncryptionPresent ||
                     !fragment.timingComplete || fragment.sampleTimings.firstOrNull()?.sampleFlags?.let { it and 0x10000L == 0L } != true ||
                     !admitted()) return false
+                handedOff = transfer.offer(response.bytes,deadline)
+                if (handedOff) return true
+                if (android.os.SystemClock.elapsedRealtime() >= mediaUntil ||
+                    reuse.pickerReads?.mediaCurrent(ticket) != true) return false
                 return reuse.rememberPickerFragment(key,response.bytes,deadline-android.os.SystemClock.elapsedRealtime(),
                     maxOf(limit.toLong(),reuse.pickerBudget()),ticket,network)
-            } finally { response.bytes.fill(0);response.closeCharge() }
-        } finally { reuse.endPicker() }
+            } finally {
+                if (!handedOff) response.bytes.fill(0)
+                response.closeCharge()
+            }
+        } finally { transfer.finish() }
     }
 
     private fun expandedArchiveReservation(context: android.content.Context?, format: Format?,

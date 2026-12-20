@@ -155,6 +155,47 @@ internal object ArchiveCameraChange {
     fun indexedLeadUs(speed:Float, pinned:Boolean):Long =
         if (pinned && speed == 1f) PINNED_IDR_LEAD_US else queueLeadUs(speed)
 
+    /** At intent the decoder can only supply candidate starts. Even an
+     * unread one is not an armable cut until the incoming media proves it. */
+    data class BoundaryEvidence(val nextStartUs:Long?, val firstUnreadUs:Long?, val reason:String)
+
+    fun boundaryEvidence(positionUs:Long, speed:Float, readUs:Long, queued:List<Long>,
+                         nextParentUs:Long?, nextUnreadParentUs:Long?,
+                         selectedUs:Long?=null, pinned:Boolean=false):BoundaryEvidence {
+        val lead = queueLeadUs(speed)
+        var first=nextParentUs?.takeIf { it>positionUs }
+        var firstUnread=nextUnreadParentUs?.takeIf { it-positionUs>lead && unread(it,readUs) }
+        for (cut in queued) {
+            if (cut <= positionUs) continue
+            if (first==null || cut < first) first=cut
+            val margin = indexedLeadUs(speed,pinned && cut==selectedUs)
+            if (cut-positionUs>margin && unread(cut,readUs) && (firstUnread==null || cut<firstUnread))
+                firstUnread=cut
+        }
+        val reason = when {
+            first == null -> "NO_FUTURE_START"
+            first == selectedUs -> "FIRST_START_SELECTED"
+            !unread(first,readUs) -> "RENDERER_FENCE"
+            first-positionUs<=lead -> "QUEUE_LEAD"
+            selectedUs == null -> "INCOMING_PROOF_REQUIRED"
+            firstUnread != null && firstUnread<selectedUs -> "EARLIER_UNVERIFIED"
+            else -> "FIRST_UNREAD_SELECTED"
+        }
+        return BoundaryEvidence(first,firstUnread,reason)
+    }
+
+    // A cache-only retry of the preceding parent is worthwhile only while
+    // enough reserve remains for the extra proof. The loader still checks
+    // the exact generation, clock, lease and common IDR after the proof.
+    fun earlierLocalProofAllowed(cutUs:Long, positionMs:Long, readUs:Long, speed:Float,
+                                 bufferedMs:Long, feeds:Int):Boolean {
+        if (feeds !in 1..8 || readUs<0L || positionMs<0L || !indexedCutsAllowed(speed)) return false
+        val reserve = if (feeds==1) 4_000L else 8_000L
+        if (bufferedMs < reserve*maxOf(1f,speed)) return false
+        val proofUs = kotlin.math.ceil((if (feeds==1) 150_000.0 else 350_000.0)*speed).toLong()
+        return cutUs - switchFenceUs(ArchiveTimelineSearch.msToUs(positionMs),speed,readUs) > proofUs
+    }
+
     fun indexedCut(queued:List<Long>, starts:List<ArchiveGop>?, positionUs:Long, startUs:Long,
                    endUs:Long, speed:Float, pinned:Boolean):Long? {
         val margin = indexedLeadUs(speed,pinned && starts != null)
@@ -275,7 +316,14 @@ internal object ArchiveCameraChange {
 
     // This changes only which group to fetch. The queue lead and the
     // independent media/clock checks at publication remain mandatory.
-    fun probeRunwayMs(sources: Int, clock: ArchiveStartupClock): Long {
+    fun probeRunwayMs(sources: Int, clock: ArchiveStartupClock, soleProgramme:String?=null): Long {
+        // A single retained programme after a removal has no multi-source
+        // stitch. Use its measured one-read cost at a safe reserve instead
+        // of skipping a reachable parent on the blanket three-second rule.
+        if (sources==1 && soleProgramme!=null && soleProgramme in clock.incumbentLabels &&
+            clock.incumbentLabels.size>1 && clock.advancing && clock.upcomingCameraChange &&
+            clock.speed==1f && clock.recentReadMs in 1L..1200L && (clock.programmeBufferMs ?: 0L)>=6_000L)
+            return (clock.recentReadMs + 250L).coerceIn(500L,1500L)
         if (!shortStartupProbe(sources,clock)) return MIN_ADAPTIVE_PREPARATION_MS
         if (!clock.advancing || !clock.upcomingCameraChange ||
             (clock.programmeBufferMs ?: 0L) < 12_000L || clock.recentReadMs !in 1..850L) return 1500L
@@ -383,9 +431,13 @@ internal object ArchiveCameraChange {
         // The playing queue can identify a nearer group whose replacement
         // bytes are already local but unindexed. This hint may start proof
         // only. The result returned below always comes from a fresh next().
-        val local = firstLocalCut?.invoke(minimum)
+        // Metadata can finish while a previously cold earlier parent becomes
+        // fully local. Try it once, never reopen a discarded queue boundary.
+        val localFloor = if (discardedGroup==null && !startupMediaPreparation && minimum>0)
+            minimum-1 else minimum
+        val local = firstLocalCut?.invoke(localFloor)
         if (firstLocalCut != null) current()
-        var target = local?.takeIf { it.adaptive && it.internalCut && it.group >= minimum }
+        var target = local?.takeIf { it.adaptive && it.internalCut && it.group >= localFloor }
             ?: next(minimum) ?: return null
         if (discardedGroup != null && target.group <= discardedGroup) {
             report("BOUNDARY_MOVED",target.group,0L)
@@ -454,8 +506,15 @@ internal object ArchiveCameraChange {
                 else -> "READY"
             }
             report(outcome, spec.group, budget)
+            if (loaded == true && remaining?.group == spec.group) return remaining
+            if (spec.group < initialGroup && spec === local && attempt + 1 < attempts) {
+                // The optional local proof can race eviction. Do not lose the
+                // already validated parent, even if this earlier read failed.
+                minimum=initialGroup
+                target=next(minimum) ?: return null
+                return@repeat
+            }
             if (remaining == null) return null
-            if (loaded == true && remaining.group == spec.group) return remaining
             if (attempt + 1 == attempts || !spec.adaptive || loaded == false) return null
             if (remaining.group < spec.group) return null
             if (remaining.group == spec.group) {

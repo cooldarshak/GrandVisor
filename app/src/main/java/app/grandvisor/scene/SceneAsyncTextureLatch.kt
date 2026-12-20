@@ -209,14 +209,22 @@ internal class SceneAsyncTextureLatch private constructor(
     /** Local display only. Null is contention, not an absent/new image. */
     fun trySample(transform:FloatArray, draw:()->Unit):Long? = trySample(transform, { _, _ -> true }, draw)
 
-    fun trySample(transform:FloatArray, eligible:(Long,Long)->Boolean, draw:()->Unit):Long?=
-        access.render(0L){
-            // Prevent the local renderer from extending an old fence even
-            // before the latch worker gets to its first zero-timeout poll.
-            // Retain the displayed front buffer; never skip a GPU dependency.
-            if(!drainPolicy.localMaySample()||(image&&sampled!=null&&
-                (pending>0L||ingress?.hasQueuedFrame()==true)))null else sampleLocked(transform,draw,eligible)
-        }
+    private val samplePressure = SceneSamplePressure()
+    fun takeSamplePressure(): String = samplePressure.drain()
+
+    fun trySample(transform:FloatArray, eligible:(Long,Long)->Boolean, draw:()->Unit):Long? {
+        // Render looper only. Separate a missed lock from intentional
+        // priority for a waiting decoder image and from an ineligible
+        // texture. None of these is a measured native dropped frame.
+        return samplePressure.account(access.render(0L) {
+            when {
+                !drainPolicy.localMaySample() -> SceneSamplePressure.FENCE
+                image && sampled != null && (pending > 0L || ingress?.hasQueuedFrame()==true) ->
+                    SceneSamplePressure.INGRESS
+                else -> sampleLocked(transform,draw,eligible)
+            }
+        })
+    }
 
     private fun sampleLocked(transform:FloatArray,draw:()->Unit,
                              eligible:(Long,Long)->Boolean = { _, _ -> true }):Long {

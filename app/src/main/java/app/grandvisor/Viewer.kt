@@ -305,9 +305,91 @@ internal fun OrdinaryReplayOwners(app: AppState) {
     }
 }
 
+/** The frame callback belongs to the first draw after registration. A second edit
+ * can retire the diagnostic trace while that draw is waiting for RenderThread.
+ * Never let a later edit supply a missing draw for its predecessor. */
+internal class ViewerFeedbackFence(private val owner: Any) {
+    var drawNs: Long? = null
+        private set
+    private var open = true
+
+    fun observeDraw(atNs: Long, current: Any?, sameTrace: Boolean, pickerClosed: Boolean) {
+        if (!open || drawNs != null) return
+        if (owner !== current || !sameTrace || !pickerClosed) open = false else drawNs = atNs
+    }
+
+    fun cancel() { open = false }
+
+    fun consume(atNs: Long, current: Any?, attached: Boolean): Boolean {
+        val draw = drawNs
+        val accept = open && attached && current === owner && draw != null && atNs >= draw
+        open = false
+        return accept
+    }
+}
+
 @Composable
-fun ViewerScreen(app: AppState) {
-    val view = LocalView.current
+private fun ViewerFeedbackObserver(app: AppState, view: android.view.View) {
+    val pending = remember(view) { mutableSetOf<Runnable>() }
+    DisposableEffect(view) {
+        onDispose { pending.toList().forEach { it.run() } }
+    }
+    val trace = app.selectionFeedbackTrace ?: return
+    DisposableEffect(view, trace) {
+        val observer = view.viewTreeObserver
+        val token = view.windowToken
+        val applied = System.nanoTime()
+        fun liveOwner(): FeedPlayer? {
+            if (app.browsing || app.inPip || app.castPlaybackHandedOff || app.castingActive ||
+                app.externalDisplayActive || app.tiles.none { it.contentId == trace.contentId }) return null
+            return app.benchmarkPlaybackOwner?.takeUnless { it.terminalPlayerReleased }
+        }
+        val owner = liveOwner()
+        if (owner == null || token == null || !view.isHardwareAccelerated || !observer.isAlive) {
+            return@DisposableEffect onDispose { }
+        }
+        val fence = ViewerFeedbackFence(owner)
+        val firstDraw = android.view.ViewTreeObserver.OnDrawListener {
+            if (fence.drawNs == null) fence.observeDraw(System.nanoTime(), liveOwner(),
+                app.selectionFeedbackTrace === trace, app.picker == null)
+        }
+        lateinit var retire: Runnable
+        val callback = Runnable {
+            val at = System.nanoTime()
+            val attached = observer.isAlive && view.isAttachedToWindow && view.windowToken === token
+            if (fence.consume(at, liveOwner(), attached)) {
+                val drawn = checkNotNull(fence.drawNs)
+                trace.inputFrameCommitted(at)
+                android.util.Log.i("PitwallFrames", "CAMERA_FEEDBACK trace=${trace.id} " +
+                    "applyToDrawUs=${(drawn-applied)/1000} drawToCommitUs=${(at-drawn)/1000} " +
+                    "lateReceipt=${app.selectionFeedbackTrace !== trace}")
+            }
+            retire.run()
+        }
+        retire = Runnable {
+            if (pending.remove(retire)) {
+                fence.cancel()
+                view.removeCallbacks(retire)
+                if (observer.isAlive) {
+                    observer.removeOnDrawListener(firstDraw)
+                    observer.unregisterFrameCommitCallback(callback)
+                }
+            }
+        }
+        pending.add(retire)
+        observer.addOnDrawListener(firstDraw)
+        observer.registerFrameCommitCallback(callback)
+        view.invalidate()
+        onDispose {
+            // Only retain an already observed draw, bounded even if the OS drops
+            // the callback. Disposing the viewer itself cancels every pending one.
+            if (retire in pending && (fence.drawNs == null || !view.postDelayed(retire, 1_000L))) retire.run()
+        }
+    }
+}
+
+@Composable
+private fun ViewerSessionEffects(app: AppState, view: android.view.View) {
     if (DiagnosticLogs.recording) {
         val feeds = app.tiles.size
         val timingReady = app.timing != null
@@ -327,12 +409,12 @@ fun ViewerScreen(app: AppState) {
                     "applyToDrawUs=${if(drawing>=applied)(drawing-applied)/1000 else -1} " +
                     "drawToCommitUs=${if(drawing>=applied)(committed-drawing)/1000 else -1}")
             }
-            if (android.os.Build.VERSION.SDK_INT >= 29 && view.isHardwareAccelerated && observer.isAlive) {
+            if (view.isHardwareAccelerated && observer.isAlive) {
                 observer.addOnDrawListener(draw)
                 observer.registerFrameCommitCallback(callback)
             }
             onDispose {
-                if (android.os.Build.VERSION.SDK_INT >= 29 && observer.isAlive) {
+                if (observer.isAlive) {
                     observer.removeOnDrawListener(draw)
                     observer.unregisterFrameCommitCallback(callback)
                 }
@@ -340,34 +422,7 @@ fun ViewerScreen(app: AppState) {
         }
     }
     OrdinaryReplayOwners(app)
-    val pickerFeedback = app.selectionFeedbackTrace
-    DisposableEffect(view, pickerFeedback) {
-        val observer = view.viewTreeObserver
-        val applied = System.nanoTime()
-        var drawn = 0L
-        val firstDraw = if (pickerFeedback!=null && DiagnosticLogs.recording)
-            android.view.ViewTreeObserver.OnDrawListener { if(drawn==0L)drawn=System.nanoTime() } else null
-        val callback = Runnable {
-            val at=System.nanoTime()
-            if (firstDraw!=null && observer.isAlive) observer.removeOnDrawListener(firstDraw)
-            if (pickerFeedback != null && app.selectionFeedbackTrace === pickerFeedback && app.picker == null) {
-                pickerFeedback.inputFrameCommitted(at)
-                if (drawn in applied..at) android.util.Log.i("PitwallFrames",
-                    "CAMERA_FEEDBACK trace=${pickerFeedback.id} applyToDrawUs=${(drawn-applied)/1000} drawToCommitUs=${(at-drawn)/1000}")
-            }
-        }.takeIf { pickerFeedback != null && view.isHardwareAccelerated && observer.isAlive }
-        if (callback != null) {
-            if (firstDraw!=null) observer.addOnDrawListener(firstDraw)
-            observer.registerFrameCommitCallback(callback)
-            view.invalidate()
-        }
-        onDispose {
-            if (callback != null && observer.isAlive) {
-                if (firstDraw!=null) observer.removeOnDrawListener(firstDraw)
-                observer.unregisterFrameCommitCallback(callback)
-            }
-        }
-    }
+    ViewerFeedbackObserver(app, view)
     LaunchedEffect(app,PlanRBenchmarkRequest.request){
         PlanRBenchmarkRequest.executeIfRequested(app,view)
     }
@@ -473,6 +528,14 @@ fun ViewerScreen(app: AppState) {
     // A remote has nothing to point with, so a TV starts on play/pause.
     LaunchedEffect(Unit) { if (app.isTv) app.wantPlayFocus = true }
 
+}
+
+// Isolate feedback receipt, panel focus, auto-hide and diagnostics. Updating
+// those observers alone must not recompose the video and HUD layout.
+@Composable
+fun ViewerScreen(app: AppState) {
+    val view = LocalView.current
+    ViewerSessionEffects(app, view)
     val cornerRadius = rememberScreenCornerRadius()
     val cutouts = rememberCutouts()
     // The controls and the feeds move together: one curve, one duration. While arranging the
@@ -480,7 +543,7 @@ fun ViewerScreen(app: AppState) {
     val reducedMotion = LocalReduceMotion.current
     val screenMotionMs = if (reducedMotion) 0 else Motion.SCREEN_MS
     val chromeMotionMs = if (reducedMotion) 0 else Motion.CHROME_MS
-    val motion = tween<Float>(screenMotionMs, easing = EaseOut)
+    val motion = remember(screenMotionMs) { tween<Float>(screenMotionMs, easing = EaseOut) }
     // Laptop mode keeps the stream still: the controls lie over its top edge instead.
     // SurfaceView is the recommended Android TV output, but scaling its parent while the
     // controls animate can desynchronise its surface from Compose. TV chrome overlays in place.
@@ -495,15 +558,19 @@ fun ViewerScreen(app: AppState) {
     )
 
     val window = (view.context as Activity).window
-    var viewerBounds by remember { mutableStateOf<Rect?>(null) }
+    // Local camera edits do not copy the window. Only replay capture needs
+    // this geometry. Baked Cast has its own independently measured presentation.
+    val needsBounds = app.replayClipRequested || app.replayClipRunning
+    var viewerBounds by remember(needsBounds) { mutableStateOf<Rect?>(null) }
+    val measureCapture = if (!needsBounds) Modifier else Modifier.onGloballyPositioned { coordinates ->
+        val bounds = coordinates.boundsInWindow()
+        viewerBounds = Rect(bounds.left.roundToInt(), bounds.top.roundToInt(),
+            bounds.right.roundToInt(), bounds.bottom.roundToInt())
+    }
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
-            .onGloballyPositioned { coordinates ->
-                val bounds = coordinates.boundsInWindow()
-                viewerBounds = Rect(bounds.left.roundToInt(), bounds.top.roundToInt(),
-                    bounds.right.roundToInt(), bounds.bottom.roundToInt())
-            }
+            .then(measureCapture)
             .background(Ink.background)
             .onFocusChanged { app.controlsFocused = it.hasFocus }
             .focusGroup()
@@ -530,7 +597,8 @@ fun ViewerScreen(app: AppState) {
         // The pop-out's tiny window says nothing about the layout; it picks up again on return.
         // Android doesn't change the window's size and report leaving the pop-out at the same moment,
         // so its size also counts by itself. Taken for the screen, it left the feeds laid out small.
-        val popOutSized = isPopOutSized(view, width, height)
+        val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+        val popOutSized = remember(view, width, height, configuration) { isPopOutSized(view, width, height) }
         LaunchedEffect(app.radioDocked, app.radioOpen, app.timing != null, app.inPip,
             app.laptopActive, app.castControllerOnly, app.externalDisplayActive) {
             app.refreshRadioDock()
@@ -847,11 +915,7 @@ internal fun ViewerLayers(
             // a retained parent RenderNode must record the exact changed order,
             // not merely a new root revision with old child stacking.
             val paintTiles = if (captureOverlay != null || submitted != null)
-                app.tiles.mapIndexed { index, tile ->
-                    Triple(tile, presentedWindow(tile)?.z ?: tile.z,
-                        painterProjection.index(tile.id, tile.feed.sourceStream.profileLabel) ?: index)
-                }.sortedWith(compareBy<Triple<Tile, Float, Int>> { it.second }.thenBy { it.third })
-                    .map { it.first }
+                painterProjection.painterOrder(app.tiles, { it.id }, { it.feed.sourceStream.profileLabel }, { it.z })
             else app.tiles
             // The requested Tile may already have been replaced or removed,
             // while the installed atlas still displays its previous picture.
@@ -1840,6 +1904,7 @@ internal fun PlaybackVideoCanvas(
         DisposableEffect(view, bakedSession) {
             onDispose { if (bakedSession != null) view?.stopBakedCast(bakedSession) }
         }
+        val latestClipBounds by androidx.compose.runtime.rememberUpdatedState(viewerBounds)
         LaunchedEffect(view, app.replayClipRequested) {
             val target = view ?: return@LaunchedEffect
             val window = captureWindow ?: return@LaunchedEffect
@@ -1851,7 +1916,7 @@ internal fun PlaybackVideoCanvas(
                     while (!composedGlReady) delay(40L)
                     true
                 } ?: false
-            val bounds = viewerBounds
+            val bounds = latestClipBounds
             val source = host.archiveSceneSession
             app.replayClipRequested = false
             if (!clearOutputReady || bounds == null || bounds.isEmpty || source == null || !app.canMakeReplayClip ||

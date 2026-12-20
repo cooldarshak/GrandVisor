@@ -97,7 +97,9 @@ class TestAutomaticProgressive(unittest.TestCase):
                 self.assertIn("val playerReleased = owner.isReleased", detach)
                 self.assertIn("if (!playerReleased) owner.clearVideoSurface(old)", detach)
                 attach = scene.split("private fun attachDecoderInput", 1)[1]
-                self.assertLess(attach.index("if (owner.isReleased) return"), attach.index("owner.setVideoSurface(surface)"))
+                guard = ("if (owner.isReleased || codecCorrelation?.terminal == true) return"
+                         if renderer == "SingleDecoderSceneView" else "if (owner.isReleased) return")
+                self.assertLess(attach.index(guard), attach.index("owner.setVideoSurface(surface)"))
 
     def test_parent_wait_reasons_and_first_media_read_are_distinct_from_render(self):
         session=src("tiled/HevcArchiveVodSession.kt")

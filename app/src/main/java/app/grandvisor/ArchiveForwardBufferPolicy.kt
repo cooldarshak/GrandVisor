@@ -40,11 +40,21 @@ internal class ArchiveForwardBufferPolicy(private val guardInFlightService: Bool
     // Owned by the archive session, not by a player or a Media3 callback.
     class ProductionWindow {
         private val samples = Samples()
+        @Volatile private var distantPressureAtMs = -1L
+        fun noteDistantPressure(nowMs: Long) { distantPressureAtMs = nowMs }
+        fun clearDistantPressure() { distantPressureAtMs = -1L }
+        fun recentDistantPressure(nowMs: Long): Boolean {
+            val at = distantPressureAtMs
+            return at >= 0L && nowMs - at in 0L until 2_000L
+        }
         @Synchronized fun record(loadMs: Long, mediaMs: Long, nowMs: Long) {
             if (loadMs !in 0..60_000 || mediaMs !in 500..15_000) samples.clear()
             else samples.add(loadMs.coerceAtLeast(1), mediaMs, nowMs)
         }
-        @Synchronized fun reset() = samples.clear()
+        @Synchronized fun reset() {
+            samples.clear()
+            clearDistantPressure()
+        }
         @Synchronized fun cost(now: Long, speed: Float, requireFreshWindow: Boolean = false): Long? =
             if (samples.ready(now, requireFreshWindow) && samples.sustainable(speed)) samples.worstLoad() else null
     }
@@ -107,10 +117,25 @@ internal class ArchiveForwardBufferPolicy(private val guardInFlightService: Bool
     // The buffer is Media3's minimum across selected children. Do not use a
     // video-only queue estimate to infer audio protection. Keep over twelve
     // seconds after a full hold and never interfere with a pending load or a seek.
-    @Synchronized fun deferDistantLoad(nowMs: Long, bufferedUs: Long, speed: Float): Boolean =
-        eligible && editingUntilMs - nowMs in 1L..2_500L && nowMs >= 0 &&
-            speed == 1f && bufferedUs >= 15_000_000L && audioChild > 0 &&
-            pendingInventoryComplete && pending.isEmpty() && schedulerAgrees(nowMs)
+    enum class HoldReason { CAMERA_EDIT, DISTANT_SOURCE_PRESSURE }
+    fun deferDistantLoad(nowMs: Long, bufferedUs: Long, speed: Float): Boolean =
+        distantLoadHold(nowMs,bufferedUs,speed)!=null
+
+    @Synchronized fun distantLoadHold(nowMs: Long, bufferedUs: Long, speed: Float): HoldReason? {
+        if (!eligible || nowMs<0 || speed!=1f || bufferedUs<15_000_000L || audioChild<=0 ||
+            !pendingInventoryComplete || pending.isNotEmpty()) return null
+        val reason = when {
+            editingUntilMs-nowMs in 1L..2_500L -> HoldReason.CAMERA_EDIT
+            // Don't let an idle loader immediately reopen a distant cache
+            // miss rejected by the prefetch worker. Require fresh, independent
+            // confirmation of all selected children, including audio. A poll
+            // never extends the interval. A drained buffer releases at once.
+            scheduler!=null && bufferedUs>=20_000_000L &&
+                production?.recentDistantPressure(nowMs)==true -> HoldReason.DISTANT_SOURCE_PRESSURE
+            else -> return null
+        }
+        return if (schedulerAgrees(nowMs)) reason else null
+    }
 
     private data class Pending(val generation: Long, val lane: Lane, val startedMs: Long?,
                                val requestedBytes: Long?)
@@ -132,6 +157,7 @@ internal class ArchiveForwardBufferPolicy(private val guardInFlightService: Bool
      * Its audio/video ranges and outstanding load receipts still apply. */
     @Synchronized fun retargetProduction(window: ProductionWindow) {
         production = window
+        window.clearDistantPressure()
         endCameraEdit()
     }
     /** Retire a session-owned production observer only on source ownership
@@ -149,6 +175,7 @@ internal class ArchiveForwardBufferPolicy(private val guardInFlightService: Bool
     }
     @Synchronized fun reset(enabled: Boolean = eligible) {
         eligible = enabled
+        production?.clearDistantPressure()
         endCameraEdit()
         generation++
         pending.clear()

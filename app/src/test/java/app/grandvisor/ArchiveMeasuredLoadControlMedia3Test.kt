@@ -180,6 +180,48 @@ class ArchiveMeasuredLoadControlMedia3Test {
         assertFalse(policy.deferDistantLoad(at,16_630_637L,1f))
     }
 
+    @Test fun distantPressureCannotReopenTheSameColdLoadOrHoldAudioAndSeeks() {
+        Route(guard=false).use { route ->
+            val scheduler=ArchiveForwardBufferPolicy.SchedulerWindow()
+            val epoch=scheduler.begin()
+            val production=ArchiveForwardBufferPolicy.ProductionWindow()
+            route.policy.bindProduction(production,scheduler)
+            route.policy.select(true,1,-1)
+            route.queueFiveGroups()
+            val now=SystemClock.elapsedRealtime()
+            val bytes=route.backing.totalBytesAllocated
+            production.noteDistantPressure(now)
+            assertTrue(route.continueLoading()) // no independent scheduler confirmation
+            scheduler.observe(epoch,now,3,0)
+            assertFalse(route.continueLoading())
+            assertTrue(route.continueLoading(play=false))
+            assertTrue(route.continueLoading(rebuffer=true))
+            assertTrue(route.continueLoading(lastRebufferMs=now))
+            assertTrue(route.continueLoading(speed=2f))
+            assertTrue(route.continueLoading(liveOffset=1L))
+            assertFalse(route.policy.deferDistantLoad(now,19_999_999L,1f))
+            scheduler.observe(epoch,now,3,2)
+            assertTrue(route.continueLoading())
+            scheduler.observe(epoch,now,3,0)
+            route.policy.startChild(19L,1,startedMs=now)
+            assertTrue(route.continueLoading())
+            route.policy.cancel(19L)
+            assertFalse(route.continueLoading())
+            ShadowSystemClock.advanceBy(Duration.ofMillis(2_000))
+            assertTrue(route.continueLoading()) // no new signal, never poll-renewed
+            assertEquals(bytes,route.backing.totalBytesAllocated)
+            val later=SystemClock.elapsedRealtime()
+            scheduler.observe(epoch,later,3,0)
+            production.noteDistantPressure(later)
+            assertFalse(route.continueLoading())
+            route.policy.reset()
+            assertTrue(route.continueLoading())
+            production.noteDistantPressure(later)
+            route.policy.retargetProduction(ArchiveForwardBufferPolicy.ProductionWindow())
+            assertTrue(route.continueLoading())
+        }
+    }
+
     @Test fun realDelegateAndSampleQueuesPreserveFallbackAndRetireAcrossSeek() {
         Route(guard = true).use { candidate ->
             Route(guard = false, wrapped = false).use { reference ->

@@ -204,12 +204,17 @@ def runtime_evidence(path):
                     if re.match(r"^BUFFER_QUEUE_TIMEOUT repeats=[0-9]{1,9} .*last=.*BufferQueueProducer: .*dequeueBuffer: waitForFreeSlot", line):
                         part[line] += 1
                         continue
-                    if line.startswith("SCENE_NATIVE_QUEUE scope=PROCESS_LOG_ORDER "):
+                    if line.startswith(("SCENE_NATIVE_QUEUE scope=PROCESS_LOG_ORDER ",
+                                        "SCENE_QUEUE_WINDOW scope=PROCESS_LOG_OVERLAP ", "A401_PICKER_HOST ")):
                         part[line] += 1
                         continue
                     match = pattern.match(line)
                     if match and any(marker in line for marker in (
                         "setting surface generation to ", "receiving stale buffer:", "SCENE_TERMINAL_BEGIN ",
+                        "CAMERA_CLAIM_RELEASE ", "CAMERA_CLAIM_RELEASE_FAILED ",
+                        "CAMERA_CLAIM_RELEASE_DEFERRED ", "CAMERA_STAGED_REDUCTION ",
+                        "CAMERA_PICKER_RETAIN ", "CAMERA_PICKER_TRANSFER ", "SCENE_ASYNC_FENCE_WAIT ",
+                        "CAMERA_DISTANT_PREFETCH_DEFER ", "CAMERA_DISTANT_LOAD_HOLD ", "CAMERA_BOUNDARY ",
                         "CAMERA_CACHE_LOOKUP ", "CAMERA_CACHE_DISPOSITION ", "CAMERA_CACHE_RESIDENT ",
                         "CAMERA_CUT_MISSED ", "CAMERA_REFILL ", "CAMERA_SEEK_SUCCESSOR ", "CAMERA_EXPANSION_CONTINUES ",
                         "CODEC_OWNER_", "allocate(", "state->set(RELEASED)",
@@ -260,6 +265,64 @@ def runtime_evidence(path):
             counts["successor_"+fields.get("stage","unknown")] += 1
         elif "CAMERA_EXPANSION_CONTINUES " in line:
             counts["retainedPendingExpansion"] += 1
+            counts["expansionClose_"+fields.get("stage", "UNRECORDED")] += 1
+        elif line.startswith("A401_PICKER_HOST "):
+            counts["pickerHost_"+fields.get("host","UNKNOWN")+"_"+fields.get("reason","UNRECORDED")] += 1
+        elif "CAMERA_STAGED_REDUCTION " in line:
+            counts["stagedReduction_"+fields.get("state","UNKNOWN")+"_"+fields.get("result","UNKNOWN")] += 1
+        elif "CAMERA_CLAIM_RELEASE " in line and fields.get("scope") == "OLD_VIDEO_CACHE":
+            # This event concerns old compressed pictures only. Publication
+            # and observed single-source operation have independent deadlines.
+            counts["claimVideoReleases"] += 1
+            if fields.get("releasedBytes","").isdigit():
+                counts["claimVideoReleasedBytes"] += int(fields["releasedBytes"])
+            if fields.get("elapsedUs","").isdigit():
+                transfer_ms.setdefault("claimVideoRelease", []).append(int(fields["elapsedUs"])/1e3)
+        elif "CAMERA_CLAIM_RELEASE_FAILED " in line:
+            counts["claimVideoReleaseFailed"] += 1
+        elif "CAMERA_CLAIM_RELEASE_DEFERRED " in line:
+            counts["claimVideoReleaseDeferred"] += 1
+        elif "CAMERA_PICKER_RETAIN " in line:
+            counts["pickerRetained"] += 1
+            if fields.get("ageMs", "").isdigit():
+                transfer_ms.setdefault("pickerRetainedAge", []).append(int(fields["ageMs"]))
+        elif "CAMERA_PICKER_TRANSFER " in line:
+            result = fields.get("result","UNKNOWN")
+            counts["pickerTransfer_"+result] += 1
+            if result in ("JOINED", "CACHE") and fields.get("bytes", "").isdigit():
+                counts["pickerTransferBytes_"+result] += int(fields["bytes"])
+            if fields.get("elapsedMs", "").isdigit():
+                transfer_ms.setdefault("pickerTransfer_"+result, []).append(int(fields["elapsedMs"]))
+        elif "CAMERA_DISTANT_PREFETCH_DEFER " in line:
+            # This is a scheduling decision. It cannot establish bytes saved.
+            counts["distantDefer_"+fields.get("stage", "UNKNOWN")] += 1
+        elif "CAMERA_DISTANT_LOAD_HOLD " in line:
+            if fields.get("enabled") == "true":
+                counts["loadHold_"+fields.get("reason", "UNKNOWN")] += 1
+        elif "CAMERA_BOUNDARY " in line:
+            stage = fields.get("stage", "UNKNOWN")
+            counts["boundary_"+stage+"_"+fields.get("reason", "UNKNOWN")] += 1
+            wait = fields.get("minimumWaitMs", "")
+            if re.fullmatch(r"[0-9]+(?:[.][0-9]+)?", wait):
+                transfer_ms.setdefault("firstUnreadWait_"+stage, []).append(float(wait))
+        elif line.startswith("SCENE_QUEUE_WINDOW "):
+            # Consecutive windows are correlated by surface. Native producer
+            # identity is unknown, and raw logcat events were already counted.
+            counts["queueWindows"] += 1
+            for key in ("polls", "multiAcquired", "submitted", "callbackGaps", "displayGaps",
+                        "latchContention", "epochs"):
+                if fields.get(key,"").isdigit():
+                    counts["queueWindow_"+key] += int(fields[key])
+            if (fields.get("polls","").isdigit() and int(fields["polls"]) > 0 and
+                    fields.get("callbackGaps") == fields.get("displayGaps") == "0"):
+                counts["pollWindowsWithoutGaps"] += 1
+        elif "SCENE_ASYNC_FENCE_WAIT " in line:
+            for key in ("waits", "totalNs", "duplicateSignalsSkipped", "latchLockBusy",
+                        "sampleFencePending", "ingressPriority", "textureIneligible"):
+                if fields.get(key,"").isdigit():
+                    counts["asyncFence_"+key] += int(fields[key])
+            if fields.get("maxNs","").isdigit():
+                transfer_ms.setdefault("asyncFenceWindowPeak", []).append(int(fields["maxNs"])/1e6)
         elif "MAIN_THREAD_STALL " in line:
             counts["uiSampledStalls"] += 1
             if fields.get("pendingMs","").isdecimal():
@@ -373,7 +436,8 @@ def runtime_evidence(path):
                                                                 useful * 1000 // stored)
             # Cumulative within an owner. Never sum recurring snapshots.
             for name in ("storedBytes","usefulBytes","reusedBytes","rewindProtected","rewindHits","residentBytes","promotedBytes","peakBytes","promotions","deferredGroups",
-                         "undoHits","reclaimedPlayedBytes","distantReclaimedBytes","fullDeferrals"):
+                         "undoHits","reclaimedPlayedBytes","distantReclaimedBytes","fullDeferrals",
+                         "distantBypassBytes","clockDeferrals","deferredForecastBytes"):
                 if name in fields:
                     counts["max_"+name] = max(counts["max_"+name], int(fields[name]))
         elif "CAMERA_CACHE_LOOKUP " in line:
@@ -713,11 +777,22 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
                   "reveal ms",(probe.get("reveal") or {}).get("handlerToMovingLayoutSubmissionMs"),
                   "hide feedback ms",(probe.get("hide") or {}).get("handlerToFeedbackSubmissionMs"),
                   "reveal feedback ms",(probe.get("reveal") or {}).get("handlerToFeedbackSubmissionMs"))
+            if "hideFeedbackObservation" in probe:
+                print("Installed hide receipt", report["run"], probe["hideFeedbackObservation"],
+                      "motion to reveal handler ms", probe.get("hideMotionToRevealHandlerMs"))
         for row in report["switches"]:
+            if row.get("installedProjectionOutcome") or row.get("nextApplyToSingleVideoRetirementMs") is not None:
+                print("Selection ownership", report["run"], row.get("action"), row.get("installedProjectionOutcome"),
+                      "decline ms", row.get("handlerToInstalledDeclineMs"), "retirement", row.get("retirementOutcome"),
+                      "next Apply to retirement ms", row.get("nextApplyToSingleVideoRetirementMs"))
             if row.get("afterSingleRetirement") is not None:
                 print("1->8 after verified retirement",report["run"],row["afterSingleRetirement"],
                       "motion ms",row.get("handlerToMovingLayoutSubmissionMs"))
         for action in report.get("actions",[]):
+            if action.get("postSeekAudio"):
+                print("Post-seek audio", report["run"], action.get("action"), action["postSeekAudio"])
+            if action.get("uninterruptedHide"):
+                print("Uninterrupted hide", report["run"], action["uninterruptedHide"])
             span=action.get("playerBuffering") or {}
             if span and (span.get("events") or span.get("complete") is not True or
                     action.get("action") in ("A4_POST_RESTORE","A4_RESTORED_EIGHT_HOLD","A4_BURST_RETURN")):

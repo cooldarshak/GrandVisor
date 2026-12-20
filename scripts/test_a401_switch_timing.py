@@ -10,6 +10,48 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_build29_followup_separates_decisions_from_observed_transfers_and_native_overlap(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "evidence.zip"
+            messages = [
+                "CAMERA_STAGED_REDUCTION state=CLAIMED result=REDUCED",
+                "CAMERA_CLAIM_RELEASE releasedBytes=19028 pinnedBytes=25 elapsedUs=1250 scope=OLD_VIDEO_CACHE",
+                "CAMERA_PICKER_RETAIN ageMs=669 remainingMs=1081",
+                "CAMERA_EXPANSION_CONTINUES removed=1 stage=ARMED",
+                "CAMERA_PICKER_TRANSFER result=JOINED elapsedMs=277 bytes=1164839",
+                "CAMERA_PICKER_TRANSFER result=CACHE elapsedMs=0 bytes=3942796",
+                "CAMERA_PICKER_TRANSFER result=FALLBACK elapsedMs=393 bytes=0",
+                "CAMERA_DISTANT_PREFETCH_DEFER candidate=254 forecastBytes=1350000 stage=BEFORE_OPEN",
+                "CAMERA_DISTANT_LOAD_HOLD enabled=true reason=DISTANT_SOURCE_PRESSURE",
+                "CAMERA_BOUNDARY stage=INTENT minimumWaitMs=421.5 reason=QUEUED",
+                "CAMERA_BOUNDARY stage=HANDOFF minimumWaitMs=null reason=NONE",
+                "SCENE_ASYNC_FENCE_WAIT waits=60 totalNs=108000000 maxNs=8000000 latchLockBusy=3",
+            ]
+            raw = "".join(f"12-20 14:07:01.071 21091 21091 I PitwallPlayback: {m}\n" for m in messages)
+            raw += ("SCENE_QUEUE_WINDOW scope=PROCESS_LOG_OVERLAP polls=29 submitted=249 callbackGaps=0 displayGaps=0\n"
+                    "A401_PICKER_HOST host=VIEWER_WINDOW reason=VIEWER_TOUCH\n")
+            with zipfile.ZipFile(path, "w") as archive:
+                for copy in ("original", "overlap"):
+                    archive.writestr(copy + ".log.txt", raw)
+            counts, times = runtime_evidence(path)
+            self.assertEqual(1, counts["stagedReduction_CLAIMED_REDUCED"])
+            self.assertEqual(19028, counts["claimVideoReleasedBytes"])
+            self.assertEqual([1.25], times["claimVideoRelease"])
+            self.assertEqual(1, counts["pickerRetained"])
+            self.assertEqual(1, counts["expansionClose_ARMED"])
+            self.assertEqual(1, counts["pickerHost_VIEWER_WINDOW_VIEWER_TOUCH"])
+            self.assertEqual(1164839, counts["pickerTransferBytes_JOINED"])
+            self.assertEqual(3942796, counts["pickerTransferBytes_CACHE"])
+            self.assertEqual([393], times["pickerTransfer_FALLBACK"])
+            self.assertEqual(1, counts["distantDefer_BEFORE_OPEN"])
+            self.assertEqual(1, counts["loadHold_DISTANT_SOURCE_PRESSURE"])
+            self.assertEqual([421.5], times["firstUnreadWait_INTENT"])
+            self.assertNotIn("firstUnreadWait_HANDOFF", times)
+            self.assertEqual(29, counts["queueWindow_polls"])
+            self.assertEqual(1, counts["pollWindowsWithoutGaps"])
+            self.assertEqual(3, counts["asyncFence_latchLockBusy"])
+            self.assertEqual([8.0], times["asyncFenceWindowPeak"])
+
     def test_same_parent_lead_model_is_not_a_synthetic_pass(self):
         from scripts.a401_switch_timing import paired_indexed_waits
         arm = dict(group=274, internal=True, positionMs=1677, cutUs=3840000,

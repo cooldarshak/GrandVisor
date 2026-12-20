@@ -119,4 +119,38 @@ class DiagnosticHistoryTest {
         h.accept(warning)
         assertTrue("unclassified=1" in h.drain().single())
     }
+
+    @Test fun queueOverlapUsesMatchingSceneIntervalsAndKeepsNativeStaleSeparateFromReturns() {
+        val history = DiagnosticHistory()
+        val started = "I PitwallPlayback: CODEC_OWNER_STARTED generation=4 role=video codec=c2 surfaceId=42"
+        val scene = "I GrandVisorSingleDecoder: SINGLE_DECODER_SCENE decoderInputSurfaceId=42 cadenceWindowNs=5000000000 " +
+            "pacingPresented=237 displayGaps45ms=1 callbackGaps45ms=0 latchContentionDraws=3 timestampEpochTransitions=0"
+        val poll = "E BufferQueueProducer: [SurfaceTexture] dequeueBuffer: waitForFreeSlotThenRelock: timeout. " +
+            "dequeuedCount: 21, acquiredCount: 2, mDequeueTimeout: 0"
+        history.accept(started)
+        history.accept(poll) // No first observation yet.
+        history.accept(scene)
+        assertTrue(history.drain().none { it.startsWith("SCENE_QUEUE_WINDOW ") })
+        repeat(3) { history.accept(poll) }
+        history.drain() // log compression interval is shorter than the scene interval
+        history.accept(poll.replace("acquiredCount: 2","acquiredCount: 1"))
+        history.accept(poll.replace("Timeout: 0","Timeout: 1000"))
+        history.accept(scene)
+        val summary = history.drain().single { it.startsWith("SCENE_QUEUE_WINDOW ") }
+        assertTrue("generation=4 inputSurfaceId=42" in summary)
+        assertTrue("polls=4 multiAcquired=3 peakDequeued=21" in summary)
+        assertTrue("submitted=237 callbackGaps=0 displayGaps=1 latchContention=3" in summary)
+        history.accept(scene.replace("Id=42","Id=44"))
+        history.accept(poll)
+        history.accept(scene)
+        assertTrue(history.drain().none { it.startsWith("SCENE_QUEUE_WINDOW ") })
+        history.accept("I PitwallPlayback: SCENE_TERMINAL_BEGIN surfaceId=42")
+        val stale = "W Codec2-OutputBufferQueue: receiving stale buffer: generation 27615234 , diff 1 : slot 13"
+        assertEquals(stale,history.accept(stale))
+        val terminal = history.drain().single()
+        assertTrue("nativeStale=1 terminalStale=1 clientInvalidReturns=0" in terminal)
+        history.clear()
+        history.accept(scene)
+        assertTrue(history.drain().isEmpty())
+    }
 }

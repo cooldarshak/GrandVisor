@@ -1589,7 +1589,7 @@ internal object PlanRProductionBenchmark {
                     .put("actionId","$run:$traceCookie")
                     .put("videoBefore",before.optString("videoProtection","UNKNOWN"))
                     .put("videoAfter",after.optString("videoProtection","UNKNOWN"))
-                    .put("programmeAudioContinuity",if(name.startsWith("A4_")||name.startsWith("PACING_")||name.startsWith("A22_CONTINUITY_")||
+                    .put("programmeAudioContinuity",if(a401||name.startsWith("A4_")||name.startsWith("PACING_")||name.startsWith("A22_CONTINUITY_")||
                         name.startsWith("A22_REPLACE_")||name.startsWith("A22_RESTORE_AFTER_REPLACE_"))planA25AudioContinuity(
                         before.optJSONObject("decoderLifecycle"),after.optJSONObject("decoderLifecycle"),
                         beforeProgramme!=null&&beforeProgramme===app.captionSourceFeed,app.mutedAll) else JSONObject.NULL)
@@ -1914,7 +1914,9 @@ internal object PlanRProductionBenchmark {
         }
         suspend fun seek(target:Long,name:String){
             val measureRewind = a22 != null && !app.mutedAll && name.startsWith("A22_SEEK_AFTER_REPLACE_")
-            val programme = if (measureRewind) app.captionSourceFeed else null
+            val programme = if (measureRewind || a401) app.captionSourceFeed else null
+            val owner=if(a401)app.benchmarkPlaybackOwner else null
+            val priorDispatch=app.benchmarkSeekDispatch
             val starts = programme?.audioPositionStarts ?: -1L
             action(name){
                 scenarioSeekTargetMs=target
@@ -1930,6 +1932,47 @@ internal object PlanRProductionBenchmark {
             }
             if (measureRewind) continuitySeek=ContinuitySeek(app.benchmarkSeekDispatch,programme,starts,
                 programme?.programmeTrace?.snapshot())
+            if(a401)observeA401SeekRecovery(actions.getJSONObject(actions.length()-1),programme,owner,priorDispatch)
+        }
+
+        // Keep the original seek-to-picture timing and thresholds. Do not
+        // charge a delayed seek restart to the next camera or restore window.
+        private suspend fun observeA401SeekRecovery(action:JSONObject,programme:FeedPlayer?,
+                                                     owner:FeedPlayer?,priorDispatch:Long) {
+            val player=owner?.playerOrNull
+            val readyAt=action.getLong("readinessObservedAtElapsedMs")
+            val before=action.optJSONObject("before")?.optJSONObject("decoderLifecycle")
+            val landed=action.optJSONObject("after")?.optJSONObject("decoderLifecycle")
+            fun sameOwner()=programme!=null && programme===app.captionSourceFeed &&
+                owner!=null && owner===app.benchmarkPlaybackOwner && player!=null && player===owner.playerOrNull
+            fun sameDispatch()=app.benchmarkSeekDispatch==priorDispatch+1 &&
+                app.benchmarkSeekTargetMs==action.optLong("seekTargetMs",-1)
+            val watch=player?.takeIf { sameOwner() }?.let {
+                A401Continuity().also { monitor ->
+                    monitor.onPlaybackStateChanged(it.playbackState)
+                    it.addListener(monitor)
+                }
+            }
+            var observed=false
+            try {
+                while(sameOwner() && sameDispatch() && before!=null && landed!=null && !app.mutedAll) {
+                    guard()
+                    val current=app.planRDecoderLifecycle() ?: break
+                    if(A401SeekRecovery.ready(before,landed,current)) {
+                        observed=true
+                        break
+                    }
+                    if(SystemClock.elapsedRealtime()-readyAt>=A401SeekRecovery.LIMIT_MS)break
+                    delay(25)
+                }
+            } finally {
+                if(watch!=null)player?.removeListener(watch)
+                val end=SystemClock.elapsedRealtime()
+                val receipt=A401SeekRecovery.report(action,app.planRDecoderLifecycle(),sameOwner(),
+                    sameDispatch(),watch?.result(sameOwner(),end,false),app.mutedAll,end-readyAt)
+                    .put("observed",observed).put("seekToObservationMs",end-action.getLong("intentAtElapsedMs"))
+                action.put("postSeekAudio",receipt)
+            }
         }
         suspend fun networkFault(target:Long){
             val fault=checkNotNull(diagnosticRun).fault
@@ -2852,6 +2895,11 @@ internal object PlanRProductionBenchmark {
             val baseline=app.latestSelectionId
             val revision=app.playbackActionErrorRevision
             val initialLabels=app.tiles.associate { it.channel to it.feed.sourceStream.profileLabel }
+            reportRow.put("requestedChannelIds",JSONArray(eight.map { it.channelId }))
+                .put("reserveBeforeHideMs",originalOwner?.playerOrNull?.totalBufferedDuration)
+                .put("renditionHeights",JSONObject().also { sizes ->
+                    initialLabels.values.forEach { sizes.put(it,app.actualSourceRendition(it)?.second ?: JSONObject.NULL) }
+                })
             suspend fun request(target:List<Channel>):Long {
                 guard()
                 val previous=app.latestSelectionId
@@ -2877,14 +2925,19 @@ internal object PlanRProductionBenchmark {
             }
             action("A4_INSTALLED_HIDE_REVEAL") {
                 val hideId=request(one)
+                val hideReceipt=app.selectionFeedbackTrace?.takeIf { it.id==hideId }
                 advancing(hideId)
                 val revealId=request(eight)
+                val revealReceipt=app.selectionFeedbackTrace?.takeIf { it.id==revealId }
                 // Retrieve the finalized hide trace after issuing the next
                 // Apply. No JSON snapshot, timer or preparation fence between.
-                val hidden=PlanA401.measure(PlanA401.Step("REMOVE",listOf(0)),baseline,
-                    app.completedSelection(hideId),setOfNotNull(initialLabels[one.first()]),true,priorFeeds=8)
-                reportRow.put("hide",hidden)
-                advancing(revealId)
+                val hideTrace=app.completedSelection(hideId)
+                try { advancing(revealId) } finally {
+                    // Do not process either trace on the reveal's critical path.
+                    reportRow.put("hide",PlanA401.measure(PlanA401.Step("REMOVE",listOf(0)),baseline,
+                        hideTrace,setOfNotNull(initialLabels[one.first()]),true,priorFeeds=8))
+                }
+                val hidden=reportRow.getJSONObject("hide")
                 // Let delayed frame-commit and PCM receipts arrive after the
                 // measured motion. No input or motion timestamp is shifted.
                 delay(150)
@@ -2892,8 +2945,9 @@ internal object PlanRProductionBenchmark {
                 val revealed=PlanA401.measure(PlanA401.Step("ADD",(0..7).toList()),hideId,
                     app.planVLatestSelectionTrace(),initialLabels.values.toSet(),true,priorFeeds=1)
                 reportRow.put("reveal",revealed)
-                if(hidden.has("handlerNs") && revealed.has("handlerNs"))
-                    reportRow.put("betweenHandlersMs",(revealed.getLong("handlerNs")-hidden.getLong("handlerNs"))/1e6)
+                A401InstalledProbe.captureLateFeedback(hidden,hideReceipt)
+                A401InstalledProbe.captureLateFeedback(revealed,revealReceipt)
+                A401InstalledProbe.receipts(reportRow,hidden,revealed)
                 val same=originalOwner!=null && originalOwner===app.benchmarkPlaybackOwner
                 reportRow.put("samePlayer",same)
                     .put("status",if(same) A401InstalledProbe.classify(hidden,revealed) else "PLAYER_CHANGED")
@@ -2906,6 +2960,8 @@ internal object PlanRProductionBenchmark {
             val revision=app.playbackActionErrorRevision
             val previous=app.latestSelectionId
             var singleNs=0L
+            val count=expected.size
+            val owner=app.benchmarkPlaybackOwner
             pickerAction=PlanVPickerComparison.Input(0,false)
             try {
                 val problem=selectOutcome(one,name) {
@@ -2916,11 +2972,23 @@ internal object PlanRProductionBenchmark {
                     singleNs=System.nanoTime()
                 }
                 if(problem!=null)throw StageTimeout(problem)
-                val handler=app.planVLatestSelectionTrace()?.takeIf { it.optLong("id")>previous }
-                    ?.optJSONObject("input")?.optLong("handlerNs") ?: 0L
-                if(handler in 1..singleNs)actions.optJSONObject(actions.length()-1)
-                    ?.takeIf { it.optString("action")==name }
-                    ?.put("handlerToSingleObservationUpperBoundMs",(singleNs-handler)/1e6)
+                val trace=app.planVLatestSelectionTrace()?.takeIf { it.optLong("id")>previous }
+                val handler=trace?.optJSONObject("input")?.optLong("handlerNs") ?: 0L
+                val action=actions.optJSONObject(actions.length()-1)?.takeIf { it.optString("action")==name }
+                if(handler in 1..singleNs && action!=null) {
+                    action.put("handlerToSingleObservationUpperBoundMs",(singleNs-handler)/1e6)
+                    if(owner!=null && owner===app.benchmarkPlaybackOwner) {
+                        val retirement=owner.singleVideoRetirementNs
+                        if(retirement in handler..singleNs)
+                            action.put("handlerToSingleVideoRetirementMs",(retirement-handler)/1e6)
+                                .put("retirementToObservationMs",(singleNs-retirement)/1e6)
+                    }
+                    // This uninterrupted hide is an independent control.
+                    // Never substitute it for a superseded feedback receipt.
+                    if(name=="A4_INSTALLED_RETURN")action.put("uninterruptedHide",
+                        PlanA401.measure(PlanA401.Step("REMOVE",listOf(0)),previous,trace,
+                            app.tiles.map { it.feed.sourceStream.profileLabel }.toSet(),true,priorFeeds=count))
+                }
             } finally { pickerAction=null }
         }
 

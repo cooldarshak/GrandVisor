@@ -49,7 +49,7 @@ internal class FiniteArchiveMetadataReuse(
         // Hand these parsed objects to that same foreground transaction,
         // never to another picker, HTTP client or programme loader.
         private val parents = mutableMapOf<PlaylistKey, PlaylistHit>()
-        private var closed = false
+        @Volatile private var closed = false
         @Synchronized internal fun stageParent(key: PlaylistKey, parsed: HlsPlaylist, until: Long, network: Any) {
             if (closed || !owner.replaySnapshots || !isCurrent() || key.verifiedBody != null ||
                 parents.size >= 2 || until <= owner.nowMs() || owner.clearPlaylistWeight(parsed) == null) return
@@ -69,23 +69,22 @@ internal class FiniteArchiveMetadataReuse(
             masterRead.retire()
             variantRead.retire()
             initRead.retire()
+            media?.retire()
+            media = null
         }
         internal fun promoteActive() = masterRead.promoteActive() ||
             variantRead.promoteActive() || initRead.promoteActive()
-        // One sequential media reader per picker. Give every transfer its
-        // own signal so a late completion cannot wake a different camera.
-        private class Pending(val key: FragmentKey,val network: Any) {
-            val finished=java.util.concurrent.CountDownLatch(1)
-        }
-        @Volatile private var pending:Pending?=null
-        fun beginMedia(key: FragmentKey, network: Any) { pending=Pending(key,network) }
-        fun endMedia() { pending?.finished?.countDown() }
-        fun awaitMedia(key: FragmentKey, network: Any, budgetMs: Long): Boolean {
-            if (!isCurrent()) return false
-            val read=pending ?: return false
-            if (read.key!=key || read.network!=network) return false
-            return read.finished.await(budgetMs,java.util.concurrent.TimeUnit.MILLISECONDS) &&
-                isCurrent() && hasPreparedFragment
+        // A receipt may prepare several onboards serially. Each transfer
+        // has its own completion signal and carries its original media epoch.
+        @Volatile internal var media: PickerFragmentTransfer? = null
+            private set
+        internal fun mediaCurrent(ticket: Long) = !closed && isCurrent() &&
+            owner.mediaAllowed && owner.mediaEpoch == ticket
+
+        @Synchronized internal fun beginMedia(source: PickerFragmentTransfer.Source, ticket: Long,
+                                               untilMs: Long): PickerFragmentTransfer? {
+            if (!mediaCurrent(ticket) || untilMs <= owner.nowMs()) return null
+            return PickerFragmentTransfer(this, source, ticket, untilMs, owner.nowMs).also { media = it }
         }
         private val consumed = java.util.concurrent.atomic.AtomicInteger()
         private val consumedInit = java.util.concurrent.atomic.AtomicInteger()
@@ -459,9 +458,14 @@ internal class FiniteArchiveMetadataReuse(
     private var storedBytes = 0L
     private var usefulBytes = 0L
     private var reusedBytes = 0L
+    private var distantBypassBytes = 0L
+    private var deferredForecastBytes = 0L
+    private var deferredByClock = 0L
+    private var editAt:Long? = null
     private var wideTierAt:Long? = null
     private var wideTier = 0L
     private var distantBypassAt:Long? = null
+    internal enum class WarmAdmission { ALLOW, FULL, DISTANT_PRESSURE, RETIRED }
     // #27 lost both rewind targets when the UI stopped submitting a fresh
     // position for >2 s. Hold the last reservation across one parent during
     // churn. This older sample never authorizes new work or schedules media.
@@ -477,6 +481,10 @@ internal class FiniteArchiveMetadataReuse(
         storedBytes=0L
         usefulBytes=0L
         reusedBytes=0L
+        distantBypassBytes=0L
+        deferredForecastBytes=0L
+        deferredByClock=0L
+        editAt=null
         wideTierAt=null
         wideTier=0L
         distantBypassAt=null
@@ -612,9 +620,17 @@ internal class FiniteArchiveMetadataReuse(
                 owner.playbackCursor = PlaybackCursor(positionUs,owner.nowMs(),epoch,media)
         }
 
-        // Preserve a just-funded wide tier briefly while a removal switches to
-        // a smaller graph. Re-evaluate memory and expansion on every sample.
-        // A narrower graph cannot raise or renew this ceiling.
+        // Only an actual camera preparation can renew the edit interval.
+        // Media3 load polls and lookahead workers cannot keep a tier alive.
+        fun noteCameraEdit() = synchronized(owner) {
+            if (epoch==owner.generation && owner.mediaAllowed && owner.replaySnapshots)
+                owner.editAt=owner.nowMs()
+        }
+
+        // Preserve a just-funded wide tier briefly while a removal switches
+        // to a smaller graph. A real edit under cache pressure can retain
+        // that capacity through repeated narrow changes. Reapply all heap,
+        // OS and expansion limits on each call. No new download is requested.
         fun sourceBudget(available:Long,heap:Long,expansionAllowed:Boolean,wide:Boolean):Long = synchronized(owner) {
             with(owner) {
                 if (epoch!=generation || !mediaAllowed) return 0L
@@ -624,6 +640,13 @@ internal class FiniteArchiveMetadataReuse(
                 if (wide && replaySnapshots && normal>2*BASE_FRAGMENT_BYTES) {
                     wideTierAt=now
                     wideTier=normal
+                } else if (!wide && replaySnapshots && expansionAllowed && recent &&
+                    editAt?.let { now-it in 0L..8_000L }==true &&
+                    (fragmentBytes>normal || distantBypassAt?.let { now-it in 0L..8_000L }==true)) {
+                    // #29 dropped 65,498,969 resident bytes to a 32 MiB
+                    // allowance mid-edit. A recent bypass can justify a
+                    // higher tier even after that first shrink has occurred.
+                    return replayBudget(available,heap,true,true,fragmentBytes,true)
                 } else if (!wide && expansionAllowed && wideTierAt?.let { now-it in 0L..8_000L }==true &&
                     fragmentBytes>normal) {
                     return minOf(wideTier,replayBudget(available,heap,true,true,fragmentBytes,recent))
@@ -719,17 +742,19 @@ internal class FiniteArchiveMetadataReuse(
         fun activeTransfers(): ArchiveFragmentFlights? = synchronized(owner) {
             owner.flights.takeIf { epoch == owner.generation && owner.mediaAllowed }
         }
-        fun beginPicker(key: FragmentKey, network: Any) { warmReceipt?.beginMedia(key,network) }
-        fun endPicker() { warmReceipt?.endMedia() }
-        fun awaitPicker(key: FragmentKey, network: Any) =
-            expectedReceipt?.awaitMedia(key,network,160L) == true
+        internal fun beginPicker(source: PickerFragmentTransfer.Source, ticket: Long, untilMs: Long) =
+            warmReceipt?.beginMedia(source, ticket, untilMs)
+        internal fun pickerTransfer(source: PickerFragmentTransfer.Source, ticket: Long) =
+            selectedReads?.media?.takeIf { it.matches(source,ticket) }
         fun sourceStats() = synchronized(owner) {
             with(owner) {
                 "cacheEpoch=$mediaEpoch residentBytes=$fragmentBytes peakBytes=$peakBytes residentEntries=${fragments.size} " +
                     "promotedBytes=$promotedBytes promotions=$promotedCount deferredGroups=$deferredGroups " +
                     "undoHits=$undoHits reclaimedPlayedBytes=$playedReclaimed fullDeferrals=$fullDeferrals " +
                     "distantReclaimedBytes=$distantReclaimed rewindProtected=$rewindKept rewindHits=$rewindHits " +
-                    "storedBytes=$storedBytes usefulBytes=$usefulBytes reusedBytes=$reusedBytes"
+                    "storedBytes=$storedBytes usefulBytes=$usefulBytes reusedBytes=$reusedBytes " +
+                    "distantBypassBytes=$distantBypassBytes clockDeferrals=$deferredByClock " +
+                    "deferredForecastBytes=$deferredForecastBytes usageScope=INSPECTED_INPUTS"
             }
         }
         // Skip known duplicates and oversized ranges before issuing a picker
@@ -755,23 +780,38 @@ internal class FiniteArchiveMetadataReuse(
                 fits
             }
         }
-        // Demand, seeks and the next playback group bypass this advisory gate.
-        fun canWarmDistant(estimate:Long):Boolean = synchronized(owner) {
+        fun canWarmDistant(estimate:Long):Boolean =
+            warmAdmission(estimate, -1L, 0L, 1f, spare=true)==WarmAdmission.ALLOW
+
+        // "Next" to the download head can be several parents beyond playback.
+        // The shared playhead remains available while a new scene is waiting
+        // for its first per-session demand sample. Unknown clocks fail open
+        // for the first neighbour. Foreground and committed seeks never enter.
+        fun warmAdmission(estimate:Long, startUs:Long, durationUs:Long, speed:Float,
+                          spare:Boolean):WarmAdmission = synchronized(owner) {
             with(owner) {
-                if (epoch!=generation || !mediaAllowed) return false
-                if (!replaySnapshots || lastDemandBudget<=0 || estimate<=0) return true
+                if (epoch!=generation || !mediaAllowed) return WarmAdmission.RETIRED
+                if (!replaySnapshots || lastDemandBudget<=0 || estimate<=0) return WarmAdmission.ALLOW
+                val now=nowMs()
+                val at=cursor(now)
+                val distant=at!=null && durationUs>0 && startUs>at && speed.isFinite() && speed>0f &&
+                    (startUs-at)/durationUs>=2 && startUs-at>=12_000_000.0*maxOf(1f,speed)
+                if (!distant && !spare) return WarmAdmission.ALLOW
                 prune()
                 // A recent promoted read already had to bypass the cache.
                 // Do not let a stale higher tier immediately authorize another
                 // speculative group. Demand and committed seeks skip this gate.
-                val fits=distantBypassAt?.let { nowMs()-it in 0L..2_000L }!=true &&
+                val fits=distantBypassAt?.let { now-it in 0L..2_000L }!=true &&
                     estimate<=lastDemandBudget-fragmentBytes && fragments.size<entryLimit(lastDemandBudget)
                 if (!fits) {
                     deferredGroups++
                     fullDeferrals++
-                    capacityMissMs=nowMs()
+                    capacityMissMs=now
+                    deferredForecastBytes+=estimate
+                    if (distant) deferredByClock++
+                    return if (distant) WarmAdmission.DISTANT_PRESSURE else WarmAdmission.FULL
                 }
-                fits
+                WarmAdmission.ALLOW
             }
         }
         fun fragmentTicket():Long?=owner.fragmentTicket(epoch)
@@ -1239,6 +1279,7 @@ internal class FiniteArchiveMetadataReuse(
                 rewindKept++
                 capacityMissMs=nowMs()
                 distantBypassAt=now
+                distantBypassBytes+=bytes.size
                 removed(key,"DISTANT_BYPASS")
                 return reject("DISTANT_BYPASS")
             }
