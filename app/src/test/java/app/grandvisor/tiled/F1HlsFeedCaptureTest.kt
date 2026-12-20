@@ -1501,12 +1501,13 @@ seg.m4s
                 // the incumbent index to reproduce a 51.84 s buffered queue.
                 val observed=root.queuedCutsUs
                 val longQueue=List(27) { index -> index*1_920_000L }
-                root.queuedCutsUs=ArchiveCameraChange.completedCuts(longQueue) {
+                val artificialCuts=ArchiveCameraChange.completedCuts(longQueue) {
                     it.takeIf { time -> time%5_760_000L!=0L }
                 }
+                assertTrue(root.publishQueue(root.currentQueue(),emptyList(),artificialCuts))
                 val cut = requireNotNull(root.nextSplice(expanded,1000,slots))
                 assertEquals(3_840_000L,root.nextSplice(expanded,1570,slots)?.startUs)
-                root.queuedCutsUs=observed
+                assertTrue(root.publishQueue(root.currentQueue(),emptyList(),observed))
                 assertTrue(cut.internalCut)
                 assertEquals(1_920_000L,cut.startUs)
                 // Reproduce #9. A continuation carries the parent's index,
@@ -1647,6 +1648,15 @@ seg.m4s
                 val near = requireNotNull(root.nextSplice(expanded,1750,slots,readUs=1_800_000L))
                 assertTrue("Expected queued 2s parent, got $near",near.pinnedParent)
                 assertEquals(change.startUs,near.startUs)
+                val snapshot=root.currentQueue()
+                val sampled=expanded.nextSplice(expanded,1750,slots,startupCuts=snapshot.cuts,
+                    readUs=1_800_000L,startupParents=snapshot.parents)
+                assertEquals(near,sampled)
+                root.invalidateCameraQueue()
+                assertFalse(root.publishQueue(snapshot,snapshot.parents,snapshot.cuts))
+                assertTrue(root.queuedParentsUs.isEmpty() && root.queuedCutsUs.isEmpty())
+                assertFalse(requireNotNull(root.nextSplice(expanded,1750,slots,readUs=1_800_000L)).pinnedParent)
+                assertTrue(root.publishQueue(root.currentQueue(),snapshot.parents,snapshot.cuts))
                 assertFalse(requireNotNull(root.nextSplice(expanded,1750,slots,readUs=1_950_000L)).pinnedParent)
                 val full = queue + later
                 assertFalse(source.shouldCancelLoad(change.startUs,later,full))
@@ -1867,7 +1877,7 @@ seg.m4s
                 assertFalse(session.hasPreparedSeek(2_000L))
                 assertEquals(2_000L,session.nextPickerMediaWindow(1_500L,1f)?.positionMs)
                 assertEquals(4_000L,session.nextPickerMediaWindow(1_500L,1.5f)?.positionMs)
-                session.queuedCutsUs = listOf(1_850_000L,1_900_000L,1_950_000L)
+                assertTrue(session.publishQueue(session.currentQueue(),emptyList(),listOf(1_850_000L,1_900_000L,1_950_000L)))
                 val current = checkNotNull(session.nextPickerMediaWindow(1_500L,1f))
                 assertEquals(0L,current.positionMs)
                 assertEquals(1_900L,current.queueBoundaryMs)

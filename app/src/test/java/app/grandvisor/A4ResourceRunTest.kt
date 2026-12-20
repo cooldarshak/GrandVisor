@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class A4ResourceRunTest {
+    @Test fun matchedSteadyRunsUseIdenticalSectionsAcrossFeeds() {
+        for(speed in listOf(1f,1.5f)) {
+            val anchors=(0..17).map { checkNotNull(A4ResourceRun.steadyAnchorMs(it,600_000L,speed)) }
+            assertEquals(3,anchors.distinct().size)
+            for(block in anchors.chunked(6))assertEquals(1,block.distinct().size)
+            assertNull(A4ResourceRun.steadyAnchorMs(0,60_000L,speed))
+            assertTrue(anchors.last()+60_000L*speed<600_000L)
+        }
+    }
+
     @Test fun retirementRequiresTwoConsecutiveEmptySamplesInOneGeneration() {
         val empty=PlanA31Retirement.OwnerFence(2,0,0,0,0,false,false,false,false)
         val confirmation=PlanA31Retirement.Confirmation(2)

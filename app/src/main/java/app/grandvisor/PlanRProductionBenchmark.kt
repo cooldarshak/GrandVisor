@@ -2653,7 +2653,8 @@ internal object PlanRProductionBenchmark {
         }
         private suspend fun runResources(mode:A4ResourceRun, allChannels:List<Channel>) {
             val eligible=PlanA401.eligible(allChannels).take(app.feedSelectionLimit)
-            val windows=mode.windows(run)
+            val orderSeed=if(mode==A4ResourceRun.STEADY) contentId.toString().hashCode().toLong() else run
+            val windows=mode.windows(orderSeed)
             report.put("resourceSchema",1).put("resourceBudgetMs",mode.budgetMs)
                 .put("bothOverlays",app.mapMode!=MapMode.OFF && app.towerOpen)
                 .put("inputChannels",JSONArray(eligible.map { it.channelId?.toString() ?: it.title }))
@@ -2665,7 +2666,7 @@ internal object PlanRProductionBenchmark {
                 throw Stopped("Need F1 Live and ${needed-1} onboards")
             val evidence=JSONArray()
             report.put("workload",mode.name).put("resourceWindows",evidence)
-                .put("orderSeed",run).put("order",JSONArray(windows))
+                .put("orderSeed",orderSeed).put("order",JSONArray(windows))
                 .put("appVersion",BuildConfig.VERSION_NAME).put("thermalAdaptation",VideoThermalBudget.adaptationEnabled)
             suspend fun point():DeviceSample {
                 guard()
@@ -2759,7 +2760,16 @@ internal object PlanRProductionBenchmark {
                 val count=windows[index]
                 choose(count,"A4 · $count feeds")
                 coolIfNeeded()
+                val anchor=if(mode==A4ResourceRun.STEADY) {
+                    val target=A4ResourceRun.steadyAnchorMs(index,app.durationMs,initialSpeed)
+                        ?: throw Stopped("Replay too short for a matched window")
+                    seek(target-5_000L,"RESOURCE_ALIGN_$index")
+                    await("Replay alignment timed out",15_000L) { app.castFramePositionMs>=target }
+                    target
+                } else null
                 val windowPosition=app.castFramePositionMs
+                if(anchor!=null && windowPosition-anchor !in 0L..500L)
+                    throw Stopped("Replay moved outside the matched window")
                 if(mode==A4ResourceRun.RACE && windowPosition>90_000L)
                     throw Stopped("Race start missed while preparing the feeds")
                 val duration=when(mode){
@@ -2774,6 +2784,7 @@ internal object PlanRProductionBenchmark {
                 val owner=app.benchmarkPlaybackOwner ?: throw StageTimeout("Player is missing")
                 val samples=JSONArray()
                 val row=JSONObject().put("feeds",count).put("samples",samples).put("requestedMs",duration).put("positionMs",windowPosition)
+                if(anchor!=null)row.put("matchedAnchorMs",anchor)
                 evidence.put(row)
                 val start=point()
                 val cacheStart=app.archiveResourceSnapshot()
@@ -2830,7 +2841,7 @@ internal object PlanRProductionBenchmark {
                 }
                 if(interrupted) {
                     evidence.remove(evidence.length()-1)
-                    seek(windowPosition,"RESOURCE_RESTART_WINDOW")
+                    if(anchor==null)seek(windowPosition,"RESOURCE_RESTART_WINDOW")
                     continue
                 }
                 index++

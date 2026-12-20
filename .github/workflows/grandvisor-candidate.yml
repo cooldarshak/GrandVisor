@@ -60,7 +60,7 @@ jobs:
             --tests '*ArchiveSeekPairTest' --tests '*BoundedArchiveFragmentCacheTest' --tests '*ArchiveBufferPolicyTest' \
             --tests '*SceneFenceDrainPolicyTest' --tests '*FeedPickerLayoutPolicyTest' --tests '*PlanA31PickerInputTest' \
             --tests '*ArchiveMetadataFlightsTest' --tests '*ArchiveSourceRetentionTest' --tests '*CodecOutputOwnershipTest' \
-            --tests '*ArchiveMeasuredLoadControlMedia3Test' --tests '*A401*Test' --tests '*A4ResourceRunTest' --tests '*PlanA31RetirementTest' --tests '*SelectionTransitionCoordinatorTest' --tests '*BrowseLayoutPolicyTest' --tests '*RemoteFocusTest' --tests '*BrowseNavigationTest' \
+            --tests '*ArchiveMeasuredLoadControlMedia3Test' --tests '*A401*Test' --tests '*A4ResourceRunTest' --tests '*PlanA31PublicationTest.conflictingSelectionOutcomesInvalidateInAppReceiptEvidence' --tests '*PlanA31RetirementTest' --tests '*SelectionTransitionCoordinatorTest' --tests '*BrowseLayoutPolicyTest' --tests '*RemoteFocusTest' --tests '*BrowseNavigationTest' \
             --tests '*TowerAccessibilitySummaryTest' --tests '*TowerSampleVisualTest' \
             --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' --tests '*ArchiveFetchOrderTest' \
             --tests '*ArchivePreparedHandoffTest' --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
@@ -200,6 +200,11 @@ jobs:
               "providerParentKeepsOriginalPayloadAndSwitchesToGridAtFirstQueuedIdr",
               "interruptedAdaptiveClaimRetiresQueuedAndOpenMedia3Readers",
               "multipleCameraChangesKeepOneMedia3QueueAcrossExpansionAndShrink",
+              "conflictingSelectionOutcomesInvalidateInAppReceiptEvidence",
+              "nestedOverlayWakeAndReparkDeliverEachCallbackOnce",
+              "expiryDuringCopyCannotBecomeAHit",
+              "seekPreservesUnsampledReversalOnItsOriginalEpoch",
+              "matchedSteadyRunsUseIdenticalSectionsAcrossFeeds",
               "oneClosedIdrProvesOnlyTheParentAndRejectsDamagedInput",
               "shortParentOnlyAdvancesAnUnreadQueuedNormalSpeedBoundary",
               "shortWindowRequiresLiveIndexedStorageInThisEpoch",
@@ -292,3 +297,72 @@ jobs:
           name: grandvisor-signed-candidate
           path: ${{ runner.temp }}/candidate/
           if-no-files-found: error
+
+  a4-emulator:
+    if: github.ref == 'refs/heads/rustnativev2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {device: phone31, arch: x86_64, target: default, profile: pixel_4}
+          - {device: tv31-lowram, arch: x86, target: android-tv, profile: tv_1080p}
+    env:
+      PITWALL_TEST_PROFILE: ${{ matrix.device }}
+      PITWALL_ENABLE_HUD_SWAPPY: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install SDK, NDK and Rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+          sdkmanager --list > "$RUNNER_TEMP/android-packages"
+          if grep -qE '^[[:space:]]*platforms;android-37\.0[[:space:]]*\|' "$RUNNER_TEMP/android-packages"; then
+            sdkmanager "platforms;android-37.0"
+          elif grep -qE '^[[:space:]]*platforms;android-37[[:space:]]*\|' "$RUNNER_TEMP/android-packages"; then
+            sdkmanager "platforms;android-37"
+          fi
+          rustup toolchain install 1.91.1 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          cargo +1.91.1 install cargo-ndk --version 4.1.2 --locked --root "$RUNNER_TEMP/cargo-ndk"
+      - name: Build JNI libraries from this commit
+        working-directory: native/architecture-g
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/cargo-ndk/bin:$PATH"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          cargo +1.91.1 ndk --platform 29 -t "${{ matrix.arch }}" -o "$RUNNER_TEMP/grandvisor-jni" build --locked --release --lib
+          echo "PITWALL_G0_JNI_LIB_DIR=$RUNNER_TEMP/grandvisor-jni" >> "$GITHUB_ENV"
+      - name: Assemble isolated debug and instrumentation APKs
+        run: |
+          set -euo pipefail
+          test ! -e keystore.properties
+          ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+      - name: Exercise Media3, JNI and HUD input on ${{ matrix.device }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 31
+          arch: ${{ matrix.arch }}
+          target: ${{ matrix.target }}
+          profile: ${{ matrix.profile }}
+          cores: 2
+          ram-size: 2048M
+          heap-size: 256M
+          disable-animations: true
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -no-metrics
+          script: bash scripts/run_rendernode_instrumentation.sh a4

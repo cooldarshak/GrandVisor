@@ -37,7 +37,8 @@ class PlanA31PublicationTest {
             owner.decision("selection.accept", 2, 2, true, true, true, false, "OTHER")
             owner.decision("selection.begin", 4, 4, true, true, true, false, "ORDINARY")
             owner.decision("selection.accept", 5, 5, true, true, true, false, "ORDINARY")
-            owner.decision("selection.accept", 3, 3, true, true, false, false, "ORDINARY")
+            // The coordinator records an accepted but superseded decision as stale.
+            owner.decision("selection.accept", 3, 3, true, true, false, false, "ORDINARY", "STALE")
             owner.decision("map.pose", 2, 2, true, true, true, false, "SCREEN_RENDER_SAMPLE")
             owner.decision("origin.admit", 1, 1, true, true, true, false, "PREPARATION")
             capture.finish()
@@ -56,6 +57,20 @@ class PlanA31PublicationTest {
         report.put("networkRouteStable", false)
         assertEquals("UNVERIFIED", status(1))
         assertEquals("UNVERIFIED", status(4))
+    }
+
+    @Test fun conflictingSelectionOutcomesInvalidateInAppReceiptEvidence() {
+        val capture=PlanA31OwnerTrace.OperationCapture()
+        for (op in listOf("begin","accept","cancel"))
+            capture.record(1,"selection.$op",4,4,true,true,true,false,"ORDINARY","NONE")
+        capture.record(1,"selection.begin",5,5,true,true,false,false,"ORDINARY","NONE")
+        capture.record(1,"selection.cancel",6,6,true,true,false,false,"ORDINARY","STALE")
+        capture.record(1,"selection.begin",7,7,false,false,false,true,"TV","PLATFORM_ROUTE")
+        val row=capture.finish()
+        assertEquals(2,row.getInt("findings"))
+        assertEquals(0,row.getInt("unfinishedNativeSelections"))
+        assertEquals(1,row.getJSONObject("fallbackAndUnusedByRoute").getInt("selection.cancel/ORDINARY/STALE"))
+        assertEquals(1,row.getJSONObject("fallbackAndUnusedByRoute").getInt("selection.begin/TV/PLATFORM_ROUTE"))
     }
 
     @Test fun ordinaryReceiptsScreenOwnershipButDuplicateOrTruncatedReceiptsCannot() {

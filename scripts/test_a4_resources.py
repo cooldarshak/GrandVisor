@@ -38,6 +38,11 @@ class Resources(unittest.TestCase):
         self.assertEqual(result["candidateMinusControl"][0]["cpuPctPoints"]["mean"],-10)
         self.assertEqual(result["candidateMinusControl"][5]["cpuPctPoints"]["mean"],0)
         self.assertFalse(result["pairedEnergyAvailable"])
+        self.assertEqual(compare(a,a,"repeat")["experiment"],"repeat")
+        off=dict(a,mapMode="OFF",tower=False,bothOverlays=False)
+        self.assertEqual(compare(off,a,"overlays")["experiment"],"overlays")
+        with self.assertRaises(ValueError):
+            compare(a,a,"overlays")
         with self.assertRaises(ValueError):
             compare(a,a)
         with self.assertRaises(ValueError):
@@ -45,6 +50,24 @@ class Resources(unittest.TestCase):
         b["resourceWindows"][9]["positionMs"]+=1001
         with self.assertRaises(ValueError):
             compare(a,b)
+
+    def test_heat_drops_and_anchor_integrity(self):
+        run=fixture()
+        for row in run["resourceWindows"]:
+            row.update(matchedAnchorMs=10000,positionMs=10010)
+            for i,s in enumerate(row["samples"]):
+                s.update(thermalStatus=3 if i>6 else 0,batteryTemperatureTenthsC=300+i,dropped=i)
+        observed=audit(run)["windowTelemetry"][0]
+        self.assertEqual(observed["firstSevereMs"],35000)
+        self.assertEqual(observed["batteryRiseC"],1.2)
+        self.assertEqual(observed["dropped"],12)
+        run["resourceWindows"][1]["positionMs"]=10501
+        with self.assertRaises(ValueError):
+            audit(run)
+        run["resourceWindows"][1]["positionMs"]=10000
+        run["resourceWindows"][0]["samples"][-1]["dropped"]=0
+        with self.assertRaises(ValueError):
+            audit(run)
 
     def test_unverified_energy(self):
         result=audit(fixture())

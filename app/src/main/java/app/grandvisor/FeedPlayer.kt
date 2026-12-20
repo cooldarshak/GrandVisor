@@ -1942,8 +1942,7 @@ class FeedPlayer(
             sceneCodecCorrelation.atlasFence.rebasePublished(session.codecFormatId) {
                 root.localVideoSplice.rebaseForSeek(session, positionMs * 1000L)
             }) {
-            root.queuedCutsUs = emptyList()
-            root.rendererReadUs = -1L
+            root.invalidateCameraQueue()
             session.prioritizeSeek(positionMs)
             seekFromControls(positionMs)
             android.util.Log.i("PitwallPlayback", "CAMERA_SEEK_REUSE targetMs=$positionMs")

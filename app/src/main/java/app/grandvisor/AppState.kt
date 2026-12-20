@@ -7229,6 +7229,7 @@ class AppState(
                                             protectActivePlayer(mediaAdmission = true)
                                             protectProgramme("media")
                                         }
+                                        val queue=previousVideoGraph?.currentQueue()
                                         app.grandvisor.tiled.ArchiveStartupClock(
                                             diagnosticAnchorMs ?: programmeClockFeed.player.currentPosition.coerceAtLeast(0L),
                                             playbackSpeed, diagnosticAnchorMs == null && (host.feed.hasRenderedFirstFrame ||
@@ -7236,7 +7237,8 @@ class AppState(
                                                 programmeClockFeed.player.isPlaying && playing,
                                             upcomingCameraChange = preserveProgramme &&
                                                 previousVideoGraph?.adaptiveVideoEligible == true,
-                                            queuedCutsUs = previousVideoGraph?.unreadCuts().orEmpty(),
+                                            queuedCutsUs = queue?.cuts.orEmpty(),
+                                            queuedParentsUs = queue?.parents.orEmpty(),
                                             rendererReadUs = previousVideoGraph?.rendererReadUs ?: -1L,
                                             recentReadMs = previousScene?.recentCameraReadMs() ?: 0L,
                                             incumbentLabels = incumbentLabels,

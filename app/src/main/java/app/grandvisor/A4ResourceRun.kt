@@ -21,6 +21,16 @@ internal enum class A4ResourceRun(val label:String, val budgetMs:Long) {
     }
 
     companion object {
+        // Every steady comparison starts each forward/reverse pair on the
+        // same programme section, regardless of camera setup latency.
+        fun steadyAnchorMs(index:Int,durationMs:Long,speed:Float):Long? {
+            require(index in 0..17 && (speed==1f || speed==1.5f))
+            val span=(60_000L*speed).toLong()
+            val room=durationMs-span-20_000L
+            if (room<0) return null
+            return 10_000L+minOf(room/2,span)*(index/6)
+        }
+
         fun assessment(feeds:Int, durationMs:Long, cpuMs:Long, peakKiB:Long, frames:Long,
                        nwh:Long?, stable:Boolean):JSONObject {
             require(feeds==1 || feeds==4 || feeds==8)

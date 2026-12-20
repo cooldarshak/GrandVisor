@@ -1082,15 +1082,28 @@ internal class FiniteArchiveMetadataReuse(
             accountFragments()
         }
         val resident = fragments[key]
-        val entry = resident?.takeIf {
+        val eligible = resident?.takeIf {
             (it.networkScope == null || it.networkScope == networkScope) &&
                 (it.warmReceipt == null || it.warmReceipt === expected)
+        }
+        // Pruning, trimming and making the private copy can outlast a
+        // short cache lifetime. Credit only bytes actually deliverable.
+        val output = eligible?.takeIf { it.warmReceipt == null }?.bytes?.copyOf()
+        val entry = eligible?.takeIf { nowMs() < it.expires }
+        if (eligible != null && entry == null) {
+            output?.fill(0)
+            fragments.remove(key)
+            removed(key,"EXPIRED")
+            fragmentBytes-=eligible.bytes.size
+            eligible.bytes.fill(0)
+            accountFragments()
         }
         count(if (entry == null) Lookup.FRAGMENT_MISS else Lookup.FRAGMENT_HIT)
         if (app.grandvisor.DiagnosticLogs.recording && removalSerial++ < 1024) {
             val trace = cacheTrace(key)
             val reason = when {
                 entry!=null -> "HIT"
+                eligible!=null -> "EXPIRED"
                 resident==null -> trace.reason ?: "NOT_RESIDENT"
                 resident.networkScope!=null && resident.networkScope!=networkScope -> "NETWORK"
                 else -> "PICKER_RECEIPT"
@@ -1126,7 +1139,7 @@ internal class FiniteArchiveMetadataReuse(
             entry.optional=false
         }
         return entry?.let {
-            val output=it.bytes.copyOf()
+            checkNotNull(output)
             lookups.addAndGet(Lookup.FRAGMENT_COPY_OUT_BYTES.ordinal,output.size.toLong())
             FragmentHit(output,null,epoch,it.usage)
         }

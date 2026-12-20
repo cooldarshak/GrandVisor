@@ -378,8 +378,20 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         return snapshot
     }
 
+    // Preserve unsampled anomalies on the old epoch. Never carry a
+    // backwards PTS across a legitimate seek into a fresh media clock.
+    internal var lastRetiredAnomaly: Snapshot? = null
+        private set
+
     /** A seek, rendition change or EGL epoch must never reuse old PTS mappings. */
     @Synchronized fun reset() {
+        val prior=snapshotAndReset()
+        if (prior.backwardsPts>0 || prior.reorderedMatches>0) {
+            lastRetiredAnomaly=prior
+            if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
+                "CODEC_WINDOW_END codecEpoch=${prior.generation} codecBackwardPts=${prior.backwardsPts} " +
+                    "codecReorderedMatches=${prior.reorderedMatches} codecOwner=${System.identityHashCode(this)}")
+        }
         atlasFence.clearFrames()
         epochStartedNs = clockNs()
         presentationGeneration++
@@ -405,6 +417,5 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         earlyLatchPts.fill(Long.MIN_VALUE)
         earlyLatchTimes.fill(0)
         nextEarlyLatch = 0
-        snapshotAndReset()
     }
 }

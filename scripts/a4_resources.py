@@ -19,6 +19,36 @@ def check(condition, reason):
         raise ValueError(reason)
 
 
+def trend(values):
+    """Theil–Sen slope, robust to an isolated collection or allocation."""
+    return statistics.median((b-a)/(j-i) for i,a in enumerate(values)
+                             for j,b in enumerate(values) if j > i)
+
+
+def telemetry(row):
+    samples = row["samples"]
+    thermal = [s.get("thermalStatus") for s in samples]
+    temperatures = [s.get("batteryTemperatureTenthsC") for s in samples]
+    severe, rise = None, None
+    if all(isinstance(t, int) and 0 <= t <= 6 for t in thermal):
+        check(thermal[0] == row["startingThermal"], "Different starting thermal state")
+        severe = next((s["elapsedMs"]-samples[0]["elapsedMs"] for s in samples
+                       if s["thermalStatus"] >= 3), None)
+        check(row.get("firstSevereMs", severe) == severe, "Thermal timeline inconsistent")
+        status = "SEVERE_OBSERVED" if severe is not None else "BELOW_SEVERE"
+    else:
+        status = "UNVERIFIED"
+    if all(isinstance(t, int) for t in temperatures):
+        rise = (temperatures[-1]-temperatures[0])/10
+    drops = [s.get("dropped") for s in samples]
+    dropped = None
+    if all(isinstance(n, int) for n in drops):
+        check(drops[0] == 0 and all(a <= b for a,b in zip(drops,drops[1:])), "Drop counter reset")
+        dropped = drops[-1]
+    return dict(thermal=status, firstSevereMs=severe, batteryRiseC=rise, dropped=dropped,
+                pssDeltaKiB=samples[-1]["pssKiB"]-samples[0]["pssKiB"])
+
+
 def audit(report):
     check(report['kind'] == 'A4_RESOURCES' and report['result'] == 'Resource sampling completed'
           and report['restoredOriginalSelectionAndVisualMode'] is True, 'Incomplete or unrestored')
@@ -35,10 +65,10 @@ def audit(report):
         for row in rows:
             owners = row['owners']
             check(owners['localPlayers'] == owners['videoDecoders'] == 1 and
-                  owners['audioTracks'] <= 1 and owners['audioDecoders'] <= 1, 'Check retained owners')
+                  0 <= owners["audioTracks"] <= 1 and 0 <= owners["audioDecoders"] <= 1, 'Check retained owners')
         pss = [r['device']['pssKiB'] for r in rows[::5]]
         check(min(pss) > 0, 'PSS unavailable')
-        result.update(peakKiB=max(pss), settledDeltaKiB=statistics.median(pss[-3:])-statistics.median(pss[:3]),
+        result.update(peakKiB=max(pss), medianSlopeKiBPerCycle=trend(pss)/5, settledDeltaKiB=statistics.median(pss[-3:])-statistics.median(pss[:3]),
                       baselineToFinalKiB=pss[-1]-pss[0])
         return result
     order = [row['feeds'] for row in rows]
@@ -54,6 +84,7 @@ def audit(report):
               'Incomplete replay span')
     conditions, heights, cpu, energy, limits = set(), {}, [], [], []
     dropped = []
+    windows = []
     for row in rows:
         m, samples, n = row['metrics'], row['samples'], row['feeds']
         check(len(samples) >= 3 and m['feeds'] == n, 'Missing observations')
@@ -84,33 +115,48 @@ def audit(report):
             check(all(s['deviceEvidence']['batteryPlugged']==0 for s in samples) and
                   math.isclose((samples[0]['energyNwh']-samples[-1]['energyNwh'])/m['renderedFrames'],
                                m['batteryNwhPerFrame']), 'Energy not supported')
-        dropped.append(samples[-1].get('dropped'))
+        details = telemetry(row)
+        windows.append(details)
+        dropped.append(details["dropped"])
         cpu.append(percent)
         energy.append(m['batteryNwhPerFrame'])
         limits.append(percent <= (110 if n==1 else 130) and peak <= {1:400,4:475,8:575}[n]*1024)
     check(len(conditions)==1, 'Conditions changed')
-    result.update(withinCpuAndPss=all(limits) if result['bothOverlays'] else None,
+    result.update(windowTelemetry=windows, withinCpuAndPss=all(limits) if result['bothOverlays'] else None,
                   observedCpuPct=cpu, observedDrops=dropped, energyAvailable=all(x and x>0 for x in energy))
     if mode == 'STEADY':
         check(len({row['startingThermal'] for row in rows})==1 and rows[0]['startingThermal']>=0,
               'Starting thermal state unmatched')
+        if any("matchedAnchorMs" in r for r in rows):
+            for index, row in enumerate(rows):
+                anchor = row["matchedAnchorMs"]
+                check(anchor == rows[index//6*6]["matchedAnchorMs"] and 0 <= row["positionMs"]-anchor <= 500,
+                      "Steady window drift")
         result['cpuPctByPosition'] = [dict(feeds=order[i], **interval(cpu[i::6])) for i in range(6)]
         result['reverseMinusForwardPctPoints'] = {
             order[i]:interval([cpu[j+5-i]-cpu[j+i] for j in (0,6,12)]) for i in range(3)}
     return result
 
 
-def compare(control, candidate):
+def compare(control, candidate, experiment="build"):
     """Compare repeat positions, never pool reversed order or impute missing power."""
     baseline, trial = audit(control), audit(candidate)
     check(baseline["workload"] == trial["workload"] == "STEADY", "Need two steady runs")
+    check(experiment in ("build", "repeat", "overlays"), "Unknown experiment")
+    visual = () if experiment == "overlays" else ("mapMode", "tower")
     for key in ("device", "tv", "contentId", "inputChannels", "playbackSpeed", "layout",
-                "mapMode", "tower", "thermalAdaptation", "order", "replayDurationMs"):
+                "thermalAdaptation", "order", "replayDurationMs", *visual):
         check(control[key] is not None and control[key] == candidate[key], "Changed " + key)
     check(len(set(control["inputChannels"][:8])) == 8, "Missing channel identities")
-    check(control["apkSha256"] != candidate["apkSha256"], "Same APK")
-    check(baseline["bothOverlays"] == trial["bothOverlays"] ==
-          (control["mapMode"] != "OFF" and control["tower"] is True), "Overlay mismatch")
+    same = control["apkSha256"] == candidate["apkSha256"]
+    check(same == (experiment != "build"), "Wrong APK comparison")
+    if same:
+        check(control["sourceSha"] == candidate["sourceSha"], "Identical APK, conflicting source")
+    if experiment == "overlays":
+        check(control["mapMode"] == "OFF" and control["tower"] is False and
+              (candidate["mapMode"] != "OFF" or candidate["tower"] is True), "Need off versus enabled overlays")
+    for run in (control,candidate):
+        check(run["bothOverlays"] is (run["mapMode"] != "OFF" and run["tower"] is True), "Overlay mismatch")
     power = baseline["energyAvailable"] and trial["energyAvailable"]
     deltas = []
     for a, b in zip(control["resourceWindows"], candidate["resourceWindows"]):
@@ -129,20 +175,26 @@ def compare(control, candidate):
             return data
         before, after = values(a), values(b)
         deltas.append({k: after[k]-before[k] for k in before})
-    return dict(physicalAcceptance="UNVERIFIED", controlApk=control["apkSha256"],
+    return dict(experiment=experiment, physicalAcceptance="UNVERIFIED", controlApk=control["apkSha256"],
                 candidateApk=candidate["apkSha256"], pairedEnergyAvailable=power,
                 candidateMinusControl=[dict(position=i+1, feeds=control["order"][i],
                     **{k: interval([row[k] for row in deltas[i::6]]) for k in deltas[0]}) for i in range(6)])
 
 
 if __name__ == '__main__':
-    if len(sys.argv) not in (2, 3):
-        sys.exit("Usage: a4_resources.py REPORT [CANDIDATE]")
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("report")
+    parser.add_argument("candidate", nargs="?")
+    parser.add_argument("--experiment", choices=("build","repeat","overlays"), default="build")
+    args = parser.parse_args()
+    if args.experiment != "build" and not args.candidate:
+        parser.error("A paired comparison requires two reports")
     try:
         reports = []
-        for path in sys.argv[1:]:
+        for path in filter(None, (args.report, args.candidate)):
             with open(path, encoding="utf8") as stream:
                 reports.append(json.load(stream))
-        print(json.dumps(compare(*reports) if len(reports)==2 else audit(reports[0]), indent=2, allow_nan=False))
+        print(json.dumps(compare(*reports, experiment=args.experiment) if len(reports)==2 else audit(reports[0]), indent=2, allow_nan=False))
     except (OSError, TypeError, KeyError, IndexError, ValueError) as error:
         sys.exit("UNVERIFIED "+str(error))

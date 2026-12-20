@@ -6,6 +6,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlaySampleScheduleTest {
+    @Test fun nestedOverlayWakeAndReparkDeliverEachCallbackOnce() {
+        val clock=HudMediaClock(0L,androidx.compose.runtime.mutableLongStateOf(0L),
+            androidx.compose.runtime.mutableLongStateOf(0L))
+        val seen=mutableListOf<Int>()
+        val next:()->Unit={ seen.add(3) }
+        val first:()->Unit={
+            seen.add(1)
+            clock.park { seen.add(2) }
+            clock.signalDemand()
+            clock.park(next)
+        }
+        clock.park(first)
+        clock.park(first)
+        clock.park { seen.add(4) }
+        clock.signalDemand()
+        assertEquals(listOf(1,2,4),seen)
+        clock.signalDemand()
+        clock.park(next)
+        clock.unpark(next)
+        clock.signalDemand()
+        assertEquals(listOf(1,2,4,3),seen)
+    }
+
     @Test fun lateTvOverlayYieldsOnlyWhenBehindAndResumesAtNormalCadence() {
         assertEquals(9L,tvOverlayYieldMs(false,0L,500_000_000L,9L))
         assertEquals(32L,tvOverlayYieldMs(true,0L,60_000_000L,0L))

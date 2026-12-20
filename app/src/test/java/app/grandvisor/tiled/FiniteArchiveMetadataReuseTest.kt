@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FiniteArchiveMetadataReuseTest{
+    @Test fun expiryDuringCopyCannotBecomeAHit() {
+        var now=100L
+        var advance=false
+        val cache=FiniteArchiveMetadataReuse { now.also { if (advance) now+=10 } }
+        val scope=cache.scope("ua","auth","entitlement")
+        val key=FiniteArchiveMetadataReuse.FragmentKey("https://fixture/one",0,4,"init-a",0,1000,0)
+        assertTrue(scope.rememberFragment(key,byteArrayOf(4),10,8))
+        advance=true
+        assertNull(scope.fragment(key))
+        assertNull(scope.fragment(key))
+    }
+
     @Test fun fragmentLifetimeIncludesAdmissionWaitAndDoesNotDisplaceValidBytes() {
         var now=100L
         var stall=false

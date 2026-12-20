@@ -2,6 +2,16 @@
 
 **Release decision — hold.** Build #33 completed 20 measured camera edits. Thirteen met their internal deadlines. This is the last device baseline here. An internal submission can precede the picture reaching the screen. Changes below span all eight milestones. The baseline supplies no acceptance credit for a new APK.
 
+### Implementation review after candidate 36
+
+* **01–03.** Startup and final selection now share the incumbent queue observations. Publish parent and internal times together. A seek or release invalidates the snapshot so an older refresh cannot republish it. Save unsampled backwards timestamps against the outgoing codec generation. Recheck cached byte expiry after the private copy and before counting a hit.
+* **04.** Keep independent AVC streams on the compatibility path. The offline encode below cannot establish a simultaneous single-decoder solution on the device.
+* **05–06.** The in-app ownership report rejects contradictory native terminal outcomes and unused non-stale selection decisions. It reports outstanding starts and reference reasons. HUD wakeups reuse callback storage, including when a renderer registers for another wakeup during delivery.
+* **07.** Derive steady order from the event. Seek five seconds before a common measurement position and wait for the playback clock. Use a separate section for each repeat where duration permits. Reject drift beyond 500 ms. Report temperature rise, first severe sample, drop counters and median pairwise PSS slope per cycle. Missing thermal and energy data remain unknown.
+* **08.** The candidate workflow runs isolated Android 12 phone and Android TV jobs. Each builds fresh JNI and debug APKs without release keys or account credentials. The scope covers timeline reuse, reducer and scheduler decisions, retained drawing and interactive panel checks. These are fixture tests. They cannot verify subscription access, streaming, protected output or device performance. Only the separate signing job publishes an artifact.
+
+For an identical-APK repeat use `python3 scripts/a4_resources.py A.json B.json --experiment repeat`. For the same APK with overlays off then enabled use `--experiment overlays`. Keep the raw inputs and compare the settings and actual playback positions.
+
 ### Implementation review after candidate 35
 
 | A4 | Change and verification | Remaining limit |

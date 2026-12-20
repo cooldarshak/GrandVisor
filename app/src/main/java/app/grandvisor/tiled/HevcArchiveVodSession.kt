@@ -1048,7 +1048,8 @@ internal class HevcArchiveVodSession(
                 cameraDemand.get()?.let { old ->
                     cameraDemand.compareAndSet(old, currentClock to System.nanoTime())
                 }
-                nextSplice(this, currentClock.positionMs, emptySet(), clock.speed, minimumGroup, currentClock.queuedCutsUs, currentClock.rendererReadUs)
+                nextSplice(this, currentClock.positionMs, emptySet(), clock.speed, minimumGroup, currentClock.queuedCutsUs,
+                    currentClock.rendererReadUs, currentClock.queuedParentsUs)
             },
             speed = clock.speed,
             current = { checkOpen() },
@@ -1439,8 +1440,19 @@ internal class HevcArchiveVodSession(
 
     // No media retained here. Advertise only observed chunk starts and the
     // exact next continuation after an independently verified, queued prefix.
-    @Volatile internal var queuedParentsUs: List<Long> = emptyList()
-    @Volatile internal var queuedCutsUs: List<Long> = emptyList()
+    internal class QueueEvidence(val parents:List<Long> = emptyList(), val cuts:List<Long> = emptyList())
+    private val queueEvidence = java.util.concurrent.atomic.AtomicReference(QueueEvidence())
+    internal fun currentQueue() = queueEvidence.get()
+    // A refresh begun before seek, release or a newer refresh must not
+    // republish observations from an obsolete Media3 queue.
+    internal fun publishQueue(expected:QueueEvidence, parents:List<Long>, cuts:List<Long>) =
+        queueEvidence.compareAndSet(expected,QueueEvidence(parents,cuts))
+    internal fun invalidateCameraQueue() {
+        rendererReadUs = -1L
+        queueEvidence.set(QueueEvidence())
+    }
+    internal val queuedParentsUs get() = currentQueue().parents
+    internal val queuedCutsUs get() = currentQueue().cuts
     @Volatile internal var rendererReadUs = -1L
     @Volatile internal var editReadAheadUntilMs = 0L
     internal fun unreadCuts(): List<Long> {
@@ -1542,7 +1554,7 @@ internal class HevcArchiveVodSession(
     internal fun nextSplice(
         next: HevcArchiveVodSession, positionMs: Long, retainedSlots: Set<Int>, speed: Float = 1f,
         minimumGroup: Int = 0, startupCuts: List<Long>? = null,
-        readUs: Long = rendererReadUs,
+        readUs: Long = rendererReadUs, startupParents:List<Long> = emptyList(),
     ): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
         if (adaptiveVideoEligible && ArchiveCameraChange.indexedCutsAllowed(speed)) {
             val positionUs=ArchiveTimelineSearch.msToUs(positionMs)
@@ -1553,8 +1565,11 @@ internal class HevcArchiveVodSession(
                 // segmentAt(fence)+1 skips the current parent even when its
                 // exact lease is already prepared. Only the installed graph
                 // supplies the actual renderer watermark and queue.
-                if (startupCuts==null &&
-                    ArchiveCameraChange.shortParentWindow(group.startUs,positionUs,speed,readUs,queuedParentsUs) &&
+                // The post-load startup check can cross the 350 ms
+                // fence while pinning a valid parent. Only the incumbent
+                // supplies the observed parents, even for a startup probe.
+                val parents=if (startupCuts==null) queuedParentsUs else startupParents
+                if (ArchiveCameraChange.shortParentWindow(group.startUs,positionUs,speed,readUs,parents) &&
                     next.holdsIndexedParent(current,group.startUs,end)) {
                     return ArchiveVideoSplice.Spec(next,current,group.startUs,end,retainedSlots,
                         adaptive=true,pinnedParent=true)
@@ -1612,9 +1627,7 @@ internal class HevcArchiveVodSession(
     fun prioritizeSeek(positionMs: Long) {
         val started = System.nanoTime()
         val target = segmentAt(ArchiveTimelineSearch.msToUs(positionMs))
-        queuedParentsUs = emptyList()
-        queuedCutsUs = emptyList()
-        rendererReadUs = -1L
+        invalidateCameraQueue()
         // Capture direction before resetting the clock. A seek promoted on
         // the prefetch pool is demand and must count against the old cursor.
         val targetUs=ArchiveTimelineSearch.msToUs(positionMs)

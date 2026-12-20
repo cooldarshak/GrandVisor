@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SceneCodecTimestampCorrelationTest {
+    @Test fun seekPreservesUnsampledReversalOnItsOriginalEpoch() {
+        val c=SceneCodecTimestampCorrelation { 10L }
+        val owner=Any()
+        c.attach(owner)
+        val generation=c.snapshotAndReset().generation
+        c.onCodecFrame(1000,1_999_900,1_999_800)
+        c.onTextureLatched(owner,1_000_000,2_000_000)
+        c.onCodecFrame(900,2_999_900,2_999_800)
+        c.onTextureLatched(owner,900_000,3_000_000)
+        c.reset(owner)
+        val prior=checkNotNull(c.lastRetiredAnomaly)
+        assertEquals(generation,prior.generation)
+        assertEquals(1L,prior.backwardsPts)
+        assertEquals(0L,c.snapshotAndReset().backwardsPts)
+    }
+
     @Test fun codecEpochRequiresTheExactAttachedAtlasAndOwner() {
         val correlation=SceneCodecTimestampCorrelation { 0L }
         val owner=Any()

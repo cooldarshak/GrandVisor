@@ -50,6 +50,7 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
             private var active = initial
             private var current = chunks(initial)
             private fun refreshCuts(queue: List<MediaChunk>) {
+                val expected=graph.currentQueue()
                 // At 1.92 s per chunk the previous tail-only view lost the
                 // nearest IDR once the queue exceeded 46.08 s. Inspect the live
                 // Media3 queue without copying it. Only timestamps escape.
@@ -70,8 +71,7 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                         it.chunkIndex == loading.chunkIndex && it.endTimeUs == loading.startTimeUs && loading.internal
                     } else loading
                 if (tail != null && tail.isLoadCompleted && !tail.part.last) cuts.add(tail.endTimeUs)
-                graph.queuedParentsUs = parents
-                graph.queuedCutsUs = cuts
+                graph.publishQueue(expected,parents,cuts)
             }
 
             override fun updateManifest(newManifest: DashManifest, newPeriodIndex: Int) {
@@ -225,8 +225,7 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 chunk !is ArchiveIndexLoad && current.onChunkLoadError(chunk, cancelable, error, policy)
 
             override fun release() {
-                graph.queuedParentsUs = emptyList()
-                graph.queuedCutsUs = emptyList()
+                graph.invalidateCameraQueue()
                 graph.localVideoSplice.invalidateQueueEvidence()
                 current.release()
             }

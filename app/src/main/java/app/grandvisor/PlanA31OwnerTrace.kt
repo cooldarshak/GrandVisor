@@ -31,6 +31,8 @@ internal object PlanA31OwnerTrace {
         }
 
         private val routes = mutableMapOf<String, MutableMap<String, Counts>>()
+        private val terminalSelections = mutableSetOf<Key>()
+        private val reasons = mutableMapOf<String,Int>()
         private val consumedSelections = mutableSetOf<Key>()
         private val referenceSelections = mutableSetOf<Key>()
         private val controlOutcomes = mutableSetOf<Key>()
@@ -60,9 +62,16 @@ internal object PlanA31OwnerTrace {
                 "session.control" -> !controlOutcomes.add(key)
                 else -> false
             }
-            if (conflict || accepted && (!invoked || reference) || consumed && (!accepted || reason == "STALE")) {
+            val terminalConflict = consumed && (operation=="selection.accept" || operation=="selection.cancel") &&
+                !terminalSelections.add(key.copy(operation="selection.terminal"))
+            val abandoned = operation.startsWith("selection.") && accepted && !consumed && reason!="STALE"
+            if (conflict || terminalConflict || abandoned || accepted && (!invoked || reference) || consumed && (!accepted || reason == "STALE")) {
                 findings++
                 return
+            }
+            if (reference || accepted && !consumed) {
+                val reasonKey="$operation/$route/$reason"
+                reasons[reasonKey]=(reasons[reasonKey] ?: 0)+1
             }
             if (consumed) when (operation) {
                 "selection.begin" -> startedSelections[key] = route
@@ -94,6 +103,8 @@ internal object PlanA31OwnerTrace {
             }
             return JSONObject().put("scope", "SAMPLED_CALLER_RECEIPTS")
                 .put("recorded", recorded).put("discarded", discarded).put("findings", findings)
+                .put("fallbackAndUnusedByRoute",JSONObject(reasons))
+                .put("unfinishedNativeSelections",startedSelections.size)
                 .put("completedSelectionsByRoute", JSONObject(completedSelections))
                 .put("operations", operations)
         }

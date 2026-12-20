@@ -47,15 +47,24 @@ internal class HudMediaClock(initial: Long, val metadata: MutableLongState, val 
 
     var paused = false
         private set
-    private val parked = LinkedHashSet<() -> Unit>()
-    fun park(wake: () -> Unit) { parked.add(wake) }
+    // Typically only the map and tower are parked. Retain their tiny
+    // buffers, never callback references after delivery.
+    private var parked = ArrayList<() -> Unit>(2)
+    private var spare: ArrayList<() -> Unit>? = ArrayList(2)
+    fun park(wake: () -> Unit) { if (wake !in parked) parked.add(wake) }
     fun unpark(wake: () -> Unit) { parked.remove(wake) }
     fun signalDemand() {
         sampledEpoch=Long.MIN_VALUE
         if (parked.isEmpty()) return
-        val ready = parked.toTypedArray()
-        parked.clear()
-        for (wake in ready) wake()
+        val ready = parked
+        parked = spare ?: ArrayList(2)
+        spare = null
+        try {
+            for (index in ready.indices) ready[index]()
+        } finally {
+            ready.clear()
+            spare = ready
+        }
     }
     fun setPlaybackPaused(value: Boolean) {
         if (paused != value) { paused = value; signalDemand() }

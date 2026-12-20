@@ -4,7 +4,7 @@
 set -euo pipefail
 
 mode="${1:-full}"
-case "$mode" in full|tls-only|integration|smoke25|smoke25-both|smoke25-map|smoke25-tower-off|cadence50-release|long50|history-cadence|history50|cadence50|hud50|surface50|hud-map50|hud-tower50|hud-combined50|hud-map25|hud-tower25|hud-combined25|raw50|raw25|minified|full25-both|full25-map|full25-tower|full25-off|full50-both|full50-map|full50-tower|full50-off|route-soak|route-smoke) ;; *) echo "Unknown instrumentation mode: $mode" >&2; exit 2;; esac
+case "$mode" in a4|full|tls-only|integration|smoke25|smoke25-both|smoke25-map|smoke25-tower-off|cadence50-release|long50|history-cadence|history50|cadence50|hud50|surface50|hud-map50|hud-tower50|hud-combined50|hud-map25|hud-tower25|hud-combined25|raw50|raw25|minified|full25-both|full25-map|full25-tower|full25-off|full50-both|full50-map|full50-tower|full50-off|route-soak|route-smoke) ;; *) echo "Unknown instrumentation mode: $mode" >&2; exit 2;; esac
 report="${RUNNER_TEMP:?}/pitwall-rendernode-instrumentation.txt"
 : > "$report"
 if [[ -n "${PITWALL_GATE_LEDGER:-}" ]]; then : > "$PITWALL_GATE_LEDGER"; fi
@@ -335,6 +335,21 @@ run_plan_j_production_gate() {
   run_required_instrumentation app.grandvisor.PlanJProductionAndroidTest 'OK (7 tests)' "$output" || failed_gates+=("PlanJProductionAndroidTest")
   cat "$output" >> "$report"
 }
+
+if [[ "$mode" == a4 ]]; then
+  # Local synthetic data only. No account, protected streams or signing secrets.
+  sha256sum "$apk" "$tests"
+  for spec in Media3TimelinePreflightAndroidTest:1 PlanA2NativeSessionShadowAndroidTest:7 \
+      PlanA2SelectionShadowObserverAndroidTest:3 OverlayRetainedRenderNodeAndroidTest:2 HudPanelParityAndroidTest:3; do
+    name="${spec%:*}"
+    count="${spec##*:}"
+    expected="OK ($count tests)"
+    if [[ "$count" == 1 ]]; then expected="OK (1 test)"; fi
+    run_required_instrumentation "app.grandvisor.$name" "$expected" "$RUNNER_TEMP/$name.txt" || failed_gates+=("$name")
+  done
+  finish_gates
+  exit 0
+fi
 
 if [[ "$mode" == "tls-only" ]]; then
   run_overlay_comparison_gate
