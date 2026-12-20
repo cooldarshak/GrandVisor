@@ -1169,7 +1169,7 @@ internal class HevcArchiveVodSession(
         // fragment proof above or share a parsed manifest across sessions.
         val pendingManifest = synchronized(cacheLock) {
             checkOpen()
-            if (validatedStaticManifest == null) manifestOwner().retain() else null
+            if (validatedStaticManifest == null) manifestOwner(cameraGroup != null).retain() else null
         }
         if (pendingManifest != null) {
             val parsed = pendingManifest.use { manifest ->
@@ -3054,11 +3054,18 @@ internal class HevcArchiveVodSession(
     private fun manifestLease(): ArchiveFragmentLease = synchronized(cacheLock) {
         checkOpen(); ArchiveFragmentLease.shared(manifestOwner())
     }
-    private fun manifestOwner(): HeapFragmentLease {
+    private fun manifestOwner(cameraEdit: Boolean = false): HeapFragmentLease {
         manifestBacking?.let { return it }
         val pto = requireNotNull(presentationOffsetTicks) { "Archive session is not prepared" }
-        val timeline = groups.joinToString("") { "<S t=\"${pto + scaleUs(it.startUs, timescale)}\" d=\"${scaleUs(it.durationUs, timescale)}\"/>" }
-        val urls = groups.indices.joinToString("") { "<SegmentURL media=\"s-$it.m4s\"/>" }
+        val segments = if (cameraEdit && adaptiveVideoEligible) {
+            cameraSegmentTemplate(groups.size, timescale, pto,
+                { scaleUs(groups[it].startUs, timescale) },
+                { scaleUs(groups[it].durationUs, timescale) })
+        } else {
+            val timeline = groups.joinToString("") { "<S t=\"${pto + scaleUs(it.startUs, timescale)}\" d=\"${scaleUs(it.durationUs, timescale)}\"/>" }
+            val urls = groups.indices.joinToString("") { "<SegmentURL media=\"s-$it.m4s\"/>" }
+            """<SegmentList timescale="$timescale" presentationTimeOffset="$pto" startNumber="0"><Initialization sourceURL="init.mp4"/><SegmentTimeline>$timeline</SegmentTimeline>$urls</SegmentList>"""
+        }
         val duration = java.math.BigDecimal.valueOf(durationUs, 6).stripTrailingZeros().toPlainString()
         // Preserve the verified HLS epoch as presentation metadata. Media3 intentionally leaves
         // static DASH windowStartTimeMs unset; FeedPlayer uses archiveStartTimeMs for overlays.
@@ -3067,7 +3074,7 @@ internal class HevcArchiveVodSession(
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" minBufferTime="PT1S" mediaPresentationDuration="PT${duration}S"$epoch>
 <Period id="archive-grid" start="PT0S" duration="PT${duration}S"><AdaptationSet contentType="video" mimeType="video/mp4" segmentAlignment="true">
 <Representation id="${codecFormatId}" codecs="${codecString()}" width="$width" height="$height" bandwidth="${sourceInputs.sumOf { it.format?.bitrate?.coerceAtLeast(0) ?: 0 }.coerceAtLeast(1)}">
-<SegmentList timescale="$timescale" presentationTimeOffset="$pto" startNumber="0"><Initialization sourceURL="init.mp4"/><SegmentTimeline>$timeline</SegmentTimeline>$urls</SegmentList>
+$segments
 </Representation></AdaptationSet></Period></MPD>""".toByteArray()
         return HeapFragmentLease.take(bytes).also { manifestBacking = it }
     }

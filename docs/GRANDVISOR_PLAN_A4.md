@@ -1,6 +1,6 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 device acceptance is pending.** Build #30 met 12 of 20 motion deadlines. Continue the independent A4 work while device acceptance is pending.
+**A4-01 device acceptance is pending.** Build #30 met 12 of 20 motion deadlines. Finish A4-01 first. Later A4 milestones remain queued.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
@@ -25,9 +25,18 @@ For a cold single add, propose the same 1.5 s goal as a cold replacement. Classi
 
 ### A4-01 implementation and S22 Ultra regression · open
 
+#### A4-01 · Replay preparation and camera handoff follow-up
+
+Compare runs `972448397` and `976672966`. Switch 19 went from 1,918 to 17,254 ms. Both requested three masters, three video playlists and two initialization files again. #29 had 8/8 video inputs in memory at forecast. #30 had 5/8 and made ten video reads over two attempts. It had already spent 3,207 ms at forecast. Faster metadata alone cannot close this gap. Switch 12 improved from 2,630 to 47 ms with the sources still installed.
+
+* **Prerequisite reuse.** Three earlier onboards were selected 32–38 seconds before switch 19. The 30-second local limit could expire between edits. Only verified finite replay metadata with missing lifetime gets a 45-second local deadline from response headers. Retain the shorter explicit HTTP cap, server expiry, no-store, authorization and network checks. Never renew on a hit. Expose capacity and expiry losses separately. Historical logs cannot distinguish all original causes.
+* **Bounded storage.** The original code passed an immediate eight-camera 1,396-segment return. It did fail the 2 MiB raw body replacement test. Charge only the difference for the same key. Bound the aggregate playlist weight at 16,384 in Kotlin and Rust to fit eight 1,800-segment tracks plus masters. Preserve the 12,000 individual limit, 24 playlists, eight initialization files and 64 MiB maximum video budget. Programme proofs remain separately scoped.
+* **Time to arm.** Across 25 matched complete-parent and static-manifest validation events in the supplied export, that interval was 21–97 ms. Adaptive camera edits use a numbered DASH template with exact contiguous repeat runs and a session-local Media3 parse. Preserve all tick boundaries, the presentation offset, segment numbering, initialization and actual decoder proof. Skip the optional warm-up clock round trip for an already prepared moving group. Keep the final handoff checks and strict 60 ms unread margin.
+* **Verification.** The regression suite exercises the full-cache refresh, a 38.18-second return, expiry and no-store, the original 1,302-segment set, 1,396 and 1,800 segments, and Media3 index equivalence across a one-tick gap and a short last group. Keep motion, UI feedback, continuity and actual retirement separate. No new phone measurement is implied by these checks.
+
 #### Candidate #30 · playback audit and changes
 
-The supplied export matches `d7acb23`, version 1.0.2532 and the signed APK checksum. Run `976672966` on replay `1000010464` captured all 20 edits. The run ended partial during the restored eight-feed hold. Build #29 used replay `1000010431`, so the one fewer successful edit cannot be attributed to this revision alone.
+The supplied export matches `d7acb23`, version 1.0.2532 and the signed APK checksum. Run `976672966` on replay `1000010431` captured all 20 edits. The run ended partial during the restored eight-feed hold. The original report incorrectly named replay `1000010464`. The two exported summaries show the same replay, matched configuration and requested channel IDs on all 20 edits in #29 and #30. Network conditions, cache contents and playback phase still vary.
 
 | Evidence | Finding | Decision |
 |---|---|---|
@@ -38,7 +47,7 @@ The supplied export matches `d7acb23`, version 1.0.2532 and the signed APK check
 | Restored eight-feed hold | The two-second observation failed and prevented collection of later diagnostics. Three rebuffer episodes totaled 7,907 ms across the entire export. Both recorded seek audio checks recovered. | Preserve the failed action and its original duration. Only continue dependent work after 500 ms of progress on the same owner within eight seconds. A changed owner, error or failed recovery still stops the probe. |
 | UI and queue | 904 of 2,976 sampled edit frames missed deadline. 509 queue refusals, 11 late release callbacks, 328 ownership messages outside terminal windows, zero recorded app lease violations and zero surface timestamp regressions. | Keep A4-02 and A4-06 open. A native warning by itself cannot identify the app as producer. |
 
-**Work that can proceed independently.** Use the saved export for A4-02 queue attribution, A4-03 cache and transport checks and A4-08 reporting. Continue the legacy playback fixtures in A4-04, Kotlin/Rust boundary review in A4-05, and render and resource profiling in A4-06 and A4-07 without requiring another full A4-01 pass. The Rust NDK player remains on hold. Before another full device campaign, use the same replay and channel order to check changed paths. The installed reveal is a separate route from a cold request. An all-network switch cannot meet a deadline shorter than its required response and usable media boundary.
+
 
 #### Candidate #29 investigation and follow-up
 

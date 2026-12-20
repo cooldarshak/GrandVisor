@@ -5377,7 +5377,7 @@ class AppState(
     // takes the same monitor the GL thread needs to record new frames.
     internal fun selectionMeasurementDone(previous:Long):Boolean =
         selectionTraceSerial>previous && selectionTrace?.observedMovement()!=false
-    private var selectionCacheBaseline = emptyMap<String, Long>()
+    private var selectionCacheBaseline: LongArray? = null
     var lastPlaybackActionError by mutableStateOf<String?>(null)
         private set
 
@@ -5419,9 +5419,7 @@ class AppState(
         selectionTraceJob?.cancel()
         selectionTraceJob = null
         lastSelectionReport = trace.report(reason).also {
-            val differences = finiteArchiveMetadataReuse.lookupTotals().mapValues { (key, total) ->
-                total - selectionCacheBaseline.getOrDefault(key, 0L)
-            }
+            val differences = finiteArchiveMetadataReuse.lookupTotals(selectionCacheBaseline)
             it.put("cacheLookupDeltas", JSONObject(differences))
             it.put("outputCallbacksAfter",planA31SelectionEndpoints())
             it.put("programme", captionSourceFeed?.planSProgrammeEvidence(
@@ -5467,7 +5465,7 @@ class AppState(
         }
         selectionTrace = trace
         trace.windowTiming.start()
-        selectionCacheBaseline = finiteArchiveMetadataReuse.lookupTotals()
+        selectionCacheBaseline = finiteArchiveMetadataReuse.lookupSnapshot()
         observeSelectionOwner(owner,trace)
         android.util.Log.i("PitwallPlanT", "SELECTION_BEGIN id=${trace.id} origin=$origin " +
             "content=$contentId requested=$labels positionMs=$castFramePositionMs tapNs=${trace.startNs} elapsedMs=${android.os.SystemClock.elapsedRealtime()}")

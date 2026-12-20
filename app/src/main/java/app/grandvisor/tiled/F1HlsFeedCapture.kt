@@ -631,9 +631,13 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     val probeReadyMs = android.os.SystemClock.elapsedRealtime()
                     // Optional catch-up shares the existing bounded prefetch lane
                     // and overlaps remaining sidecar work; it never blocks preflight.
-                    startupClock?.invoke()?.let { clock ->
-                        if (clock.advancing && preparedSession.preparedMovingCameraGroup == null)
-                            preparedSession.startStartupWarmup(clock)
+                    // A moving probe just revalidated the clock at the end of
+                    // prepare(). It cannot warm again. Avoid another trip to
+                    // Main before the handoff does its own fresh validation.
+                    if (preparedSession.preparedMovingCameraGroup == null) {
+                        startupClock?.invoke()?.let { clock ->
+                            if (clock.advancing) preparedSession.startStartupWarmup(clock)
+                        }
                     }
                     val (audioReadyMs, captionReadyMs) = requiredTracks.await()
                     coroutineContext.ensureActive()

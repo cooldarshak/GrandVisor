@@ -353,6 +353,10 @@ internal class FiniteArchiveMetadataReuse(
             requiredNextAfter!=null&&result.nextExpiry<=requiredNextAfter)return fail()
         val removedWeight=lists.sumOf{key->playlists.entries.first{it.key==key}.value.weight}
         if(playlists.size-lists.size>24||playlistWeight-removedWeight>MAX_PLAYLIST_WEIGHT||inits.size-init.size>8)return fail()
+        if (requiredNextAfter != null) {
+            repeat(lists.size) { count(Lookup.PLAYLIST_EXPIRED) }
+            repeat(init.size) { count(Lookup.INIT_EXPIRED) }
+        }
         lists.forEach{retirePlaylist(checkNotNull(playlists.remove(it)))}
         init.forEach{retireInit(checkNotNull(inits.remove(it)))}
         nextMetadataExpiry=result.nextExpiry
@@ -379,7 +383,8 @@ internal class FiniteArchiveMetadataReuse(
         INDEX_CANDIDATE_HIT, INDEX_CANDIDATE_MISS, INDEX_CANDIDATE_FALLBACK,
         NATIVE_METADATA_PAYLOAD_STORED, NATIVE_METADATA_PAYLOAD_READ, NATIVE_METADATA_PAYLOAD_FALLBACK,
         NATIVE_METADATA_PAYLOAD_RETIRE_FAILED, PLAYLIST_STORE_NO_FRESHNESS,
-        PARSE_BODY_STORED, PARSE_BODY_REUSED, PARSE_BODY_NATIVE_REUSED
+        PARSE_BODY_STORED, PARSE_BODY_REUSED, PARSE_BODY_NATIVE_REUSED,
+        PLAYLIST_CAPACITY_EVICTED, INIT_CAPACITY_EVICTED, PLAYLIST_EXPIRED, INIT_EXPIRED, PLAYLIST_RAW_CAPACITY_DENIED
     }
 
     private val lookups = java.util.concurrent.atomic.AtomicLongArray(Lookup.entries.size)
@@ -405,11 +410,26 @@ internal class FiniteArchiveMetadataReuse(
         freshnessRefusals.incrementAndGet(outcome.ordinal)
     }
 
-    /** Lifetime totals. Sampling does not lock the cache or identify any source URL. */
-    fun lookupTotals(): Map<String, Long> =
-        Lookup.entries.associate { it.name to lookups.get(it.ordinal) } +
-            ArchiveResponseFreshness.Outcome.entries.filter { it != ArchiveResponseFreshness.Outcome.FRESH }
-                .associate { it.counterName to freshnessRefusals.get(it.ordinal) }
+    /** One primitive snapshot on the input path, no per-key maps or boxing. */
+    fun lookupSnapshot(): LongArray {
+        val n = lookups.length()
+        return LongArray(n + freshnessRefusals.length()) { i ->
+            if (i < n) lookups.get(i) else freshnessRefusals.get(i - n)
+        }
+    }
+
+    /** Lifetime totals or a window starting at the supplied snapshot. */
+    fun lookupTotals(baseline: LongArray? = null): Map<String, Long> = buildMap {
+        for (metric in Lookup.entries) {
+            val i = metric.ordinal
+            put(metric.name, lookups.get(i) - (baseline?.get(i) ?: 0L))
+        }
+        for (reason in ArchiveResponseFreshness.Outcome.entries) {
+            if (reason == ArchiveResponseFreshness.Outcome.FRESH) continue
+            val i = reason.ordinal
+            put(reason.counterName, freshnessRefusals.get(i) - (baseline?.get(lookups.length() + i) ?: 0L))
+        }
+    }
 
     /** Explicit diagnostic stale-input case. Preserve consumed/ordinary entries, media tickets and playback epochs. */
     @Synchronized fun discardUnusedPickerWarmups() {
@@ -602,7 +622,7 @@ internal class FiniteArchiveMetadataReuse(
             if (snapshotsEnabled() && epoch == owner.generation && media.protectionSchemes == null &&
                 owner.clearPlaylistWeight(media) != null) {
                 val now = owner.nowMs()
-                owner.programmeProofs.remember(request,network,now,minOf(expires,now + MAX_TTL))
+                owner.programmeProofs.remember(request,network,now,minOf(expires,now + REPLAY_METADATA_MS))
             }
         }
         internal fun metadataFlights() = synchronized(owner) {
@@ -1371,6 +1391,7 @@ internal class FiniteArchiveMetadataReuse(
                 val entry=lists.next().value
                 if(entry.expires<=now){
                     metadataChanged=true
+                    count(Lookup.PLAYLIST_EXPIRED)
                     retirePlaylist(entry)
                     lists.remove()
                 } else nextMetadataExpiry=minOf(nextMetadataExpiry,entry.expires)
@@ -1380,6 +1401,7 @@ internal class FiniteArchiveMetadataReuse(
                 val entry=iterator.next().value
                 if(entry.expires<=now){
                     metadataChanged=true
+                    count(Lookup.INIT_EXPIRED)
                     retireInit(entry);iterator.remove()
                 } else nextMetadataExpiry=minOf(nextMetadataExpiry,entry.expires)
             }
@@ -1405,18 +1427,32 @@ internal class FiniteArchiveMetadataReuse(
             is HlsMultivariantPlaylist->value.variants.size+value.audios.size+value.subtitles.size+1
             else->return null
         }
-        if(weight>MAX_PLAYLIST_WEIGHT)return null
+        if(weight>MAX_SINGLE_WEIGHT)return null
         return weight
+    }
+
+    private fun metadataExpiry(now: Long, ttl: Long, deadline: Long?): Long {
+        if (deadline == null) return now + ttl.coerceAtMost(MAX_TTL)
+        val limit = if (replaySnapshots) REPLAY_METADATA_MS else MAX_TTL
+        return minOf(deadline, now + limit)
     }
 
     @Synchronized private fun rememberPlaylist(epoch:Long,key:PlaylistKey,value:HlsPlaylist,ttl:Long,warmup:Boolean,raw:ByteArray?,rawScope:Any?,expiresAtMs:Long?,receipt:WarmReceipt?,parseOnly:Boolean=false): Boolean {
         if (parseOnly != (key.verifiedBody != null)) return false
         val now=nowMs()
-        val expires=if(expiresAtMs!=null) minOf(expiresAtMs,now+MAX_TTL) else now+ttl.coerceAtMost(MAX_TTL)
+        val expires = metadataExpiry(now, ttl, expiresAtMs)
         if(epoch!=generation||expires<=now)return false
         val weight = clearPlaylistWeight(value) ?: return false
         prune()
-        val safeRaw=raw?.takeIf { rawScope != null }?.takeIf { it.size in 1..512*1024 && playlistRawBytes + it.size <= 2*1024*1024 }?.let(::storePayload)
+        // Account for the replaced body only under pressure. Looking it up with
+        // get() would promote the old key even when a parse-only write fails.
+        val safeRaw = raw?.takeIf { rawScope != null && it.size in 1..512*1024 }?.let { bytes ->
+            val excess = playlistRawBytes + bytes.size - 2*1024*1024
+            if (excess > 0 && (playlists.entries.firstOrNull { it.key == key }?.value?.raw?.size ?: 0) < excess) {
+                count(Lookup.PLAYLIST_RAW_CAPACITY_DENIED)
+                null
+            } else storePayload(bytes)
+        }
         if (parseOnly) {
             if (safeRaw == null) return false
             count(Lookup.PARSE_BODY_STORED)
@@ -1427,6 +1463,7 @@ internal class FiniteArchiveMetadataReuse(
         safeRaw?.let{chargePayload(it,1)}
         playlistWeight+=weight
         nextMetadataExpiry=minOf(nextMetadataExpiry,expires)
+        val admittedSize = playlists.size
         val owned=ownedMutation({it.putOwned(1,key,rawScope,expires,weight,warmup)})
         if(!owned){
             while(playlists.size>24||playlistWeight>MAX_PLAYLIST_WEIGHT){
@@ -1437,6 +1474,7 @@ internal class FiniteArchiveMetadataReuse(
             accountMetadata()
             indexObserver()?.put(1,key,rawScope,expires,weight,warmup,playlists.keys,inits.keys)
         }
+        repeat(admittedSize - playlists.size) { count(Lookup.PLAYLIST_CAPACITY_EVICTED) }
         if (warmup) count(Lookup.WARMED_PLAYLIST_STORED)
         return true
     }
@@ -1448,7 +1486,7 @@ internal class FiniteArchiveMetadataReuse(
             bytes[i+2]==115.toByte()&&bytes[i+3]==104.toByte()})return false
         prune()
         val now=nowMs()
-        val expires=if(expiresAtMs!=null)minOf(expiresAtMs,now+MAX_TTL)else now+ttl.coerceAtMost(MAX_TTL)
+        val expires = metadataExpiry(now, ttl, expiresAtMs)
         if(expires<=now)return false
         val payload=storePayload(bytes)
         inits.put(key,InitEntry(payload,expires,warmup,proof,
@@ -1456,6 +1494,7 @@ internal class FiniteArchiveMetadataReuse(
         initBytes+=payload.size
         chargePayload(payload,1)
         nextMetadataExpiry=minOf(nextMetadataExpiry,expires)
+        val admittedSize = inits.size
         val owned=ownedMutation({it.putOwned(2,key,networkScope,expires,1,warmup)})
         if(!owned){
             while(inits.size>8){
@@ -1465,13 +1504,21 @@ internal class FiniteArchiveMetadataReuse(
             accountMetadata()
             indexObserver()?.put(2,key,networkScope,expires,1,warmup,playlists.keys,inits.keys)
         }
+        repeat(admittedSize - inits.size) { count(Lookup.INIT_CAPACITY_EVICTED) }
         if (warmup) count(Lookup.WARMED_INIT_STORED)
         return true
     }
     companion object {
         private val traceIds = java.util.concurrent.atomic.AtomicLong()
-        private const val MAX_PLAYLIST_WEIGHT=12_000
+        // Match metadata_index.rs. Eight 1396-segment cameras, their masters,
+        // commentary and two subtitle tracks must fit together after retirement.
+        private const val MAX_SINGLE_WEIGHT=12_000
+        private const val MAX_PLAYLIST_WEIGHT=16_384
         const val MAX_TTL=30_000L
+        // Only the local verified finite snapshot with missing HTTP lifetime
+        // can originate this deadline. Explicit HTTP freshness stays capped at
+        // MAX_TTL and absolute deadlines never slide on a hit.
+        const val REPLAY_METADATA_MS=45_000L
         // A programme can buffer almost 50 s ahead of the user's clock.
         // Include one 10 s rewind. Byte, slot and network scope limits apply.
         const val PLAYBACK_WINDOW_MS=60_000L

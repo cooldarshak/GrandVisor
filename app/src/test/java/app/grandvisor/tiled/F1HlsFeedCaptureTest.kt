@@ -195,7 +195,34 @@ class F1HlsFeedCaptureTest {
         } finally { owner.clear() }
     }
 
-    @Test fun build28WideEditsKeepEightLongCameraPlaylistsAndVerifiedProgrammeTracks() = runBlocking<Unit> {
+    @Test fun refreshAtRawCapacityReplacesOnlyItsOwnBytes() {
+        val owner = FiniteArchiveMetadataReuse { 100L }
+        val scope = owner.scope("ua","auth","ticket")
+        val uri = Uri.parse("https://fixture.test/video.m3u8")
+        val raw = ("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\ns.m4s\n#EXT-X-ENDLIST\n#")
+            .padEnd(512 * 1024,'x').encodeToByteArray()
+        val media = androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser().parse(uri,raw.inputStream())
+        fun key(i:Int) = FiniteArchiveMetadataReuse.PlaylistKey("https://fixture.test/$i.m3u8",null)
+        fun store(i:Int) = scope.rememberPlaylistUntil(key(i),media,200L,false,raw,"wifi")
+        try {
+            repeat(4) { assertTrue(store(it)) }
+            val before = owner.lookupSnapshot()
+            assertTrue(store(0))
+            assertEquals(0L,owner.lookupTotals(before)["PLAYLIST_RAW_CAPACITY_DENIED"])
+            assertTrue(store(4))
+            assertEquals(1L,owner.lookupTotals(before)["PLAYLIST_RAW_CAPACITY_DENIED"])
+            assertNull(scope.playlistHit(key(4))?.raw)
+            repeat(4) { assertArrayEquals(raw,scope.playlistHit(key(it))?.raw) }
+        } finally { owner.clear() }
+    }
+
+    @Test fun build28WideEditsKeepEightLongCameraPlaylistsAndVerifiedProgrammeTracks() = wideReplay(1302)
+
+    @Test fun eightFeedReturnKeepsProgrammeAndVideoAt1396Segments() = wideReplay(1396)
+
+    @Test fun longReplayKeepsEightVideoPlaylistsAt1800Segments() = wideReplay(1800)
+
+    private fun wideReplay(segments:Int) = runBlocking<Unit> {
         val dir = System.getenv("GRANDVISOR_HEVC_TILE_FIXTURE_DIR")?.let(::File)
         assumeTrue("Full-CTB tiled source fixtures are not configured", dir != null)
         val source = File(dir!!,"source_vod_tiled_2x2.hevc")
@@ -210,7 +237,7 @@ class F1HlsFeedCaptureTest {
         val stamp = "#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n"
         fun longPlaylist(suffix:String,map:String = "") = buildString {
             append("#EXTM3U\n#EXT-X-TARGETDURATION:2\n$stamp$map")
-            repeat(1302) { append("#EXTINF:2.0,\ns$it.$suffix\n") }
+            repeat(segments) { append("#EXTINF:2.0,\ns$it.$suffix\n") }
             append("#EXT-X-ENDLIST\n")
         }.encodeToByteArray()
         for (i in 0..7) files["https://media.test/f$i/video.m3u8"] =
@@ -265,9 +292,19 @@ class F1HlsFeedCaptureTest {
                         assertEquals("$policy $resource",expected,net.requested.count { it=="https://media.test/f$feed/$resource" })
                 }
                 checkRequests(expectedReads)
-                now = start + FiniteArchiveMetadataReuse.MAX_TTL
+                val local = policy.isEmpty()
+                if (local) {
+                    now = start + 38_180L
+                    edit()
+                    checkRequests(1)
+                }
+                now = start + (if (local) FiniteArchiveMetadataReuse.REPLAY_METADATA_MS else FiniteArchiveMetadataReuse.MAX_TTL)
                 edit()
                 checkRequests(expectedReads + 1)
+                if (local) {
+                    assertTrue(cache.lookupTotals().getValue("PLAYLIST_EXPIRED") >= 4L)
+                    assertTrue(cache.lookupTotals().getValue("INIT_EXPIRED") >= 2L)
+                }
             } finally { cache.clear() }
         }
     }
@@ -293,7 +330,9 @@ class F1HlsFeedCaptureTest {
             assertTrue(scope.rememberPlaylistUntil(key,master,200L,false,null,"wifi"))
             repeat(5,::addTrack)
             scope.prioritizeMasters(setOf(uri.toString()),"wifi")
-            for (i in 5..8) addTrack(i)
+            val before = owner.lookupSnapshot()
+            for (i in 5..11) addTrack(i)
+            assertEquals(1L,owner.lookupTotals(before)["PLAYLIST_CAPACITY_EVICTED"])
             assertEquals(0L,owner.lookupTotals()["PLAYLIST_HIT"])
             assertSame(master,scope.playlist(key))
             now = 200L
@@ -1757,6 +1796,40 @@ seg.m4s
         }
     }
 
+    @Test fun compactCameraManifestPreservesEveryMedia3Segment() {
+        val count = 1396
+        val offset = 90_000L * 1_700_000_000L
+        val lengths = LongArray(count) { if (it == count - 1) 90_000L else 518_400L }
+        val starts = LongArray(count)
+        for (i in 1 until count)
+            starts[i] = starts[i-1] + lengths[i-1] + if (i == 611) 1 else 0
+        val template = cameraSegmentTemplate(count,90_000L,offset,{starts[it]},{lengths[it]})
+        val timeline = starts.indices.joinToString("") { """<S t="${offset + starts[it]}" d="${lengths[it]}"/>""" }
+        val urls = starts.indices.joinToString("") { """<SegmentURL media="s-$it.m4s"/>""" }
+        val list = """<SegmentList timescale="90000" presentationTimeOffset="$offset" startNumber="0"><Initialization sourceURL="init.mp4"/><SegmentTimeline>$timeline</SegmentTimeline>$urls</SegmentList>"""
+        assertTrue(template.length * 100 < list.length)
+        fun parse(addressing: String) = androidx.media3.exoplayer.dash.manifest.DashManifestParser().parse(
+            HevcArchiveVodSession.MANIFEST_URI,
+            """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT8037S">
+                <Period start="PT0S"><AdaptationSet mimeType="video/mp4"><Representation id="0" bandwidth="1000000">
+                $addressing</Representation></AdaptationSet></Period></MPD>""".byteInputStream()
+        ).getPeriod(0).adaptationSets.single().representations.single()
+        val before = parse(list)
+        val after = parse(template)
+        assertEquals(before.initializationUri,after.initializationUri)
+        val old = requireNotNull(before.index)
+        val new = requireNotNull(after.index)
+        assertEquals(0L,new.firstSegmentNum)
+        val period = 8037_000_000L
+        assertEquals(count.toLong(),new.getSegmentCount(period))
+        for (i in 0L until count.toLong()) {
+            assertEquals(old.getTimeUs(i),new.getTimeUs(i))
+            assertEquals(old.getDurationUs(i,period),new.getDurationUs(i,period))
+            assertEquals(old.getSegmentUrl(i),new.getSegmentUrl(i))
+            assertEquals(i,new.getSegmentNum(old.getTimeUs(i),period))
+        }
+    }
+
     @Test fun initialCameraProbeRetiresAnOvertakenReadAndUsesTheNextBoundary() = runBlocking<Unit> {
         val net = Network(archiveSwitchInputs(groupCount = 3))
         val playbackMs = java.util.concurrent.atomic.AtomicLong(0)
@@ -1783,6 +1856,7 @@ seg.m4s
             capture.prepareVod(feeds(2),0,"channel-0",commentary="en",
                 startupClock = { ArchiveStartupClock(playbackMs.get(),1f,true,upcomingCameraChange=true) }).use { session ->
                 assertTrue(oldReadClosed.get())
+                assertTrue(session.manifest().decodeToString().contains("<SegmentTemplate "))
                 assertTrue(session.tryRetainCachedHandoffAt(4_000L))
                 assertFalse(session.hasPreparedSeek(2_000L))
                 assertEquals(2_000L,session.nextPickerMediaWindow(1_500L,1f)?.positionMs)
