@@ -10,6 +10,21 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_build30_header_wait_is_nested_and_never_added_to_preparation(self):
+        from scripts.a401_switch_timing import edit_breakdown
+        row = dict(traceId=19, handlerToMovingLayoutSubmissionMs=17253.882, handlerToArmMs=14839.457,
+                   switchTiming=dict(boundaries=[dict(stage="INTENT", minimumWaitMs=1915)],
+                                     abandonedParents=[dict(group=259)],
+                                     reads=[dict(requestToResponseHeadersMs=v) for v in (None, 3394, 3517)]))
+        result = edit_breakdown(row)
+        self.assertEqual(2414.425, result["afterArmMs"])
+        self.assertEqual(3517, result["longestObservedHeaderWaitMs"])
+        self.assertEqual([259], result["abandonedGroups"])
+        self.assertEqual(1915, result["firstUnreadCandidateMs"])
+        self.assertIsNone(edit_breakdown({})["longestObservedHeaderWaitMs"])
+        row["handlerToMovingLayoutSubmissionMs"] = 12
+        self.assertIsNone(edit_breakdown(row)["afterArmMs"])
+
     def test_build29_followup_separates_decisions_from_observed_transfers_and_native_overlap(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "evidence.zip"

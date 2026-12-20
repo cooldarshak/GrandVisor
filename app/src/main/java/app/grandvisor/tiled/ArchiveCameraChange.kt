@@ -70,6 +70,22 @@ internal object ArchiveCameraChange {
         return startedMs + MAX_OUTPUT_MS
     }
 
+    /** Charge only active playback time before the cut. A ready player
+     * paused before the first candidate frame cannot submit that frame.
+     * Buffering, renderer stalls and a paused clock past the cut still count. */
+    class SubmissionBudget(private var previousMs: Long, deadlineMs: Long) {
+        private var held = false
+        private var remaining = (deadlineMs - previousMs).coerceAtLeast(0L)
+
+        fun sample(nowMs: Long, paused: Boolean, ready: Boolean, positionMs: Long, cutUs: Long): Long {
+            if (nowMs < previousMs) return 0L
+            if (!held) remaining = (remaining - (nowMs - previousMs)).coerceAtLeast(0L)
+            previousMs = nowMs
+            held = paused && ready && positionMs >= 0 && positionMs < cutUs / 1000L
+            return remaining
+        }
+    }
+
     fun submissionDeadlineMs(startedMs: Long, nowMs: Long, startUs: Long,
                              positionMs: Long, speed: Float): Long? {
         if (nowMs < startedMs || positionMs < 0 || startUs < 0 ||

@@ -1,6 +1,6 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 device acceptance is pending.** Build #29 met 13 of 20 motion deadlines. The ten follow-up changes below require new device measurements.
+**A4-01 device acceptance is pending.** Build #30 met 12 of 20 motion deadlines. Continue the independent A4 work while device acceptance is pending.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
@@ -24,6 +24,21 @@ Ship the first focused change against real picker, per-tile, map and TV actions 
 For a cold single add, propose the same 1.5 s goal as a cold replacement. Classify **before** activation by exact authorized media availability, clock alignment, usable boundary and readiness. Always report all-action latency and the fraction prepared. A hit acquired during the action does not make it prepared. Report p50, p95, worst, failures, interruptions, rejected and superseded counts. Do not drop failures from the outcome denominator. Under 20 independent observations per class gives exploratory p95 only. Generate repeats automatically on controlled fixtures. Compare F1 TV only if measured on the same device, race, network, speed and equivalent action, with external observation. No parity claim based on appearance.
 
 ### A4-01 implementation and S22 Ultra regression · open
+
+#### Candidate #30 · playback audit and changes
+
+The supplied export matches `d7acb23`, version 1.0.2532 and the signed APK checksum. Run `976672966` on replay `1000010464` captured all 20 edits. The run ended partial during the restored eight-feed hold. Build #29 used replay `1000010431`, so the one fewer successful edit cannot be attributed to this revision alone.
+
+| Evidence | Finding | Decision |
+|---|---|---|
+| Manual trace 32 | A claimed cut was due at 2,832,000 ms. Media3 stayed at 2,831,197 ms with playWhenReady false while its buffer grew from 8.48 to 20.00 seconds. The output timeout forced a fallback during DNS failures. The cause of the pause is unknown. | Stop charging the output clock while ready and paused before the cut. Forward Play and Pause to the same armed owner only. Keep checking errors, cancellation and capture identity. Buffering and stalls after the cut still spend the budget. |
+| Automatic trace 19 | 17,254 ms to eight cameras. Preparation took 14,839 ms, followed by 2,414 ms to moving layout. Group 259 lost cache IDs 40, 55 and 42 to its own programme admission. It had five resident lanes at forecast, missed its usable cut and retried on 261. An individual header wait reached 3,517 ms. | When fitting the broadcast, evict eligible obsolete or farther inputs before its same-time companions. Keep reservations, protected programme rewind, scope and capacity rules. The available data cannot prove all three bodies would have fit. |
+| Automatic traces 1, 3 and 9 | On 1 and 3 only 60 ms separated the next cut from the renderer read position. Trace 9 had cached media and still took 1,902 ms, including 1,639 ms after arm. | Keep the unread guard. Report each switch's preparation, remaining motion time, longest observed header wait and abandoned groups separately. Header waits overlap preparation. |
+| Installed probe and trace 12 | Reveal took 83.36 ms and an explicit re-add 46.98 ms. Hide and reveal UI acknowledgements took 122 and 165 ms. Single-source observations on 8, 18 and 20 took 1,111, 5,126 and 1,703 ms. | Keep the installed path. Actual retirement and feedback still miss their separate goals. |
+| Restored eight-feed hold | The two-second observation failed and prevented collection of later diagnostics. Three rebuffer episodes totaled 7,907 ms across the entire export. Both recorded seek audio checks recovered. | Preserve the failed action and its original duration. Only continue dependent work after 500 ms of progress on the same owner within eight seconds. A changed owner, error or failed recovery still stops the probe. |
+| UI and queue | 904 of 2,976 sampled edit frames missed deadline. 509 queue refusals, 11 late release callbacks, 328 ownership messages outside terminal windows, zero recorded app lease violations and zero surface timestamp regressions. | Keep A4-02 and A4-06 open. A native warning by itself cannot identify the app as producer. |
+
+**Work that can proceed independently.** Use the saved export for A4-02 queue attribution, A4-03 cache and transport checks and A4-08 reporting. Continue the legacy playback fixtures in A4-04, Kotlin/Rust boundary review in A4-05, and render and resource profiling in A4-06 and A4-07 without requiring another full A4-01 pass. The Rust NDK player remains on hold. Before another full device campaign, use the same replay and channel order to check changed paths. The installed reveal is a separate route from a cold request. An all-network switch cannot meet a deadline shorter than its required response and usable media boundary.
 
 #### Candidate #29 investigation and follow-up
 

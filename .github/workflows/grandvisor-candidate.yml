@@ -76,6 +76,10 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "build30FailedHoldRequiresFreshContinuousProgressBeforeFurtherProbes",
+              "build30PauseBeforeClaimedCutDoesNotConsumePlaybackBudget",
+              "build30BufferingAndStalledOutputStillTimeOut",
+              "build30ProgrammeAdmissionPreservesCompanionsBeforeSpentOnboards",
               "build29CameraUsesThePickersActiveCmafBodyWithOneNetworkOpen",
               "build29PostClaimCloseKeepsThePublisherAndBothNewOnboards",
               "build29ReselectionSurvivesRetirementClaimUntilApply",

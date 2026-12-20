@@ -669,6 +669,29 @@ def stats(values):
             f"p95={data[math.ceil(.95 * len(data)) - 1]:.1f} worst={data[-1]:.1f} ms")
 
 
+def edit_breakdown(row):
+    """Split elapsed time at arm. Header wait overlaps other work and is never added to it."""
+    timing = row.get("switchTiming") or {}
+    intent = next((b for b in timing.get("boundaries", []) if b.get("stage") == "INTENT"), {})
+    motion = row.get("handlerToMovingLayoutSubmissionMs")
+    arm = row.get("handlerToArmMs")
+    def valid(value):
+        return isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+    split = valid(arm) and valid(motion) and arm <= motion
+    reads = [r.get("requestToResponseHeadersMs") for r in timing.get("reads", [])]
+    starts = intent.get("minimumWaitMs")
+    return {
+        "trace": row.get("traceId"),
+        "motionMs": motion if valid(motion) else None,
+        "beforeArmMs": arm if split else None,
+        "afterArmMs": round(motion-arm, 3) if split else None,
+        "firstUnreadCandidateMs": starts if valid(starts) else None,
+        "longestObservedHeaderWaitMs": max((v for v in reads if valid(v)), default=None),
+        "abandonedGroups": [b.get("group") for b in timing.get("abandonedParents", [])],
+        "droppedRecords": timing.get("dropped"),
+    }
+
+
 def analyze(reports, cadence_ms=None, lead_ms=350):
     unique = {}
     for report in reports:
@@ -691,6 +714,9 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     rows = [row for d in unique.values() for row in d["switches"]]
     planned = sum(d["plannedSwitches"] for d in unique.values())
     for report in unique.values():
+        for row in report["switches"]:
+            if row.get("switchTiming"):
+                print("Edit breakdown", report["run"], edit_breakdown(row))
         if report.get("dependentStepsSkipped"):
             print("Run", report["run"], "skipped dependent steps", report["dependentStepsSkipped"])
         # Keep each rejection attached to its actual predecessor in the same

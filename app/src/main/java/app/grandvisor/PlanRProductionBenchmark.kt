@@ -2871,7 +2871,29 @@ internal object PlanRProductionBenchmark {
                 } while(SystemClock.elapsedRealtime()<until)
                 if(!app.planRScenarioPlaybackReady(expected.size) || app.castFramePositionMs<=position ||
                     frames<0 || (owner?.renderedVideoFrames ?: -1)<=frames)
-                    throw StageTimeout("Restored playback did not keep advancing")
+                {
+                    if (name != "A4_RESTORED_EIGHT_HOLD")
+                        throw StageTimeout("Restored playback did not keep advancing")
+                    // Keep the two-second sample failed. Further independent
+                    // probes can still run if this exact graph recovers.
+                    explicitActionFailure = "RESTORED_EIGHT_STALLED"
+                }
+            }
+            if (explicitActionFailure == "RESTORED_EIGHT_STALLED") {
+                val recovery = JSONObject().put("status","UNVERIFIED")
+                report.put("installedHoldRecovery",recovery)
+                val started = SystemClock.elapsedRealtime()
+                val evidence = A401RecoveryWindow()
+                await("Restored playback remained stalled",8_000L) {
+                    if (owner == null || app.benchmarkPlaybackOwner !== owner ||
+                        app.observedActiveVideoDecoders != 1 || revision != app.playbackActionErrorRevision)
+                        throw StageTimeout("Restored playback owner changed")
+                    evidence.advancing(SystemClock.elapsedRealtime()-started,
+                        app.planRScenarioPlaybackReady(expected.size),owner.player.currentPosition,
+                        owner.renderedVideoFrames.toLong())
+                }
+                recovery.put("status","ADVANCING_AFTER_FAILED_HOLD")
+                    .put("elapsedMs",SystemClock.elapsedRealtime()-started)
             }
         }
 

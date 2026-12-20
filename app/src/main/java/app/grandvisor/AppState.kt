@@ -580,6 +580,10 @@ class AppState(
     // Exact decoder-release epoch: layout, thermal and caption refreshes must
     // not re-enable the old decoder while release acknowledgement is pending.
     private var compositionReleaseGateOwner: Any? = null
+    // Only a compatible in-place splice can resume its incumbent while
+    // publication is pending. Never resume an owner being detached.
+    private class ArmedPlayback(val ticket: Any, val feed: FeedPlayer)
+    private var armedPlayback: ArmedPlayback? = null
     private var cameraPublication: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     private var reservedArchiveStartupOwner: Any? = null
     /** True during genuine multi-feed archive preflight, never inferred from a timer.
@@ -7287,6 +7291,8 @@ class AppState(
                                         // frame, or until its original source is retired.
                                         transferred=true
                                         cameraBlock = CameraBlock.SUBMISSION
+                                        val armed = ArmedPlayback(capture, host.feed)
+                                        armedPlayback = armed
                                         try {
                                             if (expansion!=null && boundary.adaptive) {
                                                 val publishing=publication
@@ -7300,20 +7306,28 @@ class AppState(
                                             actionTrace?.switchTiming?.armed(boundary.group, boundary.startUs,
                                                 boundary.internalCut, position, speed, previousVideoGraph.queuedCutsUs, boundary.pinnedIdr, previousVideoGraph.rendererReadUs)
                                             session.startupStage("COMPATIBLE_VIDEO_SPLICE_ARMED")
-                                            val ready=kotlinx.coroutines.withTimeoutOrNull(deadline - android.os.SystemClock.elapsedRealtime()){
+                                            val budget = app.grandvisor.tiled.ArchiveCameraChange.SubmissionBudget(
+                                                android.os.SystemClock.elapsedRealtime(), deadline)
+                                            val ready = run wait@ {
                                                 while(previousVideoGraph.localVideoSplice.firstSubmission(session)==null){
                                                     validateSelection()
+                                                    val player = armed.feed.player
+                                                    if (host.feed !== armed.feed || armed.feed.archiveVideoGraph !== previousVideoGraph ||
+                                                        player.playerError != null) throw IOException("Compatible video splice owner unavailable")
+                                                    val left = budget.sample(android.os.SystemClock.elapsedRealtime(),
+                                                        !player.playWhenReady, player.playbackState == Player.STATE_READY,
+                                                        player.currentPosition, boundary.startUs)
+                                                    if (left == 0L) return@wait false
                                                     // A codec may have consumed the target before Media3
                                                     // gets a chance to discard the unread tail. Only an
                                                     // unclaimed group can be cancelled and moved forward.
                                                     if (boundary.adaptive && host.feed.player.currentPosition * 1000L >= boundary.startUs &&
                                                         previousVideoGraph.localVideoSplice.discardFrom() == boundary.group)
-                                                        return@withTimeoutOrNull false
-                                                    if(host.feed.player.playerError!=null)throw IOException("Compatible video splice load failed")
+                                                        return@wait false
                                                     // Wake on the actual swap, retaining a bounded watchdog for a
                                                     // missed queue boundary or an owner that has gone away.
                                                     previousVideoGraph.localVideoSplice.waitForSubmission(session,
-                                                        if(previousVideoGraph.localVideoSplice.discardFrom()==boundary.group)20L else 100L)
+                                                        minOf(left, if(previousVideoGraph.localVideoSplice.discardFrom()==boundary.group)20L else 100L))
                                                 }
                                                 validateSelection()
                                                 true
@@ -7341,6 +7355,7 @@ class AppState(
                                                 return@release
                                             }
                                         } finally {
+                                            if (armedPlayback === armed) armedPlayback = null
                                             expansion?.mask?.endStage(capture)
                                             if(!videoSpliceReady && host.feed.cancelArchiveVideoSplice(previousVideoGraph,session))
                                                 transferred=false
@@ -13975,6 +13990,15 @@ class AppState(
             if (castPlaybackHandedOff) { showChrome(); return }
         }
         if (archiveCompositionStarting) {
+            val armed = armedPlayback
+            if (armed != null && compositionHandoffOwner === armed.ticket &&
+                playbackWork.capture === armed.ticket && cameraPublication != null &&
+                singleDecoderScenePlayer === armed.feed && !armed.feed.terminalPlayerReleased &&
+                !protectedRollingSceneActive && !castPlaybackHandedOff) {
+                armed.feed.player.playWhenReady = playing
+                showChrome()
+                return
+            }
             // A rolling programme may still be advancing during video release.
             // Pause it immediately, but never restart a frozen clock here.
             if (compositionHandoffOwner != null && !playing)

@@ -1287,9 +1287,30 @@ internal class FiniteArchiveMetadataReuse(
             // proving sufficient space without touching reservations.
             if (key !in fragments) {
                 while (fragmentBytes+bytes.size>cap || fragments.size>=slots) {
-                    val old=fragments.entries.maxByOrNull { (k,v) ->
-                        if (reclaimable(k,v)) k.startUs else Long.MIN_VALUE
-                    }?.takeIf { reclaimable(it.key,it.value) }?.key ?: break
+                    // Preserve companion lanes at the incoming programme
+                    // boundary. A farthest-first search alone evicted three
+                    // cameras from group 259 while adding its broadcast.
+                    // Keep the same eligibility, network and rewind guards.
+                    var old: FragmentKey? = null
+                    var best = -1
+                    for ((candidate, entry) in fragments) {
+                        if (!reclaimable(candidate,entry)) continue
+                        val priority = when {
+                            candidate.startUs-at <= -10_000_000L-candidate.durationUs -> 4
+                            candidate.startUs > key.startUs -> 3
+                            candidate.startUs <= at-candidate.durationUs -> 2
+                            candidate.startUs == key.startUs -> 0
+                            else -> 1
+                        }
+                        val prior = old
+                        if (prior == null || priority > best || priority == best &&
+                            (if (priority == 3) candidate.startUs > prior.startUs
+                             else candidate.startUs < prior.startUs)) {
+                            old = candidate
+                            best = priority
+                        }
+                    }
+                    if (old == null) break
                     val victim=fragments.remove(old) ?: break
                     fragmentBytes-=victim.bytes.size
                     if (old.startUs>at) distantReclaimed+=victim.bytes.size else playedReclaimed+=victim.bytes.size

@@ -8,6 +8,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+    @Test fun build30PauseBeforeClaimedCutDoesNotConsumePlaybackBudget() {
+        val timer = ArchiveCameraChange.SubmissionBudget(0,8000)
+        fun sample(at:Long,paused:Boolean,ready:Boolean=true,pos:Long=2_831_197L) =
+            timer.sample(at,paused,ready,pos,2_832_000_000L)
+        assertEquals(6300L,sample(1700,true))
+        assertEquals(6300L,sample(10000,true))
+        assertEquals(6300L,sample(14000,false))
+        assertEquals(5497L,sample(14803,false))
+        assertEquals(0L,sample(20300,false))
+    }
+
+    @Test fun build30BufferingAndStalledOutputStillTimeOut() {
+        for ((ready,position) in listOf(false to 2831197L,true to 2832000L)) {
+            val timer = ArchiveCameraChange.SubmissionBudget(0,8000)
+            timer.sample(100,true,ready,position,2832000000L)
+            assertEquals(0L,timer.sample(8000,true,ready,position,2832000000L))
+        }
+    }
+
     @Test fun build29Trace7DistinguishesLostLeadFromUnverifiedStarts() {
         val cuts = listOf(1_430_400_000L,1_432_320_000L)
         val intent = ArchiveCameraChange.boundaryEvidence(1_429_283_000L,1f,1_429_860_000L,

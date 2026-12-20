@@ -7,6 +7,25 @@ class ArchiveSourceRetentionTest {
     private fun key(n:Int) = FiniteArchiveMetadataReuse.FragmentKey(
         "source$n",0,1,"init",n*5_760_000L,5_760_000L,0)
 
+    @Test fun build30ProgrammeAdmissionPreservesCompanionsBeforeSpentOnboards() {
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots=true) { 100L }
+        val scope = cache.scope("ua","auth","ent")
+        val ticket = scope.fragmentTicket()!!
+        scope.playbackPosition(key(258).startUs - 100_000L)
+        fun put(k:FiniteArchiveMetadataReuse.FragmentKey, programme:Boolean=false) =
+            scope.rememberReplayFragment(k,byteArrayOf(1),30_000L,4L,ticket,"wifi",false,programme=programme)
+        val companion = key(259)
+        val broadcast = key(300).copy(startUs=companion.startUs)
+        assertTrue(put(key(256)))
+        assertTrue(put(key(257),true))
+        assertTrue(put(key(258)))
+        assertTrue(put(companion))
+        assertTrue(put(broadcast,true))
+        assertTrue(scope.hasFragments(listOf(key(257),key(258),companion,broadcast),4L,"wifi"))
+        assertNull(scope.fragment(key(256),4L,"wifi"))
+        cache.clear()
+    }
+
     @Test fun recordedRewindTargetsSurviveClockSampleGapAndCommitOnDemand() {
         // #27 evicted both programme bodies while retaining later, promoted
         // groups. A committed seek runs on the prefetch thread after rebasing.
