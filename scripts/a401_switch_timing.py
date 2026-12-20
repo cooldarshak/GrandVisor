@@ -135,7 +135,7 @@ def codec_owner_events(events, counts):
                 owners.discard(identity)
                 counts["clientCodecReleased_" + fields["role"] if fields.get("released") == "true"
                        else "clientCodecReleaseUnconfirmed"] += 1
-                for key in ("leaseViolations", "reclaimedByCodec"):
+                for key in ("leaseViolations", "reclaimedByCodec", "discardedAtRelease"):
                     if fields.get(key, "").isdigit():
                         counts[key] += int(fields[key])
             elif "CODEC_OWNER_INVALID_RETURN " in line:
@@ -204,11 +204,14 @@ def runtime_evidence(path):
                     if re.match(r"^BUFFER_QUEUE_TIMEOUT repeats=[0-9]{1,9} .*last=.*BufferQueueProducer: .*dequeueBuffer: waitForFreeSlot", line):
                         part[line] += 1
                         continue
+                    if line.startswith("SCENE_NATIVE_QUEUE scope=PROCESS_LOG_ORDER "):
+                        part[line] += 1
+                        continue
                     match = pattern.match(line)
                     if match and any(marker in line for marker in (
                         "setting surface generation to ", "receiving stale buffer:", "SCENE_TERMINAL_BEGIN ",
                         "CAMERA_CACHE_LOOKUP ", "CAMERA_CACHE_DISPOSITION ", "CAMERA_CACHE_RESIDENT ",
-                        "CAMERA_CUT_MISSED ", "CAMERA_REFILL ",
+                        "CAMERA_CUT_MISSED ", "CAMERA_REFILL ", "CAMERA_SEEK_SUCCESSOR ", "CAMERA_EXPANSION_CONTINUES ",
                         "CODEC_OWNER_", "allocate(", "state->set(RELEASED)",
                         "BufferQueueProducer:", "SCENE_CODEC_INPUT_ATTACH ", "SCENE_CODEC_INPUT_DETACH ", "CAMERA_TRANSFER ",
                         "PICKER_WARM ", "CAMERA_CACHE_TIER ", "SCENE_TERMINAL_DETACH",
@@ -246,6 +249,17 @@ def runtime_evidence(path):
                 transfer_ms.setdefault(lane,[]).append(float(fields["ms"]))
             else:
                 counts[lane+"_unverified"]+=1
+        elif line.startswith("SCENE_NATIVE_QUEUE "):
+            # Window sums are a breakdown of existing events. Never add them
+            # to logcat counts or imply ownership of a particular native slot.
+            for name in ("activePollOverlap","terminalPollOverlap","terminalOverlap","playbackOverlap",
+                         "unclassified","releasePlaceholder","nativeFree","nativeAcquired","clientInvalidReturns"):
+                if fields.get(name,"").isdigit():
+                    counts["nativeWindow_"+name] += int(fields[name])
+        elif "CAMERA_SEEK_SUCCESSOR " in line:
+            counts["successor_"+fields.get("stage","unknown")] += 1
+        elif "CAMERA_EXPANSION_CONTINUES " in line:
+            counts["retainedPendingExpansion"] += 1
         elif "MAIN_THREAD_STALL " in line:
             counts["uiSampledStalls"] += 1
             if fields.get("pendingMs","").isdecimal():
@@ -501,20 +515,29 @@ def client_phases(row):
     if any(not isinstance(v, int) or v < 0 for v in marks) or marks != sorted(marks):
         return None
     arm, claim, opened, callback = [v / 1e6 for v in marks]
-    intervals = []
+    joined, network = [], []
     for read in timing.get("reads", []):
-        if read.get("source") in ("CACHE", "JOINED"):
+        if read.get("source") == "CACHE":
             continue
         start, end = read.get("beginMs"), read.get("endMs")
+        shared = read.get("source") == "JOINED"
+        duration = read.get("waitMs")
+        if shared and start is None and all(isinstance(v,(float,int)) and math.isfinite(v)
+                                            and v >= 0 for v in (duration,end)):
+            start = max(0,end-duration)
         if not all(isinstance(v,(float,int)) and math.isfinite(v) for v in (start,end)) or not 0 <= start <= end:
             return None
         if start < arm:
-            intervals.append((start,min(arm,end)))
-    occupied = through = 0
-    for start,end in sorted(intervals):
-        occupied += max(0,end-max(through,start))
-        through = max(through,end)
-    result = dict(readUnionMs=occupied, otherPreArmMs=max(0, arm-occupied), armToClaimMs=claim-arm,
+            (joined if shared else network).append((start,min(arm,end)))
+    def union(intervals):
+        occupied = through = 0
+        for start,end in sorted(intervals):
+            occupied += max(0,end-max(through,start))
+            through = max(through,end)
+        return occupied
+    occupied=union(joined+network)
+    result = dict(readUnionMs=occupied, networkUnionMs=union(network), joinedUnionMs=union(joined),
+                  otherPreArmMs=max(0, arm-occupied), armToClaimMs=claim-arm,
                   claimToOpenMs=opened-claim, openToCallbackMs=callback-opened)
     wait = arms[-1].get("expectedWaitMs")
     if isinstance(wait, (float, int)) and math.isfinite(wait) and wait >= 0:
@@ -682,6 +705,24 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     for report in unique.values():
         if report.get("readinessCohorts"):
             print("Readiness observed", report["run"], report["readinessCohorts"])
+        probe = report.get("installedProbe") or {}
+        if probe:
+            print("Immediate installed probe",report["run"],"motion",probe.get("status","UNKNOWN"),
+                  "same player",probe.get("samePlayer"),"between handlers ms",probe.get("betweenHandlersMs"),
+                  "hide ms",(probe.get("hide") or {}).get("handlerToMovingLayoutSubmissionMs"),
+                  "reveal ms",(probe.get("reveal") or {}).get("handlerToMovingLayoutSubmissionMs"),
+                  "hide feedback ms",(probe.get("hide") or {}).get("handlerToFeedbackSubmissionMs"),
+                  "reveal feedback ms",(probe.get("reveal") or {}).get("handlerToFeedbackSubmissionMs"))
+        for row in report["switches"]:
+            if row.get("afterSingleRetirement") is not None:
+                print("1->8 after verified retirement",report["run"],row["afterSingleRetirement"],
+                      "motion ms",row.get("handlerToMovingLayoutSubmissionMs"))
+        for action in report.get("actions",[]):
+            span=action.get("playerBuffering") or {}
+            if span and (span.get("events") or span.get("complete") is not True or
+                    action.get("action") in ("A4_POST_RESTORE","A4_RESTORED_EIGHT_HOLD","A4_BURST_RETURN")):
+                print("Continuity",report["run"],action.get("action"),span,
+                      "underruns",action.get("audioUnderrunDelta"),"verdict",action.get("programmeVerdict"))
         if report.get("pacingComparison"):
             print("Supplemental pacing comparison", report["run"], report["pacingComparison"])
         for row in report.get("pacingEdits", []):
@@ -715,7 +756,7 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
             print("Earlier replacement starts absent from queue snapshot (trace, ms, eligibility unknown)",gaps)
         print("Same-height re-add opportunities inside 8s (optimistic, uninstalled only)",
               standby_opportunity(report["switches"]))
-        for phase in ("SEEK","RESTORE","RAPID","ACTION","PACING"):
+        for phase in ("SEEK","RESTORE","RAPID","ACTION","PACING","INSTALLED"):
             actions = [a for a in report.get("actions",[]) if ((a.get("resources") or {}).get("phase")
                        or ("RESTORE" if a.get("action","").startswith(("RESTORE_","A4_RECOVER_"))
                            else "SEEK" if a.get("seekTargetMs") is not None else None)) == phase]

@@ -1815,7 +1815,11 @@ class ProductionWiringTests(unittest.TestCase):
         scene=app.split("internal fun videoScene(",1)[1].split("private fun logStitchingEngine",1)[0]
         self.assertIn("owner === atlas",scene)
         self.assertIn("!selectionMatchesInstalledAtlas(atlas)",scene)
-        self.assertIn("previous.copy(windows = previous.windows.filter { it.source in retainedSlots })",scene)
+        self.assertIn("previous.copy(windows=previous.windows.filter",scene)
+        self.assertIn("mask?.isHidden(it.id)!=true",scene)
+        self.assertIn("retainedSlots==null || it.source in retainedSlots",scene)
+        self.assertIn("it.binding.atlas===atlas",scene)
+        self.assertIn("playbackWork.ownsCapture(it.ticket)",scene)
         finite=app.split("private fun startArchiveSingleDecoderComposition(",1)[1].split("private fun startRollingArchiveSingleDecoderComposition(",1)[0]
         release=finite.split("releaseSources = release@{",1)[1].split("replaceHost = { session ->",1)[0]
         self.assertLess(release.index("if (preserveProgramme || reservedReplacement)"),release.index("clearHandoff.freezeClock()"))

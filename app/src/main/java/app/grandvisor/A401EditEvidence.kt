@@ -69,15 +69,19 @@ internal object A401EditEvidence {
 
     // This classifier describes observed inputs, not a promise of display.
     // Keep mixed reads separate from a complete resident video hit.
-    private fun cohort(row:JSONObject):String {
+    fun cohort(row:JSONObject):String {
         val path=row.optString("videoReadPath")
         return when {
             row.optString("operation")=="REMOVE" -> "REMOVAL"
             row.optBoolean("installedProjectionVerified") -> "INSTALLED"
             row.optString("preparedAtActivation")=="PARTIAL_INSTALL" -> "PARTIAL"
-            path=="CACHE" -> "CACHED_VIDEO"
             path=="MIXED" || path=="JOINED" -> "PARTIAL"
-            row.optString("activationEvidence")=="COLD_VIDEO_READ" -> "COLD_VIDEO"
+            row.optString("prerequisiteReadPath") in listOf("MIXED","JOINED") -> "PARTIAL"
+            path=="CACHE" && row.optString("prerequisiteReadPath")=="UPSTREAM" -> "PARTIAL"
+            path=="CACHE" && row.optString("prerequisiteReadPath")=="CACHE" -> "CACHED_VIDEO"
+            path=="UPSTREAM" && row.optString("prerequisiteReadPath")=="CACHE" -> "PARTIAL"
+            row.optString("activationEvidence")=="COLD_VIDEO_READ" &&
+                row.optString("prerequisiteReadPath")=="UPSTREAM" -> "COLD_VIDEO"
             else -> "UNKNOWN"
         }
     }
@@ -130,6 +134,40 @@ internal object A401EditEvidence {
         // Never promote a video-only receipt to a full single-graph observation.
     }
 
+    // "Mixed" can mean one network read or almost the entire composition.
+    // Require the same kind and number of requests, not just the same label.
+    private fun observedReadMix(row:JSONObject):Map<Pair<String,String>,Int>? {
+        val timing=row.optJSONObject("switchTiming") ?: return null
+        val reads=timing.optJSONArray("reads") ?: return null
+        if(reads.length()==0 || timing.optInt("dropped",-1)!=0)return null
+        val mix=mutableMapOf<Pair<String,String>,Int>()
+        for(index in 0 until reads.length()) {
+            val read=reads.getJSONObject(index)
+            val role=read.optString("role")
+            if(!read.optBoolean("completed") || role.isBlank())return null
+            val origin=when {
+                read.optString("source")=="CACHE"->"CACHE"
+                read.optString("source")=="JOINED"->"JOINED"
+                read.optLong("requestId")>0->"UPSTREAM"
+                else->return null
+            }
+            val key=role to origin
+            mix[key]=(mix[key] ?: 0)+1
+        }
+        return mix
+    }
+
+    // The optional third arm repeats only the first treatment, and only
+    // after the first pair was unusable. Never choose the faster pair.
+    fun pacingAttempts(rows:JSONArray):JSONObject {
+        if(rows.length()<2)return comparePacing(rows)
+        fun pair(index:Int)=comparePacing(JSONArray().put(rows.getJSONObject(index)).put(rows.getJSONObject(index+1)))
+            .put("startIndex",index)
+        val first=pair(0)
+        return if(rows.length()==3 && first.optString("status")!="MATCHED")
+            pair(1).put("firstAttempt",first) else first
+    }
+
     /** Supplemental only. Preserve every attempted edit and decline the
      * paired delta if input, exposure or activation conditions differ. */
     fun comparePacing(rows:JSONArray):JSONObject {
@@ -149,6 +187,18 @@ internal object A401EditEvidence {
                 a.optString(key)!=b.optString(key))return reject("UNMATCHED_$key")
         }
         if(a.optLong("networkEpoch")!=a.optLong("networkEpochAfter"))return reject("NETWORK_CHANGED")
+        val reserveA=a.optLong("bufferBeforeMs",-1)
+        val reserveB=b.optLong("bufferBeforeMs",-1)
+        // Same configured route does not imply the same pre-edit reserve.
+        // One source group of slack at most, also within 20% of the lower reserve.
+        if(minOf(reserveA,reserveB)<4000L || abs(reserveA-reserveB)>minOf(5760L,minOf(reserveA,reserveB)/5))
+            return reject("UNMATCHED_BUFFER")
+        if(cohort(a)!=cohort(b) || cohort(a)=="UNKNOWN")return reject("UNMATCHED_READINESS")
+        for(key in listOf("pickerPromoted","pickerFragmentsStoredBeforeApply","pickerPlaylistsBeforeApply","pickerInitsBeforeApply"))
+            if(a.optJSONObject("switchTiming")?.opt(key)!=b.optJSONObject("switchTiming")?.opt(key))
+                return reject("UNMATCHED_$key")
+        val mix=observedReadMix(a)
+        if(mix==null || mix!=observedReadMix(b))return reject("UNMATCHED_READ_MIX")
         val ids=a.getJSONArray("requestedChannelIds")
         for(i in 0 until ids.length()) {
             val id=ids.optInt(i,-1)

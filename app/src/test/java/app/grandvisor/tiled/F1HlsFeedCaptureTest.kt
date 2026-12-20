@@ -108,6 +108,141 @@ class F1HlsFeedCaptureTest {
         }
     }
 
+    @Test fun build28ProgrammeProofRequiresUnexpiredExactGraphNetworkAndOwner() {
+        var now = 100L
+        val owner = FiniteArchiveMetadataReuse(replaySnapshots = true, nowMs = { now })
+        val scope = owner.scope("ua","auth","ticket")
+        val uri = Uri.parse("https://fixture.test/master.m3u8")
+        val parser = androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser()
+        val master = parser.parse(uri,"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=20000\nvideo.m3u8\n".byteInputStream())
+            as androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
+        fun parse(end: Boolean = true) = parser.parse(uri,
+            ("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\ns.m4s\n" +
+                if (end) "#EXT-X-ENDLIST\n" else "").byteInputStream())
+            as androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+        val video = parse()
+        val clock = parse()
+        fun request(selected: androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist = video,
+                    kind: ArchiveProgrammeProofs.Kind = ArchiveProgrammeProofs.Kind.CAPTION) =
+            ArchiveProgrammeProofs.Request("https://fixture.test/text.m3u8",master,selected,clock,kind)
+        try {
+            scope.rememberProgramme(request(),"wifi",200L,parse(false))
+            assertFalse(scope.programmeVerified(request(),"wifi"))
+            scope.rememberProgramme(request(),"wifi",200L,parse())
+            assertTrue(scope.programmeVerified(request(),"wifi"))
+            assertFalse(scope.programmeVerified(request(),"mobile"))
+            assertFalse(scope.programmeVerified(request(parse()),"wifi"))
+            assertFalse(scope.programmeVerified(request(kind=ArchiveProgrammeProofs.Kind.REQUIRED_AUDIO),"wifi"))
+            now = 200L
+            assertFalse(scope.programmeVerified(request(),"wifi"))
+            scope.rememberProgramme(request(),"wifi",300L,parse())
+            assertTrue(scope.programmeVerified(request(),"wifi"))
+            val replacement = owner.scope("ua","other","ticket")
+            assertFalse(scope.programmeVerified(request(),"wifi"))
+            assertFalse(replacement.programmeVerified(request(),"wifi"))
+        } finally { owner.clear() }
+    }
+
+    @Test fun build28AlreadyCachedFirstCameraPermitsNextPickWithoutInventingAStore() = runBlocking<Unit> {
+        val net = network(2)
+        val owner = FiniteArchiveMetadataReuse(replaySnapshots = true)
+        val scope = owner.scope("ua","auth","ticket")
+        suspend fun warm(network: String, reused: Boolean) {
+            val (picker, receipt) = scope.withWarmReceipt()
+            val capture = F1HlsFeedCapture(net.factory,finiteReuse=picker,speculativeMetadata=true,
+                metadataScope={network})
+            val progress = F1HlsFeedCapture.WarmProgress()
+            try {
+                val stored = capture.warmMetadata(feeds(2).first(),0,540,progress=progress) { true }
+                assertEquals(!reused,stored)
+                assertEquals(!reused,progress.published)
+                assertEquals(reused,progress.reusedPrerequisites)
+                assertEquals(if (reused) 0 to 0 else 2 to 1,receipt.residentMetadata(network))
+            } finally { capture.reset() }
+        }
+        try {
+            warm("wifi",false)
+            warm("wifi",true)
+            warm("mobile",false)
+            assertEquals(2,net.requested.count { it.endsWith("master.m3u8") })
+        } finally { owner.clear() }
+    }
+
+    @Test fun build28SupersededBatchKeepsOnlyIndependentValidatedLaneMetadata() = runBlocking<Unit> {
+        val net = network(2)
+        val owner = FiniteArchiveMetadataReuse(replaySnapshots = true)
+        val scope = owner.scope("ua","auth","ticket")
+        suspend fun edit(network: String) {
+            val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope,metadataScope={network})
+            try {
+                capture.prepareVod(feeds(2),100,"channel-0",incumbentLabels=setOf("channel-0"),
+                    programmeReserveMs=7700L).close()
+            } finally { capture.reset() }
+        }
+        try {
+            net.beforeOpen = { spec ->
+                if (spec.uri.toString().endsWith(".m4s")) throw kotlinx.coroutines.CancellationException("new edit")
+            }
+            assertTrue(runCatching { edit("wifi") }.isFailure)
+            assertTrue(net.requested.any { it.endsWith(".m4s") })
+            net.beforeOpen = null
+            edit("wifi")
+            for (file in listOf("/master.m3u8","/video.m3u8","/init.mp4"))
+                assertEquals(file,2,net.requested.count { it.endsWith(file) })
+            edit("mobile")
+            for (file in listOf("/master.m3u8","/video.m3u8","/init.mp4"))
+                assertEquals(file,4,net.requested.count { it.endsWith(file) })
+        } finally { owner.clear() }
+    }
+
+    @Test fun build28WideEditsKeepEightLongCameraPlaylistsAndVerifiedProgrammeTracks() = runBlocking<Unit> {
+        val dir = System.getenv("GRANDVISOR_HEVC_TILE_FIXTURE_DIR")?.let(::File)
+        assumeTrue("Full-CTB tiled source fixtures are not configured", dir != null)
+        val source = File(dir!!,"source_vod_tiled_2x2.hevc")
+        val files = network(8,samplesPerFragment=50,annexBFile=source).files.toMutableMap()
+        val base = "https://media.test/f0/"
+        files[base+"master.m3u8"] = files.getValue(base+"master.m3u8").decodeToString()
+            .replace("#EXTM3U\n","#EXTM3U\n" +
+                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"English\",LANGUAGE=\"en\",URI=\"en.m3u8\"\n" +
+                "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"cc\",NAME=\"English\",LANGUAGE=\"en\",URI=\"text.m3u8\"\n" +
+                "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"cc\",NAME=\"French\",LANGUAGE=\"fr\",URI=\"fr.m3u8\"\n")
+            .replace("BANDWIDTH=1000000,","BANDWIDTH=1000000,AUDIO=\"aud\",SUBTITLES=\"cc\",").encodeToByteArray()
+        val stamp = "#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n"
+        fun longPlaylist(suffix:String,map:String = "") = buildString {
+            append("#EXTM3U\n#EXT-X-TARGETDURATION:2\n$stamp$map")
+            repeat(1302) { append("#EXTINF:2.0,\ns$it.$suffix\n") }
+            append("#EXT-X-ENDLIST\n")
+        }.encodeToByteArray()
+        for (i in 0..7) files["https://media.test/f$i/video.m3u8"] =
+            longPlaylist("m4s","#EXT-X-MAP:URI=\"init.mp4\"\n")
+        files[base+"en.m3u8"] = longPlaylist("aac")
+        files[base+"text.m3u8"] = longPlaylist("vtt")
+        files[base+"fr.m3u8"] = longPlaylist("vtt")
+        val net = Network(files)
+        val owner = FiniteArchiveMetadataReuse(replaySnapshots=true)
+        val scope = owner.scope("ua","auth","ticket")
+        suspend fun select(count:Int, prior:Int) {
+            val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope,metadataScope={"wifi"})
+            try {
+                capture.prepareVod(feeds(count),100,"channel-0",commentary="en",
+                    incumbentLabels=feeds(prior).mapTo(mutableSetOf()) { it.label },programmeReserveMs=7_600L).use {
+                    assertTrue(requireNotNull(it.audioUri) in it.stableAudioUris)
+                    assertEquals(2,it.captionSources.getValue("channel-0").renditions.size)
+                }
+            } finally { capture.reset() }
+        }
+        try {
+            select(4,1)
+            select(8,4)
+            select(1,8)
+            select(8,1)
+            for (resource in listOf("master.m3u8","video.m3u8","init.mp4"))
+                assertEquals(resource,8,net.requested.count { it.endsWith(resource) })
+            for (resource in listOf("en.m3u8","text.m3u8","fr.m3u8"))
+                assertEquals(resource,1,net.requested.count { it.endsWith(resource) })
+        } finally { owner.clear() }
+    }
+
     @Test fun build27TraceNineReusesFinitePrerequisitesAtTwentyPointTwoSecondsOnlyUntilOriginalDeadline() = runBlocking<Unit> {
         for ((policy, expectedReads) in listOf("" to 1, "max-age=10" to 2, "no-store" to 2)) {
             val headers = if (policy.isEmpty()) emptyMap() else mapOf("Cache-Control" to listOf(policy))
@@ -1241,6 +1376,9 @@ seg.m4s
                     assertEquals(listOf(0L,1_920_000L,3_840_000L),grid.pieces(0).map { it.startUs })
                     val returning = F1HlsFeedCapture(net.factory)
                     try {
+                        returning.prepareVod(feeds(1),2520L,"channel-0",commentary="en").use { clipped ->
+                            verifyAdaptiveSampleStream(clipped,grid,startUs=2_520_000L)
+                        }
                         returning.prepareVod(feeds(1),0,"channel-0",commentary="en").use { single ->
                             verifyAdaptiveSampleStream(root, grid, continued=listOf(single), internalCut=true)
                         }
@@ -1252,7 +1390,7 @@ seg.m4s
 
     private fun verifyAdaptiveSampleStream(root: HevcArchiveVodSession, expanded: HevcArchiveVodSession,
         interrupt: String? = null, continued: List<HevcArchiveVodSession> = emptyList(),
-        internalCut: Boolean = false) {
+        internalCut: Boolean = false, startUs: Long = 0L) {
         val manifest = requireNotNull(root.preparedStaticManifest())
         val format = manifest.getPeriod(0).adaptationSets.single().representations.single().format
         val selection = androidx.media3.exoplayer.trackselection.FixedTrackSelection(
@@ -1268,13 +1406,13 @@ seg.m4s
             androidx.media3.exoplayer.upstream.DefaultAllocator(true,64 * 1024))
         val output = androidx.media3.exoplayer.source.chunk.BaseMediaChunkOutput(
             intArrayOf(C.TRACK_TYPE_VIDEO),arrayOf(samples))
-        val info = androidx.media3.exoplayer.LoadingInfo.Builder().setPlaybackPositionUs(0).build()
+        val info = androidx.media3.exoplayer.LoadingInfo.Builder().setPlaybackPositionUs(startUs).build()
         val queue = mutableListOf<androidx.media3.exoplayer.source.chunk.MediaChunk>()
         fun loadVideo() {
             val holder = androidx.media3.exoplayer.source.chunk.ChunkHolder()
             repeat(2) {
                 holder.clear()
-                source.getNextChunk(info,queue.lastOrNull()?.endTimeUs ?: 0L,queue,holder)
+                source.getNextChunk(info,queue.lastOrNull()?.endTimeUs ?: startUs,queue,holder)
                 val chunk = requireNotNull(holder.chunk)
                 when (chunk) {
                     is androidx.media3.exoplayer.source.chunk.InitializationChunk -> chunk.init(output)
@@ -1297,6 +1435,19 @@ seg.m4s
             assertEquals(root.codecFormatId,samples.upstreamFormat?.id)
             val slots=root.sourceLabels.indices.filterTo(mutableSetOf()) { slot ->
                 root.sourceLabels[slot] == expanded.sourceLabels.getOrNull(slot)
+            }
+            if (startUs > 0) {
+                val prefix = queue.single() as ArchiveGopChunk
+                assertEquals(1_920_000L,prefix.startTimeUs)
+                assertEquals(startUs,prefix.clippedStartTimeUs)
+                assertEquals(3_840_000L,prefix.endTimeUs)
+                assertTrue(samples.seekTo(startUs,false))
+                loadVideo()
+                assertEquals(listOf(3_840_000L),root.queuedCutsUs)
+                assertEquals(3_840_000L,queue.last().startTimeUs)
+                assertEquals(5_760_000L,queue.last().endTimeUs)
+                assertEquals(3_840_000L,root.nextSplice(expanded,startUs/1000L,slots)?.startUs)
+                return
             }
             if (internalCut) {
                 assertEquals(48,retained)

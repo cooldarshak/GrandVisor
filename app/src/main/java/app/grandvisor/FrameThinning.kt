@@ -156,7 +156,7 @@ private class ThinningVideoRenderer(
     context, ComposedCodecBufferFactory(
         if (archive == null) DefaultMediaCodecAdapterFactory(context)
         else OwnedCodecAdapterFactory(context, DefaultMediaCodecAdapterFactory(context), audio = false,
-            onNewCodec = archive::rendererReset),
+            onNewCodec = archive::rendererReset, directTerminal = { archive.terminal }),
         outputCadence, archive?.readAhead),
     selector, joiningMs, fallback, handler, listener,
     DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,

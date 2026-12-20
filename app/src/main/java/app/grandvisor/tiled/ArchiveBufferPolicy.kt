@@ -261,6 +261,23 @@ internal class BoundedArchiveFragmentCache(
     /** A seek or shared relay owner invalidates previous local delivery proof.
      * Clear deferred decisions without changing the cache or touching active readers. */
     private var rewindAnchor: Int? = null
+
+    /** Reserve the exact two programme groups, not every unrelated output
+     * in the LRU. Four 4 MiB parents briefly exceed 16 MiB *before* eviction.
+     * The old total-bytes gate dropped the requested pair in that case. */
+    @Synchronized fun reserveRewindPair(first:Int) {
+        if (rewindAnchor==first) return
+        rewindAnchor=first.takeIf { it>=0 && maxEntries>=3 }
+        val anchor=rewindAnchor ?: return
+        for ((group,entry) in entries) if (group-anchor in 0..1) entry.retireAfterLastReader=false
+    }
+
+    private fun protectedAnchor():Int? {
+        val anchor=rewindAnchor ?: return null
+        var total=0L
+        for ((group,entry) in entries) if (group-anchor in 0..1) total+=entry.size
+        return anchor.takeIf { total<=minOf(maxBytes,16L*1024*1024) }
+    }
     @Synchronized fun invalidateLocalDelivery() {
         rewindAnchor = null
         for (entry in entries.values) {
@@ -277,7 +294,10 @@ internal class BoundedArchiveFragmentCache(
         val current = entries[number] ?: return 0L
         if (current.identity !== lease.storageIdentity) return 0L
         current.localDeliveryEpoch = epoch
-        rewindAnchor = rewindGroup?.takeIf { rewind && it >= 0 && maxEntries >= 3 }
+        if (rewind && rewindGroup!=null) reserveRewindPair(rewindGroup)
+        // A committed seek invalidates the old anchor and installs a new one.
+        // Until playback submits a new clock, keep that pair during delivery.
+        val anchor=protectedAnchor()
         // An older reader may complete after a newer one. Retain the newest
         // proven delivery, not whichever callback happened to arrive last.
         val newest = entries.entries.asSequence()
@@ -288,8 +308,9 @@ internal class BoundedArchiveFragmentCache(
         while (iterator.hasNext()) {
             val entry = iterator.next()
             if (entry.key >= newest || entry.value.localDeliveryEpoch != epoch) continue
-            if (rewind && (if (rewindGroup == null) newest-entry.key <= 2 else
-                    entry.key in rewindGroup..rewindGroup+1) && bytesRetained <= minOf(maxBytes,16L*1024*1024)) continue
+            if (anchor!=null && entry.key-anchor in 0..1) continue
+            if (rewind && rewindGroup==null && newest-entry.key<=2 &&
+                bytesRetained<=minOf(maxBytes,16L*1024*1024)) continue
             if (entry.value.readers != 0) {
                 entry.value.retireAfterLastReader = true
                 continue
@@ -411,11 +432,15 @@ internal class BoundedArchiveFragmentCache(
         while (entries.size > maxEntries || bytesRetained > maxBytes) {
             // The download head can run several groups ahead. Prefer
             // replacing the previous head over the viewer's rewind window.
-            val anchor = rewindAnchor
-            val replace = if (anchor == null || bytesRetained > minOf(maxBytes,16L*1024*1024))
-                null else entries.entries.firstOrNull { (group, old) ->
-                    group != number && group !in anchor..anchor+1 && old.localDeliveryEpoch != null && old.readers == 0
-                }
+            val anchor = protectedAnchor()
+            // A stale, unread forecast can be the only other victim after
+            // a seek. Prefer a completed unused group, then an unrelated
+            // cache entry. A leased reader retains ownership in retire().
+            val replace = if (anchor == null) null else {
+                entries.entries.firstOrNull { (group, old) ->
+                    group != number && group-anchor !in 0..1 && old.localDeliveryEpoch != null && old.readers == 0
+                } ?: entries.entries.firstOrNull { (group,_) -> group!=number && group-anchor !in 0..1 }
+            }
             val victim = replace ?: entries.entries.first()
             retire(checkNotNull(entries.remove(victim.key)))
         }
@@ -616,6 +641,20 @@ internal object ArchiveBufferPolicy {
     fun protectedLeadUs(playbackSpeed: Float): Long {
         val speed = playbackSpeed.takeIf { it.isFinite() && it > 0f } ?: 1f
         return (STARTUP_LEAD_US * 2.0 * maxOf(1.0, speed.toDouble())).toLong()
+    }
+
+    /** One exact successor for local, single-programme committed seeks.
+     * A rewind needs a pair even when the first parent is already resident.
+     * At the end of a parent, measure the remaining runway at playback speed.
+     * Other seeks use the ordinary one-at-a-time loader. */
+    fun seekSuccessor(target:Int,last:Int,targetUs:Long,parentStartUs:Long,parentDurationUs:Long,
+                      speed:Float,rewind:Boolean):Int? {
+        if (target<0 || target>=last || parentStartUs<0 || targetUs<parentStartUs ||
+            parentDurationUs<=0L || !speed.isFinite() || speed<=0f) return null
+        val offset=targetUs-parentStartUs
+        if (offset>=parentDurationUs) return null
+        val remainingUs=parentDurationUs-offset
+        return if (rewind || remainingUs<=STARTUP_LEAD_US*maxOf(1.0,speed.toDouble())) target+1 else null
     }
 
     /** A finite, cache-sized warm window. Never prefetch beyond the advertised archive. */

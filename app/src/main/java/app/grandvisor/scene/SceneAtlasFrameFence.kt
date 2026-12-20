@@ -74,13 +74,21 @@ internal class SceneAtlasFrameFence {
     }
 
     @Synchronized fun stageAdaptive(previous: InstalledAtlasDescriptor, target: InstalledAtlasDescriptor,
-                                    scene: VideoScene, startUs: Long): Boolean {
+                                    scene: VideoScene, startUs: Long, hiddenTileIds: Set<Int> = emptySet()): Boolean {
         if (installed !== previous || previous.owner !== target.owner || staged != null ||
             !outputAcknowledged || surface == null || target.generation != previous.generation ||
             target.codecFormatId == previous.codecFormatId || target.codecFormatId == null ||
             startUs !in 0..Long.MAX_VALUE / 1000 || scene.codecFormatId != target.codecFormatId ||
             scene.windows.map { it.source }.sorted() != target.sourceLabels.indices.toList()) return false
-        staged = Change(target, scene, startUs * 1000)
+        // Validate the entire source mapping before applying the visibility
+        // mask. The GL thread can sample the target before Compose updates.
+        val submitted = if (hiddenTileIds.isEmpty()) scene else {
+            val ids = scene.windows.map { it.id }.toSet()
+            if (ids.size != scene.windows.size || !ids.containsAll(hiddenTileIds) ||
+                ids.size == hiddenTileIds.size) return false
+            scene.copy(windows = scene.windows.filterNot { it.id in hiddenTileIds })
+        }
+        staged = Change(target, submitted, startUs * 1000)
         return true
     }
 
@@ -287,6 +295,17 @@ internal class SceneAtlasFrameFence {
         }
         submitted = generation
         return true
+    }
+
+    // Diagnostic only. During adaptive changes the local EGL swap can
+    // precede publication of the corresponding descriptor on the host.
+    @Synchronized fun stagedSubmission(owner: Any, scene: VideoScene, latchNs: Long, ptsUs: Long): Boolean {
+        val change = staged ?: return false
+        return surface === owner && outputAcknowledged && candidateFrame &&
+            change.scene === scene && scene.sourceRevision == change.target.sourceRevision &&
+            surfaceGeneration == change.target.generation && change.submittedUs >= 0 &&
+            ptsUs >= change.submittedUs && ptsUs == lastSubmittedPtsUs &&
+            latchNs > 0 && lastSubmittedLatch == latchNs && eligibleLatch == latchNs
     }
 
     @Synchronized fun submittedFrameCount(): Long = uniqueSubmissions

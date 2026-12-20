@@ -23,15 +23,43 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertIsNone(paired_indexed_waits(row))
         self.assertNotIn("verdict",row)
 
+    def test_28_shared_reads_are_not_extra_network_or_idle_time(self):
+        from scripts.a401_switch_timing import client_phases
+        queue=dict(group=436,armedFromTapNs=1655000000,claimFromTapNs=1663000000,
+                   openedFromTapNs=1671000000,submittedFromTapNs=2400000000)
+        reads=[dict(source="JOINED",endMs=1018,waitMs=902),dict(beginMs=856,endMs=1200)]
+        row=dict(cameraQueue=queue,switchTiming=dict(dropped=0,arms=[dict(group=436)],reads=reads))
+        phases=client_phases(row)
+        self.assertEqual(902,phases["joinedUnionMs"])
+        self.assertEqual(344,phases["networkUnionMs"])
+        self.assertEqual(1084,phases["readUnionMs"])
+        self.assertEqual(571,phases["otherPreArmMs"])
+        reads[0].pop("waitMs")
+        self.assertIsNone(client_phases(row))
+
+    def test_release_classification_is_never_double_charged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/"summary.zip"
+            with zipfile.ZipFile(path,"w") as z:
+                z.writestr("test.log.txt","SCENE_NATIVE_QUEUE scope=PROCESS_LOG_ORDER terminalOverlap=93 nativeFree=92 nativeAcquired=1 activePollOverlap=403\n"
+                    "12-20 14:07:01.071 21091 21091 I PitwallPlayback: CAMERA_EXPANSION_CONTINUES removed=1 visible=4\n"
+                    "12-20 14:07:01.071 21091 21091 I GrandVisorSingleDecoder: CAMERA_SEEK_SUCCESSOR stage=READY\n")
+            counts,_=runtime_evidence(path)
+            self.assertEqual(93,counts["nativeWindow_terminalOverlap"])
+            self.assertEqual(403,counts["nativeWindow_activePollOverlap"])
+            self.assertEqual(0,counts.get("dequeueBuffer",0))
+            self.assertEqual(1,counts["retainedPendingExpansion"])
+            self.assertEqual(1,counts["successor_READY"])
+
     def test_pre_arm_overlaps_and_incomplete_clocks(self):
         from scripts.a401_switch_timing import client_phases
         q = dict(group=1,armedFromTapNs=100000000,claimFromTapNs=120000000,
                  openedFromTapNs=135000000,submittedFromTapNs=300000000)
         reads = [dict(beginMs=15,endMs=50),dict(beginMs=35,endMs=80),dict(beginMs=95,endMs=105),
-                 dict(beginMs=110,endMs=200),dict(source="JOINED")]
+                 dict(beginMs=110,endMs=200),dict(source="JOINED",beginMs=36,endMs=40)]
         timing = dict(dropped=0,arms=[dict(group=1)],reads=reads)
         row = dict(cameraQueue=q,switchTiming=timing)
-        self.assertEqual(dict(readUnionMs=70,otherPreArmMs=30,armToClaimMs=20,
+        self.assertEqual(dict(readUnionMs=70,networkUnionMs=70,joinedUnionMs=4,otherPreArmMs=30,armToClaimMs=20,
                               claimToOpenMs=15,openToCallbackMs=165),client_phases(row))
         timing["arms"][0]["expectedWaitMs"] = 225
         self.assertEqual(-25, client_phases(row)["callbackMinusScheduleMs"])

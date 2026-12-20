@@ -28,6 +28,16 @@ internal object RetainedArchiveProjection {
     const val UNDO_MS = 8_000L
     fun retirementDeadline(now:Long,deadline:Long?,visible:Int):Long? =
         if (visible == 1 && deadline != null && now >= 0L) minOf(deadline,now) else deadline
+    // Allow a second tap to supersede an unclaimed prune. This is one
+    // non-renewing dispatch window, well inside the 650 ms retirement goal.
+    // Unlike the optional multi-feed undo clock, it never waits for a refill.
+    fun dispatchGraceMs(ageMs:Long, visible:Int, reserveMs:Long, recovering:Boolean,
+                        speed:Float, underPressure:Boolean):Long {
+        if (visible!=1 || ageMs !in 0L until 150L || reserveMs<6_000L ||
+            recovering || speed!=1f || underPressure) return 0L
+        return 150L-ageMs
+    }
+
     fun undoDeadline(nowMs: Long, priorDeadline: Long?, bufferedMs: Long, speed: Float,
                      thermal: Int, sources: Int): Long? {
         if (speed != 1f || thermal !in 0..2 || sources !in 2..8 || nowMs < 0) return null

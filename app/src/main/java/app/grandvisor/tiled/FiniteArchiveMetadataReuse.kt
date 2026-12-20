@@ -175,7 +175,10 @@ internal class FiniteArchiveMetadataReuse(
     private fun protectedProgramme(key:FragmentKey, entry:FragmentEntry, at:Long?):Boolean {
         if (!entry.programme || at==null || key.startUs<0 || key.durationUs<=0) return false
         val delta = key.startUs - at
-        return delta < key.durationUs && delta > -10_000_000L - key.durationUs
+        // Keep the programme through the parent following the imminent
+        // one. When 454 was being composed in #28 the playhead was still
+        // in 453. Evicting 455 here also starved the later 454 rewind.
+        return delta / key.durationUs < 2 && delta > -10_000_000L - key.durationUs
     }
     /** One retained backing per eligible clear metadata payload. The
      * platform parser still consumes a bounded copy; the cache does not
@@ -493,11 +496,13 @@ internal class FiniteArchiveMetadataReuse(
         fragments.values.forEach{it.bytes.fill(0)}
         fragments.clear();fragmentBytes=0L;accountFragments()
     }
+    private val programmeProofs = ArchiveProgrammeProofs()
     private var metadataFlights = ArchiveMetadataFlights()
     private var auth:ByteArray?=null
     @Volatile private var generation=0L
     private fun clearLocked(){
         generation++
+        programmeProofs.clear()
         metadataFlights.retire()
         metadataFlights = ArchiveMetadataFlights()
         importedOwner = null
@@ -563,6 +568,35 @@ internal class FiniteArchiveMetadataReuse(
         // Only the signed-in playback owner opts in. A snapshot is never a
         // new offer or a source of authorization for a different network.
         fun snapshotsEnabled() = owner.replaySnapshots && warmReceipt == null
+        /** A cache-only first pick can leave time to warm another selected
+         * camera. Verify original residency without advancing LRU or claiming
+         * that this warm receipt stored, consumed or owns the entries. */
+        internal fun prerequisitesResident(master: HlsMultivariantPlaylist, media: HlsMediaPlaylist,
+                                            init: InitKey, network: Any): Boolean = synchronized(owner) {
+            if (!pickerSnapshotsEnabled() || epoch != owner.generation || !owner.mediaAllowed) return false
+            val now = owner.nowMs()
+            val active = owner.currentInitEntry(init) ?: return false
+            if (active.expires <= now || active.networkScope != network) return false
+            var parent = false
+            var variant = false
+            for ((key, entry) in owner.playlists) {
+                if (key.verifiedBody != null || entry.rawScope != network || entry.expires <= now) continue
+                if (key.master == null && entry.value === master) parent = true
+                if (key.master === master && entry.value === media) variant = true
+            }
+            parent && variant
+        }
+        internal fun programmeVerified(request: ArchiveProgrammeProofs.Request, network: Any) = synchronized(owner) {
+            snapshotsEnabled() && epoch == owner.generation && owner.programmeProofs.contains(request,network,owner.nowMs())
+        }
+        internal fun rememberProgramme(request: ArchiveProgrammeProofs.Request, network: Any, expires: Long,
+                                       media: HlsMediaPlaylist) = synchronized(owner) {
+            if (snapshotsEnabled() && epoch == owner.generation && media.protectionSchemes == null &&
+                owner.clearPlaylistWeight(media) != null) {
+                val now = owner.nowMs()
+                owner.programmeProofs.remember(request,network,now,minOf(expires,now + MAX_TTL))
+            }
+        }
         internal fun metadataFlights() = synchronized(owner) {
             if (epoch == owner.generation) owner.metadataFlights else null
         }
@@ -711,7 +745,7 @@ internal class FiniteArchiveMetadataReuse(
                 val reclaimable=fragments.entries.filter { (old,entry) ->
                     !entry.reserved(now) &&
                         (network==null || entry.networkScope==network) &&
-                        (!protectedProgramme(old,entry,cursor(now)) &&
+                        (!protectedProgramme(old,entry,retentionCursor(now)) &&
                             (entry.optional || pickerVictim(old,entry,key,network,now)))
                 }
                 val fits=(prior==null || prior.warmReceipt!=null) &&
@@ -1049,13 +1083,18 @@ internal class FiniteArchiveMetadataReuse(
         // First discard inputs behind a ten second rewind. Then recycle
         // duplicate, already downloaded future segments before near samples.
         // If even the near set cannot fit, enforce the original hard limits.
-        for (pass in (if (at!=null) -3 else 0)..3) {
+        for (pass in (if (at!=null) -3 else 0)..4) {
             if (fragmentBytes<=room && fragments.size<slots) return
             val it=fragments.entries.iterator()
             while ((fragmentBytes>room || fragments.size>=slots) && it.hasNext()) {
                 val (key,entry)=it.next()
-                if ((pass<3 && key==keep) || (pass<=0 && entry.reserved(now)) ||
-                    (pass<=1 && protectedProgramme(key,entry,at))) continue
+                if ((pass<4 && key==keep) || (pass<=1 && entry.reserved(now))) continue
+                // A smaller tier may fit four programme groups but not five.
+                // Drop the extra future parent before either rewind group,
+                // the playing group, the imminent parent or an undo reservation.
+                if (pass==1) {
+                    if (at==null || key.durationUs<=0 || key.startUs-at<key.durationUs) continue
+                } else if (pass<=2 && protectedProgramme(key,entry,at)) continue
                 if (pass<0) {
                     if (entry.warmReceipt!=null || at==null || key.durationUs<=0) continue
                     val delta=key.startUs-at
@@ -1101,7 +1140,7 @@ internal class FiniteArchiveMetadataReuse(
                 val now=nowMs()
                 val victims=fragments.entries.filter { (old,entry) ->
                     !entry.reserved(now) && entry.networkScope==networkScope &&
-                        (!protectedProgramme(old,entry,cursor(now)) &&
+                        (!protectedProgramme(old,entry,retentionCursor(now)) &&
                             (entry.optional || pickerVictim(old,entry,key,networkScope,now)))
                 }.sortedByDescending { it.key.startUs }.map { it.key to it.value.bytes.size }
                 val needed=fragmentBytes-(prior?.bytes?.size?:0)+bytes.size-cap
@@ -1179,9 +1218,15 @@ internal class FiniteArchiveMetadataReuse(
             at!=null && key.durationUs>0 && key.startUs-at>=key.durationUs &&
             (fragmentBytes+bytes.size>cap || fragments.size>=slots) &&
             (programme || fragments.values.any { it.programme })) {
+            // A programme successor may also replace an unreserved camera
+            // copy. Do not bypass it solely because every other body is
+            // nearer. An undo or active camera reservation still wins.
+            val nextProgramme=programme && (key.startUs-at)/key.durationUs < 2L
             fun reclaimable(old: FragmentKey, value: FragmentEntry) =
                 !value.reserved(now) && !protectedProgramme(old,value,at) &&
-                    (old.startUs>key.startUs || old.startUs-at <= -10_000_000L-old.durationUs)
+                    (old.startUs>key.startUs || old.startUs-at <= -10_000_000L-old.durationUs ||
+                        (nextProgramme && !value.programme && value.networkScope==networkScope &&
+                            old.discontinuity==key.discontinuity))
             var free=cap-fragmentBytes
             var freeSlots=slots-fragments.size
             for ((old,value) in fragments) {

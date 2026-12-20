@@ -77,19 +77,22 @@ internal fun Modifier.controlFeedback(
             val maxRadius = (size.minDimension - line).coerceAtLeast(0f) / 2
             val r = CornerRadius((corner.toPx() - inset).coerceIn(0f, maxRadius))
             val outline = Size((size.width - line).coerceAtLeast(0f), (size.height - line).coerceAtLeast(0f))
-            val brush = if (style == AppStyle.MERCURY) {
-                Brush.horizontalGradient(listOf(blue, Color.White, blue))
-            } else if (style == AppStyle.DOT_MATRIX) {
-                Brush.horizontalGradient(listOf(blue, Color(0xFFAE91FF), Color(0xFFFF876C)))
-            } else if (style == AppStyle.PLASMA) {
-                Brush.horizontalGradient(listOf(blue, Color(0xFFAC7CFF), blue))
-            } else if (style != AppStyle.DEFAULT) {
-                Brush.horizontalGradient(listOf(blue.copy(.5f), blue, blue.copy(.85f)))
-            } else if (selection) {
-                Brush.horizontalGradient(0f to blue, 0.56f to blue, 0.78f to yellow, 1f to red)
-            } else {
-                val edge = blue.copy(alpha = 0.4f)
-                Brush.horizontalGradient(listOf(edge, blue, edge))
+            // Idle buttons never need a gradient. Allocate once on first use for this draw cache.
+            val brush by lazy(LazyThreadSafetyMode.NONE) {
+                if (style == AppStyle.MERCURY) {
+                    Brush.horizontalGradient(listOf(blue, Color.White, blue))
+                } else if (style == AppStyle.DOT_MATRIX) {
+                    Brush.horizontalGradient(listOf(blue, Color(0xFFAE91FF), Color(0xFFFF876C)))
+                } else if (style == AppStyle.PLASMA) {
+                    Brush.horizontalGradient(listOf(blue, Color(0xFFAC7CFF), blue))
+                } else if (style != AppStyle.DEFAULT) {
+                    Brush.horizontalGradient(listOf(blue.copy(.5f), blue, blue.copy(.85f)))
+                } else if (selection) {
+                    Brush.horizontalGradient(0f to blue, 0.56f to blue, 0.78f to yellow, 1f to red)
+                } else {
+                    val edge = blue.copy(alpha = 0.4f)
+                    Brush.horizontalGradient(listOf(edge, blue, edge))
+                }
             }
             onDrawWithContent {
                 drawContent()

@@ -79,4 +79,43 @@ class CodecOutputOwnershipTest {
         assertEquals(1L, sample.surfaceTimestampRegressions)
         assertEquals(20L, sample.maxTimestampBackstepNs)
     }
+
+    @Test fun terminalVideoReturnsOnlyOutstandingUnflushedLeasesOnceAfterClosingAdmission() {
+        val state = CodecOutputOwnership()
+        val returned = mutableListOf<Int>()
+        state.acquired(7)
+        state.flushed()
+        state.acquired(0)
+        state.acquired(80)
+        state.acquired(1)
+        assertTrue(state.returnOnce(1))
+        assertEquals(3,state.peakOutstanding)
+        assertEquals(0,state.discardTerminalOutputs(true) { fail() })
+        assertTrue(state.beginRelease())
+        assertEquals(2,state.discardTerminalOutputs(true) {
+            assertFalse(state.acceptsCallbacks)
+            returned.add(it)
+        })
+        assertEquals(listOf(0,80),returned)
+        assertEquals(0,state.outstanding)
+        assertEquals(0,state.discardTerminalOutputs(true) { fail() })
+    }
+
+    @Test fun failedDiscardDuplicateAcquisitionAndNonTerminalReleaseNeverRetryAnIndex() {
+        for (case in 0..3) {
+            val state = CodecOutputOwnership()
+            state.acquired(2)
+            if (case == 1) state.acquired(2)
+            if (case == 3) state.invalidateOutput()
+            state.beginRelease()
+            var calls = 0
+            val failure = runCatching {
+                state.discardTerminalOutputs(case != 2) { calls++; error("codec stopped") }
+            }.exceptionOrNull()
+            assertEquals(if (case == 0) 1 else 0,calls)
+            assertEquals(case == 0,failure is IllegalStateException)
+            assertEquals(1,state.outstanding)
+            assertEquals(0,state.discardTerminalOutputs(true) { fail() })
+        }
+    }
 }

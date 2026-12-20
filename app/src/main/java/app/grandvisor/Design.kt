@@ -13,6 +13,8 @@ import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.foundation.interaction.Interaction
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.MaterialExpressiveTheme
@@ -97,6 +99,17 @@ object Type {
     val caption = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.01.em, color = Ink.secondary)
 }
 
+// One device lookup per theme, shared across the picker grid, tower and player controls.
+// Isolated previews and tests without AppTheme still query their own display context.
+private val LocalControlTv = compositionLocalOf<Boolean?> { null }
+
+@Composable
+internal fun rememberControlTv(): Boolean {
+    LocalControlTv.current?.let { return it }
+    val context = LocalContext.current
+    return remember(context) { isTvDevice(context) }
+}
+
 internal val LocalAppStyle = compositionLocalOf { AppStyle.DEFAULT }
 internal val LocalAppearance = compositionLocalOf { AppAppearance.DARK }
 
@@ -164,6 +177,7 @@ fun AppTheme(appearance: AppAppearance = AppAppearance.DARK, style: AppStyle = A
         LocalAppearance provides style.resolve(appearance),
         LocalPalette provides style.paletteFor(appearance),
         LocalAppStyle provides style,
+        LocalControlTv provides rememberControlTv(),
     ) { Theme(content) }
 }
 
@@ -213,6 +227,32 @@ private fun Theme(content: @Composable () -> Unit) {
     )
 }
 
+/** Forward the original clickable interactions. Only the pressed cell notifies the
+ * picker, without a separate collecting coroutine for each visible and prefetched cell.
+ * Release is still handled by clickable, including keyboard and accessibility clicks. */
+internal class PressIntentSource(
+    private val source: MutableInteractionSource = MutableInteractionSource(),
+    private val onIntent: (Boolean) -> Unit,
+) : MutableInteractionSource by source {
+    private fun observe(event: Interaction) {
+        when (event) {
+            is PressInteraction.Press -> onIntent(true)
+            is PressInteraction.Cancel -> onIntent(false)
+        }
+    }
+
+    override suspend fun emit(interaction: Interaction) {
+        source.emit(interaction)
+        observe(interaction)
+    }
+
+    override fun tryEmit(interaction: Interaction): Boolean {
+        if (!source.tryEmit(interaction)) return false
+        observe(interaction)
+        return true
+    }
+}
+
 /**
  * Touch-down can shrink the target. Accepted touch, key and accessibility actions share the
  * same activation feedback, with a steady focus ring for keyboard and remote navigation.
@@ -225,23 +265,12 @@ fun Modifier.pressable(
     onPressIntent: ((Boolean) -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier = composed {
-    val interaction = remember { MutableInteractionSource() }
-    // Use clickable's accepted presses for both the remote and touch. Never
-    // consume a gesture, start work on focus, or turn a cancel into a click.
-    if (onPressIntent != null && enabled) {
+    val interaction = if (onPressIntent != null && enabled) {
         val notify by androidx.compose.runtime.rememberUpdatedState(onPressIntent)
-        androidx.compose.runtime.LaunchedEffect(interaction) {
-            interaction.interactions.collect { event ->
-                when (event) {
-                    is androidx.compose.foundation.interaction.PressInteraction.Press -> notify(true)
-                    is androidx.compose.foundation.interaction.PressInteraction.Cancel -> notify(false)
-                }
-            }
-        }
-    }
+        remember { PressIntentSource { notify(it) } }
+    } else remember { MutableInteractionSource() }
     var focused by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    val isTv = remember(context) { context.packageManager.hasSystemFeature("android.software.leanback") }
+    val isTv = rememberControlTv()
     val ringed = focused && (isTv || LocalInputModeManager.current.inputMode == InputMode.Keyboard)
     val reducedMotion = LocalReduceMotion.current
     val feedback = if (enabled) rememberControlFeedback() else null
@@ -282,8 +311,7 @@ fun Modifier.pressable(
 
 /** A blue focus outline for native Compose controls such as sliders and map handles. */
 fun Modifier.tvFocusRing(): Modifier = composed {
-    val context = LocalContext.current
-    val isTv = remember(context) { context.packageManager.hasSystemFeature("android.software.leanback") }
+    val isTv = rememberControlTv()
     var focused by remember { mutableStateOf(false) }
     val keyboard = LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val ringed = focused && (isTv || keyboard)

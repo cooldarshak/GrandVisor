@@ -197,6 +197,11 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         // owner-bound swap with an exact latched codec frame qualifies here.
         if (trace != null && identity != null && owner != null && identity.latchNs <= swapNs) {
             val atlas = atlasFence.installedDescriptor() ?: return
+            if (atlas.codecFormatId != identity.formatId) {
+                if (atlasFence.stagedSubmission(owner,scene,latchNs,identity.ptsUs) && selectionTrace === trace)
+                    trace.stagedSwap(scene.sourceRevision,identity,swapNs)
+                return
+            }
             if (atlasFence.attachedTo(owner,atlas) && selectionTrace === trace)
                 trace.presented(atlas,scene,identity,swapNs,textureSwap=true)
         }

@@ -1,6 +1,6 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 device acceptance is pending.** Build #27 restored seven already-running feeds in 67.9 ms. Loading four new onboards into the same eight-feed layout took 3,769 ms. The two actions exercised different paths. Both runs missed the acceptance gates.
+**A4-01 device acceptance is pending.** Build #28 met 10 of 20 edit deadlines. The follow-up below targets the missed additions, restoration, rewind and playback continuity.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
@@ -24,6 +24,29 @@ Ship the first focused change against real picker, per-tile, map and TV actions 
 For a cold single add, propose the same 1.5 s goal as a cold replacement. Classify **before** activation by exact authorized media availability, clock alignment, usable boundary and readiness. Always report all-action latency and the fraction prepared. A hit acquired during the action does not make it prepared. Report p50, p95, worst, failures, interruptions, rejected and superseded counts. Do not drop failures from the outcome denominator. Under 20 independent observations per class gives exploratory p95 only. Generate repeats automatically on controlled fixtures. Compare F1 TV only if measured on the same device, race, network, speed and equivalent action, with external observation. No parity claim based on appearance.
 
 ### A4-01 implementation and S22 Ultra regression · open
+
+#### Candidate #28 investigation and follow-up
+
+Source `e06e81b`, version 1.0.2528, run `969161832`. The export contains 20 scored edits. All ten removals met the internal deadline. All ten other edits missed it. The same replay in #27 is run `964104225`. The median ADD fell from about 3,062 to 2,877 ms. This one run cannot establish a sustained improvement. The biggest delay was often waiting for a usable decoder boundary after preparation.
+
+**Why the 68 ms result disappeared.** The move to one visible feed took 29.9 ms. Retirement completed about 5,310 ms after Apply. The next Apply came at 5,358 ms, after the smaller graph was already running. All eight video reads hit cache, yet six prerequisite reads went upstream and the new composition took 3,806 ms. The fast #27 result kept the original moving pictures installed. A byte cache alone cannot reproduce that result.
+
+| # | Change in the next candidate | How to check it |
+|---|---|---|
+| 1 | Separate the immediate 8→1→8 picker action from restoration after actual retirement. | Check handler spacing, unchanged owner, codec epoch, atlas generation, advancing PTS and all seven restored sources. The retired baseline must prove single-source operation. |
+| 2 | Give a healthy single survivor up to 150 ms for immediate undo. Preserve the original deadline across retries. Skip the grace at low reserve, under memory pressure, during recovery or away from normal speed. | Check the first visible removal separately from retirement. Keep the 650 ms goal and include retained CPU, memory and traffic. |
+| 3 | Check local data for an earlier verified random-access point, including the clipped parent after a seek. Keep the old programme running while checking both timelines. | Compare preparation, arm, callback and submission times. Refuse a late or unproved cut. |
+| 4 | Retain preparation during compatible removals in the 4→6→5→4→3 sequence. Validate the exact capture, entitlement, network, route, owner and quality. Mask removed windows on the old and first new frame. | Check for continued preparation of the two requested onboards and no reappearance of retired tiles. Incompatible changes must still supersede the capture. |
+| 5 | Reuse validated individual camera prerequisites across interrupted batches. Store bounded programme validation results so long audio and caption playlists cannot evict the whole video working set. | Require exact playlist, offer, network, rendition and expiry checks. Report master, playlist, initialization and video paths separately. |
+| 6 | Protect the rewind target and its immediate successor together. Near a segment end, warm only the needed successor when safe. | In #28, group 454 was reused but 455 was evicted. Check consumption by foreground playback and the 800 ms seek goal. |
+| 7 | Join an existing programme read during retirement. Release stale reservations and credit a cache hit only when the current reader takes the bytes. | Compare with the 13.334 s rapid return in #28. Check for duplicate transfers, repeated cancellations, and the actual end of hidden-source work. |
+| 8 | Observe playback through rapid edits, retirement and a two-second post-restore hold. | Include late underruns, buffering duration, terminal states and owner changes. The #28 summary missed a 197 ms rebuffer and an underrun after scoring. |
+| 9 | Share the viewer window for eligible touch replay pickers. Keep platform dialogs for TV, keyboard, accessibility and other ineligible routes. Reduce repeated control and gesture work. | Correlate picker host, draw, commit, GL and UI frame timings. A 178 ms gap overlapped dismissal in #28. Causality is unproved. |
+| 10 | Prime and match pacing probes by comparable activation state and actual reads. | Report unmatched attempts without ranking them. Production pacing remains off. |
+| 11 | Close codec admission before returning outstanding leases. Separate native queue refusals and terminal warnings from invalid application returns. Track staged submissions independently. | #28 had 403 nonblocking refusals and 93 shutdown warnings with zero recorded invalid client returns. Check generation, output ownership and timestamps independently. |
+| 12 | Preserve the scored ladder and thresholds. Separate installed, cached, partially prepared and cold cases and account for overlapping reads once. | Run the analyzer on old and new exports. Do not pool supplemental probes with scored edits or interpret EGL submission as physical display. |
+
+The single-decoder Media3 path, F1 Live plus onboard workload and 64 MiB cache ceiling remain in place. No clean device result is implied by a passing regression suite. A release decision still needs real playback evidence for the gates above.
 
 #### Candidate #27 investigation and changes
 

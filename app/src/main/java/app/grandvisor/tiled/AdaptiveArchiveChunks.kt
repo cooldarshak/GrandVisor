@@ -162,21 +162,33 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 if (!graph.localVideoSplice.allowsLoad()) { out.clear(); return }
                 val media = out.chunk as? BaseMediaChunk ?: return
                 if (media.nextChunkIndex != media.chunkIndex + 1) return
-                // A clipped seek can start anywhere inside the parent. Preserve
-                // DASH's normal seek and extraction semantics in that case.
-                if (media.clippedStartTimeUs > media.startTimeUs || media.clippedEndTimeUs != C.TIME_UNSET) return
+                if (media.clippedEndTimeUs != C.TIME_UNSET) return
                 val parts = active.pieces(media.chunkIndex.toInt())
-                // A demanded parent may not have been composed by lookahead.
-                // Use the same loader to open it once before choosing chunk sizes.
-                // Do this only after this stream has demonstrated split support.
-                // A clipped seek can leave a whole parent at the queue tail.
-                // Recover on the next full group if this session proved support.
-                // No retry loop for an unsplittable parent or a cache eviction.
+                val clipped = media.clippedStartTimeUs > media.startTimeUs
+                // A seek can issue the first load before its producer has
+                // published the index. Open the exact demanded parent once on
+                // the same loader, then choose the piece without a second
+                // network transfer. Require prior evidence of GOP support.
                 if (parts.isEmpty() && continuation == null && probedIndex != media.chunkIndex &&
-                    queue.isNotEmpty() && graph.localVideoSplice.discardFrom() == null &&
-                    (queue.last() is ArchiveGopChunk || active.hasIndexedGops())) {
+                    graph.localVideoSplice.discardFrom() == null &&
+                    (if (clipped) queue.isEmpty() && active.hasIndexedGops()
+                    else queue.isNotEmpty() && (queue.last() is ArchiveGopChunk || active.hasIndexedGops()))) {
                     probedIndex = media.chunkIndex
                     out.chunk = ArchiveIndexLoad(active.videoChunkDataSource(graph).createDataSource(),media)
+                    return
+                }
+                if (clipped) {
+                    // A seek into a prepared parent used to hide all its later
+                    // IDRs. Start at the proven closed GOP containing the seek,
+                    // keep the delegate's exact clip and expose only continuations
+                    // after this prefix loads. Never split an unknown parent or
+                    // substitute a different interval on an existing queue.
+                    if (queue.isEmpty() && parts.firstOrNull()?.startUs == media.startTimeUs &&
+                        parts.lastOrNull()?.endUs == media.endTimeUs) {
+                        val clip = media.clippedStartTimeUs
+                        val prefix = parts.singleOrNull { clip >= it.startUs && clip < it.endUs }
+                        if (prefix != null) out.chunk = ArchiveGopChunk(media, prefix)
+                    }
                     return
                 }
                 val part = parts.firstOrNull { it.startUs == (continuation ?: media.startTimeUs) }

@@ -493,13 +493,15 @@ class FeedPlayer(
     internal fun beginArchiveVideoSplice(
         incumbent: HevcArchiveVodSession, spec: app.grandvisor.tiled.ArchiveVideoSplice.Spec<HevcArchiveVodSession>,
         width: Float, height: Float, windows: List<app.grandvisor.scene.VideoWindow>,
+        hiddenTileIds: Set<Int> = emptySet(),
     ): Boolean {
-        if (archiveVodSession !== incumbent || archivedSpliceOutputUnavailable()) return false
+        if (archiveVodSession !== incumbent || archivedSpliceOutputUnavailable() ||
+            (hiddenTileIds.isNotEmpty() && !spec.adaptive)) return false
         val fence = sceneCodecCorrelation.atlasFence
         val previous = installedArchiveAtlas ?: return false
         if (spec.adaptive) {
             val next = archiveAtlasDescriptor(spec.source, previous)
-            if (!fence.stageAdaptive(previous, next, next.scene(width, height, windows), spec.startUs)) return false
+            if (!fence.stageAdaptive(previous, next, next.scene(width, height, windows), spec.startUs, hiddenTileIds)) return false
         }
         fence.observeSplice({ incumbent.localVideoSplice.invalidateSubmission(spec.source) }) { pts, callback ->
             incumbent.localVideoSplice.submitted(pts, callback)

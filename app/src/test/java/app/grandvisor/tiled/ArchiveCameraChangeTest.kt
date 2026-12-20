@@ -112,6 +112,43 @@ class ArchiveCameraChangeTest {
         assertFalse(ArchiveCameraChange.canWarmDuringProof(clock.copy(advancing=false),0,0))
     }
 
+    @Test fun programmeRetirementCanJoinTheNextReadWithoutOpeningAnother() {
+        val clock = ArchiveStartupClock(2_617_820L,1f,true,true,programmeBufferMs=2_980L,
+            incumbentLabels=setOf("F1","VER","HAM"))
+        fun overlap(source:String?, sample:ArchiveStartupClock=clock, readers:Int=3) =
+            ArchiveCameraChange.proofOverlap(sample,50,readers,source,"F1")
+        assertEquals(ArchiveCameraChange.ProofOverlap.REUSE_ONLY,overlap("F1"))
+        assertEquals(ArchiveCameraChange.ProofOverlap.REUSE_ONLY,
+            overlap("F1",clock.copy(programmeBufferMs=12_000L),0))
+        assertEquals(ArchiveCameraChange.ProofOverlap.NONE,overlap(null))
+        assertEquals(ArchiveCameraChange.ProofOverlap.NONE,overlap("VER"))
+        assertEquals(ArchiveCameraChange.ProofOverlap.NONE,overlap("F1",clock.copy(advancing=false)))
+        assertEquals(ArchiveCameraChange.ProofOverlap.NONE,overlap("F1",clock.copy(incumbentLabels=setOf("VER","HAM"))))
+        assertEquals(ArchiveCameraChange.ProofOverlap.FETCH,overlap(null,clock.copy(programmeBufferMs=7_000L),0))
+    }
+
+    @Test fun lateHandoffMayProbeLocal455ButOnlyADualProofCanArmIt() = runBlocking<Unit> {
+        val near = group(455).let { it.copy(startUs=it.startUs+1_920_000L,internalCut=true) }
+        val later = group(456)
+        for (matches in listOf(true,false)) {
+            val loads = mutableListOf<Int>()
+            var verified = false
+            val result = ArchiveCameraChange.prepare(
+                firstLocalCut = { near },
+                next = { if (verified) near else later },
+                speed=1f, current={}, initialGroup=454,
+                positionMs={ group(455).startUs / 1000L + 700L },
+                load={ spec ->
+                    loads += spec.group
+                    verified = spec.group == near.group && matches
+                    true
+                },
+            ) { _,_,_ -> }
+            assertEquals(if (matches) listOf(455) else listOf(455,456),loads)
+            assertEquals(if (matches) near else later,result)
+        }
+    }
+
     @Test fun group259ReclaimsCapacityAsProgrammeReadsFinish() {
         val clock=ArchiveStartupClock(1491947L,1f,true,true,programmeBufferMs=22932L)
         assertEquals(1,ArchiveCameraChange.cameraReadLimit(8,clock,0,4))

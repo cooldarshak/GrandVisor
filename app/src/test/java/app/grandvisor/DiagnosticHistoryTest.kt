@@ -90,4 +90,33 @@ class DiagnosticHistoryTest {
         history.accept(warning.substringBefore("sending message"))
         assertEquals(1L,history.deadCodecMessageCount())
     }
+
+    @Test fun rawQueueCountsStaySeparateFromApplicationLeasesAndFollowTerminalWindow() {
+        val h = DiagnosticHistory()
+        val poll = "E BufferQueueProducer: [SurfaceTexture] dequeueBuffer: waitForFreeSlotThenRelock: timeout. " +
+            "dequeuedCount: 21, acquiredCount: 1, mDequeueTimeout: 0"
+        h.accept("I PitwallPlayback: CODEC_OWNER_STARTED generation=2 role=video codec=c2 surfaceId=42")
+        assertEquals(poll,h.accept(poll))
+        assertNull(h.accept(poll))
+        val pressured = poll.replace("acquiredCount: 1","acquiredCount: 2")
+        assertEquals(pressured,h.accept(pressured))
+        val records = h.drain()
+        assertEquals(2,records.size)
+        assertTrue(records.first().endsWith("last=$poll"))
+        assertTrue("activePollOverlap=3 terminalPollOverlap=0" in records.last())
+        h.accept("I PitwallPlayback: SCENE_TERMINAL_BEGIN surfaceId=42 playerId=11 mode=DIRECT")
+        h.accept("I PitwallPlayback: CODEC_OWNER_RETIRED generation=2 role=video surfaceId=42")
+        h.accept(poll)
+        val warning = "W BufferQueueProducer: [MediaCodec.release] detachBuffer: slot 13 is not owned (state = FREE)"
+        assertEquals(warning,h.accept(warning))
+        h.accept("I PitwallPlayback: SCENE_TERMINAL_RELEASE surfaceId=42")
+        val summary = h.drain().single()
+        assertTrue("activeVideoGeneration=2" in summary)
+        assertTrue("activePollOverlap=0 terminalPollOverlap=1" in summary)
+        assertTrue("terminalOverlap=1 playbackOverlap=0" in summary)
+        assertTrue("releasePlaceholder=1 nativeFree=1" in summary)
+        assertTrue("clientInvalidReturns=0" in summary)
+        h.accept(warning)
+        assertTrue("unclassified=1" in h.drain().single())
+    }
 }

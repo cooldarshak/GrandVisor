@@ -2919,8 +2919,14 @@ class AppState(
             // until the new mapping has a frame on the installed output.
             val previous = stableClearScene?.takeIf { (owner,scene) -> owner === atlas &&
                 scene.width == width && scene.height == height }?.second
-            if (previous != null) return if (retainedSlots == null) previous
-                else previous.copy(windows = previous.windows.filter { it.source in retainedSlots })
+            if (previous != null) {
+                val mask=expandingSelection?.takeIf { it.binding.atlas===atlas &&
+                    playbackWork.ownsCapture(it.ticket) && it.mask.changed }?.mask
+                if (mask==null && retainedSlots==null) return previous
+                return previous.copy(windows=previous.windows.filter {
+                    mask?.isHidden(it.id)!=true && (retainedSlots==null || it.source in retainedSlots)
+                })
+            }
         }
         val windows = visibleTiles.mapNotNull { tile ->
             val label = tile.feed.sourceStream.profileLabel
@@ -5105,7 +5111,8 @@ class AppState(
                         // another source. A secondary failure cannot invalidate
                         // the primary camera or create a new PLAY authorization.
                         val remaining=2500L-(android.os.SystemClock.elapsedRealtime()-start)
-                        if (warmed==true && progress.published && upcoming!=null && remaining>=500L && currentOffer()) {
+                        if ((warmed==true && progress.published || progress.reusedPrerequisites) &&
+                            upcoming!=null && remaining>=500L && currentOffer()) {
                             try {
                                 kotlinx.coroutines.withTimeoutOrNull(remaining) {
                                     var window = refreshed ?: upcoming
@@ -5545,6 +5552,71 @@ class AppState(
         stage: String,
     ): Boolean = PreparedTimelineAwaiter.await(candidates.map{it.player},timeoutMs,ownsSelection,stage)
 
+    // Owned by the exact capture ticket, not the content ID. Never reuse a
+    // pending set across a new offer, route, seek or programme.
+    private class ExpandingSelection(
+        val ticket: PlaybackWorkCoordinator.CaptureTicket,
+        val binding: InstalledSceneBinding,
+        val mask: ArchiveExpansion<FeedPlayer>,
+        val authorityCurrent: () -> Boolean,
+    )
+    private var expandingSelection: ExpandingSelection? = null
+
+    private fun hideDuringExpansion(contentId:Long, remove:List<Tile>):Boolean {
+        val pending=expandingSelection ?: return false
+        if (!archiveCompositionStarting || !playbackWork.ownsCapture(pending.ticket) ||
+            !pending.authorityCurrent() || selectionTransitions.pending!=null || qualityRestartPending ||
+            benchmarkSeekPending || cameraPublication!=null || compositionHandoffOwner!=null ||
+            compositionReleaseGateOwner!=null || busy || !playing || singleDecoderFailure!=null ||
+            inPip || arranging || handPlaced || radioOpen || laptopActive || browsing ||
+            focusTileId!=null || activeNamedLayoutId!=null || pendingNamedLayout!=null ||
+            layoutMode !in listOf(LayoutMode.FEATURED, LayoutMode.GRID, LayoutMode.TV)) return false
+        val host=protectedCompositionHost ?: return false
+        val binding=pending.binding
+        if (host.contentId!=contentId || !host.audible || host.feed.recoveringProgramme ||
+            !host.feed.hasCameraProgramme(mutedAll) || !host.feed.player.isPlaying ||
+            host.feed.player.totalBufferedDuration<4_000L || observedActiveVideoDecoders!=1 ||
+            bindingFor(binding.atlas)!==binding || !isInstalledClearSceneOwner(host.feed,binding.atlas) ||
+            remove.isEmpty() || remove.any { it !in tiles || it.audible || it.pinned || it===host ||
+                it.id==bigTileId || it.feed.activeVideoDecoderCount!=0 || it.contentId!=contentId ||
+                binding.tiles.source(it.id,it.feed.sourceStream.profileLabel)==null }) return false
+        val ids=remove.map { it.id }
+        val token=selectionTransitions.begin(binding,BatchSelectionIntent(ids,emptyList()))
+        if (!selectionTransitions.isPending(token)) return false
+        try {
+            if (!pending.mask.hide(tiles.map { it.id to it.feed }, ids)) return false
+            // A cancelled or failed capture can leave the old graph installed.
+            // Its fallback frame must also respect the committed removal.
+            stableClearScene?.takeIf { it.first===binding.atlas }?.let { (atlas,scene) ->
+                stableClearScene=atlas to scene.copy(windows=scene.windows.filterNot { pending.mask.isHidden(it.id) })
+            }
+            // No capture cancellation. The decoder continues showing surviving
+            // incumbent sources until the new mapping has a real frame.
+            remove.forEach { tile ->
+                tile.layoutMotion?.cancel()
+                if (audioHint===tile) audioHint=null
+                if (targetTile===tile) targetTile=null
+            }
+            tileMenu=null
+            tiles.removeAll(remove)
+            nativeArchiveTiles=nativeArchiveTiles.filterNot { it in remove }
+            selectionTransitions.accept(token)
+            requestFeedSelectionLayout(removedFeeds=true)
+            if (canvasW>0f && canvasH>0f) layoutIfRequested(canvasW,canvasH)
+            selectionTrace?.takeIf { it.contentId==contentId }?.bindWindowIdentities(
+                tiles.associate { it.id to it.feed.sourceStream.profileLabel })
+            retirePlaybackOwners(remove.map { it.feed }, { it.release() }) {
+                android.util.Log.w("PitwallPlayback","EXPANSION_REMOVAL_RELEASE_FAILED type=${it.javaClass.simpleName}")
+            }
+            if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
+                "CAMERA_EXPANSION_CONTINUES generation=${binding.atlas.generation} removed=${remove.size} visible=${tiles.size}")
+            showChrome()
+            return true
+        } finally {
+            selectionTransitions.cancel(token)
+        }
+    }
+
     private fun projectFiniteArchiveSelection(
         contentId: Long,
         freed: List<Tile>,
@@ -5654,7 +5726,7 @@ class AppState(
                     "accepted=${retention != null} visibleAfter=${requestedFeeds.size}")
             if (retention == null) return decline("RETENTION_BUDGET")
             // A single visible feed should release the hidden atlas promptly.
-            // Start retirement on the next dispatch for a single survivor.
+            // Only the bounded dispatch grace can defer a single survivor here.
             RetainedArchiveProjection.retirementDeadline(now,retention.retireAtMs,requestedFeeds.size)
         } else null
 
@@ -5820,8 +5892,16 @@ class AppState(
                 while (clearProjection === projection && singleDecoderScenePlayer === owner &&
                     owner.archiveSceneSession === graph && owner.installedArchiveAtlas === atlas &&
                     tiles.size == projection.tileIds.size && tiles.all { it.id in projection.tileIds }) {
-                    val remaining = deadline - android.os.SystemClock.elapsedRealtime()
-                    if (remaining > 0 && android.os.SystemClock.elapsedRealtime() >= retentionPressureUntilMs &&
+                    val now=android.os.SystemClock.elapsedRealtime()
+                    val grace = RetainedArchiveProjection.dispatchGraceMs(now-projection.installedAtMs,
+                        tiles.size, owner.player.totalBufferedDuration, owner.recoveringProgramme,
+                        owner.player.playbackParameters.speed, now<retentionPressureUntilMs || !owner.player.isPlaying)
+                    if (grace>0L) {
+                        kotlinx.coroutines.delay(grace)
+                        continue
+                    }
+                    val remaining = deadline - now
+                    if (remaining > 0 && now >= retentionPressureUntilMs &&
                         archiveWorkThermalStatus in 0..2 &&
                         owner.player.playbackParameters.speed == 1f &&
                         owner.player.totalBufferedDuration >= remaining + 4_000L) {
@@ -5928,7 +6008,8 @@ class AppState(
     internal fun applyPickedFeedBatch(contentId:Long, freed:List<Tile>, adds:List<Channel>, fromStart:Boolean,
                                       actionTrace:SelectionPresentationTrace? = null,
                                       allowClearProjection:Boolean = true) {
-        if (allowClearProjection && adds.isEmpty() && !fromStart && projectFiniteArchiveSelection(contentId,freed)!=null) return
+        if (allowClearProjection && adds.isEmpty() && !fromStart &&
+            (hideDuringExpansion(contentId,freed) || projectFiniteArchiveSelection(contentId,freed)!=null)) return
         val snapshot = tiles.map { it.id to it.feed }
         val single = playbackDecoderPreference == DecoderMode.SINGLE
         val finalCount = tiles.size - freed.size + adds.size
@@ -6371,8 +6452,14 @@ class AppState(
             initialGroup = candidate.preparedMovingCameraGroup ?: 0,
             positionMs = { host.player.currentPosition },
             laterCutQueued = { target ->
-                app.grandvisor.tiled.ArchiveCameraChange.hasFutureCut(
-                    target, host.player.currentPosition, speed, graph.unreadCuts())
+                val cuts = graph.unreadCuts()
+                val now = host.player.currentPosition
+                (target.internalCut && target.startUs in cuts &&
+                    app.grandvisor.tiled.ArchiveCameraChange.canArmAt(target,now,speed)) ||
+                    app.grandvisor.tiled.ArchiveCameraChange.hasFutureCut(target,now,speed,cuts)
+            },
+            firstLocalCut = { minimum ->
+                graph.firstLocalCut(candidate,{ host.player.currentPosition },retained,speed,minimum)
             },
             next = { minimumGroup ->
                 graph.nextSplice(candidate, host.player.currentPosition, retained, speed, minimumGroup)
@@ -6610,6 +6697,34 @@ class AppState(
             android.util.Log.i("GrandVisorSingleDecoder", "F1_STARTUP_STAGE path=CLEAR content=$contentId generation=$diagnosticGeneration stage=$stage elapsedMs=$elapsed")
         })
         val sourceIdentity = selected.map { it.id to it.feed }
+        val expansion = clearSceneBinding?.takeIf { binding ->
+            preserveProgramme && retirement==null && !bakedQualityReplacement && attempt==0 &&
+                diagnosticAnchorMs==null && !controlledPlaybackExperiment && !settings.compactClearAtlasTrial &&
+                !isTclG09() && host.audible && runningGraph?.adaptiveVideoEligible==true &&
+                binding.atlas.sourceLabels.size in 2 until selected.size && selected.size<=8 &&
+                sourcePlan.mayContainClearArchive && !knownRolling && !protectedRollingSceneActive &&
+                binding.atlas.sourceLabels.all { label ->
+                    selected.any { it.feed.sourceStream.profileLabel==label && binding.tiles.source(it.id,label)!=null }
+                }
+        }?.let { binding ->
+            val prior=selected.filter { binding.tiles.source(it.id,it.feed.sourceStream.profileLabel)!=null }
+            val principal=api
+            val entitlement=principal.entitlement
+            val token=principal.ascendon
+            val offer=sessions[contentId]
+            val network=DefaultNetworkEpoch.snapshot()
+            val original=selected.map { it.feed.sourceStream }
+            ExpandingSelection(captureTicket,binding,ArchiveExpansion(sourceIdentity,prior.mapTo(mutableSetOf()){it.id},host.id)) {
+                network.known && DefaultNetworkEpoch.snapshot()==network &&
+                    auth==AuthState.SIGNED_IN && api===principal && entitlement!=null && api.entitlement==entitlement &&
+                    token!=null && api.ascendon==token && offer!=null && sessions[contentId]===offer &&
+                    !isLive && !castingActive && !castBusy && !castPlaybackHandedOff && !protectedRollingSceneActive &&
+                    !externalDisplayActive && !externalDisplayRequested && !replayClipRunning && !replayClipRequested &&
+                    decoderMode==DecoderMode.SINGLE && host.audible && host===protectedCompositionHost &&
+                    selected.indices.all { i -> selected[i].feed===sourceIdentity[i].second &&
+                        selected[i].feed.sourceStream===original[i] && qualityFor(selected[i]).targetHeight==requestedHeights[i] }
+            }
+        }
         suspend fun <T> traceActionStage(stage:PlanAActionTrace.Stage, block:suspend () -> T):T {
             val opened = actionTrace?.beginStage(stage) == true
             return try {
@@ -6621,13 +6736,16 @@ class AppState(
             }
         }
         fun validateSelection() {
-            if (playbackWork.capture !== capture || qualityRestartPending ||
-                tiles.size != sourceIdentity.size || tiles.indices.any { index ->
-                    val tile = tiles[index]
-                    val (id, feed) = sourceIdentity[index]
-                    tile.id != id || tile.feed !== feed ||
-                        qualityFor(tile).targetHeight != desired[feed.sourceStream.profileLabel]
-                }) throw kotlinx.coroutines.CancellationException("Archive selection superseded")
+            val selectionValid = if (expansion!=null && expansion.mask.changed)
+                expansion.authorityCurrent() && expansion.mask.matches(tiles.map { it.id to it.feed })
+            else tiles.size==sourceIdentity.size && tiles.indices.all { index ->
+                val tile=tiles[index]
+                val (id,feed)=sourceIdentity[index]
+                tile.id==id && tile.feed===feed &&
+                    qualityFor(tile).targetHeight==desired[feed.sourceStream.profileLabel]
+            }
+            if (playbackWork.capture !== capture || qualityRestartPending || !selectionValid)
+                throw kotlinx.coroutines.CancellationException("Archive selection superseded")
             if (retainingRollingForClear && !ownsRetainedRolling())
                 throw kotlinx.coroutines.CancellationException("Retained rolling programme changed")
             if (compactTrialBaseline != null && (!settings.compactClearAtlasTrial ||
@@ -6862,6 +6980,7 @@ class AppState(
                 }
             }
             try {
+                expandingSelection=expansion
                 protectProgramme("metadata")
                 val programmeReserveMs = if (preserveProgramme && playing)
                     host.feed.playerOrNull?.let { (it.totalBufferedDuration / maxOf(1f,it.playbackParameters.speed)).toLong() }
@@ -7079,7 +7198,7 @@ class AppState(
                                         if (!host.feed.beginArchiveVideoSplice(previousVideoGraph, boundary, canvasW, canvasH,
                                                 selected.mapIndexed { slot, tile ->
                                                     app.grandvisor.scene.VideoWindow(tile.id, slot, tile.x, tile.y, tile.w, tile.h, tile.z)
-                                                })) {
+                                                }, hiddenTileIds = expansion?.mask?.hiddenIds().orEmpty())) {
                                             cameraBlock = CameraBlock.QUEUE
                                             return@arm
                                         }
@@ -7343,12 +7462,18 @@ class AppState(
                                 "Camera frame or surface receipt changed before publication"
                             }
                             val atlas=checkNotNull(host.feed.installedArchiveAtlas)
-                            selected.filter { it!==host }.forEach { it.feed.suspendForArchiveComposition() }
-                            nativeArchiveTiles=selected
+                            val visible=if (expansion?.mask?.changed==true) tiles.toList() else selected
+                            val hidden=selected.filter { expansion?.mask?.isHidden(it.id)==true }
+                                .map { RemovedAtlasFeed(it.id,it.channel,it.feed.sourceStream) }
+                            visible.filter { it!==host }.forEach { it.feed.suspendForArchiveComposition() }
+                            nativeArchiveTiles=visible
                             clearSceneBinding=InstalledSceneBinding(atlas,tileBinding,installedTilePresentation(selected))
                             selectionTransitions.publishInstalled(clearSceneBinding)
-                            clearProjection=ClearProjection(atlas.generation,selected.map{it.id}.toSet(),System.nanoTime(),
-                                emptyList(),layoutOnly=false)
+                            val projection=ClearProjection(atlas.generation,visible.map{it.id}.toSet(),System.nanoTime(),
+                                hidden,layoutOnly=false,undoDeadlineMs=if (hidden.isEmpty()) null else android.os.SystemClock.elapsedRealtime())
+                            clearProjection=projection
+                            if (expandingSelection===expansion) expandingSelection=null
+                            if (hidden.isNotEmpty()) scheduleCameraRetirement(host,projection)
                             submittedClearScene=null
                             stableClearScene = null
                             observeSelectionOwner(host.feed,actionTrace)
@@ -7709,6 +7834,7 @@ class AppState(
                 android.util.Log.w("GrandVisorSingleDecoder", "ARCHIVE_VOD_FAILED stage=$failedAt " +
                     "retryable=$retryableFailure fallback=${singleDecoderFallbackTileId != null} reason=$failure")
             } finally {
+                if (expandingSelection===expansion) expandingSelection=null
                 archivePreparationOwner.finish(capture, !catalogueClosed && ordinaryNativeReplay)
                 optionalPause?.close()
                 if (reservedArchiveStartupOwner === capture) reservedArchiveStartupOwner = null
@@ -13457,7 +13583,8 @@ class AppState(
     private fun removeSelected(tile: Tile, actionTrace:SelectionPresentationTrace? = null) {
         if (tile !in tiles) return
         prioritizeCameraEdit(tile.contentId)
-        if (projectFiniteArchiveSelection(tile.contentId, listOf(tile))!=null) return
+        if (hideDuringExpansion(tile.contentId,listOf(tile)) ||
+            projectFiniteArchiveSelection(tile.contentId, listOf(tile))!=null) return
         val survivor = tiles.singleOrNull { it !== tile }
         // While a splice is armed, canRetainFiniteHost deliberately refuses
         // immediate teardown. Queue the removal behind the same fence as the picker.

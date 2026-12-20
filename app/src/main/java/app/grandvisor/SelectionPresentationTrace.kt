@@ -76,6 +76,29 @@ internal class SelectionPresentationTrace(
     private var candidateEpoch = -1L
     private var candidatePtsUs = -1L
     private var candidateNs = -1L
+    // A local texture can present the staged scene while the host is still
+    // committing it. Track this time separately. It never satisfies motion,
+    // continuity or publication gates, even when the operation succeeds.
+    private class Staged(val revision: Long, val epoch: Long, val first: Long) {
+        var last = 0L
+        var ptsUs = -1L
+        var frames = 0
+        var largestGap = 0L
+        var published: Long? = null
+    }
+    private var staged: Staged? = null
+
+    @Synchronized fun stagedSwap(revision: Long, frame: SceneCodecTimestampCorrelation.FrameIdentity, ns: Long) {
+        if (revision <= 0L || frame.latchNs !in startNs..ns || frame.callbackNs > ns || frame.ptsUs < 0) return
+        val entry = staged?.takeIf { it.revision == revision && it.epoch == frame.generation }
+            ?: Staged(revision,frame.generation,ns).also { staged = it }
+        if (ns <= entry.last || frame.ptsUs <= entry.ptsUs || entry.published != null) return
+        if (entry.frames > 0) entry.largestGap = maxOf(entry.largestGap,ns-entry.last)
+        entry.last = ns
+        entry.ptsUs = frame.ptsUs
+        entry.frames++
+    }
+
     private var firstMovingNs: Long? = null
     private var firstMovingEpoch: Long? = null
     private var firstMovingPtsUs: Long? = null
@@ -217,6 +240,11 @@ internal class SelectionPresentationTrace(
             atlas.generation != scene.atlasGeneration) return
         if (textureEvidence != null && textureEvidence != textureSwap) return
         textureEvidence = textureSwap
+        if (textureSwap) staged?.let { pending ->
+            if (pending.published == null && pending.revision == atlas.sourceRevision &&
+                pending.revision == scene.sourceRevision && pending.epoch == identity.generation &&
+                nowNs >= pending.last && identity.ptsUs >= pending.ptsUs) pending.published = nowNs
+        }
         val previous = lastNs
         if (previous != null) {
             longestGapNs = maxOf(longestGapNs ?: 0L, nowNs - previous)
@@ -311,6 +339,14 @@ internal class SelectionPresentationTrace(
             .put("outputCallbacksBefore",outputCallbacksBefore ?: JSONObject.NULL)
             .put("nextUiFrameCallbackMs", fromTap(viewCallbackNs))
             .put("lastOutgoingEglRelativeToTapMs", fromTap(lastOutgoingNs))
+            .put("stagedEgl", staged?.let { pending ->
+                JSONObject().put("scope","STAGED_TEXTURE_SWAPS_NOT_QUALIFICATION")
+                    .put("sourceRevision",pending.revision).put("codecEpoch",pending.epoch)
+                    .put("uniqueFrames",pending.frames).put("firstMs",fromTap(pending.first))
+                    .put("lastMs",fromTap(pending.last)).put("maxGapMs",
+                        if (pending.frames > 1) pending.largestGap / 1e6 else JSONObject.NULL)
+                    .put("firstToPublishedSwapMs",pending.published?.let { (it-pending.first)/1e6 } ?: JSONObject.NULL)
+            } ?: JSONObject.NULL)
             .put("firstMovingRequestedAtlasEglMs", fromTap(firstMovingNs))
             .put("firstMatchingLayoutMs", fromTap(firstLayoutNs))
             .put("frameEvidenceScope",when(textureEvidence) {

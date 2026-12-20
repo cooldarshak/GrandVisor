@@ -4,6 +4,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SceneAtlasFrameFenceTest {
+    @Test fun firstStagedFrameCannotResurrectMaskedIncumbents() {
+        val fence = SceneAtlasFrameFence()
+        val previous = descriptor("old")
+        val target = InstalledAtlasDescriptor(previous.owner, listOf("main","aux"), 1920,1080,1920,1088,
+            2,960,1088,960,1080,emptyList(),50.0,"new",previous.generation)
+        val surface = Any()
+        fence.install(previous)
+        assertTrue(fence.attach(surface, previous.generation))
+        assertTrue(fence.acknowledgeOutput(surface))
+        val windows = listOf(VideoWindow(8,0,0f,0f,960f,540f,1f),VideoWindow(5,1,480f,0f,480f,540f,1f))
+        val scene = target.scene(960f,540f,windows)
+        assertFalse(fence.stageAdaptive(previous,target,scene,20L,setOf(88)))
+        assertFalse(fence.stageAdaptive(previous,target,scene,20L,setOf(5,8)))
+        assertFalse(fence.stageAdaptive(previous,target,scene.copy(windows=windows.take(1)),20L,setOf(5)))
+        assertTrue(fence.stageAdaptive(previous,target,scene,20L,setOf(5)))
+        fence.codecFrame(target.codecFormatId,1920,1080,30L,300_000L,290_000L)
+        assertTrue(fence.allows(surface,previous.generation,300_000L,310_000L))
+        val first = fence.sceneForSample(previous.scene(960f,540f,windows))
+        assertEquals(windows.take(1),first.windows)
+        assertEquals(2,scene.windows.size)
+    }
+
     private fun descriptor(id: String, labels: List<String> = listOf("main", "onboard")) =
         InstalledAtlasDescriptor(Any(), labels, 1920, 1080, 1920, 1088, 2,
             960, 1088, 960, 1080, emptyList(), 50.0, id)
@@ -228,9 +250,14 @@ class SceneAtlasFrameFenceTest {
         assertTrue(fence.recordSubmission(surface,previous.generation,360_000L))
         assertNull(splice.firstSubmission(source))
         assertFalse(fence.submittedAdaptiveFrame("archive-grid-2",35L))
+        assertFalse(fence.stagedSubmission(surface,next,360_000L,35L))
         fence.codecFrame(target.codecFormatId,960,1080,40L,400_000L,390_000L)
         assertTrue(fence.allows(surface,previous.generation,400_000L,410_000L))
         assertTrue(fence.recordSubmission(surface,previous.generation,410_000L))
+        assertFalse(fence.stagedSubmission(Any(),next,410_000L,40L))
+        assertFalse(fence.stagedSubmission(surface,next,410_000L,39L))
+        assertFalse(fence.stagedSubmission(surface,old,410_000L,40L))
+        assertTrue(fence.stagedSubmission(surface,next,410_000L,40L))
         assertEquals(40L,splice.firstSubmission(source))
         splice.invalidateSubmission(Any())
         assertEquals(40L,splice.firstSubmission(source))
@@ -247,6 +274,7 @@ class SceneAtlasFrameFenceTest {
         assertTrue(fence.recordSubmission(replacement,previous.generation,510_000L))
         assertEquals(50L,splice.firstSubmission(source))
         assertSame(target,fence.publishAdaptive("archive-grid-2",requireNotNull(splice.firstSubmission(source))))
+        assertFalse(fence.stagedSubmission(replacement,next,510_000L,50L))
         fence.clearFrames()
         assertNotNull(splice.publish(source))
     }

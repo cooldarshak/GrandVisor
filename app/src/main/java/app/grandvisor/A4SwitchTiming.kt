@@ -63,6 +63,9 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         val incoming = requested - visible
         atIntent = JSONObject().put("installedCount",installed.size).put("visibleCount",visible.size)
             .put("incomingCount",incoming.size).put("incomingAlreadyInstalled",incoming.count { it in installed })
+            // A rapid close can still need sources left pending by the previous edit.
+            .put("requestedMissingFromAtlas",requested.count { it !in installed })
+            .put("pendingPreviouslySelected",requested.count { it in visible && it !in installed })
     }
 
     @Synchronized fun queueAtIntent(positionMs: Long, speed: Float, startsUs: List<Long>, advancing: Boolean, readUs:Long = -1L) {

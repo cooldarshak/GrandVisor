@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -108,12 +109,25 @@ private fun describe(channel: Channel): Pair<String, String?> = when (channel.ti
 /** Broadcast, data and driver feeds in a single D-pad navigable grid. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun FeedPickerSheet(app: AppState, picker: FeedPicker) {
+fun FeedPickerSheet(app: AppState, picker: FeedPicker, inlinePicker: Boolean = false) {
+    // Log only a newly mounted host. Selection, scroll, focus and redraws do
+    // not emit markers. A switch to a platform dialog is a distinct mount.
+    if (remember(picker, inlinePicker) { DiagnosticLogs.recording }) {
+        val context = LocalContext.current
+        DisposableEffect(picker, inlinePicker) {
+            val host = if (inlinePicker) "VIEWER_WINDOW" else "PLATFORM_DIALOG"
+            DiagnosticLogs.append(context, "A401_PICKER_HOST host=$host contentId=${picker.contentId} openedNs=${System.nanoTime()}")
+            onDispose { }
+        }
+    }
     val fontScale = LocalDensity.current.fontScale
     PlayerOptionsPanel(app::closePicker, watching = app.tiles.isNotEmpty() && !app.browsing,
-        preferredWidth = FeedPickerLayoutPolicy.panelWidthDp(fontScale).dp) {
+        preferredWidth = FeedPickerLayoutPolicy.panelWidthDp(fontScale).dp, inlinePicker = inlinePicker) {
         val firstAction = remember { androidx.compose.ui.focus.FocusRequester() }
-        LaunchedEffect(picker.contentId) { if (app.isTv) firstAction.requestFocus() }
+        if (!inlinePicker && (app.isTv ||
+                androidx.compose.ui.platform.LocalInputModeManager.current.inputMode == androidx.compose.ui.input.InputMode.Keyboard)) {
+            LaunchedEffect(picker.contentId) { firstAction.requestFocus() }
+        }
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -279,7 +293,9 @@ private fun PickCard(app: AppState, picker: FeedPicker, channel: Channel, modifi
                 if (dropping) stateDescription = "Will remove"
                 else if (playing) stateDescription = "Playing"
             }
-            .onFocusChanged { app.pickerFocusIntent(picker, channel, it.isFocused) }
+            .then(if (app.isTv) Modifier.onFocusChanged {
+                app.pickerFocusIntent(picker, channel, it.isFocused)
+            } else Modifier)
             .pressable(scaleTo = 1f, selection = true,
                 onPressIntent = { app.pickerPressIntent(picker, channel, it) }) { app.togglePick(channel) }
             .clip(shape)

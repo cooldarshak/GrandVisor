@@ -58,10 +58,13 @@ class A401EditEvidenceTest {
 
     private fun probe(on:Boolean)=JSONObject().put("pacingEnabled",on).put("pacedRenders",if(on) 3 else 0)
         .put("priorChannelIds",JSONArray(listOf(1033))).put("requestedChannelIds",JSONArray(listOf(1033,1016)))
-        .put("dwellMs",600).put("networkEpoch",3).put("networkEpochAfter",3)
+        .put("bufferBeforeMs",20000).put("dwellMs",600).put("networkEpoch",3).put("networkEpochAfter",3)
         .put("renditionHeights",JSONObject().put("channel-1033",1080).put("channel-1016",540))
         .put("thermalBefore",3).put("thermalAfter",3).put("activationEvidence","CACHED_VIDEO")
         .put("videoReadPath","CACHE").put("prerequisiteReadPath","CACHE")
+        .put("switchTiming",JSONObject().put("dropped",0).put("reads",JSONArray()
+            .put(JSONObject().put("role","VIDEO").put("completed",true).put("source","CACHE"))
+            .put(JSONObject().put("role","MASTER").put("completed",true).put("source","CACHE"))))
         .put("selectionPositionMs",50000).put("handlerToMovingLayoutSubmissionMs",if(on) 950 else 1000)
         .put("handlerToArmMs",310).put("armToCodecCallbackMs",500)
         .put("longestObservedEglGapWithinInteractionMs",66).put("audioUnderrunDelta",if(on) 2 else 0)
@@ -83,6 +86,21 @@ class A401EditEvidenceTest {
         assertEquals(2,group.getJSONObject("prerequisitePaths").getInt("CACHE"))
     }
 
+    @Test fun unmatchedPrimingCannotCountAsControlOrReplaceAnAlreadyValidPair() {
+        val on=probe(true).put("bufferBeforeMs",14581)
+        val off=probe(false).put("bufferBeforeMs",43380)
+        val repeat=probe(true).put("bufferBeforeMs",43378)
+        val arms=JSONArray(listOf(on,off,repeat))
+        val result=A401EditEvidence.pacingAttempts(arms)
+        assertEquals("MATCHED",result.getString("status"))
+        assertEquals(1,result.getInt("startIndex"))
+        assertEquals("UNMATCHED_BUFFER",result.getJSONObject("firstAttempt").getString("status"))
+        on.put("bufferBeforeMs",43379)
+        assertEquals(0,A401EditEvidence.pacingAttempts(arms).getInt("startIndex"))
+        off.getJSONObject("switchTiming").getJSONArray("reads").getJSONObject(0).put("source","JOINED")
+        assertEquals("UNMATCHED_READ_MIX",A401EditEvidence.pacingAttempts(arms).getString("status"))
+    }
+
     @Test fun treatmentOrderDoesNotChangeComparisonAndUnmatchedInputsHaveNoEffectEstimate() {
         val on=probe(true)
         val off=probe(false)
@@ -93,7 +111,7 @@ class A401EditEvidenceTest {
             assertEquals(2,deltas.getInt("audioUnderrunDelta"))
         }
         for(other in listOf(probe(true),probe(false).put("selectionPositionMs",50251),
-            probe(false).put("prerequisiteReadPath","UPSTREAM"),probe(false).put("pacedRenders",1),
+            probe(false).put("bufferBeforeMs",43380),probe(false).put("prerequisiteReadPath","UPSTREAM"),probe(false).put("pacedRenders",1),
             probe(false).put("allRequestedFramesVerified",false),probe(false).put("networkEpochAfter",4),
             probe(false).put("verdict","UNVERIFIED"),probe(false).put("renditionHeights",JSONObject()))) {
             assertFalse(A401EditEvidence.comparePacing(JSONArray().put(on).put(other)).has("enabledMinusDisabled"))

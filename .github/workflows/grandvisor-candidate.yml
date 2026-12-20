@@ -53,6 +53,9 @@ jobs:
           export GRANDVISOR_HEVC_FIXTURE_DIR="$GITHUB_WORKSPACE/tools/fixtures/a401"
           export GRANDVISOR_HEVC_TILE_FIXTURE_DIR="$GRANDVISOR_HEVC_FIXTURE_DIR"
           ./gradlew --no-daemon :app:testDebugUnitTest \
+            --tests '*ArchiveAheadFetchTest' --tests '*DiagnosticHistoryTest' --tests '*PickerWindowTest' --tests '*SceneBufferQueueEvidenceTest' \
+            --tests '*ArchiveSeekPairTest' --tests '*BoundedArchiveFragmentCacheTest' --tests '*ArchiveBufferPolicyTest' \
+            --tests '*SceneFenceDrainPolicyTest' --tests '*FeedPickerLayoutPolicyTest' --tests '*PlanA31PickerInputTest' \
             --tests '*ArchiveMetadataFlightsTest' --tests '*ArchiveSourceRetentionTest' --tests '*CodecOutputOwnershipTest' \
             --tests '*ArchiveMeasuredLoadControlMedia3Test' --tests '*A401*Test' --tests '*RemoteFocusTest' \
             --tests '*TowerAccessibilitySummaryTest' --tests '*TowerSampleVisualTest' \
@@ -70,6 +73,35 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "groups450And14SurviveRecordedBodySizesAndTierReduction",
+              "tierReductionKeepsBothRewindGroupsAndTheProgrammeThroughItsNextParent",
+              "pairSurvivesTransientFourthOutputEvenWithoutRecentDeliveryCallbacks",
+              "stalledRetirementAndChangedOwnerCannotLookClean",
+              "rapidCloseMayStillNeedBothUnfinishedOnboards",
+              "cachedVideoWaitingForParentsCannotEnterFullyCachedCohort",
+              "firstStagedFrameCannotResurrectMaskedIncumbents",
+              "terminalVideoReturnsOnlyOutstandingUnflushedLeasesOnceAfterClosingAdmission",
+              "failedDiscardDuplicateAcquisitionAndNonTerminalReleaseNeverRetryAnIndex",
+              "rawQueueCountsStaySeparateFromApplicationLeasesAndFollowTerminalWindow",
+              "stagedTextureSubmissionsDoNotQualifyAnUnpublishedSwitch",
+              "clearLatchYieldsOncePerFenceThenKeepsBoundedBackoff",
+              "onlyLocalTouchReplayCanShareTheViewerWindow",
+              "backdropClosesOnlyThePickerAndPanelPressesStayInside",
+              "intentStartsOncePerPressAndCancelsOnlyForAnAbortedGesture",
+              "lateHandoffMayProbeLocal455ButOnlyADualProofCanArmIt",
+              "build28ProgrammeProofRequiresUnexpiredExactGraphNetworkAndOwner",
+              "rapidSixToThreeKeepsBothRequestedOnboardsAndExactOwners",
+              "expansionRejectsNewSourcesAudioTransferAndForeignTokensAtomically",
+              "immediateUndoIsProtectedButCannotRenewOrWaitForRefill",
+              "retirementKeeps455Alongside454ThroughCameraPressureAndRewind",
+              "urgentNearEndRestorationAndRewindOnlyRequestExactSuccessor",
+              "programmeRetirementCanJoinTheNextReadWithoutOpeningAnother",
+              "build28WideEditsKeepEightLongCameraPlaylistsAndVerifiedProgrammeTracks",
+              "build28SupersededBatchKeepsOnlyIndependentValidatedLaneMetadata",
+              "build28AlreadyCachedFirstCameraPermitsNextPickWithoutInventingAStore",
+              "installedRevealRequiresSameAdvancingGraph",
+              "joinedReadOverlapCountsOnce",
+              "unmatchedPrimingCannotCountAsControlOrReplaceAnAlreadyValidPair",
               "eightFeedLocalManual1080UsesAuthorizedFittingRungWithoutFetchingImpossibleVariant",
               "wideEditRetainsExactMasterWithoutExtendingExpiryOrClaimingAHit",
               "onlyRungForIncumbentCanLoadDuringIncomingMasterWithoutRepeatingInit",

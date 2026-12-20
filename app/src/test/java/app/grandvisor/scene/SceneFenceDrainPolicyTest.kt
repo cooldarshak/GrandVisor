@@ -18,4 +18,16 @@ class SceneFenceDrainPolicyTest{
         policy.complete()
         assertTrue(policy.localMaySample())
     }
+
+    @Test fun clearLatchYieldsOncePerFenceThenKeepsBoundedBackoff() {
+        val policy = SceneFenceDrainPolicy()
+        repeat(2) {
+            listOf(0L,1L,1L,2L,2L,4L,4L).forEachIndexed { i, expected ->
+                assertEquals(expected,policy.onFencePending(110L+i,clearWorker=true))
+                assertFalse(policy.localMaySample())
+            }
+            assertEquals(110L,policy.complete())
+            assertTrue(policy.localMaySample())
+        }
+    }
 }

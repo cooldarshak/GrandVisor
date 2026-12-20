@@ -107,6 +107,13 @@ internal object PlanA401 {
     fun rapidEvidence(event:JSONObject, trace:JSONObject?, nextTap:Boolean) {
         val id=event.optLong("traceId",-1)
         val exact=trace?.takeIf { id>0 && it.optLong("id",-1)==id }
+        val timing=exact?.optJSONObject("switchTiming")
+        val intent=timing?.optJSONObject("atIntent")
+        event.put("requestedMissingFromAtlas",intent?.opt("requestedMissingFromAtlas"))
+            .put("incomingRelativeToUi",intent?.opt("incomingCount"))
+            .put("installedCount",intent?.opt("installedCount"))
+            .put("uiWindow",exact?.optJSONObject("uiWindow"))
+            .put("prerequisiteReadPath",A401EditEvidence.prerequisitePath(timing))
         val outcome=exact?.optString("outcome")
         val ms=exact?.optDouble("firstMovingRequestedAtlasEglMs") ?: Double.NaN
         val proven=exact?.optBoolean("hasMovingRequestedEglEdge")==true && ms.isFinite() && ms>=0
@@ -173,7 +180,7 @@ internal object PlanA401 {
         val intent=trace.optJSONObject("switchTiming")?.optJSONObject("atIntent")
         val incoming=intent?.optInt("incomingCount",-1) ?: -1
         val installed=intent?.optInt("incomingAlreadyInstalled",-1) ?: -1
-        val retained=incoming>0 && installed==incoming
+        val retained=incoming>0 && installed==incoming && intent?.optInt("requestedMissingFromAtlas",0)==0
         val timing=trace.optJSONObject("switchTiming")
         // A slot can be installed at input yet fail its authorization,
         // quality or geometry checks. Keep the strict deadline and record
@@ -188,7 +195,8 @@ internal object PlanA401 {
         val consumed=warm?.optString("scope")=="EXACT_PROMOTED_PICKER_RECEIPT" && warm.optInt("fragments")>0
         row.put("prerequisiteReadPath",A401EditEvidence.prerequisitePath(timing))
         row.put("videoReadPath",path).put("activationEvidence",when {
-            retained -> "INSTALLED"
+            reused -> "INSTALLED"
+            retained -> "INSTALL_NOT_VERIFIED"
             step.operation=="REMOVE" -> "REMOVAL"
             timing?.optBoolean("pickerFragmentBeforeApply")==true && consumed -> "PREPARED_FRAGMENT_USED"
             timing?.optBoolean("pickerFragmentBeforeApply")==true -> "PREPARED_USE_UNPROVEN"
@@ -262,7 +270,8 @@ internal object PlanA401 {
 
     // Internal observations are upper bounds or proxies. Keep absent evidence
     // separate from violations and never turn a codec callback into scanout.
-    fun audit(rows:JSONArray, planned:Int, actions:JSONArray, restored:Boolean, rapid:String, edits:JSONArray?):JSONObject {
+    fun audit(rows:JSONArray, planned:Int, actions:JSONArray, restored:Boolean, rapid:String, edits:JSONArray?,
+              supplemental:JSONObject?=null):JSONObject {
         val missed=JSONArray()
         val unknown=JSONArray()
         fun gate(name:String, value:Boolean?) {
@@ -274,6 +283,25 @@ internal object PlanA401 {
         }
         gate("coverage",planned>0 && rows.length()==planned)
         gate("restoration",restored)
+        if(supplemental!=null) {
+            val probe=supplemental.optJSONObject("installedProbe")
+            if(probe!=null || (0 until rows.length()).any { rows.optJSONObject(it)?.optInt("targetFeeds")==8 }) {
+                gate("installed.reveal",when(probe?.optString("status")) {
+                    "WITHIN_OBSERVED_LIMITS" -> true
+                    "MISSED","PLAYER_CHANGED","GENERATION_CHANGED","NO_ADVANCE","SLOTS_NO_LONGER_INSTALLED" -> false
+                    else -> null
+                })
+                for (edit in listOf("hide","reveal")) {
+                    limit(probe?.optJSONObject(edit) ?: JSONObject(),"handlerToFeedbackSubmissionMs",100,
+                        "installed.$edit.feedback")
+                }
+                val after=(0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
+                    .firstOrNull { it.optInt("targetFeeds")==8 && it.optJSONArray("priorChannelIds")?.length()==1 }
+                gate("retired.baseline",after?.opt("afterSingleRetirement") as? Boolean)
+            }
+            gate("pacing.pair",if(supplemental.optJSONObject("pacingComparison")?.optString("status")=="MATCHED")true else null)
+            gate("restore.watch",(0 until actions.length()).any { actions.optJSONObject(it)?.optString("action")=="A4_POST_RESTORE" })
+        }
         gate("rapid",when(rapid) { "SETTLED" -> true; "INCOMPLETE" -> false; else -> null })
         if (rapid=="SETTLED") {
             if (edits==null || edits.length()!=rapidRemovals.size+1) unknown.put("rapid.coverage")
@@ -309,7 +337,8 @@ internal object PlanA401 {
             gate("$index.allFeeds",row.opt("allRequestedFramesVerified") as? Boolean)
             limit(row,"handlerToFeedbackSubmissionMs",100,"$index.feedback")
             limit(row,"longestObservedEglGapWithinInteractionMs",100,"$index.eglGap")
-            if (row.optString("operation")=="REMOVE" || row.optString("activationEvidence")=="INSTALLED")
+            if (row.optString("operation")=="REMOVE" || row.optString("activationEvidence")=="INSTALLED" ||
+                row.optString("preparedAtActivation")=="ALREADY_INSTALLED")
                 limit(row,"handlerToMatchingLayoutMs",100,"$index.layout")
             if (row.optString("retirementCheck")=="SETTLE") {
                 settlements++
@@ -340,6 +369,17 @@ internal object PlanA401 {
                 continue
             }
             audio++
+            val buffer=action.optJSONObject("playerBuffering")
+            if(supplemental!=null || buffer!=null) {
+                gate("$name.rebuffer",when {
+                    buffer==null -> null
+                    buffer.optInt("events")>0 || buffer.optBoolean("terminal") -> false
+                    !buffer.optBoolean("complete") || !buffer.has("events") -> null
+                    else -> true
+                })
+                if(name=="A4_BURST_RETURN" || name=="A4_INSTALLED_RETURN")
+                    limit(action,"handlerToSingleObservationUpperBoundMs",650,"$name.singleObservation",true)
+            }
             gate("$name.audio",when(action.optJSONObject("programmeAudioContinuity")?.optString("result")) {
                 "NO_AUDIO_DISRUPTION_EVENT_OBSERVED" -> true
                 "AUDIO_DISRUPTION_EVENT_OBSERVED" -> false

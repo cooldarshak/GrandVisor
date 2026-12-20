@@ -57,7 +57,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -410,8 +409,7 @@ internal fun TimingTowerContents(
     proofScrollIdle: ((Boolean)->Unit)? = null,
     onDriver: (String) -> Unit,
 ) {
-    val context = LocalContext.current
-    val television = remember(context) { isTvDevice(context) }
+    val television = rememberControlTv()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // The table is 361dp wide, plus its 18dp side padding. Scale its layout with the panel
         // so S1/S2/S3 and the tyre column remain inside the visible window when it is narrowed.

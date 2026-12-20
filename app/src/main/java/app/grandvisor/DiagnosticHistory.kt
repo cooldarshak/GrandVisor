@@ -2,6 +2,7 @@ package app.grandvisor
 
 internal class DiagnosticHistory {
     private data class Burst(val waitKind:String, var repeats: Int = 0, var last: String = "")
+    private val nativeQueues = app.grandvisor.scene.SceneNativeQueueEvidence()
     private val queueTotals=java.util.concurrent.atomic.AtomicLongArray(3)
     fun bufferQueueTotals():LongArray=LongArray(3){queueTotals.get(it)}
     private val deadCodecMessages = java.util.concurrent.atomic.AtomicLong()
@@ -13,6 +14,7 @@ internal class DiagnosticHistory {
     private var latestFrameworkRateHint: String? = null
 
     fun accept(line: String): String? {
+        nativeQueues.observe(line)
         if ("android.media.MediaCodec\$EventHandler" in line && "sending message to a Handler on a dead thread" in line)
             deadCodecMessages.incrementAndGet()
         // Android 16/Compose prints this platform diagnostic at display cadence.
@@ -43,7 +45,12 @@ internal class DiagnosticHistory {
             else->"UNKNOWN"
         }
         queueTotals.incrementAndGet(when(kind){"NONBLOCKING_REFUSAL"->0;"TIMED_DEQUEUE"->1;else->2})
-        val surface = line.substring(tag, timeout)+"|"+kind
+        if (wait == 0L) nativeQueues.nonblockingPoll()
+        // Keep the observed producer/consumer pressure of each poll.
+        // Previously, unlike states were all attributed to the last sample.
+        val state = line.indexOf("dequeuedCount:", timeout)
+        val surface = line.substring(tag, timeout)+"|"+kind +
+            if (state >= 0 && valueAt != null && state < valueAt) line.substring(state,valueAt) else ""
         val burst = bursts[surface]
         if (burst == null) {
             if (bursts.size < 32) bursts[surface] = Burst(kind)
@@ -60,6 +67,7 @@ internal class DiagnosticHistory {
                 (if(it.waitKind=="UNKNOWN") "" else "kind=${it.waitKind} physicalPresentation=NOT_MEASURED ")+"last=${it.last}"
         }.toMutableList()
         bursts.clear()
+        nativeQueues.drain()?.let(summaries::add)
         if (repeatedFrameworkRateHints > 1) {
             summaries += "PLATFORM_FRAME_RATE_NAN repeats=${repeatedFrameworkRateHints - 1} " +
                 "last=${latestFrameworkRateHint.orEmpty()}"
@@ -86,6 +94,7 @@ internal class DiagnosticHistory {
     fun context(): List<String> = (listOfNotNull(replayStart) + milestones).distinct()
 
     fun clear() {
+        nativeQueues.clear()
         for(i in 0..2)queueTotals.set(i,0)
         bursts.clear()
         milestones.clear()

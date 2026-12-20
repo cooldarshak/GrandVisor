@@ -282,4 +282,28 @@ class SelectionPresentationTraceTest {
         timing.reset()
         assertTrue(timing.latestTextureSubmission()==null)
     }
+
+    @Test fun stagedTextureSubmissionsDoNotQualifyAnUnpublishedSwitch() {
+        val atlas = InstalledAtlasDescriptor(Any(),listOf("main"),128,64,128,64,
+            1,128,64,128,64,emptyList(),50.0,"new")
+        val scene = atlas.scene(128f,64f,listOf(VideoWindow(0,0,0f,0f,128f,64f,0f)))
+        val trace = SelectionPresentationTrace(1,42,100,setOf("main"),null)
+        trace.bindWindowIdentities(mapOf(0 to "main"))
+        fun frame(i:Long) = FrameIdentity(1,100+i*1_000_000L,i,100,"new")
+        for (i in listOf(1L,21L,21L,41L))
+            trace.stagedSwap(scene.sourceRevision,frame(i),frame(i).latchNs)
+        val before = trace.report("IN_PROGRESS")
+        assertEquals(0L,before.getLong("qualifiedEglFrames"))
+        val info = before.getJSONObject("stagedEgl")
+        assertEquals(3,info.getInt("uniqueFrames"))
+        assertEquals(20.0,info.getDouble("maxGapMs"),0.0)
+        assertTrue(info.isNull("firstToPublishedSwapMs"))
+        trace.presented(atlas,scene,frame(61),frame(61).latchNs,textureSwap=true)
+        assertFalse(trace.observedMovement())
+        trace.presented(atlas,scene,frame(81),frame(81).latchNs,textureSwap=true)
+        assertTrue(trace.observedMovement())
+        val after = trace.report("MOVING_REQUESTED_ATLAS")
+        assertEquals(61.0,after.getDouble("firstMovingRequestedAtlasEglMs"),0.0)
+        assertEquals(60.0,after.getJSONObject("stagedEgl").getDouble("firstToPublishedSwapMs"),0.0)
+    }
 }

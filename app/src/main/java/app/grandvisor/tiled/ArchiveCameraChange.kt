@@ -232,6 +232,22 @@ internal object ArchiveCameraChange {
             elapsedMs >= 0 && (clock.programmeBufferMs ?: 0L) / maxOf(1.0,clock.speed.toDouble()) >=
                 4_000.0 + elapsedMs
 
+    enum class ProofOverlap { NONE, REUSE_ONLY, FETCH }
+
+    // A return to the programme can finish its first proof just as the
+    // incumbent is receiving the following fragment. Capture that exact
+    // response before it leaves the flight registry. This is never permission
+    // to compete for a new network read, even when a producer disappears.
+    fun proofOverlap(clock: ArchiveStartupClock, elapsedMs: Long, competing: Int,
+                     onlySource: String?, programme: String): ProofOverlap = when {
+        !clock.upcomingCameraChange -> ProofOverlap.FETCH
+        !clock.advancing || !indexedCutsAllowed(clock.speed) || elapsedMs < 0L -> ProofOverlap.NONE
+        onlySource == programme && clock.incumbentLabels.size > 1 &&
+            programme in clock.incumbentLabels -> ProofOverlap.REUSE_ONLY
+        canWarmDuringProof(clock, elapsedMs, competing) -> ProofOverlap.FETCH
+        else -> ProofOverlap.NONE
+    }
+
     fun candidateWorkers(normal: Int, clock: ArchiveStartupClock?): Int {
         val buffer = clock?.programmeBufferMs ?: return normal
         if (!clock.upcomingCameraChange || buffer < 0) return normal
@@ -359,11 +375,18 @@ internal object ArchiveCameraChange {
         lastQueuedCutUs: (ArchiveVideoSplice.Spec<T>) -> Long? = { null },
         programmeReserveMs: () -> Long = { -1L },
         singleMissingReadMs: (Int) -> Long? = { null },
+        firstLocalCut: (suspend (Int) -> ArchiveVideoSplice.Spec<T>?)? = null,
         report: (String, Int, Long) -> Unit,
     ): ArchiveVideoSplice.Spec<T>? {
         current()
         var minimum = maxOf(initialGroup, discardedGroup?.plus(1) ?: 0)
-        var target = next(minimum) ?: return null
+        // The playing queue can identify a nearer group whose replacement
+        // bytes are already local but unindexed. This hint may start proof
+        // only. The result returned below always comes from a fresh next().
+        val local = firstLocalCut?.invoke(minimum)
+        if (firstLocalCut != null) current()
+        var target = local?.takeIf { it.adaptive && it.internalCut && it.group >= minimum }
+            ?: next(minimum) ?: return null
         if (discardedGroup != null && target.group <= discardedGroup) {
             report("BOUNDARY_MOVED",target.group,0L)
             return null

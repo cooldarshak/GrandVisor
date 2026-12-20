@@ -152,7 +152,7 @@ internal class SceneAsyncTextureLatch private constructor(
                             check(now - retrySince < 1_000_000_000L) { "GPU sampling fence did not complete" }
                             // A local redraw must not replace the sampled
                             // fence while this newer decoder image is waiting.
-                            retryPosted = worker.postDelayed(retry,drainPolicy.onFencePending(now))
+                            retryPosted = worker.postDelayed(retry,drainPolicy.onFencePending(now, clearWorker = !protected))
                             check(retryPosted)
                             return@worker null
                         }

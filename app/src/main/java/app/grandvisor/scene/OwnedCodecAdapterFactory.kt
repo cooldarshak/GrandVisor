@@ -26,6 +26,7 @@ internal class OwnedCodecAdapterFactory(
     private val fallback: MediaCodecAdapter.Factory,
     private val audio: Boolean,
     private val onNewCodec: () -> Unit = {},
+    private val directTerminal: () -> Boolean = { false },
 ) : MediaCodecAdapter.Factory {
     private companion object {
         val serial = AtomicLong()
@@ -100,8 +101,18 @@ internal class OwnedCodecAdapterFactory(
                 }, handler)
             }
 
+            // A failed flush or return can revoke an index without an
+            // acknowledgement. Do not issue any manual terminal returns
+            // from this generation if ownership has ever been uncertain.
+            private inline fun <T> outputCall(call: () -> T): T = try {
+                call()
+            } catch (failure: RuntimeException) {
+                ownership.invalidateOutput()
+                throw failure
+            }
+
             override fun dequeueOutputBufferIndex(bufferInfo: MediaCodec.BufferInfo): Int =
-                super.dequeueOutputBufferIndex(bufferInfo).also { ownership.acquired(it) }
+                outputCall { adapter.dequeueOutputBufferIndex(bufferInfo) }.also { ownership.acquired(it) }
 
             private fun mayReturn(index: Int): Boolean {
                 if (ownership.returnOnce(index)) return true
@@ -110,15 +121,15 @@ internal class OwnedCodecAdapterFactory(
             }
 
             override fun releaseOutputBuffer(index: Int, render: Boolean) {
-                if (mayReturn(index)) super.releaseOutputBuffer(index, render)
+                if (mayReturn(index)) outputCall { adapter.releaseOutputBuffer(index, render) }
             }
 
             override fun releaseOutputBuffer(index: Int, renderTimeStampNs: Long) {
-                if (mayReturn(index)) super.releaseOutputBuffer(index, renderTimeStampNs)
+                if (mayReturn(index)) outputCall { adapter.releaseOutputBuffer(index, renderTimeStampNs) }
             }
 
             override fun flush() {
-                super.flush()
+                outputCall { adapter.flush() }
                 ownership.flushed()
             }
 
@@ -126,17 +137,30 @@ internal class OwnedCodecAdapterFactory(
                 if (!ownership.beginRelease()) return
                 val outstanding = ownership.outstanding
                 var released = false
+                if (DiagnosticLogs.recording) Log.i("PitwallPlayback",
+                    "CODEC_OWNER_RELEASING generation=$generation role=$role surfaceId=$surfaceId " +
+                        "outstanding=$outstanding peakOutstanding=${ownership.peakOutstanding} outputFault=${ownership.outputFault}")
                 try {
-                    // Android reclaims outstanding client leases on release.
-                    // Never return a codec index again to silence a native
-                    // BufferQueue warning (a different ownership domain).
-                    super.release()
-                    released = true
+                    try {
+                        // A terminal replay cannot present the held output.
+                        // Relinquish the validated video lease before Android
+                        // migrates its queue. No surface switch, flush or wait.
+                        ownership.discardTerminalOutputs(!audio && surfaceId != -1 && directTerminal()) { index ->
+                            adapter.releaseOutputBuffer(index, false)
+                        }
+                    } catch (failure: RuntimeException) {
+                        Log.w("PitwallPlayback", "CODEC_OWNER_DISCARD_FAILED generation=$generation " +
+                            "role=$role type=${failure.javaClass.simpleName}")
+                    } finally {
+                        super.release()
+                        released = true
+                    }
                 } finally {
                     drain()
                     if (DiagnosticLogs.recording || ownership.violations != 0 || !released) Log.i("PitwallPlayback",
                         "CODEC_OWNER_RETIRED generation=$generation role=$role surfaceId=$surfaceId " +
-                            "flushes=${ownership.flushes} reclaimedByCodec=$outstanding quitDeferred=${callback.quitDeferred} " +
+                            "flushes=${ownership.flushes} reclaimedByCodec=${ownership.outstanding} " +
+                            "discardedAtRelease=${outstanding - ownership.outstanding} quitDeferred=${callback.quitDeferred} " +
                             "leaseViolations=${ownership.violations} released=$released nativeSlots=UNOBSERVED")
                 }
             }

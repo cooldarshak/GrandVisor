@@ -12,6 +12,12 @@ internal class CodecOutputOwnership {
     private val indexes = BitSet()
     val acceptsCallbacks get() = !retired.get()
     val outstanding get() = indexes.cardinality()
+    var peakOutstanding = 0
+        private set
+    private var drained = false
+    var outputFault = false
+        private set
+    fun invalidateOutput() { outputFault = true }
     var flushes = 0
         private set
     var violations = 0
@@ -20,7 +26,10 @@ internal class CodecOutputOwnership {
     fun acquired(index: Int) {
         if (index < 0) return // INFO_TRY_AGAIN_LATER and format notifications
         if (!acceptsCallbacks || indexes[index]) violations++
-        if (acceptsCallbacks) indexes.set(index)
+        if (acceptsCallbacks) {
+            indexes.set(index)
+            if (indexes.cardinality() > peakOutstanding) peakOutstanding = indexes.cardinality()
+        }
     }
 
     fun returnOnce(index: Int): Boolean {
@@ -38,6 +47,27 @@ internal class CodecOutputOwnership {
     }
 
     fun beginRelease() = retired.compareAndSet(false, true)
+
+    /**
+     * Terminal playback on the renderer thread only. Once callbacks are
+     * fenced, discard only outputs actually dequeued from this adapter.
+     * Never infer ownership from native slot numbers. A failed or ambiguous
+     * return is left to MediaCodec.release(), never retried individually.
+     */
+    fun discardTerminalOutputs(terminalVideo: Boolean, discard: (Int) -> Unit): Int {
+        if (acceptsCallbacks || drained) return 0
+        drained = true
+        if (!terminalVideo || outputFault || violations != 0) return 0
+        var returned = 0
+        var index = indexes.nextSetBit(0)
+        while (index >= 0) {
+            discard(index)
+            indexes.clear(index)
+            returned++
+            index = indexes.nextSetBit(0)
+        }
+        return returned
+    }
 }
 
 /**

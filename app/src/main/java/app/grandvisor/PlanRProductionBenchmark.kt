@@ -1516,12 +1516,19 @@ internal object PlanRProductionBenchmark {
             val beforeProgressive=diagnosticRun?.snapshot()
             val beforeOwner=app.benchmarkPlaybackOwner
             val beforeProgramme=app.captionSourceFeed
+            val observedPlayer=if(a401)beforeOwner?.playerOrNull else null
             val removal = if (a401 && name.startsWith("A4_TILE_")) app.captureClearRemoval() else null
             val traceCookie=++actionTraceCookie
             val traceName="PitwallPlanS:$name"
             android.os.Trace.beginAsyncSection(traceName,traceCookie)
             var outcome="READY"
             var readinessVerdict="PASS"
+            val continuity=observedPlayer?.let { player ->
+                A401Continuity().also {
+                    it.onPlaybackStateChanged(player.playbackState)
+                    player.addListener(it)
+                }
+            }
             try{body(); explicitActionFailure?.let { outcome=it; readinessVerdict="FAIL" }}catch(error:Exception){
                 outcome=when(error){
                     is PlanA25CampaignDeadline->PlanA25CampaignDisposition.INTERRUPTED_BUDGET
@@ -1533,6 +1540,7 @@ internal object PlanRProductionBenchmark {
             }finally{
                 android.os.Trace.endAsyncSection(traceName,traceCookie)
                 val end = SystemClock.elapsedRealtime()
+                if(continuity!=null)observedPlayer?.removeListener(continuity)
                 val after = app.planRObservationFields()
                 val resumeDispatch = scenarioResumeDispatchMs
                 val seekTarget = scenarioSeekTargetMs
@@ -1566,6 +1574,8 @@ internal object PlanRProductionBenchmark {
                         .put("uidRxDelta",if(rx>=0 && endRx>=rx) endRx-rx else JSONObject.NULL)
                         .put("phase",when {
                             name.startsWith("PACING_") -> "PACING"
+                            name.startsWith("A4_INSTALLED_") || name=="A4_RESTORED_EIGHT_HOLD" -> "INSTALLED"
+                            name=="A4_POST_RESTORE" -> "RESTORE"
                             name.startsWith("RESTORE_") || name.startsWith("A4_RECOVER_") -> "RESTORE"
                             scenarioSeekTargetMs!=null -> "SEEK"
                             name.startsWith("A4_BURST") -> "RAPID"
@@ -1574,6 +1584,8 @@ internal object PlanRProductionBenchmark {
                 }
                 actions.put(JSONObject().put("action",name).put("result",outcome)
                     .put("resources",resourceWindow)
+                    .put("playerBuffering",continuity?.result(observedPlayer===app.benchmarkPlaybackOwner?.playerOrNull,
+                        end,seekTarget!=null))
                     .put("actionId","$run:$traceCookie")
                     .put("videoBefore",before.optString("videoProtection","UNKNOWN"))
                     .put("videoAfter",after.optString("videoProtection","UNKNOWN"))
@@ -2215,7 +2227,7 @@ internal object PlanRProductionBenchmark {
                 }
             }
             if(a401){
-                val gates=PlanA401.audit(switches,plannedSwitches,actions,restored,report.optString("rapidCameraStatus"),report.optJSONArray("rapidCameraEdits"))
+                val gates=PlanA401.audit(switches,plannedSwitches,actions,restored,report.optString("rapidCameraStatus"),report.optJSONArray("rapidCameraEdits"),report)
                 report.put("switchAudit",gates)
                 val summary=PlanA401.summary(switches,plannedSwitches)+" · checks "+gates.getString("status")
                 report.put("switches",switches).put("plannedSwitches",plannedSwitches)
@@ -2630,6 +2642,7 @@ internal object PlanRProductionBenchmark {
                 val revision=app.playbackActionErrorRevision
                 val tileRemoval=index<ladder.size && step.operation=="REMOVE"
                 val name="A4_${if(tileRemoval) "TILE" else step.operation}_$index"
+                val retireBeforeEight=chosen.size==1 && steps.getOrNull(index+1)?.slots?.size==8
                 val programmeAtInput=app.captionSourceFeed
                 val paced=CameraPacing.pacedRenders
                 val position=app.castFramePositionMs
@@ -2672,7 +2685,7 @@ internal object PlanRProductionBenchmark {
                         pickerAction=PlanVPickerComparison.Input(step.dwellMs,step.dwellMs>0)
                         // Include final retirement in the audio and resource window.
                         // Layout/motion clocks still come from the original handler.
-                        if (index==steps.lastIndex && chosen.size==1) {
+                        if ((index==steps.lastIndex || retireBeforeEight) && chosen.size==1) {
                             val problem=selectOutcome(chosen,name) {
                                 await("Final single feed did not settle") {
                                     if(app.playbackActionErrorRevision!=revision)throw StageTimeout("Final camera retirement failed")
@@ -2723,6 +2736,12 @@ internal object PlanRProductionBenchmark {
                     A401EditEvidence.followRetirement(switches.optJSONObject(switches.length()-1),row,
                         previousOwner!=null && previousOwner===owner,previousOwner?.lastSingleVideoRetirementNs ?: 0L)
                     previousOwner=owner
+                    if(chosen.size==8 && before.size==1) {
+                        val prior=switches.optJSONObject(switches.length()-1)
+                        val installed=row.optJSONObject("switchTiming")?.optJSONObject("atIntent")
+                        row.put("afterSingleRetirement",prior?.optBoolean("singleSourceObserved")==true &&
+                            installed?.optInt("installedCount")==1 && installed.optInt("incomingAlreadyInstalled")==0)
+                    }
                     if(chosen.size==1 && row.has("handlerNs")){
                         val single=ready && observeSingle()
                         // Trace collection can wait four seconds after retirement.
@@ -2736,7 +2755,7 @@ internal object PlanRProductionBenchmark {
                         row.put("handlerToSingleVideoRetirementMs", retirementNs?.let { (it-intentNs)/1e6 } ?: JSONObject.NULL)
                             .put("videoRetirementFailed",finalOwner?.singleVideoRetirementFailed ?: JSONObject.NULL)
                             .put("singleDecoderCount",finalOwner?.activeVideoDecoderCount ?: JSONObject.NULL)
-                        row.put("retirementCheck",if(index==steps.lastIndex || tileRemoval && step.dwellMs==0L)
+                        row.put("retirementCheck",if(index==steps.lastIndex || retireBeforeEight || tileRemoval && step.dwellMs==0L)
                             "SETTLE" else "INTERMEDIATE")
                             .put("retirementOutcome",when {
                                 single -> "SINGLE_OBSERVED"
@@ -2790,7 +2809,119 @@ internal object PlanRProductionBenchmark {
             val currentMs=app.benchmarkPlaybackOwner?.playerOrNull?.currentPosition
             if (currentMs != null && currentMs >= 10_000L && app.a401SingleReady())
                 seek(currentMs-10_000L,"A4_BACKWARD_SEEK")
+            if(capacity>=8)runInstalledProbe(channels.take(8))
             compareCameraPacing(channels.take(2),if(capture!=null)PlanA401.REPLAY_MS-2_000L else anchor)
+        }
+
+        private suspend fun observeRestoredPlayback(name:String) {
+            val revision=app.playbackActionErrorRevision
+            val owner=app.benchmarkPlaybackOwner
+            val frames=owner?.renderedVideoFrames ?: -1
+            val position=app.castFramePositionMs
+            action(name) {
+                val until=SystemClock.elapsedRealtime()+2_000L
+                do {
+                    guard()
+                    if(owner==null || app.benchmarkPlaybackOwner!==owner || app.observedActiveVideoDecoders!=1 ||
+                        revision!=app.playbackActionErrorRevision)throw StageTimeout("Restored playback owner changed")
+                    delay(50L)
+                } while(SystemClock.elapsedRealtime()<until)
+                if(!app.planRScenarioPlaybackReady(expected.size) || app.castFramePositionMs<=position ||
+                    frames<0 || (owner?.renderedVideoFrames ?: -1)<=frames)
+                    throw StageTimeout("Restored playback did not keep advancing")
+            }
+        }
+
+        /** Supplemental, separate from every scored activation. Do not call
+         * selectOutcome for the hide: it waits for preparation to stop and can
+         * race the retirement it is meant to observe. Use the same picker API
+         * as the ladder and require actual advancing motion on each side. */
+        private suspend fun runInstalledProbe(eight:List<Channel>) {
+            val reportRow=JSONObject().put("status","INCOMPLETE")
+                .put("statusScope","INSTALLED_EGL_MOTION_AND_LAYOUT_FEEDBACK_AUDITED_SEPARATELY")
+            report.put("installedProbe",reportRow)
+            if(SystemClock.elapsedRealtime()-run>=210_000L ||
+                app.durationMs-app.castFramePositionMs<45_000L || !app.a401SingleReady()) {
+                reportRow.put("status","INSUFFICIENT_RUNWAY_OR_BASELINE")
+                return
+            }
+            pickerAction=PlanVPickerComparison.Input(0,false)
+            try { select(eight,"A4_INSTALLED_SETUP") } finally { pickerAction=null }
+            val one=eight.take(1)
+            val originalOwner=app.benchmarkPlaybackOwner
+            val baseline=app.latestSelectionId
+            val revision=app.playbackActionErrorRevision
+            val initialLabels=app.tiles.associate { it.channel to it.feed.sourceStream.profileLabel }
+            suspend fun request(target:List<Channel>):Long {
+                guard()
+                val previous=app.latestSelectionId
+                alternateSelection=target.toSet()
+                if(!app.planVScenarioPickerSelect(checkNotNull(contentId),target,0,false) ||
+                    app.latestSelectionId<=previous)throw StageTimeout("Installed probe picker refused")
+                return app.latestSelectionId
+            }
+            suspend fun advancing(id:Long) {
+                val deadline=SystemClock.elapsedRealtime()+15_000L
+                while(true) {
+                    guard()
+                    if(revision!=app.playbackActionErrorRevision || app.latestSelectionId!=id)
+                        throw StageTimeout("Installed probe selection interrupted")
+                    if(app.observedSelectionMotion(id) && app.tiles.map { it.channel }.toSet()==alternateSelection) {
+                        expected=checkNotNull(alternateSelection)
+                        alternateSelection=null
+                        return
+                    }
+                    if(SystemClock.elapsedRealtime()>=deadline)throw StageTimeout("Installed probe motion unverified")
+                    delay(8L)
+                }
+            }
+            action("A4_INSTALLED_HIDE_REVEAL") {
+                val hideId=request(one)
+                advancing(hideId)
+                val revealId=request(eight)
+                // Retrieve the finalized hide trace after issuing the next
+                // Apply. No JSON snapshot, timer or preparation fence between.
+                val hidden=PlanA401.measure(PlanA401.Step("REMOVE",listOf(0)),baseline,
+                    app.completedSelection(hideId),setOfNotNull(initialLabels[one.first()]),true,priorFeeds=8)
+                reportRow.put("hide",hidden)
+                advancing(revealId)
+                // Let delayed frame-commit and PCM receipts arrive after the
+                // measured motion. No input or motion timestamp is shifted.
+                delay(150)
+                guard()
+                val revealed=PlanA401.measure(PlanA401.Step("ADD",(0..7).toList()),hideId,
+                    app.planVLatestSelectionTrace(),initialLabels.values.toSet(),true,priorFeeds=1)
+                reportRow.put("reveal",revealed)
+                if(hidden.has("handlerNs") && revealed.has("handlerNs"))
+                    reportRow.put("betweenHandlersMs",(revealed.getLong("handlerNs")-hidden.getLong("handlerNs"))/1e6)
+                val same=originalOwner!=null && originalOwner===app.benchmarkPlaybackOwner
+                reportRow.put("samePlayer",same)
+                    .put("status",if(same) A401InstalledProbe.classify(hidden,revealed) else "PLAYER_CHANGED")
+            }
+            observeRestoredPlayback("A4_RESTORED_EIGHT_HOLD")
+            retireSingle(one,"A4_INSTALLED_RETURN")
+        }
+
+        private suspend fun retireSingle(one:List<Channel>,name:String) {
+            val revision=app.playbackActionErrorRevision
+            val previous=app.latestSelectionId
+            var singleNs=0L
+            pickerAction=PlanVPickerComparison.Input(0,false)
+            try {
+                val problem=selectOutcome(one,name) {
+                    await("Return to single did not retire") {
+                        if(revision!=app.playbackActionErrorRevision)throw StageTimeout("Camera retirement failed")
+                        app.a401SingleReady()
+                    }
+                    singleNs=System.nanoTime()
+                }
+                if(problem!=null)throw StageTimeout(problem)
+                val handler=app.planVLatestSelectionTrace()?.takeIf { it.optLong("id")>previous }
+                    ?.optJSONObject("input")?.optLong("handlerNs") ?: 0L
+                if(handler in 1..singleNs)actions.optJSONObject(actions.length()-1)
+                    ?.takeIf { it.optString("action")==name }
+                    ?.put("handlerToSingleObservationUpperBoundMs",(singleNs-handler)/1e6)
+            } finally { pickerAction=null }
         }
 
         /** Within-run, supplemental pair. Repeat an ordinary picker edit on
@@ -2798,7 +2929,8 @@ internal object PlanRProductionBenchmark {
          * into the original timing score, or change the user's settings. */
         private suspend fun compareCameraPacing(pair:List<Channel>,target:Long) {
             val probes=JSONArray()
-            report.put("pacingEdits",probes)
+            val warmUp=JSONArray()
+            report.put("pacingEdits",probes).put("pacingWarmUpEdits",warmUp)
             if (SystemClock.elapsedRealtime()-run>=240_000L || app.durationMs-target<30_000L ||
                 !app.a401SingleReady() || originalChannels!=pair.take(1)) {
                 report.put("pacingComparison",JSONObject().put("status","INSUFFICIENT_RUNWAY_OR_BASELINE"))
@@ -2808,9 +2940,15 @@ internal object PlanRProductionBenchmark {
             val step=PlanA401.Step("ADD",listOf(0,1),600)
             val first=run%2L==0L
             try {
-                for(enabled in listOf(first,!first)) {
+                // The first seek primes the second on this route. Prime once
+                // outside the pair. At most one repeat of the first treatment
+                // may match the second arm. Keep every attempt in the export.
+                for((index,enabled) in listOf(false,first,!first,first).withIndex()) {
                     guard()
-                    val name=if(enabled)"PACING_ON" else "PACING_OFF"
+                    if(SystemClock.elapsedRealtime()-run>=260_000L)break
+                    if(index==3 && A401EditEvidence.comparePacing(probes).optString("status")=="MATCHED")break
+                    val name=if(index==0)"PACING_WARMUP" else
+                        (if(enabled)"PACING_ON" else "PACING_OFF")+(if(index==3)"_REPEAT" else "")
                     seek(target,name+"_POSITION")
                     await("Pacing replay did not reach the paired input",15_000L) {
                         app.a401SingleReady() && app.castFramePositionMs>=target+2_000L
@@ -2826,7 +2964,7 @@ internal object PlanRProductionBenchmark {
                         .put("requestedChannelIds",JSONArray(pair.map { it.channelId }))
                         .put("networkEpoch",network.generation.takeIf { network.known })
                         .put("bufferBeforeMs",app.benchmarkPlaybackOwner?.playerOrNull?.totalBufferedDuration)
-                    probes.put(row)
+                    if(index==0)warmUp.put(row) else probes.put(row)
                     var ready=false
                     try {
                         pickerAction=PlanVPickerComparison.Input(step.dwellMs,true)
@@ -2851,17 +2989,14 @@ internal object PlanRProductionBenchmark {
                                 labels.forEach { heights.put(it,app.actualSourceRendition(it)?.second ?: JSONObject.NULL) }
                             })
                         val action=actions.optJSONObject(actions.length()-1)?.takeIf { it.optString("action")==name }
+                        row.put("playerBuffering",action?.optJSONObject("playerBuffering"))
                         if(owner!=null && owner===app.captionSourceFeed)owner.a401AudioEvents.attach(row,action)
                     }
-                    pickerAction=PlanVPickerComparison.Input(0,false)
-                    try {
-                        select(originalChannels,name+"_RESET")
-                        await("Pacing baseline did not settle") { app.a401SingleReady() }
-                    } finally { pickerAction=null }
+                    retireSingle(originalChannels,name+"_RESET")
                 }
             } finally {
                 CameraPacing.enabled=original
-                report.put("pacingComparison",A401EditEvidence.comparePacing(probes))
+                report.put("pacingComparison",A401EditEvidence.pacingAttempts(probes))
             }
         }
 
@@ -2934,8 +3069,10 @@ internal object PlanRProductionBenchmark {
                     throw StageTimeout("Rapid camera selection changed before matched motion")
                 event.put("settledMs",SystemClock.elapsedRealtime()-tap)
             }
-            picker(six.take(1),"A4_BURST_RETURN")
-            await("Rapid return did not retire"){app.a401SingleReady()}
+            // Include the entire hidden-source retirement in the audio, PCM,
+            // rebuffer and resource window. Build 28 stopped the clock at 15ms
+            // even though the hidden sources kept running for another 13.3s.
+            retireSingle(six.take(1),"A4_BURST_RETURN")
             report.put("rapidCameraStatus","SETTLED")
         }
 
@@ -3108,6 +3245,7 @@ internal object PlanRProductionBenchmark {
                 visuals(originalVisual,"RESTORE_ORIGINAL_VISUALS")
                 seek(originalPosition.coerceIn(0L,app.durationMs-1L),"RESTORE_ORIGINAL_POSITION")
                 restored=expected==originalChannels.toSet()&&visual==originalVisual
+                if(a401 && restored)observeRestoredPlayback("A4_POST_RESTORE")
                 if(automatic){
                     guard()
                     originalA2Flags.apply(app)

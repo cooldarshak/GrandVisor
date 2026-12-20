@@ -41,7 +41,9 @@ import kotlin.math.roundToInt
 
 /** Records where a control is on screen, so the help overlay can label it in place. */
 fun Modifier.helpAnchor(app: AppState, key: String): Modifier =
-    onGloballyPositioned { app.helpAnchors[key] = it.boundsInRoot() }
+    if (!app.helpOpen) this else onGloballyPositioned {
+        app.helpAnchors[key] = it.boundsInRoot()
+    }
 
 private val labelShadow = Shadow(Color.Black, blurRadius = 8f)
 

@@ -882,13 +882,17 @@ internal fun ViewerLayers(
             // The last hinge seen, so the panel still knows its place while it leaves.
             var lastHinge by remember { mutableStateOf(app.hinge) }
             app.hinge?.let { lastHinge = it }
-            val swap = tween<Float>(screenMotionMs, easing = EaseOut)
-            val slide = tween<IntOffset>(screenMotionMs, easing = EaseOut)
+            val swap = remember(screenMotionMs) { tween<Float>(screenMotionMs, easing = EaseOut) }
+            val slide = remember(screenMotionMs) { tween<IntOffset>(screenMotionMs, easing = EaseOut) }
+            val showMap = remember(swap) { fadeIn(swap) }
+            val hideMap = remember(swap) { fadeOut(swap) }
+            val showLaptop = remember(swap) { showMap + slideInVertically(slide) { it / 2 } }
+            val hideLaptop = remember(swap) { hideMap + slideOutVertically(slide) { it / 2 } }
             AnimatedVisibility(
                 laptop,
                 Modifier.zIndex(1e9f),
-                enter = fadeIn(swap) + slideInVertically(slide) { it / 2 },
-                exit = fadeOut(swap) + slideOutVertically(slide) { it / 2 },
+                enter = showLaptop,
+                exit = hideLaptop,
             ) {
                 if(transition.isRunning)BakedUnknownLayer()
                 val top = lastHinge?.second ?: height
@@ -973,7 +977,7 @@ internal fun ViewerLayers(
             }
             // Above every tile (their z grows by one per touch), below the controls.
             app.timing?.let { timing ->
-                AnimatedVisibility(!laptop && combinedGeometry==null, Modifier.fillMaxSize().zIndex(1e9f), enter = fadeIn(swap), exit = fadeOut(swap)) {
+                AnimatedVisibility(!laptop && combinedGeometry==null, Modifier.fillMaxSize().zIndex(1e9f), enter = showMap, exit = hideMap) {
                     if(transition.isRunning)BakedUnknownLayer()
                     if(combinedGeometry==null)when (app.mapMode) {
                         MapMode.TRACK -> Box(Modifier.fillMaxSize()) { MapPanelView(app, timing) }
@@ -1101,6 +1105,8 @@ private fun androidx.compose.foundation.layout.BoxScope.ViewerChrome(
     val railFocus = remember { FocusRequester() }
     val audioFocus = remember { FocusRequester() }
     val fade = remember(chromeMotionMs) { tween<Float>(chromeMotionMs, easing = EaseOut) }
+    val showChrome = remember(fade) { fadeIn(fade) }
+    val hideChrome = remember(fade) { fadeOut(fade) }
     val topBand = with(density) { 64.dp.toPx() }
     val bottomBand = with(density) { 150.dp.toPx() }
     val top = remember(cutouts, width, topBand) { clearOf(cutouts, width, 0f, topBand) }
@@ -1110,18 +1116,18 @@ private fun androidx.compose.foundation.layout.BoxScope.ViewerChrome(
     AnimatedVisibility(
         app.chromeVisible && !controllerOnly,
         Modifier.zIndex(CHROME_Z).align(Alignment.TopCenter),
-        enter = fadeIn(fade), exit = fadeOut(fade),
+        enter = showChrome, exit = hideChrome,
     ) { TopChrome(app, top) }
     AnimatedVisibility(
         app.chromeVisible && !controllerOnly,
         Modifier.zIndex(CHROME_Z).align(Alignment.CenterEnd),
-        enter = fadeIn(fade), exit = fadeOut(fade),
+        enter = showChrome, exit = hideChrome,
     ) { PlayerRail(app, entryFocus = railFocus, returnFocus = audioFocus.takeUnless { app.arranging }) }
     // The playback controls step aside while arranging, so the bottom feeds can be seen.
     AnimatedVisibility(
         app.chromeVisible && !app.arranging && !controllerOnly,
         Modifier.zIndex(CHROME_Z).align(Alignment.BottomCenter),
-        enter = fadeIn(fade), exit = fadeOut(fade),
+        enter = showChrome, exit = hideChrome,
     ) { BottomChrome(app, bottom, railFocus, audioFocus) }
 }
 
@@ -1156,7 +1162,7 @@ internal fun BakedPresentationCanvas(app: AppState, window: android.view.Window,
  * so a touch anywhere else in the map's box reaches the feed underneath.
  */
 private fun Modifier.mapGestures(app: AppState, density: androidx.compose.ui.unit.Density): Modifier {
-    val timing = app.timing
+    if (app.mapLocked) return this
     // The map's window: the regular one in Track or Pit style, or laptop mode's own.
     val circle = !app.laptopActive && app.mapMode == MapMode.PIT
     val window = app.laptopActive || app.mapMode.inWindow
@@ -1168,7 +1174,8 @@ private fun Modifier.mapGestures(app: AppState, density: androidx.compose.ui.uni
         shouldShowMapControls(app.isTv || app.layoutMode == LayoutMode.TV, app.arranging,
             app.combinedOverlaysFloating, app.combinedOverlaysDocked && !app.trackLogoAnchored) &&
         (!app.combinedOverlaysDocked || app.trackLogoAnchored || app.layoutMode == LayoutMode.TV)
-    if (app.mapLocked || !window || timing == null || (!lineGestures && !trackHandles)) return this
+    if (!window || (!lineGestures && !trackHandles)) return this
+    val timing = app.timing ?: return this
     // Keyed on circuit, not the changing live timing snapshot or panel dimensions.
     return pointerInput(timing.circuitKey, timing.outline.size, lineGestures, trackHandles, app.mapLocked, app.laptopActive, circle) {
         val reach = with(density) { 22.dp.toPx() }

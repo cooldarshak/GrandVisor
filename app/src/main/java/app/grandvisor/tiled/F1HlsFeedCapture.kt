@@ -97,6 +97,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         // Local to this exact init object; never persisted across authorization
         // or an EXT-X-MAP replacement. A new media fragment must re-prove it.
         var verifiedInband:CmafBoxInspector.Report?=null
+        var publishedForEdit = false
+        var cacheHit = false
     }
     private fun exactRecoveredConfiguration(a:CmafBoxInspector.Report,b:CmafBoxInspector.Report):Boolean{
         val left=a.tracks.singleOrNull{it.handler=="vide"}?:return false
@@ -114,6 +116,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     private data class PendingPlaylist(val playlist:HlsPlaylist,val expires:Long,val raw:ByteArray,val rawScope:Any?,
                                        val snapshot:Boolean=false,val sourceSize:Int=raw.size)
     private val pendingFiniteMetadata=LinkedHashMap<FiniteArchiveMetadataReuse.PlaylistKey,PendingPlaylist>()
+    private var editingReplay = false
     @Volatile private var preparedProgrammePlaylists: PreparedArchivePlaylistStore? = null
     private fun publishFiniteMetadata(warmup: Boolean = false, selection: List<Offer> = emptyList()): Boolean {
         val reuse=finiteReuse?:return false
@@ -142,7 +145,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             pendingFiniteMetadata.clear()
         }
         initializations.values.forEach{init->
-            if(init.reuseExpiresMs > 0L && (!reuse.snapshotsEnabled() && !reuse.pickerSnapshotsEnabled() || init.reuseNetworkScope != null && init.reuseNetworkScope == metadataScope()) &&
+            if(!init.publishedForEdit && init.reuseExpiresMs > 0L && (!reuse.snapshotsEnabled() && !reuse.pickerSnapshotsEnabled() || init.reuseNetworkScope != null && init.reuseNetworkScope == metadataScope()) &&
                 init.report.tracks.isNotEmpty() && init.report.tracks.none{it.encrypted} &&
                 reuse.rememberInitUntil(FiniteArchiveMetadataReuse.InitKey(init.uri.toString(),init.offset,init.length),
                     init.bytes,init.reuseExpiresMs,warmup,init.reuseNetworkScope)) stored = true
@@ -198,6 +201,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             private set
         private val metadata = kotlinx.coroutines.CompletableDeferred<Boolean>()
         val published get() = metadata.isCompleted && stored
+        @Volatile var reusedPrerequisites = false
+            internal set
         @Volatile private var stored = false
         fun matched() { offerMatched = true }
         fun published(value: Boolean) { stored = value; metadata.complete(value) }
@@ -239,6 +244,12 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         if (!admitted() || init.report.tracks.none { it.handler == "vide" && it.hevcConfiguration != null } ||
             init.report.tracks.any { it.encrypted }) return@withContext false
         val stored = publishFiniteMetadata(warmup = true)
+        if (progress != null && !stored && init.cacheHit && offer.master != null) {
+            val network = metadataScope()
+            progress.reusedPrerequisites = network != null &&
+                finiteReuse.prerequisitesResident(offer.master,playlist,FiniteArchiveMetadataReuse.InitKey(
+                    init.uri.toString(),init.offset,init.length),network)
+        }
         progress?.published(stored)
         // Media freshness is independent of playlist and init freshness. The
         // foreground still reloads expired metadata and must reconstruct the
@@ -358,6 +369,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         try { return withContext(Dispatchers.IO) {
             require(feeds.size in 1..app.grandvisor.AppState.MAX_SINGLE_DECODER_FEEDS && feeds.map { it.label }.distinct().size == feeds.size)
             val prepareStartedMs = android.os.SystemClock.elapsedRealtime()
+            editingReplay = incumbentLabels.isNotEmpty() && finiteReuse?.snapshotsEnabled() == true
+            if (editingReplay && feeds.size >= 4)
+                finiteReuse?.prioritizeMasters(feeds.mapTo(mutableSetOf()) { it.manifestUrl },metadataScope())
             val competing = app.grandvisor.MediaOriginRecovery.programmeReads.get() +
                 app.grandvisor.MediaOriginRecovery.preparationReads.get()
             val workerLimit=ArchiveNetworkParallelism.measured(productionContext,feeds.size)
@@ -483,6 +497,11 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 var stable = false
                 if (separate != null) {
                     val mandatory = commentary != null && offer.feed.label == clockLabel
+                    val proof = offer.master?.let {
+                        ArchiveProgrammeProofs.Request(separate.toString(), it, playlists[index], clockPlaylist,
+                            if (mandatory) ArchiveProgrammeProofs.Kind.REQUIRED_AUDIO else ArchiveProgrammeProofs.Kind.AUDIO)
+                    }
+                    if (proof != null && programmeVerified(proof)) return separate
                     val audioPlaylist = try {
                         runInterruptible { parse(separate, offer.master) } as? HlsMediaPlaylist
                             ?: throw PermanentCaptureException("Archive audio rendition is not a media playlist")
@@ -514,6 +533,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                 audioPlaylist.startTimeUs.takeIf { audioPlaylist.hasProgramDateTime },
                                 clockPlaylist.startTimeUs.takeIf { clockPlaylist.hasProgramDateTime },
                                 audioPlaylist.durationUs, clockPlaylist.durationUs)
+                        if (stable && proof != null) rememberProgramme(proof,audioPlaylist)
                     }
                 }
                 return separate.takeIf { stable }
@@ -611,8 +631,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         "probeMs=${probeReadyMs - probeStartedMs} totalMs=${preparedMs - prepareStartedMs} overlap=true startupWorkers=$startupWorkers optionalPending=${optionalOffers.keys.count(preparedSession::programmePending)}")
                 }
                 coroutineContext.ensureActive()
-                // Only a fully validated finite video session may promote the
-                // masters/initializations observed during this preparation.
+                // Commit remaining entries only after full composition proof.
+                // A completed, independent replay lane may already have shared
+                // its validated prerequisites with a newer camera edit.
                 publishFiniteMetadata(selection = selected)
                 acquired = session
                 session
@@ -653,10 +674,48 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     init.byteRangeLength == map.byteRangeLength
             }) {
             val shared=loadInit(offer, playlist, first)
+            if (editingReplay) retainEditLane(offer,playlist,shared)
             android.util.Log.i("PitwallArchive", "ARCHIVE_VOD_EXACT_INIT_OVERLAP")
             return LoadedVod(offer,playlist,shared)
         }
         return LoadedVod(offer,playlist,null)
+    }
+
+    /**
+     * A later edit can supersede the batch while another camera, sidecar
+     * or group is pending. Keep just this completed clear finite lane using
+     * the same prerequisites as picker warming. No media samples, playback
+     * acceptance or candidate handoff are inferred by this operation.
+     */
+    private fun retainEditLane(offer: Offer, playlist: HlsMediaPlaylist, init: Init) {
+        val reuse = finiteReuse ?: return
+        val network = metadataScope() ?: return
+        val master = offer.master ?: return
+        val format = offer.format ?: return
+        if (init.reuseNetworkScope != network || init.report.tracks.any { it.encrypted } ||
+            playlist.protectionSchemes != null || master.sessionKeyDrmInitData.isNotEmpty()) return
+        val size = init.report.tracks.singleOrNull { it.handler == "vide" }
+            ?.hevcConfiguration?.sps?.singleOrNull() ?: return
+        if (size.displayWidth != format.width || size.displayHeight != format.height) return
+        fun publish(key: FiniteArchiveMetadataReuse.PlaylistKey, value: HlsPlaylist): Boolean {
+            val completed = synchronized(pendingFiniteMetadata) {
+                val item = pendingFiniteMetadata[key] ?: return false
+                if (item.playlist !== value || item.rawScope != network) return false
+                pendingFiniteMetadata.remove(key)
+                item
+            }
+            return try {
+                if (metadataScope() != network) false else reuse.rememberPlaylistUntil(
+                    key,value,completed.expires,false,completed.raw.takeUnless { completed.snapshot },network)
+            } finally { completed.raw.fill(0) }
+        }
+        val mediaSaved = publish(FiniteArchiveMetadataReuse.PlaylistKey(offer.uri.toString(),master),playlist)
+        val parentSaved = publish(FiniteArchiveMetadataReuse.PlaylistKey(offer.feed.manifestUrl,null),master)
+        if (!init.publishedForEdit && init.reuseExpiresMs > 0L && metadataScope() == network)
+            init.publishedForEdit = reuse.rememberInitUntil(FiniteArchiveMetadataReuse.InitKey(
+                init.uri.toString(),init.offset,init.length),init.bytes,init.reuseExpiresMs,false,network)
+        if (app.grandvisor.DiagnosticLogs.recording && (mediaSaved || parentSaved || init.publishedForEdit))
+            android.util.Log.i("PitwallPlayback","CAMERA_LANE_READY master=$parentSaved variant=$mediaSaved init=${init.publishedForEdit}")
     }
 
     // Preserve the exact segment used for the admitted init, including
@@ -1340,14 +1399,20 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val actual = mapArchiveFeedsBounded(declared, concurrency = workers) { entry ->
             coroutineContext.ensureActive()
             try {
-                val media = runInterruptible { parse(requireNotNull(entry.value.url), master) } as? HlsMediaPlaylist
-                entry.takeIf { media != null && media.hasEndTag && media.segments.isNotEmpty() &&
+                val uri = requireNotNull(entry.value.url)
+                val proof = ArchiveProgrammeProofs.Request(uri.toString(),master,programmeVideo,clockVideo,
+                    ArchiveProgrammeProofs.Kind.CAPTION)
+                if (programmeVerified(proof)) return@mapArchiveFeedsBounded entry
+                val media = runInterruptible { parse(uri, master) } as? HlsMediaPlaylist
+                    ?: return@mapArchiveFeedsBounded null
+                entry.takeIf { media.hasEndTag && media.segments.isNotEmpty() &&
                     ArchiveCaptionSource.matchesTimeline(media, programmeVideo, clockVideo) &&
                     media.segments.none { segment -> segment.drmInitData != null ||
                         segment.fullSegmentEncryptionKeyUri != null ||
                         segment.initializationSegment?.drmInitData != null ||
                         segment.initializationSegment?.fullSegmentEncryptionKeyUri != null } &&
                     media.tags.none { it.startsWith("#EXT-X-KEY:") && !it.contains("METHOD=NONE") } }
+                    ?.also { rememberProgramme(proof,media) }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 coroutineContext.ensureActive()
@@ -1366,6 +1431,31 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         }
         android.util.Log.i("GrandVisorPlaybackOffer", "ARCHIVE_CAPTION_SOURCE declaredRenditions=${renditions.size}")
         return ArchiveCaptionSource(Uri.parse(offer.feed.manifestUrl), keys, renditions)
+    }
+
+    private fun programmeVerified(request: ArchiveProgrammeProofs.Request): Boolean {
+        val reuse = finiteReuse ?: return false
+        val network = metadataScope() ?: return false
+        if (!reuse.programmeVerified(request, network) || metadataScope() != network) return false
+        actionTrace?.switchTiming?.metadataHit(A4SwitchTiming.Role.PROGRAMME)
+        if (app.grandvisor.DiagnosticLogs.recording)
+            android.util.Log.i("PitwallPlayback","CAMERA_TRACK_PROOF role=${request.kind} result=HIT")
+        return true
+    }
+
+    private fun rememberProgramme(request: ArchiveProgrammeProofs.Request, media: HlsMediaPlaylist) {
+        val reuse = finiteReuse ?: return
+        val network = metadataScope() ?: return
+        val key = FiniteArchiveMetadataReuse.PlaylistKey(request.uri,request.parent)
+        val proof = synchronized(pendingFiniteMetadata) {
+            val pending = pendingFiniteMetadata[key] ?: return
+            // Never substitute this evidence for an HTTP response. Explicitly
+            // fresh tracks still use the ordinary raw programme loader.
+            if (!pending.snapshot || pending.playlist !== media || pending.rawScope != network) return
+            pendingFiniteMetadata.remove(key)
+            pending
+        }
+        reuse.rememberProgramme(request, network, proof.expires, media)
     }
 
     // Picker promotion is tried first; this also covers overlapping
@@ -1712,7 +1802,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             if (hit != null) actionTrace?.switchTiming?.metadataHit(A4SwitchTiming.Role.INIT)
             if(hit!=null)metadataSchedulerShadow?.cacheHit(2,false)
             initializations.put(offer.feed.label, Init(uri, map.byteRangeOffset, map.byteRangeLength, bytes, report,
-                expiresAt,acquisitionScope.takeIf{it!=null && it==metadataScope()}))?.bytes?.fill(0)
+                expiresAt,acquisitionScope.takeIf{it!=null && it==metadataScope()}).also { it.cacheHit = hit != null })?.bytes?.fill(0)
             return initializations.getValue(offer.feed.label)
         } catch (error: Throwable) { bytes.fill(0); throw error }
     }

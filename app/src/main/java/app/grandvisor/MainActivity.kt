@@ -64,6 +64,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.ui.PlayerView
@@ -213,6 +214,9 @@ class MainActivity : FragmentActivity() {
         if (mediaControls?.handleKey(event) == true) return true
         if (!displayInteractive() && ForegroundMediaPolicy.command(event.keyCode) != null &&
             app.tiles.isNotEmpty() && !app.retainForCast()) return true
+        // A keyboard attached during a touch edit must reach Compose input-mode
+        // handling without seeking or toggling the underlying player.
+        if (app.picker != null) return super.dispatchKeyEvent(event)
         return app.onRemoteKey(event) || super.dispatchKeyEvent(event)
     }
 
@@ -419,6 +423,8 @@ private fun Root(app: AppState) {
     val reducedMotion = LocalReduceMotion.current
     PipSetup(app)
     val watching = app.tiles.isNotEmpty() && !app.browsing
+    val picker = if (app.inPip) null else app.picker
+    val inlinePicker = watching && picker != null && rememberInlinePicker(app, picker)
     val handlesBack = handlesRootBack(app.backStack.size, app.tiles.isNotEmpty(),
         app.picker != null, app.tileMenu != null, app.mapSheetOpen)
     BackHandler(enabled = app.auth == AuthState.CHECKING) { app.cancelLogin() }
@@ -440,6 +446,7 @@ private fun Root(app: AppState) {
             AuthState.SIGNED_IN -> {
                 AnimatedContent(
                     targetState = watching,
+                    modifier = if (inlinePicker) Modifier.clearAndSetSemantics { } else Modifier,
                     transitionSpec = {
                         fadeIn(tween(if (reducedMotion) 0 else Motion.SCREEN_MS, easing = EaseOut)) togetherWith
                             fadeOut(tween(if (reducedMotion) 0 else Motion.FADE_MS))
@@ -457,7 +464,7 @@ private fun Root(app: AppState) {
         if (!app.inPip && app.castPickerOpen) PitwallCastSheet(app)
         if (!app.inPip) app.castPairingCode?.let { PitwallPairingDialog(it, app::confirmCastPairing) }
         if (!app.inPip) app.castAwaitingTvApprovalCode?.let { PitwallAwaitingTvApprovalDialog(it, app::stopFullSceneCast) }
-        if (!app.inPip) app.picker?.let { FeedPickerSheet(app, it) }
+        if (picker != null) FeedPickerSheet(app, picker, inlinePicker)
         // Offered while browsing, never over a stream being watched.
         if (!app.inPip && !watching) UpdatePrompt(app.updater)
         if (!app.inPip) PlanPrompt(app)
