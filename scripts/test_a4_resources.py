@@ -8,7 +8,8 @@ def fixture():
     for count in order:
         samples=[]
         for i in range(13):
-            samples.append(dict(owners=dict(videoDecoders=1,localPlayers=1), frames=i*120, audioUnderruns=0, pssKiB=300000,
+            samples.append(dict(owners=dict(videoDecoders=1,localPlayers=1,audioTracks=1,audioDecoders=1,
+                                    hostGeneration=7,cast=False,radio=False,externalDisplay=False,selection=False), frames=i*120, audioUnderruns=0, pssKiB=300000,
                                 processCpuMs=i*5000, elapsedMs=i*5000,thermalPlaybackAdaptation=False,
                                 deviceEvidence=dict(networkValidated=True,networkTransports=['WIFI'],
                                     displayRefreshHz=60,brightnessMode=0,brightnessSetting=80,batteryPlugged=0)))
@@ -127,10 +128,24 @@ class Resources(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare(a,b)
 
+    def test_steady_owner_and_counter_evidence(self):
+        for key,value in (("hostGeneration",8),("audioTracks",2),("audioDecoders",2),
+                          ("radio",True),("cast",True),("externalDisplay",True),
+                          ("selection",True),("videoDecoders",True)):
+            report=fixture()
+            report["resourceWindows"][0]["samples"][3]["owners"][key]=value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                audit(report)
+        report=fixture()
+        report["resourceWindows"][0]["metrics"]["resourceScreen"]="OVER_LIMIT"
+        with self.assertRaises(ValueError):
+            audit(report)
+
     def test_retirement(self):
         report=fixture()
         report.update(workload='CYCLES',completedCycles=100,resourceWindows=[
-            dict(cycle=i,owners=dict(videoDecoders=1,localPlayers=1,audioTracks=1,audioDecoders=1),
+            dict(cycle=i,owners=dict(videoDecoders=1,localPlayers=1,audioTracks=1,audioDecoders=1,
+                                    hostGeneration=7,cast=False,radio=False,externalDisplay=False,selection=False),
                  device=dict(pssKiB=100000+i)) for i in range(101)])
         self.assertEqual(audit(report)['settledDeltaKiB'],90)
         report['resourceWindows'][19]['owners']['localPlayers']=2

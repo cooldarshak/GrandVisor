@@ -256,8 +256,9 @@ jobs:
               raise SystemExit(f"Missing or skipped camera regressions {sorted(required)}")
           PYTEST
           python3 scripts/a4_avc_slices.py
+          python3 scripts/a4_avc_temporal.py
           python3 scripts/a401_verify_cuts.py "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR"
-          PYTHONPATH=scripts python3 -m unittest scripts.test_a4_dex_calls scripts.test_plan_a31_parity scripts.test_a401_switch_timing scripts.test_a4_resources scripts.test_pitwall_queue_ownership scripts.test_plan_a31_authority
+          PYTHONPATH=scripts python3 -m unittest scripts.test_a4_avc_temporal scripts.test_a4_dex_calls scripts.test_plan_a31_parity scripts.test_a401_switch_timing scripts.test_a4_resources scripts.test_pitwall_queue_ownership scripts.test_plan_a31_authority
       - name: Build with the existing GrandVisor signing key
         shell: bash
         env:
@@ -381,6 +382,11 @@ jobs:
           ./gradlew --no-daemon :app:testDebugUnitTest --tests '*HevcClearCmafGridComposerTest.composesTwoTimedClearCmafFeedsIntoOneGridTrack'
           export GRANDVISOR_HEVC_TILE_FIXTURE_DIR="$RUNNER_TEMP/media-assets"
           mkdir -p "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          python3 scripts/a4_avc_temporal.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
           cp "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR/hevc_tizen_cmaf_grid.mp4" "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR/"
           ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
           sudo chgrp "$(id -gn)" /dev/kvm

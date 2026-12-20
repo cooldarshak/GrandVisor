@@ -10,6 +10,17 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_activation_budget_requires_motion_and_ordered_timestamps(self):
+        from scripts.a401_switch_timing import activation_budget
+        row = dict(operation="ADD", verdict="WITHIN_INTERNAL_LIMIT", allRequestedFramesVerified=True,
+                   handlerToMovingLayoutSubmissionMs=700, handlerToArmMs=500)
+        self.assertEqual("OVER_AFTER_ARM", activation_budget(row))
+        for arm, result in [(501,"OVER_BEFORE_ARM"), (701,"MISSING_ARM"), (False,"MISSING_ARM")]:
+            self.assertEqual(result, activation_budget(dict(row, handlerToArmMs=arm)))
+        self.assertEqual("FAILED", activation_budget(dict(row, failureReason="TIMEOUT")))
+        self.assertEqual("UNKNOWN", activation_budget(dict(row, allRequestedFramesVerified=False)))
+        self.assertEqual("WITHIN_500", activation_budget(dict(row, handlerToMovingLayoutSubmissionMs=500)))
+
     def test_picker_opportunity_is_independent_of_eventual_consumption(self):
         from scripts.a401_switch_timing import intent_cohorts, intent_class
         row = dict(operation="ADD", priorChannelIds=[1],targetFeeds=2, verdict="WITHIN_INTERNAL_LIMIT",

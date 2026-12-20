@@ -82,6 +82,12 @@ The AVC fixture uses FFmpeg and synthetic images. Decoding concatenated inputs p
 
 **First outcome.** When a viewer removes a camera, the remaining moving pictures fill the chosen layout immediately. Adding a camera acknowledges the input immediately and shows the correct moving feed at the earliest safe opportunity. The race, commentary and captions keep going. F1 TV is the experience reference. Its implementation and exact latency are unknown.
 
+### Verification changes after 7d3e86c
+
+The A4-01 analyzer reports whether each verified action crossed 500 ms before or after the player armed the transition. In the candidate 33 archive, four additions were already late when armed. Four additions and one replacement crossed 500 ms afterwards. This separates two places to investigate. It does not assign all post-arm time to the decoder, treat pre-arm work as provider latency, or change the applicable cold deadlines.
+
+The resource audit requires a stable host generation throughout each window, checks player and audio ownership and excludes active radio, Cast, external display and unfinished selection. It checks the recorded verdict against measured CPU and peak PSS. A cycle may change generation between completed edits.
+
 ## A4-01 · Release criteria for adding and removing feeds first
 
 Ship the first focused change against real picker, per-tile, map and TV actions before broad renderer or migration changes. Use one Media3 playback owner, video decoder and output surface on eligible routes. No hidden player, parallel preview decoder, frozen image counted as playback, forced quality reduction or clearing the incumbent to make a number smaller.
@@ -780,6 +786,22 @@ Run `python3 scripts/a4_avc_slices.py` with FFmpeg, x264 and ffprobe. The experi
 | Baseline with inter-picture prediction, two cameras | Frame one matched. Later output differed by 189 bytes on the local encoder and decoder. The exact count can vary. The IDR-only experiment rejects this input. |
 
 Prediction can refer beyond the old edge of a camera into the neighbouring band. Real inputs can also have cropped macroblock rows, different reference histories, and filtering across slice boundaries. The positive fixtures prove only a restricted bitstream transformation. They do not qualify an Android decoder, a provider timeline, or an Imola stream. Keep the experiment offline. The single-decoder goal remains open on independent AVC until a compatible provider offer or a verified general composition path exists.
+
+### Temporal AVC experiment after 7d3e86c
+
+The predictive corruption above belongs to spatial stacking. A second experiment keeps each frame at its original dimensions and interleaves complete frames from each camera. One decoder keeps one reference per camera. Only the first picture of each group resets the decoder. Each predictive picture explicitly selects its own camera’s previous picture, including when the frame number wraps. The experiment preserves the coded picture payload, rebuilds CABAC alignment when needed, and updates the reference capacity and time base.
+
+Run `python3 scripts/a4_avc_temporal.py` for the generated controls. FFmpeg decoded one combined track per case. Reference decodes were used separately to compare the SHA-256 of every YUV picture. Each lane contributes 50 pictures across two groups. The verifier checks every synthetic presentation timestamp and the order of all lanes.
+
+| Input at 50 fps per lane | Two cameras | Four cameras |
+|---|---:|---:|
+| Baseline 128 × 96 | 100 matched | 200 matched |
+| Main 128 × 96 | 100 matched | 200 matched |
+| Main 1920 × 1080 | 100 matched | 200 matched |
+
+The candidate workflow generates the small Main fixtures and independent reference hashes in the instrumentation assets directory. The A4 phone and TV runner requires both `AvcTemporalDecoderAndroidTest` cases. Each case uses one Android decoder, verifies per-lane YUV planes and timestamps, and releases all output buffers. No real-time playback or GPU presentation claim follows from these checks.
+
+**Production boundary.** The experiment accepts only controlled equal-size, aligned, progressive I/P sources with one reference, known parameter sets and no weighted prediction. The provider log does not establish these properties. B pictures, multiple references, independent keyframe intervals, different resolutions, encryption and discontinuities need separate handling. Two 1080p50 inputs require 816,000 macroblocks/s and four require 1,632,000. A decoder admitting a single 1080p50 stream need not admit either aggregate. Android still needs a verified stream admission path and presentation of complete synchronized camera groups without dropped, stale or mixed frames. The current HEVC surface expects the entire layout in one picture. Do not send the temporal track to it. Keep the experiment out of the application APK and preserve ordinary fallback.
 
 ## A4-05 · Finish the agreed Rust migration
 

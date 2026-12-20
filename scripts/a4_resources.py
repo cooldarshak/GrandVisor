@@ -49,6 +49,18 @@ def telemetry(row):
                 pssDeltaKiB=samples[-1]["pssKiB"]-samples[0]["pssKiB"])
 
 
+def owner_generation(owners):
+    for key in ("localPlayers", "videoDecoders", "audioDecoders", "audioTracks"):
+        n = owners.get(key)
+        allowed = (1,) if key in ("localPlayers", "videoDecoders") else (0, 1)
+        check(type(n) is int and n in allowed, "Invalid playback owner count: " + key)
+    for key in ("cast", "radio", "externalDisplay", "selection"):
+        check(owners.get(key) is False, "Unsettled or missing route: " + key)
+    generation = owners.get("hostGeneration")
+    check(type(generation) is int and generation >= 0, "Missing owner generation")
+    return generation
+
+
 def audit(report):
     check(report['kind'] == 'A4_RESOURCES' and report['result'] == 'Resource sampling completed'
           and report['restoredOriginalSelectionAndVisualMode'] is True, 'Incomplete or unrestored')
@@ -63,9 +75,7 @@ def audit(report):
     if mode == 'CYCLES':
         check(report['completedCycles'] == 100 and [r['cycle'] for r in rows] == list(range(101)), 'Missing cycle')
         for row in rows:
-            owners = row['owners']
-            check(owners['localPlayers'] == owners['videoDecoders'] == 1 and
-                  0 <= owners["audioTracks"] <= 1 and 0 <= owners["audioDecoders"] <= 1, 'Check retained owners')
+            owner_generation(row['owners'])
         pss = [r['device']['pssKiB'] for r in rows[::5]]
         check(min(pss) > 0, 'PSS unavailable')
         result.update(peakKiB=max(pss), medianSlopeKiBPerCycle=trend(pss)/5, settledDeltaKiB=statistics.median(pss[-3:])-statistics.median(pss[:3]),
@@ -90,13 +100,14 @@ def audit(report):
         check(len(samples) >= 3 and m['feeds'] == n, 'Missing observations')
         check(len(row['sourceHeights']) == n and all(x > 0 for x in row['sourceHeights'])
               and heights.setdefault(n,row['sourceHeights']) == row['sourceHeights'], 'Rendition changed')
+        generation = owner_generation(samples[0]['owners'])
         for i, sample in enumerate(samples):
             e = sample['deviceEvidence']
             check(e['networkValidated'] and e['networkTransports'] and e['displayRefreshHz'] > 0
                   and e['brightnessSetting'] >= 0 and e['batteryPlugged'] >= 0, 'Missing conditions')
             conditions.add((tuple(e['networkTransports']), e['displayRefreshHz'], e['brightnessSetting'],
                             e['brightnessMode'], e['batteryPlugged'], sample['thermalPlaybackAdaptation']))
-            check(sample['owners']['videoDecoders'] == sample['owners']['localPlayers'] == 1 and sample['audioUnderruns'] == 0
+            check(owner_generation(sample['owners']) == generation and sample['audioUnderruns'] == 0
                   and sample['pssKiB'] > 0, 'Playback or memory invalid')
             if i:
                 prior = samples[i-1]
@@ -110,7 +121,9 @@ def audit(report):
         percent = (samples[-1]['processCpuMs'] - samples[0]['processCpuMs']) * 100 / wall
         peak = max(s['pssKiB'] for s in samples)
         check(math.isclose(percent,m['cpuPct']) and peak == m['peakPssKiB'], 'Invalid counters')
-        check(m['resourceScreen'] in ('WITHIN_LIMITS','OVER_LIMIT'), 'Unstable sample')
+        within = percent <= (110 if n==1 else 130) and peak <= {1:400,4:475,8:575}[n]*1024
+        check(m['resourceScreen'] == ('WITHIN_LIMITS' if within else 'OVER_LIMIT'),
+              'Unstable sample or resource verdict disagrees with measured counters')
         check(samples[-1]['frames']-samples[0]['frames']==m['renderedFrames']>0, 'Frame counter changed')
         if m['batteryNwhPerFrame'] is not None:
             start, end = samples[0].get("energyNwh"), samples[-1].get("energyNwh")
@@ -125,7 +138,7 @@ def audit(report):
         dropped.append(details["dropped"])
         cpu.append(percent)
         energy.append(m['batteryNwhPerFrame'])
-        limits.append(percent <= (110 if n==1 else 130) and peak <= {1:400,4:475,8:575}[n]*1024)
+        limits.append(within)
     check(len(conditions)==1, 'Conditions changed')
     result.update(windowTelemetry=windows, withinCpuAndPss=all(limits) if result['bothOverlays'] else None,
                   observedCpuPct=cpu, observedDrops=dropped, energyAvailable=all(x and x>0 for x in energy))

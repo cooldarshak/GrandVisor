@@ -767,6 +767,31 @@ def intent_class(row):
     return "UNKNOWN"
 
 
+def activation_budget(row):
+    """Describe where 500 ms went without adding overlapping waits.
+
+    A queued candidate is a scheduling observation, not proof of a usable
+    random-access point. Keep the analysis separate from the cold limits.
+    """
+    if intent_class(row) in ("REMOVAL", "INSTALLED_AT_INTENT"):
+        return "PROJECTION"
+    if row.get("failureReason") or row.get("reason") == "ACTION_FAILED":
+        return "FAILED"
+    if (row.get("allRequestedFramesVerified") is not True or
+            row.get("verdict") not in ("WITHIN_INTERNAL_LIMIT", "SLOW")):
+        return "UNKNOWN"
+    parts = edit_breakdown(row)
+    if parts["motionMs"] is None:
+        return "UNKNOWN"
+    if parts["motionMs"] <= 500:
+        return "WITHIN_500"
+    if parts["beforeArmMs"] is None:
+        return "MISSING_ARM"
+    if parts["beforeArmMs"] > 500:
+        return "OVER_BEFORE_ARM"
+    return "OVER_AFTER_ARM"
+
+
 def intent_cohorts(rows):
     groups = {}
     for row in rows:
@@ -847,6 +872,10 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
         print("At activation", *key, f"within {target}ms={group['within']}/{group['attempts']}",
               f"over={group['over']} failures={group['failures']} unknown={group['unverified']}",
               stats(group["times"]))
+    for action in ("ADD", "READD", "REPLACE"):
+        edits = [r for r in rows if r.get("operation") == action]
+        if edits:
+            print("500 ms diagnostic", action, dict(Counter(activation_budget(r) for r in edits)))
     # Historical scoring granted 2s to 3→4 and 500ms to an installed
     # reveal. Preserve recorded verdicts and print stricter failures separately.
     exceptions = []
