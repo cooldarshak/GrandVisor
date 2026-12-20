@@ -153,11 +153,25 @@ internal object PlanA31OwnerTrace {
 
         /** Sample the correlated event while retaining the existing per-frame counters. */
         fun render(operation: String, generation: Long, frame: Long) {
-            if (!DiagnosticLogs.recording) return
+            if (!DiagnosticLogs.recording && activeOperations.get() == null) return
             val now = System.nanoTime()
             if (lastRenderReceiptNs?.let { now-it < 1_000_000_000L } == true) return
             lastRenderReceiptNs = now
             decision(operation,generation,frame,true,true,true,false,"SCREEN_RENDER_SAMPLE")
+        }
+
+        // A verified platform event is neither a Rust invocation nor a
+        // Kotlin reference calculation. Keep its counts separate.
+        fun mediaFrame(generation: Long, renderTimeMs: Long, composed: Boolean) {
+            if (generation < 0 || renderTimeMs < 0) return
+            decision("platform.media",generation,renderTimeMs,false,false,false,false,
+                if (composed) "MEDIA3_COMPOSED_FRAME" else "MEDIA3_DIRECT_FRAME", effect=Effect.COMPLETED)
+        }
+
+        fun schedule(generation:Long, group:Long, operation:Int, invoked:Boolean, accepted:Boolean) {
+            decision("archive.schedule", generation, group, invoked, accepted, accepted, !accepted,
+                if (operation == 1) "WARM_LIMIT" else "MEMORY_LIMIT",
+                if (accepted) "NONE" else if (invoked) "NATIVE_REFUSED" else "PLATFORM_ROUTE")
         }
 
         fun decision(operation:String,generation:Long,ticket:Long,invoked:Boolean,accepted:Boolean,

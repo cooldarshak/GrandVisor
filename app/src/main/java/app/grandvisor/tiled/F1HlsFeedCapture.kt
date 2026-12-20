@@ -165,7 +165,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val ticket=shadow?.begin(kind,key,scope,speculativeMetadata,cap.toLong())?:0L
         return try{read()}finally{shadow?.end(kind,key,ticket)}
     }
-    private val offers = java.util.concurrent.ConcurrentHashMap<String, List<Offer>>()
+    private class Ladder(val request: F1DashFeedCapture.Feed, val variants: List<Offer>)
+    private val offers = java.util.concurrent.ConcurrentHashMap<String, Ladder>()
     private val advertised = java.util.concurrent.ConcurrentHashMap<String, List<Pair<Int, Int>>>()
     val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>> get() = advertised.toMap()
     private val vodPlaylists = java.util.concurrent.ConcurrentHashMap<FiniteArchiveMetadataReuse.PlaylistKey, HlsMediaPlaylist>()
@@ -689,7 +690,17 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             }
         } } catch (error: Throwable) {
             // withContext may cancel while dispatching the resource back to the caller.
-            val retirement = ArchiveRetirementSteps(error)
+            // An advertised HEVC sibling can still fail geometry, init or
+            // cadence checks. Preserve the proven ordinary AVC route without
+            // accepting a failed sibling or converting cancellation to success.
+            val ordinary = if (error is PermanentCaptureException && error !is AvcOnlyHlsOffer)
+                feeds.firstOrNull { feed ->
+                    feed.alternativeManifestUrls.isNotEmpty() && offers[feed.label]?.let {
+                        it.request == feed && it.variants.first().feed.manifestUrl in feed.alternativeManifestUrls
+                    } == true
+                } else null
+            val primary = if (ordinary == null) error else AvcOnlyHlsOffer(ordinary).apply { initCause(error) }
+            val retirement = ArchiveRetirementSteps(primary)
             retirement.run { acquired?.close() }
             retirement.run { programmePlaylists?.close() }
             retirement.finish()
@@ -1664,17 +1675,41 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
      * Reuse a parsed ladder only for the exact still-selected offer URL. */
     private fun authorizedOffers(feed: F1DashFeedCapture.Feed): List<Offer> {
         val cached = offers[feed.label]
-        if (cached != null && cached.firstOrNull()?.feed?.manifestUrl == feed.manifestUrl) return cached
-        return loadOffers(feed).also { offers[feed.label] = it }
+        if (cached != null && cached.request.manifestUrl == feed.manifestUrl &&
+            cached.request.alternativeManifestUrls == feed.alternativeManifestUrls) return cached.variants
+        val variants = try {
+            loadOffers(feed)
+        } catch (ordinary: AvcOnlyHlsOffer) {
+            // Only a positive codec rejection permits trying a sibling. Preserve
+            // the original source identity for ordinary playback on failure.
+            var selected: List<Offer>? = null
+            for (url in feed.alternativeManifestUrls) {
+                try {
+                    val sibling = feed.copy(manifestUrl = url, alternativeManifestUrls = emptyList())
+                    selected = loadOffers(sibling, requireMaster = true)
+                    break
+                } catch (_: AvcOnlyHlsOffer) {
+                    continue
+                } catch (e: java.io.InterruptedIOException) {
+                    throw e
+                } catch (_: java.io.IOException) {
+                    throw ordinary
+                }
+            }
+            selected ?: throw ordinary
+        }
+        offers[feed.label] = Ladder(feed, variants)
+        return variants
     }
 
-    private fun loadOffers(feed: F1DashFeedCapture.Feed): List<Offer> {
+    private fun loadOffers(feed: F1DashFeedCapture.Feed, requireMaster: Boolean = false): List<Offer> {
         val playlist = parse(Uri.parse(feed.manifestUrl),role = A4SwitchTiming.Role.MASTER)
         actual[feed.label] = ManifestProtocol.HLS
         android.util.Log.i("GrandVisorPlaybackOffer", "${feed.label}: actualManifest=HLS acquisition=NATIVE_HLS_CMAF")
         return when (playlist) {
             is HlsMultivariantPlaylist -> {
-                val videoCodecs = playlist.variants.mapNotNull { variant ->
+                val playable = playlist.variants.filter { it.format.roleFlags and C.ROLE_FLAG_TRICK_PLAY == 0 }
+                val videoCodecs = playable.mapNotNull { variant ->
                     val format = variant.format
                     val codecs = format.codecs.orEmpty().split(',').mapNotNull {
                         MimeTypes.getMediaMimeType(it.trim())
@@ -1684,8 +1719,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 if (videoCodecs.isNotEmpty() && videoCodecs.all { codecs ->
                         codecs.isNotEmpty() && codecs.all { it == MimeTypes.VIDEO_H264 }
                     }) throw AvcOnlyHlsOffer(feed)
-                val variants = playlist.variants.filter {
-                    it.format.codecs?.split(',')?.any { codec -> codec.trim().startsWith("hvc1") || codec.trim().startsWith("hev1") } == true &&
+                val variants = playable.filter {
+                    it.format.codecs?.split(',')?.any { codec -> MimeTypes.getMediaMimeType(codec.trim()) == MimeTypes.VIDEO_H265 } == true &&
                         it.format.width > 0 && it.format.height > 0
                 }
                 // Preserve the complete authorized HEVC ladder, before the current
@@ -1696,6 +1731,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     .ifEmpty { throw PermanentCaptureException("${feed.label}: HLS offers no supported HEVC variant") }
             }
             is HlsMediaPlaylist -> {
+                if (requireMaster) throw PermanentCaptureException("Alternative lacks a declared HEVC ladder")
                 advertised[feed.label] = emptyList()
                 if (playlist.hasEndTag) vodPlaylists[FiniteArchiveMetadataReuse.PlaylistKey(playlist.baseUri, null)] = playlist
                 listOf(Offer(feed, Uri.parse(playlist.baseUri), null, null))

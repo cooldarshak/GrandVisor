@@ -62,7 +62,10 @@ internal class F1DashFeedCapture(
         val manifestUrl: String,
         /** Per-feed resolution ceiling. Null retains the existing common-rendition selection. */
         val preferredHeight: Int? = null,
-    )
+        val alternativeManifestUrls: List<String> = emptyList(),
+    ) {
+        override fun toString() = "Feed(label=$label, preferredHeight=$preferredHeight)"
+    }
 
     data class Snapshot(
         val selectedWidth: Int?,

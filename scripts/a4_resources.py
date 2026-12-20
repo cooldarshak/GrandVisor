@@ -101,7 +101,8 @@ def audit(report):
             if i:
                 prior = samples[i-1]
                 dt = sample['elapsedMs'] - prior['elapsedMs']
-                check(0 < dt <= 6500 and sample['processCpuMs'] >= prior['processCpuMs']
+                check(0 < dt <= 6500 and sample['frames'] >= prior['frames']
+                      and sample['processCpuMs'] >= prior['processCpuMs']
                       and (dt < 1000 or sample['frames'] > prior['frames']), 'Missing or stalled interval')
         wall = samples[-1]['elapsedMs'] - samples[0]['elapsedMs']
         check(wall == m['wallMs'] and wall >= row['requestedMs'] >=
@@ -112,9 +113,13 @@ def audit(report):
         check(m['resourceScreen'] in ('WITHIN_LIMITS','OVER_LIMIT'), 'Unstable sample')
         check(samples[-1]['frames']-samples[0]['frames']==m['renderedFrames']>0, 'Frame counter changed')
         if m['batteryNwhPerFrame'] is not None:
+            start, end = samples[0].get("energyNwh"), samples[-1].get("energyNwh")
             check(all(s['deviceEvidence']['batteryPlugged']==0 for s in samples) and
-                  math.isclose((samples[0]['energyNwh']-samples[-1]['energyNwh'])/m['renderedFrames'],
-                               m['batteryNwhPerFrame']), 'Energy not supported')
+                  type(start) is int and type(end) is int and start > end >= 0 and
+                  math.isclose((start-end)/m['renderedFrames'], m['batteryNwhPerFrame']) and
+                  math.isclose((start-end)*60000/wall, m['batteryNwhPerMinute']), 'Energy not supported')
+        else:
+            check(m.get('batteryNwhPerMinute') is None, 'Energy metrics disagree')
         details = telemetry(row)
         windows.append(details)
         dropped.append(details["dropped"])
@@ -141,13 +146,15 @@ def audit(report):
 def compare(control, candidate, experiment="build"):
     """Compare repeat positions, never pool reversed order or impute missing power."""
     baseline, trial = audit(control), audit(candidate)
-    check(baseline["workload"] == trial["workload"] == "STEADY", "Need two steady runs")
+    mode = baseline["workload"]
+    check(mode == trial["workload"] and mode in ("STEADY", "ENDURANCE", "RACE"), "Unmatched workload")
     check(experiment in ("build", "repeat", "overlays"), "Unknown experiment")
     visual = () if experiment == "overlays" else ("mapMode", "tower")
     for key in ("device", "tv", "contentId", "inputChannels", "playbackSpeed", "layout",
                 "thermalAdaptation", "order", "replayDurationMs", *visual):
         check(control[key] is not None and control[key] == candidate[key], "Changed " + key)
-    check(len(set(control["inputChannels"][:8])) == 8, "Missing channel identities")
+    count = max(control["order"])
+    check(len(set(control["inputChannels"][:count])) == count, "Missing channel identities")
     same = control["apkSha256"] == candidate["apkSha256"]
     check(same == (experiment != "build"), "Wrong APK comparison")
     if same:
@@ -160,7 +167,7 @@ def compare(control, candidate, experiment="build"):
     power = baseline["energyAvailable"] and trial["energyAvailable"]
     deltas = []
     for a, b in zip(control["resourceWindows"], candidate["resourceWindows"]):
-        check(a["startingThermal"] == b["startingThermal"] and a["sourceHeights"] == b["sourceHeights"]
+        check(0 <= a["startingThermal"] == b["startingThermal"] <= 6 and a["sourceHeights"] == b["sourceHeights"]
               and a["requestedMs"] == b["requestedMs"], "Thermal or rendition mismatch")
         check(abs(a["positionMs"] - b["positionMs"]) <= 1000, "Replay positions differ by over 1 s")
         for key in ("networkTransports", "displayRefreshHz", "brightnessSetting", "brightnessMode", "batteryPlugged"):
@@ -172,9 +179,20 @@ def compare(control, candidate, experiment="build"):
                         framesPerSecond=1000*m["renderedFrames"]/m["wallMs"])
             if power:
                 data["batteryNwhPerFrame"] = m["batteryNwhPerFrame"]
+                data["batteryNwhPerMinute"] = m["batteryNwhPerMinute"]
             return data
         before, after = values(a), values(b)
         deltas.append({k: after[k]-before[k] for k in before})
+    if mode != "STEADY":
+        # A sustained run is a single matched observation. Keep censored
+        # time-to-severe samples visible without inventing a paired delta.
+        left, right = baseline["windowTelemetry"][0], trial["windowTelemetry"][0]
+        for key in ("batteryRiseC", "firstSevereMs", "dropped", "pssDeltaKiB"):
+            deltas[0][key] = None if None in (left[key], right[key]) else right[key]-left[key]
+        return dict(experiment=experiment, workload=mode, physicalAcceptance="UNVERIFIED",
+                    controlApk=control["apkSha256"], candidateApk=candidate["apkSha256"],
+                    controlTelemetry=left, candidateTelemetry=right, pairedEnergyAvailable=power,
+                    candidateMinusControl=deltas)
     return dict(experiment=experiment, physicalAcceptance="UNVERIFIED", controlApk=control["apkSha256"],
                 candidateApk=candidate["apkSha256"], pairedEnergyAvailable=power,
                 candidateMinusControl=[dict(position=i+1, feeds=control["order"][i],

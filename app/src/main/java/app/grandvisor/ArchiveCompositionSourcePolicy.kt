@@ -31,7 +31,7 @@ internal object ArchiveCompositionSourcePolicy {
             sources.map { it.profileLabel }.distinct().size == sources.size &&
             select(sources).mayContainClearArchive
 
-    fun select(sources: List<PlayInfo>): Selection {
+    fun select(sources: List<PlayInfo>, localReplay: Boolean = false): Selection {
         require(sources.isNotEmpty() && sources.map { it.profileGroup }.distinct().size == 1) {
             "Archive composition needs streams from the same authorized session"
         }
@@ -49,7 +49,10 @@ internal object ArchiveCompositionSourcePolicy {
             return Selection(false, sources.map { F1DashFeedCapture.Feed(it.profileLabel, it.url) })
         }
         return Selection(true, sources.indices.map { index ->
-            F1DashFeedCapture.Feed(sources[index].profileLabel, requireNotNull(candidates[index]))
+            val source = sources[index]
+            val url = requireNotNull(candidates[index])
+            val alternatives = if (localReplay) source.hlsAlternatives?.forSource(source, url).orEmpty() else emptyList()
+            F1DashFeedCapture.Feed(source.profileLabel, url, alternativeManifestUrls = alternatives)
         })
     }
 }

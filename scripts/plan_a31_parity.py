@@ -24,15 +24,39 @@ DEVICES = {
 }
 
 
-def inventory():
+A4_ROUTES = (
+    "search", "navigation", "saved-state", "camera-picker", "layout-editor", "map", "tower",
+    "onboard-cards", "commentary", "quality", "playback-speed", "single-6", "process-recreation",
+    "rotation-during-edit", "surface-loss", "sleep-wake", "invalid-stream", "seek-during-edit",
+    "legacy-avc-2", "legacy-avc-4", "clear-multiview", "protected-multiview",
+)
+
+
+def theme_routes():
+    # Derive fixed appearances from the actual shipped settings.
+    import re
+    path = Path(__file__).resolve().parents[1]/"app/src/main/java/app/grandvisor/Settings.kt"
+    enum = path.read_text().split("enum class AppStyle(", 1)[1].split("{", 1)[1].split(";", 1)[0]
+    styles = re.findall(r'([A-Z_]+)\("[^"]+"(?:, AppAppearance\.(LIGHT|DARK))?\)', enum)
+    require(styles and len(styles) == enum.count('("'), "Unknown theme declaration")
+    return [f"theme-{style}-{mode}" for style, fixed in styles
+            for mode in ((fixed,) if fixed else ("LIGHT", "DARK"))]
+
+
+def inventory(a4=False):
+    if a4:
+        devices = dict(DEVICES, TABLET=("touch", "rotation", "pip", "external-display", "split-screen"))
+        devices["TCL_G09"] += ("dpad-camera-entry", "dpad-panel-return", "dpad-navigation-rail")
+        shared = COMMON + A4_ROUTES + tuple(f"single-{n}" for n in (1,2,3,4,5,7,8)) + tuple(theme_routes())
+        return [f"{device}/{case}" for device, specific in devices.items() for case in shared+specific]
     return [f"{device}/{case}" for device, specific in DEVICES.items()
             for case in (specific if device == "FOLDABLE" else
                          COMMON + specific + tuple(f"single-{n}" for n in (1,2,3,4,5,7,8)))]
 
 
-def review(records, root, source, apk):
+def review(records, root, source, apk, a4=False):
     require(hex_id(source,40) and hex_id(apk,64), "expected exact source and APK")
-    pending = set(inventory())
+    pending = set(inventory(a4))
     history, tags, artifacts = {}, {}, set()
     for r in records:
         case = r["case"]
@@ -42,6 +66,11 @@ def review(records, root, source, apk):
         tag = r["physicalDeviceTag"]
         require(isinstance(tag,str) and tag.strip() and tags.setdefault(device,tag) == tag
                 and list(tags.values()).count(tag) == 1, "device changed or substituted")
+        if a4:
+            for field in ("bootEpochTag", "route", "replayId", "protection", "configurationSha256", "testVersion"):
+                require(isinstance(r.get(field), str) and r[field].strip(), "Missing " + field)
+            require(hex_id(r["configurationSha256"], 64) and type(r.get("speed")) in (float, int)
+                    and r["speed"] in (0.25, 0.5, 1, 1.25, 1.5, 1.75, 2), "Invalid configuration or speed")
         outcome = r["outcome"]
         require(outcome in ("OBSERVED", "FAILED", "UNAVAILABLE", "CANCELLED"), "invalid outcome")
         require(outcome == "OBSERVED" or str(r.get("reason") or "").strip(), "missing reason")
@@ -54,7 +83,7 @@ def review(records, root, source, apk):
             pending.discard(case)
         else:
             pending.add(case)
-    return dict(cases=len(inventory()), latest=Counter(v[-1] for v in history.values()),
+    return dict(cases=len(inventory(a4)), latest=Counter(v[-1] for v in history.values()),
                 history=history, remaining=sorted(pending), physicalAcceptance="PENDING",
                 scope="RECEIPT_COVERAGE_ONLY", promotion="NONE")
 
@@ -122,6 +151,7 @@ if __name__ == "__main__":
     modes=parser.add_mutually_exclusive_group()
     modes.add_argument("--receipts", type=Path)
     modes.add_argument("--run-installed-fixtures", type=Path, metavar="CANDIDATE_JSON")
+    parser.add_argument("--a4", action="store_true", help="Include tablet, foldable, themes and A4 playback routes")
     parser.add_argument("--adb",default="adb")
     parser.add_argument("--serial")
     parser.add_argument("--output",type=Path)
@@ -135,9 +165,9 @@ if __name__ == "__main__":
                            args.source,args.output)
         (args.output/"summary.json").write_text(json.dumps(result,indent=2))
     elif args.receipts:
-        result = review(json.loads(args.receipts.read_text()),args.receipts.parent,args.source,args.apk)
+        result = review(json.loads(args.receipts.read_text()),args.receipts.parent,args.source,args.apk,args.a4)
     else:
-        result = inventory()
+        result = inventory(args.a4)
     print(json.dumps(result,indent=2))
     if args.run_installed_fixtures and result["outcome"]!="OBSERVED":
         raise SystemExit(1)

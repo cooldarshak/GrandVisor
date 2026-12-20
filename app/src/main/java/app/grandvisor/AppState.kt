@@ -5133,7 +5133,7 @@ class AppState(
         val reserveMs = owner.player.totalBufferedDuration
         if (owner.recoveringProgramme) return result("AUDIO_RECOVERY")
         if (reserveMs < 4_000L || owner.buffering) return result("FOREGROUND_BUFFER reserveMs=$reserveMs")
-        val metadataOnly = owner.archiveVideoGraph == null || reserveMs < 6_000L ||
+        val metadataOnly = reserveMs < 6_000L ||
             MediaOriginRecovery.programmeReads.get() > (if (reserveMs >= 12_000L) 2 else 1)
         val offer = sessions[sheet.contentId] ?: return result("NO_CACHED_OFFER")
         val stream = runCatching { offer.channelStream(candidate,sheet.contentId) }.getOrNull() ?: return result("CHANNEL_NOT_OFFERED")
@@ -5157,7 +5157,21 @@ class AppState(
         val (warmScope, warmReceipt) = metadataScope.withWarmReceipt()
         val height = pickerMetadataHeight(sheet, stream.profileLabel, count)
         val position = castFramePositionMs
-        if (!metadataOnly) owner.anticipateArchiveEdit()
+        // Direct-to-MultiView needs the segment containing the predicted
+        // playback position. No new player, network lookup or synthetic IDR.
+        fun directWindow(): app.grandvisor.tiled.F1HlsFeedCapture.PickerMediaWindow? {
+            if (metadataOnly || owner.archiveVideoGraph != null || MediaOriginRecovery.programmeReads.get() > 1 ||
+                !PlanRProduction.reuse || owner.sourceStream.licenseUrl != null || stream.licenseUrl != null) return null
+            val player = owner.playerOrNull ?: return null
+            if (!PickerWarmSelectionPolicy.allowDirectPress(tiles.size,player.totalBufferedDuration,
+                    owner.buffering,owner.recoveringProgramme,player.isPlaying,isLive || player.isCurrentMediaItemLive,
+                    player.videoFormat?.let { it.drmInitData == null } == true)) return null
+            val manifest = player.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest ?: return null
+            return PickerWarmSelectionPolicy.directWindow(manifest.mediaPlaylist, owner.windowStartMs(),
+                player.currentPosition, player.playbackParameters.speed)
+        }
+        if (!metadataOnly && owner.archiveVideoGraph != null) owner.anticipateArchiveEdit()
+        val direct = owner.archiveVideoGraph == null
         val upcoming = owner.archiveVideoGraph?.takeUnless { metadataOnly }?.takeIf {
             it.adaptiveVideoEligible || it.selectedHeight == height && it.reservedAtlasSlots?.let { slots -> count in 2..slots } == true
         }?.let { graph ->
@@ -5166,8 +5180,8 @@ class AppState(
             val at=player.currentPosition
             graph.nextPickerMediaWindow(PickerWarmSelectionPolicy.forecastMs(at,speed,
                 graph.adaptiveVideoEligible && player.isPlaying, owner.archiveSceneSession?.recentCameraReadMs() ?: 0L),speed) ?: graph.nextPickerMediaWindow(at,speed)
-        }
-        result("SCHEDULED height=$height press=${pending!=null} positionMs=$position reserveMs=$reserveMs metadataOnly=$metadataOnly heat=$archiveWorkThermalStatus windowMs=${upcoming?.positionMs} cutMs=${upcoming?.queueBoundaryMs}")
+        } ?: directWindow()
+        result("SCHEDULED height=$height press=${pending!=null} positionMs=$position reserveMs=$reserveMs metadataOnly=${upcoming==null} direct=$direct heat=$archiveWorkThermalStatus windowMs=${upcoming?.positionMs} cutMs=${upcoming?.queueBoundaryMs}")
         pickerWarmupCandidate = candidate
         pickerWarmupAttempts++
         val pause = if (upcoming != null && reserveMs >= 6500L)
@@ -5199,7 +5213,8 @@ class AppState(
                             PlanSProgressiveNetwork.observe(context)==network
                         var refreshed = upcoming
                         val warmed = kotlinx.coroutines.withTimeoutOrNull(2_500L) {
-                            capture.warmMetadata(F1DashFeedCapture.Feed(stream.profileLabel,url,height),position,height,
+                            capture.warmMetadata(F1DashFeedCapture.Feed(stream.profileLabel,url,height,
+                                stream.hlsAlternatives?.forSource(stream,url).orEmpty()),position,height,
                                 upcoming, progress, refreshWindow = { initial ->
                                     // Apply owns a promoted read. Never wait for UI work or
                                     // change the target of an already joined foreground read.
@@ -5210,6 +5225,15 @@ class AppState(
                                                 sessions[sheet.contentId] !== offer || pickerWarmupEpoch.get()!=epoch ||
                                                 owner.recoveringProgramme || owner.buffering || owner.player.totalBufferedDuration < 6_000L ||
                                                 benchmarkSeekPending) return@withContext null
+                                            if (direct) {
+                                                val next = directWindow() ?: return@withContext null
+                                                if (next.durationUs != initial.durationUs ||
+                                                    next.programmeStartUs != initial.programmeStartUs &&
+                                                    !PickerWarmSelectionPolicy.advanceWindow(initial.programmeStartUs,
+                                                        initial.durationUs,next.programmeStartUs)) return@withContext null
+                                                pickerMetadataWarm?.takeIf { it.epoch==epoch }?.upcoming=next
+                                                return@withContext next
+                                            }
                                             val graph=owner.archiveVideoGraph ?: return@withContext null
                                             val player=owner.player
                                             val speed=player.playbackParameters.speed
@@ -5234,7 +5258,7 @@ class AppState(
                         // the primary camera or create a new PLAY authorization.
                         val remaining=2500L-(android.os.SystemClock.elapsedRealtime()-start)
                         if ((warmed==true && progress.published || progress.reusedPrerequisites) &&
-                            upcoming!=null && remaining>=500L && currentOffer()) {
+                            !direct && upcoming!=null && remaining>=500L && currentOffer()) {
                             try {
                                 kotlinx.coroutines.withTimeoutOrNull(remaining) {
                                     var window = refreshed ?: upcoming
@@ -5274,7 +5298,8 @@ class AppState(
                                                 if (Uri.parse(uri).scheme != "https" || ManifestProtocol.fromUrl(uri) != ManifestProtocol.HLS) continue
                                                 val size = pickerMetadataHeight(sheet,next.profileLabel)
                                                 pickerWarmupAttempts++
-                                                extra = other to F1DashFeedCapture.Feed(next.profileLabel,uri,size)
+                                                extra = other to F1DashFeedCapture.Feed(next.profileLabel,uri,size,
+                                                    next.hlsAlternatives?.forSource(next,uri).orEmpty())
                                                 break
                                             }
                                             true
@@ -6721,7 +6746,7 @@ class AppState(
             return
         }
         logStitchingEngine(NativeStitchingSelection.Path.CLEAR_CANDIDATE)
-        val sourcePlan = ArchiveCompositionSourcePolicy.select(selected.map { it.feed.sourceStream })
+        val sourcePlan = ArchiveCompositionSourcePolicy.select(selected.map { it.feed.sourceStream }, localReplay = true)
         val sourceOwners = selected.map { it.feed }
         val requestedHeights = selected.map { qualityFor(it).targetHeight }
         val allowRouteHint = PlanRProduction.reuse && !bakedQualityReplacement &&
@@ -7358,6 +7383,13 @@ class AppState(
                                             return@arm
                                         }
                                         val readThrough = previousVideoGraph.rendererReadUs
+                                        if (boundary.pinnedIdr &&
+                                            (boundary.startUs !in previousVideoGraph.queuedCutsUs ||
+                                                !boundary.source.holdsIndexedCut(boundary.group,boundary.startUs,boundary.endUs))) {
+                                            missReason = "IDR_PROOF_LOST"
+                                            cameraBlock = CameraBlock.QUEUE
+                                            return@arm
+                                        }
                                         if (boundary.pinnedParent &&
                                             (!app.grandvisor.tiled.ArchiveCameraChange.shortParentWindow(
                                                 boundary.startUs,position*1000L,speed,readThrough,previousVideoGraph.queuedParentsUs) ||
@@ -9822,7 +9854,7 @@ class AppState(
     }
 
     private fun rejectIncompatibleProgrammeSelection(contentId: Long, offers: List<PlayInfo>): Boolean {
-        if (runningClearProgramme(contentId) == null || ArchiveCompositionSourcePolicy.select(offers).mayContainClearArchive) return false
+        if (runningClearProgramme(contentId) == null || ArchiveCompositionSourcePolicy.select(offers, localReplay = true).mayContainClearArchive) return false
         recordPlaybackActionError("ARCHIVE_SELECTION_RESTART_REQUIRED","Selected camera uses a different playback format")
         message = "That camera uses a different playback format. The current programme is still playing."
         return true
@@ -15005,7 +15037,7 @@ class AppState(
         val heights = ReplayProbeRenditions.replacement(labels, incumbent.actualSourceDimensions,
             slot, offer.profileLabel) ?: return "REPLAY_SLOT_DIMENSIONS_UNAVAILABLE"
         val offers=selected.mapIndexed{index,tile->if(index==slot)offer else tile.feed.sourceStream}
-        val plan=ArchiveCompositionSourcePolicy.select(offers)
+        val plan=ArchiveCompositionSourcePolicy.select(offers, localReplay = true)
         if(!plan.mayContainClearArchive)return "CLEAR_REPLACEMENT_UNAVAILABLE"
         val positionUs=incumbent.probeGroupStartUs(group+1) ?: return "REPLAY_SWITCH_SCOPE_UNAVAILABLE"
         val positionMs=(positionUs+999L)/1_000L
@@ -15047,7 +15079,7 @@ class AppState(
         val height = active.first { it != alternate }
         val startUs = incumbent.probeGroupStartUs(group + 1) ?: return null
         val durationUs = incumbent.probeGroupDurationUs(group + 1) ?: return null
-        val plan = ArchiveCompositionSourcePolicy.select(offers)
+        val plan = ArchiveCompositionSourcePolicy.select(offers, localReplay = true)
         if (!plan.mayContainClearArchive) return null
         val capture = F1ArchiveFeedCapture(userAgent,api.ascendon.orEmpty(),api.entitlement.orEmpty(),
             finiteMetadataReuse=finiteArchiveMetadataReuse)

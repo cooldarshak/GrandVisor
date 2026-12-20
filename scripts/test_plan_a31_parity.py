@@ -66,6 +66,27 @@ class Parity(unittest.TestCase):
         self.assertEqual(["OBSERVED","FAILED"],again["history"][first["case"]])
         self.assertEqual("PENDING",again["physicalAcceptance"])
 
+    def test_a4_receipts_cover_real_styles_and_reject_missing_identity(self):
+        routes = inventory(a4=True)
+        self.assertEqual(len(routes),len(set(routes)))
+        self.assertTrue(set(inventory()).issubset(routes))
+        self.assertIn("TABLET/theme-MERCURY-DARK", routes)
+        self.assertIn("TCL_G09/dpad-panel-return", routes)
+        self.assertIn("FOLDABLE/single-6", routes)
+        self.assertNotIn("S22_ULTRA/theme-CRT-LIGHT", routes)
+        item = self.sample(7)
+        def audit(record):
+            return review([record],self.root,self.source,self.apk,a4=True)
+        with self.assertRaises(ValueError):
+            audit(item)
+        item.update(bootEpochTag="boot", route="clear", replayId="session", protection="CLEAR",
+                    configurationSha256="a"*64, testVersion="v1", speed=1)
+        result = audit(item)
+        self.assertNotIn(item["case"],result["remaining"])
+        self.assertEqual("PENDING",result["physicalAcceptance"])
+        with self.assertRaises(ValueError):
+            audit(dict(item,speed=True))
+
     def test_device_substitution_stale_duplicate_and_missing_artifacts(self):
         first, other = self.sample(0), self.sample(1)
         for record in (first,dict(other,case="TCL_G09/remote-focus"),dict(other,appSourceSha="e"*40),

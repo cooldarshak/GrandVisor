@@ -1538,6 +1538,11 @@ seg.m4s
                             root.nextSplice(expanded,at,slots,speed)?.startUs)
                     }
                 }
+                val pinned = requireNotNull(root.nextSplice(expanded,1620,slots))
+                assertTrue(pinned.pinnedIdr)
+                assertTrue(expanded.holdsIndexedCut(pinned.group,pinned.startUs,pinned.endUs))
+                assertFalse(expanded.holdsIndexedCut(pinned.group,pinned.startUs+1,pinned.endUs))
+                assertFalse(expanded.holdsIndexedCut(pinned.group,pinned.startUs,pinned.endUs+1))
                 assertNull(root.retryQueuedCut(missed,1000,Float.NaN))
                 assertNull(root.retryQueuedCut(cut,1000,1f))
                 // Build 26. The renderer crossed the cut while the playback clock
@@ -1790,6 +1795,29 @@ seg.m4s
                 }
             } finally { primary.reset(); added.reset() }
         }
+    }
+
+    @Test fun ordinaryAvcCanUseSameChannelHevcButCannotReuseItAfterWithdrawal() = runBlocking<Unit> {
+        val main = feeds(2).first()
+        val other = main.manifestUrl.replace("master", "alternate")
+        val files = archiveSwitchInputs(4).toMutableMap()
+        files[other] = files.getValue(main.manifestUrl)
+        val master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=1280x720,CODECS=\"avc1.640028,mp4a.40.2\"\nvideo.m3u8\n"
+        files[main.manifestUrl] = master.toByteArray()
+        val network = Network(files)
+        val capture = F1HlsFeedCapture(network.factory)
+        try {
+            val withAlternate = main.copy(alternativeManifestUrls = listOf(other))
+            capture.prepareVod(listOf(withAlternate,feeds(2).last()), 0, main.label, commentary="en").close()
+            assertEquals(1,network.requested.count { it == other })
+            try {
+                capture.prepareVod(listOf(main), 0, main.label).close()
+                fail("Withdrawn HEVC alternative reused")
+            } catch (error: AvcOnlyHlsOffer) {
+                assertEquals(main, error.source)
+            }
+            assertEquals(1,network.requested.count { it == other })
+        } finally { capture.reset() }
     }
 
     @Test fun legacyAvcMasterReportsTheExactOrdinaryOfferWithoutTryingCmaf() = runBlocking<Unit> {
@@ -2294,6 +2322,10 @@ seg.m4s
         } finally { capture.reset(); cache.clear() }
     }
 
+    @Test fun directReplayUsesOnlyACorroboratedProgramClockForWarmVideo() = runBlocking<Unit> {
+        checkPickerMedia(false,direct=true)
+    }
+
     @Test fun pickerWarmsOnlyTheMatchingProgrammedFragmentAndHandsItOverOnce() = runBlocking<Unit> {
         checkPickerMedia(false)
     }
@@ -2355,7 +2387,7 @@ seg.m4s
         checkPickerMedia(onlyMedia=false,advance=true)
     }
 
-    private suspend fun checkPickerMedia(onlyMedia: Boolean,snapshot:Boolean=false,advance:Boolean=false) {
+    private suspend fun checkPickerMedia(onlyMedia: Boolean,snapshot:Boolean=false,advance:Boolean=false,direct:Boolean=false) {
         val tileDir = System.getenv("GRANDVISOR_HEVC_TILE_FIXTURE_DIR")?.let(::File)
         assumeTrue("Tiled VOD fixtures are not configured", tileDir != null)
         val files = network(1,samplesPerFragment=50,annexBFile=File(tileDir!!,"source_vod_tiled_2x2.hevc"),
@@ -2372,7 +2404,18 @@ seg.m4s
         val capture = F1HlsFeedCapture(net.factory,finiteReuse=speculative,speculativeMetadata=true,metadataScope={network})
         try {
             val pdt = java.time.Instant.parse("2026-01-01T00:00:00Z").toEpochMilli()*1_000L
-            val upcoming = F1HlsFeedCapture.PickerMediaWindow(2_000L,pdt+2_000_000L,2_000_000L)
+            val expected = F1HlsFeedCapture.PickerMediaWindow(2_000L,pdt+2_000_000L,2_000_000L)
+            val upcoming = if (!direct) expected else {
+                val parser = androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser()
+                val media = parser.parse(Uri.parse(root+"video.m3u8"),files.getValue(root+"video.m3u8").inputStream())
+                    as androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+                val policy = app.grandvisor.PickerWarmSelectionPolicy
+                assertNull(policy.directWindow(media,null,1500,1f))
+                assertNull(policy.directWindow(media,pdt/1000+1,1500,1f))
+                assertNull(policy.directWindow(media,pdt/1000,1500,2f))
+                assertNull(policy.directWindow(media,pdt/1000,4000,1f))
+                requireNotNull(policy.directWindow(media,pdt/1000,1500,1f)).also { assertEquals(expected,it) }
+            }
             if (advance) {
                 val first=F1HlsFeedCapture.PickerMediaWindow(0,pdt,2_000_000L)
                 assertTrue(capture.warmMetadata(feeds(1).first(),100,128,first,refreshWindow={

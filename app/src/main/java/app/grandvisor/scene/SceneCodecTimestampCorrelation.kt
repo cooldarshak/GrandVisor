@@ -283,7 +283,19 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
             lateMatched++
             return
         }
-        if (candidateCount > 1) ambiguous++
+        if (candidateCount > 1) {
+            // Neither the callback nor either timestamp is eligible for a
+            // later match. Otherwise a repeated latch can manufacture a
+            // unique presentation after an ambiguous callback.
+            ambiguous++
+            for (slot in earlyLatchPts.indices) {
+                if (matchesCodecSurfaceTimestamp(earlyLatchPts[slot], ptsNs, plannedNs, earlyLatchTimes[slot])) {
+                    earlyLatchPts[slot] = Long.MIN_VALUE
+                    setLive(earlySlots, slot, false)
+                }
+            }
+            return
+        }
         val slot = (next % CAPACITY).toInt()
         pts[slot] = ptsNs
         setLive(codecSlots,slot,true)
@@ -324,7 +336,20 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
             return
         }
         if (candidateCount > 1) {
-            // Do not retain an ambiguous latch for later opportunistic matching.
+            // A repeated planned release alone can still be resolved by
+            // distinct media timestamps. Quarantine only a cross-domain
+            // collision, where either interpretation could claim the image.
+            val crossDomain = pts.indices.any { pts[it] != Long.MIN_VALUE && releases[it] == timestampNs } &&
+                pts.indices.any { pts[it] == timestampNs &&
+                    matchesCodecSurfaceTimestamp(timestampNs, pts[it], releases[it], nowNs) }
+            if (crossDomain) for (slot in pts.indices) {
+                if (pts[slot] != Long.MIN_VALUE &&
+                    matchesCodecSurfaceTimestamp(timestampNs, pts[slot], releases[slot], nowNs)) {
+                    pts[slot] = Long.MIN_VALUE
+                    formatIds[slot] = null
+                    setLive(codecSlots, slot, false)
+                }
+            }
             ambiguous++
             unmatched++
             return

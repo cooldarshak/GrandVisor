@@ -19,6 +19,22 @@ class OwnershipManifestTest(unittest.TestCase):
         self.assertEqual(evidence["status"], "UNVERIFIED")
         self.assertTrue(all(row["status"] == "UNEXERCISED" for row in evidence["operations"].values()))
 
+    def test_platform_callbacks_never_certify_native_consumption(self):
+        record = ("A31_OWNER session=fixture operation=platform.media owner=1 generation=3 ticket=3 "
+                  "sequence=1 invoked=false accepted=false consumed=false reference=false "
+                  "route=MEDIA3_DIRECT_FRAME reason=NONE effect=COMPLETED")
+        evidence = reconcile(self.manifest,[record])
+        media = evidence["operations"]["platform.media"]
+        self.assertEqual(1, media["platformFrameCallbacks"])
+        self.assertEqual(0, media["consumed"])
+        for invalid in (record.replace("false","true"), record.replace("COMPLETED","SKIPPED"),
+                        record.replace("MEDIA3_DIRECT_FRAME","UNKNOWN")):
+            self.assertEqual("FAIL",reconcile(self.manifest,[invalid])["status"])
+        for op in ("archive.schedule","archive.stitch","hud.draw"):
+            bad = record.replace("platform.media",op).replace("invoked=false accepted=false",
+                                                              "invoked=true accepted=true")
+            self.assertEqual("FAIL",reconcile(self.manifest,[bad])["status"])
+
     def test_native_consumption_fallback_and_duplicate_are_distinguishable(self):
         prefix = "A31_OWNER session=fixture operation=selection.begin owner=1 generation=3 ticket=3 "
         native = prefix + "sequence=1 invoked=true accepted=true consumed=true reference=false route=ORDINARY reason=NONE"

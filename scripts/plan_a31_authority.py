@@ -107,6 +107,12 @@ def reconcile(manifest, lines):
         if consumed == "true" and event.get("reason") == "STALE":
             reasons.append("STALE_CONSUMPTION")
         effect = event.get("effect")
+        if operation == "platform.media":
+            if (effect != "COMPLETED" or event.get("route") not in ("MEDIA3_DIRECT_FRAME","MEDIA3_COMPOSED_FRAME")
+                    or any(v != "false" for v in (invoked,accepted,consumed,reference))):
+                reasons.append("INVALID_MEDIA_EFFECT")
+        if operation in ("archive.stitch", "archive.schedule", "hud.draw") and accepted != consumed:
+            reasons.append("UNUSED_ARCHIVE_OR_DRAW_DECISION")
         if operation == "session.control" and "INVALID_IDENTITY" not in reasons:
             command = (*key[:2], event["generation"], event["ticket"])
             if command in seen_controls:
@@ -149,6 +155,8 @@ def reconcile(manifest, lines):
                                  ("consumed", consumed), ("reference", reference)):
                 scope[label] += value == "true"
                 group[label] += value == "true"
+            if operation == "platform.media":
+                scope["platformFrameCallbacks"] += 1
             if operation == "session.control":
                 scope[{"COMPLETED": "effectCompleted", "FAILED": "effectFailed",
                        "SKIPPED": "effectSkipped"}.get(effect, "effectUnreported")] += 1

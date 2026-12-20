@@ -10,6 +10,21 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_picker_opportunity_is_independent_of_eventual_consumption(self):
+        from scripts.a401_switch_timing import intent_cohorts, intent_class
+        row = dict(operation="ADD", priorChannelIds=[1],targetFeeds=2, verdict="WITHIN_INTERNAL_LIMIT",
+                   handlerToMovingLayoutSubmissionMs=500, allRequestedFramesVerified=True,
+                   switchTiming=dict(pickerFragmentBeforeApply=True,
+                                     atIntent=dict(incomingCount=1,incomingAlreadyInstalled=0)))
+        group, = intent_cohorts([row, dict(row,handlerToMovingLayoutSubmissionMs=501),
+                                dict(row, failureReason="TIMEOUT"), dict(row,allRequestedFramesVerified=None)]).values()
+        self.assertEqual(group,dict(attempts=4,within=1,over=1,failures=1,unverified=1,times=[500,501]))
+        self.assertEqual(intent_class(row), "RESIDENT_VIDEO")
+        row["switchTiming"].update(pickerFragmentBeforeApply=False,pickerInitsBeforeApply=1)
+        self.assertEqual(intent_class(dict(row,videoReadPath="CACHE")), "METADATA_ONLY")
+        row["switchTiming"]["atIntent"].update(incomingAlreadyInstalled=1,requestedMissingFromAtlas=0)
+        self.assertEqual(intent_class(row), "INSTALLED_AT_INTENT")
+
     def test_sparse_observations_cannot_qualify_a_percentile(self):
         from scripts.a401_switch_timing import stats
         result = stats([None, False, -1, float("nan"), float("inf"), 11])

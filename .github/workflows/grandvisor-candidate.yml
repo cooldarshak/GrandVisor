@@ -39,6 +39,12 @@ jobs:
           fi
           rustup toolchain install 1.91.1 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
           cargo +1.91.1 install cargo-ndk --version 4.1.2 --locked --root "$RUNNER_TEMP/cargo-ndk"
+      - name: Verify native policy and composition
+        working-directory: native/architecture-g
+        run: |
+          rustup component add clippy --toolchain 1.91.1
+          cargo +1.91.1 test --locked --lib
+          cargo +1.91.1 clippy --locked --lib -- -D warnings
       - name: Build JNI libraries from this commit
         working-directory: native/architecture-g
         shell: bash
@@ -52,6 +58,12 @@ jobs:
         run: |
           export GRANDVISOR_HEVC_FIXTURE_DIR="$GITHUB_WORKSPACE/tools/fixtures/a401"
           export GRANDVISOR_HEVC_TILE_FIXTURE_DIR="$GRANDVISOR_HEVC_FIXTURE_DIR"
+          export GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR="$RUNNER_TEMP/a401-decoded"
+          mkdir -p "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR"
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
           ./gradlew --no-daemon :app:testDebugUnitTest \
             --tests '*PickerFragmentTransferTest' --tests '*ArchiveDistantPressureTest' --tests '*PipHintTest' \
             --tests '*ViewerFeedbackFenceTest' --tests '*TowerRegionVisualKeysTest' --tests '*ViewerPainterProjectionTest' \
@@ -60,11 +72,11 @@ jobs:
             --tests '*ArchiveSeekPairTest' --tests '*BoundedArchiveFragmentCacheTest' --tests '*ArchiveBufferPolicyTest' \
             --tests '*SceneFenceDrainPolicyTest' --tests '*FeedPickerLayoutPolicyTest' --tests '*PlanA31PickerInputTest' \
             --tests '*ArchiveMetadataFlightsTest' --tests '*ArchiveSourceRetentionTest' --tests '*CodecOutputOwnershipTest' \
-            --tests '*ArchiveMeasuredLoadControlMedia3Test' --tests '*A401*Test' --tests '*A4ResourceRunTest' --tests '*PlanA31PublicationTest.conflictingSelectionOutcomesInvalidateInAppReceiptEvidence' --tests '*PlanA31RetirementTest' --tests '*SelectionTransitionCoordinatorTest' --tests '*BrowseLayoutPolicyTest' --tests '*RemoteFocusTest' --tests '*BrowseNavigationTest' \
+            --tests '*ArchiveMeasuredLoadControlMedia3Test' --tests '*A401*Test' --tests '*A4ResourceRunTest' --tests '*PlanA31PublicationTest' --tests '*PlanA31RetirementTest' --tests '*SelectionTransitionCoordinatorTest' --tests '*BrowseLayoutPolicyTest' --tests '*RemoteFocusTest' --tests '*BrowseNavigationTest' \
             --tests '*TowerAccessibilitySummaryTest' --tests '*TowerSampleVisualTest' \
             --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' --tests '*ArchiveFetchOrderTest' \
             --tests '*ArchivePreparedHandoffTest' --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
-            --tests '*PlaybackTimingWorkCoordinatorTest' \
+            --tests '*PlaybackTimingWorkCoordinatorTest' --tests '*ArchiveCompositionSourcePolicyTest' --tests '*PlaybackOffersTest' \
             --tests '*ArchiveFragmentFlightsTest' --tests '*PickerWarmSelectionPolicyTest' \
             --tests '*MetadataIndexCandidateTest' --tests '*FiniteArchiveMetadataReuseTest' --tests '*PlanA4*' \
             --tests '*OriginRecoveryGateTest' --tests '*OriginRecoveryDataSourceTest' \
@@ -76,6 +88,12 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "mediaEffectsNeverReceiveNativeCreditAndSchedulingKeepsFallbackIdentity",
+              "directReplayUsesOnlyACorroboratedProgramClockForWarmVideo",
+              "ordinaryAvcCanUseSameChannelHevcButCannotReuseItAfterWithdrawal",
+              "alternativesBelongToOneOrdinaryChannelAndOnlyLocalReplay",
+              "initializationMustRemainFreshThroughThePrivateCopy",
+              "ambiguousFramesCannotReappearAsUniqueInTheOtherTimestampDomain",
               "scalarSizingKeepsInvalidInputFallbackAndBreakpointCoverage",
               "ptsHistorySurvivesSamplingButEndsAtSeek",
               "countsPhysicalCopiesSeparatelyFromConsumptionAndMisses",
@@ -236,7 +254,8 @@ jobs:
           if required:
               raise SystemExit(f"Missing or skipped camera regressions {sorted(required)}")
           PYTEST
-          PYTHONPATH=scripts python3 -m unittest scripts.test_a401_switch_timing scripts.test_a4_resources scripts.test_pitwall_queue_ownership scripts.test_plan_a31_authority
+          python3 scripts/a401_verify_cuts.py "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR"
+          PYTHONPATH=scripts python3 -m unittest scripts.test_a4_dex_calls scripts.test_plan_a31_parity scripts.test_a401_switch_timing scripts.test_a4_resources scripts.test_pitwall_queue_ownership scripts.test_plan_a31_authority
       - name: Build with the existing GrandVisor signing key
         shell: bash
         env:
@@ -278,6 +297,10 @@ jobs:
           code="${BASH_REMATCH[1]}"
           version="${BASH_REMATCH[2]}"
           ((code > BASELINE_VERSION_CODE)) || { echo "::error::Candidate version must exceed the installed version"; exit 1; }
+          python3 scripts/a4_dex_calls.py --dexdump "$tools/dexdump" "$apk" > "$RUNNER_TEMP/a4-dex.json" || {
+            cat "$RUNNER_TEMP/a4-dex.json"
+            exit 1
+          }
           python3 scripts/plan_a31_authority.py --apk "$apk" > "$RUNNER_TEMP/a4-ownership.json"
           for abi in armeabi-v7a arm64-v8a x86 x86_64; do
             unzip -p "$apk" "lib/$abi/libpitwall_g0.so" > "$RUNNER_TEMP/$abi.so"
@@ -287,6 +310,8 @@ jobs:
               exit 1
             fi
           done
+          python3 scripts/verify_native_hot_path_symbols.py app/src/main/java/app/grandvisor \
+            "$RUNNER_TEMP"/{armeabi-v7a,arm64-v8a,x86,x86_64}.exports
           mkdir -p "$RUNNER_TEMP/candidate"
           cp "$apk" "$RUNNER_TEMP/candidate/grandvisor-tv-$version.apk"
           cd "$RUNNER_TEMP/candidate"

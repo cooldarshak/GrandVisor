@@ -99,6 +99,34 @@ class Resources(unittest.TestCase):
         with self.assertRaises(ValueError):
             audit(report)
 
+    def test_sustained_pairs_do_not_invent_thermal_or_energy_deltas(self):
+        from copy import deepcopy
+        for mode in ("ENDURANCE", "RACE"):
+            a = fixture()
+            row = a["resourceWindows"][1]
+            a.update(workload=mode, order=[4], resourceWindows=[row], tv=False, layout="MAIN",
+                     mapMode="TRACK", tower=True, thermalAdaptation=False, initialPositionMs=0,
+                     inputChannels=list(range(4)), replayDurationMs=1805000)
+            row.update(positionMs=0, requestedMs=1800000)
+            row["samples"] = [dict(row["samples"][0], elapsedMs=i*5000, processCpuMs=i*5000,
+                                   frames=i*120, thermalStatus=0, energyNwh=500000-i*120, dropped=0)
+                              for i in range(361)]
+            row["metrics"].update(renderedFrames=43200, wallMs=1800000,
+                                  batteryNwhPerFrame=1, batteryNwhPerMinute=1440)
+            b = deepcopy(a)
+            b["apkSha256"] = "new"
+            target = b["resourceWindows"][0]
+            target["samples"][-1].update(thermalStatus=3, dropped=7)
+            pair = compare(a,b)
+            self.assertEqual(pair["candidateTelemetry"]["firstSevereMs"],1800000)
+            delta = pair["candidateMinusControl"][0]
+            self.assertIsNone(delta["firstSevereMs"])
+            self.assertEqual(delta["dropped"],7)
+            self.assertEqual(delta["batteryNwhPerMinute"],0)
+            target["metrics"]["batteryNwhPerMinute"] = 99
+            with self.assertRaises(ValueError):
+                compare(a,b)
+
     def test_retirement(self):
         report=fixture()
         report.update(workload='CYCLES',completedCycles=100,resourceWindows=[

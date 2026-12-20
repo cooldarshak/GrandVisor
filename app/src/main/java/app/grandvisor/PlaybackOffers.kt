@@ -38,8 +38,14 @@ internal object PlaybackOffers {
     // must never be silently assigned to other feeds. Unknown metadata is not interpreted.
     fun read(channel: JSONObject, streamType: String, licenseUrl: String?): List<PlaybackOffer> {
         val offers = mutableListOf<PlaybackOffer>()
+        fun channelKey(node: JSONObject): String? =
+            node.optString("channelId").ifEmpty { node.optString("channel_id") }
+                .ifEmpty { node.optJSONObject("metadata")?.optString("channel_id").orEmpty() }
+                .takeIf { it.isNotEmpty() }
+        val owner = channelKey(channel)
         fun visit(node: JSONObject, path: String, inheritedType: String, inheritedLicense: String?, depth: Int) {
             if (depth > 4) return
+            if (depth > 0 && channelKey(node)?.let { it != owner } == true) return
             val type = node.optString("streamType").takeUnless { it.isBlank() || it == "null" } ?: inheritedType
             val license = listOf("laURL", "laUrl").firstNotNullOfOrNull { key ->
                 node.optString(key).takeUnless { it.isBlank() || it == "null" }
@@ -86,6 +92,20 @@ internal object PlaybackOffers {
     fun hlsCandidate(offers: List<PlaybackOffer>): PlaybackOffer? =
         offers.firstOrNull { it.protocol == ManifestProtocol.HLS }
 
+    // Never infer a sibling by rewriting a signed URL. Only the same PLAY
+    // response can supply a second master for this exact ordinary offer.
+    fun alternatives(offers: List<PlaybackOffer>, primary: PlaybackOffer, label: String, group: String): HlsAlternatives? {
+        fun eligible(offer: PlaybackOffer) = offer.protocol == ManifestProtocol.HLS &&
+            offer.licenseUrl == null && runCatching {
+                val uri = URI(offer.url)
+                uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.rawUserInfo == null
+            }.getOrDefault(false)
+        if (!eligible(primary) || primary !in offers) return null
+        val urls = offers.asSequence().filter { it.url != primary.url && eligible(it) }
+            .map { it.url }.distinct().take(2).toList()
+        return if (urls.isEmpty()) null else HlsAlternatives(primary.url, label, group, urls)
+    }
+
     fun preferred(offers: List<PlaybackOffer>, preferDash: Boolean): PlaybackOffer? =
         (if (preferDash) offers.firstOrNull { it.protocol == ManifestProtocol.DASH } else null)
             ?: offers.firstOrNull()
@@ -97,4 +117,16 @@ internal object PlaybackOffers {
         "platform=${safeLabel(platform)} player=${safeLabel(player)} content=$contentId channel=${channelId ?: "default"} " +
             "reportedType=${safeLabel(reportedType)} variants=${offers.joinToString { "${it.field}:${it.protocol}:${safeLabel(it.streamType)}" }} " +
             "selected=${selected?.protocol ?: ManifestProtocol.UNKNOWN} field=${selected?.field ?: "none"} fallback=$fallback"
+}
+
+/** Invalidated when a copied PlayInfo changes channel, session or URL. */
+@ConsistentCopyVisibility
+data class HlsAlternatives internal constructor(
+    private val primary: String, private val label: String, private val group: String,
+    private val urls: List<String>,
+) {
+    internal fun forSource(source: PlayInfo, candidate: String): List<String> =
+        if (source.licenseUrl == null && source.url == primary && candidate == primary &&
+            source.profileLabel == label && source.profileGroup == group) urls else emptyList()
+    override fun toString() = "HlsAlternatives(count=${urls.size})"
 }

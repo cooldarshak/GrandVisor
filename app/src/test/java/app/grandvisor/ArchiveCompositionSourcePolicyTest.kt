@@ -8,6 +8,28 @@ class ArchiveCompositionSourcePolicyTest {
         PlayInfo("https://f1.test/${name}.${protocol}", "https://f1.test/license", "DASH_WV",
             profileLabel = name, profileGroup = group, authorizedHlsCandidateUrl = hls)
 
+    @Test fun alternativesBelongToOneOrdinaryChannelAndOnlyLocalReplay() {
+        val channel = org.json.JSONObject("""{"channelId":1,"url":"https://test.com/main.m3u8","variants":[
+            {"channelId":2,"url":"https://test.com/other.m3u8"},
+            {"url":"https://test.com/secure.m3u8","laURL":"https://test.com/license"},
+            {"url":"https://user@test.com/unsafe.m3u8"},
+            {"url":"https://test.com/alternative.m3u8?secret"}]}""")
+        val offers = PlaybackOffers.read(channel,"HLS",null)
+        val primary = offers.first()
+        val source = PlayInfo(primary.url, null, "HLS", profileLabel="main", profileGroup="race",
+            hlsAlternatives=PlaybackOffers.alternatives(offers,primary,"main","race"))
+        fun feed(info:PlayInfo) = ArchiveCompositionSourcePolicy.select(listOf(info),localReplay=true).feeds.single()
+        assertEquals(listOf("https://test.com/alternative.m3u8?secret"),feed(source).alternativeManifestUrls)
+        assertFalse(feed(source).toString().contains("secret"))
+        assertFalse(source.copy(licenseUrl="secret").toString().contains("secret"))
+        assertFalse(source.toString().contains("test.com"))
+        assertTrue(ArchiveCompositionSourcePolicy.select(listOf(source)).feeds.single().alternativeManifestUrls.isEmpty())
+        for (other in listOf(source.copy(profileGroup="next"),source.copy(profileLabel="other"),
+                source.copy(url=primary.url+"?renewed"),source.copy(licenseUrl="protected"))) {
+            assertTrue(feed(other).alternativeManifestUrls.isEmpty())
+        }
+    }
+
     @Test fun diagnosticSampleAdmissionCannotChangeProtectedPlayback() {
         val licensed = stream("main","m3u8")
         val clearCandidate = licensed.copy(licenseUrl=null)

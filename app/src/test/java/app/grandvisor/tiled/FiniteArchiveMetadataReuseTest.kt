@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FiniteArchiveMetadataReuseTest{
+    @Test fun initializationMustRemainFreshThroughThePrivateCopy() {
+        var now = 100L
+        var advance = false
+        val cache = FiniteArchiveMetadataReuse { now.also { if (advance) now += 10L } }
+        val scope = cache.scope("ua","token","entitlement")
+        val key = FiniteArchiveMetadataReuse.InitKey("fixture",0,1)
+        assertTrue(scope.rememberInitUntil(key,byteArrayOf(1),110L))
+        advance = true
+        assertNull(scope.initializationHit(key))
+        advance = false
+        assertTrue(scope.rememberInitUntil(key,byteArrayOf(2),1000L))
+        advance = true
+        assertFalse(scope.rememberInitUntil(key,byteArrayOf(3),now+20L))
+        assertArrayEquals(byteArrayOf(2),scope.initialization(key))
+    }
+
     @Test fun expiryDuringCopyCannotBecomeAHit() {
         var now=100L
         var advance=false

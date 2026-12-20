@@ -701,7 +701,9 @@ internal object ArchiveBufferPolicy {
     /** Candidate receives the exact existing platform observations; a valid
      * native result is authoritative and never runs the reference policy. */
     fun demandWarmLimit(op:Int,limit:Int,demand:NativeDemand?,nowMs:Long,localOnly:Boolean,
-                        cacheBytes:Long=0L,forecastBytes:Long?=null):Int {
+                        cacheBytes:Long=0L,forecastBytes:Long?=null,
+                        trace:app.grandvisor.PlanA31OwnerTrace.Owner?=null,
+                        generation:Long=0L,group:Int=0):Int {
         if(ArchiveLaneCandidate.enabled&&demand!=null){
             val start=app.grandvisor.PlanA2ActivationEvidence.boundaryStart()
             val actual=try{app.grandvisor.NativeSessionShadow.nativeArchiveWarmLimit(app.grandvisor.NativeSessionShadow.VERSION,
@@ -711,9 +713,10 @@ internal object ArchiveBufferPolicy {
             val accepted=actual in 0..limit
             app.grandvisor.PlanA2ActivationEvidence.boundaryFinish(app.grandvisor.PlanA2ActivationEvidence.BoundaryOp.ARCHIVE_DEMAND_JNI,
                 start,accepted,82L,4L)
+            trace?.schedule(generation,group.toLong(),op,true,accepted)
             if(accepted)return actual
             app.grandvisor.PlanA2ActivationEvidence.mark(app.grandvisor.PlanA2ActivationEvidence.Event.LANE_FALLBACK)
-        }
+        } else trace?.schedule(generation,group.toLong(),op,false,false)
         return if(op==1)localWarmLimit(limit,demand,nowMs,localOnly)
             else optionalWarmLimit(limit,demand,nowMs,localOnly,cacheBytes,forecastBytes)
     }

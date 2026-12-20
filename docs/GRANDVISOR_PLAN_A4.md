@@ -2,6 +2,23 @@
 
 **Release decision — hold.** Build #33 completed 20 measured camera edits. Thirteen met their internal deadlines. This is the last device baseline here. An internal submission can precede the picture reaching the screen. Changes below span all eight milestones. The baseline supplies no acceptance credit for a new APK.
 
+### Source review after candidate 38
+
+No new phone result is implied by this table. The 20 edits from candidate 33 include ten removals and one installed re-add inside 100 ms. None of the eight additions or the replacement reached 500 ms. At activation, eight of those nine had no picker video and one had only part of the selection installed. The cold targets still apply to cold actions. Recalculate with `python3 scripts/a401_switch_timing.py Benchmark.zip`. A later hit cannot change the original readiness class.
+
+| Area | Implementation | Evidence still required |
+|---|---|---|
+| 01 | A single direct replay with 12 s of buffer can prepare one selected segment from the current finite Media3 playlist. Verify programme date, window, speed, protection, init and exact incoming group. The existing 2.5 s speculative budget applies. Apply never waits for that budget. Recheck the exact pinned storage, group, internal IDR and incumbent queue when arming. | Test direct and installed paths separately. If the next safe frame is late, count the miss. No latency exemption for keyframe spacing. |
+| 02 | Reject ambiguous matches across codec and surface timestamp domains. Keep distinct PTS usable when the release timestamp alone repeats. | Correlate callbacks with device buffer ownership, audio and actual presentation across lifecycle changes. |
+| 03 | Reject expired metadata after copying, including admission of replacement bodies. Wipe rejected private copies. | Verify fresh provider reuse, joins and demand protection under real network load. |
+| 04 | On a confirmed AVC-only master, consider at most two additional unlicensed HTTPS masters supplied for the same ordinary HLS channel. Carry the actual selected master into metadata reuse. Reject trick-play tracks. Preserve ordinary compatibility if no safe composition is available. | Imola still requires a compatible offer and simultaneous decoder counts. Independent AVC-only feeds keep compatibility mode. |
+| 05 | Compare Android source declarations with compiled DEX and four ABI export tables. Retire the unused full-packet JNI copy. Count warm policy decisions, published native compositions, retained HUD submissions and Media3 frame callbacks separately. | Reconcile runtime receipts by operation and generation. Instrumentation and host probes can lack compiled application callers. |
+| 06 | Reuse unchanged lap and tyre rows with accepted batch order as well as retained native order. | Verify visual parity and CPU for each renderer with matched inputs. |
+| 07 | Compare paired steady, endurance and race reports. Keep battery energy per frame and minute consistent. Report time to severe only when observed. | Collect matched phone and TV runs and 100-cycle retirement data. A single sustained comparison has no confidence interval. |
+| 08 | The candidate job checks decoded indexed fragments, JNI, host Rust policy and additional regressions. `python3 scripts/plan_a31_parity.py --a4` enumerates device, route and shipped theme combinations. | Receipts track route coverage. Physical approval and independent review remain separate. |
+
+Use `python3 scripts/a4_dex_calls.py --dexdump "$ANDROID_HOME/build-tools/36.0.0/dexdump" candidate.apk` for a debug candidate. The Android transport regression exercises `NativePlanRHttp.open` and the host session probe exercises `nativeRecoveryAdmission`. The production paths use role-aware transport and ranked admission. Neither test adapter contributes to production consumption.
+
 ### Implementation review after candidate 36
 
 * **01–03.** Startup and final selection now share the incumbent queue observations. Publish parent and internal times together. A seek or release invalidates the snapshot so an older refresh cannot republish it. Save unsampled backwards timestamps against the outgoing codec generation. Recheck cached byte expiry after the private copy and before counting a hit.

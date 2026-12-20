@@ -286,6 +286,7 @@ class FeedPlayer(
         }
     }
     /** Codec PTS correlation for the real clear/protected scene; no SF assertion. */
+    private val mediaTrace = PlanA31OwnerTrace.Owner()
     internal val sceneCodecCorrelation = SceneCodecTimestampCorrelation()
     /** Updated to the security level Widevine actually opened, not just the requested setting. */
     var usesSoftwareDrm by mutableStateOf(forceL3)
@@ -1640,6 +1641,11 @@ class FeedPlayer(
                 }
                 if (!outputCadence.composedSingle && directLifecycle.tracksSurface &&
                     !directLifecycle.acknowledge(output, renderTimeMs)) return
+                if (!remotePlaybackSuspended && activeVideoDecoderCount > 0 &&
+                    (!outputCadence.composedSingle || atlasOutput)) {
+                    mediaTrace.mediaFrame(installedAtlas?.generation ?: if (outputCadence.composedSingle)
+                        archiveStartupSequence else directLifecycle.generation, renderTimeMs, outputCadence.composedSingle)
+                }
                 // A codec-output witness is diagnostic only; it does not bypass
                 // platform admission or assert that pixels were physically displayed.
                 if (archive != null && sourceStream.licenseUrl == null && protectedLiveDashSource == null &&

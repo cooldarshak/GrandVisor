@@ -2413,21 +2413,6 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_split
     }));
     match result{Ok(Some(array))=>array,_=>std::ptr::null_mut()}
 }
-#[no_mangle]
-pub extern "system" fn Java_app_grandvisor_tiled_NativeProgressiveDownload_finish(
-    env:JNIEnv<'_>,_class:JClass<'_>,handle:jlong)->jni::sys::jbyteArray {
-    let result=catch_unwind(AssertUnwindSafe(||->Option<jni::sys::jbyteArray>{
-        let mut registry=progressive_registry().lock().ok()?;
-        if registry.active.as_ref()?.0!=handle{return None;}
-        let (_,stream)=registry.active.take()?;
-        // Keep the registry locked until the owned stream and transfer retire.
-        let mut bytes=stream.finish().ok()?;
-        let result=env.byte_array_from_slice(&bytes);
-        bytes.fill(0);
-        Some(result.ok()?.into_raw())
-    }));
-    match result{Ok(Some(array))=>array,_=>std::ptr::null_mut()}
-}
 /// Complete the same full-input proof, then transfer the immutable native
 /// packet backing. JNI returns only an opaque lease id, media extent and init.
 /// On admission refusal the stream is consumed; normal Rust composition

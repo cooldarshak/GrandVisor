@@ -301,6 +301,24 @@ class SceneCodecTimestampCorrelationTest {
         assertEquals(0, report.outstandingLatches)
     }
 
+    @Test fun ambiguousFramesCannotReappearAsUniqueInTheOtherTimestampDomain() {
+        val c = SceneCodecTimestampCorrelation { 0L }.apply { active = true }
+        c.onCodecFrame(1000, 2_000_000, 900_000)
+        c.onCodecFrame(3000, 1_000_000, 900_000)
+        c.onTextureLatched(1_000_000, 4_000_000)
+        c.onTextureLatched(2_000_000, 5_000_000)
+        c.onTextureLatched(3_000_000, 6_000_000)
+        val first = c.snapshotAndReset()
+        assertEquals(1L,first.ambiguousMatches)
+        assertEquals(0L,first.matchedLatches)
+        c.onCodecFrame(2000, 3_000_000, 7_000_000)
+        val late = c.snapshotAndReset()
+        assertEquals(1L,late.ambiguousMatches)
+        assertEquals(0,late.outstandingLatches)
+        c.onTextureLatched(2_000_000, 8_000_000)
+        assertEquals(0L,c.snapshotAndReset().matchedLatches)
+    }
+
     @Test fun lateExactReleaseTimestampIsAttributedOnce() {
         val timing = SceneCodecTimestampCorrelation { 0L }.apply { active = true }
         timing.onTextureLatched(20_000_000_000, 20_001_000_000)

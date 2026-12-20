@@ -313,7 +313,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if (productionNative) nativeClear.composeProduction",rolling)
     def test_screenshot_progressive_direct_input_and_observed_fallback(self):
         jni=contents("native/architecture-g/src/jni_bridge.rs")
-        push=jni.split("fn Java_app_grandvisor_tiled_NativeProgressiveDownload_push(",1)[1].split("fn Java_app_grandvisor_tiled_NativeProgressiveDownload_finish(",1)[0]
+        push=jni.split("fn Java_app_grandvisor_tiled_NativeProgressiveDownload_push(",1)[1].split("fn Java_app_grandvisor_tiled_NativeProgressiveDownload_finishOwned(",1)[0]
+        self.assertNotIn("fn Java_app_grandvisor_tiled_NativeProgressiveDownload_finish(",jni)
         self.assertIn("stream.push_with",push)
         self.assertIn("get_byte_array_region(&data,offset,dst)",push)
         self.assertNotIn("vec![0u8;count as usize]",push)
@@ -1035,7 +1036,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("ArchiveBufferPolicy.speculativeWarmLimit(status)", session)
         # M19 combines the thermal cap with fresh local playback demand before
         # applying memory admission. Shared Cast owners retain the original cap.
-        self.assertRegex(session, r"val localLimit = ArchiveBufferPolicy\.demandWarmLimit\(1,warmLimit, nativeDemand,\s*android\.os\.SystemClock\.elapsedRealtime\(\), owners\.get\(\) == 1 && !baseReleased\.get\(\)\)")
+        self.assertRegex(session, r"val localLimit = ArchiveBufferPolicy\.demandWarmLimit\(1,warmLimit, nativeDemand,\s*android\.os\.SystemClock\.elapsedRealtime\(\), owners\.get\(\) == 1 && !baseReleased\.get\(\),\s*trace=archiveTrace,generation=requestEpoch,group=number\)")
         self.assertRegex(session, r"val memoryWarmLimit = if \(constrained\s*\|\|\s*!app\.grandvisor\.PlanRProduction\.prefetch\) 0 else\s+ArchiveBufferPolicy\.memoryWarmLimit\(localLimit, headroom, observed\.input, observed\.output\)")
         self.assertIn("NativeStitchingDeviceBudget.observePressure(headroom)", session)
         self.assertIn("if (NativeStitchingDeviceBudget.observePressure(currentMemory)) break", session)
@@ -1046,7 +1047,7 @@ class ProductionWiringTests(unittest.TestCase):
         # An already scheduled second group must recheck the live local
         # demand, not just reuse the limit captured by the scheduling thread.
         worker = session.split("for (candidate in next)", 1)[1].split("private fun preemptUnrelatedWarmup", 1)[0]
-        self.assertRegex(worker, r"val currentLimit = ArchiveBufferPolicy\.demandWarmLimit\(1,warmLimit, nativeDemand,\s*android\.os\.SystemClock\.elapsedRealtime\(\), owners\.get\(\) == 1 && !baseReleased\.get\(\)\)")
+        self.assertRegex(worker, r"val currentLimit = ArchiveBufferPolicy\.demandWarmLimit\(1,warmLimit, nativeDemand,\s*android\.os\.SystemClock\.elapsedRealtime\(\), owners\.get\(\) == 1 && !baseReleased\.get\(\),\s*trace=archiveTrace,generation=requestEpoch,group=candidate\)")
         self.assertIn("if (closed || requestEpoch != productionEpoch || Thread.currentThread().isInterrupted || currentLimit == 0 || candidate - number > currentLimit) break", worker)
         owner_delivery="delivery.obtain(candidate, copyForCaller = false, owner = receipt)"
         self.assertLess(worker.index("candidate - number > currentLimit"), worker.index(owner_delivery))

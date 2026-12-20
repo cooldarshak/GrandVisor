@@ -744,6 +744,55 @@ def edit_breakdown(row):
     }
 
 
+def intent_class(row):
+    """Only observations available at activation. A resident fragment does
+    not prove that every lane has a usable keyframe, even for a single add."""
+    if row.get("operation") == "REMOVE":
+        return "REMOVAL"
+    timing = row.get("switchTiming") or {}
+    intent = timing.get("atIntent") or {}
+    count, installed = intent.get("incomingCount"), intent.get("incomingAlreadyInstalled")
+    if type(count) is not int or type(installed) is not int or not 0 <= installed <= count or count == 0:
+        return "UNKNOWN"
+    if installed == count and intent.get("requestedMissingFromAtlas") == 0:
+        return "INSTALLED_AT_INTENT"
+    if installed:
+        return "PARTLY_INSTALLED"
+    if timing.get("pickerFragmentBeforeApply") is True:
+        return "RESIDENT_VIDEO"
+    if timing.get("pickerFragmentBeforeApply") is False:
+        if timing.get("pickerPlaylistsBeforeApply") or timing.get("pickerInitsBeforeApply"):
+            return "METADATA_ONLY"
+        return "NO_PICKER_VIDEO"
+    return "UNKNOWN"
+
+
+def intent_cohorts(rows):
+    groups = {}
+    for row in rows:
+        previous = row.get("priorChannelIds")
+        direction = f"{len(previous) if isinstance(previous,list) else '?'}->{row.get('targetFeeds','?')}"
+        classification = intent_class(row)
+        key = (row.get("inputKind") or "UNKNOWN", row.get("operation") or "UNKNOWN", direction, classification)
+        group = groups.setdefault(key, dict(attempts=0, failures=0, unverified=0, within=0, over=0, times=[]))
+        group["attempts"] += 1
+        elapsed = row.get("handlerToMovingLayoutSubmissionMs")
+        if row.get("failureReason") or row.get("reason") == "ACTION_FAILED":
+            group["failures"] += 1
+            continue
+        if (row.get("allRequestedFramesVerified") is not True or type(elapsed) not in (int,float)
+                or not math.isfinite(elapsed) or elapsed < 0
+                or row.get("verdict") not in ("WITHIN_INTERNAL_LIMIT","SLOW")):
+            group["unverified"] += 1
+            continue
+        group["times"].append(elapsed)
+        # Screen the 500 ms opportunity even if the picker fragment later
+        # goes unused. Never promote a cold edit based on a later cache hit.
+        target = 100 if classification in ("REMOVAL", "INSTALLED_AT_INTENT") else 500
+        group["within" if elapsed <= target else "over"] += 1
+    return groups
+
+
 def analyze(reports, cadence_ms=None, lead_ms=350):
     unique = {}
     for report in reports:
@@ -757,7 +806,10 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     # Never pool different versions, playback rates or devices into one estimate.
     if len({(d["sourceSha"], d["device"], d["playbackSpeed"]) for d in unique.values()}) > 1:
         raise ValueError("Analyze each build, device and speed separately")
-    hashes = {d["apkSha256"] for d in unique.values() if d.get("apkSha256")}
+    for field in ("contentId", "layout", "tv", "thermalAdaptation", "appVersion", "appVersionCode"):
+        if len({d.get(field) for d in unique.values()}) > 1:
+            raise ValueError("Separate reports with different " + field)
+    hashes = {d.get("apkSha256") or "unknown" for d in unique.values()}
     if len(hashes)>1:
         raise ValueError("Different APK hashes for one commit. Compare the exports separately.")
     first=next(iter(unique.values()))
@@ -790,6 +842,11 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     met = sum(row.get("verdict") == "WITHIN_INTERNAL_LIMIT" for row in rows)
     print(f"{len(unique)} runs, {len(rows)}/{planned} recorded, {met}/{planned} within app limits")
     print("Exploratory pooled timings. No physical presentation or release verdict.")
+    for key, group in sorted(intent_cohorts(rows).items()):
+        target = 100 if key[-1] in ("REMOVAL", "INSTALLED_AT_INTENT") else 500
+        print("At activation", *key, f"within {target}ms={group['within']}/{group['attempts']}",
+              f"over={group['over']} failures={group['failures']} unknown={group['unverified']}",
+              stats(group["times"]))
     # Historical scoring granted 2s to 3→4 and 500ms to an installed
     # reveal. Preserve recorded verdicts and print stricter failures separately.
     exceptions = []

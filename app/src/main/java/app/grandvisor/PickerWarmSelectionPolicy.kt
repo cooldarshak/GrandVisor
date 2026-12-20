@@ -1,13 +1,42 @@
 package app.grandvisor
 
+import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+import app.grandvisor.tiled.F1HlsFeedCapture.PickerMediaWindow
+
 /** A validated source playlist/init is independent of the number of other
  * selected cameras, but not of the effective requested rendition or position. */
 internal object PickerWarmSelectionPolicy {
-    // Direct playback has no splice clock yet. Start prerequisites only, and
-    // only with surplus programme buffer. Never guess a fragment timestamp.
+    // A direct player has no splice queue. Without an exact programme
+    // clock from its own finite playlist only prerequisites can be warmed.
     fun allowDirectPress(visible:Int, reserveMs:Long, buffering:Boolean, recovery:Boolean,
                          playing:Boolean, live:Boolean, clear:Boolean):Boolean =
         visible==1 && reserveMs>=12_000L && !buffering && !recovery && playing && !live && clear
+
+    /** Inspect the current Media3 snapshot only. This is an I/O hint,
+     * never authority to splice or change the replay clock. */
+    fun directWindow(playlist: HlsMediaPlaylist?,
+                     windowStartMs: Long?, positionMs: Long, speed: Float): PickerMediaWindow? {
+        if (playlist == null || !playlist.hasEndTag || !playlist.hasProgramDateTime ||
+            playlist.protectionSchemes != null || playlist.segments.size !in 1..4096 ||
+            playlist.startTimeUs <= 0 || playlist.startTimeUs / 1000 != windowStartMs ||
+            speed != 1f || positionMs < 0 || positionMs > Long.MAX_VALUE / 1000 - 1600) return null
+        val target = forecastMs(positionMs, speed, true) * 1000
+        var low = 0
+        var high = playlist.segments.size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (playlist.segments[mid].relativeStartTimeUs <= target) low = mid + 1 else high = mid
+        }
+        val segment = playlist.segments.getOrNull(low - 1) ?: return null
+        val start = segment.relativeStartTimeUs
+        val init = segment.initializationSegment ?: return null
+        if (start < 0 || start > Long.MAX_VALUE - playlist.startTimeUs ||
+            target - start !in 0L until segment.durationUs || segment.hasGapTag ||
+            segment.drmInitData != null || segment.fullSegmentEncryptionKeyUri != null ||
+            init.drmInitData != null || init.fullSegmentEncryptionKeyUri != null) return null
+        val startMs = start / 1000 + if (start % 1000 == 0L) 0L else 1L
+        return PickerMediaWindow(startMs, playlist.startTimeUs + start, segment.durationUs)
+    }
 
     // Forecast only the speculative read. A moving 1x picker normally
     // spends at least one metadata round trip before video can be read.

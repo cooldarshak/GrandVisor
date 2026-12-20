@@ -26,6 +26,32 @@ import java.util.zip.ZipFile
 class PlanA31PublicationTest {
     private val app:Context get() = RuntimeEnvironment.getApplication()
 
+    @Test fun mediaEffectsNeverReceiveNativeCreditAndSchedulingKeepsFallbackIdentity() {
+        val owner = PlanA31OwnerTrace.Owner()
+        val capture = checkNotNull(PlanA31OwnerTrace.beginOperations())
+        val report = try {
+            owner.mediaFrame(3, 91, true)
+            owner.mediaFrame(3, -1, false)
+            owner.schedule(3, 7, 1, true, true)
+            owner.schedule(3, 8, 2, true, false)
+            owner.schedule(3, 9, 2, false, false)
+            owner.render("hud.draw",0,1)
+            capture.finish()
+        } finally { capture.finish() }
+        assertEquals(0,report.getInt("findings"))
+        val operations = report.getJSONObject("operations")
+        val media = operations.getJSONObject("platform.media")
+        assertEquals(1,media.length())
+        val frame = media.getJSONObject("MEDIA3_COMPOSED_FRAME")
+        assertEquals(1,frame.getInt("records"))
+        assertEquals(0,frame.getInt("consumed"))
+        assertEquals(0,frame.getInt("reference"))
+        val limits = operations.getJSONObject("archive.schedule")
+        assertEquals(1,limits.getJSONObject("WARM_LIMIT").getInt("consumed"))
+        assertEquals(2,limits.getJSONObject("MEMORY_LIMIT").getInt("reference"))
+        assertEquals(1,operations.getJSONObject("hud.draw").getJSONObject("SCREEN_RENDER_SAMPLE").getInt("consumed"))
+    }
+
     @Test fun oneClickScreensOnlyConsumedCallerReceiptsFromTheCurrentRun() {
         val pairs = PlanA22CampaignMode.QUALIFICATION.pairs(41L)
         val owner = PlanA31OwnerTrace.Owner()

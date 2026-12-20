@@ -926,7 +926,7 @@ internal class FiniteArchiveMetadataReuse(
         val payload = entry.raw ?: return null
         val retained = copyPayload(payload)
         try {
-            if (!retained.contentEquals(bytes)) return null
+            if (!retained.contentEquals(bytes) || nowMs() >= entry.expires) return null
             count(Lookup.PARSE_BODY_REUSED)
             if (payload.nativeBacked) count(Lookup.PARSE_BODY_NATIVE_REUSED)
             return entry.value
@@ -943,25 +943,26 @@ internal class FiniteArchiveMetadataReuse(
         val entry=selectIndexed(1,key,networkScope,requireNetworkScope,speculative,prunedAt){
             playlists[key]?.takeIf { it.expires>prunedAt && (!requireNetworkScope || (networkScope != null && it.rawScope == networkScope)) }
         }
-        count(if (entry == null) Lookup.PLAYLIST_MISS else Lookup.PLAYLIST_HIT)
-        if (!speculative && entry?.unusedWarmup == true) {
+        val raw = if (includeRaw) entry?.raw?.let(::copyPayload) else null
+        if (entry == null || nowMs() >= entry.expires) {
+            raw?.fill(0)
+            count(Lookup.PLAYLIST_MISS)
+            return null
+        }
+        count(Lookup.PLAYLIST_HIT)
+        if (!speculative && entry.unusedWarmup) {
             entry.unusedWarmup=false;count(Lookup.WARMED_PLAYLIST_USED)
         }
-        if (!speculative && entry != null && !entry.receiptReported && expectedReceipt != null &&
+        if (!speculative && !entry.receiptReported && expectedReceipt != null &&
             entry.receipt === expectedReceipt && requireNetworkScope && networkScope != null && entry.rawScope == networkScope) {
             entry.receiptReported = true
             expectedReceipt.consumedPlaylist()
         }
-        return entry?.let {
-            // The parser already consumed the immutable body. Only the
-            // programme store needs a private copy for its downstream reader.
-            if (!includeRaw && it.raw != null) count(Lookup.PLAYLIST_RAW_COPY_SKIPPED)
-            val raw = if (includeRaw) it.raw?.let(::copyPayload) else null
-            PlaylistHit(it.value,raw,it.expires,it.rawScope)
-        }
+        if (!includeRaw && entry.raw != null) count(Lookup.PLAYLIST_RAW_COPY_SKIPPED)
+        return PlaylistHit(entry.value,raw,entry.expires,entry.rawScope)
     }
-    @Synchronized private fun initialization(epoch:Long,key:InitKey,speculative:Boolean):ByteArray?=
-        initLookup(epoch,key,speculative)?.bytes?.let(::copyPayload)
+    private fun initialization(epoch:Long,key:InitKey,speculative:Boolean):ByteArray? =
+        initializationHit(epoch,key,speculative,null,null)?.bytes
 
     /** Must be called with cache ownership held. */
     private fun initLookup(epoch:Long,key:InitKey,speculative:Boolean,network:Any?=null):InitEntry? {
@@ -976,11 +977,23 @@ internal class FiniteArchiveMetadataReuse(
         val entry=selectIndexed(2,key,if (scoped) network else null,scoped,speculative,prunedAt){inits[key]?.takeIf{
             it.expires>prunedAt && (!replaySnapshots || it.networkScope==null || it.networkScope==network)
         }}
-        count(if (entry == null) Lookup.INIT_MISS else Lookup.INIT_HIT)
-        if (!speculative && entry?.unusedWarmup == true) {
-            entry.unusedWarmup=false;count(Lookup.WARMED_INIT_USED)
-        }
+        if (entry == null) count(Lookup.INIT_MISS)
         return entry
+    }
+
+    // Only charge a use after the private copy (including JNI) finishes.
+    private fun admitInit(entry:InitEntry,speculative:Boolean,copy:ByteArray?):Boolean {
+        if (nowMs() >= entry.expires) {
+            copy?.fill(0)
+            count(Lookup.INIT_MISS)
+            return false
+        }
+        count(Lookup.INIT_HIT)
+        if (!speculative && entry.unusedWarmup) {
+            entry.unusedWarmup=false
+            count(Lookup.WARMED_INIT_USED)
+        }
+        return true
     }
     // Validation completion is not another cache lookup. Access-order
     // LinkedHashMap.get would silently refresh stale receipts or slow proof
@@ -991,6 +1004,7 @@ internal class FiniteArchiveMetadataReuse(
             networkScope:Any?,expectedReceipt:WarmReceipt?):InitHit?{
         val entry=initLookup(epoch,key,speculative,networkScope)?:return null
         val copy=copyPayload(entry.bytes)
+        if (!admitInit(entry,speculative,copy)) return null
         if(speculative || expectedReceipt==null || entry.receipt!==expectedReceipt ||
             networkScope==null || entry.networkScope!=networkScope || entry.receiptReported)
             return InitHit(copy,null)
@@ -1015,8 +1029,9 @@ internal class FiniteArchiveMetadataReuse(
         synchronized(this) {
             if(epoch!=generation)return null
             entry=initLookup(epoch,key,false)?:return null
-            entry.directProof?.let{return it}
+            entry.directProof?.let { return if (admitInit(entry,false,null)) it else null }
             copy=copyPayload(entry.bytes)
+            if (!admitInit(entry,false,copy)) return null
         }
         val parsed=try { inspect(copy) } finally { copy.fill(0) }
         return synchronized(this) {
@@ -1500,6 +1515,10 @@ internal class FiniteArchiveMetadataReuse(
                 null
             } else storePayload(bytes)
         }
+        if (nowMs() >= expires) {
+            safeRaw?.retire()
+            return false
+        }
         if (parseOnly) {
             if (safeRaw == null) return false
             count(Lookup.PARSE_BODY_STORED)
@@ -1536,6 +1555,10 @@ internal class FiniteArchiveMetadataReuse(
         val expires = metadataExpiry(now, ttl, expiresAtMs)
         if(expires<=now)return false
         val payload=storePayload(bytes)
+        if (nowMs() >= expires) {
+            payload.retire()
+            return false
+        }
         inits.put(key,InitEntry(payload,expires,warmup,proof,
             receipt.takeIf{warmup},networkScope))?.let(::retireInit)
         initBytes+=payload.size

@@ -77,7 +77,10 @@ internal class OverlayTowerSampler(
         val nativeIndices = nativeLookup?.sample(now, speedSource) == true
         // The accepted native lap and tyre cursors are enough to retain row
         // state. Gear, speed and header floor changes have separate lifetimes.
-        val reuseRows=nativeTowerOrderCandidate&&nativeIndices&&nativeLookup!!.reusedRowIndices&&retainedRankAccepted&&last!=null
+        // A stable batch permutation is equally reusable when the retained
+        // native order owner is disabled. Never reuse an unaccepted rank.
+        val reuseRows = nativeIndices && nativeLookup!!.reusedRowIndices && last != null &&
+            (if (nativeTowerOrderCandidate) retainedRankAccepted else priorNativeOrder)
         if(reuseRows){
             retainedRowIntervalHits++
             PlanA2ActivationEvidence.record(PlanA2ActivationEvidence.Metric.TOWER_ROW_INTERVAL_REUSE)
@@ -252,7 +255,7 @@ private class NativeTowerLookup(private val laps: List<DriverLaps>, tyres: List<
     private var compactHandles = LongArray(baseOwners.size) { baseOwners[it].handle }
     private var counts = baseCounts
     private var indices = IntArray(baseOwners.size) { -1 }
-    private val retainedRowIndices = if (retainNativeOrder) IntArray(headerOffset) { Int.MIN_VALUE } else null
+    private val retainedRowIndices = IntArray(headerOffset) { Int.MIN_VALUE }
     private var floorLookup = RetainedFloorLookup(times,counts,compactHandles,timeOwners)
     private val ranks = TowerRankPacket(lapCount)
     private var batchOrderFailed=false
@@ -329,7 +332,7 @@ private class NativeTowerLookup(private val laps: List<DriverLaps>, tyres: List<
             failed = true
             return false
         }
-        retainedRowIndices?.let { previous ->
+        retainedRowIndices.let { previous ->
             reusedRowIndices = inInterval || previous.indices.all { previous[it] == indices[it] }
             if (!reusedRowIndices) indices.copyInto(previous, endIndex = previous.size)
         }

@@ -144,7 +144,10 @@ data class PlayInfo(
     val offerDiagnostic: String = "",
     /** Alternative from this very same F1 CONTENT/PLAY channel. A URL is NOT proof of clear media. */
     val authorizedHlsCandidateUrl: String? = null,
-)
+    val hlsAlternatives: HlsAlternatives? = null,
+) {
+    override fun toString() = "PlayInfo(channel=${PlaybackOffers.safeLabel(profileLabel)}, licensed=${licenseUrl != null})"
+}
 
 /** A successful authorised shared request returned a validated ordinary offer,
  * not a transport/HTTP/parser error. Preserve the exact returned channel; do
@@ -698,6 +701,8 @@ class F1TvApi internal constructor(
             playerType = player,
             offerDiagnostic = diagnostic,
             authorizedHlsCandidateUrl = PlaybackOffers.hlsCandidate(offers)?.url,
+            hlsAlternatives = PlaybackOffers.alternatives(offers, selected,
+                channelId?.let { "channel-$it" } ?: "default-channel", "content-$contentId"),
         )
     }
 
