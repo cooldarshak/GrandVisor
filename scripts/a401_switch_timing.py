@@ -626,7 +626,7 @@ def client_phases(row):
     if timing.get("dropped") != 0 or not arms or arms[-1].get("group") != queue.get("group"):
         return None
     marks = [queue.get(k) for k in ("armedFromTapNs", "claimFromTapNs", "openedFromTapNs", "submittedFromTapNs")]
-    if any(not isinstance(v, int) or v < 0 for v in marks) or marks != sorted(marks):
+    if any(type(v) is not int or v < 0 for v in marks) or marks != sorted(marks):
         return None
     arm, claim, opened, callback = [v / 1e6 for v in marks]
     joined, network = [], []
@@ -654,10 +654,18 @@ def client_phases(row):
                   otherPreArmMs=max(0, arm-occupied), armToClaimMs=claim-arm,
                   claimToOpenMs=opened-claim, openToCallbackMs=callback-opened)
     wait = arms[-1].get("expectedWaitMs")
-    if isinstance(wait, (float, int)) and math.isfinite(wait) and wait >= 0:
+    if type(wait) in (float, int) and math.isfinite(wait) and wait >= 0:
         # A codec can queue the picture before its planned display time.
         # Keep the sign. This residual includes clock estimation and playback stalls.
         result.update(scheduledAtArmMs=wait, callbackMinusScheduleMs=callback-arm-wait)
+        # The handler and tap have different time origins. Subtract the
+        # handler-relative arm before comparing motion to the queue clock.
+        parts = edit_breakdown(row)
+        if (parts["beforeArmMs"] is not None and row.get("allRequestedFramesVerified") is True
+                and row.get("eglMotionEvidence") == "MATCHED_ATLAS_MOTION"
+                and not row.get("failureReason") and row.get("reason") != "ACTION_FAILED"):
+            elapsed = parts["motionMs"] - parts["beforeArmMs"]
+            result.update(motionMinusScheduleMs=elapsed-wait, motionMinusCallbackMs=elapsed-(callback-arm))
     return result
 
 
@@ -711,13 +719,14 @@ def standby_opportunity(rows, limit_ms=8000):
     return eligible, tested
 
 
-def stats(values):
+def stats(values, *, signed=False, unit="ms"):
     data = sorted(v for v in values if isinstance(v,(float,int)) and not isinstance(v,bool)
-                  and math.isfinite(v) and v>=0)
+                  and math.isfinite(v) and (signed or v>=0))
     if not data:
         return "unknown"
+    extent = f"min={data[0]:.1f} max={data[-1]:.1f}" if signed else f"worst={data[-1]:.1f}"
     return (f"n={len(data)} median={statistics.median(data):.1f} "
-            f"p95={data[math.ceil(.95 * len(data)) - 1]:.1f} worst={data[-1]:.1f} ms"
+            f"p95={data[math.ceil(.95 * len(data)) - 1]:.1f} {extent} {unit}"
             + (" exploratory (<20)" if len(data)<20 else " independence unverified"))
 
 
@@ -742,6 +751,31 @@ def edit_breakdown(row):
         "abandonedGroups": [b.get("group") for b in timing.get("abandonedParents", [])],
         "droppedRecords": timing.get("dropped"),
     }
+
+
+def boundary_progress(row):
+    """Compare queue snapshots in media time, never infer incoming decodability."""
+    timing = row.get("switchTiming") or {}
+    arms = timing.get("arms") or []
+    intents = [b for b in timing.get("boundaries", []) if b.get("stage") == "INTENT"]
+    if timing.get("dropped") != 0 or len(intents) != 1 or len(arms) != 1:
+        return None
+    intent, arm = intents[0], arms[0]
+    queue = row.get("cameraQueue") or {}
+    group = arm.get("group")
+    if type(group) is not int or group < 0 or group != queue.get("group"):
+        return None
+    position, first, read = (intent.get(k) for k in ("positionUs", "firstUnreadUs", "rendererReadUs"))
+    cut, later = arm.get("cutUs"), arm.get("rendererReadUs")
+    wait = intent.get("minimumWaitMs")
+    if (any(type(v) is not int or v < 0 for v in (position, first, read, cut, later))
+            or first <= max(position,read) or later < read or cut <= later
+            or type(wait) not in (int,float) or not math.isfinite(wait) or wait <= 0):
+        return None
+    # Crossing the old candidate need not imply that the incoming lane
+    # could have used it. Keep the sign for a shorter pinned handoff.
+    return dict(firstWaitMs=wait, shiftMediaMs=(cut-first)/1000,
+                crossedAtArm=later >= first)
 
 
 def intent_class(row):
@@ -1078,10 +1112,20 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
         if isinstance(r.get("selectionPositionMs"),(float,int)) and isinstance(r["cameraQueue"].get("submittedPtsUs"),int)))
     print("Handler to arm", stats(r.get("handlerToArmMs") for r in changes))
     print("Arm to callback", stats(r.get("armToCodecCallbackMs") for r in changes))
+    boundaries = [sample for row in changes if (sample := boundary_progress(row))]
+    if boundaries:
+        print("First unread queue candidate at intent (eligibility unproven)",
+              stats(b["firstWaitMs"] for b in boundaries),
+              "within 500 ms", sum(b["firstWaitMs"] <= 500 for b in boundaries), "of", len(boundaries),
+              "unclassified", len(changes)-len(boundaries))
+        shifted = [b for b in boundaries if b["shiftMediaMs"] > 0]
+        print("Armed minus first unread in media time", stats((b["shiftMediaMs"] for b in boundaries), signed=True),
+              "later", len(shifted), "already reached by renderer", sum(b["crossedAtArm"] for b in shifted))
     phases = [phase for row in changes if (phase := client_phases(row))]
     if phases:
         for name in dict.fromkeys(k for phase in phases for k in phase):
-            print("Client phase", name, stats(p.get(name) for p in phases))
+            print("Client phase", name, stats((p.get(name) for p in phases),
+                  signed=name in ("callbackMinusScheduleMs", "motionMinusScheduleMs", "motionMinusCallbackMs")))
         offsets = [p["callbackMinusScheduleMs"] for p in phases if "callbackMinusScheduleMs" in p]
         if offsets:
             print("Codec callback later than estimated cut", sum(ms > 0 for ms in offsets), "of", len(offsets),
@@ -1099,7 +1143,7 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     if forecasts:
         print("Attempted parent forecasts", len(forecasts), "prefer next parent",
               sum(v.get("preferNextParent") is True for v in forecasts),
-              "ready lanes before load", stats(v.get("readyLanes") for v in forecasts))
+              "ready lanes before load", stats((v.get("readyLanes") for v in forecasts), unit="lanes"))
         print("Cut misses", dict(Counter(v["reason"] for t in timing for v in t.get("missedCuts", []))))
     moved = [v for t in timing for v in t.get("abandonedParents", [])]
     if moved:

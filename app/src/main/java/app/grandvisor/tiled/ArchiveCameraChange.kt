@@ -228,11 +228,11 @@ internal object ArchiveCameraChange {
             unread(startUs,readUs) && startUs in queued
 
     fun indexedCut(queued:List<Long>, starts:List<ArchiveGop>?, positionUs:Long, startUs:Long,
-                   endUs:Long, speed:Float, pinned:Boolean):Long? {
+                   endUs:Long, speed:Float, pinned:Boolean, readUs:Long = -1L):Long? {
         val margin = indexedLeadUs(speed,pinned && starts != null)
         var first=endUs
         for (time in queued) {
-            if (time<=startUs || time>=first || time-positionUs<=margin) continue
+            if (time<=startUs || time>=first || time-positionUs<=margin || !unread(time, readUs)) continue
             if (starts==null || starts.any { it.startUs==time }) first=time
         }
         return first.takeIf { it<endUs }

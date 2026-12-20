@@ -179,6 +179,37 @@ class A401SwitchTimingTest(unittest.TestCase):
             self.assertEqual(1,counts["retainedPendingExpansion"])
             self.assertEqual(1,counts["successor_READY"])
 
+    def test_boundary_progress_rejects_rearms_resets_and_missing_watermarks(self):
+        from scripts.a401_switch_timing import boundary_progress
+        intent = dict(stage="INTENT", positionUs=1000000, firstUnreadUs=1800000,
+                      rendererReadUs=1400000, minimumWaitMs=800)
+        arm = dict(group=4,cutUs=3720000,rendererReadUs=1810000)
+        def sample(arms, **fields):
+            timing = dict(dropped=0,boundaries=[intent],arms=arms)
+            return boundary_progress(dict(cameraQueue=dict(group=4),switchTiming=dict(timing,**fields)))
+        self.assertEqual(dict(firstWaitMs=800,shiftMediaMs=1920,crossedAtArm=True),sample([arm]))
+        self.assertEqual(-100,sample([dict(arm,cutUs=1700000,rendererReadUs=1500000)])["shiftMediaMs"])
+        self.assertIsNone(sample([arm,arm]))
+        self.assertIsNone(sample([arm],dropped=1))
+        for change in [dict(group=5),dict(rendererReadUs=None),dict(rendererReadUs=1300000)]:
+            self.assertIsNone(sample([dict(arm,**change)]))
+
+    def test_signed_phases_preserve_early_events_and_handler_origin(self):
+        from scripts.a401_switch_timing import client_phases, stats
+        row = dict(cameraQueue=dict(group=1,armedFromTapNs=100000000,claimFromTapNs=120000000,
+                   openedFromTapNs=135000000,submittedFromTapNs=300000000),
+                   switchTiming=dict(dropped=0,arms=[dict(group=1,expectedWaitMs=225)]),
+                   handlerToArmMs=140,handlerToMovingLayoutSubmissionMs=360,
+                   allRequestedFramesVerified=True,eglMotionEvidence="MATCHED_ATLAS_MOTION")
+        phases=client_phases(row)
+        self.assertEqual(-25, phases["callbackMinusScheduleMs"])
+        self.assertEqual(-5, phases["motionMinusScheduleMs"])
+        self.assertEqual(20, phases["motionMinusCallbackMs"])
+        self.assertNotIn("motionMinusScheduleMs",client_phases(dict(row,allRequestedFramesVerified=False)))
+        self.assertIn("n=2 median=-15.0",stats([-5,-25,None,False,float("nan")],signed=True))
+        self.assertEqual("unknown",stats([-5,-25]))
+        self.assertIn(" lanes",stats([4,6],unit="lanes"))
+
     def test_pre_arm_overlaps_and_incomplete_clocks(self):
         from scripts.a401_switch_timing import client_phases
         q = dict(group=1,armedFromTapNs=100000000,claimFromTapNs=120000000,

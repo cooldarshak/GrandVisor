@@ -1519,7 +1519,21 @@ internal class HevcArchiveVodSession(
         if (group.startUs + group.durationUs != missed.endUs || missed.startUs < group.startUs) return null
         // Search the missed parent explicitly, including when the clock still
         // points at its predecessor. Require both indexes and the exact lease.
-        val cut = ArchiveCameraChange.indexedCut(queuedCutsUs, missed.source.pieces(missed.group),
+        val starts = missed.source.pieces(missed.group)
+        val queued = queuedCutsUs
+        // The first arm and an unclaimed retry have identical ownership
+        // requirements. Never shorten the margin just because a cache read
+        // could succeed. The replacement must already hold this exact index.
+        if (readUs >= 0 && speed == 1f &&
+            missed.source.holdsIndexedParent(missed.group, group.startUs, missed.endUs)) {
+            val near = ArchiveCameraChange.indexedCut(queued, starts, positionUs,
+                missed.startUs, missed.endUs, speed, true, readUs)
+            if (near != null && near <= fence && missed.source.holdsIndexedCut(missed.group, near, missed.endUs) &&
+                near in queuedCutsUs && rendererReadUs.let { it >= 0 && ArchiveCameraChange.unread(near, it) }) {
+                return missed.copy(startUs = near, internalCut = true, pinnedIdr = true, pinnedParent = false)
+            }
+        }
+        val cut = ArchiveCameraChange.indexedCut(queued, starts,
             positionUs, fence, missed.endUs, speed, false) ?: return null
         if (!missed.source.tryRetainCachedHandoffAt((cut + 999L) / 1000L) ||
             !ArchiveCameraChange.unread(cut, rendererReadUs) || cut !in queuedCutsUs) return null
@@ -1568,7 +1582,7 @@ internal class HevcArchiveVodSession(
             val current = segmentAt(ArchiveCameraChange.switchFenceUs(positionUs, speed, readUs))
             val queue = if (startupCuts == null) currentQueue() else null
             val parents = queue?.parents ?: startupParents
-            val options = (queue?.cuts ?: startupCuts.orEmpty()).filter { ArchiveCameraChange.unread(it, readUs) }
+            val options = queue?.cuts ?: startupCuts.orEmpty()
             // The normal fence can fall in the following parent. Check the
             // trailing IDRs of a pinned predecessor before advancing to it.
             val margin = ArchiveCameraChange.indexedLeadUs(speed, true)
@@ -1597,7 +1611,7 @@ internal class HevcArchiveVodSession(
                     next.holdsIndexedParent(number,group.startUs,end)
                 if (number < current && !pinned) continue
                 val verified = if (startupCuts==null || pinned) next.pieces(number) else null
-                val cut = ArchiveCameraChange.indexedCut(options,verified,positionUs,group.startUs,end,speed,pinned)
+                val cut = ArchiveCameraChange.indexedCut(options,verified,positionUs,group.startUs,end,speed,pinned,readUs)
                 if (cut != null) return ArchiveVideoSplice.Spec(next,number,cut,end,retainedSlots,
                     adaptive=true,internalCut=true,
                     pinnedIdr=pinned && cut-positionUs<=ArchiveCameraChange.queueLeadUs(speed))

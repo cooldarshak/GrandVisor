@@ -1540,6 +1540,15 @@ seg.m4s
                 }
                 val pinned = requireNotNull(root.nextSplice(expanded,1620,slots))
                 assertTrue(pinned.pinnedIdr)
+                assertEquals(pinned,root.retryQueuedCut(missed,1620,1f))
+                assertEquals(pinned,root.retryQueuedCut(missed,1694,1f))
+                assertEquals(3_840_000L,root.retryQueuedCut(missed,1695,1f)?.startUs)
+                assertEquals(3_840_000L,root.retryQueuedCut(missed,1620,1.5f)?.startUs)
+                root.rendererReadUs=-1L
+                assertEquals(3_840_000L,root.retryQueuedCut(missed,1620,1f)?.startUs)
+                root.rendererReadUs=1_860_000L
+                assertEquals(3_840_000L,root.retryQueuedCut(missed,1620,1f)?.startUs)
+                root.rendererReadUs=1_500_000L
                 assertTrue(expanded.holdsIndexedCut(pinned.group,pinned.startUs,pinned.endUs))
                 assertFalse(expanded.holdsIndexedCut(pinned.group,pinned.startUs+1,pinned.endUs))
                 assertFalse(expanded.holdsIndexedCut(pinned.group,pinned.startUs,pinned.endUs+1))

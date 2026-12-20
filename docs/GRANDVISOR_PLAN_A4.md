@@ -2,6 +2,14 @@
 
 **Release decision — hold.** Build #33 completed 20 measured camera edits. Thirteen met their internal deadlines. This is the last device baseline here. An internal submission can precede the picture reaching the screen. Changes below span all eight milestones. The baseline supplies no acceptance credit for a new APK.
 
+### Boundary review after bf503c4
+
+In candidate 33, the first unread start recorded at input was already 670–2,444 ms away for all nine queued changes. The actual switch used this start six times. For traces 21, 31 and 32 the renderer had reached that start by arm time and the player selected a start 1,920 ms later. These timestamps describe the incumbent queue. They cannot establish that the other cameras could decode at an earlier start.
+
+The timing report now keeps signed offsets. On these nine changes, the median planned wait from arm was 1,725 ms. Codec callbacks preceded the estimated switch by 39.5–54.1 ms. Matched moving submissions followed the callback by 23.1–43.8 ms. The screen presentation time remains unknown.
+
+An unclaimed retry now checks the same pinned, queued internal picture as the first arm. At 1× it can use a start more than 225 ms ahead with over 60 ms of renderer clearance only while the exact replacement index is held. A missing read position restores the normal margin. The retry never changes the original deadline, reads another fragment or creates a decoder. No retry savings are attributed to candidate 33. No timing limit has changed.
+
 ### Follow-up to 30d3347 · source changes awaiting device measurements
 
 * A4-01/03. A deliberate camera press on a clear single replay may warm metadata at six wall seconds of buffer. Video needs 8.5 seconds with no programme read, 12 seconds with one, and defers with two or more. At 1.5× these require 9, 12.75 and 18 media seconds respectively. Passive focus keeps the conservative policy. An exact programme clock and authorization are still required for video. Measure overlap, underruns and visible first frames separately.
