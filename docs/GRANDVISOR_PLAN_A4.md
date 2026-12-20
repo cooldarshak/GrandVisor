@@ -2,6 +2,12 @@
 
 **Release decision — hold.** Build #33 completed 20 measured camera edits. Thirteen met their internal deadlines. This is the last device baseline here. An internal submission can precede the picture reaching the screen. Changes below span all eight milestones. The baseline supplies no acceptance credit for a new APK.
 
+### Legacy replay selection after a876827
+
+When an ordinary AVC master has two clear HLS alternatives for the same channel, the first HEVC master can be incompatible with the rest of the grid. Recheck the other authorized master when the requested height or common size is unavailable. Preserve the original master for each variant, including audio, captions and cache identity. A usable first choice avoids the second request. The same device, authorization and independent video checks still apply.
+
+Nine historical exports mentioned content 1000003917. Across these files, International (1025) reported AVC Main level 4.2 at 1920 × 1080 and Hamilton (1006) reported AVC Main level 3.2 at 1280 × 720, both at 50 fps. These are observed formats, not complete ladders. None of the exports contains the newer AVC header screen. They cannot establish that an alternate HEVC offer exists, that two matching AVC streams exist, or that the one-reference experiment applies to either camera.
+
 ### Direct replay selection after ae99f4f
 
 A direct replay can now warm a second explicitly selected camera before Apply. Previously this required an installed archive graph. The first camera must have stored a fragment. The second shares its serial worker, memory reservation, authorization scope and original 2.5 s budget. It requires 1× playback, at least 12 s of buffered video, no programme reads and at least 500 ms remaining. No selection means the worker exits immediately.
@@ -822,7 +828,10 @@ Run `python3 scripts/a4_avc_temporal.py` for the generated controls. FFmpeg deco
 |---|---:|---:|
 | Baseline 128 × 96 | 100 matched | 200 matched |
 | Main 128 × 96 | 100 matched | 200 matched |
+| Main 1280 × 720 | 100 matched | 200 matched |
 | Main 1920 × 1080 | 100 matched | 200 matched |
+
+The 720p50 control uses Main level 3.2 per camera. Combined 100 and 200 fps require 360,000 and 720,000 macroblocks/s respectively. A mixed 1080p50 and 720p50 pair is rejected before producing any combined track.
 
 The candidate workflow generates the small Main fixtures and independent reference hashes in the instrumentation assets directory. The A4 phone and TV runner requires both `AvcTemporalDecoderAndroidTest` cases. Each case uses one Android decoder, verifies per-lane YUV planes and timestamps, and releases all output buffers. No real-time playback or GPU presentation claim follows from these checks.
 

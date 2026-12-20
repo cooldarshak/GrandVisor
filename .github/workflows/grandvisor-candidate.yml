@@ -99,6 +99,7 @@ jobs:
               "avcHeadersRejectIncompatibleInputsWithoutExposingMediaOrApprovingSamples",
               "namedVariantsInheritParentChannelAndLicence",
               "ordinaryAvcCanUseSameChannelHevcButCannotReuseItAfterWithdrawal",
+              "legacyAvcUsesSecondMasterOnlyForIncompatibleFirstLadder",
               "alternativesBelongToOneOrdinaryChannelAndOnlyLocalReplay",
               "initializationMustRemainFreshThroughThePrivateCopy",
               "ambiguousFramesCannotReappearAsUniqueInTheOtherTimestampDomain",

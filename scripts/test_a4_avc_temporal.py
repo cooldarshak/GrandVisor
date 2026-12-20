@@ -25,6 +25,19 @@ class TemporalMuxTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             rewrite(pictures[0][5], 32, 2, True)
 
+    def test_legacy_main_profiles_require_equal_geometry_and_aggregate_level(self):
+        onboard = generate("testsrc2","main","1280x720")
+        programme = generate("testsrc","main","1920x1080")
+        self.assertEqual(32,parse(onboard)[0][7][3])
+        self.assertEqual(42,parse(programme)[0][7][3])
+        with self.assertRaisesRegex(ValueError,"Parameter mismatch"):
+            weave([programme,onboard],"1920x1080")
+        import re
+        for n,level in ((2,42),(4,51)):
+            result = weave([onboard]*n,"1280x720")
+            sets = [nal for nal in re.split(rb"\x00{2,}\x01",result) if nal and nal[0]&31 == 7]
+            self.assertEqual([level,level],[nal[3] for nal in sets])
+
     def test_reference_wrap_does_not_reset_another_camera(self):
         data = weave([self.main]*4)
         import re

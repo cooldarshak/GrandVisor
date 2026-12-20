@@ -1806,6 +1806,41 @@ seg.m4s
         }
     }
 
+    @Test fun legacyAvcUsesSecondMasterOnlyForIncompatibleFirstLadder() = runBlocking<Unit> {
+        val main = feeds(2).first()
+        val first = main.manifestUrl.replace("master", "first")
+        val second = main.manifestUrl.replace("master", "second")
+        val request = main.copy(alternativeManifestUrls=listOf(first,second))
+        val inputs = archiveSwitchInputs(4)
+        val original = inputs.getValue(main.manifestUrl).decodeToString()
+        val height = Regex("RESOLUTION=[0-9]+x([0-9]+)").find(original)!!.groupValues[1].toInt()
+        val wrong = original.replace(Regex("RESOLUTION=[0-9]+x[0-9]+"),"RESOLUTION=320x180")
+            .replace("video.m3u8","wrong.m3u8")
+        assertNotEquals(180,height)
+        for (mode in listOf("first","common","exact","neither")) {
+            val files = inputs.toMutableMap()
+            files[main.manifestUrl] = original.replace("hvc1.1.6.L93.B0","avc1.640028").encodeToByteArray()
+            files[first] = (if (mode=="first") original else wrong).encodeToByteArray()
+            files[second] = (if (mode=="neither") wrong else original).encodeToByteArray()
+            val net=Network(files)
+            val capture=F1HlsFeedCapture(net.factory)
+            try {
+                val exact=if (mode=="exact") mapOf(main.label to height) else emptyMap()
+                try {
+                    capture.prepareVod(listOf(request,feeds(2).last()),0,main.label,commentary="en",
+                        exactHeights=exact).close()
+                    assertNotEquals("neither",mode)
+                } catch (failure: AvcOnlyHlsOffer) {
+                    assertEquals("neither",mode)
+                    assertEquals(request,failure.source)
+                }
+                assertEquals(1,net.requested.count { it==first })
+                assertEquals(if (mode=="first") 0 else 1,net.requested.count { it==second })
+                assertFalse(net.requested.any { it.endsWith("wrong.m3u8") })
+            } finally { capture.reset() }
+        }
+    }
+
     @Test fun ordinaryAvcCanUseSameChannelHevcButCannotReuseItAfterWithdrawal() = runBlocking<Unit> {
         val main = feeds(2).first()
         val other = main.manifestUrl.replace("master", "alternate")

@@ -165,7 +165,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val ticket=shadow?.begin(kind,key,scope,speculativeMetadata,cap.toLong())?:0L
         return try{read()}finally{shadow?.end(kind,key,ticket)}
     }
-    private class Ladder(val request: F1DashFeedCapture.Feed, val variants: List<Offer>)
+    private class Ladder(val request: F1DashFeedCapture.Feed, val variants: List<Offer>,
+                         val remainingMaster: String? = null)
     private val offers = java.util.concurrent.ConcurrentHashMap<String, Ladder>()
     private val advertised = java.util.concurrent.ConcurrentHashMap<String, List<Pair<Int, Int>>>()
     val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>> get() = advertised.toMap()
@@ -230,7 +231,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             finiteReuse.pickerMaster?.promoted != true &&
             finiteReuse.pickerReads?.variantRead?.promoted != true
         if (!admitted()) return@withContext false
-        val candidates = PickerReadCancellation.read { authorizedOffers(feed) }
+        val candidates = PickerReadCancellation.read { authorizedOffers(feed, height..height) }
         coroutineContext.ensureActive()
         if (!admitted()) return@withContext false
         val offer = candidates.filter { it.format == null || it.format.height == height }
@@ -447,7 +448,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 refreshLimit = if (dynamic) ::mediaWorkers else null) { feed ->
                 runInterruptible {
                     val requested = exactHeights[feed.label]
-                    val ladder = authorizedOffers(feed).let { offers ->
+                    val ceiling = preferredHeights[feed.label]?.takeIf { it > 0 } ?: preferredHeight
+                    val range = requested?.let { it..it } ?: if (independent) minimumHeight..ceiling else null
+                    val ladder = authorizedOffers(feed, range).let { offers ->
                         if (requested == null) offers
                         else offers.filter { it.format == null || it.format.height == requested }.ifEmpty {
                             throw PermanentCaptureException("Selected ${requested}p is not offered for ${feed.label}")
@@ -461,7 +464,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                         // A single available rendition cannot change while
                         // waiting for the remaining masters. This also covers
                         // exact incumbent slots whose prerequisites expired.
-                        if (ladder.size == 1 && incumbentLabels.isNotEmpty() &&
+                        if (ladder.size == 1 && offers[feed.label]?.remainingMaster == null && incumbentLabels.isNotEmpty() &&
                             android.os.SystemClock.elapsedRealtime() < overlapUntil.get() && (requested == null ||
                                 ladder.single().format?.height == requested))
                             overlapped[feed.label] = loadVodPlaylistAndSharedInit(ladder.single())
@@ -470,8 +473,30 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     ladder to media
                 }
             }
+            var commonLadders = ladders.map { it.first }
+            if (!independent && feeds.any { offers[it.label]?.remainingMaster != null }) {
+                val manual = preferredHeights.values.distinct().singleOrNull()?.takeIf { it > 0 }
+                try {
+                    chooseCommon(commonLadders, preferredHeight, feeds.size, minimumHeight, manual, allowLocalCompatibleRung)
+                } catch (_: PermanentCaptureException) {
+                    // A declared HEVC master can still be disjoint from the
+                    // other cameras. Expand only ordinary AVC alternatives.
+                    // The regular fitter below still enforces the decoder cap.
+                    commonLadders = mapArchiveFeedsBounded(feeds.indices.toList(), concurrency = mediaWorkers(),
+                        priority = incoming, refreshLimit = if (dynamic) ::mediaWorkers else null) { index ->
+                        val feed = feeds[index]
+                        val ladder = checkNotNull(offers[feed.label])
+                        if (ladder.remainingMaster == null) commonLadders[index] else runInterruptible {
+                            val expanded = expandAlternative(ladder)
+                            val exact = exactHeights[feed.label]
+                            if (exact == null) expanded else expanded.filter { it.format?.height == exact }
+                        }
+                    }
+                    offersReady.accumulateAndGet(android.os.SystemClock.elapsedRealtime(), ::maxOf)
+                }
+            }
             val offersReadyMs = offersReady.get()
-            val (selected, playlists, inits, probeIndexes, fittedWidth) = loadFittingVod(ladders.map { it.first }, preferredHeight, minimumHeight,
+            val (selected, playlists, inits, probeIndexes, fittedWidth) = loadFittingVod(commonLadders, preferredHeight, minimumHeight,
                 positionMs, clockLabel, preferredHeights, ::mediaWorkers, ladders.mapNotNull { it.second },
                 allowLocalCompatibleRung, exactHeights, incoming, overlapped, dynamic)
             val atlasSlots = if (expandReservedAtlas && reservedAtlasSlots == 2 && selected.size == 1)
@@ -1673,10 +1698,18 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
 
     /** A channel label is a UI identity, not an authorized manifest identity.
      * Reuse a parsed ladder only for the exact still-selected offer URL. */
-    private fun authorizedOffers(feed: F1DashFeedCapture.Feed): List<Offer> {
+    private fun authorizedOffers(feed: F1DashFeedCapture.Feed, heights: IntRange? = null): List<Offer> {
+        fun fitting(ladder: Ladder): List<Offer> =
+            if (heights != null && ladder.remainingMaster != null &&
+                ladder.variants.none { it.format == null || it.format.height in heights })
+                expandAlternative(ladder) else ladder.variants
         val cached = offers[feed.label]
         if (cached != null && cached.request.manifestUrl == feed.manifestUrl &&
-            cached.request.alternativeManifestUrls == feed.alternativeManifestUrls) return cached.variants
+            cached.request.alternativeManifestUrls == feed.alternativeManifestUrls) {
+            val current = if (cached.request == feed) cached else Ladder(feed, cached.variants, cached.remainingMaster)
+            if (current !== cached) offers[feed.label] = current
+            return fitting(current)
+        }
         val variants = try {
             loadOffers(feed)
         } catch (ordinary: AvcOnlyHlsOffer) {
@@ -1700,8 +1733,33 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             }
             selected ?: throw ordinary
         }
-        offers[feed.label] = Ladder(feed, variants)
-        return variants
+        val urls = feed.alternativeManifestUrls
+        val remaining = if (urls.size == 2 && variants.first().feed.manifestUrl == urls.first() &&
+            urls.first() != feed.manifestUrl && urls.last() != urls.first()) urls.last() else null
+        val ladder = Ladder(feed, variants, remaining)
+        offers[feed.label] = ladder
+        return fitting(ladder)
+    }
+
+    /** Only a proven AVC primary can reach this path. Each rendition carries
+     * its own master for relative URIs, audio, captions and metadata reuse. */
+    private fun expandAlternative(ladder: Ladder): List<Offer> {
+        val url = ladder.remainingMaster ?: return ladder.variants
+        val feed = ladder.request
+        val prior = advertised[feed.label].orEmpty()
+        val extra = try {
+            loadOffers(feed.copy(manifestUrl = url, alternativeManifestUrls = emptyList()), requireMaster = true)
+        } catch (_: PermanentCaptureException) {
+            emptyList()
+        } catch (e: java.io.InterruptedIOException) {
+            throw e
+        } catch (_: java.io.IOException) {
+            throw AvcOnlyHlsOffer(feed)
+        }
+        advertised[feed.label] = (prior + advertised[feed.label].orEmpty()).distinct()
+        val combined = ladder.variants + extra
+        offers[feed.label] = Ladder(feed, combined)
+        return combined
     }
 
     private fun loadOffers(feed: F1DashFeedCapture.Feed, requireMaster: Boolean = false): List<Offer> {

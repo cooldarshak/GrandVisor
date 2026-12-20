@@ -11,7 +11,8 @@ from a4_avc_slices import bits, pack, ue
 def generate(pattern, profile, size="128x96"):
     return ffmpeg(["-f","lavfi","-i",pattern+"=size="+size+":rate=50","-frames:v","50",
                    "-pix_fmt","yuv420p","-c:v","libx264","-profile:v",profile,
-                   "-colorspace","bt709","-color_primaries","bt709","-color_trc","bt709","-level:v","4.2","-threads","1","-x264-params",
+                   "-colorspace","bt709","-color_primaries","bt709","-color_trc","bt709","-level:v","3.2" if size=="1280x720" else "4.2",
+                   "-threads","1","-x264-params",
                    "keyint=25:aud=1:repeat-headers=1:slices=1:bframes=0:ref=1:weightp=0:scenecut=0",
                    "-f","h264"])
 
@@ -38,6 +39,11 @@ def sps(nal, lanes, size):
     if size=="128x96":
         shape = "0"+ue(7)+ue(5)+"1101"
         level = 42
+    elif size=="1280x720":
+        # 80 x 45 macroblocks at 100 or 200 fps. Level 4.2 covers
+        # 360,000 MB/s, four cameras need level 5.1 for 720,000 MB/s.
+        shape = "0"+ue(79)+ue(44)+"1101"
+        level = {2:42,4:51}[lanes]
     elif size=="1920x1080":
         # 120 x 68 coded macroblocks and 8 cropped luma lines. 50 fps
         # per lane exceeds level 4.2 at two lanes and 5.1 at four.
@@ -162,6 +168,7 @@ if __name__ == "__main__":
         samples = [generate(x, profile) for x in ("testsrc2","testsrc","smptebars","smptehdbars")]
         for n in (2,4):
             print(json.dumps(dict(profile=profile,**verify(samples[:n],assets=args.android_assets if profile=="main" else None))))
-    hd = [generate(x,"main","1920x1080") for x in ("testsrc2","testsrc","smptebars","smptehdbars")]
-    for n in (2,4):
-        print(json.dumps(dict(profile="main",**verify(hd[:n],"1920x1080"))))
+    for size in ("1280x720","1920x1080"):
+        hd = [generate(x,"main",size) for x in ("testsrc2","testsrc","smptebars","smptehdbars")]
+        for n in (2,4):
+            print(json.dumps(dict(profile="main",**verify(hd[:n],size))))
