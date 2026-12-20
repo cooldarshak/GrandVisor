@@ -2,6 +2,17 @@
 
 **Release decision — hold.** Build #33 completed 20 measured camera edits. Thirteen met their internal deadlines. This is the last device baseline here. An internal submission can precede the picture reaching the screen. Changes below span all eight milestones. The baseline supplies no acceptance credit for a new APK.
 
+### Follow-up to 30d3347 · source changes awaiting device measurements
+
+* A4-01/03. A deliberate camera press on a clear single replay may warm metadata at six wall seconds of buffer. Video needs 8.5 seconds with no programme read, 12 seconds with one, and defers with two or more. At 1.5× these require 9, 12.75 and 18 media seconds respectively. Passive focus keeps the conservative policy. An exact programme clock and authorization are still required for video. Measure overlap, underruns and visible first frames separately.
+* A4-02. Invalidate queued frame messages on listener replacement even when the codec survives. Recheck old-generation and replaced-listener counts during seeks and teardown.
+* A4-04. For AVC, inspect a bounded SPS and PPS pair from the authorized Media3 format instead of reporting zero HEVC parameters. Report negative constraints such as reference count, frame ordering and display size. Protected formats skip inspection. Even a header match leaves sample behavior, authorization and decoder throughput unverified. No AVC playback route changes.
+* A4-05. Report missing native routes separately from rejected evidence. Pair selection receipts within the same session, owner, generation and ticket. Count only completed control effects. A successful host run cannot certify runtime coverage.
+* A4-06. Sparse retained HUD changes can skip the largest unchanged interval of at least 4 KiB with at most two uploads. Compare GPU time and pixels on hardware before promoting the renderer.
+* A4-08. Both Android emulator matrix jobs must succeed before the candidate signing job runs. The live phone, TV, endurance and independent review requirements remain separate.
+
+The timing audit now recalculates credit from unique trace IDs, matched moving frames and elapsed times with missing steps kept in the denominator. Candidate 33 still scores 13/20 (65%). Four of eight additions exceeded 500 ms before arming. Four more and the replacement crossed it after arming. This is submission timing only.
+
 ### Source review after candidate 38
 
 No new phone result is implied by this table. The 20 edits from candidate 33 include ten removals and one installed re-add inside 100 ms. None of the eight additions or the replacement reached 500 ms. At activation, eight of those nine had no picker video and one had only part of the selection installed. The cold targets still apply to cold actions. Recalculate with `python3 scripts/a401_switch_timing.py Benchmark.zip`. A later hit cannot change the original readiness class.

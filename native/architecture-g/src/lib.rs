@@ -3,6 +3,8 @@
 #![deny(unsafe_code)]
 
 mod annex_b;
+#[cfg(any(target_os = "android", test))]
+mod hud_upload;
 #[cfg(any(all(target_os = "android", feature = "programme-audio-probe"), test))]
 mod av_probe_clock;
 #[cfg(any(all(target_os = "android", feature = "programme-audio-probe"), test))]

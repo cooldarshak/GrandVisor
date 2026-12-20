@@ -96,8 +96,9 @@ internal class OwnedCodecAdapterFactory(
                 })
 
             override fun setOnFrameRenderedListener(listener: MediaCodecAdapter.OnFrameRenderedListener, handler: Handler) {
+                val registration = ownership.replaceFrameListener()
                 super.setOnFrameRenderedListener({ codec, pts, nano ->
-                    if (ownership.acceptsCallbacks) listener.onFrameRendered(codec, pts, nano)
+                    if (ownership.acceptsFrameListener(registration)) listener.onFrameRendered(codec, pts, nano)
                 }, handler)
             }
 
@@ -161,6 +162,7 @@ internal class OwnedCodecAdapterFactory(
                         "CODEC_OWNER_RETIRED generation=$generation role=$role surfaceId=$surfaceId " +
                             "flushes=${ownership.flushes} reclaimedByCodec=${ownership.outstanding} " +
                             "discardedAtRelease=${outstanding - ownership.outstanding} quitDeferred=${callback.quitDeferred} " +
+                            "staleFrameCallbacksAtRelease=${ownership.rejectedFrameCallbacks} " +
                             "leaseViolations=${ownership.violations} released=$released nativeSlots=UNOBSERVED")
                 }
             }

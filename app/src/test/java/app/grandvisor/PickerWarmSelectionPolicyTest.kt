@@ -16,16 +16,35 @@ class PickerWarmSelectionPolicyTest {
 
     @Test fun directPressRequiresBufferedClearSingleReplay() {
         fun allow(n:Int=1,buffer:Long=12000,stall:Boolean=false,recovery:Boolean=false,
-                  playing:Boolean=true,live:Boolean=false,clear:Boolean=true)=
-            PickerWarmSelectionPolicy.allowDirectPress(n,buffer,stall,recovery,playing,live,clear)
+                  playing:Boolean=true,live:Boolean=false,clear:Boolean=true,speed:Float=1f)=
+            PickerWarmSelectionPolicy.allowDirectPress(n,buffer,stall,recovery,playing,live,clear,speed)
         assertTrue(allow())
         assertFalse(allow(n=2))
-        assertFalse(allow(buffer=11999))
+        assertTrue(allow(buffer=6000))
+        assertFalse(allow(buffer=5999))
+        assertTrue(allow(buffer=9000,speed=1.5f))
+        assertFalse(allow(buffer=8999,speed=1.5f))
+        assertFalse(allow(speed=2f))
+        assertFalse(allow(speed=Float.NaN))
         assertFalse(allow(stall=true))
         assertFalse(allow(recovery=true))
         assertFalse(allow(playing=false))
         assertFalse(allow(live=true))
         assertFalse(allow(clear=false))
+    }
+
+    @Test fun directVideoLeavesAPlaybackFloorAndDefersToProgrammeReads() {
+        for (speed in listOf(1f,1.5f)) {
+            val idle = (8500 * speed).toLong()
+            val busy = (12000 * speed).toLong()
+            assertFalse(PickerWarmSelectionPolicy.directVideoAllowed(idle-1,speed,0))
+            assertTrue(PickerWarmSelectionPolicy.directVideoAllowed(idle,speed,0))
+            assertFalse(PickerWarmSelectionPolicy.directVideoAllowed(busy-1,speed,1))
+            assertTrue(PickerWarmSelectionPolicy.directVideoAllowed(busy,speed,1))
+            assertFalse(PickerWarmSelectionPolicy.directVideoAllowed(90000,speed,2))
+            assertFalse(PickerWarmSelectionPolicy.directVideoAllowed(90000,speed,-1))
+        }
+        assertFalse(PickerWarmSelectionPolicy.directVideoAllowed(Long.MAX_VALUE,2f,0))
     }
 
     @Test fun fullHdReadFitsObservedLargeGroupsWhileOtherSizesStayBounded() {

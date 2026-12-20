@@ -8,9 +8,23 @@ import app.grandvisor.tiled.F1HlsFeedCapture.PickerMediaWindow
 internal object PickerWarmSelectionPolicy {
     // A direct player has no splice queue. Without an exact programme
     // clock from its own finite playlist only prerequisites can be warmed.
+    const val PICKER_BUDGET_MS = 2_500L
+    private const val PLAYBACK_FLOOR_MS = 6_000L
+
+    // Media3 reports buffered media time, while the I/O budget is wall time.
+    // A press can prepare metadata sooner than a speculative video read.
     fun allowDirectPress(visible:Int, reserveMs:Long, buffering:Boolean, recovery:Boolean,
-                         playing:Boolean, live:Boolean, clear:Boolean):Boolean =
-        visible==1 && reserveMs>=12_000L && !buffering && !recovery && playing && !live && clear
+                         playing:Boolean, live:Boolean, clear:Boolean, speed:Float):Boolean =
+        visible==1 && !buffering && !recovery && playing && !live && clear &&
+            (speed==1f || speed==1.5f) && reserveMs >= (PLAYBACK_FLOOR_MS * speed).toLong()
+
+    // Never compete with an active programme read below the old 12 s margin.
+    // At an idle origin leave six seconds even after the full picker budget.
+    fun directVideoAllowed(reserveMs:Long, speed:Float, programmeReads:Int):Boolean {
+        if (programmeReads !in 0..1 || (speed!=1f && speed!=1.5f)) return false
+        val margin = if (programmeReads==0) PLAYBACK_FLOOR_MS + PICKER_BUDGET_MS else 12_000L
+        return reserveMs >= (margin * speed).toLong()
+    }
 
     /** Inspect the current Media3 snapshot only. This is an I/O hint,
      * never authority to splice or change the replay clock. */
@@ -19,8 +33,10 @@ internal object PickerWarmSelectionPolicy {
         if (playlist == null || !playlist.hasEndTag || !playlist.hasProgramDateTime ||
             playlist.protectionSchemes != null || playlist.segments.size !in 1..4096 ||
             playlist.startTimeUs <= 0 || playlist.startTimeUs / 1000 != windowStartMs ||
-            speed != 1f || positionMs < 0 || positionMs > Long.MAX_VALUE / 1000 - 1600) return null
-        val target = forecastMs(positionMs, speed, true) * 1000
+            (speed != 1f && speed != 1.5f) || positionMs < 0 || positionMs > Long.MAX_VALUE / 1000 - 2400) return null
+        // Only the direct player uses a speed-scaled hint. Preserve the
+        // existing archive queue policy for already composed playback.
+        val target = (positionMs + (600L * speed).toLong()) * 1000
         var low = 0
         var high = playlist.segments.size
         while (low < high) {

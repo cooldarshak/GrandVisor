@@ -4976,7 +4976,7 @@ class AppState(
             val player=owner.playerOrNull ?: return
             if (!PickerWarmSelectionPolicy.allowDirectPress(tiles.size,player.totalBufferedDuration,
                 owner.buffering,owner.recoveringProgramme,player.isPlaying,isLive || player.isCurrentMediaItemLive,
-                owner.sourceStream.licenseUrl==null)) return
+                owner.sourceStream.licenseUrl==null,player.playbackParameters.speed)) return
         }
         warmPickedMetadata(sheet, pending = channel)
     }
@@ -5165,7 +5165,9 @@ class AppState(
             val player = owner.playerOrNull ?: return null
             if (!PickerWarmSelectionPolicy.allowDirectPress(tiles.size,player.totalBufferedDuration,
                     owner.buffering,owner.recoveringProgramme,player.isPlaying,isLive || player.isCurrentMediaItemLive,
-                    player.videoFormat?.let { it.drmInitData == null } == true)) return null
+                    player.videoFormat?.let { it.drmInitData == null } == true,player.playbackParameters.speed) ||
+                !PickerWarmSelectionPolicy.directVideoAllowed(player.totalBufferedDuration,
+                    player.playbackParameters.speed,MediaOriginRecovery.programmeReads.get())) return null
             val manifest = player.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest ?: return null
             return PickerWarmSelectionPolicy.directWindow(manifest.mediaPlaylist, owner.windowStartMs(),
                 player.currentPosition, player.playbackParameters.speed)
@@ -5212,7 +5214,7 @@ class AppState(
                             DefaultNetworkEpoch.snapshot()==networkEpoch && PlanRProduction.current === trial &&
                             PlanSProgressiveNetwork.observe(context)==network
                         var refreshed = upcoming
-                        val warmed = kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                        val warmed = kotlinx.coroutines.withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
                             capture.warmMetadata(F1DashFeedCapture.Feed(stream.profileLabel,url,height,
                                 stream.hlsAlternatives?.forSource(stream,url).orEmpty()),position,height,
                                 upcoming, progress, refreshWindow = { initial ->
@@ -5256,7 +5258,7 @@ class AppState(
                         // Reuse the same serial lane and never delay Apply for
                         // another source. A secondary failure cannot invalidate
                         // the primary camera or create a new PLAY authorization.
-                        val remaining=2500L-(android.os.SystemClock.elapsedRealtime()-start)
+                        val remaining=PickerWarmSelectionPolicy.PICKER_BUDGET_MS-(android.os.SystemClock.elapsedRealtime()-start)
                         if ((warmed==true && progress.published || progress.reusedPrerequisites) &&
                             !direct && upcoming!=null && remaining>=500L && currentOffer()) {
                             try {

@@ -818,6 +818,37 @@ def intent_cohorts(rows):
     return groups
 
 
+def verified_internal_hits(report):
+    """One credit per unique submission in a run. Missing steps stay in the denominator."""
+    planned = report["plannedSwitches"]
+    rows = report["switches"]
+    if type(planned) is not int or planned < len(rows):
+        raise ValueError("Invalid planned switch count")
+    ids = Counter(row.get("traceId") for row in rows if type(row.get("traceId")) is int)
+    hits = 0
+    for row in rows:
+        trace = row.get("traceId")
+        if (type(trace) is not int or trace <= 0 or ids[trace] != 1
+                or row.get("verdict") != "WITHIN_INTERNAL_LIMIT"
+                or row.get("allRequestedFramesVerified") is not True
+                or row.get("eglMotionEvidence") != "MATCHED_ATLAS_MOTION"
+                or row.get("failureReason") or row.get("reason") == "ACTION_FAILED"):
+            continue
+        elapsed = edit_breakdown(row)["motionMs"]
+        limit = row.get("internalLimitMs")
+        if elapsed is None or type(limit) not in (int, float) or not math.isfinite(limit) or limit <= 0:
+            continue
+        if (intent_class(row) in ("REMOVAL", "INSTALLED_AT_INTENT")
+                or row.get("activationEvidence") in ("INSTALLED", "INSTALL_NOT_VERIFIED")):
+            hits += elapsed <= min(100, limit)
+        elif row.get("operation") in ("ADD", "READD", "REPLACE"):
+            prior = row.get("priorChannelIds")
+            if isinstance(prior, list) and prior and row.get("targetFeeds") == len(prior) + 1:
+                limit = min(1500, limit)
+            hits += elapsed < limit
+    return hits
+
+
 def analyze(reports, cadence_ms=None, lead_ms=350):
     unique = {}
     for report in reports:
@@ -866,6 +897,9 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
 
     met = sum(row.get("verdict") == "WITHIN_INTERNAL_LIMIT" for row in rows)
     print(f"{len(unique)} runs, {len(rows)}/{planned} recorded, {met}/{planned} within app limits")
+    verified = sum(verified_internal_hits(report) for report in unique.values())
+    if planned:
+        print(f"Unique matched submissions within corrected limits {verified}/{planned} ({verified/planned:.1%})")
     print("Exploratory pooled timings. No physical presentation or release verdict.")
     for key, group in sorted(intent_cohorts(rows).items()):
         target = 100 if key[-1] in ("REMOVAL", "INSTALLED_AT_INTENT") else 500

@@ -50,6 +50,23 @@ class OwnershipManifestTest(unittest.TestCase):
                          ["DUPLICATE_REFERENCE_WORK", "UNAUTHORIZED_FALLBACK"])
         self.assertEqual(rejected["findings"][1]["findings"], ["DUPLICATE_RECEIPT"])
 
+    def test_native_coverage_cannot_combine_unrelated_tickets_or_platform_effects(self):
+        def record(seq, op, ticket, route="ORDINARY"):
+            return (f"A31_OWNER session=s operation={op} owner=1 sequence={seq} generation=2 "
+                    f"ticket={ticket} invoked=true accepted=true consumed=true reference=false "
+                    f"route={route} reason=NONE")
+        cases = [record(1, "selection.begin", 3), record(2, "selection.accept", 4),
+                 record(3, "session.control", 8), record(4, "archive.schedule", 5, "WARM_LIMIT")]
+        coverage = reconcile(self.manifest, cases)["coverage"]
+        self.assertEqual(0, coverage["matchedOrdinarySelections"]["selection.accept"])
+        self.assertIn("session.control/ORDINARY", coverage["missingNativeRoutes"])
+        self.assertIn("archive.schedule/MEMORY_LIMIT", coverage["missingNativeRoutes"])
+        self.assertNotIn("archive.schedule/WARM_LIMIT", coverage["missingNativeRoutes"])
+        cases += [record(5, "selection.begin", 4), record(6, "session.control", 9)+" effect=COMPLETED"]
+        coverage = reconcile(self.manifest, reversed(cases))["coverage"]
+        self.assertEqual(1, coverage["matchedOrdinarySelections"]["selection.accept"])
+        self.assertNotIn("session.control/ORDINARY", coverage["missingNativeRoutes"])
+
     def test_generation_and_terminal_receipts(self):
         def event(seq, op="accept", gen=3):
             return (f"A31_OWNER session=fixture operation=selection.{op} owner=1 generation={gen} "

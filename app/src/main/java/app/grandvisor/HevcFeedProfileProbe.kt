@@ -48,7 +48,8 @@ internal object HevcFeedProfileProbe {
 
     fun inspect(trackType: Int, format: Format, label: String = "feed", group: String = "session"): Snapshot {
         val initializationData = format.initializationData
-        val nals = initializationData.flatMap { csd ->
+        val avc = format.sampleMimeType == MimeTypes.VIDEO_H264
+        val nals = if (avc) emptyList() else initializationData.flatMap { csd ->
             runCatching { HevcBitstream.splitAnnexB(csd) }.getOrElse {
                 listOfNotNull(
                     runCatching { HevcBitstream.parseNalHeader(csd) }.getOrNull()
@@ -115,7 +116,10 @@ internal object HevcFeedProfileProbe {
             }
             digest.digest().joinToString("") { byte -> "%02x".format(byte) }
         }
-        val summary = "F1_HEVC_PROFILE label=$label trackType=$trackType mime=${format.sampleMimeType ?: "?"} " +
+        val summary = if (avc) {
+            "F1_AVC_PROFILE label=$label trackType=$trackType size=${format.width}x${format.height} " +
+                "frameRate=${format.frameRate} ${AvcHeaderScreen.describe(format)}"
+        } else "F1_HEVC_PROFILE label=$label trackType=$trackType mime=${format.sampleMimeType ?: "?"} " +
             "codecs=${format.codecs ?: "?"} size=${format.width}x${format.height} " +
             "frameRate=${format.frameRate} initializationDataCount=${initializationData.size} " +
             "parameterNalCounts=${vpsUnits.size}/${spsUnits.size}/${ppsUnits.size} " +

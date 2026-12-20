@@ -2,6 +2,7 @@ package app.grandvisor.scene
 
 import java.util.BitSet
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * One MediaCodec instance. Output indices are Media3 leases, not native Surface slots.
@@ -11,6 +12,24 @@ internal class CodecOutputOwnership {
     private val retired = AtomicBoolean()
     private val indexes = BitSet()
     val acceptsCallbacks get() = !retired.get()
+    // Media3 can replace its rendered-frame listener without replacing the
+    // codec. Already posted messages still hold the old listener. Identity
+    // changes on registration only, never on the per-frame path.
+    @Volatile private var frameListener: Any? = null
+    private val staleFrames = AtomicInteger()
+    val rejectedFrameCallbacks get() = staleFrames.get()
+
+    fun replaceFrameListener(): Any {
+        check(acceptsCallbacks)
+        return Any().also { frameListener = it }
+    }
+
+    fun acceptsFrameListener(token: Any): Boolean {
+        if (frameListener === token && acceptsCallbacks) return true
+        staleFrames.incrementAndGet()
+        return false
+    }
+
     val outstanding get() = indexes.cardinality()
     var peakOutstanding = 0
         private set

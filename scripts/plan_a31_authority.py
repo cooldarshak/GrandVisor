@@ -81,6 +81,11 @@ def reconcile(manifest, lines):
     applied_selection = set()
     reference_selection = set()
     seen_controls = set()
+    # Only credit a matched ordinary selection in the same process, owner,
+    # generation and ticket. Log exports can arrive out of sequence.
+    ordinary = defaultdict(set)
+    native_routes = defaultdict(set)
+    fallbacks = Counter()
     findings = []
     for event in receipts(lines):
         operation = event.get("operation")
@@ -144,6 +149,13 @@ def reconcile(manifest, lines):
         if reasons:
             findings.append({"operation": operation, "identity": key, "findings": reasons})
         else:
+            route = event.get("route", "UNKNOWN")
+            if reference == "true":
+                fallbacks[(operation, route, event["reason"])] += 1
+            if consumed == "true" and (operation != "session.control" or effect == "COMPLETED"):
+                native_routes[operation].add(route)
+                if operation.startswith("selection.") and route == "ORDINARY":
+                    ordinary[(*key[:2],event["generation"],event["ticket"])].add(operation)
             scope = counts[operation]
             group = by_generation[(*key[:2], event["generation"], operation, event.get("route", "UNKNOWN"))]
             group["records"] += 1
@@ -163,7 +175,23 @@ def reconcile(manifest, lines):
                 if effect == "COMPLETED" and consumed == "true":
                     scope["nativeEffectCompleted"] += 1
             scope["records"] += 1
+    required = {
+        "selection.begin": ("ORDINARY",), "selection.accept": ("ORDINARY",),
+        "selection.cancel": ("ORDINARY",), "session.control": ("ORDINARY",),
+        "session.seek": ("BOUND_SESSION",), "map.pose": ("SCREEN_RENDER_SAMPLE",),
+        "tower.rank": ("SCREEN_RENDER_SAMPLE",), "hud.draw": ("SCREEN_RENDER_SAMPLE",),
+        "archive.schedule": ("WARM_LIMIT","MEMORY_LIMIT"), "archive.stitch": ("CACHE_PUBLICATION",),
+        "metadata.mutate": ("BOUND_CACHE",), "origin.admit": ("PROGRAMME","PREPARATION"),
+    }
+    missing = sorted(f"{op}/{route}" for op in operations if op != "platform.media"
+                     for route in required.get(op, ("UNCLASSIFIED",)) if route not in native_routes[op])
+    paired = {op: sum("selection.begin" in group and op in group for group in ordinary.values())
+              for op in ("selection.accept", "selection.cancel")}
     return {"status": "FAIL" if findings else "OBSERVED_RECEIPTS_ONLY" if seen else "UNVERIFIED",
+            "coverage": {"scope": "OBSERVATIONS_ONLY", "missingNativeRoutes": missing,
+                         "matchedOrdinarySelections": paired,
+                         "fallbacks": [dict(operation=op,route=route,reason=reason,records=n)
+                                       for (op,route,reason),n in sorted(fallbacks.items())]},
             "generations": [dict(session=session, owner=owner, generation=generation,
                                  operation=operation, route=route, **values)
                             for (session, owner, generation, operation, route), values in by_generation.items()],

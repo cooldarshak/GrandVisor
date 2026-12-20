@@ -8,6 +8,7 @@ permissions:
 
 jobs:
   candidate:
+    needs: [a4-emulator]
     if: github.ref == 'refs/heads/rustnativev2'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -90,6 +91,9 @@ jobs:
           required = {
               "mediaEffectsNeverReceiveNativeCreditAndSchedulingKeepsFallbackIdentity",
               "directReplayUsesOnlyACorroboratedProgramClockForWarmVideo",
+              "directVideoLeavesAPlaybackFloorAndDefersToProgrammeReads",
+              "postedFramesFromReplacedListenersCannotReachTheNewTimeline",
+              "avcHeadersRejectIncompatibleInputsWithoutExposingMediaOrApprovingSamples",
               "namedVariantsInheritParentChannelAndLicence",
               "ordinaryAvcCanUseSameChannelHevcButCannotReuseItAfterWithdrawal",
               "alternativesBelongToOneOrdinaryChannelAndOnlyLocalReplay",

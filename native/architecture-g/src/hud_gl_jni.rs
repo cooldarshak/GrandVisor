@@ -541,8 +541,7 @@ impl Renderer {
         // Texture identity is resolved from sprites when binding each batch.
         // Replacing one glyph does not invalidate any unrelated vertex data.
         let topology_changed = count != self.previous_count;
-        let mut dirty_first = usize::MAX;
-        let mut dirty_last = 0usize;
+        let mut dirty = crate::hud_upload::DirtySpan::default();
         for i in 0..count {
             // A stationary retained tower row needs no vertex regeneration.
             // All sprites still draw in painter order after the surface clear.
@@ -587,27 +586,25 @@ impl Renderer {
             put(s.x + ux + vx, s.y + uy + vy, 1.0, 1.0);
             let changed = topology_changed || self.vertices[i] != v;
             if changed {
-                dirty_first = dirty_first.min(i);
-                dirty_last = i;
+                dirty.changed(i);
                 self.vertices[i] = v;
             }
         }
-        if topology_changed {
-            dirty_first = 0;
-            dirty_last = count.saturating_sub(1);
+        // A topology change rewrites every vertex in the loop above.
+        // Otherwise a stationary tower between moving sprites can stay on GPU.
+        unsafe {
+            glBindBuffer(GL_ARRAY_BUFFER, self.vbo);
         }
-        if count > 0 && dirty_first != usize::MAX {
-            let start = dirty_first * VERTEX_BYTES;
-            let size = (dirty_last - dirty_first + 1) * VERTEX_BYTES;
+        for range in dirty.ranges(VERTEX_BYTES) {
+            let start = range.start * VERTEX_BYTES;
+            let size = range.len() * VERTEX_BYTES;
             unsafe {
-                glBindBuffer(GL_ARRAY_BUFFER, self.vbo);
                 glBufferSubData(
                     GL_ARRAY_BUFFER,
                     start as isize,
                     size as isize,
-                    self.vertices[dirty_first..=dirty_last].as_ptr().cast(),
+                    self.vertices[range].as_ptr().cast(),
                 );
-                glBindBuffer(GL_ARRAY_BUFFER, 0);
             }
             self.geometry_upload_bytes += size as u64;
         }
@@ -617,7 +614,6 @@ impl Renderer {
             glUseProgram(self.program);
             glUniform2f(self.viewport, width as f32, height as f32);
             glActiveTexture(GL_TEXTURE0);
-            glBindBuffer(GL_ARRAY_BUFFER, self.vbo);
         }
         unsafe {
             glEnableVertexAttribArray(self.position as u32);
@@ -674,16 +670,16 @@ impl Renderer {
                 glDeleteTextures(1, &t.name);
             }
         }
-        if unsafe { glGetError() } != GL_NO_ERROR {
-            return false;
-        }
+        // Even on GL errors, never reuse a name that might already have
+        // been deleted. Return failure after invalidating retained state.
+        let clean = unsafe { glGetError() } == GL_NO_ERROR;
         self.textures.clear();
         self.bytes = 0;
         self.previous_count = 0;
         self.retained_valid=false;self.sprites.clear();
         self.validated_poses = Vec::new();
         self.vertices.fill([0.0; VERTEX_FLOATS]);
-        true
+        clean
     }
     fn close(&mut self) -> bool {
         if !self.current() {

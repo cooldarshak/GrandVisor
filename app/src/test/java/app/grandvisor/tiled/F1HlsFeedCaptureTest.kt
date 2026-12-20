@@ -2419,6 +2419,8 @@ unsupported-video.m3u8
                 assertNull(policy.directWindow(media,null,1500,1f))
                 assertNull(policy.directWindow(media,pdt/1000+1,1500,1f))
                 assertNull(policy.directWindow(media,pdt/1000,1500,2f))
+                assertEquals(expected,policy.directWindow(media,pdt/1000,1200,1.5f))
+                assertEquals(0L,policy.directWindow(media,pdt/1000,1200,1f)?.positionMs)
                 assertNull(policy.directWindow(media,pdt/1000,4000,1f))
                 requireNotNull(policy.directWindow(media,pdt/1000,1500,1f)).also { assertEquals(expected,it) }
             }

@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CodecOutputOwnershipTest {
+    @Test fun postedFramesFromReplacedListenersCannotReachTheNewTimeline() {
+        val owner = CodecOutputOwnership()
+        val first = owner.replaceFrameListener()
+        assertTrue(owner.acceptsFrameListener(first))
+        val next = owner.replaceFrameListener()
+        assertFalse(owner.acceptsFrameListener(first))
+        assertTrue(owner.acceptsFrameListener(next))
+        owner.beginRelease()
+        assertFalse(owner.acceptsFrameListener(next))
+        assertEquals(2, owner.rejectedFrameCallbacks)
+        assertFalse(CodecOutputOwnership().acceptsFrameListener(next))
+        assertEquals(0, owner.violations)
+    }
+
     @Test fun tracksIndicesAcrossFlushButNeverReturnsAnUnownedLease() {
         val leases = CodecOutputOwnership()
         leases.acquired(-1)

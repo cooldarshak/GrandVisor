@@ -10,6 +10,29 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_corrected_credit_requires_unique_verified_motion_and_respects_deadlines(self):
+        from scripts.a401_switch_timing import verified_internal_hits
+        row = dict(traceId=1, operation="ADD", priorChannelIds=[1,2,3], targetFeeds=4,
+                   internalLimitMs=2000, handlerToMovingLayoutSubmissionMs=1499,
+                   verdict="WITHIN_INTERNAL_LIMIT", allRequestedFramesVerified=True,
+                   eglMotionEvidence="MATCHED_ATLAS_MOTION")
+        def hits(*items):
+            return verified_internal_hits(dict(plannedSwitches=2, switches=items))
+        self.assertEqual(1, hits(row))
+        self.assertEqual(0, hits(row, row))
+        for change in [dict(traceId=True), dict(allRequestedFramesVerified=None), dict(reason="ACTION_FAILED"),
+                       dict(eglMotionEvidence="UNKNOWN"), dict(handlerToMovingLayoutSubmissionMs=1500),
+                       dict(internalLimitMs=float("nan")), dict(handlerToMovingLayoutSubmissionMs=-1)]:
+            self.assertEqual(0, hits(dict(row, **change)))
+        reveal = dict(row, activationEvidence="INSTALLED", handlerToMovingLayoutSubmissionMs=100)
+        self.assertEqual(1, hits(reveal))
+        self.assertEqual(0, hits(dict(row, activationEvidence="INSTALL_NOT_VERIFIED")))
+        self.assertEqual(0, hits(dict(row, switchTiming=dict(atIntent=dict(
+            incomingCount=1, incomingAlreadyInstalled=1, requestedMissingFromAtlas=0)))))
+        self.assertEqual(0, hits(dict(reveal, handlerToMovingLayoutSubmissionMs=101)))
+        with self.assertRaises(ValueError):
+            hits(row, row, row)
+
     def test_activation_budget_requires_motion_and_ordered_timestamps(self):
         from scripts.a401_switch_timing import activation_budget
         row = dict(operation="ADD", verdict="WITHIN_INTERNAL_LIMIT", allRequestedFramesVerified=True,

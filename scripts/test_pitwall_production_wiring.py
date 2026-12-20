@@ -3084,6 +3084,19 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("tools/validate_baked_rust_ts.py", workflow)
         self.assertIn("PITWALL_BAKED_TS_FIXTURE_DIR", workflow)
 
+    def test_candidate_signing_requires_both_emulator_routes(self):
+        workflow = contents(".github/workflows/grandvisor-candidate.yml")
+        candidate, matrix = workflow.split("\n  a4-emulator:", 1)
+        self.assertIn("  candidate:\n    needs: [a4-emulator]", candidate)
+        self.assertIn("actions/upload-artifact@", candidate)
+        self.assertIn("APK_SIGNING_KEYSTORE_BASE64", candidate)
+        self.assertNotIn("APK_SIGNING_", matrix)
+        self.assertNotIn("continue-on-error: true", workflow)
+        self.assertNotIn("always()", candidate)
+        for target in ("phone31", "tv31-lowram"):
+            self.assertIn("device: "+target+",", matrix)
+        self.assertIn("script: bash scripts/run_rendernode_instrumentation.sh a4", matrix)
+
     def test_mandatory_instrumentation_footer_matches_each_junit_class(self):
         runner = contents("scripts/run_rendernode_instrumentation.sh")
         classes = re.findall(
