@@ -189,7 +189,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
             !surfaceLifetime.matches(epoch) || !surface.isValid ||
             !outputReadiness.canAttachInput()) return
         val owner = player ?: return
-        if (owner.isReleased) return
+        if (owner.isReleased || codecCorrelation?.terminal == true) return
         if (attachedCodecPlayer === owner && attachedCodecSurface === surface) return
         val generation = scene?.atlasGeneration ?: return
         if (inputAtlasGeneration != generation) return
@@ -211,7 +211,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         attachedCodecSurface = surface
         Log.i("GrandVisorSingleDecoder", "SCENE_CODEC_INPUT_ATTACH " +
             "renderer=TextureView surfaceId=${System.identityHashCode(surface)} " +
-            "inputEpoch=$epoch owner=Media3 playerId=${System.identityHashCode(owner)} serial=$attachmentSerial attachUs=${(attachedAtNs-attachStart)/1000} staleTotal=${staleIngress.get()}")
+            "inputEpoch=$epoch atlasGeneration=$generation owner=Media3 playerId=${System.identityHashCode(owner)} serial=$attachmentSerial attachUs=${(attachedAtNs-attachStart)/1000} staleTotal=${staleIngress.get()}")
     }
     var onDisplaySelected: (Int?) -> Unit = {}
     var onFailure: (String) -> Unit = {}
@@ -929,16 +929,20 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         renderScene?.let { applyDecoderBufferSize(frames, it.atlasWidth, it.atlasHeight) }
         if (independent != null) {
             independent.start(report = { event ->
-                if (!released && asyncInput === independent && surfaceLifetime.matches(lifetime)) {
+                if (!released && asyncInput === independent && surfaceLifetime.matches(lifetime) &&
+                    codecCorrelation?.terminal != true) {
                     ingressAgeNs = (event.latchedNs - event.lastNs).coerceAtLeast(0L)
                     pacing.onTextureLatched(event.latchedNs, event.latchedNs - event.startedNs,
                         event.timestampNs, callbackArrivalNs = event.lastNs)
                     codecCorrelation?.onTextureLatched(input, event.timestampNs, event.latchedNs)
                     latestAsyncLatchNs = event.latchedNs
                 }
-            }, signal = {
-                if (released || !surfaceLifetime.matches(lifetime) || decoderTexture !== frames)
+            }, signal = signal@{
+                if (released || !surfaceLifetime.matches(lifetime) || decoderTexture !== frames ||
+                    codecCorrelation?.terminal == true) {
                     staleIngress.incrementAndGet()
+                    return@signal
+                }
                 guarded(lifetime) {
                 if (asyncInput === independent && decoderTexture === frames) {
                     drainAsyncStats()
@@ -982,6 +986,12 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                     // Release the queued producer image even when its
                     // notification belongs to an obsolete atlas. Do not
                     // report it as a frame from the current mapping.
+                    // Keep draining during release so the producer never loses
+                    // its consumer. Do not draw or attribute a terminal image.
+                    if (codecCorrelation?.terminal == true) {
+                        staleIngress.addAndGet(count)
+                        return@guarded
+                    }
                     if(lastNs<=syncDiscardedAtNs)return@guarded
                     frames.getTransformMatrix(transform)
                     hasFrame = true
@@ -1140,7 +1150,8 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
             (model.atlasGeneration == 0L || codecCorrelation?.atlasFence?.recordSubmission(input,
                 model.atlasGeneration, sampledLatchNs) == true)
         if (submittedVideo) codecCorrelation?.observeSelectionSubmission(
-            sampledScene, surfaceEpoch, swapCompleted, input, sampledLatchNs, textureSwap = true)
+            sampledScene, surfaceEpoch, swapCompleted, input, sampledLatchNs, textureSwap = true,
+            trackSwap = app.grandvisor.DiagnosticLogs.recording)
         val newAsyncVideo = if (independent) submittedVideo && sampledAt > lastAsyncSubmitted else null
         if (newAsyncVideo == true) lastAsyncSubmitted = sampledAt
         if (!independent && submittedVideo) lastSyncSubmitted = lastSyncLatchNs

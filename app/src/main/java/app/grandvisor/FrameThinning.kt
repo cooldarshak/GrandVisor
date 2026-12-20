@@ -127,6 +127,7 @@ internal fun tclCodedSizeChanged(oldFormat: Format, newFormat: Format): Boolean 
 @OptIn(UnstableApi::class)
 internal class ArchiveRendererState(val current: () -> app.grandvisor.tiled.HevcArchiveVodSession?) {
     @Volatile var terminal = false
+    val readAhead = ArchiveCameraReadAhead()
 }
 
 private class ThinningVideoRenderer(
@@ -139,7 +140,7 @@ private class ThinningVideoRenderer(
     private val outputCadence: AdaptivePlaybackCadenceObserver,
     private val archive: ArchiveRendererState?,
 ) : MediaCodecVideoRenderer(
-    context, ComposedCodecBufferFactory(DefaultMediaCodecAdapterFactory(context), outputCadence),
+    context, ComposedCodecBufferFactory(DefaultMediaCodecAdapterFactory(context), outputCadence, archive?.readAhead),
     selector, joiningMs, fallback, handler, listener,
     DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
 ) {
@@ -147,6 +148,9 @@ private class ThinningVideoRenderer(
 
     override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
         val graph = archive?.current?.invoke()
+        archive?.readAhead?.begin(positionUs, elapsedRealtimeUs, graph?.editReadAheadUntilMs ?: 0L,
+            graph != null && !archive.terminal && playbackSpeed == 1f &&
+                state == androidx.media3.exoplayer.Renderer.STATE_STARTED, readingPositionUs)
         super.render(positionUs, elapsedRealtimeUs)
         // BaseRenderer includes the stream offset in its high-water mark.
         // This is a veto only. ChunkSampleStream still owns the discard.
@@ -255,12 +259,17 @@ private class ThinningVideoRenderer(
         sampleStreamIsResetToKeyFrame: Boolean) {
         // Media3 1.11.1 tracks keyframe-reset seeks to avoid briefly showing
         // stale frames. Forward the new flag before resetting local thinning.
-        archive?.current?.invoke()?.rendererReadUs = -1L
+        archive?.readAhead?.reset()
+        archive?.current?.invoke()?.apply {
+            rendererReadUs = -1L
+            editReadAheadUntilMs = 0L
+        }
         super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame)
         thinner.reset()
     }
 
     override fun renderOutputBufferV21(codec: MediaCodecAdapter, index: Int, presentationTimeUs: Long, releaseTimeNs: Long) {
+        archive?.readAhead?.output(android.os.SystemClock.elapsedRealtimeNanos() / 1000L)
         if (thinner.keep(presentationTimeUs, playbackSpeed,
                 if(playbackSpeed<=1.15f)Float.NaN else outputCadence.outputFps(thinner.estimatedSourceFps(), playbackSpeed)))
             super.renderOutputBufferV21(codec, index, presentationTimeUs, releaseTimeNs)
@@ -269,6 +278,7 @@ private class ThinningVideoRenderer(
 
     @Deprecated("Deprecated in Java")
     override fun renderOutputBuffer(codec: MediaCodecAdapter, index: Int, presentationTimeUs: Long) {
+        archive?.readAhead?.output(android.os.SystemClock.elapsedRealtimeNanos() / 1000L)
         if (thinner.keep(presentationTimeUs, playbackSpeed,
                 if(playbackSpeed<=1.15f)Float.NaN else outputCadence.outputFps(thinner.estimatedSourceFps(), playbackSpeed)))
             @Suppress("DEPRECATION") super.renderOutputBuffer(codec, index, presentationTimeUs)

@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DiagnosticAppendQueueTest {
+    @Test fun completedSelectionDefersEncodingWithinCapacityAndCaptureLifetime() {
+        val q = DiagnosticAppendQueue(maxChars=65538)
+        q.start(2)
+        var encoded = 0
+        assertTrue(q.offer("a"))
+        assertTrue(q.offerFinished { encoded++; "snapshot" })
+        assertFalse(q.offerFinished { error("must not be retained") })
+        assertTrue(q.offer("b"))
+        assertEquals(0, encoded)
+        assertTrue(q.drain(1).lines.isEmpty())
+        assertEquals(listOf("a","snapshot","b"),q.drain(2,true).lines)
+        assertEquals(1,encoded)
+        assertFalse(q.offerFinished { "closed" })
+    }
+
     @org.junit.Test fun controlTogglesCoalesceAndHandOffWithoutLosingFinalState() {
         val queue = DiagnosticControlMailbox<String>()
         org.junit.Assert.assertTrue(queue.offer("first", true))

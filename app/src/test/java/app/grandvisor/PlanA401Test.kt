@@ -143,7 +143,7 @@ class PlanA401Test {
         assertEquals("NOT_INSTALLED",measured(0).getString("preparedAtActivation"))
         assertEquals("ALREADY_INSTALLED",measured(1).getString("preparedAtActivation"))
         assertEquals("SLOW",measured(1).getString("verdict"))
-        assertEquals(500,measured(1).getInt("internalLimitMs"))
+        assertEquals(100,measured(1).getInt("internalLimitMs"))
     }
 
     @Test fun inputTimeEvidenceDoesNotCountAlreadyConsumedOrPausedPictures() {
@@ -296,6 +296,19 @@ class PlanA401Test {
             assertEquals("UNKNOWN",result(480.0).getString("preparedAtActivation"))
             assertTrue(result(490.0).getBoolean("within500ms"))
         }
+    }
+
+    @Test fun build26FourthCameraAndInstalledRevealUseTheirOwnDeadlines() {
+        val labels=listOf("programme","A","B","C")
+        fun measure(prior:Int, latency:Double, installed:Int=0) = PlanA401.measure(
+            PlanA401.Step("ADD",listOf(0,1,2,3)),6,
+            trace(latency-10).put("requestedSources",JSONArray(labels)).put("switchTiming",
+                JSONObject().put("atIntent",JSONObject().put("incomingCount",4-prior)
+                    .put("incomingAlreadyInstalled",installed))),labels.toSet(),true,priorFeeds=prior)
+        assertEquals("SLOW",measure(3,1832.3).getString("verdict"))
+        assertEquals("WITHIN_INTERNAL_LIMIT",measure(1,1832.3).getString("verdict"))
+        assertEquals("WITHIN_INTERNAL_LIMIT",measure(3,100.0,1).getString("verdict"))
+        assertEquals("SLOW",measure(3,101.0,1).getString("verdict"))
     }
 
     @Test fun missingOrUnrelatedEvidenceCannotPass() {

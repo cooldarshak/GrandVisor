@@ -28,6 +28,8 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         val current=synchronized(this){presented?.identity==identity&&active}
         if(current && exactPresentationObserver===observer)observer(identity,observedElapsedMs)
     }
+    @Volatile var terminal = false
+        private set
     @Volatile var active = false
     private var surfaceOwner: Any? = null
     @Synchronized fun activeEpochFor(atlas:InstalledAtlasDescriptor):Long? {
@@ -62,7 +64,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
     // The Media3 application looper installs the actual decoder output surface.
     // A retired renderer's GL callbacks must not reset or consume a newer surface's data.
     @Synchronized fun attach(owner: Any) {
-        if (surfaceOwner === owner && active) return
+        if (terminal || surfaceOwner === owner && active) return
         reset()
         surfaceOwner = owner
         active = true
@@ -74,6 +76,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
     /** Take only the currently attached consumer. A late detach from a prior
      * view cannot clear a replacement player surface. */
     @Synchronized fun takeTerminalOutput(): Any? {
+        terminal = true
         val current = surfaceOwner
         shutdown()
         return current
@@ -147,6 +150,28 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
     data class Presented(val identity:FrameIdentity,val surfaceRevision:Long,val sequence:Long,val presentNs:Long)
     private var presented:Presented?=null
     private var presentationSequence=0L
+    // TextureView has swap submissions only. Keep this edge out of the
+    // physical presentation history and invalidate it with its exact atlas.
+    private var lastTextureSwapNs=0L
+    private var lastTextureGeneration=-1L
+
+    @Synchronized fun latestTextureSubmission():Long? {
+        val atlas=atlasFence.installedDescriptor() ?: return null
+        val owner=surfaceOwner ?: return null
+        return lastTextureSwapNs.takeIf { active && it>0 && atlas.generation==lastTextureGeneration &&
+            atlasFence.attachedTo(owner,atlas) }
+    }
+
+    @Synchronized private fun rememberTextureSubmission(scene:VideoScene, owner:Any?, latchNs:Long, swapNs:Long) {
+        val format=scene.codecFormatId ?: return
+        if (owner==null || swapNs<latchNs || swapNs<=lastTextureSwapNs ||
+            !matchesFrameFormat(owner,latchNs,format)) return
+        val atlas=atlasFence.installedDescriptor() ?: return
+        if (atlas.generation!=scene.atlasGeneration || atlas.codecFormatId!=format ||
+            !atlasFence.attachedTo(owner,atlas)) return
+        lastTextureSwapNs=swapNs
+        lastTextureGeneration=atlas.generation
+    }
     @Synchronized fun matchesFrameFormat(owner: Any?, latchNs: Long, expectedFormatId: String): Boolean {
         if (owner == null || owner !== surfaceOwner || !active || latchNs <= 0L || latchNs < epochStartedNs) return false
         for (offset in 0 until minOf(matchSequence, CAPACITY.toLong()).toInt()) {
@@ -159,7 +184,8 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
     // latched frames. Pass only the model and timing to the selection observer.
     // No image access, presentation queries or clear-only test callbacks.
     fun observeSelectionSubmission(scene:VideoScene, surfaceEpoch:Long, swapNs:Long, owner:Any?, latchNs:Long,
-                                   textureSwap:Boolean=false) {
+                                   textureSwap:Boolean=false, trackSwap:Boolean=false) {
+        if (textureSwap && trackSwap) rememberTextureSubmission(scene,owner,latchNs,swapNs)
         val probe = selectionEvidence
         val trace = if (textureSwap) selectionTrace else null
         if (probe == null && trace == null) return
@@ -338,6 +364,8 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         presentationGeneration++
         matchedLatchNs.fill(0);matchedPtsUs.fill(0);matchedCallbacksNs.fill(0);matchSequence=0L
         presented=null
+        lastTextureSwapNs=0L
+        lastTextureGeneration=-1L
         pipelineRevision++
         pipelineHealth.reset()
         pts.fill(Long.MIN_VALUE)

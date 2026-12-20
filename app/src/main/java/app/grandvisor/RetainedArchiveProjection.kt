@@ -61,12 +61,16 @@ internal object RetainedArchiveProjection {
             if (restoredIds.isEmpty() || hiddenIds.size != restoredIds.size) return null
             return Retention(null)
         }
-        // An already advancing subset can be revealed even during the gap
-        // between expiry and retirement. Never extend or restart its budget.
+        // Revealing a verified, still-moving slot removes hidden work. A
+        // shrinking reserve must shorten the other slots' lifetime, never
+        // force a refetch of this one or restart the original undo clock.
         if (verifiedPartialReveal && restoredIds.isNotEmpty() && nowMs >= 0 &&
-            priorDeadline != null && priorDeadline in 0L..nowMs &&
-            visibleAfter == sources - hiddenIds.size + restoredIds.size)
-            return Retention(priorDeadline)
+            priorDeadline != null && priorDeadline >= 0 && bufferedMs >= 0 &&
+            speed in 0.25f..2f && thermal in 0..3 &&
+            visibleAfter == sources - hiddenIds.size + restoredIds.size) {
+            val affordable = undoDeadline(nowMs, null, bufferedMs, speed, thermal, sources)
+            return Retention(minOf(priorDeadline, affordable ?: nowMs))
+        }
         // A pure removal only hides already decoded slots. Under pressure
         // start retirement immediately without granting an undo window.
         if (restoredIds.isEmpty() && speed in 0.25f..2f && thermal in 0..3 && nowMs >= 0 &&

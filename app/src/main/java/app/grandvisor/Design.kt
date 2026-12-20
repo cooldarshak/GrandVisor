@@ -222,26 +222,43 @@ fun Modifier.pressable(
     scaleTo: Float = 0.97f,
     selection: Boolean = false,
     feedbackRadius: Dp = 12.dp,
+    onPressIntent: ((Boolean) -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier = composed {
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    // Use clickable's accepted presses for both the remote and touch. Never
+    // consume a gesture, start work on focus, or turn a cancel into a click.
+    if (onPressIntent != null && enabled) {
+        val notify by androidx.compose.runtime.rememberUpdatedState(onPressIntent)
+        androidx.compose.runtime.LaunchedEffect(interaction) {
+            interaction.interactions.collect { event ->
+                when (event) {
+                    is androidx.compose.foundation.interaction.PressInteraction.Press -> notify(true)
+                    is androidx.compose.foundation.interaction.PressInteraction.Cancel -> notify(false)
+                }
+            }
+        }
+    }
     var focused by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val isTv = remember(context) { context.packageManager.hasSystemFeature("android.software.leanback") }
     val ringed = focused && (isTv || LocalInputModeManager.current.inputMode == InputMode.Keyboard)
     val reducedMotion = LocalReduceMotion.current
     val feedback = if (enabled) rememberControlFeedback() else null
-    val scale by animateFloatAsState(
-        if (pressed && enabled && !reducedMotion) scaleTo else 1f,
-        tween(if (reducedMotion) 0 else Motion.PRESS_MS, easing = EaseOut),
-        label = "press",
-    )
+    // Picker cells already clip their background. An identity scale does
+    // not need another graphics layer or a per-cell animation collector.
+    val scale = if (scaleTo == 1f) null else {
+        val pressed by interaction.collectIsPressedAsState()
+        animateFloatAsState(
+            if (pressed && enabled && !reducedMotion) scaleTo else 1f,
+            tween(if (reducedMotion) 0 else Motion.PRESS_MS, easing = EaseOut),
+            label = "press",
+        )
+    }
     val visualRole=rememberBakedRole("press-feedback")
     val focusColor = if (LocalAppStyle.current.cornerLimit == null) Color(0xFF168BFF) else UiInk.selection
-    this
-        .graphicsLayer { scaleX = scale; scaleY = scale }
-        .bakedVisual(visualRole,listOf(enabled,scaleTo,ringed,focusColor),read={listOf(scale,ringed)})
+    val scaled = if (scale == null) this else graphicsLayer { scaleX = scale.value; scaleY = scale.value }
+    scaled.bakedVisual(visualRole,listOf(enabled,scaleTo,ringed,focusColor),read={listOf(scale?.value ?: 1f,ringed)})
         .onFocusChanged { focused = it.isFocused }
         .drawWithContent {
             drawContent()

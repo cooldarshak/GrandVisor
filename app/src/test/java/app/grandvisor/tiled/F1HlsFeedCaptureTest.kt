@@ -1270,6 +1270,15 @@ seg.m4s
                 }
                 assertNull(root.retryQueuedCut(missed,1000,Float.NaN))
                 assertNull(root.retryQueuedCut(cut,1000,1f))
+                // Build 26. The renderer crossed the cut while the playback clock
+                // still had 470 ms left. Recover the next verified IDR in this parent.
+                root.rendererReadUs=2_040_000L
+                val recovered = requireNotNull(root.retryQueuedCut(cut,1450,1f))
+                assertEquals(cut.group,recovered.group)
+                assertEquals(3_840_000L,recovered.startUs)
+                root.rendererReadUs=3_780_000L
+                assertNull(root.retryQueuedCut(cut,1450,1f))
+                root.rendererReadUs=1_500_000L
                 val next = requireNotNull(root.retryQueuedCut(missed,1900,1f))
                 assertEquals(3_840_000L,next.startUs)
                 assertEquals(next,root.retryQueuedCut(cut,1920,1f))
@@ -2022,7 +2031,11 @@ seg.m4s
         } finally { cache.clear() }
     }
 
-    private suspend fun checkPickerMedia(onlyMedia: Boolean,snapshot:Boolean=false) {
+    @Test fun build26RechecksWindowBeforeFirstPickerVideoRead() = runBlocking<Unit> {
+        checkPickerMedia(onlyMedia=false,advance=true)
+    }
+
+    private suspend fun checkPickerMedia(onlyMedia: Boolean,snapshot:Boolean=false,advance:Boolean=false) {
         val tileDir = System.getenv("GRANDVISOR_HEVC_TILE_FIXTURE_DIR")?.let(::File)
         assumeTrue("Tiled VOD fixtures are not configured", tileDir != null)
         val files = network(1,samplesPerFragment=50,annexBFile=File(tileDir!!,"source_vod_tiled_2x2.hevc"),
@@ -2040,7 +2053,14 @@ seg.m4s
         try {
             val pdt = java.time.Instant.parse("2026-01-01T00:00:00Z").toEpochMilli()*1_000L
             val upcoming = F1HlsFeedCapture.PickerMediaWindow(2_000L,pdt+2_000_000L,2_000_000L)
-            assertTrue(capture.warmMetadata(feeds(1).first(),100,128,upcoming) { true })
+            if (advance) {
+                val first=F1HlsFeedCapture.PickerMediaWindow(0,pdt,2_000_000L)
+                assertTrue(capture.warmMetadata(feeds(1).first(),100,128,first,refreshWindow={
+                    assertEquals(first,it)
+                    assertTrue(net.requested.none { uri -> uri.endsWith(".m4s") })
+                    upcoming
+                }) { true })
+            } else assertTrue(capture.warmMetadata(feeds(1).first(),100,128,upcoming) { true })
             assertEquals(listOf(root+"s1.m4s"),net.requested.filter { it.endsWith(".m4s") })
             assertTrue(receipt.hasPreparedFragment)
             val digest = ClearCompositionCertificates.digest(files.getValue(root+"init.mp4"))

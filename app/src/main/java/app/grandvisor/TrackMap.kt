@@ -1048,6 +1048,7 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
     DisposableEffect(composeNodes) { onDispose { composeNodes?.clear() } }
     val staticProbe = remember(fit) { OverlayPerformanceProbe("track-static-displaylist") }
     val dynamicProbe = remember(fit) { OverlayPerformanceProbe("track-car-flag-draw") }
+    val stopStroke = remember(density) { Stroke(with(density) { 2.dp.toPx() }) }
     val staticLayer = rememberGraphicsLayer()
     val staticValidity = remember(staticLayer) { OverlayRecordingValidity() }
     val eventLayer = rememberGraphicsLayer()
@@ -1276,7 +1277,7 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
             // TextureView (which changes overlap transparency).
             if (composeNodes != null) {
                 Canvas(Modifier.fillMaxSize()) {
-                    val start = System.nanoTime()
+                    val start = if (dynamicProbe.wantsSample()) System.nanoTime() else 0L
                     val mediaTime = source.clock()
                     val frame = source.build(mediaTime, size.width.toInt(), size.height.toInt())
                     val canvas = drawContext.canvas.nativeCanvas
@@ -1289,7 +1290,7 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
                             else sprite.asset.paint(canvas)
                         } finally { canvas.restoreToCount(saved) }
                     }
-                    dynamicProbe.record(System.nanoTime() - start, frame.sprites.size,
+                    if (start != 0L) dynamicProbe.record(System.nanoTime() - start, frame.sprites.size,
                         (composeNodes.recordings - before).toInt(),mediaTimeMs=mediaTime)
                     if(frame.sprites.isNotEmpty()&&canvas.isHardwareAccelerated)hostedProof?.drawn("map")
                     if(frame.sprites.isNotEmpty() && planJ?.vector?.map==PlanJProfileRegistry.MapBackend.RETAINED_COMPOSE){
@@ -1305,7 +1306,7 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
             }
         }
         if ((markerScene==null||((completeRaw||rawMarkers)&&!rawPresented)) && foregroundMode != TrackForegroundMode.STATIC_ONLY) Canvas(layer) {
-            val start = System.nanoTime()
+            val start = if (dynamicProbe.wantsSample()) System.nanoTime() else 0L
             // Dynamic car motion reads the video clock in Draw, never Composition.
             val mediaTime = motion?.positionMs?.value ?: now
             val epoch = sharedClock?.epoch?.value ?: 0L
@@ -1321,7 +1322,7 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
                 // still occurs; this is not a no-composition experiment.
                 val movingCars = motion?.carsAt(mediaTime)
                 movingCars?.forEach { car -> smoothDot(car.number, fit.map(car.x, car.y)) }
-                dynamicProbe.record(System.nanoTime() - start, movingCars?.size ?: 0, 0, mediaTimeMs = mediaTime)
+                if (start != 0L) dynamicProbe.record(System.nanoTime() - start, movingCars?.size ?: 0, 0, mediaTimeMs = mediaTime)
                 return@Canvas
             }
             labelPaint.clear()
@@ -1346,10 +1347,9 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
             }
             val radius = dotSizeDp.dp.toPx()
             val stopRadius = radius + 4.dp.toPx()
-            val markerStroke = Stroke(2.dp.toPx())
             fun presentMarker(car: OverlayMotionCar, p: Offset) {
                 val alpha = drawCar(timing, car.number, car.state, p, radius)
-                if (car.number == stop?.number) drawCircle(Color.White, stopRadius, p, style = markerStroke)
+                if (car.number == stop?.number) drawCircle(Color.White, stopRadius, p, style = stopStroke)
                 driverLabel(car.number, p, alpha)
             }
             // The phone default is a Compose Canvas, not the retained sprite
@@ -1381,13 +1381,11 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
                     }
                 }
             } else {
-                val r = dotSizeDp.dp.toPx()
-                val stopStroke = Stroke(2.dp.toPx())
                 for (index in cars.indices) {
                     val (car, rawPoint) = cars[index]
                     val p = smoothDot(car.number, rawPoint)
-                    val alpha = drawCar(timing, car, p, r)
-                    if (car.number == stop?.number) drawCircle(Color.White, r + 4.dp.toPx(), p,
+                    val alpha = drawCar(timing, car, p, radius)
+                    if (car.number == stop?.number) drawCircle(Color.White, stopRadius, p,
                         style = stopStroke)
                     driverLabel(car.number, p, alpha)
                 }
@@ -1397,7 +1395,7 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
                 val label = labelPaint.labels[i] ?: continue
                 drawText(label, topLeft = Offset(labelPaint.x[i], labelPaint.y[i]), alpha = labelPaint.alpha[i])
             }
-            dynamicProbe.record(System.nanoTime() - start, movingCars?.size ?: cars.size,
+            if (start != 0L) dynamicProbe.record(System.nanoTime() - start, movingCars?.size ?: cars.size,
                 movingCars?.size ?: cars.size,mediaTimeMs=mediaTime)
             if((movingCars?.size ?: cars.size)>0 && drawContext.canvas.nativeCanvas.isHardwareAccelerated && !retainedCompose)hostedProof?.drawn("map")
             if((movingCars?.size ?: cars.size)>0 && planJ?.vector!=null){
@@ -1885,6 +1883,7 @@ internal fun EdgeDrawingContent(timing: SessionTiming, width: Float, height: Flo
     val line = remember(ribbon) { ribbon.path() }
     val staticProbe = remember(ribbon) { OverlayPerformanceProbe("edge-static-displaylist") }
     val dynamicProbe = remember(ribbon) { OverlayPerformanceProbe("edge-car-flag-draw") }
+    val stopStroke = remember(density) { Stroke(with(density) { 2.dp.toPx() }) }
     val staticLayer = rememberGraphicsLayer()
     val staticValidity = remember(staticLayer) { OverlayRecordingValidity() }
     val eventLayer = rememberGraphicsLayer()
@@ -2120,12 +2119,12 @@ internal fun EdgeDrawingContent(timing: SessionTiming, width: Float, height: Flo
             }
             if(edgeNodes!=null){
                 Canvas(Modifier.fillMaxSize()){
-                    val start=System.nanoTime();val media=source.clock()
+                    val start=if (dynamicProbe.wantsSample()) System.nanoTime() else 0L;val media=source.clock()
                     val frame=source.build(media,size.width.toInt(),size.height.toInt())
                     val canvas=drawContext.canvas.nativeCanvas
                     val before=edgeNodes.recordings
                     for(sprite in frame.sprites)sprite.draw(canvas,edgeNodes.takeIf{canvas.isHardwareAccelerated})
-                    dynamicProbe.record(System.nanoTime()-start,frame.sprites.size,(edgeNodes.recordings-before).toInt(),mediaTimeMs=media)
+                    if (start != 0L) dynamicProbe.record(System.nanoTime()-start,frame.sprites.size,(edgeNodes.recordings-before).toInt(),mediaTimeMs=media)
                     if(frame.sprites.isNotEmpty()){
                         if(canvas.isHardwareAccelerated){hostedProof?.drawn("map");planJ?.activate("map","RETAINED_COMPOSE","edge_rendernode_draw")}
                         else planJ?.unavailable("map","EDGE_SOFTWARE_CANVAS")
@@ -2138,18 +2137,18 @@ internal fun EdgeDrawingContent(timing: SessionTiming, width: Float, height: Flo
             }
         }
         if(markerScene==null||((completeRaw||rawMarkers)&&!rawPresented)) Canvas(layer) {
-            val start = System.nanoTime()
+            val start = if (dynamicProbe.wantsSample()) System.nanoTime() else 0L
             val mediaTime = motion?.positionMs?.value ?: now
             val radius = dotSizeDp.dp.toPx()
             val count = foreground(mediaTime,
                 { number, state, point, stopped ->
                     drawCar(timing, number, state, point, radius)
-                    if (stopped) drawCircle(Color.White, radius + 4.dp.toPx(), point, style = Stroke(2.dp.toPx()))
+                    if (stopped) drawCircle(Color.White, radius + 4.dp.toPx(), point, style = stopStroke)
                 },
                 { _, state, label, point -> drawText(label, topLeft = point,
                     alpha = if (state == LapState.PIT || state == LapState.KNOCKED_OUT) .4f else 1f) },
                 { point -> drawSafetyCar(point, 7.5.dp.toPx(), scLabel) })
-            dynamicProbe.record(System.nanoTime() - start, count, count, mediaTimeMs = mediaTime)
+            if (start != 0L) dynamicProbe.record(System.nanoTime() - start, count, count, mediaTimeMs = mediaTime)
             if(count>0&&drawContext.canvas.nativeCanvas.isHardwareAccelerated)hostedProof?.drawn("map")
             if(count>0 && planJ?.vector?.map==PlanJProfileRegistry.MapBackend.COMPOSE)planJ.activate("map","COMPOSE","edge_canvas_draw")
         }

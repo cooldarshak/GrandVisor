@@ -2627,6 +2627,7 @@ internal object PlanRProductionBenchmark {
                 val revision=app.playbackActionErrorRevision
                 val tileRemoval=index<ladder.size && step.operation=="REMOVE"
                 val name="A4_${if(tileRemoval) "TILE" else step.operation}_$index"
+                val programmeAtInput=app.captionSourceFeed
                 val position=app.castFramePositionMs
                 val before=app.tiles.map { it.channel }
                 val bufferBefore=app.benchmarkPlaybackOwner?.playerOrNull?.totalBufferedDuration
@@ -2690,8 +2691,15 @@ internal object PlanRProductionBenchmark {
                 } finally {
                     pickerAction=null
                     val labels=app.tiles.map { it.feed.sourceStream.profileLabel }.toSet()
+                    val lastAction=actions.optJSONObject(actions.length()-1)
+                    if (ready && lastAction?.optString("action")==name &&
+                        lastAction.optJSONObject("programmeAudioContinuity")?.optString("sinkProgress")=="NO_PROGRESS") {
+                        PlanA401.completeShortAudioObservation(lastAction,app.planRDecoderLifecycle(),
+                            programmeAtInput!=null && programmeAtInput===app.captionSourceFeed,
+                            app.mutedAll,SystemClock.elapsedRealtime())
+                    }
                     val row=PlanA401.measure(step,previous,app.planVLatestSelectionTrace(),labels,
-                        ready && app.tiles.map{it.channel}.toSet()==chosen.toSet(),tileRemoval)
+                        ready && app.tiles.map{it.channel}.toSet()==chosen.toSet(),tileRemoval,before.size)
                         .put("action",name).put("positionBeforeActionMs",position)
                         .put("memoryAfter",memorySample()).put("stepIndex",index).put("priorChannelIds",JSONArray(before.map { it.channelId }))
                         .put("failureReason",failed?.message ?: JSONObject.NULL)
@@ -2820,14 +2828,23 @@ internal object PlanRProductionBenchmark {
                 }
                 expected=checkNotNull(alternateSelection)
                 alternateSelection=null
+                event.put("readyMs",SystemClock.elapsedRealtime()-tap)
+                // The player can be READY before the compositor has submitted
+                // the exact three-camera view. Keep measuring from the last tap.
+                val id=event.getLong("traceId")
+                try {
+                    await("Final rapid layout did not show matching movement", 1_000L) {
+                        healthy()
+                        app.observedSelectionMotion(id)
+                    }
+                } finally {
+                    PlanA401.rapidEvidence(event,app.planVLatestSelectionTrace(),false)
+                }
+                if (event.optString("motionEvidence")!="MATCHED_MOTION")
+                    throw StageTimeout("Rapid camera selection changed before matched motion")
                 event.put("settledMs",SystemClock.elapsedRealtime()-tap)
-                PlanA401.rapidEvidence(event,app.planVLatestSelectionTrace(),false)
             }
             picker(six.take(1),"A4_BURST_RETURN")
-            val finalEdit=edits.getJSONObject(edits.length()-1)
-            app.completedSelection(finalEdit.getLong("traceId"))?.let {
-                PlanA401.rapidEvidence(finalEdit,it,true)
-            }
             await("Rapid return did not retire"){app.a401SingleReady()}
             report.put("rapidCameraStatus","SETTLED")
         }

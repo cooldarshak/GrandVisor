@@ -84,6 +84,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -228,10 +229,13 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker) {
 
 @Composable
 private fun PickCard(app: AppState, picker: FeedPicker, channel: Channel, modifier: Modifier) {
-    val playing = app.isPlaying(picker.contentId, channel)
-    val dropping = channel in picker.removing
-    // On screen counts as picked until unpicked.
-    val picked = channel in picker.selected || (playing && !dropping)
+    // One tap changes a snapshot list. Recompose only the affected card.
+    val playing by remember(app,picker,channel) {
+        derivedStateOf { app.isPlaying(picker.contentId, channel) }
+    }
+    val dropping by remember(picker,channel) { derivedStateOf { channel in picker.removing } }
+    val selected by remember(picker,channel) { derivedStateOf { channel in picker.selected } }
+    val picked = selected || (playing && !dropping)
     val (name, detail) = describe(channel)
     val label = if (channel.racingNumber != null) channel.tla?.takeIf(String::isNotBlank)
         ?: channel.racingNumber.toString()
@@ -258,9 +262,10 @@ private fun PickCard(app: AppState, picker: FeedPicker, channel: Channel, modifi
                 if (dropping) stateDescription = "Will remove"
                 else if (playing) stateDescription = "Playing"
             }
-            .pressable(scaleTo = 1f, selection = true) { app.togglePick(channel) }
+            .pressable(scaleTo = 1f, selection = true,
+                onPressIntent = { app.pickerPressIntent(picker, channel, it) }) { app.togglePick(channel) }
             .clip(shape)
-            .background(background).finish(14.dp)
+            .drawBehind { drawRect(background) }.finish(14.dp)
             .border(1.dp, if (picked) UiInk.selection else UiInk.outline, shape),
         contentAlignment = Alignment.Center,
     ) {

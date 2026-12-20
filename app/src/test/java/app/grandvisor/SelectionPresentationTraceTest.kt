@@ -254,10 +254,11 @@ class SelectionPresentationTraceTest {
             val ns=n*1_000_000L
             timing.onCodecFrame(n*1000,ns+100_000,ns-100_000,"grid")
             timing.onTextureLatched(surface,ns+100_000,ns+200_000)
-            timing.observeSelectionSubmission(scene,1,ns+300_000,target,ns+200_000,texture)
+            timing.observeSelectionSubmission(scene,1,ns+300_000,target,ns+200_000,texture,trackSwap=true)
         }
         submit(1,Any())
         submit(2,texture=false)
+        assertTrue(timing.latestTextureSubmission()==null)
         submit(3)
         assertFalse(trace.observedMovement())
         submit(4)
@@ -267,5 +268,18 @@ class SelectionPresentationTraceTest {
         assertEquals(3.2999,row.getDouble("firstMatchingLayoutMs"),0.001)
         assertEquals("UNKNOWN",row.getString("physicalPictureVerdict"))
         assertTrue(timing.latestPresentation()==null)
+        timing.selectionTrace=null
+        submit(5)
+        assertEquals(5_300_000L,timing.latestTextureSubmission())
+        val next=SelectionPresentationTrace(18,1000010464,5_500_000,setOf("main"),null,
+            outgoingTextureSwapNs=timing.latestTextureSubmission())
+        next.bindWindowIdentities(mapOf(1 to "main"))
+        timing.selectionTrace=next
+        submit(6)
+        submit(7)
+        assertEquals(0.8,next.report("MOVING_REQUESTED_ATLAS")
+            .getDouble("longestObservedEglGapWithinInteractionMs"),0.001)
+        timing.reset()
+        assertTrue(timing.latestTextureSubmission()==null)
     }
 }

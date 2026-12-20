@@ -463,6 +463,16 @@ class FeedPlayer(
 
     internal val archiveVideoGraph: HevcArchiveVodSession? get() = archiveVodSession
 
+    internal fun anticipateArchiveEdit() {
+        val graph = archiveVodSession ?: return
+        val active = playerOrNull ?: return
+        if (!graph.adaptiveVideoEligible || !active.isPlaying || active.playbackParameters.speed != 1f ||
+            active.totalBufferedDuration < 4_000L || buffering || !hasRenderedFirstFrame) return
+        graph.editReadAheadUntilMs = android.os.SystemClock.elapsedRealtime() + 2_500L
+    }
+
+    internal val cameraReadAheadDeferrals get() = archiveRenderer.readAhead.deferredRenders
+
     internal fun spliceVisibleSlots(): Set<Int>? = archiveVodSession?.localVideoSplice?.visibleOldSlots()
     internal fun archiveSpliceSeekSource(targetMs: Long): HevcArchiveVodSession? =
         archiveVodSession?.localVideoSplice?.sourceForSeekReset(targetMs.coerceIn(0L, Long.MAX_VALUE / 1000L) * 1000L)
@@ -3151,12 +3161,15 @@ class FeedPlayer(
             } finally {
                 val started = System.nanoTime()
                 archiveRenderer.terminal = directTerminal
+                if (directTerminal && DiagnosticLogs.recording) Log.i("PitwallPlayback",
+                    "SCENE_TERMINAL_BEGIN surfaceId=${System.identityHashCode(terminalSurface)} " +
+                        "playerId=${System.identityHashCode(player)} mode=DIRECT")
                 player.release()
                 playerReleased = true
                 playerReleaseConfirmed=true
                 if (directTerminal && DiagnosticLogs.recording) Log.i("PitwallPlayback",
                     "SCENE_TERMINAL_RELEASE surfaceId=${System.identityHashCode(terminalSurface)} " +
-                        "mode=DIRECT elapsedUs=${(System.nanoTime()-started)/1000L}")
+                        "playerId=${System.identityHashCode(player)} mode=DIRECT elapsedUs=${(System.nanoTime()-started)/1000L}")
             }
         } finally {
             try {

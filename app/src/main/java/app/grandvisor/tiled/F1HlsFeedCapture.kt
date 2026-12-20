@@ -205,6 +205,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
      * may also prepare the exact next unopened programme group. */
     suspend fun warmMetadata(feed: F1DashFeedCapture.Feed, positionMs: Long, height: Int,
                              upcoming: PickerMediaWindow? = null, progress: WarmProgress? = null,
+                             refreshWindow: (suspend (PickerMediaWindow) -> PickerMediaWindow?)? = null,
                              stillCurrent: () -> Boolean): Boolean = withContext(Dispatchers.IO) {
         require(speculativeMetadata && finiteReuse != null && height > 0)
         fun admitted() = stillCurrent() && !Thread.currentThread().isInterrupted &&
@@ -237,11 +238,18 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         // foreground still reloads expired metadata and must reconstruct the
         // exact same URI, range, init digest, time and discontinuity key.
         if (upcoming == null || !playlist.hasProgramDateTime) return@withContext stored
-        val sourceIndex = indexedStarts(playlist, playlist.startTimeUs).lastAtOrBefore(upcoming.programmeStartUs + 1_000L)
+        // Playlist and init may have taken an entire GOP. Recheck the
+        // target before spending any video bytes, never jump across a seek.
+        val target = if (refreshWindow == null) upcoming else refreshWindow(upcoming) ?: return@withContext stored
+        if (!admitted() || target.durationUs != upcoming.durationUs ||
+            target.programmeStartUs != upcoming.programmeStartUs &&
+                !app.grandvisor.PickerWarmSelectionPolicy.advanceWindow(upcoming.programmeStartUs,
+                    upcoming.durationUs, target.programmeStartUs)) return@withContext stored
+        val sourceIndex = indexedStarts(playlist, playlist.startTimeUs).lastAtOrBefore(target.programmeStartUs + 1_000L)
         val next = playlist.segments.getOrNull(sourceIndex) ?: return@withContext stored
         val nextMap = next.initializationSegment ?: return@withContext stored
-        if (kotlin.math.abs(playlist.startTimeUs + next.relativeStartTimeUs - upcoming.programmeStartUs) > 1_000L ||
-            kotlin.math.abs(next.durationUs - upcoming.durationUs) > 1_000L || next.hasGapTag ||
+        if (kotlin.math.abs(playlist.startTimeUs + next.relativeStartTimeUs - target.programmeStartUs) > 1_000L ||
+            kotlin.math.abs(next.durationUs - target.durationUs) > 1_000L || next.hasGapTag ||
             next.drmInitData != null || next.fullSegmentEncryptionKeyUri != null ||
             nextMap.drmInitData != null || nextMap.fullSegmentEncryptionKeyUri != null || nextMap.url != map.url ||
             nextMap.byteRangeOffset != map.byteRangeOffset || nextMap.byteRangeLength != map.byteRangeLength)

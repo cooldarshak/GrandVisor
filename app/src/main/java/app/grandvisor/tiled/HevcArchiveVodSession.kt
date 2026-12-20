@@ -994,7 +994,7 @@ internal class HevcArchiveVodSession(
                 currentClock = observeClock()
                 if (!currentClock.upcomingCameraChange || currentClock.speed != clock.speed)
                     throw CancellationException("Camera probe clock changed")
-                nextSplice(this, currentClock.positionMs, emptySet(), clock.speed, minimumGroup, currentClock.queuedCutsUs)
+                nextSplice(this, currentClock.positionMs, emptySet(), clock.speed, minimumGroup, currentClock.queuedCutsUs, currentClock.rendererReadUs)
             },
             speed = clock.speed,
             current = { checkOpen() },
@@ -1289,11 +1289,11 @@ internal class HevcArchiveVodSession(
         return matchesInitialization(next)
     }
 
-    private fun unopenedVideoGroup(positionMs: Long, speed: Float = 1f): Int? {
+    private fun unopenedVideoGroup(positionMs: Long, speed: Float = 1f, readUs: Long = rendererReadUs): Int? {
         val positionUs = ArchiveTimelineSearch.msToUs(positionMs)
         if (adaptiveVideoEligible) {
             // Leave time to queue the new parameter sets before the first IDR.
-            val future = positionUs + ArchiveCameraChange.queueLeadUs(speed)
+            val future = ArchiveCameraChange.switchFenceUs(positionUs, speed, readUs)
             val next = segmentAt(future) + 1
             return next.takeIf { it in groups.indices }
         }
@@ -1307,7 +1307,7 @@ internal class HevcArchiveVodSession(
         // keyframe belongs to the current parent, not the next segment. Keep
         // the media identity separate from the deadline for joining the read.
         val lead = if (adaptiveVideoEligible && ArchiveCameraChange.indexedCutsAllowed(speed))
-            ArchiveTimelineSearch.msToUs(positionMs) + ArchiveCameraChange.queueLeadUs(speed) else null
+            ArchiveCameraChange.switchFenceUs(ArchiveTimelineSearch.msToUs(positionMs), speed, rendererReadUs) else null
         val parent = lead?.let { groups.getOrNull(segmentAt(it)) }
         val cut = if (parent != null && lead != null) unreadCuts().firstOrNull {
             it > maxOf(parent.startUs, lead) && it < parent.startUs + parent.durationUs
@@ -1325,6 +1325,7 @@ internal class HevcArchiveVodSession(
     // exact next continuation after an independently verified, queued prefix.
     @Volatile internal var queuedCutsUs: List<Long> = emptyList()
     @Volatile internal var rendererReadUs = -1L
+    @Volatile internal var editReadAheadUntilMs = 0L
     internal fun unreadCuts(): List<Long> {
         val read = rendererReadUs
         val cuts = queuedCutsUs
@@ -1343,27 +1344,35 @@ internal class HevcArchiveVodSession(
     internal fun retryQueuedCut(
         missed: ArchiveVideoSplice.Spec<HevcArchiveVodSession>, positionMs: Long, speed: Float,
     ): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
-        if (!missed.adaptive || !ArchiveCameraChange.indexedCutsAllowed(speed) || positionMs < 0 ||
-            ArchiveTimelineSearch.msToUs(positionMs) + ArchiveCameraChange.queueLeadUs(speed) < missed.startUs) return null
-        val later = nextSplice(missed.source, positionMs, missed.retainedSlots, speed, missed.group)
-            ?: return null
-        if (!later.internalCut || later.group != missed.group || later.startUs <= missed.startUs ||
-            later.endUs != missed.endUs || !missed.source.tryRetainCachedHandoffAt((later.startUs + 999L) / 1000L))
-            return null
-        return later
+        if (!adaptiveVideoEligible || !missed.adaptive || !ArchiveCameraChange.indexedCutsAllowed(speed) ||
+            positionMs < 0 || !missed.source.adaptiveVideoEligible) return null
+        val readUs = rendererReadUs
+        val positionUs = ArchiveTimelineSearch.msToUs(positionMs)
+        val fence = ArchiveCameraChange.switchFenceUs(positionUs, speed, readUs)
+        if (fence !in missed.startUs until missed.endUs) return null
+        val group = groups.getOrNull(missed.group) ?: return null
+        if (group.startUs + group.durationUs != missed.endUs || missed.startUs < group.startUs) return null
+        // Search the missed parent explicitly, including when the clock still
+        // points at its predecessor. Require both indexes and the exact lease.
+        val cut = ArchiveCameraChange.indexedCut(queuedCutsUs, missed.source.pieces(missed.group),
+            positionUs, fence, missed.endUs, speed, false) ?: return null
+        if (!missed.source.tryRetainCachedHandoffAt((cut + 999L) / 1000L) ||
+            !ArchiveCameraChange.unread(cut, rendererReadUs) || cut !in queuedCutsUs) return null
+        return missed.copy(startUs = cut, internalCut = true, pinnedIdr = false)
     }
 
     internal fun nextSplice(
         next: HevcArchiveVodSession, positionMs: Long, retainedSlots: Set<Int>, speed: Float = 1f,
         minimumGroup: Int = 0, startupCuts: List<Long>? = null,
+        readUs: Long = rendererReadUs,
     ): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
         if (adaptiveVideoEligible && ArchiveCameraChange.indexedCutsAllowed(speed)) {
             val positionUs=ArchiveTimelineSearch.msToUs(positionMs)
-            val current = segmentAt(positionUs + ArchiveCameraChange.queueLeadUs(speed))
+            val current = segmentAt(ArchiveCameraChange.switchFenceUs(positionUs, speed, readUs))
             if (current >= minimumGroup && current in groups.indices) {
                 val group = groups[current]
                 val end = group.startUs + group.durationUs
-                val options = startupCuts ?: unreadCuts()
+                val options = startupCuts?.filter { ArchiveCameraChange.unread(it, readUs) } ?: unreadCuts()
                 // During startup the incumbent is only a hint. At handoff the
                 // replacement must independently prove the exact same IDR.
                 val pinned = startupCuts == null && rendererReadUs >= 0 && options.isNotEmpty() && speed==1f &&
@@ -1375,7 +1384,7 @@ internal class HevcArchiveVodSession(
                     pinnedIdr=pinned && cut-positionUs<=ArchiveCameraChange.queueLeadUs(speed))
             }
         }
-        val first = unopenedVideoGroup(positionMs, speed) ?: return null
+        val first = unopenedVideoGroup(positionMs, speed, readUs) ?: return null
         if (!adaptiveVideoEligible && first < minimumGroup) return null
         val number = maxOf(first, minimumGroup)
         val group = groups.getOrNull(number) ?: return null
@@ -2625,12 +2634,13 @@ internal class HevcArchiveVodSession(
                         val optionalStore = speculativeOpen()
                         val stored = until > 0L && finiteReuse?.rememberReplayFragment(reuseKey,bytes,
                             until-android.os.SystemClock.elapsedRealtime(),fragmentBudget,cacheTicket,network,
-                            optional=optionalStore,positionUs=nativeDemand?.takeIf {
+                            optional=optionalStore,programme=input.label==clockLabel,positionUs=nativeDemand?.takeIf {
                                 it.advancing && android.os.SystemClock.elapsedRealtime()-it.observedMs in 0L..2_000L
                             }?.let { ArchiveTimelineSearch.msToUs(it.positionMs) }) == true
                         if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                             "CAMERA_SOURCE_STORE group=$number lane=$i optional=$optionalStore cameraHash=${input.label.hashCode()} startUs=${segment.relativeStartTimeUs} bytes=${bytes.size} " +
-                                "freshness=${response.metadataFreshness} stored=$stored")
+                                "freshness=${response.metadataFreshness} stored=$stored auxiliaryLane=${lane!==fetchers} " +
+                                "programme=${input.label==clockLabel} promoted=${receipt?.isPromoted()==true || warmPromoted == (number to fetchEpoch)}")
                     } else if (cacheTicket != null && lane===fetchers && response.metadataTtlMs > 0L)
                         finiteReuse?.rememberFragment(reuseKey,bytes,
                             freshUntil-android.os.SystemClock.elapsedRealtime(),fragmentBudget,cacheTicket)

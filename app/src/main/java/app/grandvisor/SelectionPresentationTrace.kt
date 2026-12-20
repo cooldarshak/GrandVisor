@@ -18,6 +18,7 @@ internal class SelectionPresentationTrace(
     retainedAtTap:Map<Int,String> = emptyMap(),
     private val inputReceipt:PlanA31InputReceipt? = null,
     private val selectionPositionMs:Long? = null,
+    outgoingTextureSwapNs:Long? = null,
 ) {
     val switchTiming = A4SwitchTiming(startNs)
     private val actionStages=PlanAActionTrace(id,-1,-1,-1,startNs)
@@ -64,7 +65,8 @@ internal class SelectionPresentationTrace(
         rollingPauseCause = reason
         rollingPauseNs = nowNs
     }
-    private var lastNs = outgoing?.presentNs?.takeIf { it in 1..startNs }
+    private val textureEdge = outgoingTextureSwapNs?.takeIf { it in 1..startNs && outgoing == null }
+    private var lastNs = outgoing?.presentNs?.takeIf { it in 1..startNs } ?: textureEdge
     private val hasTapEdge = lastNs != null
     private var longestGapNs: Long? = null
     private var clippedGapNs: Long? = null
@@ -79,6 +81,7 @@ internal class SelectionPresentationTrace(
     private var firstMovingPtsUs: Long? = null
     private var firstMovingAtlasGeneration: Long? = null
     private var directFrame:DirectSelectionFrameReceipt?=null
+    val windowTiming = CameraWindowTiming(startNs)
     private val cameraGroups = org.json.JSONArray()
     private val startupCameraGroups = org.json.JSONArray()
     @Synchronized fun recordStartupCameraGroup(group:Int,beginNs:Long,endNs:Long,budgetMs:Long,outcome:String) {
@@ -203,7 +206,7 @@ internal class SelectionPresentationTrace(
     @Synchronized fun uiFrame(nowNs: Long) { viewCallbackNs = nowNs }
     fun inputFrameCommitted(nowNs:Long) { inputReceipt?.frameCommitted(nowNs) }
 
-    private var textureEvidence: Boolean? = null
+    private var textureEvidence: Boolean? = if (textureEdge != null) true else null
     private var firstLayoutNs: Long? = null
     @Synchronized fun presented(
         atlas: InstalledAtlasDescriptor?, scene: VideoScene?,
@@ -349,6 +352,7 @@ internal class SelectionPresentationTrace(
             .put("longestObservedEglGapMs", longestGapNs?.let { it / 1_000_000.0 } ?: JSONObject.NULL)
             .put("longestObservedEglGapWithinInteractionMs", clippedGapNs?.let { it / 1_000_000.0 } ?: JSONObject.NULL)
             .put("hasTapEglEdge", hasTapEdge)
+            .put("tapTextureSwapAgeMs",textureEdge?.let { (startNs-it)/1e6 } ?: JSONObject.NULL)
             .put("hasMovingRequestedEglEdge", firstMovingNs != null)
             .put("qualifiedEglFrames", observed)
             .put("eglMotionEvidence", when {
@@ -359,6 +363,7 @@ internal class SelectionPresentationTrace(
             })
             .put("cameraStartupPreparation",org.json.JSONArray((0 until startupCameraGroups.length()).map { startupCameraGroups.getJSONObject(it) }))
             .put("switchTiming",switchTiming.snapshot())
+            .put("uiWindow",windowTiming.snapshot())
             .put("cameraQueue",cameraQueue ?: JSONObject.NULL)
             .put("cameraPreparation",org.json.JSONArray((0 until cameraGroups.length()).map { cameraGroups.getJSONObject(it) }))
             .put("warmedMetadataConsumption",warmedMetadataConsumption?:JSONObject.NULL)

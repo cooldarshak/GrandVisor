@@ -126,8 +126,37 @@ internal class FiniteArchiveMetadataReuse(
     private val inits=LinkedHashMap<InitKey,InitEntry>(8,.75f,true)
     private data class FragmentEntry(val bytes:ByteArray,val expires:Long,
                                      val warmReceipt:WarmReceipt? = null,val networkScope:Any? = null, var optional:Boolean=false,
-                                     var undoUntil:Long = 0L)
+                                     var undoUntil:Long = 0L, val programme:Boolean = false)
     private val fragments=LinkedHashMap<FragmentKey,FragmentEntry>(8,.75f,true)
+    // Diagnostics only. Record a bounded numeric history, never keep addresses,
+    // credentials or bodies beyond eviction. Never use these IDs for a hit.
+    private class CacheTrace(val id:Long, var reason:String?=null)
+    private val removalHistory = LinkedHashMap<Long, CacheTrace>(128, 0.75f, true)
+    private var removalSerial = 0L
+    private var rewindKept = 0L
+    private var rewindHits = 0L
+    private fun historyKey(key:FragmentKey) = (key.hashCode().toLong() shl 32) xor key.startUs
+
+    private fun cacheTrace(key:FragmentKey):CacheTrace {
+        val fingerprint = historyKey(key)
+        removalHistory[fingerprint]?.let { return it }
+        if (removalHistory.size >= 128) removalHistory.remove(removalHistory.keys.first())
+        return CacheTrace(traceIds.incrementAndGet()).also { removalHistory[fingerprint] = it }
+    }
+
+    private fun removed(key:FragmentKey, reason:String) {
+        if (!app.grandvisor.DiagnosticLogs.recording) return
+        val trace = cacheTrace(key)
+        trace.reason = reason
+        if (removalSerial++ < 1024) android.util.Log.i("GrandVisorSingleDecoder",
+            "CAMERA_CACHE_DISPOSITION epoch=$mediaEpoch cacheId=${trace.id} reason=$reason startUs=${key.startUs}")
+    }
+
+    private fun protectedProgramme(key:FragmentKey, entry:FragmentEntry, at:Long?):Boolean {
+        if (!entry.programme || at==null || key.startUs<0 || key.durationUs<=0) return false
+        val delta = key.startUs - at
+        return delta < key.durationUs && delta > -10_000_000L - key.durationUs
+    }
     /** One retained backing per eligible clear metadata payload. The
      * platform parser still consumes a bounded copy; the cache does not
      * retain another Java body when Rust admission succeeds. */
@@ -406,6 +435,10 @@ internal class FiniteArchiveMetadataReuse(
     private var fullDeferrals = 0L
     private fun clearFragmentsLocked(){
         lastDemandBudget=0L
+        removalHistory.clear()
+        removalSerial=0L
+        rewindKept=0L
+        rewindHits=0L
         capacityMissMs=null
         playbackCursor=null
         distantReclaimed=0
@@ -576,7 +609,7 @@ internal class FiniteArchiveMetadataReuse(
                 "cacheEpoch=$mediaEpoch residentBytes=$fragmentBytes peakBytes=$peakBytes residentEntries=${fragments.size} " +
                     "promotedBytes=$promotedBytes promotions=$promotedCount deferredGroups=$deferredGroups " +
                     "undoHits=$undoHits reclaimedPlayedBytes=$playedReclaimed fullDeferrals=$fullDeferrals " +
-                    "distantReclaimedBytes=$distantReclaimed"
+                    "distantReclaimedBytes=$distantReclaimed rewindProtected=$rewindKept rewindHits=$rewindHits"
             }
         }
         // Skip known duplicates and oversized ranges before issuing a picker
@@ -592,7 +625,8 @@ internal class FiniteArchiveMetadataReuse(
                 val reclaimable=fragments.entries.filter { (old,entry) ->
                     entry.warmReceipt==null && entry.undoUntil<=now &&
                         (network==null || entry.networkScope==network) &&
-                        (entry.optional || pickerVictim(old,entry,key,network,now))
+                        (!protectedProgramme(old,entry,cursor(now)) &&
+                            (entry.optional || pickerVictim(old,entry,key,network,now)))
                 }
                 val fits=(prior==null || prior.warmReceipt!=null) &&
                     (prior!=null || fragments.size-reclaimable.size<entryLimit(cap)) && estimate<=limit &&
@@ -624,9 +658,9 @@ internal class FiniteArchiveMetadataReuse(
         fun rememberFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?=fragmentTicket())=
             owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket)
         fun rememberReplayFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long,
-                                   network:Any,optional:Boolean,positionUs:Long?=null):Boolean =
+                                   network:Any,optional:Boolean,positionUs:Long?=null,programme:Boolean=false):Boolean =
             snapshotsEnabled() && owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket,
-                networkScope=network,optional=optional,positionUs=positionUs)
+                networkScope=network,optional=optional,positionUs=positionUs,programme=programme)
         fun rememberPickerFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?,networkScope:Any):Boolean =
             warmReceipt?.let { owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket,it,networkScope) } == true
         fun trimFragments()=owner.trimFragments(epoch)
@@ -829,13 +863,31 @@ internal class FiniteArchiveMetadataReuse(
             evictDemand(cap, Int.MAX_VALUE, key)
             accountFragments()
         }
-        val entry = fragments[key]?.takeIf {
+        val resident = fragments[key]
+        val entry = resident?.takeIf {
             (it.networkScope == null || it.networkScope == networkScope) &&
                 (it.warmReceipt == null || it.warmReceipt === expected)
         }
         count(if (entry == null) Lookup.FRAGMENT_MISS else Lookup.FRAGMENT_HIT)
+        if (app.grandvisor.DiagnosticLogs.recording && removalSerial++ < 1024) {
+            val trace = cacheTrace(key)
+            val reason = when {
+                entry!=null -> "HIT"
+                resident==null -> trace.reason ?: "NOT_RESIDENT"
+                resident.networkScope!=null && resident.networkScope!=networkScope -> "NETWORK"
+                else -> "PICKER_RECEIPT"
+            }
+            android.util.Log.i("GrandVisorSingleDecoder",
+                "CAMERA_CACHE_LOOKUP epoch=$mediaEpoch cacheId=${trace.id} reason=$reason startUs=${key.startUs} " +
+                    "optional=$optional cap=$cap programme=${entry?.programme}")
+        }
+        if (entry != null && !optional && entry.programme) {
+            val now = cursor(nowMs())
+            if (now != null && key.startUs < now - key.durationUs && protectedProgramme(key,entry,now)) rewindHits++
+        }
         if(entry?.warmReceipt != null){
             fragments.remove(key)
+            removed(key,"PICKER_CONSUMED")
             fragmentBytes-=entry.bytes.size
             accountFragments()
             entry.warmReceipt.consumedFragment()
@@ -861,7 +913,9 @@ internal class FiniteArchiveMetadataReuse(
         val iterator=fragments.entries.iterator()
         while ((fragmentBytes > room || fragments.size >= slots) && iterator.hasNext()) {
             val (key,entry)=iterator.next()
-            if (key==keep || !entry.optional || entry.warmReceipt!=null || entry.undoUntil>nowMs()) continue
+            if (key==keep || !entry.optional || entry.warmReceipt!=null || entry.undoUntil>nowMs() ||
+                protectedProgramme(key,entry,cursor(nowMs()))) continue
+            removed(key,"OPTIONAL_EVICTED")
             fragmentBytes-=entry.bytes.size
             iterator.remove()
             entry.bytes.fill(0)
@@ -889,7 +943,8 @@ internal class FiniteArchiveMetadataReuse(
             val it=fragments.entries.iterator()
             while ((fragmentBytes>room || fragments.size>=slots) && it.hasNext()) {
                 val (key,entry)=it.next()
-                if ((pass<2 && key==keep) || (pass<=0 && entry.undoUntil>now)) continue
+                if ((pass<2 && key==keep) || (pass<=0 && entry.undoUntil>now) ||
+                    (pass<=0 && protectedProgramme(key,entry,at))) continue
                 if (pass<0) {
                     if (entry.warmReceipt!=null || at==null || key.durationUs<=0) continue
                     val delta=key.startUs-at
@@ -900,6 +955,12 @@ internal class FiniteArchiveMetadataReuse(
                     }
                     if (pass==-2) distantReclaimed+=entry.bytes.size else playedReclaimed+=entry.bytes.size
                 }
+                removed(key,when(pass) {
+                    -3 -> "BEHIND_REWIND"
+                    -2 -> "DISTANT"
+                    -1 -> "PLAYED"
+                    else -> if (keep==key || room>=0 && slots==Int.MAX_VALUE) "TIER_SHRINK" else "CAPACITY"
+                })
                 fragmentBytes-=entry.bytes.size
                 entry.bytes.fill(0)
                 it.remove()
@@ -909,7 +970,7 @@ internal class FiniteArchiveMetadataReuse(
 
     @Synchronized private fun rememberFragment(epoch:Long,key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?,
                                                 warmReceipt:WarmReceipt?=null,networkScope:Any?=null,optional:Boolean=false,
-                                                positionUs:Long?=null):Boolean{
+                                                positionUs:Long?=null,programme:Boolean=false):Boolean{
         fun reject(reason:String):Boolean {
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                 "CAMERA_STORE_DECLINED reason=$reason optional=$optional entries=${fragments.size} bytes=$fragmentBytes budget=$budget")
@@ -929,7 +990,8 @@ internal class FiniteArchiveMetadataReuse(
                 val now=nowMs()
                 val victims=fragments.entries.filter { (old,entry) ->
                     entry.undoUntil<=now && entry.warmReceipt==null && entry.networkScope==networkScope &&
-                        (entry.optional || pickerVictim(old,entry,key,networkScope,now))
+                        (!protectedProgramme(old,entry,cursor(now)) &&
+                            (entry.optional || pickerVictim(old,entry,key,networkScope,now)))
                 }.sortedByDescending { it.key.startUs }.map { it.key to it.value.bytes.size }
                 val needed=fragmentBytes-(prior?.bytes?.size?:0)+bytes.size-cap
                 if (victims.sumOf { it.second.toLong() } >= needed &&
@@ -938,6 +1000,7 @@ internal class FiniteArchiveMetadataReuse(
                         if (fragmentBytes-(prior?.bytes?.size?:0)+bytes.size<=cap &&
                             (prior!=null || fragments.size<slots)) break
                         val victim=fragments.remove(old) ?: continue
+                        removed(old,"PICKER_RESERVATION")
                         if (!victim.optional) distantReclaimed+=victim.bytes.size
                         fragmentBytes-=victim.bytes.size
                         victim.bytes.fill(0)
@@ -958,11 +1021,13 @@ internal class FiniteArchiveMetadataReuse(
                     // Do not let a played foreground response occupy the entire
                     // rolling window. Keep ten seconds for rewind, and only age
                     // this rendition on a fresh clock in its own discontinuity.
+                    if (protectedProgramme(old,value,positionUs)) continue
                     if (!value.optional) {
                         if (old.initDigest!=key.initDigest || old.discontinuity!=key.discontinuity ||
                             positionUs-old.startUs-old.durationUs<10_000_000L || key.startUs<positionUs) continue
                         playedReclaimed+=value.bytes.size
                     }
+                    removed(old,"LOOKAHEAD_PLAYED")
                     fragmentBytes-=value.bytes.size
                     value.bytes.fill(0)
                     it.remove()
@@ -970,6 +1035,7 @@ internal class FiniteArchiveMetadataReuse(
                 if (key.startUs >= positionUs && (fragmentBytes+bytes.size>cap || fragments.size>=slots)) {
                     val distant = fragments.entries.filter { (old, value) ->
                         value.optional && value.undoUntil<=nowMs() && value.warmReceipt == null && value.networkScope == networkScope &&
+                            !protectedProgramme(old,value,positionUs) &&
                             old.discontinuity == key.discontinuity && old.startUs > key.startUs
                     }.sortedByDescending { it.key.startUs }
                     // Do not destroy a useful tail when the incoming data
@@ -979,6 +1045,7 @@ internal class FiniteArchiveMetadataReuse(
                         for ((old,value) in distant) {
                             if (fragmentBytes + bytes.size <= cap && fragments.size < slots) break
                             fragments.remove(old)
+                            removed(old,"CLOSER_LOOKAHEAD")
                             fragmentBytes -= value.bytes.size
                             value.bytes.fill(0)
                         }
@@ -992,15 +1059,68 @@ internal class FiniteArchiveMetadataReuse(
             }
             if(prior==null && fragments.size>=slots)return reject("ENTRY_LIMIT")
         }
+        // A promoted download several segments ahead is still a *second*
+        // copy. It already went to Media3. Never displace the playhead or
+        // rewind window just to hold that copy, even on the demand lane.
+        val now = nowMs()
+        val at = cursor(now)
+        if (replaySnapshots && networkScope!=null && warmReceipt==null && !optional &&
+            at!=null && key.durationUs>0 && key.startUs-at>=key.durationUs &&
+            (fragmentBytes+bytes.size>cap || fragments.size>=slots) &&
+            (programme || fragments.values.any { it.programme })) {
+            fun reclaimable(old: FragmentKey, value: FragmentEntry) =
+                value.warmReceipt==null && value.undoUntil<=now && !protectedProgramme(old,value,at) &&
+                    (old.startUs>key.startUs || old.startUs-at <= -10_000_000L-old.durationUs)
+            var free=cap-fragmentBytes
+            var freeSlots=slots-fragments.size
+            for ((old,value) in fragments) {
+                if (old==key || reclaimable(old,value)) {
+                    free+=value.bytes.size
+                    freeSlots++
+                }
+            }
+            if (free<bytes.size || freeSlots<1) {
+                rewindKept++
+                capacityMissMs=nowMs()
+                removed(key,"DISTANT_BYPASS")
+                return reject("DISTANT_BYPASS")
+            }
+            // Preserve closer copies. Trim the farthest first, only after
+            // proving sufficient space without touching reservations.
+            if (key !in fragments) {
+                while (fragmentBytes+bytes.size>cap || fragments.size>=slots) {
+                    val old=fragments.entries.maxByOrNull { (k,v) ->
+                        if (reclaimable(k,v)) k.startUs else Long.MIN_VALUE
+                    }?.takeIf { reclaimable(it.key,it.value) }?.key ?: break
+                    val victim=fragments.remove(old) ?: break
+                    fragmentBytes-=victim.bytes.size
+                    if (old.startUs>at) distantReclaimed+=victim.bytes.size else playedReclaimed+=victim.bytes.size
+                    victim.bytes.fill(0)
+                    removed(old,"CLOSER_DEMAND")
+                }
+            }
+        }
         // Replace the same response; never renew its lifetime on a cache hit.
-        fragments.remove(key)?.let{fragmentBytes-=it.bytes.size;it.bytes.fill(0)}
+        val replaced = fragments.remove(key)
+        if (replaced != null) {
+            removed(key,"REPLACED")
+            fragmentBytes-=replaced.bytes.size
+            replaced.bytes.fill(0)
+        }
         evictOptional(cap-bytes.size,slots,key)
         evictDemand(cap-bytes.size,slots,key)
         fragments[key]=FragmentEntry(bytes.copyOf(),nowMs()+ttl.coerceAtMost(when {
             warmReceipt != null -> 4_000L
             replaySnapshots && networkScope != null -> PLAYBACK_WINDOW_MS
             else -> MAX_TTL
-        }),warmReceipt,networkScope,optional)
+        }),warmReceipt,networkScope,optional,programme=programme || replaced?.programme == true)
+        if (app.grandvisor.DiagnosticLogs.recording) {
+            val trace=cacheTrace(key)
+            trace.reason=null
+            if (removalSerial++ < 1024) android.util.Log.i("GrandVisorSingleDecoder",
+                "CAMERA_CACHE_RESIDENT epoch=$mediaEpoch cacheId=${trace.id} startUs=${key.startUs} " +
+                    "programme=$programme optional=$optional bytes=${bytes.size} cap=$cap")
+        }
         warmReceipt?.preparedFragment()
         fragmentBytes+=bytes.size
         peakBytes=maxOf(peakBytes,fragmentBytes)
@@ -1016,6 +1136,7 @@ internal class FiniteArchiveMetadataReuse(
         while(expired.hasNext()){
             val e=expired.next()
             if(e.value.expires<=now){
+                removed(e.key,"EXPIRED")
                 fragmentBytes-=e.value.bytes.size;e.value.bytes.fill(0);expired.remove();changed=true
             }
         }
@@ -1127,6 +1248,7 @@ internal class FiniteArchiveMetadataReuse(
         return true
     }
     companion object {
+        private val traceIds = java.util.concurrent.atomic.AtomicLong()
         private const val MAX_PLAYLIST_WEIGHT=12_000
         const val MAX_TTL=30_000L
         // A programme can buffer almost 50 s ahead of the user's clock.

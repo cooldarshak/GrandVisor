@@ -86,13 +86,19 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
             gpuNs, drawNs, budget, firstDraw, dropped)
         frames++
         frameDurations.record(duration)
-        layoutDurations.record(metrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION))
+        val layoutNs=metrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION)
+        val syncNs=metrics.getMetric(FrameMetrics.SYNC_DURATION)
+        val commandNs=metrics.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION)
+        val swapNs=metrics.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION)
+        if (role == "player" && !firstDraw) CameraWindowTiming.active()?.record(frameVsyncNs,duration,
+            budget,dropped,layoutNs,drawNs,syncNs,commandNs,swapNs)
+        layoutDurations.record(layoutNs)
         inputDurations.record(metrics.getMetric(FrameMetrics.INPUT_HANDLING_DURATION))
         animationDurations.record(metrics.getMetric(FrameMetrics.ANIMATION_DURATION))
         drawDurations.record(drawNs)
-        syncDurations.record(metrics.getMetric(FrameMetrics.SYNC_DURATION))
-        commandDurations.record(metrics.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION))
-        swapDurations.record(metrics.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION))
+        syncDurations.record(syncNs)
+        commandDurations.record(commandNs)
+        swapDurations.record(swapNs)
         gpuDurations.record(gpuNs)
         if (firstDraw) firstDraws++
         else {

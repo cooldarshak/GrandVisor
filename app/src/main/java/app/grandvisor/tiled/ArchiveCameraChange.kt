@@ -140,7 +140,17 @@ internal object ArchiveCameraChange {
     const val PINNED_IDR_LEAD_US = 225_000L
     // Leave room for another render/render-to-loader dispatch. A missing
     // watermark allows the standard lead only, never a shortened handoff.
-    fun unread(cutUs: Long, readUs: Long) = readUs < 0 || cutUs - readUs > 60_000L
+    private const val UNREAD_MARGIN_US = 60_000L
+    fun unread(cutUs: Long, readUs: Long) = readUs < 0 || cutUs - readUs > UNREAD_MARGIN_US
+
+    // The renderer can be in the next segment before the player clock crosses
+    // its start. Search that segment for a common IDR, never reuse a read sample.
+    fun switchFenceUs(positionUs: Long, speed: Float, readUs: Long): Long {
+        val lead = queueLeadUs(speed)
+        val byClock = positionUs.coerceAtMost(Long.MAX_VALUE - lead) + lead
+        return if (readUs < 0) byClock else maxOf(byClock,
+            readUs.coerceAtMost(Long.MAX_VALUE - UNREAD_MARGIN_US) + UNREAD_MARGIN_US)
+    }
 
     fun indexedLeadUs(speed:Float, pinned:Boolean):Long =
         if (pinned && speed == 1f) PINNED_IDR_LEAD_US else queueLeadUs(speed)

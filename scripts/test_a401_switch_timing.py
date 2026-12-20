@@ -76,6 +76,7 @@ class A401SwitchTimingTest(unittest.TestCase):
             if source=="ANDROID_POINTER_DISPATCH":
                 receipt.update(touchDownDispatchNs=1000000,touchUpDispatchNs=5000000)
             lines.append("SELECTION_RESULT "+json.dumps(dict(input=receipt,tapMonotonicNs=10000000,
+                uiWindow=dict(frames=8,worstNs=25_000_000,drawNs=8_000_000,layoutNs=-1),
                 hasMovingRequestedEglEdge=True,firstMovingRequestedAtlasEglMs=50)))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"capture.zip"
@@ -85,6 +86,9 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertEqual([59],times["manual_ANDROID_POINTER_DISPATCH_down"])
         self.assertEqual([55],times["manual_ANDROID_POINTER_DISPATCH_activation"])
         for source in ("NON_POINTER_BUTTON_ACTIVATION","MAP_REPLACE","MAP_REMOVE","MAP_ADD","TILE_MENU"):
+            self.assertEqual([25],times["manual_"+source+"_window_worst"])
+            self.assertEqual([8],times["manual_"+source+"_window_draw"])
+            self.assertNotIn("manual_"+source+"_window_layout",times)
             self.assertEqual([52],times["manual_"+source+"_handler"])
             self.assertEqual([3],times["manual_"+source+"_feedback"])
             self.assertNotIn("manual_"+source+"_down",times)
@@ -127,6 +131,32 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertEqual(durations["feedback_drawToCommit"],[2.9])
         self.assertEqual(counts["selectedLane_PICKER"],1)
         self.assertEqual(counts["deadMediaCodecHandler"],1)
+
+    def test_surface_generation_must_match_pid_and_release_interval(self):
+        prefix = "12-20 10:20:08."
+        lines = [
+            "001 11353 11 I PitwallPlayback: SCENE_TERMINAL_BEGIN surfaceId=9 playerId=3",
+            "006 11353 12 I MediaCodec: [c2.qti.hevc.decoder] setting surface generation to 74",
+            "011 11353 13 W Codec2-OutputBufferQueue: receiving stale buffer: generation 74 , diff 1 : slot 11",
+            "012 11354 13 W Codec2-OutputBufferQueue: receiving stale buffer: generation 74 , diff 1 : slot 12",
+            "064 11353 11 I PitwallPlayback: SCENE_TERMINAL_RELEASE surfaceId=9 playerId=3",
+            "065 11353 13 W Codec2-OutputBufferQueue: receiving stale buffer: generation 74 , diff 1 : slot 13",
+            "070 11353 13 I GrandVisorSingleDecoder: CAMERA_CACHE_DISPOSITION cacheId=7 reason=EXPIRED",
+            "080 11353 13 I GrandVisorSingleDecoder: CAMERA_CACHE_LOOKUP cacheId=7 reason=EXPIRED",
+            "081 11353 13 I GrandVisorSingleDecoder: CAMERA_REFILL inputPacedRenders=12",
+            "082 11353 13 I GrandVisorSingleDecoder: CAMERA_CUT_MISSED reason=RENDERER",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                for name in ("a", "b"):
+                    archive.writestr(name + ".log.txt", "\n".join(prefix+line for line in lines))
+            counts, _ = runtime_evidence(path)
+        self.assertEqual(counts["codecStaleBuffers"], 3)
+        for key in ("staleGenerationDuringRelease", "staleOutsideRecordedRelease", "staleUnknownGeneration",
+                    "disposition_EXPIRED", "lookup_EXPIRED", "missedCut_RENDERER"):
+            self.assertEqual(counts[key], 1)
+        self.assertEqual(counts["max_inputPacedRenders"], 12)
 
     def test_ui_cache_and_admission_evidence(self):
         raw = "12-19 13:59:23.337 24505 24932 I "

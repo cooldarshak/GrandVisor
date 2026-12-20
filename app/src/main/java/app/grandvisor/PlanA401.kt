@@ -86,6 +86,24 @@ internal object PlanA401 {
     }
     val rapidRemovals=listOf(2 to 2282L,3 to 1413L,1 to 2564L)
 
+    /** Some removals complete between two PCM writes. Take one more
+     * observation at the existing motion check, without delaying any input.
+     * Preserve the original evidence, and never rescue a disruption/reset. */
+    fun completeShortAudioObservation(action: JSONObject, lifecycle: JSONObject?, sameOwner: Boolean,
+                                      muted: Boolean, nowMs: Long) {
+        val initial=action.optJSONObject("programmeAudioContinuity") ?: return
+        val end=action.optLong("readinessObservedAtElapsedMs",-1)
+        if (initial.optString("result")!="UNVERIFIED" || initial.optString("sinkProgress")!="NO_PROGRESS" ||
+            action.optLong("actionTotalMs",-1) !in 0L..100L || end<0L || nowMs-end !in 0L..250L ||
+            !sameOwner || muted || lifecycle==null || action.has("audioAtReadiness")) return
+        val original=action.optJSONObject("before")?.optJSONObject("decoderLifecycle") ?: return
+        val follow=planA25AudioContinuity(original,lifecycle,true,false)
+        action.put("audioAtReadiness",initial)
+            .put("audioFollowUpMs",nowMs-end)
+            .put("audioFollowUpLifecycle",lifecycle)
+            .put("programmeAudioContinuity",follow)
+    }
+
     fun rapidEvidence(event:JSONObject, trace:JSONObject?, nextTap:Boolean) {
         val id=event.optLong("traceId",-1)
         val exact=trace?.takeIf { id>0 && it.optLong("id",-1)==id }
@@ -123,11 +141,14 @@ internal object PlanA401 {
     }
 
     fun measure(step:Step, previous:Long, trace:JSONObject?, labels:Set<String>, ready:Boolean,
-                tileRemoval:Boolean=false):JSONObject {
+                tileRemoval:Boolean=false, priorFeeds:Int?=null):JSONObject {
+        val incomingAtTap=trace?.optJSONObject("switchTiming")?.optJSONObject("atIntent")
+            ?.optInt("incomingCount",-1)
         val goal=when {
             step.operation=="REMOVE" -> 100
-            step.slots.size==8 -> 2500
-            step.slots.size==4 -> 2000
+            step.operation!="ADD" || incomingAtTap==1 || priorFeeds==step.slots.size-1 -> 1500
+            step.slots.size==8 && (priorFeeds==null || priorFeeds==1 || priorFeeds==4) -> 2500
+            step.slots.size==4 && (priorFeeds==null || priorFeeds==1) -> 2000
             else -> 1500
         }
         val row=JSONObject().put("operation",step.operation).put("targetFeeds",step.slots.size)
@@ -175,7 +196,7 @@ internal object PlanA401 {
                 installed>0 -> "PARTIAL_INSTALL"
                 else -> "NOT_INSTALLED"
             })
-            if (retained) row.put("internalLimitMs",500)
+            if (retained) row.put("internalLimitMs",100)
         }
         val commit=input.optLong("feedbackFrameCommitNs")
         row.put("traceId",trace.getLong("id")).put("handlerNs",handler)
@@ -200,8 +221,8 @@ internal object PlanA401 {
         val direct=trace.optDouble("firstRequestedDirectCodecCallbackMs",Double.NaN)
         if(step.slots.size==1 && direct.isFinite() && direct>=0)
             row.put("handlerToDirectCodecCallbackMs",(start-handler)/1e6+direct)
-        for(key in listOf("selectionPositionMs","switchTiming","cameraStartupPreparation","cameraPreparation","warmedMetadataConsumption",
-            "retainedEglByFeed","longestObservedEglGapWithinInteractionMs","firstMovingAtlasGeneration",
+        for(key in listOf("selectionPositionMs","uiWindow","switchTiming","cameraStartupPreparation","cameraPreparation","warmedMetadataConsumption",
+            "retainedEglByFeed","hasTapEglEdge","tapTextureSwapAgeMs","longestObservedEglGapWithinInteractionMs","firstMovingAtlasGeneration",
             "firstMovingCodecEpoch","firstMovingCodecPtsUs","eglMotionEvidence"))
             if(trace.has(key)) row.put(key,trace.opt(key))
         val frames=trace.optJSONObject("firstMovingFrameByFeed")
@@ -224,7 +245,7 @@ internal object PlanA401 {
         val elapsed=(start-handler)/1e6+moving
         // Keep matched diagnostics even if a guard interrupted the action. Never score it.
         if (!ready) return unknown("ACTION_FAILED").put("handlerToMovingLayoutSubmissionMs",elapsed)
-        val within=if(step.operation=="REMOVE") elapsed<=goal else if(retained) elapsed<=500 else elapsed<goal
+        val within=if(step.operation=="REMOVE" || retained) elapsed<=100 else elapsed<goal
         return row.put("handlerToMovingLayoutSubmissionMs",elapsed)
             .put("within500ms",if(step.operation=="REMOVE") JSONObject.NULL else elapsed<=500)
             .put("verdict",if(within) "WITHIN_INTERNAL_LIMIT" else "SLOW")

@@ -378,6 +378,13 @@ object DiagnosticLogs {
         history.retain(safe.trimEnd())
     }
 
+    /** A completed snapshot has no subsequent writers. Keep serialization
+     * off the UI/GL path, with the ordinary bounded queue as a burst fallback. */
+    internal fun appendSelection(snapshot: org.json.JSONObject) {
+        if (!appendQueue.offerFinished { "SELECTION_RESULT $snapshot" })
+            appendQueue.offer("SELECTION_RESULT $snapshot")
+    }
+
     /** Normal producers never take the disk writer lock. Fatal crash capture is durable best effort. */
     fun append(context: Context, text: String) {
         if (!text.startsWith("FATAL EXCEPTION")) {

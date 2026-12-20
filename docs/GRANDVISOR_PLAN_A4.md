@@ -1,6 +1,6 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 device acceptance is pending.** Both #25 runs finished, with 22 of 40 actions within their limits. All 20 removals met the layout deadline. A single installed-camera reveal took 48 ms. Cold additions, rapid edits, retirement and both rewinds missed their targets. The ten changes below keep the original thresholds and Media3 playback architecture.
+**A4-01 device acceptance is pending.** On build #26 all 20 removals met the moving-layout deadline. Zero of 20 additions, replacements or re-additions reached 500 ms. Fast removal and an already-running camera are achievable. A cold input cannot reliably meet the same deadline when the next independently decodable frame is farther away. The changes below preserve the targets, existing thermal preferences, quality and single Media3 owner.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
@@ -24,6 +24,35 @@ Ship the first focused change against real picker, per-tile, map and TV actions 
 For a cold single add, propose the same 1.5 s goal as a cold replacement. Classify **before** activation by exact authorized media availability, clock alignment, usable boundary and readiness. Always report all-action latency and the fraction prepared. A hit acquired during the action does not make it prepared. Report p50, p95, worst, failures, interruptions, rejected and superseded counts. Do not drop failures from the outcome denominator. Under 20 independent observations per class gives exploratory p95 only. Generate repeats automatically on controlled fixtures. Compare F1 TV only if measured on the same device, race, network, speed and equivalent action, with external observation. No parity claim based on appearance.
 
 ### A4-01 implementation and S22 Ultra regression · open
+
+#### Candidate #26 findings and implementation
+
+Source `fab6210`, runs `955404124` and `955546051`. All timings below describe the **input** to this change. They measure application events and submitted video frames. Physical display, audio output and performance of the revised route still need device evidence.
+
+| Question | Evidence from #26 |
+|---|---|
+| Did an extra camera feel instant? | 16 additions had a median of 3,177 ms and a worst time of 7,649 ms. The two replacements and two re-additions also exceeded 500 ms. |
+| Did caching work? | Six edits served their measured video reads from cache. Their median was still 2,323 ms. Receiving the bytes leaves composition, queue alignment and presentation. |
+| Where did the time go? | Median handler to arm was 1,052 ms. Arm to queue claim took 10.4 ms. Arm to codec callback took 1,570 ms. These are separate distributions. All 20 selected boundaries were over 500 ms away at arm time. |
+| Did the other cameras go away? | 20 removals submitted moving layouts in 32 ms at the median and 54 ms at worst. Zero of eight timed single-source observations met 650 ms. Two were unresolved. |
+| Were the two rewinds quick? | Both reused the graph and took 1,282 and 1,839 ms. Programme group 450 was downloaded and stored 11 times and group 14 six times. The earlier log lacks exact cache identity, so repeated bodies alone cannot prove identical authorization. |
+| Was scoring correct? | The app reported 21/40 within limits. Its 1,832 ms third-to-fourth camera received a bulk 2,000 ms allowance. The correct single-add limit is 1,500 ms, giving 20/40 on those same rows. |
+| What about manual use? | The seven-to-one pointer action took about 235 ms to motion and 535 ms to feedback. A sampled stall involved Compose layer invalidation. The sample alone cannot establish the entire cause. |
+
+| Area | Changed behavior and regression coverage |
+|---|---|
+| 1. Missed switch | Use both the playback clock and the renderer read position. Retry later common, unread, indexed starts in the same retained segment before advancing. Preserve the Media3 discard veto, lease checks and total time budget. Cover group 449 and the real tiled HEVC fixture. |
+| 2. Read-ahead | Temporarily pace new input dequeues on a clear hardware HEVC atlas at 1× with four seconds of buffer or more at admission. Drain output normally. Stop pacing on stale output, pause, seek or expiry. No codec flush or extra player. Inspect `inputPacedRenders` and continuity together. |
+| 3. Picker | Start the first eligible offer on an accepted touch or remote press, cancel abandoned intent, reuse the receipt on selection and recheck the target after metadata. Only a contiguous group with matching duration is eligible. Keep Apply independent of background completion. |
+| 4. Reuse | Give recent fragments bounded numeric diagnostic IDs. Correlate `CAMERA_CACHE_LOOKUP`, `CAMERA_CACHE_RESIDENT` and `CAMERA_CACHE_DISPOSITION` within an epoch. Record auxiliary origin, promotion and final storage separately. These IDs never authorize reuse. |
+| 5. Rapid re-add | Reveal an installed and verified moving subset during a shrinking reserve. Shorten or end the remaining hidden slots’ budget. Reject changed offers, missing ownership and incompatible layouts. |
+| 6. Single-source retirement | Use the same renderer-aware boundary and retry rules for the background reduction. Record `CAMERA_CUT_MISSED` even after the visible action trace closes. Never credit layout completion as decoder retirement. |
+| 7. Rewind | Give the current programme and the preceding ten seconds priority over distant duplicate storage. Enforce lower budgets, expiry, network scope and session invalidation. Test groups 450 and 14 using their measured byte lengths and a 32 to 16 MiB reduction. |
+| 8. Interaction cost | Batch tile removal, skip identity-scale layers, isolate card selection updates, reuse map drawing resources and defer final trace encoding to the bounded log writer. Collect layout, draw, sync, command and swap measurements on the slowest sampled app frame per edit. |
+| 9. Shutdown | Prevent reattachment after terminal release. Drain old images without publishing them. Pair teardown with surface and player IDs. Correlate platform generation changes by process and release interval. All five captured stale buffers fall in one release. This does not prove a platform fix. |
+| 10. Evidence | Split 3→4 from 1→4 and apply 100 ms to installed reveals. Require exact motion on final rapid edits before cleanup. Keep TextureView submission separate from physical presentation. Preserve the original audio snapshot and sample again within the existing motion check for a short no-progress interval. |
+
+**Release decision.** Keep reporting cold, cached, picker-prepared and already-installed cohorts separately. At an observed spacing of 1.92 seconds, a 500 ms p95 guarantee for a new camera cannot follow from caching alone. Never count a frozen frame or a missing observation as a pass. Check the same two replays and a matching manual seven-to-one action for actual frame timing, audible continuity, buffer health, retirement, seek latency and power on the revised binary.
 
 #### Candidate #25 findings and follow-up
 

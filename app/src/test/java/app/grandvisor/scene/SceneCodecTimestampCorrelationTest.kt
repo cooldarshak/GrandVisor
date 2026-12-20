@@ -372,7 +372,10 @@ class SceneCodecTimestampCorrelationTest {
         scene.detach(old)
         assertSame(current,scene.takeTerminalOutput())
         assertNull(scene.takeTerminalOutput())
+        scene.attach(old)
+        assertTrue(scene.terminal)
         assertFalse(scene.active)
+        assertNull(scene.takeTerminalOutput())
     }
 
 }

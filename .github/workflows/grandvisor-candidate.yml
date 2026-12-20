@@ -56,10 +56,12 @@ jobs:
             --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' --tests '*ArchiveFetchOrderTest' \
             --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
             --tests '*PlaybackTimingWorkCoordinatorTest' --tests '*F1HlsFeedCaptureTest.build23*' \
-            --tests '*F1HlsFeedCaptureTest.stagedParent*' \
+            --tests '*F1HlsFeedCaptureTest.stagedParent*' --tests '*F1HlsFeedCaptureTest.build26*' \
             --tests '*ArchiveFragmentFlightsTest' --tests '*PickerWarmSelectionPolicyTest' \
             --tests '*FiniteArchiveMetadataReuseTest' --tests '*PlanA4*' \
             --tests '*OriginRecoveryGateTest' --tests '*OriginRecoveryDataSourceTest' \
+            --tests '*SelectionPresentationTraceTest' --tests '*PlanA22ContinuityEvidenceTest' \
+            --tests '*DiagnosticAppendQueueTest' --tests '*SceneCodecTimestampCorrelationTest' \
             --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
             --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest' --tests '*CodecReleaseTimingTest' \
             --tests '*F1HlsFeedCaptureTest.providerParentKeepsOriginalPayloadAndSwitchesToGridAtFirstQueuedIdr' \
@@ -70,6 +72,20 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "sixteenMillisecondRemovalKeepsFirstAudioSampleAndChecksOneMorePcmWrite",
+              "textureViewSwapsQualifyWithoutASecondBenchmarkProbeOrDisplayTimestamps",
+              "groups450And14SurviveRecordedBodySizesAndTierReduction",
+              "sevenToOneAtRecordedPositionKeepsOnlyTheProgrammeAndCountsLateFeedback",
+              "uiWindowCannotChargeLateFramesOrAnOldFinishToAnotherEdit",
+              "completedSelectionDefersEncodingWithinCapacityAndCaptureLifetime",
+              "terminalSurfaceIsTakenOnceAndStaleViewDoesNotClearTheNewOne",
+              "build26RechecksWindowBeforeFirstPickerVideoRead",
+              "rendererFenceMovesIntoGroup449BeforePlaybackClock",
+              "inputPacingNeverHoldsAStalledOrResetCodec",
+              "partialUndoWithShrinkingReserveRevealsWithoutRenewingOtherSlots",
+              "rewindKeepsActualProgrammeGroupsThroughDistantPromotedDownloads",
+              "rewindPriorityCannotExceedCapsOrOutliveAuthority",
+              "build26FourthCameraAndInstalledRevealUseTheirOwnDeadlines",
               "build23JoiningVariantOrInitAlsoTransfersParsedParentsOnce",
               "providerParentKeepsOriginalPayloadAndSwitchesToGridAtFirstQueuedIdr",
               "interruptedAdaptiveClaimRetiresQueuedAndOpenMedia3Readers",

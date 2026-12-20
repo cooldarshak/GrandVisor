@@ -1,7 +1,7 @@
 """Offline A4-01 timing audit. Read local summaries or a device ZIP without extraction."""
 import argparse
 from bisect import bisect_left
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import math
 from pathlib import Path
@@ -54,11 +54,60 @@ def queue_ownership_windows(events, counts):
         counts["ownershipNearTerminal250ms" if near else "ownershipOutsideTerminal250ms"] += repeats
 
 
+def codec_generation_windows(events, counts):
+    """Correlate by PID, generation and time. Never equate a Java ID with a codec generation."""
+    configured, starts, releases, stale = {}, {}, {}, []
+    for line in sorted(events):
+        if not any(marker in line for marker in ("SCENE_TERMINAL_BEGIN ", "SCENE_TERMINAL_RELEASE ",
+                                                  "setting surface generation to ", "receiving stale buffer:")):
+            continue
+        try:
+            day, clock, pid = line.split(None, 3)[:3]
+            when = datetime.strptime("2000 " + day + " " + clock, "%Y %m-%d %H:%M:%S.%f")
+        except ValueError:
+            continue
+        if "MediaCodec:" in line and "hevc" in line.lower():
+            match = re.search(r"setting surface generation to (\d+)", line)
+            if match:
+                configured.setdefault((pid, match[1]), []).append(when)
+        elif "Codec2-OutputBufferQueue:" in line:
+            match = re.search(r"receiving stale buffer: generation (\d+)", line)
+            stale.append((pid, when, match[1] if match else None, events[line]))
+        elif "SCENE_TERMINAL_" in line:
+            fields = dict(re.findall(r"(\w+)=(\d+)", line))
+            if "surfaceId" not in fields:
+                continue
+            owner = (pid, fields["surfaceId"], fields.get("playerId"))
+            if "SCENE_TERMINAL_BEGIN " in line:
+                starts[owner] = when
+            else:
+                start = starts.pop(owner, None)
+                elapsed = int(fields.get("elapsedUs", "0"))
+                if start is None and 0 < elapsed <= 10_000_000:
+                    start = when - timedelta(microseconds=elapsed)
+                if start is not None and 0 <= (when-start).total_seconds() <= 10:
+                    releases.setdefault(pid, []).append((start, when))
+    for pid, when, generation, n in stale:
+        counts["codecStaleBuffers"] += n
+        transitions = configured.get((pid, generation), [])
+        if len(transitions) != 1 or transitions[0] > when:
+            counts["staleUnknownGeneration"] += n
+            continue
+        windows = releases.get(pid, [])
+        matches = sum(start <= transitions[0] <= when <= end for start, end in windows)
+        if matches == 1:
+            counts["staleGenerationDuringRelease"] += n
+        elif matches or not windows:
+            counts["staleUnknownRelease"] += n
+        else:
+            counts["staleOutsideRecordedRelease"] += n
+
+
 def runtime_evidence(path):
     """Count direct logcat records once across overlapping exports in one ZIP."""
     events = Counter()
     pattern = re.compile(r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+ +\d+ +\d+ [A-Z] "
-                         r"(BufferQueueProducer|GrandVisorSingleDecoder|PitwallPlayback|PitwallFrames|PitwallPlanT|LegacyMessageQueue|Choreographer|app\.grandvisor): ")
+                         r"(MediaCodec|Codec2-OutputBufferQueue|BufferQueueProducer|GrandVisorSingleDecoder|PitwallPlayback|PitwallFrames|PitwallPlanT|LegacyMessageQueue|Choreographer|app\.grandvisor): ")
     with zipfile.ZipFile(path) as archive:
         for entry in archive.infolist():
             if not entry.filename.endswith(".log.txt"):
@@ -94,6 +143,12 @@ def runtime_evidence(path):
                                 feedback = receipt.get("feedbackFrameCommitNs")
                                 if isinstance(handler, int) and isinstance(feedback, int) and 0 < handler <= feedback:
                                     details += f" feedback={(feedback-handler)/1e6:.4f}"
+                                window = edit.get("uiWindow")
+                                if isinstance(window, dict) and window.get("frames", 0):
+                                    for field in ("worstNs", "layoutNs", "drawNs", "syncNs", "commandNs", "swapNs"):
+                                        duration = window.get(field)
+                                        if isinstance(duration, int) and duration >= 0:
+                                            details += f" {field}={duration}"
                                 outcome = edit.get("outcome")
                                 if outcome in ("SUPERSEDED","OUTPUT_CHANGED","LOGGING_STOPPED","TIMEOUT"):
                                     details += f" outcome={outcome}"
@@ -109,6 +164,9 @@ def runtime_evidence(path):
                         continue
                     match = pattern.match(line)
                     if match and any(marker in line for marker in (
+                        "setting surface generation to ", "receiving stale buffer:", "SCENE_TERMINAL_BEGIN ",
+                        "CAMERA_CACHE_LOOKUP ", "CAMERA_CACHE_DISPOSITION ", "CAMERA_CACHE_RESIDENT ",
+                        "CAMERA_CUT_MISSED ", "CAMERA_REFILL ",
                         "BufferQueueProducer:", "SCENE_CODEC_INPUT_ATTACH ", "SCENE_CODEC_INPUT_DETACH ", "CAMERA_TRANSFER ",
                         "PICKER_WARM ", "CAMERA_CACHE_TIER ", "SCENE_TERMINAL_DETACH",
                         "Choreographer: Skipped ", " GC freed ", "Long monitor contention with owner PitwallLogFlush ",
@@ -125,6 +183,7 @@ def runtime_evidence(path):
             events |= part
     counts = Counter()
     queue_ownership_windows(events, counts)
+    codec_generation_windows(events, counts)
     transfer_ms = {}
     for line in events.elements():
         fields = dict(re.findall(r"(\w+)=([\w.-]+)", line))
@@ -133,6 +192,9 @@ def runtime_evidence(path):
             for key in ("handler","activation","down","feedback"):
                 if key in fields:
                     transfer_ms.setdefault(lane+"_"+key,[]).append(float(fields[key]))
+            for key in ("worstNs", "layoutNs", "drawNs", "syncNs", "commandNs", "swapNs"):
+                if key in fields:
+                    transfer_ms.setdefault(lane+"_window_"+key[:-2], []).append(int(fields[key])/1e6)
             if "outcome" in fields:
                 counts[lane+"_"+fields["outcome"]] += 1
             if float(fields["ms"])>=0:
@@ -216,10 +278,20 @@ def runtime_evidence(path):
                     counts[f"workers_{start}_to_{end}"] += 1
             counts["joinedReads"] += int(fields.get("sourceJoinedReads", "0"))
             # Cumulative within an owner. Never sum recurring snapshots.
-            for name in ("residentBytes","promotedBytes","peakBytes","promotions","deferredGroups",
+            for name in ("rewindProtected","rewindHits","residentBytes","promotedBytes","peakBytes","promotions","deferredGroups",
                          "undoHits","reclaimedPlayedBytes","distantReclaimedBytes","fullDeferrals"):
                 if name in fields:
                     counts["max_"+name] = max(counts["max_"+name], int(fields[name]))
+        elif "CAMERA_CACHE_LOOKUP " in line:
+            counts["lookup_" + fields.get("reason", "unknown")] += 1
+        elif "CAMERA_CACHE_DISPOSITION " in line:
+            counts["disposition_" + fields.get("reason", "unknown")] += 1
+        elif "CAMERA_CACHE_RESIDENT " in line:
+            counts["cacheResidentWrites"] += 1
+        elif "CAMERA_CUT_MISSED " in line:
+            counts["missedCut_" + fields.get("reason", "unknown")] += 1
+        elif "CAMERA_REFILL " in line and "inputPacedRenders" in fields:
+            counts["max_inputPacedRenders"] = max(counts["max_inputPacedRenders"], int(fields["inputPacedRenders"]))
         elif "CAMERA_STORE_DECLINED " in line:
             counts["storeDeclined_" + fields.get("reason", "unknown")] += 1
         elif "CAMERA_SOURCE_STORE " in line:
@@ -467,6 +539,33 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     met = sum(row.get("verdict") == "WITHIN_INTERNAL_LIMIT" for row in rows)
     print(f"{len(unique)} runs, {len(rows)}/{planned} recorded, {met}/{planned} within app limits")
     print("Exploratory pooled timings. No physical presentation or release verdict.")
+    # Historical scoring granted 2s to 3→4 and 500ms to an installed
+    # reveal. Preserve recorded verdicts and print stricter failures separately.
+    exceptions = []
+    for report in unique.values():
+        for row in report["switches"]:
+            elapsed = row.get("handlerToMovingLayoutSubmissionMs")
+            if row.get("verdict") != "WITHIN_INTERNAL_LIMIT" or not isinstance(elapsed,(float,int)):
+                continue
+            if row.get("activationEvidence") == "INSTALLED":
+                missed = elapsed > 100
+            else:
+                prior = row.get("priorChannelIds") or []
+                missed = (row.get("operation") == "ADD" and prior and
+                          row.get("targetFeeds") == len(prior)+1 and elapsed >= 1500)
+            if missed:
+                exceptions.append((report.get("run"),row.get("action"),round(elapsed,1)))
+    if exceptions:
+        print(f"Corrected single-add and installed limits {met-len(exceptions)}/{planned}, affected rows",exceptions)
+    windows = [row["uiWindow"] for row in rows if isinstance(row.get("uiWindow"),dict)]
+    if windows:
+        print("Sampled edit window frames",sum(w.get("frames",0) for w in windows),
+              "over deadline",sum(w.get("overDeadline",0) for w in windows),
+              "lost reports",sum(w.get("lostReports",0) for w in windows))
+        for key in ("worstNs","layoutNs","drawNs","syncNs","commandNs","swapNs"):
+            print("Slowest sampled frame per edit",key[:-2],stats([w[key]/1e6 for w in windows
+                if isinstance(w.get(key),int) and w[key]>=0]))
+
     cohorts = {}
     for row in rows:
         before = row.get("priorChannelIds")
