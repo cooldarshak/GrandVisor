@@ -342,6 +342,7 @@ internal class FiniteArchiveMetadataReuse(
         val init=retired.filterIsInstance<InitKey>()
         fun fail():Boolean{
             index.close();if(indexShadow===index)indexShadow=null
+            count(Lookup.INDEX_MUTATION_FAILED)
             count(Lookup.INDEX_CANDIDATE_FALLBACK)
             metadataAuthorityTrace.decision("metadata.mutate", generation, ticket, true, false, false,
                 true, "BOUND_CACHE", "NATIVE_REFUSED")
@@ -384,7 +385,8 @@ internal class FiniteArchiveMetadataReuse(
         NATIVE_METADATA_PAYLOAD_STORED, NATIVE_METADATA_PAYLOAD_READ, NATIVE_METADATA_PAYLOAD_FALLBACK,
         NATIVE_METADATA_PAYLOAD_RETIRE_FAILED, PLAYLIST_STORE_NO_FRESHNESS,
         PARSE_BODY_STORED, PARSE_BODY_REUSED, PARSE_BODY_NATIVE_REUSED,
-        PLAYLIST_CAPACITY_EVICTED, INIT_CAPACITY_EVICTED, PLAYLIST_EXPIRED, INIT_EXPIRED, PLAYLIST_RAW_CAPACITY_DENIED
+        PLAYLIST_CAPACITY_EVICTED, INIT_CAPACITY_EVICTED, PLAYLIST_EXPIRED, INIT_EXPIRED, PLAYLIST_RAW_CAPACITY_DENIED,
+        INDEX_NO_OWNER, INDEX_COMMAND_FAILED, INDEX_PAYLOAD_MISMATCH, INDEX_MUTATION_FAILED
     }
 
     private val lookups = java.util.concurrent.atomic.AtomicLongArray(Lookup.entries.size)
@@ -865,12 +867,14 @@ internal class FiniteArchiveMetadataReuse(
         val index=indexObserver(mode)
         if(mode==IndexMode.CANDIDATE){
             if(index==null){
+                count(Lookup.INDEX_NO_OWNER)
                 count(Lookup.INDEX_CANDIDATE_FALLBACK)
                 return referenceLookup()
             }
             val decision=index.lookup(kind,key,networkScope,required,speculative,false,
                 playlists.keys,inits.keys,candidate=true,prunedAt=prunedAt)
             if(decision==null){
+                count(Lookup.INDEX_COMMAND_FAILED)
                 count(Lookup.INDEX_CANDIDATE_FALLBACK)
                 return referenceLookup()
             }
@@ -880,6 +884,7 @@ internal class FiniteArchiveMetadataReuse(
                 // The index admitted a hit without a matching Kotlin payload;
                 // retire this generation and fail closed for this request.
                 index.close();if(indexShadow===index)indexShadow=null
+                count(Lookup.INDEX_PAYLOAD_MISMATCH)
                 count(Lookup.INDEX_CANDIDATE_FALLBACK)
                 return null
             }
@@ -895,14 +900,16 @@ internal class FiniteArchiveMetadataReuse(
     // On a wide edit, give those small active roots priority over sidecars
     // before publishing the new graph. Touch the same index in both modes,
     // without claiming a cache hit, consuming a receipt or extending expiry.
-    @Synchronized private fun prioritizeMasters(epoch:Long, uris:Set<String>, network:Any?) {
-        if (!replaySnapshots || epoch != generation || network == null || playlists.isEmpty()) return
+    @Synchronized private fun prioritizeMasters(epoch:Long, uris:Set<String>, network:Any?):Set<String> {
+        if (!replaySnapshots || epoch != generation || network == null || playlists.isEmpty()) return emptySet()
         val at = prune()
         val roots = playlists.entries.mapNotNull { (key,entry) ->
             key.takeIf { key.master == null && key.verifiedBody == null && key.uri in uris &&
                 entry.value is HlsMultivariantPlaylist && entry.rawScope == network && entry.expires > at }
         }
-        for (key in roots) selectIndexed(1,key,network,true,true,at) { playlists[key] }
+        return roots.mapNotNullTo(mutableSetOf()) { key ->
+            selectIndexed(1,key,network,true,true,at) { playlists[key] }?.let { key.uri }
+        }
     }
 
     private fun playlist(epoch:Long,key:PlaylistKey,speculative:Boolean):HlsPlaylist?=
@@ -960,7 +967,10 @@ internal class FiniteArchiveMetadataReuse(
             return null
         }
         val prunedAt=prune()
-        val entry=selectIndexed(2,key,null,false,speculative,prunedAt){inits[key]?.takeIf{
+        // Match the payload scope in the index too. An ordinary network miss
+        // must not promote an unrelated entry or invalidate the entire owner.
+        val scoped = replaySnapshots && currentInitEntry(key)?.networkScope != null
+        val entry=selectIndexed(2,key,if (scoped) network else null,scoped,speculative,prunedAt){inits[key]?.takeIf{
             it.expires>prunedAt && (!replaySnapshots || it.networkScope==null || it.networkScope==network)
         }}
         count(if (entry == null) Lookup.INIT_MISS else Lookup.INIT_HIT)
@@ -1161,7 +1171,8 @@ internal class FiniteArchiveMetadataReuse(
                     when (pass) {
                         -3 -> if (delta > -10_000_000L-key.durationUs) continue
                         -2 -> if (delta/key.durationUs < 2L) continue
-                        -1 -> if (delta > -key.durationUs) continue
+                        -1 -> if (delta > -key.durationUs ||
+                            (delta <= -10_000_000L && delta + key.durationUs > -10_000_000L)) continue
                     }
                     if (pass==-2) distantReclaimed+=entry.bytes.size else playedReclaimed+=entry.bytes.size
                 }

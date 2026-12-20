@@ -168,15 +168,19 @@ internal object A401EditEvidence {
         return mix
     }
 
-    // The optional third arm repeats only the first treatment, and only
-    // after the first pair was unusable. Never choose the faster pair.
+    // Retry alternating arms only until the first comparable adjacent pair.
+    // Never choose the faster pair.
     fun pacingAttempts(rows:JSONArray):JSONObject {
         if(rows.length()<2)return comparePacing(rows)
         fun pair(index:Int)=comparePacing(JSONArray().put(rows.getJSONObject(index)).put(rows.getJSONObject(index+1)))
             .put("startIndex",index)
         val first=pair(0)
-        return if(rows.length()==3 && first.optString("status")!="MATCHED")
-            pair(1).put("firstAttempt",first) else first
+        var result=first
+        for(index in 1 until rows.length()-1) {
+            if(result.optString("status")=="MATCHED")break
+            result=pair(index).put("firstAttempt",first)
+        }
+        return result
     }
 
     /** Supplemental only. Preserve every attempted edit and decline the

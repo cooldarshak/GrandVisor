@@ -1518,10 +1518,10 @@ class FeedPlayer(
                 programmeRecovery.underrun(now)
                 archiveForwardBuffers.endCameraEdit()
                 graph.editReadAheadUntilMs = 0L
-                // Only suppress speculative work where the programme already has
-                // reserve. This session's optional pause expires on its own clock.
+                // Protect programme demand independently of the picker pause lease.
                 val reserve = playerOrNull?.totalBufferedDuration ?: 0L
-                archiveSceneSession?.deferOptionalForCameraChange(reserve, 2500L)
+                graph.protectProgramme(now)
+                archiveSceneSession?.takeUnless { it === graph }?.protectProgramme(now)
                 if (DiagnosticLogs.recording) Log.i("PitwallPlayback",
                     "CAMERA_AUDIO_UNDERRUN owner=$diagnosticId eventMs=${eventTime.realtimeMs} " +
                         "callbackMs=$now bufferMs=$bufferSizeMs lastFeedMs=$elapsedSinceLastFeedMs " +
@@ -2734,7 +2734,11 @@ class FeedPlayer(
         }.name
     }
 
+    private val supportedArchiveFormats = LinkedHashMap<Triple<Int,Int,Double>,String>()
+
     internal fun requireArchiveHardwareSupport(width: Int, height: Int, frameRate: Double): String {
+        val format = Triple(width,height,frameRate)
+        synchronized(supportedArchiveFormats) { supportedArchiveFormats[format]?.let { return it } }
         val codec = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.firstOrNull { info ->
             !info.isEncoder && info.isHardwareAccelerated && supportsF1VideoMimeType(info.supportedTypes) &&
                 runCatching {
@@ -2743,7 +2747,12 @@ class FeedPlayer(
                         caps.videoCapabilities?.areSizeAndRateSupported(width, height, frameRate) == true
                 }.getOrDefault(false)
         }
-        return requireNotNull(codec) { "No hardware HEVC decoder reports support for composed ${width}x$height at ${frameRate}fps" }.name
+        return requireNotNull(codec) { "No hardware HEVC decoder reports support for composed ${width}x$height at ${frameRate}fps" }.name.also { name ->
+            synchronized(supportedArchiveFormats) {
+                if (supportedArchiveFormats.size >= 16) supportedArchiveFormats.clear()
+                supportedArchiveFormats[format] = name
+            }
+        }
     }
 
     /** Buffered seeks are admitted only within the actual current forward

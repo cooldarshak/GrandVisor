@@ -490,7 +490,13 @@ internal class HevcArchiveVodSession(
 
     @Volatile private var videoPrefetchRetired = false
     private fun deferRead(seekTarget:Boolean) = videoPrefetchRetired || (!seekTarget && optionalDeferred())
-    private fun optionalDeferred(): Boolean = videoPrefetchRetired || optionalPause.get()?.let {
+    // Closing an edit reservation must not cancel the audio recovery window.
+    @Volatile private var audioQuietUntilMs = 0L
+    internal fun protectProgramme(nowMs:Long) { audioQuietUntilMs = nowMs + 2500L }
+
+    private fun optionalDeferred(): Boolean = videoPrefetchRetired ||
+        (audioQuietUntilMs > 0 && android.os.SystemClock.elapsedRealtime() < audioQuietUntilMs) ||
+        optionalPause.get()?.let {
         android.os.SystemClock.elapsedRealtime() < it.untilMs
     } == true
     /** Predict at most four groups forward using measured production cost.
@@ -1500,9 +1506,9 @@ internal class HevcArchiveVodSession(
     ): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
         if (!adaptiveVideoEligible || !next.adaptiveVideoEligible || queuedCutsUs.isEmpty() ||
             !ArchiveCameraChange.indexedCutsAllowed(speed)) return null
-        fun hint() = nextSplice(next,positionMs(),retainedSlots,speed,minimumGroup,
-            startupCuts=queuedCutsUs)?.takeIf { it.internalCut }
-        val first = hint() ?: return null
+        fun hint(cuts:List<Long>) = nextSplice(next,positionMs(),retainedSlots,speed,minimumGroup,
+            startupCuts=cuts)?.takeIf { it.internalCut }
+        val first = hint(queuedCutsUs) ?: return null
         val group = first.group
         if (next.pieces(group).isNotEmpty() || next.failedCameraProbe==group) return null
         val epoch = next.productionEpoch
@@ -1510,13 +1516,17 @@ internal class HevcArchiveVodSession(
         fun safe(startUs:Long) = !earlier || (committedSeek.get()==null && next.committedSeek.get()==null &&
             ArchiveCameraChange.earlierLocalProofAllowed(startUs,positionMs(),rendererReadUs,speed,bufferedMs,
                 next.sourceInputs.size))
-        if (!safe(first.startUs)) return null
+        // A near IDR may lack proof time while another in this same parent
+        // remains usable. Re-read the queue after the asynchronous local check.
+        fun eligible() = hint(if (earlier) queuedCutsUs.filter(::safe) else queuedCutsUs)
+            ?.takeIf { it.group == group && safe(it.startUs) }
+        if (!safe(first.startUs) && eligible()==null) return null
         // A preceding parent gets only a resident proof. Never wait for a shared
         // flight, interrupt the prepared successor, or reopen a failed read.
         if ((earlier || !next.ahead.ready(group,epoch)) &&
             !kotlinx.coroutines.withContext(Dispatchers.IO) { next.localCameraInputs(group) }) return null
         if (next.closed || next.productionEpoch != epoch) return null
-        return hint()?.takeIf { it.group == group && safe(it.startUs) }
+        return eligible()
     }
 
     internal fun nextSplice(

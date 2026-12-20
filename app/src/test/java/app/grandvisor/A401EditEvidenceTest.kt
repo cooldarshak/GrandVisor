@@ -6,6 +6,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class A401EditEvidenceTest {
+
+    @Test fun preserveFirstComparableAdjacentPairAcrossAlternatingRetries() {
+        val rows=JSONArray().put(probe(true).put("pacedRenders",0))
+            .put(probe(false).put("networkEpochAfter",4)).put(probe(true)).put(probe(false))
+        val result=A401EditEvidence.pacingAttempts(rows)
+        assertEquals(2,result.getInt("startIndex"))
+        assertEquals("MATCHED",result.getString("status"))
+    }
+
     @Test fun cachedVideoCanWaitForAnUpstreamMaster() {
         val trace=A4SwitchTiming(0L) { 10_000_000L }
         trace.pickerPrepared(false,0,true,2 to 1)

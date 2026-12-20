@@ -3,6 +3,32 @@ package app.grandvisor.tiled
 import org.junit.Assert.*
 import org.junit.Test
 class ArchiveFetchOrderTest{
+    @Test fun cancelledEditDrainsBlockedProducersWithoutStartingRemainingFeeds() = kotlinx.coroutines.runBlocking<Unit> {
+        val started = mutableListOf<Int>()
+        val drained = mutableListOf<Int>()
+        val result = kotlinx.coroutines.withTimeoutOrNull(350L) {
+            mapArchiveFeedsBounded((0..7).toList(),1,setOf(4),refreshLimit={2}) { i ->
+                started += i
+                try { kotlinx.coroutines.awaitCancellation() } finally { drained += i }
+            }
+        }
+        assertNull(result)
+        assertEquals(listOf(4,0),started)
+        assertEquals(started.sorted(),drained.sorted())
+    }
+
+
+    @Test fun blockedFirstReadDoesNotHideFreedCapacity() = kotlinx.coroutines.runBlocking<Unit> {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val result = kotlinx.coroutines.withTimeout(2500L) {
+            mapArchiveFeedsBounded((0..4).toList(),1,setOf(4),refreshLimit={3}) { i ->
+                if(i==4) gate.await() else if(i==0) gate.complete(Unit)
+                i
+            }
+        }
+        assertEquals((0..4).toList(),result)
+    }
+
     @Test fun rapidSupersessionReturnsMetadataLanesAfterOldReadsDrain() = kotlinx.coroutines.runBlocking<Unit> {
         val started = mutableListOf<Int>()
         val barrier = kotlinx.coroutines.CompletableDeferred<Unit>()

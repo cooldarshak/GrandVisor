@@ -9,6 +9,22 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class MetadataIndexCandidateTest {
+
+    @Test fun wrongNetworkInitIsAMissWithoutRetiringIndex() {
+        val backend=Backend()
+        val cache=FiniteArchiveMetadataReuse(indexMode={FiniteArchiveMetadataReuse.IndexMode.CANDIDATE},
+            indexFactory={MetadataIndexShadow(backend)},replaySnapshots=true,nowMs={100L})
+        val scope=cache.scope("ua","auth","ticket")
+        val key=FiniteArchiveMetadataReuse.InitKey("fixture",0,1)
+        assertTrue(scope.rememberInit(key,byteArrayOf(9),100,networkScope="wifi"))
+        assertNull(scope.initialization(key))
+        assertNull(scope.initializationHit(key,networkScope="mobile"))
+        assertNotNull(scope.initializationHit(key,networkScope="wifi"))
+        assertEquals(0,backend.closes)
+        assertEquals(0L,cache.lookupTotals()["INDEX_CANDIDATE_FALLBACK"])
+        cache.clear()
+    }
+
     /** Independent injected result at the JNI boundary. The native index now
      * owns hit/miss; Kotlin still supplies only its exact membership keys and
      * payload owner. */

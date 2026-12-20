@@ -8,6 +8,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+
+    @Test fun onlyHealthySameOwnerMayWaitForResume() {
+        assertTrue(ArchiveCameraChange.awaitResume(true,true,false,false,2499))
+        assertFalse(ArchiveCameraChange.awaitResume(true,true,false,false,2500))
+        assertFalse(ArchiveCameraChange.awaitResume(false,true,false,false,1))
+        assertFalse(ArchiveCameraChange.awaitResume(true,false,false,false,1))
+        assertFalse(ArchiveCameraChange.awaitResume(true,true,true,false,1))
+    }
+
     @Test fun build30PauseBeforeClaimedCutDoesNotConsumePlaybackBudget() {
         val timer = ArchiveCameraChange.SubmissionBudget(0,8000)
         fun sample(at:Long,paused:Boolean,ready:Boolean=true,pos:Long=2_831_197L) =

@@ -10,6 +10,21 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_health_requires_matching_pid_and_selection(self):
+        from collections import Counter
+        from scripts.a401_switch_timing import selection_health
+        counts = Counter()
+        selection_health(Counter([
+            "12-20 00:00:01.000 11 11 I PitwallPlanT: SELECTION_BEGIN id=8 ",
+            "12-20 00:00:02.000 10 10 I PitwallPlayback: CAMERA_AUDIO_UNDERRUN owner=1",
+            "12-20 00:00:03.000 11 11 I PitwallPlayback: CAMERA_AUDIO_UNDERRUN owner=2",
+            '12-20 00:00:04.000 11 11 I PitwallPlanT: SELECTION_RESULT_SUMMARY {"id":8}',
+            "12-20 00:00:05.000 11 11 I PitwallPlayback: CAMERA_AUDIO_UNDERRUN owner=2",
+            "12-20 00:00:06.000 11 11 I PitwallPlanT: SELECTION_BEGIN id=9 ",
+        ]), counts)
+        self.assertEqual(counts, {"selectionPaired": 1, "selectionUnpaired": 1,
+                                  "selectionOverlap_audioUnderrun": 1})
+
     def test_build30_header_wait_is_nested_and_never_added_to_preparation(self):
         from scripts.a401_switch_timing import edit_breakdown
         row = dict(traceId=19, handlerToMovingLayoutSubmissionMs=17253.882, handlerToArmMs=14839.457,

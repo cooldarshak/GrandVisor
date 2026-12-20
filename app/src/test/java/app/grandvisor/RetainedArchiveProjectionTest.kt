@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RetainedArchiveProjectionTest {
+
+    @Test fun doNotSleepAcrossNearRetirementCut() {
+        assertEquals(0L,RetainedArchiveProjection.dispatchGraceMs(20,1,10000,false,1f,false,450))
+        assertEquals(130L,RetainedArchiveProjection.dispatchGraceMs(20,1,10000,false,1f,false,1800))
+    }
+
     @Test fun everyHostAndAudioRemovalKeepsOnlyARealSurvivor() {
         for (count in 1..8) {
             val ids = (1..count).toList()

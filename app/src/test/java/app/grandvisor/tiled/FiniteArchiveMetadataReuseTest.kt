@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FiniteArchiveMetadataReuseTest{
+    @Test fun exactTenSecondOnboardBeatsOtherPlayedBodiesAtCapacity() {
+        val owner=FiniteArchiveMetadataReuse(replaySnapshots=true){1L}
+        val scope=owner.scope("ua","auth","ent")
+        val ticket=scope.fragmentTicket()!!
+        scope.playbackPosition(15_000_000)
+        fun key(second:Int)=FiniteArchiveMetadataReuse.FragmentKey(
+            "driver",0,1,"init",second*1_000_000L,1_000_000L,0)
+        for (second in listOf(5,10,15)) assertTrue(scope.rememberReplayFragment(
+            key(second),byteArrayOf(1),20_000,2,ticket,"wifi",false))
+        assertNotNull(scope.fragment(key(5),2,"wifi"))
+        assertNull(scope.fragment(key(10),2,"wifi"))
+        assertNotNull(scope.fragment(key(15),2,"wifi"))
+    }
+
     @Test fun measuredCapacityPressureChargesOnlyIncrementalBytesAndRequiresHeadroom() {
         val mb = 1024L*1024
         fun cap(heap:Long,used:Long,full:Boolean=true,available:Long=2100) =

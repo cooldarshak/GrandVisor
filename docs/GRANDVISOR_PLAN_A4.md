@@ -1,6 +1,6 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 device acceptance is pending.** Build #30 met 12 of 20 motion deadlines. Finish A4-01 first. Later A4 milestones remain queued.
+**A4-01 device acceptance is pending.** Build #32 completed one scored run at 12/20. Two earlier attempts did not finish. Finish A4-01 first. Later A4 milestones remain queued.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
@@ -24,6 +24,25 @@ Ship the first focused change against real picker, per-tile, map and TV actions 
 For a cold single add, propose the same 1.5 s goal as a cold replacement. Classify **before** activation by exact authorized media availability, clock alignment, usable boundary and readiness. Always report all-action latency and the fraction prepared. A hit acquired during the action does not make it prepared. Report p50, p95, worst, failures, interruptions, rejected and superseded counts. Do not drop failures from the outcome denominator. Under 20 independent observations per class gives exploratory p95 only. Generate repeats automatically on controlled fixtures. Compare F1 TV only if measured on the same device, race, network, speed and equivalent action, with external observation. No parity claim based on appearance.
 
 ### A4-01 implementation and S22 Ultra regression · open
+
+#### Build 32 findings and candidate changes
+
+Keep the three attempts separate. The first stopped around a paused handoff, the second exhausted the five-feed deadline, and the third missed eight deadlines. The second recorded 15 prerequisite reads covering about 58 seconds with a one-worker starting limit despite roughly 16 seconds of buffered video. The final run removed feeds in 22–40 ms and restored an installed feed in 35 ms. The cached 1→8 took 1,919 ms and 4→8 took 5,706 ms.
+
+| Failure or cost | Change to exercise | Evidence needed for closure |
+|---|---|---|
+| Paused handoff | Wait briefly for the same healthy player to resume before preflight and commit. Recheck ownership and roll back a paused selection. | No failed edits during uninterrupted playback, no forced resume, no stale selection |
+| Serial manifest work | Recheck available workers every 100 ms while a lane can open. Sample buffered time on the player thread and use fresh resident masters first. | Compare CAMERA_METADATA_PLAN with CAMERA_METADATA_RESIZE, time to first byte and actual concurrency |
+| Scoped initialization miss | Submit network scope to the native index for scoped entries. Count missing owner, mutation, lookup and payload failures separately. | Wrong network misses without discarding the index. No unaccounted fallback |
+| Audio starvation | Prevent edit cleanup from ending underrun recovery early and suppress optional work on both session references. | No underruns, pauses or unexplained presentation gaps |
+| Restore cost | Reuse the installed picture and defer standalone player creation for eligible clear tiles. Cache successful format queries per player. | Correct moving source, feedback and visible layout within 100 ms, one decoder |
+| Preparation and retirement | Check later safe internal cuts within a local parent, keep five-source quality choices consistent and skip grace near a retirement cut. | Timely verified presentation and actual retirement, separately measured |
+| Rewind | Prefer the exact ten-second onboard fragment over other played fragments under demand pressure. Retain the existing 64 MiB ceiling. | Consumption of retained fragments on a real rewind |
+| Diagnostic gaps | Match selection starts and finishes within a process and report overlapping stalls, queue warnings and underruns. Allow one further alternating pacing arm within the same time budget. | Matched exposure and transfer mix. No attribution from time overlap alone |
+
+An installed image can change visibility immediately. A cached compressed parent still has to enter the running decoder at a compatible random-access point. In the measured run the callback followed the scheduled cut. At a 1.92-second cadence, even zero transfer time cannot guarantee 500 ms for arbitrary clicks on an uninstalled picture. Do not count preparation, a frozen preview or a scheduled handoff as moving video. Retain the original deadlines. Where a cut is unavailable, earlier authorized installation or a different stream structure is required to guarantee the same latency.
+
+Run `python3 scripts/a401_switch_timing.py Benchmark.zip` on exports. The build 32 archive had 58 paired selection windows and six unmatched starts across all logs. Four underruns, 11 main-thread stalls and 156 dequeue timeouts overlapped paired windows. These are contextual counts, not 156 playback failures. Device acceptance still needs measured continuity, screen response, actual source retirement and paired pacing on the new binary.
 
 #### A4-01 · Replay preparation and camera handoff follow-up
 

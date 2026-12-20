@@ -145,6 +145,53 @@ def codec_owner_events(events, counts):
         counts["clientCodecWithoutReleaseReceipt"] += len(owners)
 
 
+def selection_health(events, counts):
+    """Count overlapping symptoms only within paired selection windows in the same PID."""
+    active = {}
+    markers = {
+        "CAMERA_AUDIO_UNDERRUN ": "audioUnderrun",
+        "dequeueBuffer: waitForFreeSlotThenRelock: timeout": "dequeueTimeout",
+        "detachBuffer: slot": "detachWarning",
+        "cancelBuffer: slot": "cancelWarning",
+        "MAIN_THREAD_STALL ": "mainStall",
+        "CAMERA_HANDOFF refused=": "handoffRefused",
+        "CAMERA_PRECOMMIT_PAUSED ": "handoffPaused",
+        "phase=REBUFFER ": "rebuffer",
+        "Skipped ": "skippedReport",
+        "CAMERA_METADATA_PLAN ": "metadataPlan",
+        "CAMERA_METADATA_RESIZE ": "metadataResize",
+    }
+    for line in sorted(events):
+        parts = line.split(None, 5)
+        if len(parts) < 6 or not parts[2].isdigit():
+            continue
+        pid = parts[2]
+        begin = re.search(r"SELECTION_BEGIN id=(\d+)\b", line)
+        if begin:
+            if pid in active:
+                counts["selectionUnpaired"] += 1
+            active[pid] = (begin[1], Counter())
+            continue
+        if pid not in active:
+            continue
+        key, symptoms = active[pid]
+        if "SELECTION_RESULT_SUMMARY " in line:
+            try:
+                end = json.loads(line.split("SELECTION_RESULT_SUMMARY ", 1)[1])
+            except ValueError:
+                continue
+            if isinstance(end, dict) and str(end.get("id")) == key:
+                counts["selectionPaired"] += 1
+                counts.update(symptoms)
+                del active[pid]
+            continue
+        for marker, name in markers.items():
+            if marker in line:
+                symptoms["selectionOverlap_" + name] += events[line]
+    if active:
+        counts["selectionUnpaired"] += len(active)
+
+
 def runtime_evidence(path):
     """Count direct logcat records once across overlapping exports in one ZIP."""
     events = Counter()
@@ -211,6 +258,8 @@ def runtime_evidence(path):
                     match = pattern.match(line)
                     if match and any(marker in line for marker in (
                         "setting surface generation to ", "receiving stale buffer:", "SCENE_TERMINAL_BEGIN ",
+                        "SELECTION_BEGIN ", "SELECTION_RESULT_SUMMARY ", "CAMERA_METADATA_PLAN ",
+                        "CAMERA_PRECOMMIT_PAUSED ", "CAMERA_HANDOFF refused=", "CAMERA_METADATA_RESIZE ",
                         "CAMERA_CLAIM_RELEASE ", "CAMERA_CLAIM_RELEASE_FAILED ",
                         "CAMERA_CLAIM_RELEASE_DEFERRED ", "CAMERA_STAGED_REDUCTION ",
                         "CAMERA_PICKER_RETAIN ", "CAMERA_PICKER_TRANSFER ", "SCENE_ASYNC_FENCE_WAIT ",
@@ -234,6 +283,7 @@ def runtime_evidence(path):
                         part[line] += 1
             events |= part
     counts = Counter()
+    selection_health(events, counts)
     queue_ownership_windows(events, counts)
     codec_generation_windows(events, counts)
     codec_owner_events(events, counts)

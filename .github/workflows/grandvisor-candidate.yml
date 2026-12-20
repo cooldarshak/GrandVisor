@@ -66,7 +66,7 @@ jobs:
             --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
             --tests '*PlaybackTimingWorkCoordinatorTest' \
             --tests '*ArchiveFragmentFlightsTest' --tests '*PickerWarmSelectionPolicyTest' \
-            --tests '*FiniteArchiveMetadataReuseTest' --tests '*PlanA4*' \
+            --tests '*MetadataIndexCandidateTest' --tests '*FiniteArchiveMetadataReuseTest' --tests '*PlanA4*' \
             --tests '*OriginRecoveryGateTest' --tests '*OriginRecoveryDataSourceTest' \
             --tests '*SelectionPresentationTraceTest' --tests '*PlanA22ContinuityEvidenceTest' \
             --tests '*DiagnosticAppendQueueTest' --tests '*SceneCodecTimestampCorrelationTest' \
@@ -76,6 +76,13 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "exactTenSecondOnboardBeatsOtherPlayedBodiesAtCapacity",
+              "cancelledEditDrainsBlockedProducersWithoutStartingRemainingFeeds",
+              "blockedFirstReadDoesNotHideFreedCapacity",
+              "wrongNetworkInitIsAMissWithoutRetiringIndex",
+              "onlyHealthySameOwnerMayWaitForResume",
+              "doNotSleepAcrossNearRetirementCut",
+              "preserveFirstComparableAdjacentPairAcrossAlternatingRetries",
               "build30FailedHoldRequiresFreshContinuousProgressBeforeFurtherProbes",
               "build30PauseBeforeClaimedCutDoesNotConsumePlaybackBudget",
               "build30BufferingAndStalledOutputStillTimeOut",

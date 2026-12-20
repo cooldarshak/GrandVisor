@@ -3031,14 +3031,14 @@ internal object PlanRProductionBenchmark {
             val first=run%2L==0L
             try {
                 // The first seek primes the second on this route. Prime once
-                // outside the pair. At most one repeat of the first treatment
+                // outside the pair. At most two alternating repeats
                 // may match the second arm. Keep every attempt in the export.
-                for((index,enabled) in listOf(false,first,!first,first).withIndex()) {
+                for((index,enabled) in listOf(false,first,!first,first,!first).withIndex()) {
                     guard()
                     if(SystemClock.elapsedRealtime()-run>=260_000L)break
-                    if(index==3 && A401EditEvidence.comparePacing(probes).optString("status")=="MATCHED")break
+                    if(index>=3 && A401EditEvidence.pacingAttempts(probes).optString("status")=="MATCHED")break
                     val name=if(index==0)"PACING_WARMUP" else
-                        (if(enabled)"PACING_ON" else "PACING_OFF")+(if(index==3)"_REPEAT" else "")
+                        (if(enabled)"PACING_ON" else "PACING_OFF")+(if(index>=3)"_REPEAT" else "")
                     seek(target,name+"_POSITION")
                     await("Pacing replay did not reach the paired input",15_000L) {
                         app.a401SingleReady() && app.castFramePositionMs>=target+2_000L

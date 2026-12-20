@@ -33,6 +33,13 @@ internal object ArchiveCameraChange {
         previousStart != null && previousStart > 0 && nextStart == previousStart &&
             position >= 0 && position < duration
 
+    // A focus loss between Apply and preflight can stop the same player.
+    // Keep the prepared graph private and let the owner resume it. Never
+    // force play or charge an indefinite user pause to a decoder failure.
+    fun awaitResume(sameOwner:Boolean, healthy:Boolean, playRequested:Boolean,
+                    advancing:Boolean, elapsedMs:Long):Boolean =
+        sameOwner && healthy && !playRequested && !advancing && elapsedMs in 0L until 2_500L
+
     enum class Block(val detail: String) {
         ROUTE("This playback mode cannot switch cameras in place"),
         BUFFERING("Playback is still buffering. The current cameras have been kept."),

@@ -32,7 +32,10 @@ internal object RetainedArchiveProjection {
     // non-renewing dispatch window, well inside the 650 ms retirement goal.
     // Unlike the optional multi-feed undo clock, it never waits for a refill.
     fun dispatchGraceMs(ageMs:Long, visible:Int, reserveMs:Long, recovering:Boolean,
-                        speed:Float, underPressure:Boolean):Long {
+                        speed:Float, underPressure:Boolean, cutAheadMs:Long?=null):Long {
+        // Don't spend the undo grace crossing a near cut. The splice still
+        // needs the ordinary proof, clock and ownership checks.
+        if (cutAheadMs != null && cutAheadMs in 351L..650L) return 0L
         if (visible!=1 || ageMs !in 0L until 150L || reserveMs<6_000L ||
             recovering || speed!=1f || underPressure) return 0L
         return 150L-ageMs
