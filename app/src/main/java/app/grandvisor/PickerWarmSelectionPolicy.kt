@@ -26,6 +26,16 @@ internal object PickerWarmSelectionPolicy {
         return reserveMs >= (margin * speed).toLong()
     }
 
+    // A direct replay has no decoder queue against which to validate
+    // another parent. Only share the primary camera's exact media window.
+    fun directCompanionWindow(primary: PickerMediaWindow, current: PickerMediaWindow?,
+                              speed: Float, reserveMs: Long, programmeReads: Int,
+                              remainingMs: Long): PickerMediaWindow? =
+        current?.takeIf {
+            it == primary && speed == 1f && reserveMs >= 12_000L &&
+                programmeReads == 0 && remainingMs in 500L..PICKER_BUDGET_MS
+        }
+
     /** Inspect the current Media3 snapshot only. This is an I/O hint,
      * never authority to splice or change the replay clock. */
     fun directWindow(playlist: HlsMediaPlaylist?,

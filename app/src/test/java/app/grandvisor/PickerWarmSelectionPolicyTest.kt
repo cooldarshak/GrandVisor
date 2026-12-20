@@ -14,6 +14,23 @@ class PickerWarmSelectionPolicyTest {
         assertEquals(50L,PickerWarmSelectionPolicy.wakeMs(1919,1900,1f))
     }
 
+    @Test fun directCompanionRequiresIdenticalWindowAndSpareProgrammeCapacity() {
+        val primary = app.grandvisor.tiled.F1HlsFeedCapture.PickerMediaWindow(5760, 20000000, 5760000)
+        fun allowed(current: app.grandvisor.tiled.F1HlsFeedCapture.PickerMediaWindow? = primary,
+                    speed:Float=1f, reserve:Long=12000, reads:Int=0, remaining:Long=500) =
+            PickerWarmSelectionPolicy.directCompanionWindow(primary,current,speed,reserve,reads,remaining)
+        assertEquals(primary,allowed(primary.copy()))
+        assertNull(allowed(null))
+        assertNull(allowed(primary.copy(positionMs=5761)))
+        assertNull(allowed(primary.copy(programmeStartUs=25760000)))
+        assertNull(allowed(primary.copy(durationUs=5759999)))
+        assertNull(allowed(speed=1.5f))
+        assertNull(allowed(reserve=11999))
+        assertNull(allowed(reads=1))
+        assertNull(allowed(remaining=499))
+        assertNull(allowed(remaining=2501))
+    }
+
     @Test fun directPressRequiresBufferedClearSingleReplay() {
         fun allow(n:Int=1,buffer:Long=12000,stall:Boolean=false,recovery:Boolean=false,
                   playing:Boolean=true,live:Boolean=false,clear:Boolean=true,speed:Float=1f)=

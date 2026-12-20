@@ -2,6 +2,12 @@
 
 **Release decision — hold.** Build #33 completed 20 measured camera edits. Thirteen met their internal deadlines. This is the last device baseline here. An internal submission can precede the picture reaching the screen. Changes below span all eight milestones. The baseline supplies no acceptance credit for a new APK.
 
+### Direct replay selection after ae99f4f
+
+A direct replay can now warm a second explicitly selected camera before Apply. Previously this required an installed archive graph. The first camera must have stored a fragment. The second shares its serial worker, memory reservation, authorization scope and original 2.5 s budget. It requires 1× playback, at least 12 s of buffered video, no programme reads and at least 500 ms remaining. No selection means the worker exits immediately.
+
+Check the exact programme window at admission and again after reading prerequisites. Reject a changed clock, resolution, playback owner, selection or authorization. Keep the foreground free to proceed without waiting for the second camera. A stored fragment does not prove reuse or an installed image. Measure foreground fragment consumption and first moving submission separately.
+
 ### Boundary review after bf503c4
 
 In candidate 33, the first unread start recorded at input was already 670–2,444 ms away for all nine queued changes. The actual switch used this start six times. For traces 21, 31 and 32 the renderer had reached that start by arm time and the player selected a start 1,920 ms later. These timestamps describe the incumbent queue. They cannot establish that the other cameras could decode at an earlier start.

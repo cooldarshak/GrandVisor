@@ -5234,6 +5234,7 @@ class AppState(
                                                     !PickerWarmSelectionPolicy.advanceWindow(initial.programmeStartUs,
                                                         initial.durationUs,next.programmeStartUs)) return@withContext null
                                                 pickerMetadataWarm?.takeIf { it.epoch==epoch }?.upcoming=next
+                                                refreshed=next
                                                 return@withContext next
                                             }
                                             val graph=owner.archiveVideoGraph ?: return@withContext null
@@ -5260,13 +5261,20 @@ class AppState(
                         // the primary camera or create a new PLAY authorization.
                         val remaining=PickerWarmSelectionPolicy.PICKER_BUDGET_MS-(android.os.SystemClock.elapsedRealtime()-start)
                         if ((warmed==true && progress.published || progress.reusedPrerequisites) &&
-                            !direct && upcoming!=null && remaining>=500L && currentOffer()) {
+                            (!direct || warmReceipt.hasPreparedFragment) && upcoming!=null && remaining>=500L && currentOffer()) {
                             try {
                                 kotlinx.coroutines.withTimeoutOrNull(remaining) {
                                     var window = refreshed ?: upcoming
                                     val visited = mutableSetOf(candidate)
                                     var advanced = window.programmeStartUs != upcoming.programmeStartUs
-                                    var wakeMs = 2500L
+                                    var wakeMs = PickerWarmSelectionPolicy.PICKER_BUDGET_MS
+                                    // Main thread only. A second direct source must never
+                                    // extend the original timeout or follow a seek.
+                                    fun companionWindow() = PickerWarmSelectionPolicy.directCompanionWindow(
+                                        window, directWindow(), owner.player.playbackParameters.speed,
+                                        owner.player.totalBufferedDuration, MediaOriginRecovery.programmeReads.get(),
+                                        PickerWarmSelectionPolicy.PICKER_BUDGET_MS - (android.os.SystemClock.elapsedRealtime()-start))
+
                                     while (currentOffer() && pickerWarmupEpoch.get() == epoch) {
                                         var extra: Pair<Channel,F1DashFeedCapture.Feed>? = null
                                         val eligible = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
@@ -5276,13 +5284,19 @@ class AppState(
                                                 MediaOriginRecovery.programmeReads.get()>1 || thermal>=4 || playbackThermalStatus !in 0..2 ||
                                                 candidate !in sheet.selected || pickerMetadataHeight(sheet,stream.profileLabel)!=height ||
                                                 benchmarkSeekPending || !owner.player.isPlaying) return@withContext false
-                                            val graph = owner.archiveVideoGraph ?: return@withContext false
+                                            val graph = owner.archiveVideoGraph
                                             val at = owner.player.currentPosition
                                             val rate = owner.player.playbackParameters.speed
-                                            val predicted = PickerWarmSelectionPolicy.forecastMs(at,rate,graph.adaptiveVideoEligible,owner.archiveSceneSession?.recentCameraReadMs() ?: 0L)
-                                            val nextWindow = graph.nextPickerMediaWindow(predicted,rate) ?: return@withContext false
+                                            val nextWindow = if (direct) {
+                                                companionWindow()
+                                            } else {
+                                                graph ?: return@withContext false
+                                                val predicted = PickerWarmSelectionPolicy.forecastMs(at,rate,graph.adaptiveVideoEligible,
+                                                    owner.archiveSceneSession?.recentCameraReadMs() ?: 0L)
+                                                graph.nextPickerMediaWindow(predicted,rate)
+                                            } ?: return@withContext false
                                             if (nextWindow.programmeStartUs != window.programmeStartUs) {
-                                                if (advanced || !graph.adaptiveVideoEligible ||
+                                                if (advanced || graph?.adaptiveVideoEligible != true ||
                                                     !PickerWarmSelectionPolicy.advanceWindow(window.programmeStartUs,
                                                         window.durationUs,nextWindow.programmeStartUs)) return@withContext false
                                                 advanced = true
@@ -5290,10 +5304,12 @@ class AppState(
                                             }
                                             window = nextWindow
                                             pickerMetadataWarm?.takeIf { it.epoch==epoch }?.upcoming = window
-                                            wakeMs = PickerWarmSelectionPolicy.wakeMs(window.queueBoundaryMs,at,rate)
+                                            if (!direct) wakeMs = PickerWarmSelectionPolicy.wakeMs(window.queueBoundaryMs,at,rate)
                                             for (other in sheet.selected.asReversed()) {
                                                 if (!visited.add(other)) continue
                                                 val next = runCatching { offer.channelStream(other,sheet.contentId) }.getOrNull() ?: continue
+                                                if (direct && (next.licenseUrl != null || next.profileLabel == owner.sourceStream.profileLabel ||
+                                                    next.profileLabel == stream.profileLabel)) continue
                                                 if (next.licenseUrl != null && next.authorizedHlsCandidateUrl == null ||
                                                     next.profileLabel in owner.archiveSceneSession?.sourceLabels.orEmpty()) continue
                                                 val uri = next.authorizedHlsCandidateUrl ?: next.url
@@ -5309,6 +5325,7 @@ class AppState(
                                         if (!eligible) break
                                         val request = extra
                                         if (request == null) {
+                                            if (direct) break // do not hold a direct reservation for a future pick
                                             if (kotlinx.coroutines.withTimeoutOrNull(wakeMs) {
                                                     progress.awaitSelectionChange()
                                                 } == false) break
@@ -5316,7 +5333,19 @@ class AppState(
                                         }
                                         val second = app.grandvisor.tiled.F1HlsFeedCapture(factory,finiteReuse=warmScope,speculativeMetadata=true)
                                         try {
-                                            val used = second.warmMetadata(request.second,position,checkNotNull(request.second.preferredHeight),window) {
+                                            val size = checkNotNull(request.second.preferredHeight)
+                                            val used = second.warmMetadata(request.second,position,size,window,
+                                                refreshWindow = if (!direct) null else { _ ->
+                                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                                                        if (picker !== sheet || pickerWarmupEpoch.get() != epoch ||
+                                                            sessions[sheet.contentId] !== offer || owner !== benchmarkPlaybackOwner ||
+                                                            benchmarkSeekPending || request.first !in sheet.selected || candidate !in sheet.selected ||
+                                                            playbackThermalStatus !in 0..2 || thermal >= 4 ||
+                                                            pickerMetadataHeight(sheet,request.second.label) != size ||
+                                                            pickerMetadataHeight(sheet,stream.profileLabel) != height) null
+                                                        else companionWindow()
+                                                    }
+                                                }) {
                                                 currentOffer() && request.first in sheet.selected && candidate in sheet.selected
                                             }
                                             result("ADDITIONAL channelId=${request.first.channelId} stored=$used advanced=$advanced windowMs=${window.positionMs}")
@@ -5325,6 +5354,7 @@ class AppState(
                                         } catch (error: Exception) {
                                             result("ADDITIONAL_DECLINED type=${error.javaClass.simpleName}")
                                         } finally { second.reset() }
+                                        if (direct) break // one extra explicit selection, same serial reader
                                     }
                                 }
                             } catch (cancel:kotlinx.coroutines.CancellationException) { throw cancel }
