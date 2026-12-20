@@ -715,7 +715,7 @@ class SessionTiming(
     val isGrandPrix get() = isRace && !name.contains("Sprint", ignoreCase = true)
 
     /** Flying-lap highlights only mean something in qualifying. */
-    val showsPushLaps get() = type.contains("Qualifying", ignoreCase = true)
+    val showsPushLaps = type.contains("Qualifying", ignoreCase = true)
 }
 
 /** Weather published by F1's WeatherData topic, sampled against the session clock. */

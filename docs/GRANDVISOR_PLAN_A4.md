@@ -1,6 +1,6 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 device acceptance is pending.** Build #32 completed one scored run at 12/20. Two earlier attempts did not finish. Finish A4-01 first. Later A4 milestones remain queued.
+**A4-01 device acceptance is pending.** Build #33 completed 20 edits, with 13 within their deadlines. Seven were slow. Finish A4-01 first. Later A4 milestones remain queued.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
@@ -24,6 +24,31 @@ Ship the first focused change against real picker, per-tile, map and TV actions 
 For a cold single add, propose the same 1.5 s goal as a cold replacement. Classify **before** activation by exact authorized media availability, clock alignment, usable boundary and readiness. Always report all-action latency and the fraction prepared. A hit acquired during the action does not make it prepared. Report p50, p95, worst, failures, interruptions, rejected and superseded counts. Do not drop failures from the outcome denominator. Under 20 independent observations per class gives exploratory p95 only. Generate repeats automatically on controlled fixtures. Compare F1 TV only if measured on the same device, race, network, speed and equivalent action, with external observation. No parity claim based on appearance.
 
 ### A4-01 implementation and S22 Ultra regression · open
+
+#### Build 33 · phone run 984523382
+
+Source ca61c6b. Only the 1.0.2538 summary is scored. The archive also contains an earlier 1.0.2536 log. The test measured moving layout submissions, not physical display latency.
+
+| Outcome | Observed |
+|---|---|
+| Within limits | 13/20, up from 12/20 in the complete build 32 run |
+| Removals and installed re-add | 10/10 in 20–50 ms and 1/1 in 41 ms |
+| Partial and cached-video cases | 2/6 and 0/3 respectively |
+| Eight-camera transitions | 1→8 took 1.851 s, 4→8 took 3.793 s |
+| Index lookup deltas for traces 18–37 | 125 hits, 24 misses, zero candidate fallbacks |
+| Single-source operation | All three timed returns exceeded 650 ms, two observations unresolved |
+| Other checks | Two rapid edits superseded before settling, two late feedback measurements, no completed picker warm-up before Apply |
+| Playback | Zero underruns across scored windows. 345 of 1,563 sampled UI frames over deadline. One 1.859 s rebuffer before the scored run. |
+
+The paired pacing probe matched on retry and differed by 66 ms in favour of pacing at the same cut. One observation does not establish a general benefit. Of nine measured cuts, median time from arming to decoder callback was 1.678 s. The cached replacement reached armed state in 142 ms yet needed 1.850 s for motion. Further reducing request latency alone cannot close the gap. Prioritize admission of already authorized, compatible sources into the running picture ahead of Apply while keeping the incumbent advancing. Continue measuring actual retirement independently of visibility.
+
+#### TV follow-up · 20 December
+
+Two three-camera attempts on Android TV selected 1280×720 video carried in 1920×1088 HEVC pictures. The padded 3840×2176 output at 50 fps failed hardware preflight twice. First video on the fallback path took 26.7 s and 23.1 s. Four reported rebuffer intervals totalled 11.328 s. The app window logged 102 frames over 700 ms in 660 samples. The watchdog measured a 34.457 s acknowledgement delay including 19.059 s queued for CPU. Frame metrics describe the app window, not decoded video FPS.
+
+* Local uniform TV replay checks coded dimensions after reading the initialization segments and before preparing the full picture. Try narrower packing and then compatible offered resolutions. Preserve per-camera overrides, Cast and the final measured hardware admission. TV_ATLAS_CHECK reports dimensions and capability. A decoder rejecting every offered packing remains a genuine limit.
+* Left at the content edge opens the selected tab. Right returns to content. Down on the transport goes to Feeds, Down continues to Layout and Race data, and Left returns to playback. Menu opens the picker on remotes that forward it.
+* Reuse map marker drawing commands and give input time when overlay callbacks run late. Retain normal timing when on schedule. Validate the same session with three moving feeds and the map and tower visible. Check runtime audio, dropped frames and remote response separately from focus traversal and synthetic decoder capability tests.
 
 #### Build 32 findings and candidate changes
 

@@ -6,6 +6,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlaySampleScheduleTest {
+    @Test fun lateTvOverlayYieldsOnlyWhenBehindAndResumesAtNormalCadence() {
+        assertEquals(9L,tvOverlayYieldMs(false,0L,500_000_000L,9L))
+        assertEquals(32L,tvOverlayYieldMs(true,0L,60_000_000L,0L))
+        assertEquals(80L,tvOverlayYieldMs(true,0L,500_000_000L,0L))
+        assertEquals(9L,tvOverlayYieldMs(true,0L,0L,9L))
+    }
+
     @Test fun mapAndTowerShareOneTickButSeekPauseAndReplacementAreImmediate() {
         val epoch=androidx.compose.runtime.mutableLongStateOf(1L)
         val clock=HudMediaClock(0L,androidx.compose.runtime.mutableLongStateOf(0L),epoch)

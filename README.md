@@ -33,7 +33,8 @@ Watch the broadcast alongside your favourite drivers. Tap a car on the map to sw
 - **Home and search** — Find live sessions, highlights, press conferences, documentaries and classic races back to 1981. Search by year, country, city or circuit. Try `British 2023` or `Silverstone 2025`.
 - **Calendar** — See local session times, set reminders and get an optional Driver of the Day voting prompt during live Grands Prix.
 - **Phones and foldables** — Switch between light and dark themes. Double-tap a feed on a narrow screen to enlarge it. Laptop mode puts video above the hinge and race data below.
-- **TV** — Navigate with a remote, pair GrandVisor with your phone or use Google Cast on compatible receivers.
+- **TV** — Press Left from the first card to reach the side menu. During playback, press Down from the playback buttons to reach Feeds, then Down for Layout and Race data. Press Left to return to Play. Remotes with a Menu key can open Feeds directly.
+- **Pairing and casting** — Pair GrandVisor with your phone or use Google Cast on compatible receivers.
 
 ## How MultiView works
 

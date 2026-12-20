@@ -60,7 +60,7 @@ jobs:
             --tests '*ArchiveSeekPairTest' --tests '*BoundedArchiveFragmentCacheTest' --tests '*ArchiveBufferPolicyTest' \
             --tests '*SceneFenceDrainPolicyTest' --tests '*FeedPickerLayoutPolicyTest' --tests '*PlanA31PickerInputTest' \
             --tests '*ArchiveMetadataFlightsTest' --tests '*ArchiveSourceRetentionTest' --tests '*CodecOutputOwnershipTest' \
-            --tests '*ArchiveMeasuredLoadControlMedia3Test' --tests '*A401*Test' --tests '*RemoteFocusTest' \
+            --tests '*ArchiveMeasuredLoadControlMedia3Test' --tests '*A401*Test' --tests '*RemoteFocusTest' --tests '*BrowseNavigationTest' \
             --tests '*TowerAccessibilitySummaryTest' --tests '*TowerSampleVisualTest' \
             --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' --tests '*ArchiveFetchOrderTest' \
             --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
@@ -76,6 +76,11 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "dpadKeepsFocusOnTheDockWhileChangingTabs",
+              "lateTvOverlayYieldsOnlyWhenBehindAndResumesAtNormalCadence",
+              "televisionTransportTakesOneDownToFeedsAndLeftBackToPlay",
+              "televisionLeftEdgeReturnsToSelectedTabWithoutInterceptingHorizontalCards",
+              "televisionRejectsPadded720AndRepacksThree540FeedsForFullHd",
               "exactTenSecondOnboardBeatsOtherPlayedBodiesAtCapacity",
               "cancelledEditDrainsBlockedProducersWithoutStartingRemainingFeeds",
               "blockedFirstReadDoesNotHideFreedCapacity",

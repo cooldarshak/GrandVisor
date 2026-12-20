@@ -8,6 +8,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+    @Test fun televisionRejectsPadded720AndRepacksThree540FeedsForFullHd() {
+        fun hd(w:Int,h:Int) = w<=1920 && h<=1088
+        assertNull(HevcArchiveAtlasPlan.televisionWidth(3,1920,1088,32,4096,::hd))
+        val width = requireNotNull(HevcArchiveAtlasPlan.televisionWidth(3,960,544,32,4096,::hd))
+        assertEquals(HevcArchiveAtlasPlan(2,2),HevcArchiveAtlasPlan.chooseUniform(3,960,544,32,width,2176))
+        assertEquals(4096,HevcArchiveAtlasPlan.televisionWidth(3,1920,1088,32,4096) { w,h ->
+            w==3840 && h==2176 })
+        assertNull(HevcArchiveAtlasPlan.televisionWidth(3,960,544,32,4096) { _,_->false })
+    }
+
 
     @Test fun onlyHealthySameOwnerMayWaitForResume() {
         assertTrue(ArchiveCameraChange.awaitResume(true,true,false,false,2499))

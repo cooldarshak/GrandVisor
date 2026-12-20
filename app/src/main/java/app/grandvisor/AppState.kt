@@ -7153,7 +7153,12 @@ class AppState(
                             local && pinned.isNotEmpty() -> app.grandvisor.tiled.ArchiveCameraChange.localHeights(desired, pinned)
                             else -> desired
                         }
-                        val allowLocalCompatibleRung = reservedSlots == null && (desired.values.all { it == 0 } ||
+                        val tvReplaySpeed = playbackSpeed.takeIf {
+                            isTv && local && selected.size in 2..8 && pinned.isEmpty() &&
+                                !exactQualityTrial && !controlledPlaybackExperiment &&
+                                desired.values.distinct().size == 1 && diagnosticAnchorMs == null
+                        }
+                        val allowLocalCompatibleRung = reservedSlots == null && (tvReplaySpeed != null || desired.values.all { it == 0 } ||
                             local && pinned.isEmpty() && selected.size > 4 && desired.values.all { it == 1080 })
                         val minimumHeight = reservedHeight ?: if (composedQuality == VideoQuality.P1080 &&
                             !allowLocalCompatibleRung && captureHeights == desired) 1080 else 0
@@ -7186,6 +7191,7 @@ class AppState(
                                 exactHeights = exactLocalHeights,
                                 initialThermalStatus = archiveWorkThermalStatus,
                                 programmeReserveMs = programmeReserveMs,
+                                tvReplaySpeed = tvReplaySpeed,
                                 currentReserve = {
                                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                                         validateSelection()
@@ -13975,6 +13981,7 @@ class AppState(
     var controlsFocused by mutableStateOf(false)
     /** Asks the viewer to put the remote's focus on play/pause. */
     var wantPlayFocus by mutableStateOf(false)
+    var wantFeedFocus by mutableStateOf(false)
 
     /**
      * A remote's or keyboard's key while watching. With nothing focused, left and right skip and
@@ -13992,6 +13999,13 @@ class AppState(
             return true
         }
         when (event.keyCode) {
+            android.view.KeyEvent.KEYCODE_MENU -> {
+                if (!isTv || arranging || helpOpen || castControllerOnly) return false
+                if (first) {
+                    showChrome()
+                    openPickerForPlaying()
+                }
+            }
             android.view.KeyEvent.KEYCODE_HEADSETHOOK, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> if (first) togglePlay()
             android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> if (first && !playing) togglePlay()
             android.view.KeyEvent.KEYCODE_MEDIA_PAUSE, android.view.KeyEvent.KEYCODE_MEDIA_STOP -> if (first && playing) togglePlay()
@@ -14017,7 +14031,9 @@ class AppState(
                     android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> if (down) remoteSkip(event, 10_000)
                     else -> if (first) {
                         showChrome()
-                        wantPlayFocus = true
+                        wantFeedFocus = isTv && !castControllerOnly &&
+                            event.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                        wantPlayFocus = !wantFeedFocus
                     }
                 }
             }

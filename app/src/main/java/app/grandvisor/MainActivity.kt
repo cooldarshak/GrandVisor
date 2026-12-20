@@ -507,60 +507,66 @@ private fun Root(app: AppState) {
  * old one fading out, and going back reverses it. Artwork marked with sharedArt travels between
  * the two (a weekend card grows into the weekend page's artwork). One curve, EaseOut, throughout.
  */
+@OptIn(ExperimentalComposeUiApi::class)
+internal fun Modifier.browseContentFocus(content:FocusRequester, dock:FocusRequester, tv:Boolean) =
+    focusRequester(content).focusProperties {
+        exit = { direction ->
+            if (direction == (if (tv) FocusDirection.Left else FocusDirection.Down)) dock else FocusRequester.Default
+        }
+    }.focusGroup()
+
 @OptIn(ExperimentalSharedTransitionApi::class, ExperimentalComposeUiApi::class)
 @Composable
 internal fun Browse(app: AppState) {
     PlanA31Terminal.Observe(app)
-    val reducedMotion = LocalReduceMotion.current
+    val reducedMotion = LocalReduceMotion.current || app.isTv
     val contentFocus = remember { FocusRequester() }
     val dockFocus = remember { FocusRequester() }
     var dockFocused by remember { mutableStateOf(false) }
-    Column(
+    androidx.compose.foundation.layout.Row(
         Modifier.fillMaxSize()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        SharedTransitionLayout(
-            Modifier.weight(1f).fillMaxSize().clipToBounds()
-                .focusRequester(contentFocus)
-                .focusProperties {
-                    exit = { direction ->
-                        if (direction == FocusDirection.Down) dockFocus else FocusRequester.Default
-                    }
-                }
-                .focusGroup(),
-        ) {
-            AnimatedContent(
-                targetState = app.backStack.toList(),
-                transitionSpec = {
-                    val forward = targetState.size >= initialState.size
-                    val enter = tween<Float>(
-                        if (reducedMotion) 0 else Motion.SCREEN_MS,
-                        delayMillis = if (reducedMotion) 0 else 60, easing = EaseOut)
-                    val exit = tween<Float>(if (reducedMotion) 0 else Motion.FADE_MS, easing = EaseOut)
-                    if (forward) {
-                        (fadeIn(enter) + scaleIn(enter, initialScale = 0.98f)) togetherWith fadeOut(exit)
-                    } else {
-                        fadeIn(enter) togetherWith (fadeOut(exit) + scaleOut(exit, targetScale = 0.98f))
-                    }
-                },
-                contentKey = { it.size to it.last() },
-                label = "browse",
-            ) { stack ->
-                CompositionLocalProvider(LocalSharedScope provides this@SharedTransitionLayout, LocalPageScope provides this) {
-                    when (val screen = stack.last()) {
-                        Screen.Home -> HomeScreen(app) { !dockFocused }
-                        Screen.Search -> CatalogueSearchScreen(app)
-                        is Screen.Weekend -> WeekendScreen(app, screen.weekend, screen.artKey)
-                        Screen.Settings -> SettingsScreen(app)
-                        Screen.Calendar -> CalendarScreen(app)
-                        is Screen.Collection -> CollectionScreen(app, screen.pageId, screen.title)
-                        Screen.Archive -> ArchiveScreen(app)
+        if (app.isTv) BrowseNavigation(app, contentFocus, dockFocus, { dockFocused = it },
+            Modifier.padding(horizontal = 8.dp))
+        Column(Modifier.weight(1f).fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            SharedTransitionLayout(
+                Modifier.weight(1f).fillMaxSize().clipToBounds()
+                    .browseContentFocus(contentFocus,dockFocus,app.isTv),
+            ) {
+                AnimatedContent(
+                    targetState = app.backStack.toList(),
+                    transitionSpec = {
+                        val forward = targetState.size >= initialState.size
+                        val enter = tween<Float>(
+                            if (reducedMotion) 0 else Motion.SCREEN_MS,
+                            delayMillis = if (reducedMotion) 0 else 60, easing = EaseOut)
+                        val exit = tween<Float>(if (reducedMotion) 0 else Motion.FADE_MS, easing = EaseOut)
+                        if (forward) {
+                            (fadeIn(enter) + scaleIn(enter, initialScale = 0.98f)) togetherWith fadeOut(exit)
+                        } else {
+                            fadeIn(enter) togetherWith (fadeOut(exit) + scaleOut(exit, targetScale = 0.98f))
+                        }
+                    },
+                    contentKey = { it.size to it.last() },
+                    label = "browse",
+                ) { stack ->
+                    CompositionLocalProvider(LocalSharedScope provides this@SharedTransitionLayout, LocalPageScope provides this) {
+                        when (val screen = stack.last()) {
+                            Screen.Home -> HomeScreen(app) { !dockFocused }
+                            Screen.Search -> CatalogueSearchScreen(app)
+                            is Screen.Weekend -> WeekendScreen(app, screen.weekend, screen.artKey)
+                            Screen.Settings -> SettingsScreen(app)
+                            Screen.Calendar -> CalendarScreen(app)
+                            is Screen.Collection -> CollectionScreen(app, screen.pageId, screen.title)
+                            Screen.Archive -> ArchiveScreen(app)
+                        }
                     }
                 }
             }
+            if (!app.isTv) BrowseNavigation(app, contentFocus, dockFocus, { dockFocused = it },
+                Modifier.padding(start = 12.dp, top = 6.dp, end = 12.dp, bottom = 12.dp))
         }
-        BrowseNavigation(app, contentFocus, dockFocus, { dockFocused = it },
-            Modifier.padding(start = 12.dp, top = 6.dp, end = 12.dp, bottom = 12.dp))
     }
 }

@@ -76,14 +76,14 @@ class BrowseNavigationTest {
         rule.onNodeWithContentDescription("Search catalogue").assertIsFocused()
         tab("Home").performSemanticsAction(SemanticsActions.RequestFocus)
         for ((label, screen) in tabs.drop(1)) {
-            rule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
+            rule.onRoot().performKeyInput { pressKey(Key.DirectionDown) }
             tab(label).assertIsFocused()
             rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
             rule.runOnIdle { assertEquals(screen, app.backStack.last()) }
             tab(label).assertIsFocused().assertIsSelected()
         }
         for ((label, _) in tabs.dropLast(1).asReversed()) {
-            rule.onRoot().performKeyInput { pressKey(Key.DirectionLeft) }
+            rule.onRoot().performKeyInput { pressKey(Key.DirectionUp) }
             tab(label).assertIsFocused()
         }
         rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }

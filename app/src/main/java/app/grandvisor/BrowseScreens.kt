@@ -1090,6 +1090,9 @@ private fun HomeHeader(
     }
 }
 
+internal fun Modifier.tvNavigationFocus(content: FocusRequester, changed:(Boolean)->Unit) =
+    focusProperties { right = content }.onFocusChanged { changed(it.hasFocus) }.focusGroup()
+
 @Composable
 internal fun BrowseNavigation(
     app: AppState,
@@ -1110,6 +1113,35 @@ internal fun BrowseNavigation(
     val currentPage = app.backStack.last()
     val selectedTab = app.backStack.lastOrNull { page -> actions.any { it.third == page } } ?: Screen.Home
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    if (app.isTv) {
+        Column(modifier.width(84.dp).tvNavigationFocus(contentFocus, onDockFocusChanged)
+            .background(UiInk.surface, shape).border(1.dp, UiInk.outline, shape).padding(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            for ((label, icon, screen) in actions) {
+                val chosen = screen == selectedTab
+                val ink = if (chosen) UiInk.selection else UiInk.primary
+                Column(Modifier.fillMaxWidth().height(58.dp)
+                    .then(if (chosen) Modifier.focusRequester(selectedTabFocus) else Modifier)
+                    .semantics { selected = chosen; role = Role.Tab }
+                    .pressable(scaleTo = 1f, selection = true, feedbackRadius = 18.dp) {
+                        if (currentPage == Screen.Home && screen == Screen.Home)
+                            scope.launch { app.homeList.scrollToItem(0) }
+                        else app.openBrowseTab(screen)
+                    }.background(if (chosen) UiInk.selectedSurface else UiInk.surface, controlShape()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center) {
+                    Icon(icon, null, tint = ink, modifier = Modifier.size(21.dp).matrixGlyph())
+                    Text(label, style = UiType.caption.copy(color = ink), maxLines = 1)
+                }
+            }
+            if (recents != null && app.tiles.isEmpty())
+                GlyphButton(Icons.Rounded.PlayArrow, "Resume ${recents.title}", Modifier.size(48.dp), action = true) {
+                    app.resumeWatching(recents)
+                }
+        }
+        return
+    }
     Row(modifier.widthIn(max = 470.dp).fillMaxWidth()
         .focusProperties { up = contentFocus }
         .onFocusChanged { onDockFocusChanged(it.hasFocus) }

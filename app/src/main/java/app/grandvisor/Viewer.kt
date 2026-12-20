@@ -155,6 +155,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -454,6 +455,7 @@ private fun ViewerSessionEffects(app: AppState, view: android.view.View) {
             delay(if (app.isTv) TV_CHROME_HIDE_MS else CHROME_HIDE_MS)
             if (app.isTv) {
                 app.wantPlayFocus = false
+                app.wantFeedFocus = false
                 chromeFocusManager.clearFocus(force = true)
                 app.controlsFocused = false
             }
@@ -526,7 +528,7 @@ private fun ViewerSessionEffects(app: AppState, view: android.view.View) {
     }
 
     // A remote has nothing to point with, so a TV starts on play/pause.
-    LaunchedEffect(Unit) { if (app.isTv) app.wantPlayFocus = true }
+    LaunchedEffect(Unit) { if (app.isTv) { app.wantFeedFocus = false; app.wantPlayFocus = true } }
 
 }
 
@@ -1167,6 +1169,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ViewerChrome(
 ) {
     val density = LocalDensity.current
     val railFocus = remember { FocusRequester() }
+    val playFocus = remember { FocusRequester() }
     val audioFocus = remember { FocusRequester() }
     val fade = remember(chromeMotionMs) { tween<Float>(chromeMotionMs, easing = EaseOut) }
     val showChrome = remember(fade) { fadeIn(fade) }
@@ -1186,13 +1189,13 @@ private fun androidx.compose.foundation.layout.BoxScope.ViewerChrome(
         app.chromeVisible && !controllerOnly,
         Modifier.zIndex(CHROME_Z).align(Alignment.CenterEnd),
         enter = showChrome, exit = hideChrome,
-    ) { PlayerRail(app, entryFocus = railFocus, returnFocus = audioFocus.takeUnless { app.arranging }) }
+    ) { PlayerRail(app, entryFocus = railFocus, returnFocus = (if (app.isTv) playFocus else audioFocus).takeUnless { app.arranging }) }
     // The playback controls step aside while arranging, so the bottom feeds can be seen.
     AnimatedVisibility(
         app.chromeVisible && !app.arranging && !controllerOnly,
         Modifier.zIndex(CHROME_Z).align(Alignment.BottomCenter),
         enter = showChrome, exit = hideChrome,
-    ) { BottomChrome(app, bottom, railFocus, audioFocus) }
+    ) { BottomChrome(app, bottom, railFocus, audioFocus, playFocus) }
 }
 
 @Composable
@@ -1407,6 +1410,19 @@ internal fun PlayerOverlayToggle(
     }
 }
 
+private fun Modifier.remoteJump(key:Key, destination:FocusRequester?):Modifier =
+    if (destination == null) focusGroup() else onPreviewKeyEvent { event ->
+        if (event.type != KeyEventType.KeyDown || event.key != key) false
+        else {
+            destination.requestFocus()
+            true
+        }
+    }.focusGroup()
+
+internal fun Modifier.remoteTransport(rail:FocusRequester?) = remoteJump(Key.DirectionDown,rail)
+
+internal fun Modifier.remoteTools(transport:FocusRequester?) = remoteJump(Key.DirectionLeft,transport)
+
 @Composable
 private fun PlayerRail(
     app: AppState,
@@ -1414,19 +1430,25 @@ private fun PlayerRail(
     entryFocus: FocusRequester? = null,
     returnFocus: FocusRequester? = null,
 ) {
+    LaunchedEffect(app.wantFeedFocus, entryFocus) {
+        if (app.wantFeedFocus && entryFocus != null) {
+            entryFocus.requestFocus()
+            app.wantFeedFocus = false
+        }
+    }
     Column(modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
         .padding(end = 10.dp).shadow(3.dp, controlShape(), clip = false).background(UiInk.surface, controlShape()).finish(24.dp)
-        .padding(3.dp).focusProperties { if (returnFocus != null) left = returnFocus }.focusGroup(),
+        .padding(3.dp).remoteTools(returnFocus),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        PlaybackControl("Cameras", icon = Icons.Rounded.Videocam,
+        PlaybackControl("Cameras", icon = Icons.Rounded.Videocam, value = if (app.isTv) "Feeds" else null,
             modifier = Modifier.helpAnchor(app, "add")
                 .then(if (entryFocus != null) Modifier.focusRequester(entryFocus) else Modifier),
             onClick = app::openPickerForPlaying)
-        PlaybackControl("Layout", icon = Icons.Rounded.GridView, modifier = Modifier.helpAnchor(app, "layout")) {
+        PlaybackControl("Layout", icon = Icons.Rounded.GridView, value = if (app.isTv) "Layout" else null, modifier = Modifier.helpAnchor(app, "layout")) {
             app.layoutSheetOpen = true
             app.showChrome()
         }
-        PlaybackControl("Race data", icon = Icons.Rounded.FormatListNumbered,
+        PlaybackControl("Race data", icon = Icons.Rounded.FormatListNumbered, value = if (app.isTv) "Race data" else null,
             modifier = Modifier.helpAnchor(app, "map")) {
             app.mapSheetOpen = true
             app.showChrome()
@@ -1467,8 +1489,14 @@ internal fun PlaybackControl(
                     .padding(horizontal = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                if (icon != null) Icon(icon, null, tint = foreground, modifier = Modifier.size(21.dp).matrixGlyph())
-                if (value != null) Text(value, style = UiType.footnote.copy(color = foreground,
+                if (icon != null && value != null) {
+                    Row(Modifier.width(96.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(icon, null, tint = foreground, modifier = Modifier.size(20.dp).matrixGlyph())
+                        Text(value, style = UiType.caption.copy(color = foreground), maxLines = 1)
+                    }
+                } else if (icon != null) Icon(icon, null, tint = foreground, modifier = Modifier.size(21.dp).matrixGlyph())
+                else if (value != null) Text(value, style = UiType.footnote.copy(color = foreground,
                     fontWeight = FontWeight.SemiBold), maxLines = 1)
             }
         }
@@ -1482,8 +1510,8 @@ private fun BottomChrome(
     cutout: Clearance,
     railFocus: FocusRequester? = null,
     audioFocus: FocusRequester? = null,
+    playButton: FocusRequester = remember { FocusRequester() },
 ) {
-    val playButton = remember { FocusRequester() }
     LaunchedEffect(app.wantPlayFocus) {
         if (app.wantPlayFocus) {
             playButton.requestFocus()
@@ -1503,7 +1531,7 @@ private fun BottomChrome(
             Box(Modifier.horizontalScroll(rememberScrollState())) {
                 Box(Modifier.matchParentSize().padding(vertical = 5.dp)
                     .shadow(4.dp, controlShape()).background(UiInk.surface, controlShape()).finish(24.dp))
-                Row(Modifier.focusGroup().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.remoteTransport(railFocus.takeIf { app.isTv }).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     PlaybackControl("Back 10 seconds", icon = Icons.Rounded.Replay10) { app.skip(-10_000) }
                     PlaybackControl(if (app.playing) "Pause" else "Play",
                         modifier = Modifier.focusRequester(playButton), emphasized = true,

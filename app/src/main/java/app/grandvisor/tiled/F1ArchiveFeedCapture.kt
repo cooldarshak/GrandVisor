@@ -57,9 +57,10 @@ internal class F1ArchiveFeedCapture(
                            programmeReserveMs: Long = -1L,
                            incumbentLabels: Set<String> = emptySet(),
                            currentReserve: (suspend () -> Long)? = null,
+                           tvReplaySpeed: Float? = null,
                            ): HevcArchiveVodSession {
         // A cancellation/reset of an older capture cannot zero an in-flight preparation's maps.
-        val worker = F1HlsFeedCapture(factory, autoBandwidthBps = autoBandwidthBps,
+        val worker = F1HlsFeedCapture(factory, autoBandwidthBps = autoBandwidthBps, tvReplaySpeed = tvReplaySpeed,
             finiteReuse = finiteReuseScope?.expectingReceipt(expectedWarmReceipt), actionTrace = actionTrace)
         // A context-backed production capture stays strict even when a
         // new caller omits the optional startup/cold-probe context.

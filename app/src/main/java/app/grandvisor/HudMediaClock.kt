@@ -197,7 +197,11 @@ internal fun rememberHudMediaClock(app:AppState, coordinated:Boolean=OverlayAtla
                     // A visible renderer fetches the clock immediately before building
                     // its frame. Keep a bounded fallback for detach/visibility changes.
                     if (!clock.hasDrawReader && clock.producerFrame != Long.MIN_VALUE &&
-                        frame - clock.producerFrame in 0L..48_000_000L) 32L else sample(frame)
+                        frame - clock.producerFrame in 0L..48_000_000L) 32L else {
+                        val normal = sample(frame)
+                        if (app.isTv && !app.castingActive && !app.castPlaybackHandedOff)
+                            tvOverlayYieldMs(true,frame,System.nanoTime(),normal) else normal
+                    }
                 }
                 if (rearm > 0L) delay(rearm)
             }

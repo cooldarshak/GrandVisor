@@ -95,6 +95,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                                 private val speculativeMetadata: Boolean = false,
                                 private val metadataScope: () -> Any? = app.grandvisor.PlanRMediaTransport::metadataCacheScope,
                                 private val actionTrace: app.grandvisor.SelectionPresentationTrace? = null,
+                                private val tvReplaySpeed: Float? = null,
                                 private val programmeStoreFactory: (() -> PreparedArchivePlaylistStore)? = null) {
     private data class Offer(val feed: F1DashFeedCapture.Feed, val uri: Uri, val format: Format?, val master: HlsMultivariantPlaylist?, val audioGroupId: String? = null, val subtitleGroupId: String? = null)
     private class Init(val uri: Uri, val offset: Long, val length: Long, val bytes: ByteArray, val report: CmafBoxInspector.Report,
@@ -469,7 +470,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 }
             }
             val offersReadyMs = offersReady.get()
-            val (selected, playlists, inits, probeIndexes) = loadFittingVod(ladders.map { it.first }, preferredHeight, minimumHeight,
+            val (selected, playlists, inits, probeIndexes, fittedWidth) = loadFittingVod(ladders.map { it.first }, preferredHeight, minimumHeight,
                 positionMs, clockLabel, preferredHeights, ::mediaWorkers, ladders.mapNotNull { it.second },
                 allowLocalCompatibleRung, exactHeights, incoming, overlapped, dynamic)
             val atlasSlots = if (expandReservedAtlas && reservedAtlasSlots == 2 && selected.size == 1)
@@ -589,7 +590,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 inits[i].bytes.copyOf(), inits[i].report,
                 requireNotNull(playlists[i].segments[probeIndexes[i]].initializationSegment)) }
             try {
-                session = HevcArchiveVodSession(reader, owned, clockLabel, maximumOutputWidth = maximumOutputWidth,
+                session = HevcArchiveVodSession(reader, owned, clockLabel, maximumOutputWidth = fittedWidth,
                     audioUri = audio, audioUris = selectableAudioUris,
                     offeredSourceDimensions = offeredSourceDimensions, compactTrialBaseline = compactTrialBaseline,
                     finiteReuse=finiteReuse, requireNativeOutput = productionContext != null,
@@ -763,7 +764,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     // after a rejected rendition has forced another selection attempt.
     private data class FittedVod(
         val offers: List<Offer>, val playlists: List<HlsMediaPlaylist>,
-        val initializations: List<Init>, val probes: List<Int>,
+        val initializations: List<Init>, val probes: List<Int>, val fittedWidth: Int,
     )
 
     private suspend fun loadFittingVod(
@@ -845,7 +846,26 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 HevcArchiveAtlasPlan.chooseUniform(perFeed.size, shape.width, shape.height, shape.ctbSize, maximumOutputWidth, HevcArchiveAtlasPlan.MAX_CODED_HEIGHT) != null
             }
             val withinLocalCap=!allowLocalCompatibleRung||manualHeight==null||sizes.all{it.displayHeight<=manualHeight}
-            if (fits&&withinLocalCap) return FittedVod(selected, playlists, inits, probes)
+            val first = sizes.first()
+            val speed = tvReplaySpeed
+            val fittedWidth = if (fits && withinLocalCap && speed != null && !independent &&
+                sizes.all { it.width==first.width && it.height==first.height && it.ctbSize==first.ctbSize }) {
+                // Inspect real codec padding before downloading the probe group.
+                // F1 replays commonly omit the 50 Hz rate in their master.
+                // The completed session still checks the measured output rate.
+                val fps = (selected.mapNotNull { it.format?.frameRate?.takeIf { rate ->
+                    rate.isFinite() && rate > 0f } }.maxOrNull() ?: 50f).toDouble() * speed
+                HevcArchiveAtlasPlan.televisionWidth(perFeed.size,first.width,first.height,first.ctbSize,
+                    maximumOutputWidth) { width,height ->
+                    val ok = HevcArchiveDecoderCapability.supportsClearAtlas(width,height,fps)
+                    if (app.grandvisor.DiagnosticLogs.recording)
+                        android.util.Log.i("GrandVisorSingleDecoder",
+                            "TV_ATLAS_CHECK feeds=${perFeed.size} source=${first.displayHeight} coded=${width}x$height fps=$fps supported=$ok")
+                    ok
+                }
+            } else maximumOutputWidth
+            if (fits && withinLocalCap && fittedWidth != null)
+                return FittedVod(selected, playlists, inits, probes, fittedWidth)
             if (independent || manualHeight != null && !allowLocalCompatibleRung) throw PermanentCaptureException(
                 "Selected per-feed HEVC renditions cannot form one decoder-safe atlas. " +
                     "Source SPS/PPS tile boundaries or codec parameters are incompatible: " +

@@ -944,7 +944,7 @@ private fun TrackDrawing(app: AppState, timing: SessionTiming, width: Float, hei
         timing.live, timing.startUtcMs)
     val sharedMotionClock = LocalHudMediaClock.current
     val drawClock = sharedMotionClock?.motion ?: rememberOverlayDrawClock(motionOwner, { app.mapTimeMs() ?: 0L },
-        "phone-map-motion-clock")
+        "phone-map-motion-clock", television = app.isTv)
     // Only a gesture needs a phone hit snapshot. Read the independent marker clock on demand
     // so pausing, seeking and reusing a static flag layer cannot freeze the touch coordinates.
     val touchCars: (() -> List<Car>)? = if (app.settings.mapDriverSelection && hitSampler != null) {
@@ -985,7 +985,10 @@ private fun TrackDrawing(app: AppState, timing: SessionTiming, width: Float, hei
             { targets -> CarTargets(app, targets) }
         } else null, motion = motion, nativeRequested = app.settings.nativeRustStitching,
         nativePoseRequested = app.rustMapPoseEnabled || retainedReplayPose, rendererMode = rawMode,
-        foregroundMode=if(vector?.map==PlanJProfileRegistry.MapBackend.RETAINED_COMPOSE) TrackForegroundMode.RETAINED else TrackForegroundMode.FULL)
+        foregroundMode=if(vector?.map==PlanJProfileRegistry.MapBackend.RETAINED_COMPOSE ||
+            (app.isTv && vector==null && rawMode==OverlayRendererMode.COMPOSE &&
+                LocalBakedViewerRevisions.current==null))
+            TrackForegroundMode.RETAINED else TrackForegroundMode.FULL)
 }
 
 /** Diagnostic ablations are internal only; FULL remains the shipping control. */
@@ -1836,7 +1839,7 @@ private fun EdgeMapContents(app:AppState,timing:SessionTiming,width:Float,height
         timing.live, timing.startUtcMs)
     val sharedMotionClock = LocalHudMediaClock.current
     val drawClock = sharedMotionClock?.motion ?: rememberOverlayDrawClock(motionOwner, { app.mapTimeMs() ?: 0L },
-        "phone-map-motion-clock")
+        "phone-map-motion-clock", television = app.isTv)
     // Only a gesture needs a phone hit snapshot. Read the independent marker clock on demand
     // so pausing, seeking and reusing a static flag layer cannot freeze the touch coordinates.
     val touchCars: (() -> List<Car>)? = if (app.settings.mapDriverSelection && hitSampler != null) {
