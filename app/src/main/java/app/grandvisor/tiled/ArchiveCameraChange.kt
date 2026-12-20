@@ -138,6 +138,10 @@ internal object ArchiveCameraChange {
     // #24 maximum arm -> open 175 ms. Spend the smaller margin only on
     // 1x queued internal IDRs with the exact composed parent already pinned.
     const val PINNED_IDR_LEAD_US = 225_000L
+    // Leave room for another render/render-to-loader dispatch. A missing
+    // watermark allows the standard lead only, never a shortened handoff.
+    fun unread(cutUs: Long, readUs: Long) = readUs < 0 || cutUs - readUs > 60_000L
+
     fun indexedLeadUs(speed:Float, pinned:Boolean):Long =
         if (pinned && speed == 1f) PINNED_IDR_LEAD_US else queueLeadUs(speed)
 
@@ -184,18 +188,42 @@ internal object ArchiveCameraChange {
         return minOf(normal,ceiling,(4-competing).coerceAtLeast(1))
     }
 
+    // One wave of four incoming onboards can use the available measured
+    // lanes when the incumbent has a full parent in reserve. Never take a
+    // lane away from audio or exceed the measured connection limit.
+    fun editingWorkers(normal: Int, reserveMs: Long, competing: Int, feeds: Int): Int {
+        if (feeds < 4 || reserveMs < 7_000 || competing > 1)
+            return metadataWorkers(normal, reserveMs, competing)
+        return minOf(normal, 4 - competing.coerceAtLeast(0))
+    }
+
+    // Wall time to complete the *missing* lanes, including one proof per
+    // parent. A mixed hit/miss costs a transfer even when most inputs hit.
+    fun forecastMs(feeds: Int, hits: Int, workers: Int, recentMs: Long): Long {
+        val missing = (feeds - hits).coerceAtLeast(0)
+        if (missing == 0) return 0
+        val waves = 1 + (missing - 1) / workers.coerceAtLeast(1)
+        val floor = when {
+            missing >= 4 -> 1400L
+            feeds == 4 -> 1200L
+            else -> 0L
+        }
+        val read = maxOf(floor, recentMs.coerceIn(0, 4000))
+        return if (read == 0L) 0 else minOf(6000L, waves * read + 100L)
+    }
+
     fun candidateWorkers(normal: Int, clock: ArchiveStartupClock?): Int {
         val buffer = clock?.programmeBufferMs ?: return normal
         if (!clock.upcomingCameraChange || buffer < 0) return normal
         return if (!clock.advancing || buffer < 4_000L * maxOf(1f,clock.speed)) minOf(normal,2) else normal
     }
 
-    fun cameraReadLimit(normal:Int,clock:ArchiveStartupClock,elapsedMs:Long,competing:Int):Int {
+    fun cameraReadLimit(normal:Int,clock:ArchiveStartupClock,elapsedMs:Long,competing:Int,feeds:Int=1):Int {
         val reserve=clock.programmeBufferMs ?: return normal
         if(reserve<0 || !clock.upcomingCameraChange)return normal
         val left=if(clock.advancing) (reserve - (elapsedMs.coerceAtLeast(0)*clock.speed.toDouble()).toLong()).coerceAtLeast(0L)
             else reserve
-        return metadataWorkers(candidateWorkers(normal,clock),left,competing)
+        return editingWorkers(candidateWorkers(normal,clock),left,competing,feeds)
     }
 
     // Manual selection 52 had 25.9s buffered and 2.56s until group
@@ -295,6 +323,7 @@ internal object ArchiveCameraChange {
         inputsReady: (Int) -> Boolean = { false },
         shortPairProbe: Boolean = false,
         probeMs: Long = if (shortPairProbe) 1500L else MIN_ADAPTIVE_PREPARATION_MS,
+        predictedMiss: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         coldCutTooClose: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         laterCutQueued: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         lastQueuedCutUs: (ArchiveVideoSplice.Spec<T>) -> Long? = { null },
@@ -319,7 +348,7 @@ internal object ArchiveCameraChange {
         // Startup needs a complete independent group. The final handoff may
         // use an already cached group, so it still tries the nearest boundary.
         if (startupMediaPreparation && target.adaptive && positionMs != null &&
-            (if (target.internalCut) coldCutTooClose(target) else
+            (predictedMiss(target) || if (target.internalCut) coldCutTooClose(target) else
                 timeToBoundaryMs(target, positionMs(), speed) - QUEUE_LEAD_MS <
                     startupRunwayMs(target, speed, probeMs) &&
                     !laterCutQueued(target)) && !inputsReady(target.group)) {

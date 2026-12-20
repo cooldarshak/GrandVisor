@@ -1249,6 +1249,10 @@ seg.m4s
                     assertFalse(source.shouldCancelLoad(1_000_000L,tail,queue + tail))
                 }
                 assertTrue(root.localVideoSplice.cancelBeforeRead(expanded))
+                assertEquals(3_840_000L,root.nextSplice(expanded,1620,slots)?.startUs)
+                root.rendererReadUs=1_910_000L
+                assertEquals(3_840_000L,root.nextSplice(expanded,1620,slots)?.startUs)
+                root.rendererReadUs=1_500_000L
                 // The replacement and incumbent independently indexed these
                 // IDRs. Exercise each playback rate across both sides of the fence.
                 for (speed in listOf(.25f,.5f,1f,1.5f,2f)) {

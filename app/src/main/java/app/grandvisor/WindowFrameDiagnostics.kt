@@ -166,8 +166,42 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
         }
     }
 
+    private val metricsHandler = Handler(thread.looper)
+    private val mainHandler = Handler(android.os.Looper.getMainLooper())
+    @Volatile private var closed = false
+    @Volatile private var pendingAt = 0L
+    private var sampledAt = 0L
+    private val acknowledge = Runnable { pendingAt = 0L }
+
+    // FrameMetrics arrives after the blocked work is already over. Keep one
+    // outstanding heartbeat and sample only a late UI thread, off that thread.
+    // Stack symbols only, never arguments, source text or user content.
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            if (closed) return
+            val now = SystemClock.uptimeMillis()
+            val pending = pendingAt
+            if (DiagnosticLogs.recording) {
+                if (pending == 0L) {
+                    pendingAt = now
+                    mainHandler.post(acknowledge)
+                } else if (now - pending >= 200 && sampledAt != pending) {
+                    sampledAt = pending
+                    val stack = mainHandler.looper.thread.stackTrace
+                    if (pendingAt == pending && !closed && DiagnosticLogs.recording) {
+                        val relevant = (stack.take(6) + stack.filter { it.className.startsWith("app.grandvisor.") }
+                            .take(4)).distinct().joinToString("|") { "${it.className}.${it.methodName}@${it.lineNumber}" }
+                        Log.w("PitwallFrames","MAIN_THREAD_STALL role=$role pendingMs=${now-pending} stack=$relevant")
+                    }
+                }
+            }
+            if (!closed) metricsHandler.postDelayed(this, if (DiagnosticLogs.recording) 200L else 2_000L)
+        }
+    }
+
     init {
-        window.addOnFrameMetricsAvailableListener(listener, Handler(thread.looper))
+        window.addOnFrameMetricsAvailableListener(listener, metricsHandler)
+        metricsHandler.post(heartbeat)
     }
 
     private fun reset(now: Long, bucketsDrained: Boolean = false) {
@@ -201,6 +235,9 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
     }
 
     override fun close() {
+        closed = true
+        metricsHandler.removeCallbacks(heartbeat)
+        mainHandler.removeCallbacks(acknowledge)
         window.removeOnFrameMetricsAvailableListener(listener)
         thread.quitSafely()
     }

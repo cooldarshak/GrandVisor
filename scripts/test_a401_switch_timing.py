@@ -131,7 +131,8 @@ class A401SwitchTimingTest(unittest.TestCase):
     def test_ui_cache_and_admission_evidence(self):
         raw = "12-19 13:59:23.337 24505 24932 I "
         lines = ["PitwallFrames: role=player frames=10 slow=2 frozen700ms=1 maxFrameMs=750",
-                 "GrandVisorSingleDecoder: ARCHIVE_VOD_FETCH_DETAIL sourceCacheHits=3 sourceReuseBudget=33554432",
+                 "PitwallFrames: MAIN_THREAD_STALL role=player pendingMs=229 stack=android.view.View.measure@12",
+                 "GrandVisorSingleDecoder: ARCHIVE_VOD_FETCH_DETAIL sourceCacheHits=3 sourceReuseBudget=33554432 distantReclaimedBytes=99",
                  "PitwallPlayback: A2_MEDIA_REQUEST priority=PREPARATION failure=TIMEOUT admissionMs=31 firstBodyMs=-1"]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "test.zip"
@@ -141,7 +142,9 @@ class A401SwitchTimingTest(unittest.TestCase):
             self.assertEqual((counts["ui_maxMs"],counts["ui_frozen700ms"]),(750,1))
             self.assertEqual((counts["groupsAt32MiB"],counts["sourceHits"]),(1,3))
             self.assertEqual(counts["PREPARATION_TIMEOUT"],1)
-            self.assertEqual(samples, {"PREPARATION_admissionMs":[31]})
+            self.assertEqual(samples, {"PREPARATION_admissionMs":[31],"mainHeartbeatDelayMs":[229]})
+            self.assertEqual(counts["uiSampledStalls"],1)
+            self.assertEqual(counts["max_distantReclaimedBytes"],99)
 
     def test_compressed_queue_counts_across_overlapping_exports(self):
         raw = "12-19 13:59:23.337 24505 24932 E BufferQueueProducer: dequeueBuffer: waitForFreeSlot"
@@ -244,6 +247,20 @@ class A401SwitchTimingTest(unittest.TestCase):
                                    dict(role="VIDEO", completed=True, upstreamToFirstByteMs=150),
                                    dict(role="VIDEO", completed=True, source="CACHE"),
                                    dict(role="VIDEO", completed=False, upstreamToFirstByteMs=300)]))])
+
+    def test_build25_transfer_waste_keeps_fully_downloaded_attempts_separate(self):
+        timing = self.report["switches"][0]["switchTiming"]
+        timing.update(forecasts=[dict(readyLanes=3,preferNextParent=True)],
+                      abandonedParents=[dict(reason="BOUNDARY_MOVED",completedNetworkBytes=600)],
+                      missedCuts=[dict(reason="RENDERER_ADVANCED")])
+        timing["reads"].append(dict(role="VIDEO",completed=False,discardedBodyBytes=23))
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            analyze([self.report])
+        self.assertIn("completed network bytes 600",out.getvalue())
+        self.assertIn("failed reads 23 unmeasured reads 1",out.getvalue())
+        self.assertIn("RENDERER_ADVANCED",out.getvalue())
+        self.assertIn("prefer next parent 1",out.getvalue())
 
     def test_cohorts_keep_failed_edits_and_split_directions(self):
         base = self.report["switches"][0]

@@ -94,7 +94,8 @@ class ProductionWiringTests(unittest.TestCase):
         project, retirement = app.split("private fun projectFiniteArchiveSelection(", 1)[1].split(
             "private fun scheduleCameraRetirement", 1)
         decision = project.index("RetainedArchiveProjection.adaptiveRetention(")
-        for guard in ("it.offer == offer", "isInstalledClearSceneOwner(", "RetainedArchiveProjection.admitted(",
+        for guard in ('it.channel == channel } ?: return decline("NOT_INSTALLED")',
+                      'if (hidden.offer != offer) return decline("OFFER_CHANGED")', "isInstalledClearSceneOwner(", "RetainedArchiveProjection.admitted(",
                       "binding.atlas.ownsReplay("):
             self.assertLess(project.index(guard), decision)
         self.assertNotIn("RetainedArchiveProjection.undoDeadline(", project)
@@ -113,7 +114,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(reuse,switch.index("startArchiveSingleDecoderComposition("))
         self.assertIn("selectionTransitions.accept(transition)",switch[reuse:switch.index("val old = requestedOwner")])
         project = app.split("private fun projectFiniteArchiveSelection(",1)[1].split("private fun scheduleCameraRetirement",1)[0]
-        self.assertLess(project.index("it.offer == offer"),project.index("exchangeSlot("))
+        self.assertLess(project.index('if (hidden.offer != offer) return decline("OFFER_CHANGED")'),project.index("exchangeSlot("))
         self.assertLess(project.index("RetainedArchiveProjection.admitted"),project.index("tiles.remove(tile)"))
 
     def test_a401_keeps_ordinary_owner_across_replay_seek_and_atlas_rebind(self):
@@ -2382,7 +2383,9 @@ class ProductionWiringTests(unittest.TestCase):
         policy = contents("app/src/main/java/app/grandvisor/AdaptivePlaybackCadence.kt")
         self.assertIn("outputCadence.outputFps(thinner.estimatedSourceFps(), playbackSpeed)", video)
         self.assertIn("AdaptivePlaybackCadenceObserver(context)", video)
-        self.assertIn("ThinningRenderersFactory(context, outputCadence, programmeTrace)", player)
+        self.assertIn("ThinningRenderersFactory(context, outputCadence, programmeTrace, archiveRenderer)", player)
+        self.assertIn("archiveRenderer.terminal = directTerminal", player)
+        self.assertIn("ArchiveProgrammeDrm(drmManager)", player)
         self.assertIn("outputCadence.composedSingle = true", player)
         self.assertIn("outputCadence.composedSingle = false", player)
         self.assertIn("composedSingle && pipelineHealthy && canDisplayAll && thermalStatus in 0..1", policy)

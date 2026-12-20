@@ -248,11 +248,12 @@ class MainActivity : FragmentActivity() {
         controllerCompositionRetired = false
         setContent {
             val appearance = app.settings.style.resolve(app.settings.appearance)
-            androidx.compose.runtime.SideEffect {
+            androidx.compose.runtime.DisposableEffect(window, appearance) {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
                     isAppearanceLightStatusBars = appearance == AppAppearance.LIGHT
                     isAppearanceLightNavigationBars = appearance == AppAppearance.LIGHT
                 }
+                onDispose { }
             }
             AppTheme(appearance, app.settings.style) { Root(app) }
         }
@@ -309,6 +310,11 @@ class MainActivity : FragmentActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (::app.isInitialized && ownsController() && !app.retainForCast() &&
+            (level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND))
+            app.onPlaybackMemoryPressure()
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
             trimOptionalPlaybackMemory()
     }

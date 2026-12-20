@@ -260,7 +260,9 @@ internal class BoundedArchiveFragmentCache(
     }
     /** A seek or shared relay owner invalidates previous local delivery proof.
      * Clear deferred decisions without changing the cache or touching active readers. */
+    private var rewindAnchor: Int? = null
     @Synchronized fun invalidateLocalDelivery() {
+        rewindAnchor = null
         for (entry in entries.values) {
             entry.localDeliveryEpoch = null
             entry.retireAfterLastReader = false
@@ -271,10 +273,11 @@ internal class BoundedArchiveFragmentCache(
      * delivered resource for retry, including out-of-order close callbacks.
      * Older fully delivered readers retire only after their last lease closes.
      * Never evict unread warm-ahead or an active reader here. */
-    @Synchronized fun completeLocalDelivery(number: Int, lease: ArchiveFragmentLease, epoch: Long, rewind: Boolean = false): Long {
+    @Synchronized fun completeLocalDelivery(number: Int, lease: ArchiveFragmentLease, epoch: Long, rewind: Boolean = false, rewindGroup: Int? = null): Long {
         val current = entries[number] ?: return 0L
         if (current.identity !== lease.storageIdentity) return 0L
         current.localDeliveryEpoch = epoch
+        rewindAnchor = rewindGroup?.takeIf { rewind && it >= 0 && maxEntries >= 3 }
         // An older reader may complete after a newer one. Retain the newest
         // proven delivery, not whichever callback happened to arrive last.
         val newest = entries.entries.asSequence()
@@ -285,7 +288,8 @@ internal class BoundedArchiveFragmentCache(
         while (iterator.hasNext()) {
             val entry = iterator.next()
             if (entry.key >= newest || entry.value.localDeliveryEpoch != epoch) continue
-            if (rewind && newest-entry.key <= 2 && bytesRetained <= minOf(maxBytes,16L*1024*1024)) continue
+            if (rewind && (if (rewindGroup == null) newest-entry.key <= 2 else
+                    entry.key in rewindGroup..rewindGroup+1) && bytesRetained <= minOf(maxBytes,16L*1024*1024)) continue
             if (entry.value.readers != 0) {
                 entry.value.retireAfterLastReader = true
                 continue
@@ -400,15 +404,21 @@ internal class BoundedArchiveFragmentCache(
         bytesRetained += entry.size
         if (entry.bytes != null) heapOwned += entry.size
         while (entries.size > maxEntries || bytesRetained > maxBytes) {
-            val eldest = entries.entries.iterator()
-            val victim = eldest.next()
-            eldest.remove()
-            retire(victim.value)
+            // The download head can run several groups ahead. Prefer
+            // replacing the previous head over the viewer's rewind window.
+            val anchor = rewindAnchor
+            val replace = if (anchor == null || bytesRetained > minOf(maxBytes,16L*1024*1024))
+                null else entries.entries.firstOrNull { (group, old) ->
+                    group != number && group !in anchor..anchor+1 && old.localDeliveryEpoch != null && old.readers == 0
+                }
+            val victim = replace ?: entries.entries.first()
+            retire(checkNotNull(entries.remove(victim.key)))
         }
         recordMemory()
     }
 
     @Synchronized fun clear() {
+        rewindAnchor=null
         entries.values.forEach(::retire)
         entries.clear()
         check(bytesRetained == 0L)

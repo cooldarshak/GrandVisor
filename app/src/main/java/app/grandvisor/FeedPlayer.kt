@@ -381,6 +381,7 @@ class FeedPlayer(
 
     internal var installedArchiveAtlas by mutableStateOf<app.grandvisor.scene.InstalledAtlasDescriptor?>(null)
         private set
+    private val archiveRenderer = ArchiveRendererState { archiveVodSession }
     @Volatile private var archiveVodSession: HevcArchiveVodSession? = null
         set(value) {
             field = value
@@ -520,6 +521,11 @@ class FeedPlayer(
         }
     }
 
+    internal var singleVideoRetirementNs = 0L
+        private set
+    internal var singleVideoRetirementFailed = false
+        private set
+
     internal fun publishArchiveVideoSplice(incumbent: HevcArchiveVodSession, candidate: HevcArchiveVodSession): Boolean {
         val previous = installedArchiveAtlas ?: return false
         if (archiveVodSession !== incumbent || archivedSpliceOutputUnavailable()) return false
@@ -533,15 +539,22 @@ class FeedPlayer(
             labelChange
         }
         val publication = checkNotNull(incumbent.localVideoSplice.publish(candidate))
+        singleVideoRetirementNs = 0L
+        singleVideoRetirementFailed = false
         installedArchiveAtlas = next
         archiveForwardBuffers.retargetProduction(candidate.bufferProduction)
         if (publication.retiredSource == null) incumbent.retireVideoPrefetch()
         publication.retiredSource?.let { retired ->
             try { retired.retirePublishedVideo() }
             catch (error: Exception) {
+                singleVideoRetirementFailed = true
                 android.util.Log.w("GrandVisorSingleDecoder", "ARCHIVE_SPLICE_RETIRE_FAILED class=${error.javaClass.simpleName}")
             }
         }
+        // Source retirement is distinct from the visible layout update, a
+        // subsequent polling observation, and physical display confirmation.
+        if (next.encodedSlots == 1 && next.sourceLabels.size == 1 && !singleVideoRetirementFailed)
+            singleVideoRetirementNs = System.nanoTime()
         return true
     }
 
@@ -1104,6 +1117,7 @@ class FeedPlayer(
         val sources=directSources()
         // Each newly installed archive owns its audio/caption transport; old
         // children retain their original factory during decoder handoff.
+        val programmeDrm = ArchiveProgrammeDrm(drmManager)
         archiveAudioSources = { session, installation ->
             val origin = MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent))
             fun source(child: Int, role: String): HlsMediaSource.Factory {
@@ -1112,7 +1126,7 @@ class FeedPlayer(
                 val hls = HlsDataSourceFactory { type ->
                     if (type == C.DATA_TYPE_MANIFEST) manifests.createDataSource() else origin.createDataSource()
                 }
-                return HlsMediaSource.Factory(hls).setDrmSessionManagerProvider { drmManager }
+                return HlsMediaSource.Factory(hls).setDrmSessionManagerProvider { programmeDrm }
                     .setLoadErrorHandlingPolicy(BoundedMediaNetworkRetryPolicy(context.applicationContext))
             }
             ::source
@@ -1121,7 +1135,7 @@ class FeedPlayer(
         // Starts once a second of picture is in rather than the default 2.5 (2 rather than 5 after
         // a stall): F1's chunks are almost 6 s each, so a feed starting mid-chunk otherwise waits
         // for the next one too.
-        val renderers = ThinningRenderersFactory(context, outputCadence, programmeTrace)
+        val renderers = ThinningRenderersFactory(context, outputCadence, programmeTrace, archiveRenderer)
         val bandwidth = androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.getSingletonInstance(context)
         ownedPlayer = if (directPreloadOnly) {
             // Only one source-prepared candidate, no separate active player.
@@ -1850,6 +1864,7 @@ class FeedPlayer(
                 root.localVideoSplice.rebaseForSeek(session, positionMs * 1000L)
             }) {
             root.queuedCutsUs = emptyList()
+            root.rendererReadUs = -1L
             session.prioritizeSeek(positionMs)
             seekFromControls(positionMs)
             android.util.Log.i("PitwallPlayback", "CAMERA_SEEK_REUSE targetMs=$positionMs")
@@ -2555,6 +2570,17 @@ class FeedPlayer(
         outputCadence.composedSingle = protectedLiveDashSource != null
     }
 
+    // A committed short rewind on the same programme can start now. The
+    // normal seek transaction still fences the epoch and proves the mapping.
+    internal fun canRewindInstalled(targetMs:Long):Boolean {
+        if (pendingSeekAtMs != null || player.playbackState != Player.STATE_READY || player.playerError != null ||
+            player.currentPosition - targetMs !in 1L..11_000L || player.playbackParameters.speed != 1f) return false
+        val graph = archiveSceneSession ?: return false
+        val label = graph.sourceLabels.singleOrNull() ?: return false
+        return graph.adaptiveVideoEligible && ownsArchiveSeekProgramme(label) &&
+            (archiveSpliceSeekSource(targetMs)?.let { it === graph } ?: true)
+    }
+
     internal fun canSeekPreparedArchive(positionMs:Long):Boolean=
         pendingSeekAtMs==null&&player.playbackState==Player.STATE_READY&&
             archiveSceneSession?.hasPreparedSeek(positionMs)==true
@@ -3124,6 +3150,7 @@ class FeedPlayer(
                 }
             } finally {
                 val started = System.nanoTime()
+                archiveRenderer.terminal = directTerminal
                 player.release()
                 playerReleased = true
                 playerReleaseConfirmed=true

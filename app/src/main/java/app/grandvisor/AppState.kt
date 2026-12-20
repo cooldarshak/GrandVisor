@@ -4063,7 +4063,8 @@ class AppState(
         weekends.filter { it.startMs <= now }.sortedByDescending { it.startMs }
 
     /** The latest weekend that has sessions to watch: this one if it's under way, else the last. */
-    fun latestWeekend(now: Long = System.currentTimeMillis()) = pastWeekends(now).firstOrNull()
+    fun latestWeekend(now: Long = System.currentTimeMillis()) =
+        weekends.asSequence().filter { it.startMs <= now }.maxByOrNull { it.startMs }
 
     private var catalogueGeneration = 0L
     // One generation-scoped flight per real catalogue request key. A season
@@ -4560,6 +4561,9 @@ class AppState(
         titles[contentId] = title
         if (image != null) images[contentId] = image
         picker = sheet
+        // Yield only unclaimed preflight. The picker is already visible so
+        // the resumed retirement cannot take the graph during selection.
+        if (!isKnownLive && !start) prioritizeCameraEdit(contentId)
         scope.launch {
             try {
                 val list = channelsOf(contentId)
@@ -4941,7 +4945,7 @@ class AppState(
         val reserveMs = owner.player.totalBufferedDuration
         if (reserveMs < 4_000L || owner.buffering) return result("FOREGROUND_BUFFER reserveMs=$reserveMs")
         val metadataOnly = reserveMs < 6_000L ||
-            MediaOriginRecovery.programmeReads.get() > 1
+            MediaOriginRecovery.programmeReads.get() > (if (reserveMs >= 12_000L) 2 else 1)
         val offer = sessions[sheet.contentId] ?: return result("NO_CACHED_OFFER")
         val stream = runCatching { offer.channelStream(candidate,sheet.contentId) }.getOrNull() ?: return result("CHANNEL_NOT_OFFERED")
         val visible = activeClearProjection(owner.installedArchiveAtlas)
@@ -4969,7 +4973,7 @@ class AppState(
             val speed=player.playbackParameters.speed
             val at=player.currentPosition
             graph.nextPickerMediaWindow(PickerWarmSelectionPolicy.forecastMs(at,speed,
-                graph.adaptiveVideoEligible && player.isPlaying),speed) ?: graph.nextPickerMediaWindow(at,speed)
+                graph.adaptiveVideoEligible && player.isPlaying, owner.archiveSceneSession?.recentCameraReadMs() ?: 0L),speed) ?: graph.nextPickerMediaWindow(at,speed)
         }
         result("SCHEDULED height=$height positionMs=$position reserveMs=$reserveMs metadataOnly=$metadataOnly heat=$archiveWorkThermalStatus windowMs=${upcoming?.positionMs} cutMs=${upcoming?.queueBoundaryMs}")
         pickerWarmupCandidate = candidate
@@ -5027,7 +5031,7 @@ class AppState(
                                             val graph = owner.archiveVideoGraph ?: return@withContext false
                                             val at = owner.player.currentPosition
                                             val rate = owner.player.playbackParameters.speed
-                                            val predicted = PickerWarmSelectionPolicy.forecastMs(at,rate,graph.adaptiveVideoEligible)
+                                            val predicted = PickerWarmSelectionPolicy.forecastMs(at,rate,graph.adaptiveVideoEligible,owner.archiveSceneSession?.recentCameraReadMs() ?: 0L)
                                             val nextWindow = graph.nextPickerMediaWindow(predicted,rate) ?: return@withContext false
                                             if (nextWindow.programmeStartUs != window.programmeStartUs) {
                                                 if (advanced || !graph.adaptiveVideoEligible ||
@@ -5267,7 +5271,7 @@ class AppState(
                 trace.switchTiming.installed(labels,tiles.map { it.feed.sourceStream.profileLabel }.toSet(),atlas.sourceLabels)
                 owner.archiveVideoGraph?.let { graph ->
                     trace.switchTiming.queueAtIntent(owner.player.currentPosition,owner.player.playbackParameters.speed,
-                        graph.queuedCutsUs,owner.player.isPlaying)
+                        graph.unreadCuts(),owner.player.isPlaying,graph.rendererReadUs)
                 }
             }
         }
@@ -5399,7 +5403,9 @@ class AppState(
         }
         if (directCandidate != null) directPickerPreload = null
         val warmEpoch = pickerWarmupEpoch.get()
-        val preparedBeforeApply = pickerMetadataWarm?.receipt?.preparedFragments() ?: 0
+        val preparedBeforeApply = pickerMetadataWarm?.let { warm ->
+            if (warm.receipt.hasPreparedFragment) warm.receipt.residentFragments(warm.network) else 0
+        } ?: 0
         val promoted = directCandidate==null && promotePickerMetadata(sheet)
         cancelPickerWarmup(keepPromoted=promoted)
         // Silent tiles are swapped first, so the audio stays on the main broadcast.
@@ -5476,7 +5482,9 @@ class AppState(
         // Re-show a hidden window only after receiving the same authorized offer
         // again. A new token, route, camera or licence follows normal preparation.
         val restored = additions.map { (channel, offer) ->
-            previouslyRemoved.singleOrNull { it.channel == channel && it.offer == offer } ?: return decline("OFFER_CHANGED")
+            val hidden = previouslyRemoved.singleOrNull { it.channel == channel } ?: return decline("NOT_INSTALLED")
+            if (hidden.offer != offer) return decline("OFFER_CHANGED")
+            hidden
         }
         val slot = if (exchange) RetainedArchiveProjection.exchangeSlot(
             tiles.map { it.id }, previouslyRemoved.map { it.id }, freed.single().id, restored.single().id,
@@ -5670,6 +5678,16 @@ class AppState(
             scheduleCameraRetirement(host, projection, resume = true)
     }
 
+    private var retentionPressureUntilMs = 0L
+    internal fun onPlaybackMemoryPressure() {
+        retentionPressureUntilMs = android.os.SystemClock.elapsedRealtime() + RetainedArchiveProjection.UNDO_MS
+        cancelPickerWarmup()
+        val projection = clearProjection ?: return
+        val host = protectedCompositionHost ?: return
+        if (projection.undoDeadlineMs != null && !archiveCompositionStarting)
+            scheduleCameraRetirement(host,projection,resume=true)
+    }
+
     private fun scheduleCameraRetirement(host: Tile, projection: ClearProjection, resume: Boolean = false) {
         cameraUndoJob?.cancel()
         cameraUndoJob = null
@@ -5691,7 +5709,8 @@ class AppState(
                     owner.archiveSceneSession === graph && owner.installedArchiveAtlas === atlas &&
                     tiles.map { it.id }.toSet() == projection.tileIds) {
                     val remaining = deadline - android.os.SystemClock.elapsedRealtime()
-                    if (remaining > 0 && archiveWorkThermalStatus in 0..2 &&
+                    if (remaining > 0 && android.os.SystemClock.elapsedRealtime() >= retentionPressureUntilMs &&
+                        archiveWorkThermalStatus in 0..2 &&
                         owner.player.playbackParameters.speed == 1f &&
                         owner.player.totalBufferedDuration >= remaining + 4_000L) {
                         kotlinx.coroutines.delay(minOf(remaining,250L))
@@ -6227,7 +6246,7 @@ class AppState(
             positionMs = { host.player.currentPosition },
             laterCutQueued = { target ->
                 app.grandvisor.tiled.ArchiveCameraChange.hasFutureCut(
-                    target, host.player.currentPosition, speed, graph.queuedCutsUs)
+                    target, host.player.currentPosition, speed, graph.unreadCuts())
             },
             next = { minimumGroup ->
                 graph.nextSplice(candidate, host.player.currentPosition, retained, speed, minimumGroup)
@@ -6798,7 +6817,7 @@ class AppState(
                                                 programmeClockFeed.player.isPlaying && playing,
                                             upcomingCameraChange = preserveProgramme &&
                                                 previousVideoGraph?.adaptiveVideoEligible == true,
-                                            queuedCutsUs = previousVideoGraph?.queuedCutsUs.orEmpty(),
+                                            queuedCutsUs = previousVideoGraph?.unreadCuts().orEmpty(),
                                             recentReadMs = previousScene?.recentCameraReadMs() ?: 0L,
                                             incumbentLabels = incumbentLabels,
                                             programmeBufferMs = programmeClockFeed.player.totalBufferedDuration)
@@ -6888,6 +6907,7 @@ class AppState(
                                 while (commonSubmitted == true && android.os.SystemClock.elapsedRealtime() < outputLimit &&
                                     compatibleHostHandoff(session, true) && host.feed.player.isPlaying) {
                                     validateSelection()
+                                    var missReason: String? = null
                                     if (!app.grandvisor.tiled.ArchiveCameraChange.canArmAt(
                                             boundary, host.feed.player.currentPosition, host.feed.player.playbackParameters.speed)) {
                                         cameraBlock = CameraBlock.DEADLINE
@@ -6913,6 +6933,13 @@ class AppState(
                                             session.startupStage("CAMERA_OUTPUT_OUTSIDE_BUDGET")
                                             return@arm
                                         }
+                                        val readThrough = previousVideoGraph.rendererReadUs
+                                        if (boundary.adaptive && (!app.grandvisor.tiled.ArchiveCameraChange.unread(boundary.startUs, readThrough) ||
+                                                boundary.pinnedIdr && readThrough < 0)) {
+                                            missReason = if (readThrough < 0) "RENDERER_RESET" else "RENDERER_ADVANCED"
+                                            cameraBlock = CameraBlock.QUEUE
+                                            return@arm
+                                        }
                                         if (!host.feed.beginArchiveVideoSplice(previousVideoGraph, boundary, canvasW, canvasH,
                                                 selected.mapIndexed { slot, tile ->
                                                     app.grandvisor.scene.VideoWindow(tile.id, slot, tile.x, tile.y, tile.w, tile.h, tile.z)
@@ -6926,7 +6953,7 @@ class AppState(
                                         cameraBlock = CameraBlock.SUBMISSION
                                         try {
                                             actionTrace?.switchTiming?.armed(boundary.group, boundary.startUs,
-                                                boundary.internalCut, position, speed, previousVideoGraph.queuedCutsUs, boundary.pinnedIdr)
+                                                boundary.internalCut, position, speed, previousVideoGraph.queuedCutsUs, boundary.pinnedIdr, previousVideoGraph.rendererReadUs)
                                             session.startupStage("COMPATIBLE_VIDEO_SPLICE_ARMED")
                                             val ready=kotlinx.coroutines.withTimeoutOrNull(deadline - android.os.SystemClock.elapsedRealtime()){
                                                 while(previousVideoGraph.localVideoSplice.firstSubmission(session)==null){
@@ -6973,6 +7000,12 @@ class AppState(
                                                 transferred=false
                                         }
                                     }
+                                    if (!videoSpliceReady) actionTrace?.switchTiming?.miss(boundary.startUs,
+                                        previousVideoGraph.rendererReadUs, missReason ?: when {
+                                            transferred -> "OUTPUT_UNCONFIRMED"
+                                            cameraBlock == CameraBlock.SUBMISSION -> "UNCLAIMED_BEFORE_DEADLINE"
+                                            else -> cameraBlock.name
+                                        })
                                     if(transferred)throw IOException("Compatible video splice output unconfirmed")
                                     if (!boundary.adaptive || rearmed || previousScene == null) break
                                     val remaining = app.grandvisor.tiled.ArchiveCameraChange.rearmBudgetMs(
@@ -14089,7 +14122,15 @@ class AppState(
             nativeComposedCast==null&&bakedCastSession==null&&composedArchiveOriginMs==null&&
             playbackWork.castRestartJob?.isActive!=true&&
             singleDecoderScenePlayer?.canSeekPreparedArchive(targetMs)==true
-        if ((!expensive||cachedLocalSeek) && playbackWork.pendingSeek.targetMs == null) {
+        val owner = singleDecoderScenePlayer
+        val quickRewind = owner != null && targetMs >= 0 && tiles.size == 1 && singleDecoderSceneActive &&
+            !castingActive && !castBusy && !castPlaybackHandedOff && !archiveCompositionStarting &&
+            !externalDisplayActive && !externalDisplayRequested && compositionHandoffOwner == null &&
+            cameraPublication == null && !playbackWork.retryPending && planA22SelectionSettled &&
+            !isLive && !inPip && !replayClipRunning && !replayClipRequested &&
+            owner.installedArchiveAtlas?.let(::selectionMatchesInstalledAtlas) == true &&
+            owner.canRewindInstalled(targetMs)
+        if ((!expensive||cachedLocalSeek||quickRewind) && playbackWork.pendingSeek.targetMs == null) {
             seekToNow(targetMs)
             return
         }
@@ -14865,6 +14906,7 @@ class AppState(
         sheet.removing.addAll(removed.map{it.channel})
         sheet.selected.addAll(channels.filter{it !in current})
         picker=sheet
+        prioritizeCameraEdit(contentId)
         try {
             if(warm)warmPickedMetadata(sheet,allowDiagnosticWarm=true)
             if(dwellMs>0)kotlinx.coroutines.delay(dwellMs)
@@ -14955,7 +14997,7 @@ class AppState(
         if (owner.archiveVideoGraph == null) return !singleDecoderSceneActive && observedActiveVideoDecoders == 1
         val installed = installedAtlasFor(owner) ?: return false
         val survivor = tiles.singleOrNull() ?: return false
-        return observedActiveVideoDecoders == 1 && installed.encodedSlots == 1 &&
+        return !owner.singleVideoRetirementFailed && observedActiveVideoDecoders == 1 && installed.encodedSlots == 1 &&
             installed.sourceLabels.singleOrNull() == survivor.feed.sourceStream.profileLabel &&
             owner.archiveSceneSession?.sourceLabels == installed.sourceLabels
     }

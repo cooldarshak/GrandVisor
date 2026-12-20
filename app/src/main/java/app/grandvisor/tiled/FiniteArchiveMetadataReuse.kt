@@ -97,6 +97,15 @@ internal class FiniteArchiveMetadataReuse(
         internal fun consumedInitialization() { consumedInit.incrementAndGet() }
         internal fun consumedFragment() { consumedMedia.incrementAndGet() }
         internal fun preparedFragment() { prepared.incrementAndGet() }
+        // Unlike the cumulative store counter this excludes entries lost
+        // to pressure, expiry or network change before Apply.
+        fun residentFragments(network: Any): Int = synchronized(owner) {
+            if (!isCurrent() || !owner.mediaAllowed) return 0
+            val now = owner.nowMs()
+            owner.fragments.values.count {
+                it.warmReceipt === this && it.networkScope == network && it.expires > now
+            }
+        }
         fun consumedPlaylists(): Int = consumed.get()
         fun consumedInitializations():Int = consumedInit.get()
         fun consumedFragments():Int = consumedMedia.get()
@@ -376,20 +385,30 @@ internal class FiniteArchiveMetadataReuse(
     private var promotedCount=0L
     private var deferredGroups=0L
     private var flights = ArchiveFragmentFlights()
-    private var mediaEpoch=0L
-    private var mediaAllowed=true
+    @Volatile private var mediaEpoch=0L
+    @Volatile private var mediaAllowed=true
     private fun accountFragments(){
         memoryLedger.record(this,
             app.grandvisor.MediaMemoryAccounting.Kind.CLEAR_SOURCE,fragmentBytes)
     }
     private var lastDemandBudget=0L
     private var capacityMissMs: Long? = null
+    // Media3 may already hold 40 s of samples. Its download cursor is not
+    // the camera or rewind cursor. Use only a recent player clock.
+    private data class PlaybackCursor(val positionUs:Long,val observedAt:Long,val generation:Long,val media:Long)
+    @Volatile private var playbackCursor: PlaybackCursor? = null
+    private var distantReclaimed = 0L
+    private fun cursor(now: Long): Long? = playbackCursor?.takeIf {
+        it.generation == generation && it.media == mediaEpoch && it.positionUs >= 0 && now-it.observedAt in 0L..2_000L
+    }?.positionUs
     private var undoHits = 0L
     private var playedReclaimed = 0L
     private var fullDeferrals = 0L
     private fun clearFragmentsLocked(){
         lastDemandBudget=0L
         capacityMissMs=null
+        playbackCursor=null
+        distantReclaimed=0
         undoHits=0L
         playedReclaimed=0L
         fullDeferrals=0L
@@ -475,6 +494,13 @@ internal class FiniteArchiveMetadataReuse(
         fun retainedBytes() = synchronized(owner) {
             if (epoch==owner.generation && owner.mediaAllowed) owner.fragmentBytes else 0L
         }
+        fun playbackPosition(positionUs: Long) {
+            // The UI clock must not wait for a large media copy or eviction.
+            val media = owner.mediaEpoch
+            if (epoch == owner.generation && owner.mediaAllowed && owner.replaySnapshots)
+                owner.playbackCursor = PlaybackCursor(positionUs,owner.nowMs(),epoch,media)
+        }
+
         fun recentlyFull():Boolean = synchronized(owner) {
             epoch == owner.generation && owner.mediaAllowed &&
                 owner.capacityMissMs?.let { owner.nowMs()-it in 0L..8_000L } == true
@@ -549,22 +575,28 @@ internal class FiniteArchiveMetadataReuse(
             with(owner) {
                 "cacheEpoch=$mediaEpoch residentBytes=$fragmentBytes peakBytes=$peakBytes residentEntries=${fragments.size} " +
                     "promotedBytes=$promotedBytes promotions=$promotedCount deferredGroups=$deferredGroups " +
-                    "undoHits=$undoHits reclaimedPlayedBytes=$playedReclaimed fullDeferrals=$fullDeferrals"
+                    "undoHits=$undoHits reclaimedPlayedBytes=$playedReclaimed fullDeferrals=$fullDeferrals " +
+                    "distantReclaimedBytes=$distantReclaimed"
             }
         }
         // Skip known duplicates and oversized ranges before issuing a picker
         // request. Unknown lengths still undergo exact admission on publication.
-        fun canPreparePicker(key:FragmentKey,limit:Long):Boolean = synchronized(owner) {
+        fun canPreparePicker(key:FragmentKey,limit:Long,network:Any?=null):Boolean = synchronized(owner) {
             with(owner) {
                 if(epoch!=generation || !mediaAllowed || warmReceipt==null)return false
                 prune()
                 val cap=maxOf(lastDemandBudget,limit).coerceAtMost(MAX_FRAGMENT_BYTES)
                 val prior=fragments.entries.firstOrNull { it.key==key }?.value
                 val estimate=key.length.coerceAtLeast(1L)
-                val reclaimable=fragments.values.filter { it.optional && it.warmReceipt==null && it.undoUntil<=nowMs() }
+                val now=nowMs()
+                val reclaimable=fragments.entries.filter { (old,entry) ->
+                    entry.warmReceipt==null && entry.undoUntil<=now &&
+                        (network==null || entry.networkScope==network) &&
+                        (entry.optional || pickerVictim(old,entry,key,network,now))
+                }
                 val fits=(prior==null || prior.warmReceipt!=null) &&
                     (prior!=null || fragments.size-reclaimable.size<entryLimit(cap)) && estimate<=limit &&
-                    fragmentBytes-(prior?.bytes?.size?:0)-reclaimable.sumOf { it.bytes.size.toLong() }+estimate<=cap
+                    fragmentBytes-(prior?.bytes?.size?:0)-reclaimable.sumOf { it.value.bytes.size.toLong() }+estimate<=cap
                 if(!fits) deferredGroups++
                 fits
             }
@@ -836,15 +868,38 @@ internal class FiniteArchiveMetadataReuse(
         }
     }
 
+    // Picker data can displace a duplicate of distant buffered media,
+    // never a live reservation, another network, or current/rewind inputs.
+    private fun pickerVictim(old:FragmentKey, entry:FragmentEntry, target:FragmentKey, network:Any?, now:Long):Boolean {
+        val at=cursor(now) ?: return false
+        return network!=null && entry.networkScope==network && old.discontinuity==target.discontinuity &&
+            old.durationUs>0 && old.startUs>target.startUs &&
+            (old.startUs-at)/old.durationUs>=2L
+    }
+
     // Drop the undo preference before exceeding a hard byte or entry cap.
     private fun evictDemand(room:Long, slots:Int, keep:FragmentKey) {
         val now=nowMs()
-        for (pass in 0..2) {
+        val at=cursor(now)
+        // First discard inputs behind a ten second rewind. Then recycle
+        // duplicate, already downloaded future segments before near samples.
+        // If even the near set cannot fit, enforce the original hard limits.
+        for (pass in (if (at!=null) -3 else 0)..2) {
             if (fragmentBytes<=room && fragments.size<slots) return
             val it=fragments.entries.iterator()
             while ((fragmentBytes>room || fragments.size>=slots) && it.hasNext()) {
                 val (key,entry)=it.next()
-                if (pass<2 && key==keep || pass==0 && entry.undoUntil>now) continue
+                if ((pass<2 && key==keep) || (pass<=0 && entry.undoUntil>now)) continue
+                if (pass<0) {
+                    if (entry.warmReceipt!=null || at==null || key.durationUs<=0) continue
+                    val delta=key.startUs-at
+                    when (pass) {
+                        -3 -> if (delta > -10_000_000L-key.durationUs) continue
+                        -2 -> if (delta/key.durationUs < 2L) continue
+                        -1 -> if (delta > -key.durationUs) continue
+                    }
+                    if (pass==-2) distantReclaimed+=entry.bytes.size else playedReclaimed+=entry.bytes.size
+                }
                 fragmentBytes-=entry.bytes.size
                 entry.bytes.fill(0)
                 it.remove()
@@ -871,8 +926,10 @@ internal class FiniteArchiveMetadataReuse(
             val prior=fragments[key]
             if(prior!=null && (optional || prior.warmReceipt==null))return reject("DUPLICATE")
             if (warmReceipt != null && (fragmentBytes+bytes.size>cap || fragments.size>=slots)) {
-                val victims=fragments.entries.filter { (_,entry) ->
-                    entry.optional && entry.undoUntil<=nowMs() && entry.warmReceipt==null && entry.networkScope==networkScope
+                val now=nowMs()
+                val victims=fragments.entries.filter { (old,entry) ->
+                    entry.undoUntil<=now && entry.warmReceipt==null && entry.networkScope==networkScope &&
+                        (entry.optional || pickerVictim(old,entry,key,networkScope,now))
                 }.sortedByDescending { it.key.startUs }.map { it.key to it.value.bytes.size }
                 val needed=fragmentBytes-(prior?.bytes?.size?:0)+bytes.size-cap
                 if (victims.sumOf { it.second.toLong() } >= needed &&
@@ -881,6 +938,7 @@ internal class FiniteArchiveMetadataReuse(
                         if (fragmentBytes-(prior?.bytes?.size?:0)+bytes.size<=cap &&
                             (prior!=null || fragments.size<slots)) break
                         val victim=fragments.remove(old) ?: continue
+                        if (!victim.optional) distantReclaimed+=victim.bytes.size
                         fragmentBytes-=victim.bytes.size
                         victim.bytes.fill(0)
                     }
@@ -938,7 +996,11 @@ internal class FiniteArchiveMetadataReuse(
         fragments.remove(key)?.let{fragmentBytes-=it.bytes.size;it.bytes.fill(0)}
         evictOptional(cap-bytes.size,slots,key)
         evictDemand(cap-bytes.size,slots,key)
-        fragments[key]=FragmentEntry(bytes.copyOf(),nowMs()+ttl.coerceAtMost(if(warmReceipt==null)MAX_TTL else 4_000L),warmReceipt,networkScope,optional)
+        fragments[key]=FragmentEntry(bytes.copyOf(),nowMs()+ttl.coerceAtMost(when {
+            warmReceipt != null -> 4_000L
+            replaySnapshots && networkScope != null -> PLAYBACK_WINDOW_MS
+            else -> MAX_TTL
+        }),warmReceipt,networkScope,optional)
         warmReceipt?.preparedFragment()
         fragmentBytes+=bytes.size
         peakBytes=maxOf(peakBytes,fragmentBytes)
@@ -1067,6 +1129,9 @@ internal class FiniteArchiveMetadataReuse(
     companion object {
         private const val MAX_PLAYLIST_WEIGHT=12_000
         const val MAX_TTL=30_000L
+        // A programme can buffer almost 50 s ahead of the user's clock.
+        // Include one 10 s rewind. Byte, slot and network scope limits apply.
+        const val PLAYBACK_WINDOW_MS=60_000L
         const val BASE_FRAGMENT_BYTES=16L*1024*1024
         const val MAX_FRAGMENT_BYTES=4*BASE_FRAGMENT_BYTES
         fun entryLimit(cap:Long) = when {

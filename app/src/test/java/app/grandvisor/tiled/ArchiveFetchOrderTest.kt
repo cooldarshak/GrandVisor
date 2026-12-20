@@ -3,6 +3,22 @@ package app.grandvisor.tiled
 import org.junit.Assert.*
 import org.junit.Test
 class ArchiveFetchOrderTest{
+    @Test fun rapidSupersessionReturnsMetadataLanesAfterOldReadsDrain() = kotlinx.coroutines.runBlocking<Unit> {
+        val started = mutableListOf<Int>()
+        val barrier = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val ordered = kotlinx.coroutines.withTimeout(2000L) {
+            mapArchiveFeedsBounded((0..5).toList(),1,setOf(4,5),refreshLimit={ 4 }) { index ->
+                started += index
+                if (started.size == 5) barrier.complete(Unit)
+                if (index != 4) barrier.await()
+                index
+            }
+        }
+        assertEquals(listOf(4,5), started.take(2))
+        assertEquals((0..5).toList(),ordered)
+        assertEquals(6,started.size)
+    }
+
     @Test fun group206DispatchesTheFifthCameraBeforeItsRecordedCancellation() {
         // Build 22, microseconds after Apply. Replay the observed worker
         // occupancy, without assuming the cancelled request would succeed.

@@ -125,6 +125,10 @@ internal fun tclCodedSizeChanged(oldFormat: Format, newFormat: Format): Boolean 
 
 /** The usual video renderer, showing only the frames [FrameThinner] keeps. */
 @OptIn(UnstableApi::class)
+internal class ArchiveRendererState(val current: () -> app.grandvisor.tiled.HevcArchiveVodSession?) {
+    @Volatile var terminal = false
+}
+
 private class ThinningVideoRenderer(
     context: Context,
     selector: MediaCodecSelector,
@@ -133,12 +137,36 @@ private class ThinningVideoRenderer(
     handler: Handler?,
     listener: VideoRendererEventListener?,
     private val outputCadence: AdaptivePlaybackCadenceObserver,
+    private val archive: ArchiveRendererState?,
 ) : MediaCodecVideoRenderer(
     context, ComposedCodecBufferFactory(DefaultMediaCodecAdapterFactory(context), outputCadence),
     selector, joiningMs, fallback, handler, listener,
     DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
 ) {
     private val thinner = FrameThinner()
+
+    override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
+        val graph = archive?.current?.invoke()
+        super.render(positionUs, elapsedRealtimeUs)
+        // BaseRenderer includes the stream offset in its high-water mark.
+        // This is a veto only. ChunkSampleStream still owns the discard.
+        if (graph != null && graph === archive.current()) {
+            val read = readingPositionUs
+            val offset = streamOffsetUs
+            graph.rendererReadUs = if (read == Long.MIN_VALUE || read < offset ||
+                offset == androidx.media3.common.C.TIME_UNSET) -1L else read - offset
+        }
+    }
+
+    override fun onDisabled() {
+        try {
+            // A terminal archive has no next stream. Release on the renderer
+            // thread before the default disable path can flush a dying codec.
+            if (archive?.terminal == true && codec != null) releaseCodec()
+        } finally {
+            super.onDisabled()
+        }
+    }
 
     private val isTv = (context.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager)
         ?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
@@ -227,6 +255,7 @@ private class ThinningVideoRenderer(
         sampleStreamIsResetToKeyFrame: Boolean) {
         // Media3 1.11.1 tracks keyframe-reset seeks to avoid briefly showing
         // stale frames. Forward the new flag before resetting local thinning.
+        archive?.current?.invoke()?.rendererReadUs = -1L
         super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame)
         thinner.reset()
     }
@@ -253,6 +282,7 @@ internal class ThinningRenderersFactory(
     context: Context,
     private val outputCadence: AdaptivePlaybackCadenceObserver = AdaptivePlaybackCadenceObserver(context),
     private val programmeTrace: ProgrammeSinkTrace? = null,
+    private val archive: ArchiveRendererState? = null,
 ) : DefaultRenderersFactory(context) {
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
         enableAudioOutputPlaybackParameters: Boolean): androidx.media3.exoplayer.audio.AudioSink? {
@@ -271,6 +301,6 @@ internal class ThinningRenderersFactory(
         out: ArrayList<Renderer>,
     ) {
         out.add(ThinningVideoRenderer(context, mediaCodecSelector, allowedVideoJoiningTimeMs,
-            enableDecoderFallback, eventHandler, eventListener, outputCadence))
+            enableDecoderFallback, eventHandler, eventListener, outputCadence, archive))
     }
 }

@@ -35,8 +35,29 @@ internal suspend fun <T, R> mapArchiveFeedsBounded(
     items: List<T>,
     concurrency: Int = 4,
     priority: Set<Int> = emptySet(),
+    refreshLimit: (() -> Int)? = null,
     block: suspend (T) -> R,
 ): List<R> = coroutineScope {
+    // In a rapid edit, reads from the cancelled selection can still occupy
+    // every lane at admission. Recheck after the first camera, then only
+    // while serial. No barrier between requests in an already parallel wave.
+    if (refreshLimit != null && concurrency == 1 && items.size > 1) {
+        val order = items.indices.sortedBy { it !in priority }
+        val results = mutableListOf<Pair<Int,R>>()
+        var lanes = 1
+        while (lanes == 1 && results.size < items.size) {
+            coroutineContext.ensureActive()
+            val index = order[results.size]
+            results += index to block(items[index])
+            lanes = refreshLimit().coerceIn(1,4)
+        }
+        if (results.size < items.size) {
+            results += mapArchiveFeedsBounded(order.drop(results.size), lanes) { index ->
+                index to block(items[index])
+            }
+        }
+        return@coroutineScope results.sortedBy { it.first }.map { it.second }
+    }
     if (priority.isNotEmpty()) {
         // Assign work when a worker actually starts. Launch order alone is
         // insufficient on Dispatchers.IO. Restore source order for the atlas.
@@ -227,7 +248,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             return@withContext stored
         val network = metadataScope() ?: return@withContext stored
         val prepared = try {
-            kotlinx.coroutines.withTimeoutOrNull(800L) {
+            kotlinx.coroutines.withTimeoutOrNull(if (height >= 1080) 1_600L else 1_200L) {
                 PickerReadCancellation.read {
                     admitted() && warmPickerFragment(playlist, next, init, network, height) {
                         admitted() && metadataScope() == network
@@ -248,7 +269,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val key = FiniteArchiveMetadataReuse.FragmentKey(uri.toString(),segment.byteRangeOffset,segment.byteRangeLength,
             ClearCompositionCertificates.digest(init.bytes),segment.relativeStartTimeUs,segment.durationUs,
             playlist.discontinuitySequence+segment.relativeDiscontinuitySequence)
-        if (!reuse.canPreparePicker(key,limit.toLong())) return false
+        if (!reuse.canPreparePicker(key,limit.toLong(),network)) return false
         reuse.beginPicker(key,network)
         try {
             val response = reader.read(uri,limit,segment.byteRangeOffset,segment.byteRangeLength,
@@ -326,16 +347,16 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val competing = app.grandvisor.MediaOriginRecovery.programmeReads.get() +
                 app.grandvisor.MediaOriginRecovery.preparationReads.get()
             val workerLimit=ArchiveNetworkParallelism.measured(productionContext,feeds.size)
-            val startupWorkers=ArchiveCameraChange.metadataWorkers(workerLimit,programmeReserveMs,competing)
+            val startupWorkers=ArchiveCameraChange.editingWorkers(workerLimit,programmeReserveMs,competing,feeds.size)
             // A busy master read is not a reservation for every following
             // stage. Resample only between joined waves. Keep shadow trials
             // on their exact recorded capacity.
             fun mediaWorkers():Int {
                 if (metadataSchedulerShadow!=null || programmeReserveMs<0) return startupWorkers
                 val remaining=(programmeReserveMs-(android.os.SystemClock.elapsedRealtime()-prepareStartedMs)).coerceAtLeast(0L)
-                return ArchiveCameraChange.metadataWorkers(workerLimit,remaining,
+                return ArchiveCameraChange.editingWorkers(workerLimit,remaining,
                     app.grandvisor.MediaOriginRecovery.programmeReads.get() +
-                        app.grandvisor.MediaOriginRecovery.preparationReads.get())
+                        app.grandvisor.MediaOriginRecovery.preparationReads.get(), feeds.size)
             }
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                 "CAMERA_METADATA_PLAN feeds=${feeds.size} workers=$startupWorkers reserveMs=$programmeReserveMs heat=$initialThermalStatus active=$competing")
@@ -355,7 +376,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             // initialization during its master wave, even in a uniform grid.
             // Only the unchanged common selection may consume that work.
             val overlapped = java.util.concurrent.ConcurrentHashMap<String,LoadedVod>()
-            val ladders = mapArchiveFeedsBounded(feeds, concurrency = startupWorkers, priority = incoming) { feed ->
+            val ladders = mapArchiveFeedsBounded(feeds, concurrency = startupWorkers, priority = incoming,
+                refreshLimit = if (programmeReserveMs >= 4_000 && metadataSchedulerShadow == null) ::mediaWorkers else null) { feed ->
                 runInterruptible {
                     val requested = exactHeights[feed.label]
                     val ladder = authorizedOffers(feed).let { offers ->

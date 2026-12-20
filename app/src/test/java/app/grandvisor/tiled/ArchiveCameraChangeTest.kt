@@ -8,6 +8,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+    @Test fun build25SkipsOnlyUnreachableColdParentsAndKeepsCachedCuts() = runBlocking<Unit> {
+        for (id in listOf(222,275)) for (cached in listOf(false,true)) {
+            val loaded = mutableListOf<Int>()
+            val target = group(id)
+            val position = target.startUs / 1000 - 1200
+            val output = ArchiveCameraChange.prepare(
+                next = { minimum -> group(maxOf(id,minimum)) },
+                speed = 1f, current = {}, positionMs = { position },
+                startupMediaPreparation = true, laterCutQueued = { true },
+                predictedMiss = { ArchiveCameraChange.forecastMs(4,3,4,1500) > 850 },
+                inputsReady = { cached },
+                load = { loaded += it.group; true }
+            ) { _,_,_ -> }
+            assertEquals(listOf(if (cached) id else id+1), loaded)
+            assertEquals(loaded.single(),output?.group)
+        }
+    }
+
     @Test fun longQueueKeepsGroup438FirstInternalIdrEvenWithFiftySecondsBuffered() {
         val first=2522880000L
         val queue=List(27) { index -> first+index*1920000L }

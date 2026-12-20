@@ -118,7 +118,7 @@ def runtime_evidence(path):
                         "CAMERA_PROJECTION_DECLINED ", "CAMERA_HOST_RETAINED ", "CAMERA_SEEK_REUSE ",
                         "CAMERA_LOCAL_INDEX ", "ARCHIVE_VOD_FETCH_DETAIL ", "CAMERA_METADATA_PLAN ", "A2_MEDIA_REQUEST ",
                         "CAMERA_WINDOW ", "CAMERA_FEEDBACK ", "sending message to a Handler on a dead thread",
-                        "CAMERA_STORE_DECLINED ", "CAMERA_SOURCE_STORE ", "VIEWER_FIRST_COMMIT ",
+                        "CAMERA_STORE_DECLINED ", "CAMERA_SOURCE_STORE ", "VIEWER_FIRST_COMMIT ", "MAIN_THREAD_STALL ",
                         "SINGLE_DECODER_SCENE ", "PitwallFrames: role=player ", "CAMERA_GOP_INDEX ",
                         "CAMERA_SOURCE_CUT_REJECT ", "SCENE_CODEC_RELEASE ", "phase=REBUFFER ")):
                         part[line] += 1
@@ -139,6 +139,10 @@ def runtime_evidence(path):
                 transfer_ms.setdefault(lane,[]).append(float(fields["ms"]))
             else:
                 counts[lane+"_unverified"]+=1
+        elif "MAIN_THREAD_STALL " in line:
+            counts["uiSampledStalls"] += 1
+            if fields.get("pendingMs","").isdecimal():
+                transfer_ms.setdefault("mainHeartbeatDelayMs",[]).append(int(fields["pendingMs"]))
         elif "PICKER_WARM " in line:
             counts["picker_"+fields.get("result","unknown")] += 1
             if fields.get("result")=="FOREGROUND_LOOKUP":
@@ -213,7 +217,7 @@ def runtime_evidence(path):
             counts["joinedReads"] += int(fields.get("sourceJoinedReads", "0"))
             # Cumulative within an owner. Never sum recurring snapshots.
             for name in ("residentBytes","promotedBytes","peakBytes","promotions","deferredGroups",
-                         "undoHits","reclaimedPlayedBytes","fullDeferrals"):
+                         "undoHits","reclaimedPlayedBytes","distantReclaimedBytes","fullDeferrals"):
                 if name in fields:
                     counts["max_"+name] = max(counts["max_"+name], int(fields[name]))
         elif "CAMERA_STORE_DECLINED " in line:
@@ -544,6 +548,21 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     print("Rows with client read instrumentation", len(timing), "dropped events",
           sum(t.get("dropped", 0) for t in timing))
     reads = [item for t in timing for item in t["reads"]]
+    forecasts = [v for t in timing for v in t.get("forecasts", [])]
+    if forecasts:
+        print("Attempted parent forecasts", len(forecasts), "prefer next parent",
+              sum(v.get("preferNextParent") is True for v in forecasts),
+              "ready lanes before load", stats(v.get("readyLanes") for v in forecasts))
+        print("Cut misses", dict(Counter(v["reason"] for t in timing for v in t.get("missedCuts", []))))
+    moved = [v for t in timing for v in t.get("abandonedParents", [])]
+    if moved:
+        print("Parent attempts abandoned", dict(Counter(v["reason"] for v in moved)),
+              "completed network bytes", sum(v.get("completedNetworkBytes", 0) for v in moved))
+    failed = [v for v in reads if v.get("completed") is False]
+    print("Discarded response body bytes on failed reads",
+          sum(v["discardedBodyBytes"] for v in failed if "discardedBodyBytes" in v),
+          "unmeasured reads", sum("discardedBodyBytes" not in v for v in failed))
+    print("Single video retirement ms", stats(r.get("handlerToSingleVideoRetirementMs") for r in rows))
     for role in sorted({item["role"] for item in reads}):
         lane = [v for v in reads if v["role"] == role]
         print(role, "reads", len(lane), "failed", sum(not v["completed"] for v in lane),

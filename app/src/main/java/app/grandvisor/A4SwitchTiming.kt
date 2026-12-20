@@ -11,6 +11,28 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     private val groups = ArrayList<JSONObject>()
     private val arms = ArrayList<JSONObject>()
     private var dropped = 0
+    private val estimates = ArrayList<JSONObject>()
+    private val missed = ArrayList<JSONObject>()
+    private val moved = ArrayList<JSONObject>()
+
+    @Synchronized fun abandoned(group:Int, outcome:String) {
+        // Completed groups can still be reused on a later edit. Count their
+        // network cost separately from bytes discarded by a failed read.
+        val bytes = reads.asSequence().filter { it.optInt("group",-1)==group && it.optString("role")=="VIDEO" &&
+            it.optBoolean("completed") && !it.has("source") }.sumOf { it.optLong("bytes",0L) }
+        add(moved,4,JSONObject().put("group",group).put("reason",outcome).put("completedNetworkBytes",bytes))
+    }
+
+    fun forecast(group:Int, hits:Int?, feeds:Int, workers:Int, estimate:Long, available:Long, skip:Boolean) {
+        add(estimates,4,JSONObject().put("group",group).put("atMs",elapsedMs())
+            .put("readyLanes",hits ?: JSONObject.NULL).put("feeds",feeds).put("workers",workers)
+            .put("forecastMs",estimate).put("usableMs",available).put("preferNextParent",skip))
+    }
+
+    fun miss(cutUs:Long, readUs:Long, reason:String) {
+        add(missed,4,JSONObject().put("cutUs",cutUs).put("atMs",elapsedMs())
+            .put("rendererReadUs",readUs.takeIf { it >= 0 } ?: JSONObject.NULL).put("reason",reason))
+    }
     private val projectionDeclines = ArrayList<JSONObject>()
     fun projectionDeclined(reason:String) = add(projectionDeclines,8,
         JSONObject().put("reason",reason).put("atMs",elapsedMs()))
@@ -35,12 +57,13 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
             .put("incomingCount",incoming.size).put("incomingAlreadyInstalled",incoming.count { it in installed })
     }
 
-    @Synchronized fun queueAtIntent(positionMs: Long, speed: Float, startsUs: List<Long>, advancing: Boolean) {
+    @Synchronized fun queueAtIntent(positionMs: Long, speed: Float, startsUs: List<Long>, advancing: Boolean, readUs:Long = -1L) {
         if (positionMs < 0 || !speed.isFinite() || speed <= 0f) return
         val intent = atIntent ?: return
         val lead = app.grandvisor.tiled.ArchiveCameraChange.queueLeadUs(speed)
         val first = startsUs.filter { (it - lead)/1000.0 > positionMs }.minOrNull()
         intent.put("playbackSpeed",speed.toDouble()).put("positionMs",positionMs).put("advancing",advancing)
+            .put("rendererReadUs",readUs.takeIf { it >= 0 } ?: JSONObject.NULL)
             .put("firstQueuedInternalStartUs",first ?: JSONObject.NULL)
             .put("firstQueuedInternalWaitMs",if (first!=null && advancing) (first/1000.0-positionMs)/speed else JSONObject.NULL)
     }
@@ -55,12 +78,15 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     inner class Read(private val role: Role, private val group: Int? = null, private val lane: Int? = null,
                      private val queueMs: Long? = null) {
         private val begin = elapsedMs()
+        private var received = 0L
+        fun received(count:Int) { if (count > 0) received += count }
         fun finish(bytes: Int?, requestId: Long = 0, admitted: Long = -1, invoked: Long = -1,
                    opened: Long = -1, firstBody: Long = -1, closeStarted: Long = -1, headerWaitNs: Long? = null) {
             val end = elapsedMs()
             val item = JSONObject().put("role", role.name).put("group",group).put("lane",lane)
                 .put("workerQueueMs",queueMs).put("beginMs",begin).put("endMs",end)
                 .put("completed",bytes != null).put("bytes",bytes ?: JSONObject.NULL)
+                .put("discardedBodyBytes",if (bytes == null) received else 0L)
             if (requestId > 0) {
                 item.put("requestId",requestId)
                 if (headerWaitNs != null && headerWaitNs >= 0)
@@ -96,9 +122,10 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
             .put("pieceCount",starts.size).put("pieceStartsUs",JSONArray(starts.take(16))))
     }
 
-    fun armed(group: Int, cutUs: Long, internal: Boolean, positionMs: Long, speed: Float, queued: List<Long>, pinnedIdr:Boolean=false) {
+    fun armed(group: Int, cutUs: Long, internal: Boolean, positionMs: Long, speed: Float, queued: List<Long>, pinnedIdr:Boolean=false, readUs:Long = -1L) {
         val item = JSONObject().put("group",group).put("cutUs",cutUs).put("internal",internal)
             .put("atMs",elapsedMs()).put("positionMs",positionMs)
+            .put("rendererReadUs",readUs.takeIf { it >= 0 } ?: JSONObject.NULL)
             .put("queuedCutCount",queued.size)
             .put("queuedCutsUs",JSONArray(queued.asSequence().filter { it/1000.0>positionMs }.take(24).toList()))
         if (speed.isFinite() && speed > 0 && positionMs >= 0) {
@@ -120,6 +147,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
 
     @Synchronized fun snapshot() = JSONObject()
         .put("scope","FROM_INTENT_MS_PARALLEL_READS_CLIENT_OBSERVED")
+        .put("abandonedParents",JSONArray(moved)).put("forecasts",JSONArray(estimates)).put("missedCuts",JSONArray(missed))
         .put("projectionDeclines",JSONArray(projectionDeclines))
         .put("pickerPromoted",promotedWarm).put("pickerFragmentsStoredBeforeApply",preparedFragments)
         .put("pickerFragmentBeforeApply",preparedBeforeApply).put("atIntent",atIntent).put("retention",retention)

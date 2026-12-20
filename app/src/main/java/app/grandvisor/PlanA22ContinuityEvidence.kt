@@ -105,6 +105,12 @@ internal fun planA25AudioContinuity(before:JSONObject?,after:JSONObject?,sameOwn
         a.optLong("pcmGapsOver20ms",-1)>=0 && b.optLong("pcmGapsOver20ms",-1)>=a.optLong("pcmGapsOver20ms")) {
         val gaps=b.getLong("pcmGapsOver20ms")-a.getLong("pcmGapsOver20ms")
         result.put("pcmGapsOver20ms",gaps)
+            .put("pcmEdgesObserved", b.getLong("pcmEdges")-a.getLong("pcmEdges"))
+        for (key in listOf("acceptedBytes","positionUs","flushes","pauses","discontinuities","regressions")) {
+            val first = a.optLong(key,-1)
+            val last = b.optLong(key,-1)
+            if (first >= 0 && last >= 0) result.put(key+"Delta", last-first)
+        }
         if (gaps>0) result.put("lastPcmGapUs",b.optLong("lastPcmGapUs"))
     }
     return result.put("result",when {

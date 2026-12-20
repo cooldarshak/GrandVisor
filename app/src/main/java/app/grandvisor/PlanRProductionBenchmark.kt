@@ -2709,6 +2709,14 @@ internal object PlanRProductionBenchmark {
                         // Trace collection can wait four seconds after retirement.
                         // Retain the first confirmed observation, never the end of logging.
                         val elapsed=((firstSingleNs ?: System.nanoTime())-row.getLong("handlerNs"))/1e6
+                        val finalOwner = app.benchmarkPlaybackOwner
+                        val intentNs = row.getLong("handlerNs")
+                        val retirementNs = finalOwner?.singleVideoRetirementNs?.takeIf {
+                            single && it > 0 && it in intentNs..System.nanoTime()
+                        }
+                        row.put("handlerToSingleVideoRetirementMs", retirementNs?.let { (it-intentNs)/1e6 } ?: JSONObject.NULL)
+                            .put("videoRetirementFailed",finalOwner?.singleVideoRetirementFailed ?: JSONObject.NULL)
+                            .put("singleDecoderCount",finalOwner?.activeVideoDecoderCount ?: JSONObject.NULL)
                         row.put("retirementCheck",if(index==steps.lastIndex || tileRemoval && step.dwellMs==0L)
                             "SETTLE" else "INTERMEDIATE")
                             .put("singleSourceObserved",single)

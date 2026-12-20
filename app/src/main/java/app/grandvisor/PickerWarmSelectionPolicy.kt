@@ -6,8 +6,10 @@ internal object PickerWarmSelectionPolicy {
     // Forecast only the speculative read. A moving 1x picker normally
     // spends at least one metadata round trip before video can be read.
     // Never move the actual splice clock or add any delay to Apply.
-    fun forecastMs(positionMs:Long,speed:Float,moving:Boolean):Long =
-        if (moving && speed==1f && positionMs in 0..Long.MAX_VALUE-600L) positionMs+600L else positionMs
+    fun forecastMs(positionMs:Long,speed:Float,moving:Boolean,recentReadMs:Long=0L):Long {
+        val lead = recentReadMs.coerceIn(600L,1_600L)
+        return if (moving && speed==1f && positionMs in 0..Long.MAX_VALUE-lead) positionMs+lead else positionMs
+    }
 
     // Observed full-HD VOD groups reached 4,429,962 bytes. Keep smaller
     // selections at the old bound and reserve space for both copies.

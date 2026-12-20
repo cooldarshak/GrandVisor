@@ -862,8 +862,12 @@ internal fun HomeScreen(app: AppState, focusHeaderOnEntry: () -> Boolean) {
         if (!homeVisible) return@LaunchedEffect
         // A LaunchedEffect owns the actual image requests, not just enqueue calls.
         // On viewer entry/page changes, cancellation propagates to all prefetches.
-        coroutineScope {
-            carouselPrefetchIndices(pager.settledPage, picks.size).forEach { index ->
+        // Let the visible hero finish its first layout before starting
+        // optional neighbours. Request construction belongs off the UI thread.
+        androidx.compose.runtime.withFrameNanos { }
+        val settled = pager.settledPage
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            carouselPrefetchIndices(settled, picks.size).forEach { index ->
                 F1TvApi.picture(pickImage(picks[index]), 640, 360)?.let { image ->
                     launch {
                         context.imageLoader.execute(ImageRequest.Builder(context).data(image).size(640, 360).build())

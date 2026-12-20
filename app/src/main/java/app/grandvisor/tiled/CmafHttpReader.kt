@@ -25,7 +25,11 @@ internal class CmafHttpReader(private val factory: DataSource.Factory) {
     class Response internal constructor(val uri: Uri, val bytes: ByteArray, val coalescedCopyBytes: Long,
                    val metadataTtlMs: Long, private val charge: ReadCharge?, internal val metadataExpiresAtMs: Long,
                    val metadataFreshness: ArchiveResponseFreshness.Outcome,
-                   val snapshotUntilMs: Long = 0L) {
+                   val snapshotUntilMs: Long = 0L,
+                   // Separate local window for already inspected, unencrypted
+                   // end-listed source samples. Never used for a playlist,
+                   // authorization, init data, HTTP freshness or picker offer.
+                   val clearMediaUntilMs: Long = 0L) {
         internal fun closeCharge() { charge?.close() }
         internal fun transferCharge(owner: Any): Boolean {
             charge ?: return false
@@ -141,6 +145,7 @@ internal class CmafHttpReader(private val factory: DataSource.Factory) {
                 }catch(error:IllegalArgumentException){throw PermanentCaptureException("Invalid complete clear CMAF framing")}
             }
             fun observe(buffer:ByteArray,offset:Int,count:Int){
+                switchRead?.received(count)
                 try{framing?.accept(buffer,offset,count)}
                 catch(error:IllegalArgumentException){throw PermanentCaptureException("Invalid clear CMAF framing")}
             }
@@ -170,7 +175,8 @@ internal class CmafHttpReader(private val factory: DataSource.Factory) {
                 // may consume this local deadline. Never extend it on a cache hit.
                 val snapshot = if (outcome == ArchiveResponseFreshness.Outcome.MISSING_LIFETIME)
                     freshnessStart + 20_000L else 0L
-                return Response(finalUri ?: uri, bytes, copied, remaining, charge, expiry, outcome, snapshot)
+                return Response(finalUri ?: uri, bytes, copied, remaining, charge, expiry, outcome, snapshot,
+                    if (snapshot > 0L) freshnessStart + FiniteArchiveMetadataReuse.PLAYBACK_WINDOW_MS else 0L)
                     .also { returned = bytes }
             }
             if (size > limit) throw PermanentCaptureException("CMAF response exceeds its capture limit")

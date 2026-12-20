@@ -1,6 +1,6 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 device acceptance is pending.** Both candidate #24 runs reached the end. All 20 removals met the layout deadline. Only one of 16 additions met its deadline. The changes below address the nine follow-up items. Media3 owns playback, and the original thresholds still apply.
+**A4-01 device acceptance is pending.** Both #25 runs finished, with 22 of 40 actions within their limits. All 20 removals met the layout deadline. A single installed-camera reveal took 48 ms. Cold additions, rapid edits, retirement and both rewinds missed their targets. The ten changes below keep the original thresholds and Media3 playback architecture.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 
@@ -24,6 +24,36 @@ Ship the first focused change against real picker, per-tile, map and TV actions 
 For a cold single add, propose the same 1.5 s goal as a cold replacement. Classify **before** activation by exact authorized media availability, clock alignment, usable boundary and readiness. Always report all-action latency and the fraction prepared. A hit acquired during the action does not make it prepared. Report p50, p95, worst, failures, interruptions, rejected and superseded counts. Do not drop failures from the outcome denominator. Under 20 independent observations per class gives exploratory p95 only. Generate repeats automatically on controlled fixtures. Compare F1 TV only if measured on the same device, race, network, speed and equivalent action, with external observation. No parity claim based on appearance.
 
 ### A4-01 implementation and S22 Ultra regression · open
+
+#### Candidate #25 findings and follow-up
+
+Source `9e7997c`, runs `951284395` and `951374489`. These numbers describe the input to this change. New phone and TV measurements are required to establish any improvement. Run `python3 scripts/a401_switch_timing.py Benchmark.zip` against each candidate separately.
+
+| Evidence | Observed on #25 |
+|---|---|
+| Add to advancing layout | 16 additions, median 3,778 ms, worst 7,613 ms |
+| Remove to submitted layout | 20 removals, median 29 ms, worst 88 ms |
+| Fourth camera | 7,057 and 7,011 ms rounded. Groups 222 and 275 missed their windows |
+| Four to eight | 7,557 and 7,613 ms. Client reads occupied up to 6,193 ms |
+| Return to single | The four required settle observations took 1,295–3,179 ms. None of seven timed observations met 650 ms. Three intermediate observations were unresolved |
+| Rewind | Both reused the video graph. The actions still took 1,279 and 1,234 ms |
+| Queue and presentation | 19 of 23 arms had over 500 ms to the chosen timestamp. Median claim time was 10.6 ms. Display and audio output remain device measurements |
+| Lifecycle and UI | 218 detach and 22 cancel warnings clustered within 250 ms of shutdown. A late HLS DRM reference release reached a stopped looper. Two window frames exceeded 700 ms before replay |
+
+| Work | Implementation and evidence to inspect |
+|---|---|
+| 1. Pick a reachable group | Count missing inputs and available workers, include mixed network reads and compare forecast completion to the last usable queued cut. Skip at most one initial parent. Check `forecasts` and actual transfer times. |
+| 2. Keep reusable work | Scope initialization and manifest proofs to one immutable graph. Retain validated finite clear input bytes across a moved cut, verify the new group and preserve the exact clock, authority and network checks. Separate abandoned parent cost from discarded partial bytes. |
+| 3. Picker preparation | Reserve room by reclaiming distant duplicates on the same network. Use recent reads for picker positioning and bounded background transfer time. Count resident receipt fragments at Apply, then report which were used. |
+| 4. Rapid edits | Opening the picker can yield unclaimed retirement. Keep the original ownership, authorization and expiry checks. Trigger early retirement on memory pressure. Distinguish a missing installed feed from an offer that changed. |
+| 5. Media3 queue | Record the renderer read position in stream time. A pinned 225 ms internal cut requires a known watermark and an unread margin. Reject a consumed target again at arm time. Media3 retains the final discard decision. |
+| 6. Wide selections | A healthy programme can use up to four measured lanes. When old requests force serial admission, recheck capacity after each serial camera and fan out once those reads drain. Preserve output order. |
+| 7. Rewind | Dispatch settled, eligible short rewinds immediately on the current single-source owner. Favor current and rewind groups over an advancing download head. The bounded in-memory window for inspected clear, finite media without an explicit server lifetime covers up to 50 s forward and 10 s back. Respect explicit expiry, no-store and existing memory caps. |
+| 8. Shutdown | Avoid a DRM pre-acquisition reference on clear programme tracks. Forward protected tracks to the existing manager. Release the codec on the renderer thread at terminal archive disable while retaining the consumer until player release. Compare warnings and late callbacks per shutdown. |
+| 9. UI | Move optional carousel preparation off the UI thread after layout, avoid repeat system-bar writes and sorting the calendar for the latest round. With diagnostics enabled collect a bounded stack sample per delayed heartbeat. |
+| 10. Measurement | Record cut vetoes, pre-load readiness, received bytes on cancelled reads, PCM and sink deltas, single-video publication and retirement, decoder count and the later observation separately. Missing observations stay unverified. CI requires the new regressions to execute. |
+
+Keep the F1 Live and onboard-only workload, rapid supersessions, failed actions and unresolved checks in the report. A decoded fixture validates pictures and timestamps. It cannot establish phone latency, eliminate vendor warnings, or prove acoustic continuity. An incoming camera can still wait for an independently decodable picture shared by both timelines.
 
 #### Candidate #24 investigation and implementation
 
