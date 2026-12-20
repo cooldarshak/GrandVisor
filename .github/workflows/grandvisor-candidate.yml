@@ -60,7 +60,7 @@ jobs:
             --tests '*ArchiveSeekPairTest' --tests '*BoundedArchiveFragmentCacheTest' --tests '*ArchiveBufferPolicyTest' \
             --tests '*SceneFenceDrainPolicyTest' --tests '*FeedPickerLayoutPolicyTest' --tests '*PlanA31PickerInputTest' \
             --tests '*ArchiveMetadataFlightsTest' --tests '*ArchiveSourceRetentionTest' --tests '*CodecOutputOwnershipTest' \
-            --tests '*ArchiveMeasuredLoadControlMedia3Test' --tests '*A401*Test' --tests '*RemoteFocusTest' --tests '*BrowseNavigationTest' \
+            --tests '*ArchiveMeasuredLoadControlMedia3Test' --tests '*A401*Test' --tests '*A4ResourceRunTest' --tests '*PlanA31RetirementTest' --tests '*SelectionTransitionCoordinatorTest' --tests '*BrowseLayoutPolicyTest' --tests '*RemoteFocusTest' --tests '*BrowseNavigationTest' \
             --tests '*TowerAccessibilitySummaryTest' --tests '*TowerSampleVisualTest' \
             --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' --tests '*ArchiveFetchOrderTest' \
             --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
@@ -76,6 +76,13 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "scalarSizingKeepsInvalidInputFallbackAndBreakpointCoverage",
+              "ptsHistorySurvivesSamplingButEndsAtSeek",
+              "countsPhysicalCopiesSeparatelyFromConsumptionAndMisses",
+              "directPressRequiresBufferedClearSingleReplay",
+              "terminalCleanupDoesNotIssueASecondReducerDecision",
+              "retirementRequiresTwoConsecutiveEmptySamplesInOneGeneration",
+              "resourceScreenRejectsMissingCountersAndKeepsEnergyIndependent",
               "dpadKeepsFocusOnTheDockWhileChangingTabs",
               "lateTvOverlayYieldsOnlyWhenBehindAndResumesAtNormalCadence",
               "televisionTransportTakesOneDownToFeedsAndLeftBackToPlay",
@@ -219,7 +226,7 @@ jobs:
           if required:
               raise SystemExit(f"Missing or skipped camera regressions {sorted(required)}")
           PYTEST
-          python3 -m unittest scripts.test_a401_switch_timing
+          PYTHONPATH=scripts python3 -m unittest scripts.test_a401_switch_timing scripts.test_a4_resources scripts.test_pitwall_queue_ownership
       - name: Build with the existing GrandVisor signing key
         shell: bash
         env:
@@ -260,8 +267,14 @@ jobs:
           code="${BASH_REMATCH[1]}"
           version="${BASH_REMATCH[2]}"
           ((code > BASELINE_VERSION_CODE)) || { echo "::error::Candidate version must exceed the installed version"; exit 1; }
+          python3 scripts/plan_a31_authority.py --apk "$apk" > "$RUNNER_TEMP/a4-ownership.json"
           for abi in armeabi-v7a arm64-v8a x86 x86_64; do
-            unzip -Z1 "$apk" "lib/$abi/libpitwall_g0.so" >/dev/null
+            unzip -p "$apk" "lib/$abi/libpitwall_g0.so" > "$RUNNER_TEMP/$abi.so"
+            nm -D --defined-only "$RUNNER_TEMP/$abi.so" > "$RUNNER_TEMP/$abi.exports"
+            if grep -Ei 'A2CardProbe|nativeWidth|card_width' "$RUNNER_TEMP/$abi.exports"; then
+              echo "Unexpected native scalar sizing in $abi"
+              exit 1
+            fi
           done
           mkdir -p "$RUNNER_TEMP/candidate"
           cp "$apk" "$RUNNER_TEMP/candidate/grandvisor-tv-$version.apk"

@@ -217,6 +217,7 @@ internal class FiniteArchiveMetadataReuse(
     private fun copyPayload(payload:MetadataPayload):ByteArray {
         val start=if(payload.nativeBacked)app.grandvisor.PlanA2ActivationEvidence.boundaryStart() else 0L
         val result=payload.copyBytes()
+        lookups.addAndGet(Lookup.METADATA_COPY_OUT_BYTES.ordinal,result.size.toLong())
         if(payload.nativeBacked){
             app.grandvisor.PlanA2ActivationEvidence.boundaryFinish(app.grandvisor.PlanA2ActivationEvidence.BoundaryOp.METADATA_DIRECT_READ,
                 start,true,0L,result.size.toLong())
@@ -386,7 +387,9 @@ internal class FiniteArchiveMetadataReuse(
         NATIVE_METADATA_PAYLOAD_RETIRE_FAILED, PLAYLIST_STORE_NO_FRESHNESS,
         PARSE_BODY_STORED, PARSE_BODY_REUSED, PARSE_BODY_NATIVE_REUSED,
         PLAYLIST_CAPACITY_EVICTED, INIT_CAPACITY_EVICTED, PLAYLIST_EXPIRED, INIT_EXPIRED, PLAYLIST_RAW_CAPACITY_DENIED,
-        INDEX_NO_OWNER, INDEX_COMMAND_FAILED, INDEX_PAYLOAD_MISMATCH, INDEX_MUTATION_FAILED
+        INDEX_NO_OWNER, INDEX_COMMAND_FAILED, INDEX_PAYLOAD_MISMATCH, INDEX_MUTATION_FAILED,
+        METADATA_COPY_OUT_BYTES, FRAGMENT_STORE_BYTES, FRAGMENT_COPY_OUT_BYTES,
+        FRAGMENT_TRANSFER_BYTES, FRAGMENT_FOREGROUND_READ_BYTES
     }
 
     private val lookups = java.util.concurrent.atomic.AtomicLongArray(Lookup.entries.size)
@@ -1100,7 +1103,10 @@ internal class FiniteArchiveMetadataReuse(
             val now = rewindFromUs ?: cursor(nowMs())
             if (now != null && key.startUs < now - key.durationUs && protectedProgramme(key,entry,now)) rewindHits++
         }
+        if(entry!=null && !optional)
+            lookups.addAndGet(Lookup.FRAGMENT_FOREGROUND_READ_BYTES.ordinal,entry.bytes.size.toLong())
         if(entry?.warmReceipt != null){
+            lookups.addAndGet(Lookup.FRAGMENT_TRANSFER_BYTES.ordinal,entry.bytes.size.toLong())
             fragments.remove(key)
             removed(key,"PICKER_CONSUMED")
             fragmentBytes-=entry.bytes.size
@@ -1119,7 +1125,11 @@ internal class FiniteArchiveMetadataReuse(
             promotedCount++
             entry.optional=false
         }
-        return entry?.let { FragmentHit(it.bytes.copyOf(),null,epoch,it.usage) }
+        return entry?.let {
+            val output=it.bytes.copyOf()
+            lookups.addAndGet(Lookup.FRAGMENT_COPY_OUT_BYTES.ordinal,output.size.toLong())
+            FragmentHit(output,null,epoch,it.usage)
+        }
     }
     @Synchronized private fun trimFragments(epoch:Long){
         if(epoch==generation)clearFragmentsLocked()
@@ -1359,7 +1369,9 @@ internal class FiniteArchiveMetadataReuse(
         }
         evictOptional(cap-bytes.size,slots,key)
         evictDemand(cap-bytes.size,slots,key)
-        fragments[key]=FragmentEntry(bytes.copyOf(),nowMs()+ttl.coerceAtMost(when {
+        val stored=bytes.copyOf()
+        lookups.addAndGet(Lookup.FRAGMENT_STORE_BYTES.ordinal,stored.size.toLong())
+        fragments[key]=FragmentEntry(stored,nowMs()+ttl.coerceAtMost(when {
             warmReceipt != null -> 4_000L
             replaySnapshots && networkScope != null -> PLAYBACK_WINDOW_MS
             else -> MAX_TTL

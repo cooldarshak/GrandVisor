@@ -1,0 +1,44 @@
+package app.grandvisor
+
+import org.json.JSONObject
+
+/** Separate workloads. Resource screening never supplies a camera motion verdict. */
+internal enum class A4ResourceRun(val label:String, val budgetMs:Long) {
+    CYCLES("100 add/remove cycles", 1_800_000L),
+    SCREEN("1, 4 and 8 feeds · 12 s each", 300_000L),
+    STEADY("1, 4 and 8 feeds · 60 s per window", 1_800_000L),
+    ENDURANCE("30 minutes · 4 feeds", 2_100_000L),
+    RACE("Race length · 4 feeds", 12_000_000L);
+
+    fun windows(seed:Long):List<Int> = when(this) {
+        CYCLES -> emptyList()
+        SCREEN -> listOf(1,4,8)
+        STEADY -> buildList {
+            val order=listOf(1,4,8).shuffled(kotlin.random.Random(seed))
+            repeat(3) { addAll(order); addAll(order.reversed()) }
+        }
+        ENDURANCE,RACE -> listOf(4)
+    }
+
+    companion object {
+        fun assessment(feeds:Int, durationMs:Long, cpuMs:Long, peakKiB:Long, frames:Long,
+                       nwh:Long?, stable:Boolean):JSONObject {
+            require(feeds==1 || feeds==4 || feeds==8)
+            val cpuLimit=if(feeds==1)110 else 130
+            val pssLimit=when(feeds){1->400;4->475;else->575}
+            val valid=durationMs>0 && cpuMs>=0 && peakKiB>0 && frames>0 && stable
+            val cpu=if(valid)100.0*cpuMs/durationMs else null
+            val energy=nwh?.takeIf { valid && it>0 }
+            return JSONObject().put("feeds",feeds).put("wallMs",durationMs).put("processCpuMs",cpuMs)
+                .put("cpuPct",cpu?:JSONObject.NULL).put("peakPssKiB",peakKiB).put("renderedFrames",frames)
+                .put("cpuLimitPct",cpuLimit).put("pssLimitMiB",pssLimit)
+                .put("batteryNwhPerFrame",if(energy==null)JSONObject.NULL else energy.toDouble()/frames)
+                .put("batteryNwhPerMinute",if(energy==null)JSONObject.NULL else energy*60000.0/durationMs)
+                .put("resourceScreen",when {
+                    cpu==null -> "UNVERIFIED"
+                    cpu>cpuLimit || peakKiB>pssLimit*1024L -> "OVER_LIMIT"
+                    else -> "WITHIN_LIMITS"
+                })
+        }
+    }
+}

@@ -225,12 +225,24 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
     }
     @Synchronized fun latestPresentation():Presented?=presented
 
+    // Compare display-order latches only. A delayed codec callback may match
+    // an earlier latch, and a seek may legitimately restart at a lower PTS.
+    private var newestMatchedLatch=Long.MIN_VALUE
+    private var newestMatchedPts=Long.MIN_VALUE
+    private var backwardsPts=0L
+    private var reorderedMatches=0L
+
     private fun recordMatch(timestamp: Long, ptsNs: Long, plannedNs: Long, callbackNs: Long, latchNs: Long, formatId: String?) {
         if (timestamp == ptsNs && timestamp == plannedNs) bothDomains++
         else if (timestamp == ptsNs) ptsOnly++
         else releaseOnly++
         if (plannedNs in 1L..latchNs) plannedToLatch.record(latchNs - plannedNs)
         if (callbackNs in 1L..latchNs) callbackToLatch.record(latchNs - callbackNs)
+        if (latchNs > newestMatchedLatch) {
+            if (ptsNs < newestMatchedPts) backwardsPts++
+            newestMatchedLatch=latchNs
+            newestMatchedPts=ptsNs
+        } else reorderedMatches++
         matched++
         val slot=(matchSequence%CAPACITY).toInt()
         matchedLatchNs[slot]=latchNs
@@ -346,6 +358,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         val lateMatchedLatches: Long, val outstandingLatches: Int,
         val ptsOnlyMatches: Long, val releaseOnlyMatches: Long, val bothDomainMatches: Long,
         val ambiguousMatches: Long, val duplicateLatches: Long,
+        val backwardsPts:Long, val reorderedMatches:Long, val generation:Long,
     )
 
     @Synchronized fun snapshotAndReset(): Snapshot {
@@ -353,7 +366,9 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         val snapshot = Snapshot(codecCount, matched, unmatched, submitted,
             plannedToLatch.snapshotAndReset(), callbackToLatch.snapshotAndReset(),
             latchToSwap.snapshotAndReset(), lateMatched, outstanding,
-            ptsOnly, releaseOnly, bothDomains, ambiguous, duplicate)
+            ptsOnly, releaseOnly, bothDomains, ambiguous, duplicate, backwardsPts, reorderedMatches, presentationGeneration)
+        backwardsPts=0L
+        reorderedMatches=0L
         codecCount = 0
         matched = 0
         unmatched = 0
@@ -368,6 +383,8 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         atlasFence.clearFrames()
         epochStartedNs = clockNs()
         presentationGeneration++
+        newestMatchedLatch=Long.MIN_VALUE
+        newestMatchedPts=Long.MIN_VALUE
         matchedLatchNs.fill(0);matchedPtsUs.fill(0);matchedCallbacksNs.fill(0);matchSequence=0L
         presented=null
         lastTextureSwapNs=0L

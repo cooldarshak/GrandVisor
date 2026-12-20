@@ -300,6 +300,10 @@ internal class SelectionTransitionCoordinator<Installed, Request>(
     @Synchronized fun accept(token: Long):Boolean = completeRequest(2,token)
 
     @Synchronized fun cancel(token: Long) {
+        // invokeOnCompletion also runs after accept. There is no Android
+        // payload to retire then. Keep arbitration in the bound reducer if
+        // a newer payload exists, including when the callback is stale.
+        if (pending == null) return
         completeRequest(3,token)
     }
 

@@ -50,6 +50,7 @@ internal object PlanRProductionBenchmark {
     private var progressiveScenarios=false
     private var deviceWindowsOnly=false
     private var overlaySuite:PlanVOverlayConfig?=null
+    private var resourceSuite:A4ResourceRun?=null
     private var a401Suite=false
     internal val runningPickerReplay get() = a401Suite && running
     var lastA401 by mutableStateOf<String?>(null)
@@ -163,6 +164,13 @@ internal object PlanRProductionBenchmark {
     fun startProgressiveScenarios(app:AppState)=startScenarios(app,true)
     fun startDeviceWindows(app:AppState)=startScenarios(app,false,true)
     fun startOverlayComparison(app:AppState,config:PlanVOverlayConfig)=startScenarios(app,false,overlay=config)
+    internal fun startResources(app:AppState, mode:A4ResourceRun) {
+        val busy=campaignBusyReason()
+        if(busy!=null){lastA401=busy;return}
+        startScenarios(app,false,picker=true,a401=true,resource=mode)
+        lastA401=if(running)null else status
+    }
+
     fun startA401(app:AppState) {
         val busy=campaignBusyReason()
         if(busy!=null){lastA401=busy;return}
@@ -239,13 +247,13 @@ internal object PlanRProductionBenchmark {
     private fun startScenarios(app:AppState,progressive:Boolean,deviceWindows:Boolean=false,
                                overlay:PlanVOverlayConfig?=null,picker:Boolean=false,a401:Boolean=false,a2:Boolean=false,a3:Boolean=false,
                                a3Pair:PlanA2AutomaticSchedule.Factor?=null,a3Count:Int=4,a22:PlanA22CampaignMode?=null,
-                               a22Prior:JSONObject?=null,launch:PlanA22Launch.Attempt?=null){
+                               a22Prior:JSONObject?=null,launch:PlanA22Launch.Attempt?=null,resource:A4ResourceRun?=null){
         val busy = if (launch != null) campaignBusyReason() else if (running) return else null
         if (busy != null && launch != null) {
             PlanA22Launch.record(launch,PlanA22Launch.Phase.BLOCKED,busy,!readingCampaignCheckpoint)
             return
         }
-        val overlaySpeed=app.playbackSpeed.takeIf { overlay!=null && it in listOf(1f,1.5f) }
+        val overlaySpeed=app.playbackSpeed.takeIf { (overlay!=null || resource!=null) && it in listOf(1f,1.5f) }
         PlanRBenchmarkRequest.overlayComparisonSpeed=overlaySpeed
         val reason=when{
             launch != null && app.playbackThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE ->
@@ -277,11 +285,13 @@ internal object PlanRProductionBenchmark {
         if (a22 == null) disable()
         stopRequested=false;running=true
         observeOnly=false;observeWithTrace=false;scenariosOnly=true;progressiveScenarios=progressive;deviceWindowsOnly=deviceWindows
+        resourceSuite=resource
         overlaySuite=overlay;pickerSuite=picker;a401Suite=a401;a2Suite=a2;a3Suite=a3;a3Target=a3Pair;a3TargetCount=a3Count;a22Suite=a22;a22Resume=a22Prior
         campaignExit = a22?.let { CampaignExit() }
         campaignLaunch = launch
         if(progressive)profile=PlanRProductionProfile.PROGRESSIVE_NATIVE
-        status=when{a401->"Preparing A4-01 feed changes"
+        status=when{resource!=null->"Preparing "+resource.label
+            a401->"Preparing A4-01 feed changes"
             a22==PlanA22CampaignMode.QUALIFICATION->"Preparing A3.1 qualification"
             a22!=null->"Preparing Plan A2.2 "+a22.label;a3->"Preparing focused Plan A3 Rust candidate screen";a2->"Preparing automatic Plan A2 Rust screening";progressive->"Preparing automatic progressive Rust playback test"
             deviceWindows->"Preparing matched device windows"
@@ -334,6 +344,7 @@ internal object PlanRProductionBenchmark {
     }
 
     private fun clearScenarioRequests() {
+        resourceSuite=null
         overlaySuite=null;pickerSuite=false;a401Suite=false;a2Suite=false;a3Suite=false;a3Target=null;a3TargetCount=4
         a22Suite=null;a22Resume=null;campaignLaunch=null;PlanRBenchmarkRequest.overlayComparisonSpeed=null
         scenariosOnly=false;progressiveScenarios=false;deviceWindowsOnly=false
@@ -1295,6 +1306,7 @@ internal object PlanRProductionBenchmark {
         val originalRenderer=app.settings.planJSelection
         var expectedRenderer=originalRenderer
         var expectedRendererEpoch=app.settings.planJRequestEpoch
+        val resource=resourceSuite
         val a401=a401Suite
         fun configurationNow()=listOf(if(rendererExperiment){if(a3)"A3_RENDERER_SCREEN" else "A2_RENDERER_PAIR"} else app.settings.planJSelection.canonicalized().id,app.settings.softwareDrm,
             app.settings.videoQuality,app.settings.subtitles,app.settings.captionLanguage,app.settings.commentary,
@@ -1332,6 +1344,7 @@ internal object PlanRProductionBenchmark {
             overlay?.rendererPair!=null->"A2_RENDERER_FEATURE_PAIR"
             overlay?.observerFeeds!=null->"A2_OBSERVER_AA"
             overlay!=null->"MATCHED_OVERLAY_CPU"
+            resource!=null->"A4_RESOURCES"
             a401->"A4_01_SWITCHING"
             picker->"ORDINARY_PICKER_TIMING"
             progressive->"REAL_PROGRESSIVE_PLAYBACK_SUITE"
@@ -1393,7 +1406,8 @@ internal object PlanRProductionBenchmark {
         var transientQualityLabel:String?=null
         val persistentQuality=mutableMapOf<String,VideoQuality?>()
         fun guard(){
-            if(a401 && SystemClock.elapsedRealtime()-run>=300_000L)throw Stopped("A4-01 time limit")
+            if(a401 && SystemClock.elapsedRealtime()-run >= (resource?.budgetMs ?: 300_000L))
+                throw Stopped("A4 time limit")
             if(automatic && SystemClock.elapsedRealtime()-run>=budgetMs-(if(a22!=null)PlanA22CampaignMode.FINALIZATION_MS else 0L)){
                 if(a22!=null)throw PlanA25CampaignDeadline()
                 throw Stopped("${if(a3)"Plan A3" else "Plan A2"} time budget exhausted")
@@ -1438,9 +1452,11 @@ internal object PlanRProductionBenchmark {
             if(startingNetwork!=null && now>=nextNetworkCheck){
                 nextNetworkCheck=now+1_000L
                 if(!startingNetwork.validated || PlanSProgressiveNetwork.observe(context)!=startingNetwork ||
-                    (overlay!=null||automatic)&&DefaultNetworkEpoch.snapshot().generation!=startingNetworkEpoch)
+                    (overlay!=null||automatic||resource!=null)&&DefaultNetworkEpoch.snapshot().generation!=startingNetworkEpoch)
                     throw Stopped("Active network changed; run the suite separately on the new network")
                 val effective = app.playbackThermalStatus
+                if (resource!=null && effective >= PowerManager.THERMAL_STATUS_CRITICAL)
+                    throw Stopped("Critical thermal pressure")
                 if (a22 != null && effective >= PowerManager.THERMAL_STATUS_SEVERE) {
                     report.put("thermalPause",true).put("thermalPauseStatus",effective)
                     throw Stopped("Device hot. Let it cool or disable temperature adjustments, then run remaining tests")
@@ -2269,7 +2285,10 @@ internal object PlanRProductionBenchmark {
                     else report.put("observerEffects",PlanVOverlayComparison.observerEffects(rows,overlayEntries,stable,identity))
                 }
             }
-            if(a401){
+            if (resource!=null) {
+                report.put("physicalAcceptance","UNVERIFIED")
+                if(result=="COMPLETE") result=if(restored) "Resource sampling completed" else "PARTIAL: restoration incomplete"
+            } else if(a401){
                 val gates=PlanA401.audit(switches,plannedSwitches,actions,restored,report.optString("rapidCameraStatus"),report.optJSONArray("rapidCameraEdits"),report)
                 report.put("switchAudit",gates)
                 val summary=PlanA401.summary(switches,plannedSwitches)+" · checks "+gates.getString("status")
@@ -2366,7 +2385,7 @@ internal object PlanRProductionBenchmark {
             clearScenarioRequests()
             if(a22==null && !a401){running=false;stopRequested=false}
             if(progressive)profile=PlanRProductionProfile.STANDARD
-            status=(when{a401->"A4-01 ";a22!=null->"Plan A2.2 unified campaign ";a3->"Plan A3 focused Rust candidate screen ";a2->"Plan A2 Rust screening ";overlay!=null->"Overlay CPU ";picker->"Ordinary picker ";progressive->"Progressive actions ";deviceWindows->"Matched device windows ";else->"Scenario matrix "})+result+
+            status=(when{resource!=null->"A4 resources ";a401->"A4-01 ";a22!=null->"Plan A2.2 unified campaign ";a3->"Plan A3 focused Rust candidate screen ";a2->"Plan A2 Rust screening ";overlay!=null->"Overlay CPU ";picker->"Ordinary picker ";progressive->"Progressive actions ";deviceWindows->"Matched device windows ";else->"Scenario matrix "})+result+
                 (if(progressive)" · evidence "+report.optString("internalEvidenceVerdict","UNVERIFIED")+"; physical unverified" else "")+
                 if(a22!=null)"" else if(restored)"" else " · current selection retained"
             if(a22!=null)withContext(NonCancellable+Dispatchers.Main.immediate){
@@ -2394,9 +2413,9 @@ internal object PlanRProductionBenchmark {
             DiagnosticLogs.append(context,"PLAN_R_SCENARIO_END run=$run result=$result rows=${rows.length()} restored=$restored")
             var a401Saved=false
             fun saveSummary() {
-                val suffix = if(a401) "-a401-summary" else if(qualification) "-a31-summary" else if(a22!=null) "-a22-summary"
+                val suffix = if(resource!=null) "-a4-resources" else if(a401) "-a401-summary" else if(qualification) "-a31-summary" else if(a22!=null) "-a22-summary"
                     else if(a3) "-a3-summary" else if(a2) "-a2-summary" else ""
-                if(a401)report.put("readinessCohorts",A401EditEvidence.cohorts(switches))
+                if(a401 && resource==null)report.put("readinessCohorts",A401EditEvidence.cohorts(switches))
                 val saved = runCatching { save(context,run,report,suffix) }.isSuccess
                 if(a401)a401Saved=saved
                 android.util.Log.i("PitwallPlanR","PLAN_R_SCENARIO_REPORT run=$run saved=$saved")
@@ -2432,7 +2451,8 @@ internal object PlanRProductionBenchmark {
                 }
             } else withContext(NonCancellable+Dispatchers.IO) { saveSummary() }
             if(a401){
-                lastA401="A4-01 $result · "+if(a401Saved)"Saved pitwall-plan-r-$run-a401-summary.json" else "Save failed"
+                val name=if(resource!=null)"a4-resources" else "a401-summary"
+                lastA401="A4 $result · "+if(a401Saved)"Saved pitwall-plan-r-$run-$name.json" else "Save failed"
                 running=false
                 stopRequested=false
             }
@@ -2628,6 +2648,201 @@ internal object PlanRProductionBenchmark {
             }
             return true
         }
+        private suspend fun runResources(mode:A4ResourceRun, allChannels:List<Channel>) {
+            val eligible=PlanA401.eligible(allChannels).take(app.feedSelectionLimit)
+            val windows=mode.windows(run)
+            report.put("resourceSchema",1).put("resourceBudgetMs",mode.budgetMs)
+                .put("bothOverlays",app.mapMode!=MapMode.OFF && app.towerOpen)
+                .put("inputChannels",JSONArray(eligible.map { it.channelId?.toString() ?: it.title }))
+                .put("initialPositionMs",app.castFramePositionMs).put("replayDurationMs",app.durationMs)
+            val needed=windows.maxOrNull()?:2
+            if(mode==A4ResourceRun.RACE && app.castFramePositionMs>60_000L)
+                throw Stopped("Start the race-length run in the first minute of the replay")
+            if(eligible.size<needed || eligible.first()!=originalChannel)
+                throw Stopped("Need F1 Live and ${needed-1} onboards")
+            val evidence=JSONArray()
+            report.put("workload",mode.name).put("resourceWindows",evidence)
+                .put("orderSeed",run).put("order",JSONArray(windows))
+                .put("appVersion",BuildConfig.VERSION_NAME).put("thermalAdaptation",VideoThermalBudget.adaptationEnabled)
+            suspend fun point():DeviceSample {
+                guard()
+                val device=sample(context,outputDisplayId=app.benchmarkPlaybackOwner?.planSOutputDisplayId())
+                guard()
+                return device
+            }
+            suspend fun settle(count:Int) {
+                await("Playback did not settle after selection",20_000L) {
+                    if(count==1)app.a401SingleReady() else app.planRScenarioPlaybackReady(count) &&
+                        app.planA22SelectionSettled && app.benchmarkPlaybackOwner?.let {
+                            app.installedAtlasFor(it)?.encodedSlots==count
+                        }==true
+                }
+            }
+            // Checkpoint only complete observations. An interrupted window must
+            // start over, so cooling time never lowers measured CPU or frame rate.
+            val pauses=JSONArray()
+            report.put("thermalCheckpoints",pauses)
+            suspend fun coolIfNeeded():Boolean {
+                guard()
+                if(app.playbackThermalStatus<PowerManager.THERMAL_STATUS_SEVERE)return false
+                val owner=app.benchmarkPlaybackOwner ?: throw Stopped("Missing owner at thermal pause")
+                if(!app.playing || alternateSelection!=null || !app.planA22SelectionSettled)
+                    throw Stopped("Thermal pause during a transition")
+                val generation=app.planRHostGeneration
+                val start=SystemClock.elapsedRealtime()
+                val checkpoint=JSONObject().put("atMs",start-run).put("positionMs",app.castFramePositionMs)
+                    .put("cycles",report.optInt("completedCycles",0))
+                    .put("completeWindows",(0 until evidence.length()).count { evidence.getJSONObject(it).has("metrics") })
+                pauses.put(checkpoint)
+                app.togglePlay()
+                expectedPlaying=false
+                pausedByRunner=true
+                status="A4 · Cooling down · Playback paused"
+                withContext(Dispatchers.IO) {
+                    save(context,run,report,"-a4-pause-"+pauses.length())
+                }
+                while(true) {
+                    guard()
+                    if(owner!==app.benchmarkPlaybackOwner || generation!=app.planRHostGeneration)
+                        throw Stopped("Playback changed while cooling")
+                    if(app.playbackThermalStatus<PowerManager.THERMAL_STATUS_SEVERE)break
+                    if(SystemClock.elapsedRealtime()-start>=180_000L)throw Stopped("Cooling time limit")
+                    delay(500L)
+                }
+                app.togglePlay()
+                expectedPlaying=true
+                pausedByRunner=false
+                settle(expected.size)
+                checkpoint.put("resumedAtMs",SystemClock.elapsedRealtime()-run)
+                return true
+            }
+            suspend fun choose(count:Int, label:String) {
+                coolIfNeeded()
+                status=label
+                val target=eligible.take(count)
+                if(app.tiles.map { it.channel }.toSet() != target.toSet()) {
+                    val revision=app.playbackActionErrorRevision
+                    val previous=app.latestSelectionId
+                    alternateSelection=target.toSet()
+                    if(!app.planVScenarioPickerSelect(checkNotNull(contentId),target,0,false) ||
+                        app.latestSelectionId<=previous)throw StageTimeout("Resource picker refused")
+                    val id=app.latestSelectionId
+                    await("Resource motion unverified",20_000L) {
+                        if(app.playbackActionErrorRevision!=revision || app.latestSelectionId!=id)
+                            throw StageTimeout("Resource change interrupted")
+                        app.observedSelectionMotion(id) && app.tiles.map { it.channel }.toSet()==alternateSelection
+                    }
+                    expected=checkNotNull(alternateSelection)
+                    alternateSelection=null
+                }
+                settle(count)
+            }
+            settle(1)
+            if(mode==A4ResourceRun.CYCLES){
+                for (i in 0..100) {
+                    if(i>0) {
+                        choose(2,"Cycle $i/100 · Add")
+                        choose(1,"Cycle $i/100 · Remove")
+                    }
+                    val row=JSONObject().put("cycle",i).put("owners",app.planA31OwnerFence().json())
+                    evidence.put(row)
+                    if(i%5==0)row.put("device",point().json())
+                    report.put("completedCycles",i)
+                }
+                return
+            }
+            var index=0
+            while(index<windows.size) {
+                val count=windows[index]
+                choose(count,"A4 · $count feeds")
+                coolIfNeeded()
+                val windowPosition=app.castFramePositionMs
+                if(mode==A4ResourceRun.RACE && windowPosition>90_000L)
+                    throw Stopped("Race start missed while preparing the feeds")
+                val duration=when(mode){
+                    A4ResourceRun.SCREEN->12_000L
+                    A4ResourceRun.STEADY->60_000L
+                    A4ResourceRun.ENDURANCE->1_800_000L
+                    A4ResourceRun.RACE->((app.durationMs-app.castFramePositionMs-5000L)/initialSpeed.toDouble()).toLong()
+                    else->error("cycle mode")
+                }
+                if(duration<12_000L || duration*initialSpeed>app.durationMs-app.castFramePositionMs)
+                    throw Stopped("Insufficient replay remaining")
+                val owner=app.benchmarkPlaybackOwner ?: throw StageTimeout("Player is missing")
+                val samples=JSONArray()
+                val row=JSONObject().put("feeds",count).put("samples",samples).put("requestedMs",duration).put("positionMs",windowPosition)
+                evidence.put(row)
+                val start=point()
+                val cacheStart=app.archiveResourceSnapshot()
+                val frames=owner.renderedVideoFrames.toLong()
+                val counters=owner.player.videoDecoderCounters
+                val dropped=counters?.droppedBufferCount
+                val startedThermal=start.thermal
+                var severeAt:Long?=null
+                var priorFrames=frames
+                var priorTime=start.elapsed
+                val installed=app.installedAtlasFor(owner)
+                val sourceHeights=app.tiles.map { app.actualSourceRendition(it.feed.sourceStream.profileLabel)?.second }
+                row.put("sourceHeights",JSONArray(sourceHeights)).put("startingThermal",startedThermal)
+                val underruns=owner.observedAudioUnderruns
+                var last=start
+                var peak=start.pss
+                var stable=frames>=0 && counters!=null && sourceHeights.all { it!=null && it>0 }
+                fun record() {
+                    val owners=app.planA31OwnerFence()
+                    if(app.benchmarkPlaybackOwner!==owner || owners.videoDecoders!=1 || owners.localPlayers!=1 ||
+                        app.installedAtlasFor(owner)!==installed || count>1 && installed?.encodedSlots!=count ||
+                        !app.planRScenarioPlaybackReady(count) || last.pss<=0 ||
+                        owner.observedAudioUnderruns!=underruns) stable=false
+                    val currentFrames=owner.renderedVideoFrames.toLong()
+                    if(last.elapsed-priorTime>6_500L || last.elapsed-priorTime>=1000L && currentFrames<=priorFrames) stable=false
+                    if(owner.playerOrNull?.videoDecoderCounters!==counters || app.tiles.map {
+                        app.actualSourceRendition(it.feed.sourceStream.profileLabel)?.second }!=sourceHeights) stable=false
+                    if(last.thermal>=PowerManager.THERMAL_STATUS_SEVERE && severeAt==null)
+                        severeAt=last.elapsed-start.elapsed
+                    samples.put(last.json().put("owners",owners.json()).put("frames",currentFrames)
+                        .put("audioUnderruns",owner.observedAudioUnderruns-underruns)
+                        .put("dropped",if(counters==null || dropped==null)JSONObject.NULL else counters.droppedBufferCount-dropped))
+                    priorTime=last.elapsed
+                    priorFrames=currentFrames
+                    peak=maxOf(peak,last.pss)
+                }
+                record()
+                var interrupted=false
+                while(last.elapsed-start.elapsed<duration) {
+                    val left=duration-(last.elapsed-start.elapsed)
+                    status="A4 · ${index+1}/${windows.size} · $count feeds · ${(left+999)/1000}s remaining"
+                    val next=SystemClock.elapsedRealtime()+minOf(left,5000L)
+                    while(SystemClock.elapsedRealtime()<next){
+                        guard()
+                        if(app.playbackThermalStatus>=PowerManager.THERMAL_STATUS_SEVERE) break
+                        delay(250L)
+                    }
+                    last=point()
+                    record()
+                    if(coolIfNeeded()){
+                        interrupted=true
+                        break
+                    }
+                }
+                if(interrupted) {
+                    evidence.remove(evidence.length()-1)
+                    seek(windowPosition,"RESOURCE_RESTART_WINDOW")
+                    continue
+                }
+                index++
+                val power=powerStatus(samples)
+                row.put("powerStatus",power)
+                    .put("cacheLookupDeltas",app.archiveResourceDeltas(cacheStart))
+                val energy=if(power=="DEVICE_DISCHARGE_NOT_APP_ATTRIBUTION")
+                    start.energyNwh-last.energyNwh else null
+                row.put("firstSevereMs",severeAt?:JSONObject.NULL)
+                row.put("metrics",A4ResourceRun.assessment(count,last.elapsed-start.elapsed,last.cpu-start.cpu,
+                    peak,owner.renderedVideoFrames.toLong()-frames,energy,stable))
+            }
+            choose(1,"A4 · Restore F1 Live")
+        }
+
         private suspend fun runA401(allChannels:List<Channel>, anchor:Long) {
             val catalog=PlanA401.eligible(allChannels)
             val capacity=minOf(catalog.size,app.feedSelectionLimit)
@@ -3281,7 +3496,14 @@ internal object PlanRProductionBenchmark {
                     }})
                 else if(a401){
                     try {
-                        runA401(channels,anchor)
+                        val operations=PlanA31OwnerTrace.beginOperations()
+                        val controls=PlanA31OwnerTrace.beginControls()
+                        try {
+                            if(resource!=null)runResources(resource,channels) else runA401(channels,anchor)
+                        } finally {
+                            report.put("operationOwnership",operations?.finish() ?: JSONObject.NULL)
+                            report.put("controlOwnership",controls?.finish() ?: JSONObject.NULL)
+                        }
                     } catch (failure: StageTimeout) {
                         // The failing row has already been recorded. Only attempt
                         // repair while the original viewer still owns this run.
@@ -3451,8 +3673,19 @@ internal object PlanRProductionBenchmark {
             put(MediaStore.MediaColumns.IS_PENDING,1)
         }))
         try{
-            checkNotNull(resolver.openOutputStream(uri,"w")).use{it.write(report.toString(2).toByteArray(Charsets.UTF_8))}
-            resolver.update(uri,ContentValues().apply{put(MediaStore.MediaColumns.IS_PENDING,0)},null,null)
+            val bytes=report.toString(2).toByteArray(Charsets.UTF_8)
+            checkNotNull(resolver.openOutputStream(uri,"w")).use { it.write(bytes) }
+            checkNotNull(resolver.openInputStream(uri)).use { stream ->
+                val buffer=ByteArray(8192)
+                var offset=0
+                while(offset<bytes.size) {
+                    val n=stream.read(buffer)
+                    check(n>0 && n<=bytes.size-offset && (0 until n).all { bytes[offset+it]==buffer[it] })
+                    offset+=n
+                }
+                check(stream.read()==-1)
+            }
+            check(resolver.update(uri,ContentValues().apply{put(MediaStore.MediaColumns.IS_PENDING,0)},null,null)==1)
         }catch(error:Exception){resolver.delete(uri,null,null);throw error}
     }
 }

@@ -379,6 +379,18 @@ class AppState(
         selected.associate { tile -> tile.id to InstalledClearTilePresentation(tile.id,
             tile.feed.sourceStream.profileLabel,tile.channel,tile.pinned,isMainTile(tile)) }
 
+    // A second edit can arrive before the composition effect observes an
+    // installed scene. Attach only to that exact quiescent owner. A failed
+    // ordinary authority stays on its reference path until a new binding.
+    private fun beginCameraSelection(binding:InstalledSceneBinding?, request:BatchSelectionIntent):Long {
+        if (binding!=null && binding===clearSceneBinding && binding===selectionTransitions.installed &&
+            !ordinarySelectionOwner && !rustSelectionCandidateEnabled && !rustSelectionShadowEnabled &&
+            selectionTransitions.pending==null && playbackWork.pendingSeek.targetMs==null && ordinaryNativeReplay) {
+            bindOrdinaryReplay(true)
+        }
+        return selectionTransitions.begin(binding,request)
+    }
+
     private fun currentInstalledSceneBinding():InstalledSceneBinding? =
         protectedRollingScene?.binding ?: clearSceneBinding
 
@@ -4958,8 +4970,14 @@ class AppState(
         if (sheet.selected.isNotEmpty() || pickerWarmupCandidate != null || promotedPickerWarm != null ||
             channel !in sheet.channels.orEmpty() || isPlaying(sheet.contentId, channel) ||
             pickedCount(sheet) >= (if (layoutMode == LayoutMode.TILE_TEST) 2 else feedSelectionLimit) ||
-            singleDecoderScenePlayer?.archiveVideoGraph == null ||
             PlanRProduction.current?.profile == PlanRProductionProfile.DIRECT_SOURCE_PRELOAD) return
+        if (singleDecoderScenePlayer?.archiveVideoGraph == null) {
+            val owner=benchmarkPlaybackOwner ?: return
+            val player=owner.playerOrNull ?: return
+            if (!PickerWarmSelectionPolicy.allowDirectPress(tiles.size,player.totalBufferedDuration,
+                owner.buffering,owner.recoveringProgramme,player.isPlaying,isLive || player.isCurrentMediaItemLive,
+                owner.sourceStream.licenseUrl==null)) return
+        }
         warmPickedMetadata(sheet, pending = channel)
     }
 
@@ -5102,7 +5120,7 @@ class AppState(
             !(profile == PlanRProductionProfile.STANDARD || profile == PlanRProductionProfile.PROGRESSIVE_NATIVE || profile.transportTrial) -> "PROFILE"
             controlledPlaybackExperiment && !allowDiagnosticWarm -> "SCRIPTED_COLD_BASELINE"
             !PlanRProduction.prefetch -> "PREFETCH_OFF"
-            sheet.live || isTv && singleDecoderScenePlayer?.archiveVideoGraph == null ||
+            sheet.live || isLive ||
                 castingActive || castPlaybackHandedOff || decoderMode != DecoderMode.SINGLE -> "ROUTE"
             !playing || tiles.isEmpty() || tiles.any { it.contentId != sheet.contentId } -> "PLAYBACK_CONTEXT"
             planRPreparationActive || benchmarkSeekPending -> "FOREGROUND_PREPARING"
@@ -5115,7 +5133,7 @@ class AppState(
         val reserveMs = owner.player.totalBufferedDuration
         if (owner.recoveringProgramme) return result("AUDIO_RECOVERY")
         if (reserveMs < 4_000L || owner.buffering) return result("FOREGROUND_BUFFER reserveMs=$reserveMs")
-        val metadataOnly = reserveMs < 6_000L ||
+        val metadataOnly = owner.archiveVideoGraph == null || reserveMs < 6_000L ||
             MediaOriginRecovery.programmeReads.get() > (if (reserveMs >= 12_000L) 2 else 1)
         val offer = sessions[sheet.contentId] ?: return result("NO_CACHED_OFFER")
         val stream = runCatching { offer.channelStream(candidate,sheet.contentId) }.getOrNull() ?: return result("CHANNEL_NOT_OFFERED")
@@ -5129,6 +5147,8 @@ class AppState(
         if (stream.licenseUrl != null && stream.authorizedHlsCandidateUrl == null) return result("PROTECTED_PRIMARY")
         val url = stream.authorizedHlsCandidateUrl ?: stream.url
         if (ManifestProtocol.fromUrl(url) != ManifestProtocol.HLS || Uri.parse(url).scheme != "https") return result("NO_HTTPS_HLS")
+        if (owner.archiveVideoGraph==null && (owner.sourceStream.licenseUrl!=null ||
+            stream.licenseUrl!=null || owner.player.isCurrentMediaItemLive)) return result("DIRECT_PROTECTION_OR_LIVE")
         val authToken = api.ascendon ?: return result("NO_AUTH")
         val entitlement = api.entitlement ?: return result("NO_ENTITLEMENT")
         DefaultNetworkEpoch.configure(context)
@@ -5684,7 +5704,7 @@ class AppState(
                 it.id==bigTileId || it.feed.activeVideoDecoderCount!=0 || it.contentId!=contentId ||
                 binding.tiles.source(it.id,it.feed.sourceStream.profileLabel)==null }) return false
         val ids=remove.map { it.id }
-        val token=selectionTransitions.begin(binding,BatchSelectionIntent(ids,emptyList()))
+        val token=beginCameraSelection(binding,BatchSelectionIntent(ids,emptyList()))
         if (!selectionTransitions.isPending(token)) return false
         try {
             val handoff=compositionHandoffOwner
@@ -5822,7 +5842,7 @@ class AppState(
         val removedOffers = freed.map { RemovedAtlasFeed(it.id, it.channel, it.feed.sourceStream) }
         if (transferProgramme && !transferAttachedProgramme(host.feed, nextHost)) return decline("AUDIO_HANDOFF")
         val transition = if (pendingOffer) null else
-            selectionTransitions.begin(binding, BatchSelectionIntent(freed.map { it.id }, emptyList()))
+            beginCameraSelection(binding, BatchSelectionIntent(freed.map { it.id }, emptyList()))
         if (transition != null && !selectionTransitions.isPending(transition)) return emptyList()
         val staged = mutableListOf<Tile>()
         try {
@@ -6124,7 +6144,7 @@ class AppState(
         }
         if (finalCount == 0) { stopAll(); return }
         val plan = FeedSelectionBatch.plan(freed, adds)
-        val transition = selectionTransitions.begin(currentInstalledSceneBinding(),
+        val transition = beginCameraSelection(currentInstalledSceneBinding(),
             BatchSelectionIntent(freed.map { it.id }, adds.toList()))
         if (!selectionTransitions.isPending(transition)) return
         val selectionJob = taskWithJob("Updating selected feeds", playbackOffer = true) {
@@ -9813,7 +9833,7 @@ class AppState(
         val dropped = requested.size - picks.size
         val selection=tiles.map{Triple(it.id,it.feed,it.channel)}
         val requestedMode=playbackDecoderPreference
-        val transition=selectionTransitions.begin(currentInstalledSceneBinding(),BatchSelectionIntent(emptyList(),picks))
+        val transition=beginCameraSelection(currentInstalledSceneBinding(),BatchSelectionIntent(emptyList(),picks))
         if (!selectionTransitions.isPending(transition)) return
         val addJob=task("Starting feeds", playbackOffer = true) {
             fun currentAddition()=selectionTransitions.isPending(transition)&&
@@ -11057,7 +11077,7 @@ class AppState(
         val requestedOwner = tile.feed
         val requestedChannel = tile.channel
         val requestedMode=playbackDecoderPreference
-        val transition=selectionTransitions.begin(currentInstalledSceneBinding(),BatchSelectionIntent(listOf(tile.id),listOf(channel)))
+        val transition=beginCameraSelection(currentInstalledSceneBinding(),BatchSelectionIntent(listOf(tile.id),listOf(channel)))
         if (!selectionTransitions.isPending(transition)) { directCandidate?.close(); return }
         val switchJob = taskWithJob("Switching to ${channel.title}", playbackOffer = true) {
             fun currentSwitch()=selectionTransitions.isPending(transition)&&tile in tiles&&
@@ -13797,7 +13817,7 @@ class AppState(
 
     private fun removeCommitted(tile:Tile,actionTrace:SelectionPresentationTrace?,preparedSurvivor:Pair<Tile,FeedPlayer>?=null,cancelOffer:Boolean=true){
         if(tile !in tiles)return
-        val transition=selectionTransitions.begin(currentInstalledSceneBinding(),BatchSelectionIntent(listOf(tile.id),emptyList()))
+        val transition=beginCameraSelection(currentInstalledSceneBinding(),BatchSelectionIntent(listOf(tile.id),emptyList()))
         if (!selectionTransitions.isPending(transition)) return
         try {
             endArrange()
@@ -14709,7 +14729,7 @@ class AppState(
         var audioTracks=0
         for (owner in (playbackOwners + tiles.map { it.feed }).distinct()) {
             if (owner.terminalPlayerReleased) continue
-            players++
+            if (owner.playerOrNull != null) players++
             audioDecoders+=owner.observedAudioDecoderCount
             audioTracks+=owner.activeAudioTracks
         }
@@ -14793,6 +14813,9 @@ class AppState(
                 .put("audioSinkErrors",it.audioSinkErrors)
         }
 
+    internal fun archiveResourceSnapshot() = finiteArchiveMetadataReuse.lookupSnapshot()
+    internal fun archiveResourceDeltas(start:LongArray) = JSONObject(finiteArchiveMetadataReuse.lookupTotals(start))
+
     internal fun planRObservationFields(includeCacheEvidence: Boolean = true):JSONObject{
         val owner=benchmarkPlaybackOwner
         val counters=owner?.playerOrNull?.videoDecoderCounters
@@ -14809,6 +14832,9 @@ class AppState(
         } else null
         val fields = JSONObject().put("route",route).put("positionMs",castFramePositionMs)
         if (includeCacheEvidence) fields
+            .put("mediaOwnerFence",planA31OwnerFence().json())
+            .put("archiveCompatibility",if(matchesOrdinaryAvcArchive())
+                "INDEPENDENT_AVC_TRACKS_MULTIPLE_DECODERS" else JSONObject.NULL)
             .put("routeOwners",planA31RouteOwners())
             .put("localPlaybackOwners",localPlaybackOwnerSamples())
             .put("latestFeedSelection",selectionTrace?.report("IN_PROGRESS")?.also {

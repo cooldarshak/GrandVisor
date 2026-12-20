@@ -25,7 +25,7 @@ internal object PlanA31Retirement {
         val empty get()=videoDecoders==0 && audioDecoders==0 && audioTracks==0 && localPlayers==0 &&
             !radio && !cast && !externalDisplay && !selection
 
-        fun json()=JSONObject().put("hostGeneration",generation).put("audioDecoders",audioDecoders)
+        fun json()=JSONObject().put("hostGeneration",generation).put("videoDecoders",videoDecoders).put("audioDecoders",audioDecoders)
             .put("audioTracks",audioTracks).put("localPlayers",localPlayers).put("radio",radio)
             .put("cast",cast).put("externalDisplay",externalDisplay).put("selection",selection)
     }
@@ -100,11 +100,33 @@ internal object PlanA31Retirement {
         return result
     }
 
+    internal class Confirmation(private val generation: Long) {
+        var consecutive = 0
+            private set
+
+        fun accept(row: JSONObject, owner: OwnerFence): Boolean {
+            if (owner.generation != generation || row.optString("result") == "OWNERSHIP_CHANGED") {
+                row.put("result","OWNERSHIP_CHANGED")
+                return true
+            }
+            if (!owner.empty || row.optString("result") != "ZERO_OBSERVED") {
+                consecutive = 0
+                if (!owner.empty) row.put("result","STILL_LIVE")
+                return false
+            }
+            if (++consecutive >= 2) return true
+            row.put("result","UNVERIFIED")
+            return false
+        }
+    }
+
     suspend fun afterStop(app:AppState,run:Long,budgetMs:Long):JSONObject {
         val started=SystemClock.elapsedRealtime()
         // Preserve time to publish and notify even on interrupted campaigns.
         val limit=minOf(900L,budgetMs-(started-run)-2000L)
         var last=JSONObject().put("scope",SCOPE).put("result","UNVERIFIED")
+        val initial=app.planA31OwnerFence().generation
+        val confirmation=Confirmation(initial)
         var attempts=0
         if (limit>0) withTimeoutOrNull(limit) {
             while (app.tiles.isEmpty()) {
@@ -113,13 +135,12 @@ internal object PlanA31Retirement {
                 if (app.tiles.isNotEmpty()) break
                 attempts++
                 last=bindOwners(observed,before,app.planA31OwnerFence()).put("observedAtMs",SystemClock.elapsedRealtime()-run)
-                val status=last.optString("result")
-                if(status=="ZERO_OBSERVED" || status=="OWNERSHIP_CHANGED") break
+                if(confirmation.accept(last,app.planA31OwnerFence())) break
                 delay(75L)
             }
         }
         if (app.tiles.isNotEmpty() || (last.optString("result")=="ZERO_OBSERVED" &&
-            !app.planA31OwnerFence().empty)) last.put("result","OWNERSHIP_CHANGED")
-        return last.put("attempts",attempts).put("elapsedMs",SystemClock.elapsedRealtime()-started)
+            app.planA31OwnerFence().let { !it.empty || it.generation!=initial })) last.put("result","OWNERSHIP_CHANGED")
+        return last.put("consecutiveZeroSamples",confirmation.consecutive).put("attempts",attempts).put("elapsedMs",SystemClock.elapsedRealtime()-started)
     }
 }

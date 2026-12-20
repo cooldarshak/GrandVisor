@@ -4,6 +4,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BrowseLayoutPolicyTest {
+    @Test fun scalarSizingKeepsInvalidInputFallbackAndBreakpointCoverage() {
+        val invalid = listOf(Float.NaN,Float.NEGATIVE_INFINITY,Float.POSITIVE_INFINITY)
+        for (portrait in listOf(false,true)) for (poster in listOf(false,true)) {
+            fun card(w:Float,scale:Float) = BrowseLayoutPolicy.cardWidthDp(w,poster,scale,portrait)
+            for (w in invalid+listOf(-1f,0f)) assertEquals(card(320f,1f),card(w,1f),0f)
+            for (w in listOf(0.1f,1f,239f,319.999f,320f,499.999f,500f,719.999f,720f,1920f,Float.MAX_VALUE)) {
+                for (scale in invalid) assertEquals(card(w,1f),card(w,scale),0f)
+                assertEquals(card(w,1f),card(w,-1f),0f)
+                assertEquals(card(w,2f),card(w,3f),0f)
+                for (scale in listOf(1f,1.3f,1.749f,1.75f,2f)) {
+                    val result=card(w,scale)
+                    assertTrue(result.isFinite() && result>0f && result<=maxOf(1f,w-40f))
+                }
+            }
+        }
+    }
+
     @Test fun responsiveCardWidthsNeverOverflowAvailablePhoneOrTvViewports() {
         for (width in listOf(240f, 320f, 360f, 412f, 600f, 960f, 1920f)) {
             for (scale in listOf(1f, 1.3f, 2f)) {

@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SelectionTransitionCoordinatorTest {
+    @Test fun terminalCleanupDoesNotIssueASecondReducerDecision() {
+        val owner=SelectionTransitionCoordinator<Any,String>()
+        val installed=Any()
+        val accepted=owner.begin(installed,"add")
+        assertTrue(owner.accept(accepted))
+        val after=owner.authority()
+        owner.cancel(accepted)
+        assertEquals(after,owner.authority())
+        val next=owner.begin(installed,"remove")
+        owner.cancel(accepted)
+        assertTrue(owner.isPending(next))
+        owner.cancel(next)
+        assertNull(owner.pending)
+        val cancelled=owner.authority()
+        owner.cancel(next)
+        assertEquals(cancelled,owner.authority())
+        assertSame(installed,owner.installed)
+    }
+
     @Test fun decisionMetricsCountActualReducersAndIgnoreStateReads() {
         val owner = SelectionTransitionCoordinator<Any,String>()
         val installed = Any()

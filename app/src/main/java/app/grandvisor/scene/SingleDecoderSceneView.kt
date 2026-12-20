@@ -1256,6 +1256,8 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                 "codecExactReleaseOnly=${correlation?.releaseOnlyMatches ?: 0} " +
                 "codecExactBothDomains=${correlation?.bothDomainMatches ?: 0} " +
                 "codecAmbiguous=${correlation?.ambiguousMatches ?: 0} " +
+                "codecEpoch=${correlation?.generation ?: -1} codecBackwardPts=${correlation?.backwardsPts ?: 0} " +
+                "codecReorderedMatches=${correlation?.reorderedMatches ?: 0} " +
                 "codecDuplicateLatch=${correlation?.duplicateLatches ?: 0} " +
                 "plannedCodecReleaseToLatchP95UpperMs=${correlation?.releaseToLatch?.percentileUpperMs(95) ?: 0} " +
                 "codecCallbackToLatchP95UpperMs=${correlation?.callbackToLatch?.percentileUpperMs(95) ?: 0} " +

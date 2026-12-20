@@ -10,6 +10,13 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_sparse_observations_cannot_qualify_a_percentile(self):
+        from scripts.a401_switch_timing import stats
+        result = stats([None, False, -1, float("nan"), float("inf"), 11])
+        self.assertIn("n=1 median=11.0",result)
+        self.assertIn("exploratory",result)
+        self.assertIn("independence unverified",stats([100]*20))
+
     def test_health_requires_matching_pid_and_selection(self):
         from collections import Counter
         from scripts.a401_switch_timing import selection_health

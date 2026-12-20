@@ -823,9 +823,10 @@ internal fun ViewerLayers(
     val combinedGeometry:PlanJCombinedGeometry?=null
     // Cast must not certify a new root epoch with old independently sampled
     // map metadata. One clock publishes motion and metadata atomically on seek.
+    val visibleOnboards = if (app.inPip || app.timing==null) 0 else
+        app.tiles.count { !it.protectedCompositionHidden && it.channel.racingNumber != null }
     val hasLegacyHudClockConsumer = !app.inPip && (app.laptopActive || app.mapMode != MapMode.OFF ||
-        app.towerOpen || app.tiles.any { !it.protectedCompositionHidden && it.channel.racingNumber != null }) ||
-        app.radioOpen && !controllerOnly && app.timing != null
+        app.towerOpen || visibleOnboards>0 || app.radioOpen && !controllerOnly && app.timing != null)
     val sharedHudClock = rememberHudMediaClock(app, captureOwnership != null ||
         (profile?.let { (it.coordinated || combinedRequested) && (activeRoles.isNotEmpty() || hasLegacyHudClockConsumer) }
             ?: (OverlayAtlasExperiment.coordinated && hasLegacyHudClockConsumer)),
@@ -885,7 +886,7 @@ internal fun ViewerLayers(
             // surface, so its decoder carries on rather than restarting from the next keyframe.
             val popped = if (app.inPip) app.pipTile() else null
             val badgeClock = if (shouldShareOnboardBadgeClock(app.inPip, app.timing != null,
-                    app.tiles.count { !it.protectedCompositionHidden && it.channel.racingNumber != null })) {
+                    visibleOnboards)) {
                 rememberMapTimeState(app)
             } else null
             val host = app.protectedRollingScenePlayer ?: app.singleDecoderScenePlayer
@@ -3148,6 +3149,16 @@ internal fun CampaignDiagnosticsControls(app: AppState) {
     }
     Text(PlanRProductionBenchmark.lastA401 ?: "Enable diagnostic logging. Start an F1 Live replay at 1× in single-decoder mode. Adds up to seven driver onboards. Results in Download/Pitwall/Benchmark/PlanR.",
         Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = Type.footnote)
+    var showResources by remember { mutableStateOf(false) }
+    PlayerSecondaryButton(if(showResources)"Hide resource tests" else "A4 resource tests") {
+        showResources = !showResources
+    }
+    if(showResources) {
+        Text("Start with F1 Live alone. These tests stream real onboards and can use substantial data. Race length runs to the final five seconds.",style=Type.footnote)
+        for(mode in A4ResourceRun.entries) PlayerSecondaryButton(mode.label) {
+            PlanRProductionBenchmark.startResources(app,mode)
+        }
+    }
     PlayerSecondaryButton("Run A3.1 qualification (up to 10 min)") {
         PlanRProductionBenchmark.startA22(app, context, PlanA22CampaignMode.QUALIFICATION)
     }

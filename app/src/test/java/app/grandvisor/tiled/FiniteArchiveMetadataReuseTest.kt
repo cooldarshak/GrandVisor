@@ -18,6 +18,24 @@ class FiniteArchiveMetadataReuseTest{
         assertNotNull(scope.fragment(key(15),2,"wifi"))
     }
 
+    @Test fun countsPhysicalCopiesSeparatelyFromConsumptionAndMisses() {
+        val cache=FiniteArchiveMetadataReuse(replaySnapshots=true){0L}
+        val scope=cache.scope("ua","auth","ent")
+        val key=FiniteArchiveMetadataReuse.FragmentKey("driver",0,1,"init",0,1000,0)
+        val snapshot=cache.lookupSnapshot()
+        val bytes=byteArrayOf(1,2,3)
+        val ticket=scope.fragmentTicket()!!
+        assertFalse(scope.rememberReplayFragment(key,bytes,12000,2,ticket,"wifi",false))
+        assertTrue(scope.rememberReplayFragment(key,bytes,12000,3,ticket,"wifi",false))
+        assertNotNull(scope.fragment(key,3,"wifi"))
+        assertNull(scope.fragment(key,3,"mobile"))
+        val delta=cache.lookupTotals(snapshot)
+        assertEquals(3L,delta["FRAGMENT_STORE_BYTES"])
+        assertEquals(3L,delta["FRAGMENT_COPY_OUT_BYTES"])
+        assertEquals(3L,delta["FRAGMENT_FOREGROUND_READ_BYTES"])
+        assertEquals(0L,delta["FRAGMENT_TRANSFER_BYTES"])
+    }
+
     @Test fun measuredCapacityPressureChargesOnlyIncrementalBytesAndRequiresHeadroom() {
         val mb = 1024L*1024
         fun cap(heap:Long,used:Long,full:Boolean=true,available:Long=2100) =

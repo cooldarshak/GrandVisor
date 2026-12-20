@@ -8,6 +8,8 @@ from pathlib import Path
 
 QUEUE = re.compile(r"\[([^\]]+)\]\(id:([^,]+),[^)]*\).*?dequeuedCount:\s*(\d+),\s*acquiredCount:\s*(\d+),\s*mDequeueTimeout:\s*(-?\d+)")
 REPEAT = re.compile(r"^BUFFER_QUEUE_TIMEOUT repeats=(\d+) last=")
+THREADTIME = re.compile(r"(?:^|last=)\s*(?:\d{4}-)?\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+(\d+)\s+\d+\s+")
+ENDPOINTS = re.compile(r"\bp:\s*(-?\d+),\s*c:\s*(-?\d+)")
 FIELDS = re.compile(r"(\w+)=([^\s]+)")
 
 def analyze(lines, active_seconds=None):
@@ -25,14 +27,21 @@ def analyze(lines, active_seconds=None):
     ingress = 0
     coalesced = 0
     samples = []
+    duplicates = unmatched = missing_creates = 0
+    timestamps = []
     for line in lines:
+        thread = THREADTIME.search(line)
+        pid = int(thread[1]) if thread else None
         q = QUEUE.search(line)
         if q and "BufferQueueProducer" in line and "waitForFreeSlotThenRelock" in line:
             name, identity, dequeued, acquired, timeout = q.groups()
             repeat = REPEAT.match(line)
             count = int(repeat.group(1)) if repeat else 1
-            key = (name, identity)
-            row = queues.setdefault(key, {"name": name, "id": identity, "events": 0,
+            endpoints = ENDPOINTS.search(line)
+            producer, consumer = map(int, endpoints.groups()) if endpoints else (None, None)
+            key = (pid, producer, consumer, name, identity)
+            row = queues.setdefault(key, {"name": name, "id": identity, "pid": pid,
+                "producer": producer, "consumer": consumer, "events": 0,
                 "nonblocking": 0, "max_dequeued": 0, "max_acquired": 0})
             row["events"] += count
             row["nonblocking"] += count if int(timeout) == 0 else 0
@@ -40,17 +49,26 @@ def analyze(lines, active_seconds=None):
             row["max_acquired"] = max(row["max_acquired"], int(acquired))
         f = dict(FIELDS.findall(line))
         if "GRAPHICS_OWNER_EVENT " in line and "owner" in f:
-            owner = f["owner"]
+            owner = (pid, f["owner"])
             event = f.get("event")
             if event == "RELEASE":
+                unmatched += owner not in owners
                 released += 1
                 owners.pop(owner, None)
             elif event in ("CREATE", "CHANGE"):
+                duplicates += event == "CREATE" and owner in owners
+                missing_creates += event == "CHANGE" and owner not in owners
                 created += event == "CREATE"
                 owners[owner] = (int(f.get("contexts", 0)), int(f.get("decoderTextures", 0)))
                 owner_peak = max(owner_peak, len(owners))
                 max_contexts = max(max_contexts, sum(v[0] for v in owners.values()))
                 max_textures = max(max_textures, sum(v[1] for v in owners.values()))
+        elif "codecBackwardPts" in f:
+            try:
+                row = {key: int(f[key]) for key in ("codecEpoch", "codecBackwardPts", "codecReorderedMatches")}
+            except (ValueError, KeyError):
+                row = {"status": "UNVERIFIED"}
+            timestamps.append(dict(row, pid=pid))
         elif "SCENE_ASYNC_FENCE_WAIT " in line:
             fence_max = max(fence_max, int(f.get("maxNs", 0)))
             fence_count += int(f.get("waits", 0))
@@ -72,6 +90,8 @@ def analyze(lines, active_seconds=None):
         row["actual_stall_duration_ns"] = "NOT_MEASURED"
     return {"active_seconds": active_seconds,
         "queues": sorted(queues.values(), key=lambda q: -q["events"]),
+        "duplicate_creates": duplicates, "unmatched_releases": unmatched,
+        "changes_without_create": missing_creates, "timestamp_windows": timestamps,
         "owner_creates": created, "owner_releases": released, "owners_at_end": len(owners),
         "owner_peak": owner_peak, "egl_context_peak": max_contexts,
         "decoder_texture_peak": max_textures, "fence_waits": fence_count,

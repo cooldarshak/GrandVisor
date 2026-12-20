@@ -26,6 +26,27 @@ class SceneCodecTimestampCorrelationTest {
         correlation.attach(owner)
         assertTrue(requireNotNull(correlation.activeEpochFor(next)) > oldEpoch)
     }
+    @Test fun ptsHistorySurvivesSamplingButEndsAtSeek() {
+        val c=SceneCodecTimestampCorrelation { 10L }
+        val owner=Any()
+        c.attach(owner)
+        fun frame(pts:Long, now:Long) {
+            c.onCodecFrame(pts,now-100L,now-200L)
+            c.onTextureLatched(owner,pts*1000L,now)
+        }
+        frame(1000L,2_000_000L)
+        val start=c.snapshotAndReset()
+        assertEquals(1L,start.matchedLatches)
+        frame(900L,3_000_000L)
+        assertEquals(1L,c.snapshotAndReset().backwardsPts)
+        c.reset(owner)
+        frame(800L,4_000_000L)
+        val after=c.snapshotAndReset()
+        assertTrue(after.generation>start.generation)
+        assertEquals(1L,after.matchedLatches)
+        assertEquals(0L,after.backwardsPts)
+    }
+
     @Test fun qualifiedPresentationRejectsWrongOwnerStaleEpochAndDuplicate() {
         var now=100L
         val correlation=SceneCodecTimestampCorrelation { now }

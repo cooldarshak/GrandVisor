@@ -712,11 +712,13 @@ def standby_opportunity(rows, limit_ms=8000):
 
 
 def stats(values):
-    data = sorted(v for v in values if v is not None)
+    data = sorted(v for v in values if isinstance(v,(float,int)) and not isinstance(v,bool)
+                  and math.isfinite(v) and v>=0)
     if not data:
         return "unknown"
     return (f"n={len(data)} median={statistics.median(data):.1f} "
-            f"p95={data[math.ceil(.95 * len(data)) - 1]:.1f} worst={data[-1]:.1f} ms")
+            f"p95={data[math.ceil(.95 * len(data)) - 1]:.1f} worst={data[-1]:.1f} ms"
+            + (" exploratory (<20)" if len(data)<20 else " independence unverified"))
 
 
 def edit_breakdown(row):
@@ -815,6 +817,22 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
             print("Slowest sampled frame per edit",key[:-2],stats([w[key]/1e6 for w in windows
                 if isinstance(w.get(key),int) and w[key]>=0]))
 
+    # Keep edits known only after Apply separate from activation evidence.
+    # A partial cache receipt never proves an aligned, independently usable picture.
+    for report in unique.values():
+        declared = report["plannedSwitches"]
+        recorded = report["switches"]
+        counts = Counter(r.get("verdict") or "UNKNOWN" for r in recorded)
+        good = counts["WITHIN_INTERNAL_LIMIT"]
+        denominator = max(declared, len(recorded))
+        print("Run outcomes", report["run"], f"within={good}/{denominator}",
+              f"missing={denominator-len(recorded)}", dict(counts))
+        for key in ("FRAGMENT_STORE_BYTES", "FRAGMENT_COPY_OUT_BYTES", "FRAGMENT_TRANSFER_BYTES",
+                    "FRAGMENT_FOREGROUND_READ_BYTES", "METADATA_COPY_OUT_BYTES"):
+            values = [(r.get("cacheLookupDeltas") or {}).get(key) for r in recorded]
+            valid = [v for v in values if type(v) is int and v>=0]
+            if valid:
+                print("Observed edit bytes", key, sum(valid), f"coverage={len(valid)}/{denominator}")
     cohorts = {}
     for row in rows:
         before = row.get("priorChannelIds")
@@ -824,7 +842,7 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
         cohorts.setdefault(key, []).append(row)
     for key, cohort in sorted(cohorts.items()):
         good = sum(r.get("verdict") == "WITHIN_INTERNAL_LIMIT" for r in cohort)
-        failed = sum(bool(r.get("failureReason")) for r in cohort)
+        failed = sum(bool(r.get("failureReason")) or r.get("reason")=="ACTION_FAILED" for r in cohort)
         sampled = [row["uiWindow"] for row in cohort if (row.get("uiWindow") or {}).get("frames")]
         ui_total = sum(w["frames"] for w in sampled)
         ui_late = sum(w.get("overDeadline", 0) for w in sampled)

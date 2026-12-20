@@ -1,6 +1,40 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**A4-01 device acceptance is pending.** Build #33 completed 20 edits, with 13 within their deadlines. Seven were slow. Finish A4-01 first. Later A4 milestones remain queued.
+**Release decision — hold.** Build #33 completed 20 measured camera edits. Thirteen met their internal deadlines. This is the last device baseline here. An internal submission can precede the picture reaching the screen. Changes below span all eight milestones. The baseline supplies no acceptance credit for a new APK.
+
+### Engineering checkpoint after build 34
+
+| Area | Candidate code | Evidence still needed |
+|---|---|---|
+| 01 Camera changes | Start authorized metadata on the first eligible press even before an archive graph exists. Direct playback needs a clear, playing single replay and 12 seconds of reserve. Never guess a video window or launch a preview decoder. Bind an eligible installed scene before the next edit when Compose has not caught up. | Independent device timing by route, speed and readiness. Installed reveal and adding a source with a future keyframe have different costs. The latter can exceed 500 ms even when cached. |
+| 02 Lifetime and clocks | Count materialized players independently of source records. Require two consecutive zero observations at least 75 ms apart in one generation. Track backward matched PTS separately from callbacks matched out of order. Split queue observations by process and producer/consumer. | Attribute vendor slot warnings and callbacks to an actual codec lifetime. A zero sample or an unobserved release cannot clear an unexplained warning. |
+| 03 Cache and network | Record metadata copy-out, fragment stores, copy-out, ownership transfers and foreground reads per edit and window. Keep the 64 MiB ceiling and existing authorization, expiry, memory, audio and network checks. | Separate foreground bytes from rendered bytes and avoided HTTP. Multiple reads can consume the same entry. Test real changed offers, provider availability and network interruption. |
+| 04 AVC archives | Identify independent AVC compatibility and live player counts in ordinary observations. Run the synthetic two-source decode control below. Preserve Media3 compatibility for independent AVC. | No verified provider-composed AVC input or hardware-compatible combined bitstream. Multi-camera AVC still uses multiple decoders. No parity claim. |
+| 05 Ownership | Keep scalar card sizing in Kotlin. Removed the equivalent host JNI probe. Check the asset, required exports and absence of that scalar bridge on all four ABIs in the signed workflow. Capture operation and control receipts for the ordinary picker. Skip cancellation after a consumed request while leaving stale tokens with a pending successor to reducer arbitration. | Audit exact APK receipts on each eligible route. Exported symbols alone establish availability. Fallback coverage and promotion of remaining native decisions require parity evidence. The NDK player stays on hold. |
+| 06 Rendering | Share the visible onboard count between clock and badge decisions, exclude PiP radio demand, cache immutable race classification. Retain the existing renderer switches. | Measure CPU, frame pacing, GPU cost, pixels and input under matched conditions before promoting renderer experiments. |
+| 07 Resources | Add screen, steady, 100-cycle, 30-minute and race-length runs at 1× or 1.5×. Export hardware, heap, power and playback samples. Thermal pauses save a partial report. Resume only with the same owner and restart a broken time window. | Matched physical power, memory trend, thermal, drop, motion and control comparisons. Device discharge includes other processes. A race run measures remaining replay time from near the start, excluding final five seconds. |
+| 08 Evidence | Read back JSON before publication, verify signing identity and ABI inventory in the candidate workflow, and check cohort sizes and missing observations offline. | Authenticated phone and TV, protected/live playback, external routes, foldable, accessibility, interruption and independent review remain separate gates. No general release promotion. |
+
+### Resource test protocol
+
+Open **Layout → Diagnostics → A4 resource tests** with diagnostic logging on, F1 Live alone and local single-decoder playback. Select a recorded session with enough onboards and remaining time. Run the short screen before longer tests. The ordinary switching benchmark remains separate. These modes use real data and never select International, Map or Data as camera inputs.
+
+* Screen samples one, four and eight feeds for 12 seconds each. Steady uses three repetitions of a seeded order and its reverse, 60 seconds each. Keep boost, speed, brightness, power, starting heat and refresh matched. Measure both overlays off separately from both on.
+* Cycles uses the actual picker and waits for motion and single-source retirement. It records an initial baseline and 100 add/remove pairs, with PSS every fifth cycle. Check growth and surviving owners separately.
+* Endurance uses four feeds for 30 minutes. Race length must start in the first minute. When temperature adjustments are enabled, a severe reading at a measurement checkpoint pauses the run for up to three minutes. A critical reading, changed owner, cancellation, insufficient time or invalid route leaves a partial result. Cooling is excluded from measured windows. Interrupted reports cannot qualify a run after process death.
+* Reports are in `Download/Pitwall/Benchmark/PlanR`. The resource checker reports descriptive 95% t intervals across three repeats per position. Repeated windows in a single session can be correlated. These intervals do not demonstrate a causal benefit. Unknown energy stays unknown.
+
+```sh
+python3 scripts/a4_resources.py path/to/pitwall-plan-r-RUN-a4-resources.json
+python3 scripts/a401_switch_timing.py path/to/Benchmark.zip
+python3 scripts/analyze_pitwall_queue_ownership.py path/to/pitwall.log
+python3 scripts/plan_a31_authority.py --apk path/to/candidate.apk --logs path/to/Benchmark.zip
+python3 scripts/a4_avc_feasibility.py
+```
+
+The build 33 ZIP contains more than one log. The ownership reader found 55 accepted native selection begins and 55 accepts, each with 55 consumed receipts. It also found 55 accepted cancellation commands with zero consumed cancellations. The job completion hook used to dispatch cancellation even when the accepted request had no remaining payload. The new cleanup test covers accept, cancellation, repeated cleanup and stale completion while another selection is pending. The counts are observations from the archive. They do not establish a new build's runtime ownership or identify every call as redundant.
+
+The AVC fixture uses FFmpeg and synthetic images. Decoding concatenated inputs produced the same two ordered sets of 25 frame hashes. This rejects naive concatenation as a way to show simultaneous cameras. It leaves other AVC designs unproven.
 
 **Original planning baseline.** The earlier repository used source snapshot 2345581d, application c8fff26f, signed test workflow #1226 (1.0.2452) and phone build #1225 (1.0.2450). Those workflow numbers belong to the historical repository.
 

@@ -14,6 +14,20 @@ class PickerWarmSelectionPolicyTest {
         assertEquals(50L,PickerWarmSelectionPolicy.wakeMs(1919,1900,1f))
     }
 
+    @Test fun directPressRequiresBufferedClearSingleReplay() {
+        fun allow(n:Int=1,buffer:Long=12000,stall:Boolean=false,recovery:Boolean=false,
+                  playing:Boolean=true,live:Boolean=false,clear:Boolean=true)=
+            PickerWarmSelectionPolicy.allowDirectPress(n,buffer,stall,recovery,playing,live,clear)
+        assertTrue(allow())
+        assertFalse(allow(n=2))
+        assertFalse(allow(buffer=11999))
+        assertFalse(allow(stall=true))
+        assertFalse(allow(recovery=true))
+        assertFalse(allow(playing=false))
+        assertFalse(allow(live=true))
+        assertFalse(allow(clear=false))
+    }
+
     @Test fun fullHdReadFitsObservedLargeGroupsWhileOtherSizesStayBounded() {
         assertTrue(PickerWarmSelectionPolicy.videoLimit(1080)>=4_429_962)
         assertEquals(4*1024*1024,PickerWarmSelectionPolicy.videoLimit(540))

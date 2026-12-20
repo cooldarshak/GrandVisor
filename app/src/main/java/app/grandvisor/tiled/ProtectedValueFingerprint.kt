@@ -29,7 +29,7 @@ internal class ProtectedValueFingerprint private constructor(private val digest:
 
         fun fromBytes(domain: String, value: ByteArray): ProtectedValueFingerprint {
             require(domain.isNotBlank())
-            val mac = macInstances.get()
+            val mac = checkNotNull(macInstances.get())
             mac.reset()
             mac.update(domain.toByteArray(Charsets.UTF_8))
             mac.update(0.toByte())

@@ -709,10 +709,10 @@ class SessionTiming(
     /** Live, and the picture is from before there are positions: nothing to show the cars from. */
     fun beforePositions(now: Long): Boolean = live && positionsFromUtc?.let { now < it - POSITIONS_SLACK_MS } == true
 
-    val isRace get() = type.contains("Race", ignoreCase = true)
+    val isRace = type.contains("Race", ignoreCase = true)
 
     /** The Grand Prix itself: Driver of the Day is voted on this one, not the sprint. */
-    val isGrandPrix get() = isRace && !name.contains("Sprint", ignoreCase = true)
+    val isGrandPrix = isRace && !name.contains("Sprint", ignoreCase = true)
 
     /** Flying-lap highlights only mean something in qualifying. */
     val showsPushLaps = type.contains("Qualifying", ignoreCase = true)

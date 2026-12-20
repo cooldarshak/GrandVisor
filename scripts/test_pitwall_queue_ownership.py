@@ -2,6 +2,19 @@ import unittest
 from analyze_pitwall_queue_ownership import analyze
 
 class QueueOwnershipTest(unittest.TestCase):
+    def test_pid_and_producer_boundaries(self):
+        def line(pid, text):
+            return f"12-20 08:01:22.250 {pid} 9 I {text}"
+        q = "BufferQueueProducer: [SurfaceTexture](id:a,api:3,p:1,c:1) waitForFreeSlotThenRelock dequeuedCount: 2, acquiredCount: 1, mDequeueTimeout: 0"
+        report = analyze([line(3,q),line(4,q),line(4,q.replace("p:1","p:2")),
+                          line(3,"GRAPHICS_OWNER_EVENT owner=7 event=CREATE"),
+                          line(4,"GRAPHICS_OWNER_EVENT owner=7 event=RELEASE"),
+                          line(4,"codecEpoch=3 codecBackwardPts=1 codecReorderedMatches=2")])
+        self.assertEqual(3,len(report["queues"]))
+        self.assertEqual(1,report["owners_at_end"])
+        self.assertEqual(1,report["unmatched_releases"])
+        self.assertEqual(4,report["timestamp_windows"][0]["pid"])
+
     def test_nonblocking_refusals_and_owner_retirement(self):
         q = "BufferQueueProducer: [SurfaceTexture-1](id:a,api:3,p:1,c:1) dequeueBuffer: waitForFreeSlotThenRelock: timeout. dequeuedCount: 21, acquiredCount: 1, mDequeueTimeout: 0"
         data = analyze([q, "BUFFER_QUEUE_TIMEOUT repeats=3 last=" + q,

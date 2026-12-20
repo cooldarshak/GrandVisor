@@ -3,6 +3,12 @@ package app.grandvisor
 /** A validated source playlist/init is independent of the number of other
  * selected cameras, but not of the effective requested rendition or position. */
 internal object PickerWarmSelectionPolicy {
+    // Direct playback has no splice clock yet. Start prerequisites only, and
+    // only with surplus programme buffer. Never guess a fragment timestamp.
+    fun allowDirectPress(visible:Int, reserveMs:Long, buffering:Boolean, recovery:Boolean,
+                         playing:Boolean, live:Boolean, clear:Boolean):Boolean =
+        visible==1 && reserveMs>=12_000L && !buffering && !recovery && playing && !live && clear
+
     // Forecast only the speculative read. A moving 1x picker normally
     // spends at least one metadata round trip before video can be read.
     // Never move the actual splice clock or add any delay to Apply.
