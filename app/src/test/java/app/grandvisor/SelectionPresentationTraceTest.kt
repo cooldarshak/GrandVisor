@@ -9,6 +9,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SelectionPresentationTraceTest {
+    @Test fun singleAvcRequiresRetainedProjectionAndFreshSwaps() {
+        val labels = setOf("programme")
+        val trace = SelectionPresentationTrace(7, 42, 100_000_000L, labels, null)
+        val proof = AvcSwapPair.PairProof(115_000_000L, 135_000_000L, 0, 20_000, 95_000_000L)
+        trace.avcMotion(labels, 5, proof, 140_000_000L)
+        assertFalse(trace.observedMovement())
+        trace.avcMotion(labels, 5, proof, 140_000_000L, projected = true)
+        val report = trace.report("IN_PROGRESS")
+        assertEquals("REMOVE", report.getString("operation"))
+        assertTrue(report.getJSONObject("avcMotion").getBoolean("retainedProjection"))
+        assertEquals(20.0, report.getDouble("longestObservedEglGapWithinInteractionMs"), 0.0)
+        assertEquals(15.0, report.getDouble("firstMatchingLayoutMs"), 0.0)
+    }
+
     @Test fun rapidAvcEditNeedsTheRequestedCamerasAndAdvancingSwapsBeforeTheTextureUpdate() {
         val labels = setOf("main", "left", "right")
         val trace = SelectionPresentationTrace(7, 42, 100_000_000L, labels, null)

@@ -58,19 +58,44 @@ internal class AvcHandoffEvidence {
         surfaceSpeed = speed
     }
 
-    /** Only retain a subset in the current order, with the same programme,
-     * player objects and channel ids. An expansion always gets fresh admission. */
+    private var revealDeadline = 0L
+    private var canReveal: () -> Boolean = { false }
+    private var projected = false
+
+    fun retainedProgramme(feed: FeedPlayer, epoch: Long, speed: Float): Boolean =
+        phase == Phase.SINGLE_ACTIVE && epoch == surfaceEpoch && speed == surfaceSpeed &&
+            visible.firstOrNull()?.feed === feed
+
+    fun installedLabels(): List<String>? {
+        if (phase != Phase.SINGLE_ACTIVE) return null
+        val sources = if (revealDeadline > android.os.SystemClock.elapsedRealtime() && canReveal())
+            installed ?: return null else visible
+        return sources.map { it.feed.sourceStream.profileLabel }
+    }
+
+    // Only a complete hide followed by an exact restore can reclaim the
+    // original sequence. A partial shrink may have already retired lanes.
     fun surfaceKey(next: List<AvcCamera>, epoch: Long, speed: Float): List<AvcCamera> {
         val prior = installed ?: return next
         if (phase != Phase.SINGLE_ACTIVE || surfaceEpoch != epoch || speed != surfaceSpeed ||
-            next.size < 2 || next.first() != visible.first() || visible.filter { it in next } != next) return next
+            next.isEmpty() || next.first() != visible.first()) return next
+        if (visible.filter { it in next } == next) return prior
+        if (visible.size != 1 || revealDeadline <= android.os.SystemClock.elapsedRealtime() ||
+            !canReveal() || next.size != prior.size || next.indices.any { i ->
+                next[i].channel != prior[i].channel || next[i].feed.sourceStream != prior[i].feed.sourceStream ||
+                    (i > 0 && !next[i].feed.canTransferDirectAvc)
+            }) return next
         return prior
     }
 
-    fun shrink(owner: Any, next: List<AvcCamera>): Boolean {
-        if (token !== owner || phase != Phase.SINGLE_ACTIVE || next.size >= visible.size ||
+    fun project(owner: Any, next: List<AvcCamera>, graceMs: Long, authorized: () -> Boolean): Boolean {
+        if (token !== owner || phase != Phase.SINGLE_ACTIVE || next == visible ||
             surfaceKey(next, surfaceEpoch, surfaceSpeed) !== installed) return false
+        revealDeadline = if (next.size == 1 && visible == installed && graceMs > 0)
+            android.os.SystemClock.elapsedRealtime() + graceMs else 0L
+        canReveal = authorized
         visible = next
+        projected = true
         resetMotion(next.map { it.channel }, System.nanoTime())
         return true
     }
@@ -98,13 +123,13 @@ internal class AvcHandoffEvidence {
     }
 
     fun moving(ids: List<Int>, afterNs: Long, nowNs: Long): Boolean =
-        phase == Phase.SINGLE_ACTIVE && ids.size >= 2 && channels == ids &&
+        phase == Phase.SINGLE_ACTIVE && (ids.size >= 2 || ids.size == 1 && projected) && channels == ids &&
             startedNs >= afterNs && movingUpdates >= 2 && nowNs - lastMotionNs in 0..250_000_000L
 
     fun recordMotion(trace: SelectionPresentationTrace, generation: Long, labels: Set<String>, proof: AvcSwapPair.PairProof): Boolean {
         if (phase == Phase.SINGLE_ACTIVE && movingUpdates >= 2 && startedNs >= trace.startNs &&
             lastMotionNs >= proof.confirmedNs && lastMediaUs >= proof.confirmedUs)
-            trace.avcMotion(labels, generation, proof, lastMotionNs)
+            trace.avcMotion(labels, generation, proof, lastMotionNs, projected)
         return trace.observedMovement()
     }
 
@@ -146,6 +171,9 @@ internal class AvcHandoffEvidence {
         if (token === owner) {
             lateRows = null
             installed = null
+            projected = false
+            revealDeadline = 0L
+            canReveal = { false }
             visible = emptyList()
             offered = emptyMap()
             submitted = emptyMap()

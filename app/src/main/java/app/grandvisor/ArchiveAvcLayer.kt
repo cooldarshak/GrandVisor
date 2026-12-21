@@ -33,6 +33,7 @@ internal fun ArchiveAvcLayer(app: AppState, cameras: List<AvcCamera>, width: Flo
     // A→subset→A can return the same list key while the decoder is already
     // consuming fewer lanes. Key against the last visible set as well.
     val surface = app.avcHandoff.surfaceKey(cameras, epoch, app.playbackSpeed)
+    if (cameras.size == 1 && surface.size == 1) return
     val owner = androidx.compose.runtime.remember { AvcSurfaceIdentity() }
     val serial = owner.next(cameras, surface)
     androidx.compose.runtime.SideEffect { owner.commit(cameras, serial) }
@@ -57,7 +58,7 @@ internal class AvcSurfaceIdentity {
     private var serial = 0L
 
     fun next(cameras: List<AvcCamera>, surface: List<AvcCamera>): Long =
-        if (surface == cameras && cameras != previous && previous.isNotEmpty()) serial + 1 else serial
+        if (surface === cameras && cameras != previous && previous.isNotEmpty()) serial + 1 else serial
 
     fun commit(cameras: List<AvcCamera>, value: Long) {
         previous = cameras
@@ -78,7 +79,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
     fun update(next: List<AvcCamera>, scene: VideoScene) {
         val model = Display(next, next.map(app::avcQuality), scene)
         if (next != cameras) {
-            if (session?.shrink(next) == false) {
+            if (session?.project(next) == false) {
                 session?.stop()
                 return
             }
@@ -126,12 +127,32 @@ private class AvcOutputView(context: Context, private val app: AppState,
         private val speed = app.playbackSpeed
         private val original = cameras
         private val originalStreams = original.map { it.feed.sourceStream }
-        fun shrink(next: List<AvcCamera>): Boolean {
-            if (!installed || !app.avcHandoff.shrink(token, next)) return false
+        private val authorized = app.avcAuthorization(original.first().tile.contentId)
+        private val networkAtStart = DefaultNetworkEpoch.snapshot()
+        @Volatile private var lastSwapNs = 0L
+        private var retire: Job? = null
+        fun project(next: List<AvcCamera>): Boolean {
+            val grace = if (next.size == 1) RetainedArchiveProjection.dispatchGraceMs(0, 1,
+                programme.player.totalBufferedDuration, programme.recoveringProgramme, speed,
+                app.thermal >= android.os.PowerManager.THERMAL_STATUS_CRITICAL) else 0L
+            if (!installed || !app.avcHandoff.project(token, next, grace) {
+                    authorized() && networkAtStart == DefaultNetworkEpoch.snapshot()
+                }) return false
+            retire?.cancel()
+            if (next.size == 1) {
+                retire = scope.launch {
+                    yield()
+                    delay(grace)
+                    if (session === this@Attempt && cameras.size == 1) stop()
+                }
+            }
+            val added = next.filter { it !in cameras }
+            added.forEach { it.feed.takeDirectAvcVideo(this, false) }
+            app.avcProjection(added.size, next.size)
             channelIds = next.map { it.channel }
             sourceLabels = next.map { it.feed.sourceStream.profileLabel }.toSet()
             recordedMotion = false
-            visibleSwaps = AvcSwapPair(next.map { it.tile.id })
+            visibleSwaps = AvcSwapPair(next.map { it.tile.id }, lastSwapNs)
             report("PROJECTED")
             return true
         }
@@ -156,7 +177,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
 
         fun current() = !released && session === this && epoch == app.hudClockEpoch && speed == app.playbackSpeed &&
             app.avcArchiveSelection() == cameras && cameras.all { camera ->
-                camera.feed.sourceStream === originalStreams[original.indexOf(camera)] && !camera.feed.hasLoadedDrmKeys
+                val i = original.indexOfFirst { it.channel == camera.channel }
+                i >= 0 && camera.feed.sourceStream == originalStreams[i] && !camera.feed.hasLoadedDrmKeys
             }
 
         fun start() {
@@ -175,7 +197,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 } catch (e: LinkageError) {
                     report("DECLINED", e.javaClass.simpleName)
                 } finally {
-                    val fallback = isActive && current() && (claimed || app.avcHandoff.phase == null)
+                    retire?.cancel()
+                    val fallback = cameras.size > 1 && isActive && current() && (claimed || app.avcHandoff.phase == null)
                     try { restore() } finally {
                         if (claimed) {
                             report("RETIRED")
@@ -351,6 +374,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 if (cursor == start) return@select manifests.mapIndexed { i, m ->
                                     AvcHlsSegments.Choice(ids[i], m.playlist, m.size.width to m.size.height)
                                 }
+                                // No hidden downloads during the one-camera grace.
+                                // Only buffered rows can supply an instant reveal.
+                                while (active() && displayState?.ids?.size == 1) Thread.sleep(5)
+                                check(active())
                                 val display = requireNotNull(displayState)
                                 val snapshot = display.qualities
                                 val choices = display.ids.mapIndexed { index, id ->
@@ -405,7 +432,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             AvcSceneSink.play(iterator.asSequence(), ids, output, { requireNotNull(displayState).scene },
                                 audio, cost.width, cost.height, cost.pictures, active, { late.incrementAndGet() }, codec,
                                 limits.map { it.width to it.height }, owners = app.avcCodecs,
-                                swapped = { model, time, ns -> visibleSwaps?.submitted(model, time, ns) },
+                                swapped = { model, time, ns ->
+                                    visibleSwaps?.submitted(model, time, ns)
+                                    lastSwapNs = ns
+                                },
                                 projection = {
                                     val display = requireNotNull(displayState)
                                     display.projection

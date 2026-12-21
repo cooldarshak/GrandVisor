@@ -318,16 +318,28 @@ internal class SelectionPresentationTrace(
 
     // AVC draws one complete, ordered camera row per swap. It owns no HEVC
     // atlas. Never manufacture an atlas generation or per-source codec PTS.
+    private var avcAtMotion: JSONObject? = null
+    @Synchronized fun captureAvcOwners(generation: Long, snapshot: JSONObject) {
+        if (avcMotionNs != null && generation == avcGeneration && avcAtMotion == null) avcAtMotion = snapshot
+    }
+    private var retainedAvc = false
     private var avcMotionNs: Long? = null
     private var avcTextureNs: Long? = null
     private var avcConfirmedNs: Long? = null
     private var avcGeneration: Long? = null
     private var avcMediaUs: Long? = null
-    @Synchronized fun avcMotion(labels: Set<String>, generation: Long, proof: AvcSwapPair.PairProof, textureNs: Long) {
+    @Synchronized fun avcMotion(labels: Set<String>, generation: Long, proof: AvcSwapPair.PairProof, textureNs: Long, projected: Boolean = false) {
         val (firstNs, confirmedNs, firstUs, mediaUs) = proof
-        if (observedMovement() || labels != requested || labels.size < 2 || generation <= 0 ||
+        if (observedMovement() || labels != requested || labels.isEmpty() || (labels.size == 1 && !projected) || generation <= 0 ||
             firstNs < startNs || confirmedNs <= firstNs || firstUs < 0 || mediaUs <= firstUs ||
             textureNs < confirmedNs) return
+        firstLayoutNs = firstNs
+        if (projected && proof.previousNs in 1 until firstNs) {
+            // Upper bound includes any old-scene swaps during the UI change.
+            clippedGapNs = maxOf(firstNs - maxOf(startNs, proof.previousNs), confirmedNs - firstNs)
+            longestGapNs = maxOf(firstNs - proof.previousNs, confirmedNs - firstNs)
+        }
+        retainedAvc = projected
         avcTextureNs = textureNs
         avcMotionNs = firstNs
         avcConfirmedNs = confirmedNs
@@ -375,8 +387,10 @@ internal class SelectionPresentationTrace(
                         if (pending.frames > 1) pending.largestGap / 1e6 else JSONObject.NULL)
                     .put("firstToPublishedSwapMs",pending.published?.let { (it-pending.first)/1e6 } ?: JSONObject.NULL)
             } ?: JSONObject.NULL)
+            .apply { if (retainedAvc && requested.size == 1) put("operation","REMOVE") }
+            .put("avcAtMotion", avcAtMotion ?: JSONObject.NULL)
             .put("avcMotion", avcMotionNs?.let {
-                JSONObject().put("scope","AVC_MATCHED_EGL_SWAPS")
+                JSONObject().put("scope","AVC_MATCHED_EGL_SWAPS").put("retainedProjection",retainedAvc)
                     .put("firstMs",fromTap(it)).put("confirmedMs",fromTap(avcConfirmedNs))
                     .put("textureMs",fromTap(avcTextureNs)).put("generation",avcGeneration).put("latestProgrammeUs",avcMediaUs)
                     .put("sources",org.json.JSONArray(requested.toList()))

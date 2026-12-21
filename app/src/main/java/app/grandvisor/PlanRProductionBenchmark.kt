@@ -3108,7 +3108,8 @@ internal object PlanRProductionBenchmark {
                             programmeAtInput!=null && programmeAtInput===app.captionSourceFeed,
                             app.mutedAll,SystemClock.elapsedRealtime())
                     }
-                    val row=PlanA401.measure(step,previous,app.planVLatestSelectionTrace(),labels,
+                    val measuredTrace=app.planVLatestSelectionTrace()
+                    val row=PlanA401.measure(step,previous,measuredTrace,labels,
                         ready && app.tiles.map{it.channel}.toSet()==chosen.toSet(),tileRemoval,before.size)
                         .put("action",name).put("positionBeforeActionMs",position)
                         .put("memoryAfter",memorySample()).put("stepIndex",index).put("priorChannelIds",JSONArray(before.map { it.channelId }))
@@ -3131,6 +3132,12 @@ internal object PlanRProductionBenchmark {
                             .put("parkedAvcPlayers", standbys.parked)
                             .put("avcDescriptors", standbys.descriptors)
                             .put("localPlayers", app.planA31OwnerFence().localPlayers)
+                    }
+                    if (row.optJSONObject("avcMotion") != null) measuredTrace?.optJSONObject("avcAtMotion")?.let { atMotion ->
+                        row.put("avcOwnershipSample","MATCHED_TEXTURE_UPDATE")
+                            .put("avcPhaseAfterAction",row.opt("avcPhase"))
+                            .put("avcOwnershipAfterAction",row.opt("avcCodecOwnership"))
+                        for (key in atMotion.keys()) row.put(key, atMotion.get(key))
                     }
                     row.put("pacingMode","AUTOMATIC_NEAR_CUT")
                         .put("pacingEnabled",CameraPacing.pacedRenders>paced).put("pacedRenders",CameraPacing.pacedRenders-paced)
@@ -3310,7 +3317,7 @@ internal object PlanRProductionBenchmark {
                     if(revision!=app.playbackActionErrorRevision || app.latestSelectionId!=id)
                         throw StageTimeout("Installed probe selection interrupted")
                     if(app.tiles.map { it.channel }.toSet()==alternateSelection &&
-                        (direct?.advancing() ?: app.observedSelectionMotion(id))) {
+                        (app.observedSelectionMotion(id) || direct?.advancing() == true)) {
                         expected=checkNotNull(alternateSelection)
                         alternateSelection=null
                         return
@@ -3322,8 +3329,8 @@ internal object PlanRProductionBenchmark {
             action("A4_INSTALLED_HIDE_REVEAL") {
                 val hideId=request(one)
                 val hideReceipt=app.selectionFeedbackTrace?.takeIf { it.id==hideId }
-                // AVC retires at one feed. Confirm programme motion so the
-                // reveal can proceed, without crediting it as retained EGL.
+                // A retained single-camera projection can report its own swap pair.
+                // A rebuilt direct player can continue the probe, without reuse credit.
                 advancing(hideId, if (avcBeforeHide != null) DirectMotion() else null)
                 val revealId=request(eight)
                 val revealReceipt=app.selectionFeedbackTrace?.takeIf { it.id==revealId }
@@ -3348,12 +3355,13 @@ internal object PlanRProductionBenchmark {
                 A401InstalledProbe.receipts(reportRow,hidden,revealed)
                 val same=originalOwner!=null && originalOwner===app.benchmarkPlaybackOwner
                 if (avcBeforeHide != null) reportRow
-                    .put("hideMotionSource","DIRECT_PROGRAMME_COUNTERS")
+                    .put("hideMotionSource",if(hidden.optJSONObject("avcMotion") != null)
+                        "AVC_MATCHED_EGL_SWAPS" else "DIRECT_PROGRAMME_COUNTERS")
                     .put("avcGenerationBeforeHide",avcBeforeHide)
                     .put("avcGenerationAfterReveal",app.avcCodecs.activeGeneration() ?: JSONObject.NULL)
                 reportRow.put("samePlayer",same).put("status",when {
                     !same -> "PLAYER_CHANGED"
-                    avcBeforeHide != null -> "UNVERIFIED_AVC_NO_RETAINED_ATLAS"
+                    avcBeforeHide != null && avcBeforeHide != app.avcCodecs.activeGeneration() -> "GENERATION_CHANGED"
                     else -> A401InstalledProbe.classify(hidden,revealed)
                 })
             }

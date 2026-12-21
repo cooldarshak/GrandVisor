@@ -49,10 +49,10 @@ def telemetry(row):
                 pssDeltaKiB=samples[-1]["pssKiB"]-samples[0]["pssKiB"])
 
 
-def owner_generation(owners, *, legacy_route=False):
+def owner_generation(owners, *, legacy_route=False, parked=0):
     for key in ("localPlayers", "videoDecoders", "audioDecoders", "audioTracks"):
         n = owners.get(key)
-        allowed = (1,) if key in ("localPlayers", "videoDecoders") else (0, 1)
+        allowed = {"localPlayers": (1 + parked,), "videoDecoders": (1,)}.get(key, (0, 1))
         check(type(n) is int and n in allowed, "Invalid playback owner count: " + key)
     for key in ("cast", "radio", "externalDisplay", "selection"):
         if key == "selection" and legacy_route:
@@ -61,6 +61,32 @@ def owner_generation(owners, *, legacy_route=False):
     generation = owners.get("hostGeneration")
     check(type(generation) is int and generation >= 0, "Missing owner generation")
     return generation
+
+
+def frame_ownership(row):
+    """Keep Media3 output counts separate from advancing AVC texture updates."""
+    source = row.get("frameSource", "MEDIA3_OUTPUT")
+    samples = row["samples"]
+    if source == "MEDIA3_OUTPUT":
+        check(row.get("avcGeneration") is None and all(
+            s.get("avcGaps") is None and all(type(s.get(k, 0)) is int and s.get(k, 0) == 0
+            for k in ("parkedAvcPlayers", "avcDescriptors")) for s in samples),
+            "Unexpected AVC ownership on Media3 output")
+        return dict(frameSource=source)
+    check(source == "AVC_MOVING_TEXTURE" and 2 <= row["feeds"] <= 8, "Invalid frame source")
+    generation = row.get("avcGeneration")
+    check(type(generation) is int and generation > 0, "Missing AVC generation")
+    keys = ("parkedAvcPlayers", "avcDescriptors", "avcGaps")
+    initial = tuple(samples[0].get(k) for k in keys)
+    for sample in samples:
+        observed = tuple(sample.get(k) for k in keys)
+        check(all(type(n) is int and n >= 0 for n in observed) and observed == initial,
+              "Missing or changed AVC standbys or motion gaps")
+        check(type(sample.get("dropped")) is int and sample["dropped"] == 0, "AVC row loss")
+    parked, descriptors, gaps = initial
+    check(parked + descriptors == row["feeds"] - 1, "Unaccounted AVC standby")
+    return dict(frameSource=source, avcGeneration=generation, parkedAvcPlayers=parked,
+                avcDescriptors=descriptors, avcGapsAtStart=gaps)
 
 
 MEDIA_KINDS = ("ARCHIVE_CACHE", "SHARED_FRAGMENT", "RELAY_EXCLUSIVE", "DASH_EXCLUSIVE",
@@ -176,6 +202,7 @@ def audit(report):
               abs(duration - rows[0]['positionMs'] - rows[0]['requestedMs'] * report['playbackSpeed'] - 5000) <= 2000,
               'Incomplete replay span')
     conditions, heights, cpu, energy, limits = set(), {}, [], [], []
+    frame_sources = {}
     dropped = []
     routes = set()
     windows = []
@@ -184,7 +211,11 @@ def audit(report):
         check(len(samples) >= 3 and m['feeds'] == n, 'Missing observations')
         check(len(row['sourceHeights']) == n and all(x > 0 for x in row['sourceHeights'])
               and heights.setdefault(n,row['sourceHeights']) == row['sourceHeights'], 'Rendition changed')
-        generation = owner_generation(samples[0]['owners'])
+        ownership = frame_ownership(row)
+        check(frame_sources.setdefault(n, ownership["frameSource"]) == ownership["frameSource"],
+              "Frame source changed between repeats")
+        parked = ownership.get("parkedAvcPlayers", 0)
+        generation = owner_generation(samples[0]['owners'], parked=parked)
         for i, sample in enumerate(samples):
             route = sample['owners'].get('rustSelectionEnabled')
             check('rustSelectionEnabled' not in sample['owners'] or type(route) is bool, 'Invalid Rust route')
@@ -195,7 +226,7 @@ def audit(report):
                   and e['brightnessSetting'] >= 0 and e['batteryPlugged'] >= 0, 'Missing conditions')
             conditions.add((tuple(e['networkTransports']), e['displayRefreshHz'], e['brightnessSetting'],
                             e['brightnessMode'], e['batteryPlugged'], sample['thermalPlaybackAdaptation']))
-            check(owner_generation(sample['owners']) == generation and sample['audioUnderruns'] == 0
+            check(owner_generation(sample['owners'], parked=parked) == generation and sample['audioUnderruns'] == 0
                   and sample['pssKiB'] > 0, 'Playback or memory invalid')
             if i:
                 prior = samples[i-1]
@@ -222,6 +253,7 @@ def audit(report):
         else:
             check(m.get('batteryNwhPerMinute') is None, 'Energy metrics disagree')
         details = telemetry(row)
+        details.update(ownership)
         windows.append(details)
         dropped.append(details["dropped"])
         cpu.append(percent)
@@ -268,6 +300,8 @@ def compare(control, candidate, experiment="build"):
     power = baseline["energyAvailable"] and trial["energyAvailable"]
     deltas = []
     for a, b in zip(control["resourceWindows"], candidate["resourceWindows"]):
+        check(a.get("frameSource", "MEDIA3_OUTPUT") == b.get("frameSource", "MEDIA3_OUTPUT"),
+              "Changed frame source")
         check(0 <= a["startingThermal"] == b["startingThermal"] <= 6 and a["sourceHeights"] == b["sourceHeights"]
               and a["requestedMs"] == b["requestedMs"], "Thermal or rendition mismatch")
         check(abs(a["positionMs"] - b["positionMs"]) <= 1000, "Replay positions differ by over 1 s")

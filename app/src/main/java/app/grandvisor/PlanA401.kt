@@ -144,7 +144,8 @@ internal object PlanA401 {
             !first.isFinite() || !confirmed.isFinite() || first < 0 || confirmed <= first ||
             !avc.optDouble("textureMs",Double.NaN).let { it.isFinite() && it >= confirmed } ||
             avc.optLong("generation",-1) <= 0 || avc.optLong("latestProgrammeUs",-1) < 0 ||
-            ids.length() != labels.size || labels.size < 2 ||
+            ids.length() != labels.size || labels.size !in 1..8 ||
+            (labels.size == 1 && !avc.optBoolean("retainedProjection")) ||
             (0 until ids.length()).map { ids.optString(it) }.toSet() != labels)
             return null
         return first
@@ -244,7 +245,9 @@ internal object PlanA401 {
         val applied=timing?.optJSONObject("projectionCommit")
         val reused=retained && applied!=null && applied.optInt("restored",-1)==incoming &&
             applied.optInt("visible",-1)==labels.size && applied.optLong("generation",-1)>=0 &&
-            applied.optLong("generation")==trace.optLong("firstMovingAtlasGeneration",-1)
+            applied.optLong("generation")== (trace.optJSONObject("avcMotion")?.takeIf {
+                it.optBoolean("retainedProjection")
+            }?.optLong("generation",-1) ?: trace.optLong("firstMovingAtlasGeneration",-1))
         if(retained) {
             row.put("installedProjectionVerified",reused)
             val declines=timing?.optJSONArray("projectionDeclines")
@@ -335,6 +338,8 @@ internal object PlanA401 {
         row.put("frameEvidenceScope",trace.optString("frameEvidenceScope","UNVERIFIED"))
         val avc = trace.optJSONObject("avcMotion")
         if (avc != null) {
+            if (labels.size == 1 && (step.operation != "REMOVE" || trace.optString("operation") != "REMOVE" ||
+                applied?.optLong("generation") != avc.optLong("generation",-1))) return unknown("INVALID_AVC_REMOVAL")
             val first = verifiedAvcMs(avc, labels) ?: return unknown("INVALID_AVC_MOTION")
             val elapsed = (start-handler)/1e6+first
             row.put("avcMotion",avc).put("frameEvidenceScope",avc.getString("scope"))

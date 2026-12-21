@@ -581,6 +581,20 @@ class AppState(
         (tiles.size != avcDeclined.size || tiles.indices.any { tiles[it].feed !== avcDeclined[it].get() }) && protectedCompositionHost == null &&
         !inPip && !browsing && tiles.count { it.audible } == 1
 
+    internal fun avcAuthorization(contentId: Long): () -> Boolean {
+        val service = api
+        val token = service.ascendon
+        val plan = service.entitlement
+        val offer = sessions[contentId]
+        return { auth == AuthState.SIGNED_IN && api === service && token == service.ascendon &&
+            plan == service.entitlement && offer != null && sessions[contentId] === offer }
+    }
+
+    internal fun avcProjection(restored: Int, count: Int) {
+        val generation = avcCodecs.activeGeneration() ?: return
+        selectionTrace?.switchTiming?.projectionCommitted(generation, restored, count)
+    }
+
     private fun avcProgramme() = tiles.firstOrNull { it.audible } ?: tiles.first()
 
     internal fun declineAvc(cameras: List<AvcCamera>) {
@@ -617,7 +631,11 @@ class AppState(
 
     internal val avcHandoff = AvcHandoffEvidence()
     internal fun avcArchiveSelection(): List<AvcCamera>? {
-        if (!directAvcRoute() || archiveCompositionStarting ||
+        val single = tiles.singleOrNull()
+        val hide = single != null && !inPip && !browsing && single.audible &&
+            localAvcArchiveEligible(single.contentId) &&
+            avcHandoff.retainedProgramme(single.feed, hudClockEpoch, playbackSpeed)
+        if ((!hide && !directAvcRoute()) || archiveCompositionStarting ||
             !playbackSpeed.isFinite() || playbackSpeed <= 0f) return null
         return tiles.sortedByDescending { it.audible }.map { tile ->
             if (!tile.hasLayoutSlot || tile.coolingOff || tile.heldForDecoder || tile.heldForSpeed ||
@@ -5582,7 +5600,20 @@ class AppState(
     internal fun recordAvcMotion(content: Long, labels: Set<String>, proof: AvcSwapPair.PairProof): Boolean {
         val trace = selectionTrace?.takeIf { it.contentId == content } ?: return true
         val generation = avcCodecs.activeGeneration() ?: return false
-        return observedActiveVideoDecoders == 1 && avcHandoff.recordMotion(trace, generation, labels, proof)
+        if (observedActiveVideoDecoders != 1 || !avcHandoff.recordMotion(trace, generation, labels, proof)) return false
+        // The benchmark can read the trace after a short projection has
+        // retired. Keep the actual handoff owners separate from that later poll.
+        val standbys = tiles.filter { it.feed.parkedAvcStandby }
+        val descriptors = standbys.count { it.feed.isDescriptorOnly }
+        trace.captureAvcOwners(generation, JSONObject()
+            .put("avcPhase", avcHandoff.phase?.name)
+            .put("avcCodecOwnership", avcCodecs.report())
+            .put("avcGeneration", generation)
+            .put("observedVideoDecoders", observedActiveVideoDecoders)
+            .put("parkedAvcPlayers", standbys.size - descriptors)
+            .put("avcDescriptors", descriptors)
+            .put("localPlayers", planA31OwnerFence().localPlayers))
+        return true
     }
 
     internal fun selectionMeasurementDone(previous:Long):Boolean =
@@ -5665,6 +5696,9 @@ class AppState(
             tiles.filter { it.contentId == contentId && it.channel in channels }
                 .associate { it.id to it.feed.sourceStream.profileLabel }, input, castFramePositionMs,
             owner?.sceneCodecCorrelation?.latestTextureSubmission())
+        avcHandoff.installedLabels()?.let { installed ->
+            trace.switchTiming.installed(labels, tiles.map { it.feed.sourceStream.profileLabel }.toSet(), installed)
+        }
         if (owner != null && owner.archiveVideoGraph?.adaptiveVideoEligible == true &&
             tiles.isNotEmpty() && tiles.all { it.contentId == contentId }) {
             installedAtlasFor(owner)?.takeIf { isInstalledClearSceneOwner(owner,it) }?.let { atlas ->

@@ -74,11 +74,23 @@ internal object A401InstalledProbe {
         if(after.optInt("installedCount")!=8 || after.optInt("incomingAlreadyInstalled")!=7)
             return "SLOTS_NO_LONGER_INSTALLED"
         if(!reveal.optBoolean("installedProjectionVerified"))return "PROJECTION_NOT_VERIFIED"
-        for(key in listOf("firstMovingAtlasGeneration","firstMovingCodecEpoch")) {
-            if(hide.optLong(key,-1)<0 || hide.optLong(key)!=reveal.optLong(key,-1))return "GENERATION_CHANGED"
+        val hidden=hide.optJSONObject("avcMotion")
+        val revealed=reveal.optJSONObject("avcMotion")
+        if (hidden != null || revealed != null) {
+            if (hidden == null || revealed == null || !hidden.optBoolean("retainedProjection") ||
+                !revealed.optBoolean("retainedProjection") || hidden.optJSONArray("sources")?.length() != 1 ||
+                revealed.optJSONArray("sources")?.length() != 8) return "UNVERIFIED"
+            val generation=hidden.optLong("generation",-1)
+            if (generation <= 0 || generation != revealed.optLong("generation",-1)) return "GENERATION_CHANGED"
+            val pts=hidden.optLong("latestProgrammeUs",-1)
+            if (pts < 0 || revealed.optLong("latestProgrammeUs",-1) <= pts) return "NO_ADVANCE"
+        } else {
+            for(key in listOf("firstMovingAtlasGeneration","firstMovingCodecEpoch")) {
+                if(hide.optLong(key,-1)<0 || hide.optLong(key)!=reveal.optLong(key,-1))return "GENERATION_CHANGED"
+            }
+            if(hide.optLong("firstMovingCodecPtsUs",-1)<0 ||
+                reveal.optLong("firstMovingCodecPtsUs",-1)<=hide.getLong("firstMovingCodecPtsUs"))return "NO_ADVANCE"
         }
-        if(hide.optLong("firstMovingCodecPtsUs",-1)<0 ||
-            reveal.optLong("firstMovingCodecPtsUs",-1)<=hide.getLong("firstMovingCodecPtsUs"))return "NO_ADVANCE"
         for(edit in listOf(hide,reveal)) {
             if(!edit.optBoolean("allRequestedFramesVerified") ||
                 edit.optString("verdict") !in listOf("WITHIN_INTERNAL_LIMIT","SLOW"))return "UNVERIFIED"

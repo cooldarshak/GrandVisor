@@ -192,15 +192,33 @@ def selection_health(events, counts):
         counts["selectionUnpaired"] += len(active)
 
 
-def avc_swaps(proof, labels):
+def avc_swaps(proof, labels, trace=None):
     """A matched first submission, subsequent swap and texture update, never scanout."""
     if not isinstance(proof, dict) or proof.get("scope") != "AVC_MATCHED_EGL_SWAPS":
         return False
+    if trace is None:
+        trace = {}
     sources = proof.get("sources")
-    if not all(isinstance(ids, list) and 2 <= len(ids) <= 4 and
-               all(isinstance(label, str) and label for label in ids) and len(set(ids)) == len(ids)
+    retained = proof.get("retainedProjection", False)
+    if type(retained) is not bool:
+        return False
+    if "avcGeneration" in trace and (type(trace["avcGeneration"]) is not int or
+                                    trace["avcGeneration"] != proof.get("generation")):
+        return False
+    minimum = 1 if retained and trace.get("operation") == "REMOVE" else 2
+    if not all(isinstance(ids, list) and minimum <= len(ids) <= 8 and
+               all(isinstance(label, str) and label.strip() for label in ids) and len(set(ids)) == len(ids)
                for ids in (labels, sources)) or set(labels) != set(sources):
         return False
+    if retained:
+        timing = trace.get("switchTiming")
+        if timing is not None and not isinstance(timing, dict):
+            return False
+        commit = (timing or {}).get("projectionCommit")
+        if commit is not None and (not isinstance(commit, dict)
+                or type(commit.get("generation")) is not int or commit["generation"] != proof.get("generation")
+                or ("visible" in commit and (type(commit["visible"]) is not int or commit["visible"] != len(labels)))):
+            return False
     first, confirmed, texture = (proof.get(k) for k in ("firstMs", "confirmedMs", "textureMs"))
     return (all(type(v) in (int, float) and math.isfinite(v) for v in (first, confirmed, texture))
             and 0 <= first < confirmed <= texture
@@ -215,10 +233,15 @@ def matched_submission(row):
         return atlas and row.get("frameEvidenceScope") != "AVC_MATCHED_EGL_SWAPS"
     ids = row.get("requestedChannelIds")
     if (atlas or row.get("frameEvidenceScope") != "AVC_MATCHED_EGL_SWAPS"
-            or not isinstance(ids, list) or len(ids) != row.get("targetFeeds")
+            or not isinstance(ids, list) or type(row.get("targetFeeds")) is not int or len(ids) != row["targetFeeds"]
             or not all(type(i) is int for i in ids)
-            or not avc_swaps(proof, [f"channel-{i}" for i in ids])):
+            or not avc_swaps(proof, [f"channel-{i}" for i in ids], row)):
         return False
+    if "avcDescriptors" in row or "parkedAvcPlayers" in row:
+        parked, descriptors, players = (row.get(k) for k in ("parkedAvcPlayers", "avcDescriptors", "localPlayers"))
+        if (not all(type(n) is int and n >= 0 for n in (parked, descriptors, players))
+                or parked + descriptors != len(ids) - 1 or players != parked + 1):
+            return False
     ownership = row.get("avcCodecOwnership")
     if (row.get("avcPhase") != "SINGLE_ACTIVE" or type(row.get("observedVideoDecoders")) is not int
             or row["observedVideoDecoders"] != 1 or not isinstance(ownership, str)
@@ -266,7 +289,7 @@ def runtime_evidence(path):
                                 source = "AVC_" + source
                                 measured = (edit.get("outcome") == "MOVING_REQUESTED_AVC" and
                                             edit.get("hasMovingRequestedEglEdge") is False and
-                                            avc_swaps(proof, edit.get("requestedSources")))
+                                            avc_swaps(proof, edit.get("requestedSources"), edit))
                                 ms = proof["firstMs"] if measured else None
                             if isinstance(edit.get("tapMonotonicNs"),int):
                                 tap = edit["tapMonotonicNs"]
@@ -1115,6 +1138,11 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     verified = sum(verified_internal_hits(report) for report in unique.values())
     if planned:
         print(f"Unique matched submissions within corrected limits {verified}/{planned} ({verified/planned:.1%})")
+    if any(row.get("avcMotion") is not None for row in rows):
+        print("Matched submission types", dict(Counter(
+            ("AVC_RETAINED_PROJECTION" if row["avcMotion"].get("retainedProjection") else "AVC_MOVING_TEXTURE")
+            if row.get("avcMotion") is not None else "ATLAS"
+            for row in rows if matched_submission(row))))
     print("Exploratory pooled timings. No physical presentation or release verdict.")
     for key, group in sorted(intent_cohorts(rows).items()):
         target = 100 if key[-1] in ("REMOVAL", "INSTALLED_AT_INTENT") else 500

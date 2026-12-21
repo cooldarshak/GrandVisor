@@ -7587,3 +7587,7 @@ Frame sampling must cover both playback phases. Include samples discarded at the
 ### AVC admission and evidence
 
 The first media group now supplies measured cadence and group length. Require retired source decoders before the AVC worker starts. Count standby player objects separately. Record fresh return-to-one output and distinguish a decoder rebuild from retained 8→1→8 evidence. Validation is pending.
+
+### Retained AVC evidence
+
+Keep the generation, visible source count, ordered scene proof, programme time and ownership at consumption for a brief AVC removal. The subsequent ordinary decoder restart belongs to retirement evidence. Never use its counters as proof of the earlier projection.

@@ -23,6 +23,26 @@ class A401SwitchTimingTest(unittest.TestCase):
         def hits(**changes):
             return verified_internal_hits(dict(plannedSwitches=1, switches=[dict(row, **changes)]))
         self.assertEqual(1, hits())
+        for count in range(1, 10):
+            channels = list(range(1, count + 1))
+            candidate = dict(proof, sources=[f"channel-{i}" for i in channels])
+            patch = dict(targetFeeds=count, requestedChannelIds=channels, avcMotion=candidate)
+            with self.subTest(count=count):
+                self.assertEqual(int(2 <= count <= 8), hits(**patch))
+        single = dict(row, targetFeeds=1, requestedChannelIds=[1], avcGeneration=7,
+                      switchTiming=dict(projectionCommit=dict(generation=7, visible=1)),
+                      avcMotion=dict(proof, sources=["channel-1"], retainedProjection=True))
+        self.assertEqual(1, hits(**single))
+        for change in (dict(operation="ADD"), dict(operation=None), dict(avcGeneration=6),
+                       dict(switchTiming=dict(projectionCommit=dict(generation=8, visible=1))),
+                       dict(switchTiming=dict(projectionCommit=dict(generation=7, visible=2))),
+                       dict(targetFeeds=True), dict(avcMotion=dict(single["avcMotion"], retainedProjection=1))):
+            with self.subTest(change=change):
+                self.assertEqual(0, hits(**dict(single, **change)))
+        self.assertEqual(1, hits(avcDescriptors=1, parkedAvcPlayers=0, localPlayers=1))
+        self.assertEqual(1, hits(avcDescriptors=0, parkedAvcPlayers=1, localPlayers=2))
+        self.assertEqual(0, hits(avcDescriptors=1, parkedAvcPlayers=1, localPlayers=2))
+        self.assertEqual(0, hits(avcDescriptors=1, parkedAvcPlayers=0, localPlayers=2))
         for change in (dict(avcPhase="OVERLAP"), dict(observedVideoDecoders=2),
                        dict(avcMotion=dict(proof, generation=8)), dict(requestedChannelIds=[1,3]),
                        dict(avcMotion=dict(proof, confirmedMs=95)), dict(avcMotion=dict(proof, textureMs=114)),
@@ -43,6 +63,18 @@ class A401SwitchTimingTest(unittest.TestCase):
             counts, times = runtime_evidence(path)
         self.assertEqual([100], times["manual_AVC_TILE_HANDLER_handler"])
         self.assertEqual(1, counts["manual_AVC_TILE_HANDLER_unverified"])
+
+        retained = dict(manual, operation="REMOVE", requestedSources=["channel-1"],
+                        avcMotion=single["avcMotion"], avcGeneration=7)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"retained.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                edits = [retained, dict(retained, operation="ADD", tapMonotonicNs=11000000),
+                         dict(retained, avcGeneration=8, tapMonotonicNs=12000000)]
+                archive.writestr("one.log.txt", "\n".join("SELECTION_RESULT "+json.dumps(edit) for edit in edits))
+            counts, times = runtime_evidence(path)
+        self.assertEqual([100], times["manual_AVC_TILE_HANDLER_handler"])
+        self.assertEqual(2, counts["manual_AVC_TILE_HANDLER_unverified"])
 
     def test_avc_quality_evidence_separates_prepared_and_swapped_rows(self):
         prefix = "12-21 10:24:48.630 1 1 I GrandVisorSingleDecoder: "

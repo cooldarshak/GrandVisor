@@ -151,6 +151,37 @@ class Resources(unittest.TestCase):
         with self.assertRaises(ValueError):
             audit(report)
 
+    def test_avc_standbys_separate_player_owners_and_descriptors(self):
+        report = fixture()
+        for row in report["resourceWindows"]:
+            if row["feeds"] == 1:
+                continue
+            row.update(frameSource="AVC_MOVING_TEXTURE", avcGeneration=12)
+            for sample in row["samples"]:
+                sample.update(parkedAvcPlayers=2, avcDescriptors=row["feeds"] - 3, avcGaps=4, dropped=0)
+                sample["owners"]["localPlayers"] = 3
+        result = audit(report)["windowTelemetry"]
+        self.assertEqual("MEDIA3_OUTPUT", result[0]["frameSource"])
+        self.assertEqual("AVC_MOVING_TEXTURE", result[1]["frameSource"])
+        self.assertEqual(1, result[1]["avcDescriptors"])
+        self.assertEqual(5, result[2]["avcDescriptors"])
+        self.assertEqual(2, result[2]["parkedAvcPlayers"])
+        row = report["resourceWindows"][2]
+        sample = row["samples"][1]
+        for target, key, invalid in ((row, "avcGeneration", 0), (row, "frameSource", "MEDIA3_OUTPUT"),
+                                     (sample, "avcDescriptors", 4), (sample, "parkedAvcPlayers", True),
+                                     (sample, "avcGaps", 5), (sample, "dropped", 1),
+                                     (sample["owners"], "localPlayers", 8), (sample["owners"], "videoDecoders", 2)):
+            old = target[key]
+            target[key] = invalid
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                audit(report)
+            target[key] = old
+        for point in row["samples"]:
+            point["avcDescriptors"] = 4
+        with self.assertRaises(ValueError):
+            audit(report)
+
     def test_cycle_measurements_match_distinct_edits_and_isolate_growth(self):
         from a4_resources import OWNER_COUNTERS
         report=fixture()

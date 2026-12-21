@@ -4,8 +4,8 @@ import app.grandvisor.scene.VideoScene
 
 /** One decoder generation, one camera ordering. Only called after a
  * successful EGL swap. Publish the first pair without retaining a Surface. */
-internal class AvcSwapPair(private val tileIds: List<Int>) {
-    data class PairProof(val firstNs: Long, val confirmedNs: Long, val firstUs: Long, val confirmedUs: Long)
+internal class AvcSwapPair(private val tileIds: List<Int>, private val previousNs: Long = 0L) {
+    data class PairProof(val firstNs: Long, val confirmedNs: Long, val firstUs: Long, val confirmedUs: Long, val previousNs: Long = 0L)
     private var firstNs = 0L
     private var firstUs = -1L
     @Volatile var proof: PairProof? = null
@@ -23,7 +23,7 @@ internal class AvcSwapPair(private val tileIds: List<Int>) {
             return
         }
         if (firstUs >= 0 && mediaUs > firstUs && timeNs > firstNs) {
-            proof = PairProof(firstNs, timeNs, firstUs, mediaUs)
+            proof = PairProof(firstNs, timeNs, firstUs, mediaUs, previousNs)
         } else {
             firstUs = mediaUs
             firstNs = timeNs
