@@ -1133,3 +1133,14 @@ Original consolidation (prior repository commit/6cdc301c) and [current A3.1](GRA
 | A3.1-10/13 → A4-08 | Automate checks from the first change. Final confirmation, independent review and rollback last. |
 
 **Review scope.** [Tree inventory](A4_TREE_AUDIT.csv) covers Git objects at 2345581d before this proposal. All 1,775 object hashes were checked. A programmatic scan examined 324,960 lines in 1,751 text files, including tests, scripts, plans and generated text, for camera, ownership, lifecycle, queue, cache, resource and review terms. Counts are matching lines, not findings. Python AST (226), JSON (55) and XML (24) parsing passed. Other text had no syntax verdict. The 24 binary files were hashed only. Targeted source review concentrated on selection, handoff, queue timing, AVC eligibility, renderer controls, ownership and scalar JNI. This does not certify manual review of every line, runtime safety or zero defects. For implementation, review every affected caller, fallback, test and binary boundary against the frozen baseline and keep any unreviewed scope explicit.
+
+### Follow-up source review on rustnativev2
+
+The original tree inventory predates the AVC archive implementation. The follow-up review covers the current Android, Rust, tooling, fixture and documentation trees. Static review supplies no physical timing evidence.
+
+* A4-01 and 02. Retain the player identity across a host tile move, require matching source revisions, stage descriptors before transferring audio and record removal feedback on commit. Keep activation, renderer submission, texture consumption and physical presentation separate.
+* A4-03 and 06. Refuse replay cache writes that exceed reader limits. Use the visible retained geometry for badges and interaction during preparation.
+* A4-04 and 05. Clear archive AVC still relies on ordinary players to observe common timing before transfer. Its production limit is four. Eight-lane fixtures do not qualify eight-camera startup. A subset can reuse the active surface. Expansion still needs admission. Matching AVC and HEVC feature coverage remains open.
+* A4-07 and 08. Check measured media advance after inventory, count missing frame reports, include AVC memory, and keep the raw critical thermal limit independent of optional adaptation. The energy conversion correction invalidates direct comparisons with older derived values.
+
+Full validation and signed build remain deferred. No acceptance thresholds have been relaxed.

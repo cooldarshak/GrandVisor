@@ -34,6 +34,14 @@ class BakedCastCodecFramingTest {
             BakedAvcAccessUnit.annexB(avcc))
     }
 
+    @Test fun lengthPrefixWithAnImpossibleAnnexHeaderIsConverted() {
+        for (low in listOf(0, 128, 255)) {
+            val payload = byteArrayOf(0x65) + ByteArray(255 + low) { 0x55 }
+            val framed = byteArrayOf(0, 0, 1, low.toByte()) + payload
+            assertArrayEquals(byteArrayOf(0, 0, 0, 1) + payload, BakedAvcAccessUnit.annexB(framed))
+        }
+    }
+
     @Test fun existingAnnexBHeadersRemainUnchanged() {
         val annex = byteArrayOf(0, 0, 1, 0x67, 0x42, 0, 0, 1, 0x68, 0x23)
         assertArrayEquals(annex, BakedAvcAccessUnit.annexB(annex))

@@ -592,13 +592,15 @@ class CmafBoxInspectorTest {
         val sgpd = box("sgpd", byteArrayOf(1,0,0,0) + ascii("seig") + int(0) + int(1) +
             int(entry.size) + entry)
         val sbgp = box("sbgp", byteArrayOf(0,0,0,0) + ascii("seig") + int(1) + int(1) + int(0x10001))
-        val senc = box("senc", byteArrayOf(0,0,0,1) + byteArrayOf(0,0,1,8) + ByteArray(16) + ByteArray(8))
+        val senc = box("senc", byteArrayOf(0,0,0,1) + byteArrayOf(0,0,1,8) + ByteArray(16) + int(1) + ByteArray(8))
         val report = CmafBoxInspector.inspect(
             init + box("moof", box("mfhd", ByteArray(8)) +
                 box("traf", tfhd + tfdt + trun + sgpd + sbgp + senc))
         )
         val fragment = report.fragments.single()
         assertTrue(fragment.sampleGroupEncryptionStructureComplete)
+        assertEquals(1L, fragment.sampleEncryptionCount)
+        assertEquals(8, fragment.sencOverrideIvSize)
         assertFalse(fragment.sampleEncryptionStructureComplete)
         assertTrue(fragment.sampleEncryptionMetadata.isEmpty())
         assertTrue(report.errors.isEmpty())

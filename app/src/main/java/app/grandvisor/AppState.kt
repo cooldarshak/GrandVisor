@@ -1605,7 +1605,7 @@ class AppState(
                     "error" -> {
                         if (googleLoadId.isEmpty() || event.optString("playbackId") != googleLoadId)
                             return@setMessageReceivedCallbacks
-                        castStatus = "TV layout receiver: " + event.optString("message").take(180)
+                        castStatus = "TV layout receiver: " + DiagnosticRedaction.redact(event.optString("message")).take(180)
                         message = castStatus
                         android.util.Log.w("PitwallCast", DiagnosticRedaction.redact(castStatus.orEmpty()))
                     }
@@ -3406,7 +3406,7 @@ class AppState(
         }
         // On TV, the codec's advertised instance count is an upper bound, not a guarantee. Keep
         // one instance in reserve and allocate the remaining slots to the main/audible feeds first.
-        val decoderSlots = videoDecoderBudget()
+        val decoderSlots = videoDecoderBudget(clearAvc = localPreference != settings.decoderMode)
         val decoderEligible = if (isTv) {
             visibleTiles.sortedWith(
                 compareBy<Tile> { if (it === main) 0 else if (it.audible) 1 else if (it.channel.isDefault) 2 else 3 }
@@ -3455,21 +3455,22 @@ class AppState(
     private fun covers(a: Tile, b: Tile) =
         a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h
     val updater = Updater(context, scope)
-    private var cachedDecoderDrmMode: Boolean? = null
+    private var cachedDecoderPool: TvDecoderPool? = null
     private var cachedDecoderBudget = 1
 
-    private fun videoDecoderBudget(): Int {
+    private fun videoDecoderBudget(clearAvc: Boolean): Int {
         if (!isTv) return 4
         // Base the query on the DRM level actually active in this session. If the TV
         // refuses L3, the players fall back to L1 and the budget must switch to secure codecs.
         val softwareDrm = tiles.isNotEmpty() && tiles.all { it.feed.usesSoftwareDrm }
         val effectiveMode = if (tiles.isEmpty()) settings.softwareDrm else softwareDrm
-        if (cachedDecoderDrmMode != effectiveMode) {
-            cachedDecoderDrmMode = effectiveMode
-            cachedDecoderBudget = queryVideoDecoderBudget(context, effectiveMode, isTv = true)
+        val pool = TvDecoderPool.select(clearAvc, effectiveMode)
+        if (cachedDecoderPool != pool) {
+            cachedDecoderPool = pool
+            cachedDecoderBudget = queryVideoDecoderBudget(pool)
             android.util.Log.i(
                 "GrandVisorVideoBudget",
-                "TV HEVC decoder budget=$cachedDecoderBudget, actualSoftwareDrm=$effectiveMode",
+                "TV $pool decoder budget=$cachedDecoderBudget, actualSoftwareDrm=$effectiveMode",
             )
         }
         return cachedDecoderBudget
@@ -3832,7 +3833,7 @@ class AppState(
         get() = if (!isTv) "Decoder diagnostics: phone" else {
             val visible = tiles.count { it.feed.showingVideo }
             val held = tiles.count { it.heldForDecoder }
-            "HEVC decoder budget $cachedDecoderBudget · video $visible/${tiles.size} · held $held · " +
+            "TV decoder budget $cachedDecoderBudget · video $visible/${tiles.size} · held $held · " +
                 lastVideoDecoderDiagnostic.take(150)
         }
     /** Edge by default; the last style picked is remembered. */
@@ -4208,13 +4209,14 @@ class AppState(
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 owner.prepare()
-                val calendar = async { owner.calendar(season) }
-                val live = async {
-                    try { owner.liveNow() }
-                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-                    catch (_: Exception) { emptyList() }
+                val (newWeekends, newLive) = coroutineScope {
+                    val live = async {
+                        try { owner.liveNow() }
+                        catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) { emptyList() }
+                    }
+                    owner.calendar(season) to live.await()
                 }
-                val (newWeekends, newLive) = calendar.await() to live.await()
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 if (!catalogueCurrent(generation,owner) || !catalogueFlights.isCurrent(flight.ticket)) return@launch
                 weekends.clear()
@@ -4239,7 +4241,8 @@ class AppState(
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                if (catalogueCurrent(generation,owner) && catalogueFlights.isCurrent(flight.ticket)) homeError = "Couldn't load F1 TV: ${e.message}"
+                if (catalogueCurrent(generation,owner) && catalogueFlights.isCurrent(flight.ticket))
+                    homeError = "Couldn't load F1 TV: " + DiagnosticRedaction.redact(e.message ?: e.javaClass.simpleName).take(180)
             }
         }
         homeLoadJob = job
@@ -4682,7 +4685,8 @@ class AppState(
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
-                if (picker === sheet) sheet.error = "Couldn't load this session's feeds: ${e.message}"
+                if (picker === sheet) sheet.error = "Couldn't load this session's feeds: " +
+                    DiagnosticRedaction.redact(e.message ?: e.javaClass.simpleName).take(180)
             }
         }
     }
@@ -5590,7 +5594,7 @@ class AppState(
             DiagnosticLogs.appendSelection(it)
             val summary = JSONObject()
             for (key in listOf("id","outcome","requestedSources","nextUiFrameCallbackMs","qualifiedEglFrames",
-                "eglMotionEvidence","firstMovingRequestedAtlasEglMs","longestObservedEglGapWithinInteractionMs"))
+                "eglMotionEvidence","avcMotion","firstMovingRequestedAtlasEglMs","longestObservedEglGapWithinInteractionMs"))
                 summary.put(key,it.opt(key) ?: JSONObject.NULL)
             android.util.Log.i("PitwallPlanT", "SELECTION_RESULT_SUMMARY $summary")
         }
@@ -5992,7 +5996,6 @@ class AppState(
         // the decoder. Only transfer to an already attached track, after all
         // projection guards. Unsupported audio keeps the ordinary handoff.
         val removedOffers = freed.map { RemovedAtlasFeed(it.id, it.channel, it.feed.sourceStream) }
-        if (transferProgramme && !transferAttachedProgramme(host.feed, nextHost)) return decline("AUDIO_HANDOFF")
         val transition = if (pendingOffer) null else
             beginCameraSelection(binding, BatchSelectionIntent(freed.map { it.id }, emptyList()))
         if (transition != null && !selectionTransitions.isPending(transition)) return emptyList()
@@ -6006,6 +6009,9 @@ class AppState(
                 feed.setAudible(false)
                 feed.suspendForArchiveComposition()
             }
+            // No audio mutation before the transition is accepted for staging.
+            // A failed descriptor allocation must leave the incumbent audible.
+            if (transferProgramme && !transferAttachedProgramme(host.feed, nextHost)) return decline("AUDIO_HANDOFF")
             if (!pendingOffer) playbackWork.cancelOffer()
             playbackWork.cancelRetry()
             cancelPickerWarmup()
@@ -6031,6 +6037,9 @@ class AppState(
             // Publish one list mutation for a batch, especially 7 → 1. No
             // intermediate tile sets should invalidate the picker or scene.
             if (freed.isNotEmpty()) tiles.removeAll(freed)
+            if (pendingOffer && additions.isEmpty()) selectionTrace?.takeIf { it.contentId == contentId }?.let {
+                selectionFeedbackTrace = it
+            }
             if (slots != null) {
                 // Preserve position, never the outgoing crop identity. Insert
                 // replacements in visual order after all removals.
@@ -6610,6 +6619,8 @@ class AppState(
                     tile.feed.release()
                     tiles.remove(tile)
                 }
+                if (adds.isEmpty() && actionTrace != null && selectionTrace === actionTrace &&
+                    freed.isNotEmpty() && freed.none { it in tiles }) selectionFeedbackTrace = actionTrace
                 stagedAdds.forEach { (channel, feed) ->
                     val tile=Tile(nextTileId++,contentId,channel,feed)
                     tiles.add(tile);raise(tile)
@@ -6732,8 +6743,9 @@ class AppState(
                 val cuts = graph.unreadCuts()
                 val now = host.player.currentPosition
                 (target.internalCut && target.startUs in cuts &&
+                    app.grandvisor.tiled.ArchiveCameraChange.unread(target.startUs, graph.rendererReadUs) &&
                     app.grandvisor.tiled.ArchiveCameraChange.canArmAt(target,now,speed)) ||
-                    app.grandvisor.tiled.ArchiveCameraChange.hasFutureCut(target,now,speed,cuts)
+                    app.grandvisor.tiled.ArchiveCameraChange.hasFutureCut(target,now,speed,cuts,graph.rendererReadUs)
             },
             firstLocalCut = { minimum ->
                 graph.firstLocalCut(candidate,{ host.player.currentPosition },retained,speed,minimum,
@@ -6933,7 +6945,7 @@ class AppState(
         android.util.Log.i("GrandVisorSingleDecoder", "F1_COMPOSITION_SOURCE_QUALITIES " +
             PerFeedQualityPolicy.description(selected.map { it.feed.sourceStream.profileLabel }, selected.map(::qualityFor)))
         singleDecoderFailure = null
-        val host = protectedCompositionHost?.takeIf { it in selected } ?: selected.firstOrNull { it.audible } ?: selected.first()
+        var host = protectedCompositionHost?.takeIf { it in selected } ?: selected.firstOrNull { it.audible } ?: selected.first()
         val replacingActiveScene = singleDecoderSceneActive && singleDecoderScenePlayer === host.feed
         val retainingRollingForClear = keepRolling && retainForFiniteProbe
         val retainedRollingScene = protectedRollingScene.takeIf { retainingRollingForClear }
@@ -7258,7 +7270,7 @@ class AppState(
             archiveCompositionStarting = false
             if (reserveAtStartup) resumeNativeFallback()
             else {
-                singleDecoderFailure = "Previous composition resources could not be retired safely. Restart Pitwall before retrying single decoder."
+                singleDecoderFailure = "Previous composition resources could not be retired safely. Restart GrandVisor before retrying single decoder."
                 message = singleDecoderFailure
             }
             android.util.Log.e("GrandVisorSingleDecoder", "CAPTURE_RETIREMENT_UNVERIFIED replacementBlocked=true")
@@ -7469,6 +7481,7 @@ class AppState(
                                 val commonSubmitted = if (spec.adaptive) true else kotlinx.coroutines.withTimeoutOrNull(400L){
                                     while(submittedClearScene?.let { common ->
                                             common.atlasGeneration==preview.atlas.generation &&
+                                                common.sourceRevision==preview.atlas.sourceRevision &&
                                                 common.windows.isNotEmpty() && common.windows.all { it.source in preview.slots }
                                         }!=true){
                                         validateSelection()
@@ -8012,8 +8025,15 @@ class AppState(
                 var previousLog = ""
                 var lastEvidenceAt = 0L
                 var readySince: Long? = null
+                // Projection can move the installed player to another tile
+                // without replacing its session. Follow that exact player only.
+                val installedOwner = host.feed
                 while (true) {
-                    val optionalDemand = host.feed.archiveOptionalDemand(playbackSpeed)
+                    if (host.feed !== installedOwner || host !in tiles) {
+                        host = protectedCompositionHost?.takeIf { it in tiles && it.feed === installedOwner }
+                            ?: throw kotlinx.coroutines.CancellationException("Archive host retired")
+                    }
+                    val optionalDemand = installedOwner.archiveOptionalDemand(playbackSpeed)
                     // A splice keeps the player but can replace its active source.
                     // Retire passed lookahead against the scene being played.
                     host.feed.archiveSceneSession?.updateNativePlaybackDemand(host.feed.player.currentPosition,
@@ -8556,7 +8576,7 @@ class AppState(
         var rollingReleaseStarted=false
         var rollingRollbackGeneration:Long?=null
         var preflightPassed = false
-        var expandedVerifiedGeometry: Triple<Int, Int, Double>? = null
+        var expandedVerifiedGeometry: app.grandvisor.tiled.ProtectedHevcSceneGeometry.DecoderRequirements? = null
         var startupWake: app.grandvisor.tiled.RollingStartupWake? = null
         var movingProgramme: Player? = null
         var releaseBudgetMs = 0L
@@ -8768,12 +8788,12 @@ class AppState(
                             if (selectedTiles.size > 6) {
                                 val expanded = app.grandvisor.tiled.ProtectedHevcSceneGeometry.fromWindow(
                                     window, labels.size, clearOutput = capture.clearOutput)
-                                val codec = host.feed.requireExtendedProtectedAtlasSupport(
-                                    expanded.atlasWidth, expanded.atlasHeight, expanded.frameRate, capture.clearOutput)
-                                expandedVerifiedGeometry = Triple(expanded.atlasWidth, expanded.atlasHeight, expanded.frameRate)
+                                val proposed = expanded.decoderRequirements(capture.clearOutput, host.feed.usesSoftwareDrm)
+                                val codec = host.feed.requireExtendedProtectedAtlasSupport(proposed)
+                                expandedVerifiedGeometry = proposed
                                 android.util.Log.i("GrandVisorSingleDecoder",
                                     "EXTENDED_HEVC_CAPABILITY_GATE=PASS feeds=${labels.size} coded=" +
-                                        "${expanded.atlasWidth}x${expanded.atlasHeight} fps=${expanded.frameRate} codec=$codec")
+                                        "${proposed.width}x${proposed.height} fps=${proposed.frameRate} codec=$codec")
                             }
                             val pssh = capture.widevinePssh()
                             try {
@@ -8968,6 +8988,7 @@ class AppState(
                             protectedCompositionBounds = emptyMap()
                             selectionTransitions.publishInstalled(null)
                             tiles.removeAll(outgoing.toSet())
+                            selectionTrace?.takeIf { it.id == traceId }?.let { selectionFeedbackTrace = it }
                             pendingRemoval = false
                             removalVideo = null
                             removalAudio = null
@@ -9232,10 +9253,9 @@ class AppState(
                         val nextLayout = app.grandvisor.tiled.ProtectedHevcSceneGeometry.fromWindow(
                             updated, labels.size, clearOutput = capture.clearOutput)
                         if (selectedTiles.size > 6) {
-                            val proposed = Triple(nextLayout.atlasWidth, nextLayout.atlasHeight, nextLayout.frameRate)
+                            val proposed = nextLayout.decoderRequirements(capture.clearOutput, host.feed.usesSoftwareDrm)
                             if (proposed != expandedVerifiedGeometry) {
-                                host.feed.requireExtendedProtectedAtlasSupport(
-                                    nextLayout.atlasWidth, nextLayout.atlasHeight, nextLayout.frameRate, capture.clearOutput)
+                                host.feed.requireExtendedProtectedAtlasSupport(proposed)
                                 expandedVerifiedGeometry = proposed
                             }
                         }
@@ -9494,7 +9514,7 @@ class AppState(
             android.util.Log.e("GrandVisorSingleDecoder", "CAPTURE_RETIREMENT_UNVERIFIED replacementBlocked=true")
         }) {
             var lastMessage: String? = null
-            var expandedVerifiedGeometry: Triple<Int, Int, Double>? = null
+            var expandedVerifiedGeometry: app.grandvisor.tiled.ProtectedHevcSceneGeometry.DecoderRequirements? = null
             val preflightDeadline=android.os.SystemClock.elapsedRealtime()+30_000L
             var firstFrameDeadline:Long?=null
             fun recoverLiveOwner(){
@@ -9567,14 +9587,13 @@ class AppState(
                             app.grandvisor.tiled.ProtectedHevcSceneGeometry.fromWindow(
                                 outputWindow, labels.size, clearOutput = false) else null
                         expandedLayout?.let { candidate ->
-                            val proposed = Triple(candidate.atlasWidth, candidate.atlasHeight, candidate.frameRate)
+                            val proposed = candidate.decoderRequirements(clearOutput = false, softwareDrm = host.feed.usesSoftwareDrm)
                             if (proposed != expandedVerifiedGeometry) {
-                                val codec = host.feed.requireExtendedProtectedAtlasSupport(
-                                    candidate.atlasWidth, candidate.atlasHeight, candidate.frameRate, clearOutput = false)
+                                val codec = host.feed.requireExtendedProtectedAtlasSupport(proposed)
                                 expandedVerifiedGeometry = proposed
                                 android.util.Log.i("GrandVisorSingleDecoder",
                                     "EXTENDED_TV_HEVC_CAPABILITY_GATE=PASS feeds=${labels.size} coded=" +
-                                        "${candidate.atlasWidth}x${candidate.atlasHeight} fps=${candidate.frameRate} codec=$codec")
+                                        "${proposed.width}x${proposed.height} fps=${proposed.frameRate} codec=$codec")
                             }
                         }
                         if (!composedPlaybackStarted) {
@@ -10853,15 +10872,16 @@ class AppState(
             throw e
         } catch (e: Exception) {
             if (timingWork.owns(timingOwner)) {
-                recordTimingDiagnostic("LIVE TIMING ERROR: ${e.javaClass.simpleName}: ${e.message ?: "no message"}")
+                // WebSocket failures can contain signed endpoints. Keep only the exception type.
+                recordTimingDiagnostic("LIVE TIMING ERROR: ${e.javaClass.simpleName}")
                 if (e.message?.contains("live timing moved on to another session") == true) {
                     knownLiveContentIds -= contentId
                     completedLiveTimingContentIds += contentId
                     mapStatus = "Live session ended. Loading its timing archive…"
                     android.util.Log.i("GrandVisorTiming", "content=$contentId: live timing moved on; switching to archive")
                 } else {
-                    mapStatus = "Live map unavailable: ${e.message}. Trying again…"
-                    android.util.Log.w("GrandVisorTiming", "content=$contentId: live timing failed", e)
+                    mapStatus = "Live map unavailable. Trying again…"
+                    android.util.Log.w("GrandVisorTiming", "content=$contentId: live timing failed type=${e.javaClass.simpleName}")
                 }
             }
         }
@@ -11787,11 +11807,16 @@ class AppState(
             NamedLayoutPresets.parse(raw)
         }.getOrElse { message = "Not a valid GrandVisor layout backup"; return }
         if (recovered.isEmpty()) { message = "This backup contains no saved layouts"; return }
-        val merged = (namedLayouts.filterNot { old ->
-            recovered.any { it.id == old.id }
-        } + recovered).take(NamedLayoutPresets.MAX_ITEMS)
-        persistNamedLayouts(merged)
-        message = "Restored ${recovered.size} named layouts. Feed positions, map and tower are included."
+        // Replace existing ids in place before using free slots for new ids.
+        val existing = namedLayouts.map { it.id }.toSet()
+        val replacements = recovered.associateBy { it.id }
+        val merged = namedLayouts.map { replacements[it.id] ?: it } +
+            replacements.values.filter { it.id !in existing }.take((NamedLayoutPresets.MAX_ITEMS - namedLayouts.size).coerceAtLeast(0))
+        val restored = merged.count { it.id in replacements }
+        if (restored > 0) persistNamedLayouts(merged)
+        message = if (restored == replacements.size)
+            "Restored $restored named layouts. Feed positions, map and tower are included."
+        else "Restored $restored of ${replacements.size} layouts. Delete unused layouts to free up space."
     }
 
     fun renameNamedLayout(id: String, name: String) {

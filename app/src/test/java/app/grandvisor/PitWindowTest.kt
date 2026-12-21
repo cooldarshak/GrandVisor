@@ -6,6 +6,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PitWindowTest {
+    @org.junit.Test fun malformedClocksAndGapsAreMissing() {
+        for (text in listOf("Infinity", "-Infinity", "NaN", "1e309")) {
+            org.junit.Assert.assertNull(PitWindow.gapSeconds(text))
+            org.junit.Assert.assertNull(PitWindow.lapTimeMs(text))
+        }
+        org.junit.Assert.assertNull(PitWindow.lapTimeMs("9223372036854775807:00"))
+    }
+
     private fun snap(inPit: Boolean) = DriverLaps.Snapshot(1, emptyList(), emptyList(), null, null, inPit, null, null)
 
     /** Laps of 90 s from t = 0; into the pit lane at 400 s, out at 430 s. */

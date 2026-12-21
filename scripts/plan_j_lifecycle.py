@@ -5,7 +5,9 @@ Only a correlated begin/completion on the same feed owner can qualify.
 import argparse
 import json
 import re
+import zlib
 from pathlib import Path
+from plan_j_archive import open_log
 import check_pitwall_diagnostic_bundle as diag
 import plan_i_physical as identity
 import plan_j_shizuku as shizuku
@@ -35,11 +37,11 @@ def read_capture(root,row):
     else:
         def lines():
             for path in paths:
-                with path.open(encoding="utf-8") as stream:yield from stream
+                with open_log(path) as stream:yield from stream
         meta,shell,apk=shizuku.identity_from_logs(lines(),cid,role)
     require(apk==row["apkSha256"],"APK digest mismatch")
     for path in paths:
-        with path.open(encoding="utf-8") as stream:
+        with open_log(path) as stream:
             for line in stream:
                 if cid not in line:continue
                 fields=dict(re.findall(r"(\w+)=([^\s]+)",line))
@@ -101,6 +103,6 @@ def main():
     results=[]
     for row in json.loads(a.manifest.read_text())["captures"]:
         try:results.append(read_capture(a.root.resolve(),row))
-        except (ValueError,KeyError,TypeError,OSError) as e:results.append({"captureId":row.get("captureId"),"status":"REJECTED","issues":[str(e)]})
+        except (ValueError,KeyError,TypeError,OSError,EOFError,zlib.error) as e:results.append({"captureId":row.get("captureId"),"status":"REJECTED","issues":[str(e)]})
     print(json.dumps(results,indent=2));return 0 if results and all(r["status"]=="QUALIFIED_DECODER_ACTIONS" for r in results) else 2
 if __name__=="__main__":raise SystemExit(main())

@@ -530,7 +530,7 @@ internal fun PitCircleDrawing(timing: SessionTiming, data: PitCircleData?, width
                 { color, a, b -> drawLine(color, a, b, 1.dp.toPx()) },
                 { color, box, name, gap, mine -> pitLabelBox(color, box, name, gap, mine) },
                 { p -> pitGhostMarker(p) })
-            dynamicProbe.record(System.nanoTime() - started, ring.size, ring.size, mediaTimeMs = referenceMs)
+            dynamicProbe.record(System.nanoTime() - started, ring.size, ring.size, mediaTimeMs = mediaTimeMs)
         }
     } else {
         val source = OverlaySpriteSource({ referenceMs }) { _, w, h ->

@@ -6,7 +6,7 @@ import org.json.JSONObject
 import kotlin.math.abs
 
 internal enum class A2RendererPair(val reference:Int,val candidate:Int) { ATLAS(0,1), INSTANCING(1,2), ROW_OFFSCREEN(0,3), FINE_TOWER(4,5), RUST_RETAINED_HUD(6,7), RUST_RETAINED_TOWER(8,9), SHARED_HUD_SURFACE(10,11);
-    val needsTower get()=this==ROW_OFFSCREEN||this==FINE_TOWER||this==RUST_RETAINED_TOWER||this==SHARED_HUD_SURFACE
+    val needsTower get()=this==ROW_OFFSCREEN||this==FINE_TOWER||this==RUST_RETAINED_HUD||this==RUST_RETAINED_TOWER||this==SHARED_HUD_SURFACE
 }
 internal data class PlanVOverlayConfig(val enduranceFeeds:Int?=null,val detailed:Boolean=false,
                                        val observerFeeds:Int?=null,val rendererFeeds:Int?=null,val rendererPair:A2RendererPair?=null) {

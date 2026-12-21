@@ -209,9 +209,10 @@ class HevcSingleDecoderInstrumentationTest {
                     MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED -> Unit
                     else -> if (outputIndex >= 0) {
                         val eos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                        if (eos) {
+                        // MediaCodec may signal EOS on the last picture or a separate empty buffer.
+                        outputEnded = eos
+                        if (info.size == 0) {
                             decoder.releaseOutputBuffer(outputIndex, false)
-                            outputEnded = true
                         } else {
                             decodedFrames++
                             // Render each decoded picture into the same ImageReader Surface.

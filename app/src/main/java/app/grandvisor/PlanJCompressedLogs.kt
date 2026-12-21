@@ -35,8 +35,11 @@ internal object PlanJCompressedLogs {
     internal fun eligible(name:String,path:String):Boolean{
         // MediaStore appends .txt to text/plain names such as foo.log.
         // Only the app's own renderer logs may be archived.
-        return name.startsWith("pitwall-")&&(name.endsWith(".log")||name.endsWith(".log.txt"))&&
-            path.matches(Regex("Download/Pitwall/Benchmark/J-MOB-0[0-6]/",RegexOption.IGNORE_CASE))
+        if (!name.startsWith("pitwall-") || !(name.endsWith(".log") || name.endsWith(".log.txt"))) return false
+        val folder = Regex("Download/Pitwall/Benchmark/(J-(?:MOB|TV)-[0-9]{2})/", RegexOption.IGNORE_CASE)
+            .matchEntire(path)?.groupValues?.get(1) ?: return false
+        val entry = PlanJProfileRegistry.find(folder.uppercase()) ?: return false
+        return entry.kind == PlanJProfileRegistry.Kind.FIXED || entry.kind == PlanJProfileRegistry.Kind.LEGACY
     }
     @Synchronized fun compress(context:Context,original:Uri):Boolean{
         val resolver=context.contentResolver

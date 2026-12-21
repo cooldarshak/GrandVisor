@@ -53,21 +53,35 @@ import app.grandvisor.tiled.CmafMetadataInspectingDataSource
 import app.grandvisor.tiled.ProtectedHevcLiveComposition
 import app.grandvisor.tiled.ProtectedHevcLiveDashSource
 
-/**
- * F1's current video renditions use HEVC. Querying AVC here under-counts the secure decoder pool
- * on TVs that expose a separate HEVC decoder (for example, Amlogic's secure HEVC decoder).
- */
+/** Composed and protected video use HEVC. Clear AVC replays can have a separate TV decoder pool. */
 internal const val F1_VIDEO_MIME_TYPE = "video/hevc"
+
+internal enum class TvDecoderPool(val mime: String, val secure: Boolean) {
+    HEVC(F1_VIDEO_MIME_TYPE, false),
+    SECURE_HEVC(F1_VIDEO_MIME_TYPE, true),
+    CLEAR_AVC("video/avc", false);
+
+    fun accepts(supportsSecure: Boolean, requiresSecure: Boolean): Boolean =
+        if (secure) supportsSecure || requiresSecure else !requiresSecure
+
+    companion object {
+        fun select(clearAvc: Boolean, softwareDrm: Boolean): TvDecoderPool = when {
+            clearAvc -> CLEAR_AVC
+            softwareDrm -> HEVC
+            else -> SECURE_HEVC
+        }
+    }
+}
 
 @Volatile
 internal var lastVideoDecoderDiagnostic: String = "HEVC decoder capabilities not queried yet"
     private set
 
-internal fun supportsF1VideoMimeType(supportedTypes: Array<String>): Boolean =
-    supportedTypes.any { it.equals(F1_VIDEO_MIME_TYPE, ignoreCase = true) }
+internal fun supportsF1VideoMimeType(supportedTypes: Array<String>, mime: String = F1_VIDEO_MIME_TYPE): Boolean =
+    supportedTypes.any { it.equals(mime, ignoreCase = true) }
 
 /**
- * Returns a conservative budget for the codec that actually decodes F1's HEVC feeds.
+ * Returns a conservative budget for the active decoder pool.
  *
  * maxSupportedInstances is only an upper bound. Reserve one instance for platform/other playback
  * and clamp to this app's four-feed limit. Unknown capability data remains fail-closed at one.
@@ -78,17 +92,15 @@ internal fun reportedVideoDecoderBudget(reportedMaxInstances: Int?, isTv: Boolea
     return (reported - 1).coerceIn(1, 4)
 }
 
-internal fun queryVideoDecoderBudget(context: Context, softwareDrm: Boolean, isTv: Boolean): Int {
-    if (!isTv) return 4
+internal fun queryVideoDecoderBudget(target: TvDecoderPool): Int {
     return runCatching {
         val codecs = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos
-            .filter { !it.isEncoder && supportsF1VideoMimeType(it.supportedTypes) }
+            .filter { !it.isEncoder && supportsF1VideoMimeType(it.supportedTypes, target.mime) }
         val candidates = codecs.mapNotNull { codec ->
-            val caps = runCatching { codec.getCapabilitiesForType(F1_VIDEO_MIME_TYPE) }.getOrNull()
+            val caps = runCatching { codec.getCapabilitiesForType(target.mime) }.getOrNull()
                 ?: return@mapNotNull null
-            val secure = caps.isFeatureSupported(PlatformMediaCodecInfo.CodecCapabilities.FEATURE_SecurePlayback) ||
-                caps.isFeatureRequired(PlatformMediaCodecInfo.CodecCapabilities.FEATURE_SecurePlayback)
-            if (!softwareDrm && !secure) return@mapNotNull null
+            val feature = PlatformMediaCodecInfo.CodecCapabilities.FEATURE_SecurePlayback
+            if (!target.accepts(caps.isFeatureSupported(feature), caps.isFeatureRequired(feature))) return@mapNotNull null
             codec to caps.maxSupportedInstances
         }
         val hardware = candidates.filter { it.first.isHardwareAccelerated }
@@ -96,18 +108,18 @@ internal fun queryVideoDecoderBudget(context: Context, softwareDrm: Boolean, isT
         val reportedMax = pool.map { it.second }.filter { it > 0 }.maxOrNull()
         val budget = reportedVideoDecoderBudget(reportedMax, isTv = true)
         lastVideoDecoderDiagnostic =
-            "HEVC codecs=" + pool.joinToString { it.first.name + ":" + it.second } +
-                "; reportedMax=$reportedMax; appBudget=$budget; secureRequired=${!softwareDrm}"
+            "$target codecs=" + pool.joinToString { it.first.name + ":" + it.second } +
+                "; reportedMax=$reportedMax; appBudget=$budget; secureRequired=${target.secure}"
         Log.i(
             "GrandVisorVideoBudget",
-            "HEVC softwareDrm=$softwareDrm, codecs=" +
+            "$target secureRequired=${target.secure}, codecs=" +
                 pool.joinToString { it.first.name + ":" + it.second } +
                 ", reportedMax=$reportedMax, appBudget=$budget",
         )
         budget
     }.getOrElse {
-        lastVideoDecoderDiagnostic = "HEVC capability query failed: ${it.javaClass.simpleName}: ${it.message}"
-        Log.w("GrandVisorVideoBudget", "Unable to query HEVC decoder capacity; allowing one TV video decoder", it)
+        lastVideoDecoderDiagnostic = "$target capability query failed: ${it.javaClass.simpleName}: ${it.message}"
+        Log.w("GrandVisorVideoBudget", "Unable to query $target decoder capacity; allowing one TV video decoder", it)
         1
     }
 }
@@ -2769,20 +2781,19 @@ class FeedPlayer(
         playbackEvent("archive-parked", "items=${player.mediaItemCount} allocatorBytes=${playbackAllocator.totalBytesAllocated}")
     }
 
-    /** Validate total picture size/rate, not the number of source feeds, before handoff. */
     /**
      * Beyond the six-source validated path, prove the real picture fits a
      * hardware HEVC decoder before replacing source video. Secure Widevine
      * needs secure-capable hardware; authorized L3/clear needs normal output.
      */
     internal fun requireExtendedProtectedAtlasSupport(
-        width: Int, height: Int, frameRate: Double, clearOutput: Boolean
+        requirements: app.grandvisor.tiled.ProtectedHevcSceneGeometry.DecoderRequirements
     ): String {
+        val (width, height, frameRate, needsSecure) = requirements
         require(width in 1..4096 && height in 1..2176 &&
             frameRate.isFinite() && frameRate in 1.0..120.0) {
             "Extended HEVC picture dimensions or rate are outside bounded limits"
         }
-        val needsSecure = !clearOutput && !usesSoftwareDrm
         val codec = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.firstOrNull { info ->
             !info.isEncoder && info.isHardwareAccelerated &&
                 supportsF1VideoMimeType(info.supportedTypes) &&
@@ -2795,8 +2806,7 @@ class FeedPlayer(
                 }.getOrDefault(false)
         }
         return requireNotNull(codec) {
-            "No suitable hardware HEVC decoder advertises a protected eight-feed " +
-                "picture of $width x $height at $frameRate fps"
+            "No suitable hardware HEVC decoder advertises a picture of $width x $height at $frameRate fps"
         }.name
     }
 

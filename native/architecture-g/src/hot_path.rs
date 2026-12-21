@@ -23,7 +23,8 @@ impl Default for PositionCursor {
 pub fn visit_avc_annex_b(input: &[u8], mut write: impl FnMut(usize, &[u8]) -> Option<()>) -> Option<()> {
     if input.is_empty() || input.len() > 48 * 1024 * 1024 { return None; }
     if input.len() >= 4 && input[0] == 0 && input[1] == 0 &&
-        (input[2] == 1 || (input[2] == 0 && input[3] == 1)) {
+        ((input[2] == 1 && input[3] < 128 && (1..=23).contains(&(input[3] & 31))) ||
+            (input[2] == 0 && input[3] == 1)) {
         return write(0, input);
     }
     let mut at: usize = 0;
@@ -507,6 +508,19 @@ mod timestamp_window_tests {
 #[cfg(test)]
 mod avc_access_unit_tests {
     use super::*;
+    #[test]
+    fn avcc_length_is_not_a_three_byte_start_code() {
+        let mut packet = [0x55; 260];
+        packet[..5].copy_from_slice(&[0, 0, 1, 0, 0x65]);
+        let mut out = [0; 260];
+        visit_avc_annex_b(&packet, |at, bytes| {
+            out[at..at + bytes.len()].copy_from_slice(bytes);
+            Some(())
+        }).unwrap();
+        assert_eq!(&out[..5], &[0, 0, 0, 1, 0x65]);
+        assert_eq!(&out[5..], &packet[5..]);
+    }
+
     #[test]
     fn framing_preserves_size_and_validates_all_nals() {
         let avcc = [0,0,0,2,0x65,0x11,0,0,0,2,0x06,0x12];

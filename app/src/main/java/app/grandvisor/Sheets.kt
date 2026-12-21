@@ -920,7 +920,7 @@ fun SettingsScreen(app: AppState) {
                 SettingsSection("Help", "Report a problem", Icons.Rounded.HelpOutline,
                     openSection == "help", { toggle("help") }) {
                     SettingRow("Report a problem", onClick = { CrashReports.reportProblem(context) })
-                    SettingsHint("Opens a GitHub issue with the app version and device model. Nothing is sent until you submit it.")
+                    SettingsHint("Opening the form sends your app version, device make and model, and Android version to GitHub. You can edit the report before posting it publicly.")
                 }
             }
             item(key = "version") {

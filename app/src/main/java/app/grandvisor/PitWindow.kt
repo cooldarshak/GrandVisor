@@ -63,12 +63,13 @@ internal object PitWindow {
         val parts = text.trim().split(':')
         val seconds = parts.last().toDoubleOrNull() ?: return null
         val minutes = if (parts.size == 2) parts[0].toLongOrNull() ?: return null else 0L
-        if (parts.size > 2) return null
-        return (minutes * 60_000 + seconds * 1000).toLong().takeIf { it > 0 }
+        if (parts.size > 2 || minutes < 0 || !seconds.isFinite() || seconds < 0) return null
+        val duration = minutes * 60_000.0 + seconds * 1000
+        return duration.takeIf { it >= 1 && it < Long.MAX_VALUE.toDouble() }?.toLong()
     }
 
     /** Seconds from F1's gap text ("+1.234"); null for a lap down ("1L", "1 LAP") or none. */
-    fun gapSeconds(text: String?): Float? = text?.trim()?.removePrefix("+")?.toFloatOrNull()
+    fun gapSeconds(text: String?): Float? = text?.trim()?.removePrefix("+")?.toFloatOrNull()?.takeIf { it.isFinite() }
 
     /** Where a car [lapFraction] into the lap would come back out after a stop, in the same terms. */
     fun ghost(lapFraction: Float, lossMs: Long, lapMs: Long): Float = (lapFraction - lossMs.toFloat() / lapMs).mod(1f)

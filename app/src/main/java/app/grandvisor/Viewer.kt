@@ -900,7 +900,9 @@ internal fun ViewerLayers(
             } else null
             val host = app.protectedRollingScenePlayer ?: app.singleDecoderScenePlayer
             val atlas = host?.let(app::installedAtlasFor)
-            val submitted = viewerOutput?.submitted?.takeIf { it.atlasGeneration == atlas?.generation }
+            val submitted = viewerOutput?.submitted?.takeIf {
+                atlas != null && it.atlasGeneration == atlas.generation && it.sourceRevision == atlas.sourceRevision
+            }
             // Baked Capture owns an independent video plane; a local
             // multi-feed activation state cannot suppress its tile painters.
             // When that route has a tracked atlas, exact submitted windows
@@ -917,7 +919,7 @@ internal fun ViewerLayers(
                     hasSubmittedWindow=window!=null, independentCapture=independentCapture,
                     awaitingLocalMultiview=app.awaitingLocalMultiview, localPreview=tile===preview)
             fun presentedSlot(tile: Tile, window: app.grandvisor.scene.VideoWindow?) = when {
-                preview === tile -> previewSlot(width, height)
+                preview === tile -> app.retainedDirectPreviewSlot(tile, width, height) ?: previewSlot(width, height)
                 window != null && (window.x != tile.x || window.y != tile.y || window.width != tile.w) ->
                     Slot(window.x, window.y, window.width)
                 else -> if(independentCapture)null else tvStartupSlot(app, width, height)

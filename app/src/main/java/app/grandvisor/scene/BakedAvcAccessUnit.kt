@@ -15,7 +15,11 @@ internal object BakedAvcAccessUnit {
         if (actual) return output
         val view = input.duplicate().apply { clear(); position(offset); limit(offset + size) }
         val annex = size >= 4 && view.get(offset) == 0.toByte() && view.get(offset + 1) == 0.toByte() &&
-            (view.get(offset + 2) == 1.toByte() ||
+            // A length in 256..511 also starts 00 00 01. Only preserve a
+            // three-byte prefix if the following byte can be an AVC NAL header.
+            ((view.get(offset + 2) == 1.toByte() && view.get(offset + 3).toInt().let {
+                it >= 0 && (it and 31) in 1..23
+            }) ||
                 view.get(offset + 2) == 0.toByte() && view.get(offset + 3) == 1.toByte())
         if (annex) {
             view.get(output, prefix.size, size)
@@ -34,21 +38,6 @@ internal object BakedAvcAccessUnit {
         return output
     }
 
-    fun annexB(bytes: ByteArray): ByteArray {
-        require(bytes.isNotEmpty())
-        if (bytes.size >= 4 && bytes[0] == 0.toByte() && bytes[1] == 0.toByte() &&
-            (bytes[2] == 1.toByte() || bytes[2] == 0.toByte() && bytes[3] == 1.toByte())) return bytes
-        val output = java.io.ByteArrayOutputStream(bytes.size + 64)
-        var at = 0
-        while (at < bytes.size) {
-            require(at + 4 <= bytes.size) { "Truncated AVC NAL length" }
-            val length = ((bytes[at].toInt() and 255) shl 24) or ((bytes[at + 1].toInt() and 255) shl 16) or
-                ((bytes[at + 2].toInt() and 255) shl 8) or (bytes[at + 3].toInt() and 255)
-            require(length > 0 && length <= bytes.size - at - 4) { "Invalid AVC NAL length" }
-            output.write(byteArrayOf(0, 0, 0, 1))
-            output.write(bytes, at + 4, length)
-            at += 4 + length
-        }
-        return output.toByteArray()
-    }
+    fun annexB(bytes: ByteArray): ByteArray =
+        copyAnnexB(java.nio.ByteBuffer.wrap(bytes), 0, bytes.size, ByteArray(0), nativeRequested = false)
 }

@@ -28,6 +28,9 @@ object Reminders {
     private const val PREF_MAIN_ONLY = "mainOnly"
     private const val PREF_SCHEDULE = "schedule"
     private const val CHANNEL = "sessions"
+    private const val ALARM_VERSION = "alarmIdentity"
+    internal const val SESSION_ID = "scheduledSession"
+    internal const val SESSION_START = "scheduledStart"
     const val EXTRA_TITLE = "title"
     const val EXTRA_TEXT = "text"
 
@@ -47,6 +50,7 @@ object Reminders {
     fun sync(context: Context, sessions: List<Session>) {
         val alarms = context.getSystemService(AlarmManager::class.java)
         val current = stored(context)
+        val refresh = !prefs(context).getBoolean(ALARM_VERSION, false)
         val now = System.currentTimeMillis()
         val wanted = if (!enabled(context)) emptyList() else sessions
             .filter { it.startMs - LEAD_MS > now }
@@ -57,12 +61,12 @@ object Reminders {
         val wantedById = wanted.associateBy { it.id }
         current.filter { old -> wantedById[old.id]?.let { key(it) != key(old) } != false }
             .forEach { alarms.cancel(pending(context, it)) }
-        wanted.filter { next -> currentById[next.id]?.let { key(it) != key(next) } != false }
+        wanted.filter { next -> refresh || currentById[next.id]?.let { key(it) != key(next) } != false }
             .forEach { schedule(context, alarms, it) }
-        if (currentById.size == wantedById.size && currentById.all { (id, old) ->
+        if (!refresh && currentById.size == wantedById.size && currentById.all { (id, old) ->
                 wantedById[id]?.let { key(it) == key(old) } == true
             }) return
-        prefs(context).edit().putString(PREF_SCHEDULE, JSONArray(wanted.map { s ->
+        prefs(context).edit().putBoolean(ALARM_VERSION, true).putString(PREF_SCHEDULE, JSONArray(wanted.map { s ->
             JSONObject().put("id", s.id).put("weekend", s.weekend).put("title", s.title).put("start", s.startMs)
         }).toString()).apply()
     }
@@ -92,6 +96,7 @@ object Reminders {
 
     private fun pending(context: Context, s: Session): PendingIntent {
         val intent = Intent(context, ReminderReceiver::class.java)
+            .putExtra(SESSION_ID, s.id).putExtra(SESSION_START, s.startMs)
             .putExtra(EXTRA_TITLE, "${s.title} starts in 15 minutes")
             .putExtra(EXTRA_TEXT, s.weekend)
         return PendingIntent.getBroadcast(
@@ -107,6 +112,21 @@ object Reminders {
             Session(o.getLong("id"), o.getString("weekend"), o.getString("title"), o.getLong("start"))
         }
     }.getOrDefault(emptyList())
+
+    internal fun resolve(sessions: List<Session>, id: Long, start: Long, now: Long,
+                         lead: Long, end: (Session) -> Long): Session? =
+        sessions.singleOrNull { it.id == id && it.startMs == start && start > 0 &&
+            now >= start - lead && now < end(it) }
+
+    internal fun deliver(context: Context, intent: Intent) {
+        if (!enabled(context)) return
+        val now = System.currentTimeMillis()
+        val s = resolve(stored(context), intent.getLongExtra(SESSION_ID, Long.MIN_VALUE),
+            intent.getLongExtra(SESSION_START, 0), now, LEAD_MS) { it.startMs } ?: return
+        if (mainOnly(context) && !isMain(s.title)) return
+        val minutes = (s.startMs - now + 59_999L) / 60_000L
+        show(context, if (minutes == 1L) "${s.title} starts in a minute" else "${s.title} starts in $minutes minutes", s.weekend)
+    }
 
     /** Shows one reminder; tapping it opens the app. */
     fun show(context: Context, title: String, text: String) {
@@ -142,10 +162,6 @@ class ReminderReceiver : BroadcastReceiver() {
             LiveRecording.restore(context)
             return
         }
-        Reminders.show(
-            context,
-            intent.getStringExtra(Reminders.EXTRA_TITLE) ?: return,
-            intent.getStringExtra(Reminders.EXTRA_TEXT).orEmpty(),
-        )
+        Reminders.deliver(context, intent)
     }
 }

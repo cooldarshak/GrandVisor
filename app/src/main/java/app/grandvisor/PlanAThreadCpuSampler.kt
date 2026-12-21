@@ -21,7 +21,7 @@ internal object PlanAThreadCpuSampler {
      * map/tower without retaining any arbitrary thread names in receipts. */
     internal fun hudThreadName(role:String,raw:Boolean):String {
         val kind=when(role.substringBefore('-').lowercase()){
-            "map"->"map";"tower"->"tower";"combined","both"->"both";else->"other"
+            "map","track","edge","pit"->"map";"tower"->"tower";"combined","both"->"both";else->"other"
         }
         return "GV-${if(raw)"raw"else"gl"}-$kind"
     }

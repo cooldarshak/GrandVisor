@@ -56,6 +56,15 @@ internal class TimingBuckets {
             return kotlin.math.ceil(maxMs).toInt()
         }
 
+        /** Android supplies -1 for unavailable metrics. Keep missing windows distinct from zero. */
+        fun frameSummary(): String {
+            val measured = count > 0L
+            return "maxFrameMs=${if (measured) maxMs.toInt() else -1} " +
+                "frameMeanMs=${if (measured) meanMs.toInt() else -1} " +
+                "frameP95UpperMs=${if (measured) percentileUpperMs(95) else -1} " +
+                "frameP99UpperMs=${if (measured) percentileUpperMs(99) else -1}"
+        }
+
         /** Ordered bins: <13, 13-19, 19-23, 23-30, 30-45, 45-100, >=100 ms. */
         fun compact(): String = bins.joinToString(",")
     }

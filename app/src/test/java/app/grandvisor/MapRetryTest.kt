@@ -52,6 +52,21 @@ class MapRetryTest {
     }
 
     @Test
+    fun clearAvcReplayUsesItsOwnNonSecureDecoderPoolRegardlessOfDrmPreference() {
+        val avc = TvDecoderPool.select(clearAvc = true, softwareDrm = false)
+        assertEquals(avc, TvDecoderPool.select(clearAvc = true, softwareDrm = true))
+        assertTrue(supportsF1VideoMimeType(arrayOf("VIDEO/AVC"), avc.mime))
+        assertFalse(supportsF1VideoMimeType(arrayOf("video/hevc"), avc.mime))
+        assertTrue(avc.accepts(supportsSecure = false, requiresSecure = false))
+        assertFalse(avc.accepts(supportsSecure = true, requiresSecure = true))
+        assertEquals(TvDecoderPool.HEVC, TvDecoderPool.select(clearAvc = false, softwareDrm = true))
+        val secureHevc = TvDecoderPool.select(clearAvc = false, softwareDrm = false)
+        assertEquals(TvDecoderPool.SECURE_HEVC, secureHevc)
+        assertFalse(secureHevc.accepts(supportsSecure = false, requiresSecure = false))
+        assertTrue(secureHevc.accepts(supportsSecure = true, requiresSecure = true))
+    }
+
+    @Test
     fun tvDecoderBudgetReservesOneCodecAndHandlesUnknownCapabilitiesSafely() {
         assertEquals(1, reportedVideoDecoderBudget(null, isTv = true))
         assertEquals(1, reportedVideoDecoderBudget(-1, isTv = true))

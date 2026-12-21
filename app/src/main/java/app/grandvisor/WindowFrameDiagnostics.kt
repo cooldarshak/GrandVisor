@@ -16,12 +16,11 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
     private val power = window.context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     private var started = 0L
     private var windowId:String?=null
-    private var frames = 0
+    private var missingDurations = 0
     private var slow = 0
     private var frozen = 0
     private var firstDraws = 0
     private var missedReports = 0
-    private var maxNs = 0L
     private var minRefreshHz = Float.POSITIVE_INFINITY
     private var maxRefreshHz = 0f
     // The refresh mode may change during a session. A deadline fixed at
@@ -84,7 +83,7 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
         val budget = deadline.takeIf { it > 0L } ?: FrameDeadlinePolicy.durationNs(observedHz)
         PlanROverlayEvidence.recordWindow(this,role,frameVsyncNs,duration,
             gpuNs, drawNs, budget, firstDraw, dropped)
-        frames++
+        if (duration < 0L) missingDurations++
         frameDurations.record(duration)
         val layoutNs=metrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION)
         val syncNs=metrics.getMetric(FrameMetrics.SYNC_DURATION)
@@ -100,8 +99,8 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
         commandDurations.record(commandNs)
         swapDurations.record(swapNs)
         gpuDurations.record(gpuNs)
-        if (firstDraw) firstDraws++
-        else {
+        if (firstDraw && duration >= 0L) firstDraws++
+        else if (duration >= 0L) {
             if (duration > budget) {
                 slow++
                 deadlineMissNs += duration - budget
@@ -122,7 +121,6 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
             }
         }
         missedReports += dropped
-        maxNs = maxOf(maxNs, duration)
         if (now - started >= 2_000) {
             val total = frameDurations.snapshotAndReset()
             val layout = layoutDurations.snapshotAndReset()
@@ -144,12 +142,11 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
             // Cumulative process ART counters, not per-video allocations or a causal claim.
             val gcCount = runCatching { android.os.Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull() }.getOrNull() ?: -1L
             val gcTimeMs = runCatching { android.os.Debug.getRuntimeStat("art.gc.gc-time")?.toLongOrNull() }.getOrNull() ?: -1L
-            Log.i("PitwallFrames", "role=$role uptimeMs=$now intervalMs=${now - started} frames=$frames " +
+            Log.i("PitwallFrames", "role=$role uptimeMs=$now intervalMs=${now - started} frames=${total.count} missingDurations=$missingDurations " +
                 (windowId?.let{"planJCaptureId=$it "}?:"") +
                 "slow=$slow frozen700ms=$frozen firstDraws=$firstDraws missedReports=$missedReports " +
-                "refreshRate=$observedHz refreshMinHz=${minRefreshHz.takeIf { it.isFinite() } ?: 0f} refreshMaxHz=$maxRefreshHz maxFrameMs=${maxNs / 1_000_000} " +
-                "frameMeanMs=${total.meanMs.toInt()} frameP95UpperMs=${total.percentileUpperMs(95)} " +
-                "frameP99UpperMs=${total.percentileUpperMs(99)} frameBinsMs13_19_23_30_45_100=${total.compact()} " +
+                "refreshRate=$observedHz refreshMinHz=${minRefreshHz.takeIf { it.isFinite() } ?: 0f} refreshMaxHz=$maxRefreshHz " +
+                "${total.frameSummary()} frameBinsMs13_19_23_30_45_100=${total.compact()} " +
                 "windowIntendedVsyncBins13_19_23_30_45_100=${windowVsync.compact()} " +
                 "lastFrameTimelineVsyncId=$lastFrameTimelineVsyncId frameTimelineIdGaps=$frameTimelineIdGaps " +
                 "deadlineMissTotalMs=${deadlineMissNs / 1_000_000} deadlineMissMaxMs=${longestDeadlineMissNs / 1_000_000} " +
@@ -212,12 +209,11 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
 
     private fun reset(now: Long, bucketsDrained: Boolean = false) {
         started = now
-        frames = 0
+        missingDurations = 0
         slow = 0
         frozen = 0
         firstDraws = 0
         missedReports = 0
-        maxNs = 0L
         minRefreshHz = Float.POSITIVE_INFINITY
         maxRefreshHz = 0f
         deadlineMissNs = 0L

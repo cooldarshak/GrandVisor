@@ -54,11 +54,15 @@ class F1TvApiConnectionOwnershipTest {
             FakeConnection(url, blockedBody, onDisconnect = { released.countDown() }).also { connection.set(it) }
         })
         val request = async(Dispatchers.IO) { api.prepare() }
-        assertTrue(enteredRead.await(2, TimeUnit.SECONDS))
-        request.cancelAndJoin()
-        assertTrue(withTimeout(2_000) { connection.get()!!.disconnected.await(1, TimeUnit.SECONDS) })
-        assertTrue(released.count == 0L)
-        assertEquals(1, connection.get()!!.disconnectCount.get())
+        try {
+            assertTrue(enteredRead.await(2, TimeUnit.SECONDS))
+            withTimeout(2_000) { request.cancelAndJoin() }
+            assertEquals(0L, released.count)
+            assertEquals(1, connection.get()!!.disconnectCount.get())
+        } finally {
+            // Let runBlocking drain its child even if cancellation failed to disconnect.
+            released.countDown()
+        }
     }
 
     @Test fun declaredOversizeBodyIsRejectedBeforeReadingAndConnectionCloses() = runBlocking {

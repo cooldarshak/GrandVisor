@@ -1451,6 +1451,10 @@ internal object PlanRProductionBenchmark {
                 persistentQuality[label]=choice
             }
             val now=SystemClock.elapsedRealtime()
+            // Disabling adaptation permits severe heat, but must never mask
+            // a critical OS signal, including runs without a network observer.
+            if (a401 && app.thermal >= PowerManager.THERMAL_STATUS_CRITICAL)
+                throw Stopped("Critical thermal pressure")
             if(startingNetwork!=null && now>=nextNetworkCheck){
                 nextNetworkCheck=now+1_000L
                 if(!startingNetwork.validated || PlanSProgressiveNetwork.observe(context)!=startingNetwork ||
@@ -2827,6 +2831,10 @@ internal object PlanRProductionBenchmark {
                 if(anchor!=null)row.put("matchedAnchorMs",anchor)
                 evidence.put(row)
                 val start=point()
+                val startPosition=owner.player.currentPosition
+                row.put("measuredPositionMs",startPosition)
+                if (anchor != null && startPosition - anchor !in 0L..500L)
+                    throw Stopped("Resource inventory missed the matched replay window")
                 val cacheStart=app.archiveResourceSnapshot()
                 val avc = app.avcHandoff.resourceWindow()?.takeIf { count > 1 && app.pickerAvcMoving(Long.MIN_VALUE) }
                 val generation = if (avc == null) null else app.avcCodecs.activeGeneration()
@@ -2906,6 +2914,17 @@ internal object PlanRProductionBenchmark {
                     .put("cacheLookupDeltas",app.archiveResourceDeltas(cacheStart))
                 val energy=if(power=="DEVICE_DISCHARGE_NOT_APP_ATTRIBUTION")
                     start.energyNwh-last.energyNwh else null
+                val endPosition=owner.player.currentPosition
+                val wallMs=last.elapsed-start.elapsed
+                val expectedAdvance=(wallMs * initialSpeed.toDouble()).toLong()
+                val remaining=app.durationMs-endPosition
+                val advanced=endPosition-startPosition
+                val onClock=kotlin.math.abs(advanced-expectedAdvance)<=500 &&
+                    (mode!=A4ResourceRun.RACE || remaining in 0L..5500L)
+                row.put("endPositionMs",endPosition).put("remainingMs",remaining)
+                    .put("expectedAdvanceMs",expectedAdvance).put("mediaAdvanceMs",advanced)
+                    .put("clockVerified",onClock)
+                stable=stable && onClock
                 row.put("firstSevereMs",severeAt?:JSONObject.NULL)
                 row.put("metrics",A4ResourceRun.assessment(count,last.elapsed-start.elapsed,last.cpu-start.cpu,
                     peak,priorFrames-frames,energy,stable))

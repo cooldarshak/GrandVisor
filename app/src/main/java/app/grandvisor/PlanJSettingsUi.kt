@@ -12,6 +12,7 @@ internal fun planJProfileDescription(entry:PlanJProfileRegistry.Entry):String=wh
     "atlas-plain-native" -> "GLES atlas without instancing; direct Native tower rows."
     "atlas-instanced-native" -> "GLES atlas and instancing; retained Native tower rows."
     "native-hwui" -> "Native retained markers and independently hosted Compose tower."
+    "rust-gles2-map" -> "Rust retained GLES2 map renderer with device compatibility checks."
     "custom" -> "Choose supported techniques independently. Incompatible or unadmitted options cannot be applied."
     else -> "Explicit Compose comparison, separate from saved original preferences."
 }
