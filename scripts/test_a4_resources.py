@@ -103,7 +103,8 @@ class Resources(unittest.TestCase):
     def test_sample_clock_detects_stall_and_catchup_on_both_routes(self):
         from copy import deepcopy
         report = fixture()
-        report.update(playbackSpeed=1.5, replayDurationMs=200000, thermalAdaptation=False)
+        report.update(playbackSpeed=1.5, replayDurationMs=200000, thermalAdaptation=False,
+                      mapMode="TRACK", tower=True)
         for row in report["resourceWindows"]:
             row.update(matchedAnchorMs=10000, positionMs=10000, measuredPositionMs=10000,
                        endPositionMs=100000, remainingMs=100000, expectedAdvanceMs=90000,

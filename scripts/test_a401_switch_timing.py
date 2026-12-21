@@ -343,7 +343,7 @@ class A401SwitchTimingTest(unittest.TestCase):
         reads = [network, dict(network, source="CACHE"), dict(network, group=0), dict(network, avcExpansion=False),
                  dict(network, completed=False), dict(network, avcParentStartUs=0)]
         row = self.report["switches"][0]
-        row["switchTiming"].update(avcParents=events, reads=reads)
+        row["switchTiming"].update(avcParents=events, reads=reads, dropped=0)
         result = avc_parent_timeline(row)
         self.assertEqual("OBSERVED", result["status"])
         missed, success = result["parents"]
@@ -407,7 +407,7 @@ class A401SwitchTimingTest(unittest.TestCase):
         refuse = dict(claim, stage="REJECTED", reason="CLAIM_REFUSED")
 
         def parse(*events):
-            return avc_parent_timeline(dict(switchTiming=dict(avcParents=events, dropped=0)))
+            return avc_parent_timeline(dict(switchTiming=dict(avcParents=list(events), dropped=0)))
 
         for terminal in (claim, refuse):
             result = parse(sample, arm, terminal)
@@ -429,7 +429,7 @@ class A401SwitchTimingTest(unittest.TestCase):
             self.assertEqual(dict(status="INVALID"), parse(sample, dict(arm, cutUs=cut), dict(claim, cutUs=cut)))
 
         row = self.report["switches"][0]
-        row["switchTiming"]["avcParents"] = [sample, arm, claim]
+        row["switchTiming"].update(avcParents=[sample, arm, claim], dropped=0)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             analyze([self.report])
@@ -478,7 +478,7 @@ class A401SwitchTimingTest(unittest.TestCase):
         row.update(targetFeeds=3, requestedChannelIds=[10, 21, 22], priorChannelIds=[10])
         candidate = dict(channelId=21, height=540, startUs=100, bytes=4096,
                          previouslyResident=False, observedAgoMs=10)
-        timing = dict(dropped=0, avcPickerCandidatesBeforeApply=[
+        timing = dict(dropped=0, reads=[], avcPickerCandidatesBeforeApply=[
             candidate, dict(candidate, channelId=22, bytes=None, previouslyResident=True)])
         row["switchTiming"] = timing
         self.assertIsNone(avc_picker_bodies(row))

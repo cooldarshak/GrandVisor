@@ -757,13 +757,18 @@ mod config_tests {
         let mut baseline = HD.to_vec();
         baseline[1] = 66;
         assert_eq!(sequence_dimensions(&baseline), Some((1280, 720)));
-        let mut high = FULL.to_vec();
-        high[1] = 100;
-        // SPS id zero, chroma_format_idc one, both depth offsets zero, no matrices.
-        high.insert(4, 0xac);
+        // libx264 High 4.2, 1920x1080p50 yuv420p. The High fields after
+        // SPS id zero occupy seven bits, so inserting a byte into FULL
+        // would duplicate the id bit and shift the coded dimensions.
+        let mut high = [
+            0x67, 0x64, 0x00, 0x2a, 0xac, 0xd9, 0x40, 0x78, 0x02, 0x27, 0xe5, 0xc0, 0x44, 0x00,
+            0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x01, 0x90, 0x3c, 0x60, 0xc6, 0x58,
+        ];
         assert_eq!(sequence_dimensions(&high), Some((1920, 1080)));
+        assert_eq!(sequence_geometry(&high), Some(((1920, 1080), 120 * 68)));
         high[4] = 0xa4;
         assert_eq!(sequence_dimensions(&high), None);
+        high[4] = 0xac;
         high[1] = 110;
         assert_eq!(sequence_dimensions(&high), None);
     }

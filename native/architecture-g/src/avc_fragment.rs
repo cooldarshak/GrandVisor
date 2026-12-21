@@ -10,7 +10,7 @@ const UNKNOWN: i64 = -1;
 
 pub(crate) fn valid_length(words: usize) -> bool {
     (HEADER + 2 * ROW..=HEADER + MAX_SAMPLES * ROW).contains(&words)
-        && (words - HEADER) % ROW == 0
+        && (words - HEADER).is_multiple_of(ROW)
 }
 
 /// See NativeAvcSequence.planFragment for the table layout. Caller checks
