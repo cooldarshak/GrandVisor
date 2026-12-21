@@ -118,8 +118,10 @@ class AppState(
             auth == AuthState.SIGNED_IN
     }
     internal val avcCodecs = app.grandvisor.tiled.AvcCodecOwners()
-    val observedActiveVideoDecoders: Int get() {
-        var total = avcCodecs.count
+    val observedActiveVideoDecoders: Int get() = observedActiveVideoDecoders(avcCodecs.count)
+
+    private fun observedActiveVideoDecoders(avcCount: Int): Int {
+        var total = avcCount
         for (owner in playbackOwners) if (!owner.terminalPlayerReleased) total += owner.activeVideoDecoderCount
         // Offline harness tiles are not constructed via makeFeed.
         for (tile in tiles) if (tile.feed !in playbackOwners && !tile.feed.terminalPlayerReleased)
@@ -15823,12 +15825,20 @@ class AppState(
             .put("nativeDecisions",selection.native).put("referenceDecisions",selection.reference))
     }
 
-    private fun planA31SelectionEndpoints() = JSONObject()
-        .put("monoNs",System.nanoTime())
-        .put("activeVideoDecoders",observedActiveVideoDecoders)
-        .put("video",benchmarkPlaybackOwner?.planA31Endpoint()?.json() ?: JSONObject.NULL)
-        .put("programme",captionSourceFeed?.planA31Endpoint()?.json() ?: JSONObject.NULL)
-        .put("audible",!mutedAll && tiles.any { it.audible } && radioPlayer?.isPlaying != true)
+    private fun app.grandvisor.tiled.AvcCodecOwners.Snapshot.decoderReceipt() = JSONObject()
+        .put("generation", generation).put("owned", owned)
+        .put("live", JSONArray(live)).put("running", JSONArray(running)).put("releaseFailures", releaseFailures)
+
+    private fun planA31SelectionEndpoints(): JSONObject {
+        val avc = avcCodecs.snapshot()
+        return JSONObject().put("monoNs", System.nanoTime())
+            .put("activeVideoDecoders", observedActiveVideoDecoders(avc.owned))
+            .put("avcDecoderOwners", avc.decoderReceipt())
+            .put("avcPhase", avcHandoff.phase?.name ?: JSONObject.NULL)
+            .put("video", benchmarkPlaybackOwner?.planA31Endpoint()?.json() ?: JSONObject.NULL)
+            .put("programme", captionSourceFeed?.planA31Endpoint()?.json() ?: JSONObject.NULL)
+            .put("audible", !mutedAll && tiles.any { it.audible } && radioPlayer?.isPlaying != true)
+    }
 
     private fun localPlaybackOwnerSamples(): JSONArray {
         val visible = tiles.mapTo(HashSet<FeedPlayer>()) { it.feed }
@@ -15866,6 +15876,7 @@ class AppState(
 
     internal fun planRObservationFields(includeCacheEvidence: Boolean = true):JSONObject{
         val owner=benchmarkPlaybackOwner
+        val avc = if (includeCacheEvidence) avcCodecs.snapshot() else null
         val counters=owner?.playerOrNull?.videoDecoderCounters
         val format=owner?.playerOrNull?.videoFormat
         val route=when{
@@ -15882,6 +15893,7 @@ class AppState(
         val fields = JSONObject().put("route",route).put("positionMs",castFramePositionMs)
         if (includeCacheEvidence) fields
             .put("mediaOwnerFence",planA31OwnerFence().json())
+            .put("avcDecoderOwners",requireNotNull(avc).decoderReceipt())
             .put("avcCodecOwnership",avcCodecs.report())
             .put("archiveCompatibility",avcHandoff.phase?.name ?: when {
                 directAvcRoute() -> "AVC_AWAITING_ADMISSION"
@@ -15944,7 +15956,8 @@ class AppState(
             .put("map",mapMode.name).put("tower",towerOpen).put("decoderMode",decoderMode.name)
             .put("preparing",planRPreparationActive).put("hostGeneration",planRHostGeneration)
             .put("seekDispatch",benchmarkSeekDispatch).put("seekDispatchAtMs",benchmarkSeekDispatchAtMs)
-            .put("seekDispatchTargetMs",benchmarkSeekTargetMs).put("localActiveVideoDecoders",observedActiveVideoDecoders)
+            .put("seekDispatchTargetMs",benchmarkSeekTargetMs)
+            .put("localActiveVideoDecoders",observedActiveVideoDecoders(avc?.owned ?: avcCodecs.count))
             .put("receiverLoadId",if(castingActive||castPlaybackHandedOff)if(localChosen)localLoadId else googleLoadId else JSONObject.NULL)
             .put("receiverConfirmed",castSceneConfirmed).put("receiverHandedOff",castPlaybackHandedOff)
             .put("receiverClockEpoch",if (route == "PITWALL_CAST") castTimingEpoch else JSONObject.NULL)

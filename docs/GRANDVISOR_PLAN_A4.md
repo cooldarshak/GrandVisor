@@ -33,6 +33,8 @@ Measure AVC parent sampling, admission and claim separately from advancing pictu
 
 Resource runs record per-attempt AVC app-thread CPU for compressed extraction, Rust packing, Kotlin receipt parsing, I420 copying, renderer submission and EGL swap. Hardware decoder and GPU utilization are separate measurements. The phone and TV instrumentation gate also checks A3.1, A4-01 and resource diagnostic controls when playback is unavailable.
 
+The route report now reconciles the AVC codec generation with the Android player inventory. Preparing, overlap, handoff and retiring report as transitions. The active route requires one running AVC generation and no additional video decoder at a sample. A matching pair of endpoints establishes sampled generation continuity only. The signed candidate workflow checks that the phone and TV smoke receipts came from the same APK, revision and workflow attempt.
+
 Keep protected-scene GL ingress attached to a live handler until terminal destruction finishes, and fence late callbacks by scene ownership. Edge-map labels and marker positions share the same ribbon projection. Android archive ownership summaries require a same-lane queued request before crediting a native grant and flag partial captures.
 
 AVC reuses bounded client vertex arrays across layout changes and keeps temporary row projections only through the synchronous draw. Decoded mappings are pooled by size. Recycling requires the exact frame that borrowed the mapping so a late return cannot re-enqueue a buffer already reused by a newer frame.

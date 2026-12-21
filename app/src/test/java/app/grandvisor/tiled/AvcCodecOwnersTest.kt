@@ -28,6 +28,7 @@ class AvcCodecOwnersTest {
         owners.started(owners.created())
         assertEquals(2, owners.count)
         assertFalse(owners.singleRunning())
+        assertEquals(AvcCodecOwners.Snapshot(2, 2, listOf(2L), listOf(2L), 1), owners.snapshot())
     }
 
     @Test fun terminalSnapshotKeepsSlotAcknowledgementsForItsExactGeneration() {

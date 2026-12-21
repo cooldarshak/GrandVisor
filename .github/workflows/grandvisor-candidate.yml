@@ -74,6 +74,7 @@ jobs:
             --tests '*RibbonGeometryTest' --tests '*SceneReleaseStepsTest' \
             --tests '*AvcPickerProofTest' --tests '*AvcPickerFenceTest' --tests '*AvcSceneSinkTest' \
             --tests '*AvcQueueReceiptTest' --tests '*AvcCpuCountersTest' --tests '*OverlayEdgeProjectionTest' \
+            --tests '*AvcLaterCutTest' --tests '*TowerTextWidthCacheTest' \
             --tests '*PickerFragmentTransferTest' --tests '*ArchiveDistantPressureTest' --tests '*PipHintTest' \
             --tests '*ViewerFeedbackFenceTest' --tests '*TowerRegionVisualKeysTest' --tests '*ViewerPainterProjectionTest' \
             --tests '*OverlayPerformanceProbeTest' --tests '*HevcFeedProfileProbeTest' --tests '*SceneGraphicsOwnersTest' \
@@ -103,6 +104,9 @@ jobs:
               "rejectsInconsistentOrInexactCadence",
               "timingTablePreservesExactOffsetsSizesAndMissingFields",
               "timingReceiptKeepsRelativeGroupsAndRejectsMalformedWireRecords",
+              "finalAlignedGroupUsesOriginalClockAcrossDifferentWireSizes",
+              "laterCutRequiresFreshClockAndRoomForTheNextProgrammeFetch",
+              "smallerOptionalLookupCannotEvictProgrammeOrRewindBeforeDemandShrinks",
               "eightCamerasKeepOrderAndIndependentQualityWithoutAnyMediaRequests",
               "reopeningSameFeedsReusesOnlyFreshNetworkAndAccountScopedPlaylists",
               "pickerWarmsExplicitRenditionButLeavesAutoForTheFinalViewport",
@@ -356,7 +360,7 @@ jobs:
           python3 scripts/a4_avc_extract.py
           python3 scripts/a4_avc_ipb.py
           python3 scripts/a401_verify_cuts.py "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR"
-          PYTHONPATH=scripts python3 -m unittest scripts.test_a4_literal_audit scripts.test_android12_audit scripts.test_a4_avc_temporal scripts.test_a4_dex_calls scripts.test_plan_a31_parity scripts.test_a401_switch_timing scripts.test_a4_resources scripts.test_pitwall_queue_ownership scripts.test_plan_a31_authority scripts.test_plan_a31_evidence scripts.test_pitwall_production_wiring.ProductionWiringTests.test_mandatory_instrumentation_footer_matches_each_junit_class
+          PYTHONPATH=scripts python3 -m unittest scripts.test_a4_literal_audit scripts.test_android12_audit scripts.test_a4_avc_temporal scripts.test_a4_dex_calls scripts.test_plan_a31_parity scripts.test_a401_switch_timing scripts.test_a4_resources scripts.test_pitwall_queue_ownership scripts.test_plan_a31_authority scripts.test_plan_a31_evidence scripts.test_plan_a31_routes scripts.test_pitwall_production_wiring.ProductionWiringTests.test_mandatory_instrumentation_footer_matches_each_junit_class
       - name: Build with the existing GrandVisor signing key
         shell: bash
         env:
@@ -425,6 +429,31 @@ jobs:
         with:
           name: grandvisor-signed-candidate
           path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+
+  signed-smoke-pair:
+    needs: [signed-smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: signed-smoke-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed-smoke
+      - name: Reconcile the phone and TV candidate receipts
+        run: |
+          set -euo pipefail
+          python3 scripts/a4_candidate_smoke.py --pair \
+            "$RUNNER_TEMP/signed-smoke/signed-smoke-phone31-$GITHUB_RUN_ATTEMPT/smoke-result.json" \
+            "$RUNNER_TEMP/signed-smoke/signed-smoke-tv31-lowram-$GITHUB_RUN_ATTEMPT/smoke-result.json" \
+            > "$RUNNER_TEMP/signed-smoke-pair.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-smoke-pair-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed-smoke-pair.json
           if-no-files-found: error
 
   a4-emulator:

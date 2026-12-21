@@ -16,6 +16,9 @@ internal class AvcCodecOwners {
                                 val outputAcquired: Long, val outputReturned: Long,
                                 val unmatchedOutput: Long, val cancelledOrFailed: Boolean, val released: Boolean)
 
+    data class Snapshot(val generation: Long, val owned: Int, val live: List<Long>, val running: List<Long>,
+                        val releaseFailures: Long)
+
     private var generation = 0L
     private val live = mutableSetOf<Long>()
     private val running = mutableSetOf<Long>()
@@ -51,6 +54,7 @@ internal class AvcCodecOwners {
 
     @Synchronized fun singleRunning() = running.size == 1 && count == 1
     @Synchronized fun activeGeneration(): Long? = running.singleOrNull()?.takeIf { count == 1 }
+    @Synchronized fun snapshot() = Snapshot(generation, count, live.sorted(), running.sorted(), releaseFailures)
     @Synchronized fun report(attemptGeneration: Long? = null) = buildString {
         append("generation=$generation owned=$count running=${running.size} ")
         append("interruptedOrFailed=$failures releaseFailures=$releaseFailures")
