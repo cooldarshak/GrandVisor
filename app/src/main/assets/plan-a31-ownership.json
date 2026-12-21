@@ -138,6 +138,17 @@
       "pending": "Qualify decoded geometry, retained motion and audio through physical playback"
     },
     {
+      "ids": ["archive.avc.timing"],
+      "checkpoints": ["03", "07", "08"],
+      "owner": "Rust validates AVC fragment cadence and GOP layout from clear sample metadata",
+      "entry": ["tiled/AvcHlsSegments.kt", "AvcFragmentTiming.plan"],
+      "consumer": ["tiled/AvcHlsSegments.kt", "archive.avc.timing"],
+      "binding": ["tiled/NativeAvcSequence.java", "planFragment"],
+      "symbol": ["avc_jni.rs", "Java_app_grandvisor_tiled_NativeAvcSequence_planFragment"],
+      "fallback": [],
+      "pending": "Qualify actual provider cadence and startup costs"
+    },
+    {
       "ids": ["archive.avc.stitch"],
       "checkpoints": ["03", "07", "08"],
       "owner": "Rust validates timing and transforms clear AVC groups. Android queues accepted packets to MediaCodec",

@@ -7,6 +7,14 @@ import androidx.annotation.Keep;
 final class NativeAvcSequence {
     static { System.loadLibrary("pitwall_g0"); }
     private NativeAvcSequence() {}
+    /**
+     * Input [timescale, baseDts, totalDuration, count] followed by count rows
+     * [dts, pts, duration, compositionOffsetOrZero, flagsOrMinus1, sizeOrMinus1].
+     * Returns [periodUs, largestGroup] then [relativeStartUs, frames, sampleBytes]
+     * per group, or null on rejection. Sample bytes include 12 per GVAS sample
+     * and exclude lane headers. Any missing size gives -1 for that group.
+     */
+    static native long[] planFragment(long[] table);
     static native int packDirect(java.nio.ByteBuffer scratch, int length, long baseToken, long raceUs, long yuvBudget);
     static native boolean copyPlane(java.nio.ByteBuffer src, java.nio.ByteBuffer dst,
             int x, int y, int width, int height, int rowStride, int pixelStride, int offset);

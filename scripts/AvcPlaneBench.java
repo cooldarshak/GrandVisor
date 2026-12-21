@@ -62,6 +62,12 @@ final class AvcPlaneBench {
     }
 
     public static void main(String[] args) {
+        long[] fragment = {90000, 0, 3600, 2, 0, 0, 1800, 0, 0, 90, 1800, 1800, 1800, 0, 65536, 10};
+        if (!Arrays.equals(NativeAvcSequence.planFragment(fragment), new long[]{20000, 2, 0, 2, 124}))
+            throw new AssertionError("Unexpected AVC fragment schedule");
+        fragment[3] = 3;
+        if (NativeAvcSequence.planFragment(fragment) != null)
+            throw new AssertionError("Truncated AVC fragment was accepted");
         Random random = new Random(41);
         AvcPlaneBench[] frames = {
             new AvcPlaneBench(1920, 1080, random), new AvcPlaneBench(960, 540, random),

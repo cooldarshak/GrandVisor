@@ -136,6 +136,7 @@ def reconcile(manifest, lines):
                     or any(v != "false" for v in (invoked,accepted,consumed,reference))):
                 reasons.append("INVALID_MEDIA_EFFECT")
         if operation in ("archive.stitch", "archive.schedule", "archive.avc.stitch", "archive.avc.planes",
+                         "archive.avc.timing",
                          "hud.draw") and accepted != consumed:
             reasons.append("UNUSED_ARCHIVE_OR_DRAW_DECISION")
         if operation == "metadata.lookup" and "INVALID_IDENTITY" not in reasons:
@@ -263,6 +264,7 @@ def reconcile(manifest, lines):
         "archive.schedule": ("WARM_LIMIT","MEMORY_LIMIT"), "archive.stitch": ("CACHE_PUBLICATION",),
         "archive.admit": ("FOREGROUND_ENTER","FOREGROUND_TRY_CLAIM","PREFETCH_ENTER","PREFETCH_TRY_CLAIM"),
         "archive.avc.stitch": ("AVC_VIDEO_QUEUE",), "archive.avc.planes": ("AVC_I420_POOL",),
+        "archive.avc.timing": ("AVC_GOP_PLAN",),
         "metadata.lookup": ("PLAYLIST_HIT", "PLAYLIST_KNOWN_MISS", "PLAYLIST_COLD_MISS",
                             "INIT_HIT", "INIT_KNOWN_MISS", "INIT_COLD_MISS"),
         "metadata.mutate": ("BOUND_CACHE",), "origin.admit": ("PROGRAMME","PREPARATION"),

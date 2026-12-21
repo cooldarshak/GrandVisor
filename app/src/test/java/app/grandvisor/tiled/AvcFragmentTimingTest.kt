@@ -33,19 +33,45 @@ class AvcFragmentTimingTest {
     }
 
     private fun reject(input: CmafBoxInspector.FragmentMetadata) {
-        assertThrows(IllegalArgumentException::class.java) { AvcFragmentTiming.measure(input) }
+        assertThrows(IllegalArgumentException::class.java) { ReferenceAvcFragmentTiming.measure(input) }
+    }
+
+    @Test fun timingTablePreservesExactOffsetsSizesAndMissingFields() {
+        val pair = fragment(count = 2, missing = setOf(1))
+        val measured = pair.copy(sampleTimings = listOf(pair.sampleTimings.first().copy(sampleSizeBytes = 80),
+            pair.sampleTimings[1]))
+        assertArrayEquals(longArrayOf(90_000, 90_000, 3_600, 2,
+            90_000, 90_000, 1_800, 0, 0x0200_0000, 80,
+            91_800, 91_800, 1_800, 0, -1, -1), AvcFragmentTiming.inputTable(measured))
+        assertThrows(IllegalArgumentException::class.java) {
+            AvcFragmentTiming.inputTable(measured.copy(sampleTimings =
+                measured.sampleTimings.map { it.copy(sampleFlags = -1L) }))
+        }
+    }
+
+    @Test fun timingReceiptKeepsRelativeGroupsAndRejectsMalformedWireRecords() {
+        val wire = longArrayOf(20_000, 3, 0, 3, 120, 60_000, 2, -1)
+        val result = AvcFragmentTiming.readReceipt(wire)
+        assertEquals(20_000L, result.cadenceUs)
+        assertEquals(3, result.largestGroup)
+        assertEquals(listOf(AvcFragmentTiming.Group(0, 3, 120), AvcFragmentTiming.Group(60_000, 2, -1)),
+            result.groups)
+        assertThrows(IllegalArgumentException::class.java) { AvcFragmentTiming.readReceipt(wire.copyOf(7)) }
+        assertThrows(IllegalArgumentException::class.java) {
+            AvcFragmentTiming.readReceipt(wire.copyOf().also { it[6] = 4L })
+        }
     }
 
     @Test fun measuresReorderedFramesAndIncludesLastGroup() {
         val reordered = fragment(sync = setOf(0, 2), order = listOf(0, 1, 2, 5, 3, 4))
-        assertEquals(20_000L to 4, AvcFragmentTiming.measure(reordered))
-        assertEquals(40_000L to 100, AvcFragmentTiming.measure(fragment(102, 3_600, setOf(0, 100))))
+        assertEquals(20_000L to 4, ReferenceAvcFragmentTiming.measure(reordered))
+        assertEquals(40_000L to 100, ReferenceAvcFragmentTiming.measure(fragment(102, 3_600, setOf(0, 100))))
     }
 
     @Test fun missingFlagsRequireSpaceForTheEntireFragment() {
         val partial = fragment(sync = setOf(0, 3), missing = setOf(2))
-        assertEquals(20_000L to 6, AvcFragmentTiming.measure(partial))
-        assertEquals(20_000L to 6, AvcFragmentTiming.measure(fragment(missing = (0..5).toSet())))
+        assertEquals(20_000L to 6, ReferenceAvcFragmentTiming.measure(partial))
+        assertEquals(20_000L to 6, ReferenceAvcFragmentTiming.measure(fragment(missing = (0..5).toSet())))
         reject(fragment(101, sync = setOf(0, 50), missing = setOf(1)))
     }
 
@@ -73,7 +99,66 @@ class AvcFragmentTimingTest {
         reject(replace(first.copy(decodeTimeTicks = 90_001)))
         reject(replace(first.copy(compositionOffsetTicks = 1)))
         assertThrows(ArithmeticException::class.java) {
-            AvcFragmentTiming.measure(replace(first.copy(presentationTimeTicks = Long.MAX_VALUE)))
+            ReferenceAvcFragmentTiming.measure(replace(first.copy(presentationTimeTicks = Long.MAX_VALUE)))
         }
+    }
+}
+
+// JVM reference for the original box-timing rules. Production uses the Rust planner.
+private object ReferenceAvcFragmentTiming {
+    private const val NON_SYNC = 0x0001_0000L
+
+    /** Returns the exact frame interval in microseconds and largest group in frames. */
+    fun measure(fragment: CmafBoxInspector.FragmentMetadata): Pair<Long, Int> {
+        val samples = fragment.sampleTimings
+        require(fragment.timingComplete && !fragment.durationIsEmpty &&
+            samples.size == fragment.sampleCount && samples.size >= 2)
+        val scale = requireNotNull(fragment.timescale)
+        val step = requireNotNull(samples.first().durationTicks)
+        require(scale in 1..0xffff_ffffL && step in 1..0xffff_ffffL)
+        val micros = Math.multiplyExact(step, 1_000_000L)
+        val cadenceUs = micros / scale
+        require(micros % scale == 0L && (cadenceUs == 20_000L || cadenceUs == 40_000L))
+        val span = Math.multiplyExact(step, samples.size.toLong())
+        require(fragment.totalDurationTicks == span)
+        var decode = requireNotNull(fragment.baseDecodeTimeTicks)
+        val first = requireNotNull(samples.first().presentationTimeTicks)
+        require(decode >= 0 && first >= 0)
+        Math.addExact(first, span)
+
+        // Without complete flags reserve the entire fragment as one group.
+        val complete = samples.all { it.sampleFlags != null }
+        val seen = BooleanArray(100) // AvcArchiveSamples.read group limit
+        var largest = 0
+        var start = 0
+        while (start < samples.size) {
+            var end = if (complete) start + 1 else samples.size
+            while (end < samples.size && requireNotNull(samples[end].sampleFlags) and NON_SYNC != 0L) end++
+            val count = end - start
+            require(count in 2..seen.size)
+            largest = maxOf(largest, count)
+            seen.fill(false, 0, count)
+            for (index in start until end) {
+                val sample = samples[index]
+                sample.sampleFlags?.let { flags ->
+                    require(flags in 0..0x0fff_ffffL)
+                    if (index == start) require(flags and NON_SYNC == 0L)
+                }
+                require(sample.decodeTimeTicks == decode && sample.durationTicks == step)
+                val pts = requireNotNull(sample.presentationTimeTicks)
+                require(pts >= first && pts == Math.addExact(decode, sample.compositionOffsetTicks ?: 0L))
+                decode = Math.addExact(decode, step)
+
+                // B frames may be out of decode order, but every presentation
+                // slot must occur once within the same sync group.
+                val relative = Math.subtractExact(pts, first)
+                val slot = relative / step - start
+                require(relative % step == 0L && slot in 0L until count.toLong())
+                require((index != start || slot == 0L) && !seen[slot.toInt()])
+                seen[slot.toInt()] = true
+            }
+            start = end
+        }
+        return cadenceUs to largest
     }
 }

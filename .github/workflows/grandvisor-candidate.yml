@@ -101,6 +101,8 @@ jobs:
               "missingFlagsRequireSpaceForTheEntireFragment",
               "rejectsUnsupportedGroupsAndPresentationTimes",
               "rejectsInconsistentOrInexactCadence",
+              "timingTablePreservesExactOffsetsSizesAndMissingFields",
+              "timingReceiptKeepsRelativeGroupsAndRejectsMalformedWireRecords",
               "eightCamerasKeepOrderAndIndependentQualityWithoutAnyMediaRequests",
               "reopeningSameFeedsReusesOnlyFreshNetworkAndAccountScopedPlaylists",
               "pickerWarmsExplicitRenditionButLeavesAutoForTheFinalViewport",

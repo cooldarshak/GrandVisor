@@ -25,6 +25,8 @@ Once an AVC decoder owns playback, picker warming follows its producer's next un
 
 The existing Rust AVC packet response carries the validated cadence, frames per lane and next race time in its batch header. Android consumes those values and checks the packet mapping in the same pass that binds buffers to MediaCodec. This removes repeated timing scans without another JNI call. AVC startup also joins equivalent initialization reads within the same authorization, range and network. Programme demand retains independent admission.
 
+Rust now plans each clear AVC fragment from one metadata table, deriving exact cadence, GOP offsets, frame counts and compressed staging sizes together. Android still parses the Media3 playlist, owns extractor and codec lifetime, and checks the resulting admission against the device budget and actual decoder input.
+
 Low-RAM devices can try an AVC base layout when the measured headroom fits the conservative native budget and a compatible hardware decoder is available. They reserve no additional camera slots. A replacement can overlap only when its measured budget fits. An explicit quality change outside the installed envelope starts a new AVC admission.
 
 Measure AVC parent sampling, admission and claim separately from advancing picture evidence. If metadata arrives after the first observation, allow one cache-only recheck at adoption of the same prepared parent. Keep the incumbent on a cache miss and do not wait for optional preparation. A cut at a later IDR within that parent still needs independent payload proof and a safe next-read schedule.

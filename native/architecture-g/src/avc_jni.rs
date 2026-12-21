@@ -1,9 +1,34 @@
 use jni::{
-    objects::{JByteBuffer, JClass},
-    sys::jlong,
+    objects::{JByteBuffer, JClass, JLongArray},
+    sys::{jlong, jlongArray},
     JNIEnv,
 };
 use std::panic::{catch_unwind, AssertUnwindSafe};
+
+#[no_mangle]
+pub extern "system" fn Java_app_grandvisor_tiled_NativeAvcSequence_planFragment(
+    env: JNIEnv,
+    _class: JClass,
+    table: JLongArray,
+) -> jlongArray {
+    catch_unwind(AssertUnwindSafe(|| {
+        let length = usize::try_from(env.get_array_length(&table).ok()?).ok()?;
+        if !crate::avc_fragment::valid_length(length) {
+            return None;
+        }
+        let mut input = Vec::new();
+        input.try_reserve_exact(length).ok()?;
+        input.resize(length, 0);
+        env.get_long_array_region(&table, 0, &mut input).ok()?;
+        let plan = crate::avc_fragment::plan(&input)?;
+        let output = env.new_long_array(i32::try_from(plan.len()).ok()?).ok()?;
+        env.set_long_array_region(&output, 0, &plan).ok()?;
+        Some(output.into_raw())
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(std::ptr::null_mut())
+}
 
 #[no_mangle]
 pub extern "system" fn Java_app_grandvisor_tiled_NativeAvcSequence_copyI420(

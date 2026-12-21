@@ -1,61 +1,54 @@
 package app.grandvisor.tiled
 
-/** Metadata bound for the clear AVC staging budget. The extractor and native
- * packet reader still have to establish actual sync samples and camera alignment. */
+/** Marshals scoped CMAF metadata for the Rust AVC timing and GOP planner. */
 internal object AvcFragmentTiming {
-    private const val NON_SYNC = 0x0001_0000L
+    private const val MAX_SAMPLES = 100_000
+    private const val INPUT_HEADER = 4
+    private const val INPUT_FIELDS = 6
+    private const val RECEIPT_HEADER = 2
+    private const val RECEIPT_FIELDS = 3
 
-    /** Returns the exact frame interval in microseconds and largest group in frames. */
-    fun measure(fragment: CmafBoxInspector.FragmentMetadata): Pair<Long, Int> {
+    data class Group(val startUs: Long, val frames: Int, val sampleWireBytes: Long)
+    data class Plan(val cadenceUs: Long, val largestGroup: Int, val groups: List<Group>)
+
+    fun plan(fragment: CmafBoxInspector.FragmentMetadata): Plan =
+        readReceipt(requireNotNull(NativeAvcSequence.planFragment(inputTable(fragment))))
+
+    internal fun inputTable(fragment: CmafBoxInspector.FragmentMetadata): LongArray {
         val samples = fragment.sampleTimings
-        require(fragment.timingComplete && !fragment.durationIsEmpty &&
-            samples.size == fragment.sampleCount && samples.size >= 2)
-        val scale = requireNotNull(fragment.timescale)
-        val step = requireNotNull(samples.first().durationTicks)
-        require(scale in 1..0xffff_ffffL && step in 1..0xffff_ffffL)
-        val micros = Math.multiplyExact(step, 1_000_000L)
-        val cadenceUs = micros / scale
-        require(micros % scale == 0L && (cadenceUs == 20_000L || cadenceUs == 40_000L))
-        val span = Math.multiplyExact(step, samples.size.toLong())
-        require(fragment.totalDurationTicks == span)
-        var decode = requireNotNull(fragment.baseDecodeTimeTicks)
-        val first = requireNotNull(samples.first().presentationTimeTicks)
-        require(decode >= 0 && first >= 0)
-        Math.addExact(first, span)
-
-        // Without complete flags reserve the entire fragment as one group.
-        val complete = samples.all { it.sampleFlags != null }
-        val seen = BooleanArray(100) // AvcArchiveSamples.read group limit
-        var largest = 0
-        var start = 0
-        while (start < samples.size) {
-            var end = if (complete) start + 1 else samples.size
-            while (end < samples.size && requireNotNull(samples[end].sampleFlags) and NON_SYNC != 0L) end++
-            val count = end - start
-            require(count in 2..seen.size)
-            largest = maxOf(largest, count)
-            seen.fill(false, 0, count)
-            for (index in start until end) {
-                val sample = samples[index]
-                sample.sampleFlags?.let { flags ->
-                    require(flags in 0..0x0fff_ffffL)
-                    if (index == start) require(flags and NON_SYNC == 0L)
-                }
-                require(sample.decodeTimeTicks == decode && sample.durationTicks == step)
-                val pts = requireNotNull(sample.presentationTimeTicks)
-                require(pts >= first && pts == Math.addExact(decode, sample.compositionOffsetTicks ?: 0L))
-                decode = Math.addExact(decode, step)
-
-                // B frames may be out of decode order, but every presentation
-                // slot must occur once within the same sync group.
-                val relative = Math.subtractExact(pts, first)
-                val slot = relative / step - start
-                require(relative % step == 0L && slot in 0L until count.toLong())
-                require((index != start || slot == 0L) && !seen[slot.toInt()])
-                seen[slot.toInt()] = true
+        require(fragment.timingComplete && !fragment.durationIsEmpty && samples.size == fragment.sampleCount &&
+            samples.size in 2..MAX_SAMPLES)
+        return LongArray(INPUT_HEADER + INPUT_FIELDS * samples.size).apply {
+            this[0] = requireNotNull(fragment.timescale)
+            this[1] = requireNotNull(fragment.baseDecodeTimeTicks)
+            this[2] = requireNotNull(fragment.totalDurationTicks)
+            this[3] = samples.size.toLong()
+            samples.forEachIndexed { index, sample ->
+                val at = INPUT_HEADER + INPUT_FIELDS * index
+                this[at] = requireNotNull(sample.decodeTimeTicks)
+                this[at + 1] = requireNotNull(sample.presentationTimeTicks)
+                this[at + 2] = requireNotNull(sample.durationTicks)
+                this[at + 3] = sample.compositionOffsetTicks ?: 0L
+                this[at + 4] = sample.sampleFlags?.also { require(it >= 0L) } ?: -1L
+                this[at + 5] = sample.sampleSizeBytes?.also { require(it > 0L) } ?: -1L
             }
-            start = end
         }
-        return cadenceUs to largest
+    }
+
+    internal fun readReceipt(receipt: LongArray): Plan {
+        require(receipt.size >= RECEIPT_HEADER + RECEIPT_FIELDS &&
+            (receipt.size - RECEIPT_HEADER) % RECEIPT_FIELDS == 0)
+        val cadence = receipt[0]
+        val largest = receipt[1]
+        require((cadence == 20_000L || cadence == 40_000L) && largest in 2L..100L)
+        val groups = List((receipt.size - RECEIPT_HEADER) / RECEIPT_FIELDS) { index ->
+            val at = RECEIPT_HEADER + index * RECEIPT_FIELDS
+            val start = receipt[at]
+            val frames = receipt[at + 1]
+            val bytes = receipt[at + 2]
+            require(start >= 0L && frames in 2L..largest && (bytes > 0L || bytes == -1L))
+            Group(start, frames.toInt(), bytes)
+        }
+        return Plan(cadence, largest.toInt(), groups)
     }
 }

@@ -1,0 +1,166 @@
+//! Clear AVC fragment timing and per-group GVAS sample costs.
+//! All input times are track ticks. Output times are exact microseconds.
+
+const HEADER: usize = 4;
+const ROW: usize = 6;
+const MAX_SAMPLES: usize = 100_000; // CmafBoxInspector.MAX_FRAGMENT_SAMPLES
+const MAX_GROUP: usize = 100; // AvcArchiveSamples.read
+const NON_SYNC: i64 = 0x10000;
+const UNKNOWN: i64 = -1;
+
+pub(crate) fn valid_length(words: usize) -> bool {
+    (HEADER + 2 * ROW..=HEADER + MAX_SAMPLES * ROW).contains(&words)
+        && (words - HEADER) % ROW == 0
+}
+
+/// See NativeAvcSequence.planFragment for the table layout. Caller checks
+/// container completeness and represents absent flags or sizes with -1.
+pub(crate) fn plan(table: &[i64]) -> Option<Vec<i64>> {
+    if !valid_length(table.len()) {
+        return None;
+    }
+    let (&[scale, mut decode, duration, count], data) = table.split_first_chunk::<HEADER>()?;
+    let (samples, _) = data.as_chunks::<ROW>();
+    let first = samples[0][1];
+    let step = samples[0][2];
+    if count != samples.len() as i64
+        || !(1..=i64::from(u32::MAX)).contains(&scale)
+        || !(1..=i64::from(u32::MAX)).contains(&step)
+        || decode < 0
+        || first < 0
+        || step.checked_mul(count)? != duration
+    {
+        return None;
+    }
+    first.checked_add(duration)?;
+    let micros = step.checked_mul(1_000_000)?;
+    let cadence = micros / scale;
+    if micros % scale != 0 || !matches!(cadence, 20_000 | 40_000) {
+        return None;
+    }
+
+    // A missing flag anywhere prevents proving an independent split.
+    let complete = samples.iter().all(|row| row[4] != UNKNOWN);
+    let mut out = vec![cadence, 0];
+    let mut start = 0;
+    while start < samples.len() {
+        let mut end = if complete { start + 1 } else { samples.len() };
+        while end < samples.len() && samples[end][4] & NON_SYNC != 0 {
+            end += 1;
+        }
+        let frames = end - start;
+        if !(2..=MAX_GROUP).contains(&frames) {
+            return None;
+        }
+        let mut seen = [false; MAX_GROUP];
+        let mut bytes = 0i64;
+        let mut sizes_known = true;
+        for (i, &[dts, pts, ticks, offset, flags, size]) in samples[start..end].iter().enumerate() {
+            if flags != UNKNOWN
+                && (!(0..=0x0fff_ffff).contains(&flags) || (i == 0 && flags & NON_SYNC != 0))
+            {
+                return None;
+            }
+            if dts != decode || ticks != step || pts < first || pts != decode.checked_add(offset)? {
+                return None;
+            }
+            decode = decode.checked_add(step)?;
+            // A reordered frame must occupy exactly one slot in this group.
+            let delta = pts - first;
+            let slot = usize::try_from(delta / step).ok()?.checked_sub(start)?;
+            if delta % step != 0 || slot >= frames || (i == 0 && slot != 0) || seen[slot] {
+                return None;
+            }
+            seen[slot] = true;
+            match size {
+                UNKNOWN => sizes_known = false,
+                1.. => bytes = bytes.checked_add(12)?.checked_add(size)?,
+                _ => return None,
+            }
+        }
+        out[1] = out[1].max(frames as i64);
+        out.extend_from_slice(&[
+            start as i64 * cadence,
+            frames as i64,
+            if sizes_known { bytes } else { UNKNOWN },
+        ]);
+        start = end;
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(count: usize, step: i64, sync: &[usize], order: &[i64]) -> Vec<i64> {
+        let mut input = vec![90_000, 90_000, step * count as i64, count as i64];
+        for i in 0..count {
+            let decode = 90_000 + i as i64 * step;
+            let pts = 90_000 + order.get(i).copied().unwrap_or(i as i64) * step;
+            let flags = if sync.contains(&i) { 0x0200_0000 } else { 0x0101_0000 };
+            input.extend_from_slice(&[decode, pts, step, pts - decode, flags, 10 + i as i64]);
+        }
+        input
+    }
+
+    #[test]
+    fn reordered_groups_include_exact_ticks_and_gvas_costs() {
+        let mut input = table(6, 1800, &[0, 2], &[0, 1, 2, 5, 3, 4]);
+        assert_eq!(plan(&input).unwrap(), [20_000, 4, 0, 2, 45, 40_000, 4, 102]);
+        input[HEADER + 2 * ROW + 5] = UNKNOWN;
+        assert_eq!(plan(&input).unwrap(), [20_000, 4, 0, 2, 45, 40_000, 4, -1]);
+        let long = table(102, 3600, &[0, 100], &[]);
+        assert_eq!(plan(&long).unwrap(), [40_000, 100, 0, 100, 7150, 4_000_000, 2, 245]);
+    }
+
+    #[test]
+    fn incomplete_flags_reserve_the_entire_fragment() {
+        let mut input = table(6, 1800, &[0, 3], &[]);
+        input[HEADER + 2 * ROW + 4] = UNKNOWN;
+        assert_eq!(plan(&input).unwrap(), [20_000, 6, 0, 6, 147]);
+        for row in input[HEADER..].chunks_exact_mut(ROW) {
+            row[4] = UNKNOWN;
+        }
+        assert_eq!(plan(&input).unwrap(), [20_000, 6, 0, 6, 147]);
+        let mut large = table(101, 1800, &[0, 50], &[]);
+        large[HEADER + ROW + 4] = UNKNOWN;
+        assert!(plan(&large).is_none());
+    }
+
+    #[test]
+    fn rejects_incomplete_or_misaligned_groups() {
+        for input in [
+            table(6, 1800, &[1], &[]),
+            table(6, 1800, &[0, 5], &[]),
+            table(101, 1800, &[0], &[]),
+            table(6, 1800, &[0], &[0, 2, 2]),
+            table(6, 1800, &[0, 3], &[0, 1, 4, 3, 2, 5]),
+            table(6, 1800, &[0, 3], &[0, 1, 2, 4, 3, 5]),
+            table(6, 3000, &[0], &[]),
+        ] {
+            assert!(plan(&input).is_none());
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_tables_arithmetic_and_flags() {
+        let input = table(6, 1800, &[0], &[]);
+        for n in 0..input.len() {
+            assert!(plan(&input[..n]).is_none());
+        }
+        assert!(valid_length(HEADER + ROW * 100_000));
+        assert!(!valid_length(HEADER + ROW * 100_001));
+        for (index, invalid) in [
+            (0, 0), (0, 89_999), (1, -1), (2, 10_799), (3, 5),
+            (HEADER, 90_001), (HEADER + 1, i64::MAX), (HEADER + 2, 0),
+            (HEADER + 3, 1), (HEADER + 3, i64::MAX), (HEADER + 4, -2),
+            (HEADER + 4, 0x1000_0000), (HEADER + 5, 0), (HEADER + 5, -2),
+            (HEADER + 5, i64::MAX),
+        ] {
+            let mut broken = input.clone();
+            broken[index] = invalid;
+            assert!(plan(&broken).is_none(), "accepted {invalid} at {index}");
+        }
+    }
+}

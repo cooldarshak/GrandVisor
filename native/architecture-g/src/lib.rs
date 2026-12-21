@@ -23,6 +23,8 @@ pub mod clear_atlas;
 pub mod avc_interleave;
 pub mod avc_sequence;
 #[cfg(any(target_os = "android", test))]
+mod avc_fragment;
+#[cfg(any(target_os = "android", test))]
 mod avc_plane;
 pub mod avc_wire;
 pub mod cbcs_metadata;

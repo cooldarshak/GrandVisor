@@ -9,7 +9,9 @@ import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import app.grandvisor.A4SwitchTiming
 import app.grandvisor.A4SwitchTiming.AvcReject
+import app.grandvisor.DefaultNetworkEpochReducer
 import app.grandvisor.OriginRecoveryPriority
+import app.grandvisor.PlanA31OwnerTrace
 import app.grandvisor.cast.readJoinedAudio
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ExecutionException
@@ -200,7 +202,10 @@ internal class AvcHlsSegments(
             unused?.owner?.close()
         }
     }
-    private val fragments = mutableListOf<CmafBoxInspector.FragmentMetadata>()
+    private class PlannedFragment(val firstSampleSize: Long?, val timing: AvcFragmentTiming.Plan)
+    private val fragments = mutableListOf<PlannedFragment>()
+    private val timingOwner by lazy(LazyThreadSafetyMode.NONE) { PlanA31OwnerTrace.Owner() }
+    private var timingReceipt = 0L
     // Omitted maps still back extractors until releaseSegment finishes.
     private val retiring = mutableListOf<Init>()
     private var compareGroups = false
@@ -382,9 +387,14 @@ internal class AvcHlsSegments(
             val parsed = report.fragments.single()
             val fragment = if (verifyPickerSamples || parsed.sampleTimings.any { it.sampleFlags == null || it.sampleSizeBytes == null })
                 completeSamples(parsed, joined(), origin) else parsed
-            val (cadence, count) = AvcFragmentTiming.measure(fragment)
-            observe(camera, cadence, count)
-            if (compareGroups) fragments += fragment
+            val plan = AvcFragmentTiming.plan(fragment)
+            observe(camera, plan.cadenceUs, plan.largestGroup)
+            if ((!initialWindowOpened && switchTiming != null) || choice.switchTrace != null) {
+                val generation = (networkScope() as? DefaultNetworkEpochReducer.Snapshot)?.generation ?: 0L
+                timingOwner.decision("archive.avc.timing", generation, ++timingReceipt, invoked = true,
+                    accepted = true, consumed = true, reference = false, route = "AVC_GOP_PLAN")
+            }
+            if (compareGroups) fragments += PlannedFragment(fragment.sampleTimings.first().sampleSizeBytes, plan)
         }
         return AvcArchiveSamples.Lane(camera, source, 0, Math.subtractExact(startUs, origin))
     }
@@ -606,7 +616,7 @@ internal class AvcHlsSegments(
 
     // The same GVAS layout and exact relative sync schedule are used for
     // both the picker observation and decoder-time admission.
-    private fun visitGroups(input: AvcArchiveSamples.Lane, fragment: CmafBoxInspector.FragmentMetadata,
+    private fun visitGroups(input: AvcArchiveSamples.Lane, fragment: PlannedFragment,
                             limit: Long, visit: (Group) -> Unit) {
         val source = input.source
         require(source.sampleTrackIndex == input.track && source.sampleFlags == MediaExtractor.SAMPLE_FLAG_SYNC)
@@ -617,33 +627,14 @@ internal class AvcHlsSegments(
             return 4 + size
         }
         val header = 16L + field("csd-0") + field("csd-1")
-        val scale = requireNotNull(fragment.timescale)
-        val samples = fragment.sampleTimings
-        val first = requireNotNull(samples.first().presentationTimeTicks)
-        require(source.sampleSize == samples.first().sampleSizeBytes)
-        var start = 0
-        while (start < samples.size) {
-            val ticks = Math.subtractExact(requireNotNull(samples[start].presentationTimeTicks), first)
-            val micros = Math.multiplyExact(ticks, 1_000_000L)
-            require(micros % scale == 0L)
-            var bytes = header
-            var end = start
-            while (end < samples.size) {
-                val sample = samples[end]
-                val sync = requireNotNull(sample.sampleFlags) and 0x10000L == 0L
-                if (end > start && sync) break
-                require(end != start || sync)
-                val size = requireNotNull(sample.sampleSizeBytes)
-                require(size in 1..limit)
-                bytes += 12 + size
-                end++
-            }
-            visit(Group(micros / scale, end - start, bytes))
-            start = end
+        require(source.sampleSize == fragment.firstSampleSize)
+        for (group in fragment.timing.groups) {
+            require(group.sampleWireBytes in 1L..(limit - header))
+            visit(Group(group.startUs, group.frames, header + group.sampleWireBytes))
         }
     }
 
-    private fun validateGroups(inputs: List<AvcArchiveSamples.Lane>, reports: List<CmafBoxInspector.FragmentMetadata>) {
+    private fun validateGroups(inputs: List<AvcArchiveSamples.Lane>, reports: List<PlannedFragment>) {
         require(inputs.size == reports.size)
         val limit = AvcArchiveSamples.inputBytes(inputs.size).toLong()
         val totals = mutableListOf<Long>()
@@ -832,7 +823,7 @@ internal class AvcHlsSegments(
             programme.startTimeUs == choice.playlist.startTimeUs && active() && network == networkScope() &&
             ticket == cache.fragmentTicket()) {
             PickerProof(choice.camera, Math.addExact(programme.startTimeUs, startUs), durationUs,
-                durationUs / fragment.sampleCount, groups, stored.residency, System.nanoTime())
+                fragment.timing.cadenceUs, groups, stored.residency, System.nanoTime())
         } else null
         return PickerFragment(response.bytes.size, false, proof)
     }

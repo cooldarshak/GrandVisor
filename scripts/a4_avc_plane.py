@@ -21,7 +21,7 @@ path = "lib.rs"
 [dependencies]
 jni = { version = "=0.21.1", default-features = false }
 """)
-        modules = ("avc_jni", "avc_plane", "avc_sequence", "avc_wire", "avc_interleave", "jni_buffers")
+        modules = ("avc_jni", "avc_plane", "avc_sequence", "avc_wire", "avc_interleave", "avc_fragment", "jni_buffers")
         (work / "lib.rs").write_text("#![allow(dead_code)]\n" + "".join(
             f"#[path={json.dumps(str(native / (name+'.rs')), ensure_ascii=False)}] mod {name};\n"
             for name in modules))
