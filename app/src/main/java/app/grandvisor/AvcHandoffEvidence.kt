@@ -1,12 +1,26 @@
 package app.grandvisor
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
 /** Main-looper ownership. A new attempt cannot claim a retiring decoder.
  * Count only the active playback engines. Parked Media3 objects still exist. */
 internal class AvcHandoffEvidence {
     enum class Phase { PREPARING, OVERLAP, HANDOFF, SINGLE_ACTIVE, RETIRING }
     private var token: Any? = null
-    var phase: Phase? = null
+    private var submitted by mutableStateOf<Map<String, Pair<Int,Int>>>(emptyMap())
+    var phase by mutableStateOf<Phase?>(null)
         private set
+
+    fun rendition(label: String): Pair<Int,Int>? =
+        if (phase == Phase.HANDOFF || phase == Phase.SINGLE_ACTIVE) submitted[label] else null
+
+    fun swapped(owner: Any, labels: List<String>, sizes: List<Pair<Int,Int>>) {
+        if (token !== owner || phase == Phase.RETIRING || phase == Phase.PREPARING) return
+        if (labels.size != sizes.size || labels.distinct().size != labels.size) return
+        submitted = labels.zip(sizes).toMap()
+    }
 
     fun begin(owner: Any): Boolean {
         if (token != null) return false
@@ -30,6 +44,7 @@ internal class AvcHandoffEvidence {
 
     fun finish(owner: Any) {
         if (token === owner) {
+            submitted = emptyMap()
             token = null
             phase = null
         }

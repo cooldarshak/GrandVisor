@@ -49,6 +49,35 @@ class AvcFrameQueueTest {
         assertEquals(2, owners.size)
     }
 
+    @Test(timeout = 5000) fun asyncRowsStayInsideOneSharedBudgetDuringSizeChanges() {
+        val queue = AvcFrameQueue(54)
+        val pipe = AvcPresentationPipe<List<AvcFrameQueue.Frame>> { true }
+        var count = 0L
+        pipe.run({
+            repeat(50) { group ->
+                val mixed = (0..1).flatMap { lane ->
+                    List(2) { offset ->
+                        frame(2L * group + offset, lane, if (group % 2 == lane) 4 else 2)
+                    }
+                }
+                queue.register(mixed)
+                for (stamp in mixed) {
+                    queue.receive(stamp) { it.put(0, stamp.raceUs.toByte()) }
+                    queue.drain(pipe::running, transfer = true) { _, row -> pipe.submit(row) }
+                    pipe.reclaim(2, { queue.needsSpace(12) }, queue::recycle)
+                }
+            }
+            pipe.reclaim(1, { true }, queue::recycle)
+            assertTrue(queue.empty)
+            assertFalse(queue.needsSpace(54))
+        }) { row ->
+            assertEquals(listOf(0,1), row.map { it.stamp.camera })
+            assertTrue(row.all { it.stamp.raceUs == count && it.i420[0] == count.toByte() })
+            count++
+        }
+        assertEquals(100L, count)
+    }
+
     @Test fun ownershipAndBudgetFenceCameraPresentation() {
         val pair = listOf(frame(1, 2), frame(1, 3))
         val small = AvcFrameQueue(23)

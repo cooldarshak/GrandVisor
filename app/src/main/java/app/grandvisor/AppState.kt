@@ -14354,6 +14354,7 @@ class AppState(
         }
         singleDecoderScenePlayer?.archiveSceneSession?.let { return it.actualSourceDimensions[label] }
         if (protectedRollingScene != null) return protectedActualRenditions[label]
+        avcHandoff.rendition(label)?.let { return it }
         // Native input format is source evidence only when no composed atlas is active.
         // A retired protected atlas must never describe a restored native feed.
         return tiles.firstOrNull { it.feed.sourceStream.profileLabel == label }?.feed?.nativeSourceRendition

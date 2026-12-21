@@ -23,6 +23,12 @@ Selection takes a snapshot when reading the next window. A previously committed 
 * `scripts/a4_avc_extract.py` also checks 300 samples across twelve fragmented HLS inputs. The Android instrumentation test uses two synthetic masters, a stepped clock and three successive mixed, equal and mixed windows. It requires 75 draws with the expected sizes and two distinct camera images. Compiling that test does not establish a hardware result.
 * Keep real service and thermal acceptance separate. Production ordinary archive admission remains limited to two through four local feeds. The Rust fixture count does not change the local camera limit.
 
+### Overlapping decode with presentation
+
+The Android decoder worker returns every output slot before it waits for row capacity. The EGL worker waits for the audio clock, presents or drops a complete row and only then returns its buffers. A full queue stops decoder work at the smaller of the observed group row count and the byte budget. Both stages use one bounded image pool. A decoder or renderer failure must end the worker before extractors or the surface can be released.
+
+Quality details use the dimensions submitted by the current owner. Ignore a warming view, a retired owner or a late callback belonging to a previous attempt. The size report changes only after a swap. It cannot establish physical presentation or sustained frame rate.
+
 ### AVC plane copy measurement
 
 The Android player owns MediaCodec, image lifetime, clock and GL calls. Rust validates and packs encoded camera groups and copies cropped decoder planes into bounded reusable direct I420 buffers. GL consumes those same buffers. Decoder-to-buffer copying and GPU uploads remain. HEVC draws from an external decoder texture instead.
@@ -64,7 +70,7 @@ Run `python3 scripts/a401_switch_timing.py report.json` to inspect the pairs. Re
 
 ### What still has fixed values
 
-The repository inventory covered 1,998 files including 96 binary assets. Reviewing the 22 remaining ten-digit candidates in the runtime trees found time conversions, an animation duration, HEVC level limits and deterministic test generators. No candidate in that group was a replay identifier. The scan is heuristic and does not prove that no hardcoding remains.
+The repository inventory covered 2,002 files including 96 binary assets. Reviewing the 22 remaining ten-digit candidates in the runtime trees found time conversions, an animation duration, HEVC level limits and deterministic test generators. No candidate in that group was a replay identifier. The scan is heuristic and does not prove that no hardcoding remains.
 
 | Category | Current decision |
 | --- | --- |

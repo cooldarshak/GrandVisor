@@ -38,20 +38,42 @@ internal object AvcSequenceDecoder {
     fun play(groups: Sequence<List<AvcArchiveSamples.Lane>>, maxWidth: Int, maxHeight: Int,
              budget: Long, active: () -> Boolean,
              clock: AvcProgrammeClock? = null, decoderName: String? = null, late: (Long) -> Unit = {}, present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
+        if (clock == null) {
+            decodeRows(groups, maxWidth, maxHeight, budget, active, decoderName, null, present)
+            return
+        }
+        val pipe = AvcPresentationPipe<ReadyRow>(active)
+        pipe.run({
+            decodeRows(groups, maxWidth, maxHeight, budget, pipe::running, decoderName, pipe, present)
+        }) { row ->
+            if (clock.awaitFrame(row.time, row.period, active)) present(row.time, row.frames)
+            else late(row.time)
+        }
+    }
+
+    private class ReadyRow(val time: Long, val period: Long, val frames: List<AvcFrameQueue.Frame>)
+
+    private fun decodeRows(groups: Sequence<List<AvcArchiveSamples.Lane>>, maxWidth: Int, maxHeight: Int,
+                           budget: Long, active: () -> Boolean, decoderName: String?,
+                           pipe: AvcPresentationPipe<ReadyRow>?, present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
         val queue = AvcFrameQueue(budget)
         var period = 0L
+        var maximumRows = 1
+        val largestImage = maxWidth.toLong() * maxHeight * 3 / 2
         decode(groups.map { AvcArchiveSamples.read(it, active) }, maxWidth, maxHeight, budget, active,
             { stamps ->
                 val start = stamps.first().raceUs
                 val step = stamps.minOf { if (it.raceUs > start) it.raceUs - start else Long.MAX_VALUE }
                 check(step != Long.MAX_VALUE && (period == 0L || period == step))
                 period = step
+                maximumRows = stamps.count { it.camera == stamps.first().camera }
                 queue.register(stamps)
-            }, {
-                queue.drain(active) { time, frames ->
-                    if (clock == null || clock.awaitFrame(time, period, active)) present(time, frames)
-                    else late(time)
+            }, { eos ->
+                queue.drain(active, transfer = pipe != null) { time, frames ->
+                    if (pipe == null) present(time, frames)
+                    else pipe.submit(ReadyRow(time, period, frames))
                 }
+                pipe?.reclaim(if (eos) 1 else maximumRows, { queue.needsSpace(largestImage) }) { queue.recycle(it.frames) }
             }, decoderName) { stamp, image ->
             queue.receive(stamp) { AvcFrameQueue.copyImage(image, it) }
         }
@@ -62,7 +84,7 @@ internal object AvcSequenceDecoder {
      * while waiting for a different camera or for its presentation deadline. */
     fun decode(groups: Sequence<Pair<Long, ByteArray>>, maxWidth: Int, maxHeight: Int,
                budget: Long, active: () -> Boolean,
-               register: (List<Output>) -> Unit = {}, afterRelease: () -> Unit = {},
+               register: (List<Output>) -> Unit = {}, afterRelease: (Boolean) -> Unit = {},
                decoderName: String? = null, consume: (Output, Image) -> Unit) {
         check(Looper.myLooper() != Looper.getMainLooper())
         require(maxWidth in 1..1920 && maxHeight in 1..1080 && budget > 0)
@@ -135,7 +157,7 @@ internal object AvcSequenceDecoder {
                 // Paused audio can hold presentation indefinitely. The watchdog
                 // measures time denied decoder progress, excluding the sink.
                 val sinkStart = SystemClock.elapsedRealtime()
-                afterRelease()
+                afterRelease(info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0)
                 progress += SystemClock.elapsedRealtime() - sinkStart
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
             }

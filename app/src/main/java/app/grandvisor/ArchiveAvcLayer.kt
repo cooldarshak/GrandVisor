@@ -249,6 +249,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
             val reader = app.avcArchiveReader()
             val end = manifests.first().mediaPlaylist.durationUs
             val ids = cameras.map { it.channel }
+            val labels = sources.map { it.profileLabel }
             val network = DefaultNetworkEpoch.snapshot()
             if (!network.known) return report("DECLINED", "NO_NETWORK_OWNER")
             check(app.avcHandoff.move(token, AvcHandoffEvidence.Phase.OVERLAP))
@@ -307,6 +308,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             AvcSceneSink.play(groups, ids, output, { requireNotNull(layoutModel) },
                                 audio, cost.width, cost.height, cost.pictures, active, { late.incrementAndGet() }, codec,
                                 limits.map { it.width to it.height }, onSizeChange = { time, sizes ->
+                                    scope.launch { app.avcHandoff.swapped(token, labels, sizes) }
                                     if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                                         "AVC_SWAP positionUs=$time heights=${sizes.joinToString(",") { it.second.toString() }}")
                                 }) {

@@ -15,6 +15,16 @@ internal class AvcFrameQueue(private val budget: Long) {
     private val rows = linkedMapOf<Long, Row>()
     private val pool = ArrayDeque<ByteBuffer>()
     private var allocated = 0L
+    private var inUse = 0L
+    fun needsSpace(bytes: Long) = inUse > budget - bytes
+
+    fun recycle(frames: List<Frame>) {
+        for (frame in frames) {
+            inUse -= frame.i420.capacity()
+            check(inUse >= 0)
+            pool.addLast(frame.i420)
+        }
+    }
     private var last = -1L
     val empty get() = rows.isEmpty()
 
@@ -46,17 +56,18 @@ internal class AvcFrameQueue(private val budget: Long) {
         bytes.clear()
         copy(bytes)
         bytes.clear()
+        inUse += size
         row.frames[index] = Frame(stamp, bytes)
     }
 
-    fun drain(active: () -> Boolean, present: (Long, List<Frame>) -> Unit) {
+    fun drain(active: () -> Boolean, transfer: Boolean = false, present: (Long, List<Frame>) -> Unit) {
         while (rows.isNotEmpty()) {
             val (time, row) = rows.entries.first()
             if (row.frames.any { it == null }) return
             check(active())
             val frames = row.frames.requireNoNulls().asList()
             present(time, frames)
-            frames.forEach { pool.addLast(it.i420) }
+            if (!transfer) recycle(frames)
             rows.remove(time)
         }
     }
