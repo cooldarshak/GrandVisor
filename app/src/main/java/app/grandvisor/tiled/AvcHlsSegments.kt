@@ -255,7 +255,7 @@ internal class AvcHlsSegments(
         check(held <= byteBudget)
     }
 
-    private fun prepareNext(start: Long, select: (Long) -> List<Choice>,
+    private fun prepareNext(start: Long, firstCamera: Int, select: (Long) -> List<Choice>,
                             transition: ((Long, List<Choice>) -> List<Choice>?)?) {
         val pending = next ?: return
         val windowBudget = byteBudget
@@ -270,7 +270,9 @@ internal class AvcHlsSegments(
             require(forecast.status == AvcArchiveWindow.Status.ALIGNED && forecast.startUs == start)
             val bodies = fetch(forecast.lanes, allowance)
             try {
-                val expansion = if (!allowOptional || preparing.get()) null else {
+                // Keep a first-lane removal separate from an optional
+                // replacement or quality edit at the same boundary.
+                val expansion = if (!allowOptional || preparing.get() || selected.first().camera != firstCamera) null else {
                     // Camera edits own this boundary first. Never borrow their
                     // overlap allowance for a simultaneous quality transition.
                     val proposal = transition?.invoke(start, selected)?.toList()
@@ -547,20 +549,24 @@ internal class AvcHlsSegments(
     /** A new rendition may be selected at each shared segment boundary.
      * Never continue a previously opened decoder across a changed timebase.
      * With lookahead, transition can reorder retained Choice instances,
-     * remove secondaries and insert new camera IDs. The programme stays
-     * first. The decoder worker must confirm the proposal is still current
-     * in onTransitionAccepted. A missed deadline keeps the incumbent. */
+     * remove secondaries and insert new camera IDs. Removing the first
+     * video lane requires a separately authorized ordered shrink, without
+     * changing the programme clock or its origin. The decoder worker must
+     * confirm the proposal is still current in onTransitionAccepted.
+     * A missed deadline keeps the incumbent. */
     fun groups(positionUs: Long, stopUs: Long,
                transition: ((Long, List<Choice>) -> List<Choice>?)? = null,
                onTransitionRejected: ((Long, List<Choice>) -> Unit)? = null,
                onTransitionAccepted: ((Long, List<Choice>) -> Boolean)? = null,
+               allowProgrammeDrop: ((List<Int>, List<Int>) -> Boolean)? = null,
                select: (Long) -> List<Choice>) = sequence {
         require(positionUs in 0 until stopUs)
         check(!used && !closed)
         used = true
         var cursor = positionUs
         var ids: List<Int>? = null
-        var origin: Long? = null
+        var originUs: Long? = null
+        var durationUs: Long? = null
         while (cursor < stopUs) {
             check(active() && !closed)
             var expansion: Expansion? = null
@@ -572,21 +578,29 @@ internal class AvcHlsSegments(
                 val cameras = selected.map { it.camera }
                 require(cameras.size in 2..8 && cameras.distinct().size == cameras.size)
                 val previous = ids
-                if (previous != null && cameras != previous) {
-                    require(cameras.first() == previous.first() && cameras.size < previous.size &&
-                        previous.filter { it in cameras } == cameras)
-                    for (id in previous) if (id !in cameras) maps.remove(id)?.let { retire(it.bytes) }
+                val first = selected.first().playlist
+                if (previous == null) {
+                    originUs = first.startTimeUs
+                    durationUs = first.durationUs
                 }
-                val programme = selected.first().playlist.startTimeUs
-                require(origin == null || programme == origin)
+                require(first.startTimeUs == originUs)
                 val window = AvcArchiveWindow.locate(selected.map { it.playlist }, cursor)
                 require(window.status == AvcArchiveWindow.Status.ALIGNED &&
-                    (ids == null || cursor == window.startUs))
+                    (previous == null || cursor == window.startUs))
+                val droppingFirst = previous != null && cameras.first() != previous.first()
+                if (previous != null && cameras != previous) {
+                    require(cameras.size < previous.size && previous.filter { it in cameras } == cameras)
+                    if (droppingFirst) {
+                        require(selected.all { it.playlist.startTimeUs == originUs &&
+                            it.playlist.durationUs == durationUs })
+                        require(allowProgrammeDrop?.invoke(previous, cameras) == true)
+                    }
+                    for (id in previous) if (id !in cameras) maps.remove(id)?.let { retire(it.bytes) }
+                }
                 ids = cameras
-                origin = programme
                 val bodies = prepared?.bodies ?: fetch(window.lanes, byteBudget - held,
                     cameras.takeUnless { initialWindowOpened }).also(::adopt)
-                val preflight = !initialWindowOpened && timing != null
+                val preflight = (!initialWindowOpened || droppingFirst) && timing != null
                 compareGroups = expansion != null || preflight
                 var inputs = openBatch(selected, window.lanes, window.startUs, window.endUs, bodies)
                 if (preflight) {
@@ -613,8 +627,10 @@ internal class AvcHlsSegments(
                 }
                 initialWindowOpened = true
                 if (window.endUs < stopUs) {
-                    if (timing != null && cursor == positionUs) postponed = { prepareNext(window.endUs, select, transition) }
-                    else prepareNext(window.endUs, select, transition)
+                    val firstCamera = selected.first().camera
+                    if (timing != null && cursor == positionUs)
+                        postponed = { prepareNext(window.endUs, firstCamera, select, transition) }
+                    else prepareNext(window.endUs, firstCamera, select, transition)
                 }
                 do {
                     check(active() && !closed)

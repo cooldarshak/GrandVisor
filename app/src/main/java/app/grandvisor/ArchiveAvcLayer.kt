@@ -143,6 +143,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
     private class StalePreflight : IllegalStateException()
 
     private data class ReservedSlot(val priorId: Int?, val limit: AvcRenditions.Size)
+    private data class ProgrammeDrop(val before: List<Int>, val after: List<Int>)
 
     private class Expansion(initialDisplay: Display, val previous: Display) {
         @Volatile var display = initialDisplay
@@ -174,6 +175,14 @@ private class AvcOutputView(context: Context, private val app: AppState,
         private var originalLimits: Map<Int, AvcRenditions.Size> = emptyMap()
         @Volatile private var addedLanes: Map<Int, AvcRenditions> = emptyMap()
         @Volatile private var maximumGroupFrames = 0
+        @Volatile private var programmeDrop: ProgrammeDrop? = null
+
+        private fun permitsProgrammeDrop(previous: List<Int>, next: List<Int>): Boolean {
+            val drop = programmeDrop ?: return false
+            return job.isActive && networkAtStart == DefaultNetworkEpoch.snapshot() && next == drop.after &&
+                previous.firstOrNull() == drop.before.firstOrNull() &&
+                previous.filter { it in drop.before } == drop.before
+        }
 
         fun prepareExpansion(next: Display) {
             val currentRequest = expansion
@@ -322,6 +331,9 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     authorized() && networkAtStart == DefaultNetworkEpoch.snapshot() && prior != null &&
                         prior.cameras.indices.all { app.avcQuality(prior.cameras[it]) == prior.qualities[it] }
                 }) return false
+            if (prior != null && prior.ids.first() != next.first().channel) {
+                programmeDrop = ProgrammeDrop(prior.ids, next.map { it.channel })
+            }
             retire?.cancel()
             if (next.size == 1) {
                 retire = scope.launch {
@@ -337,7 +349,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
             sourceLabels = next.map { it.feed.sourceStream.profileLabel }.toSet()
             recordedMotion = false
             visibleSwaps = AvcSwapPair(next.map { it.tile.id }, lastSwapNs)
-            report("PROJECTED")
+            report(if (programmeDrop != null) "PROGRAMME_VIDEO_REMOVED" else "PROJECTED")
             return true
         }
         private val programme = cameras.first().feed
@@ -369,7 +381,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     requested[i].feed.sourceStream == pending.streams[i] && !requested[i].feed.hasLoadedDrmKeys
                 }
             }
-            if (requested != cameras) return installed && app.avcHandoff.canChangeAtBoundary(requested, epoch, speed)
+            if (requested != cameras) return installed && (app.avcHandoff.canChangeAtBoundary(requested, epoch, speed) ||
+                app.avcHandoff.isProgrammeRemovalArmed(requested, epoch, speed))
             return cameras.all { camera ->
                 val i = original.indexOfFirst { it.channel == camera.channel }
                 val source = addedLeases[camera.feed] ?: originalStreams.getOrNull(i)
@@ -405,15 +418,16 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 } finally {
                     retire?.cancel()
                     expansionJob?.cancel()
-                    val fallback = cameras.size > 1 && isActive && current() && (claimed || app.avcHandoff.phase == null)
+                    val fallback = cameras.size > 1 && isActive && current() &&
+                        (claimed || app.avcHandoff.phase == null) &&
+                        programme.playerOrNull?.playbackState != androidx.media3.common.Player.STATE_ENDED
                     commentaryPlaylists.close()
                     try { restore() } finally {
                         if (claimed) {
                             report("RETIRED")
                             app.avcHandoff.finish(token)
                         }
-                        if (fallback && current() && programme.playerOrNull?.playbackState != androidx.media3.common.Player.STATE_ENDED)
-                            app.declineAvc(cameras)
+                        if (fallback && current()) app.declineAvc(cameras)
                     }
                 }
             }
@@ -462,9 +476,12 @@ private class AvcOutputView(context: Context, private val app: AppState,
             if (!leased) return
             leased = false
             installed = false
-            val position = programme.playerOrNull?.takeUnless { it.isReleased }?.currentPosition ?: app.positionMs
+            val currentPosition = programme.playerOrNull?.takeUnless { it.isReleased }?.currentPosition ?: app.positionMs
+            val position = app.avcRetirementPosition(programme, currentPosition)
+            val retiredDetachedProgramme = app.releaseDetachedAvcProgramme(programme)
             val selectedProgramme = app.tiles.firstOrNull { it.audible }?.feed
-            (cameras.map { it.feed } + addedLeases.keys).distinct().forEach { feed ->
+            (cameras.map { it.feed } + original.map { it.feed } + addedLeases.keys).distinct().forEach { feed ->
+                if (retiredDetachedProgramme && feed === programme) return@forEach
                 try {
                     feed.returnAvcVideo(this, position, app.playing,
                         enableProgrammeVideo = selectedProgramme == null || selectedProgramme === feed)
@@ -565,7 +582,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                         expansionBudget?.maxCameras ?: cameras.size,
                                         canReplace = expansionBudget?.canReplace == true)
                                     if (programme.hasAttachedAvcCommentary)
-                                        app.avcHandoff.bindCommentary(token, this@Attempt, cameras)
+                                        app.avcHandoff.bindCommentary(token, this@Attempt, cameras) {
+                                            job.isActive && authorized() && expansion == null &&
+                                                DefaultNetworkEpoch.snapshot() == networkAtStart
+                                        }
                                     app.confirmAvcProgramme(cameras.first().tile.contentId, programme)
                                     app.avcHandoff.observeDrops(token, late)
                                     visibleSwaps = AvcSwapPair(cameras.map { it.tile.id })
@@ -605,6 +625,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             lateinit var limits: List<AvcRenditions.Size>
                             lateinit var reserved: AvcPlaybackAdmission.ExpansionBudget
                             val groups = media.groups(start, end,
+                                allowProgrammeDrop = ::permitsProgrammeDrop,
                                 transition = { _, incumbent ->
                                     val request = expansion
                                     val additions = request?.incoming
@@ -794,6 +815,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                     if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                                         "AVC_SWAP positionUs=$time heights=${sizes.joinToString(",") { it.second.toString() }}")
                                 }, codecRate = reserved.cost.codecRate, maxCameras = reserved.maxCameras, primed = firstInput,
+                                allowProgrammeDrop = ::permitsProgrammeDrop,
                                 rowProjection = { _, rowIds ->
                                     val request = expansion
                                     val oldDisplay = requireNotNull(displayState)

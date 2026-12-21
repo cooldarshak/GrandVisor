@@ -66,8 +66,10 @@ internal class AvcHandoffEvidence {
     private var surfaceEpoch = 0L
     private var surfaceSpeed = 0f
     private var commentary: Commentary? = null
+    private var programmeRemoval: List<AvcCamera>? = null
 
-    class Commentary(private val owner: Any, private val cameras: Map<Int, FeedPlayer>, private val primary: Int) {
+    class Commentary(private val owner: Any, private val cameras: Map<Int, FeedPlayer>, private val primary: Int,
+                     val canDetach: () -> Boolean = { false }) {
         val feed: FeedPlayer get() = cameras.getValue(primary)
         private var selectedFeed: FeedPlayer = feed
 
@@ -92,17 +94,51 @@ internal class AvcHandoffEvidence {
         fun selectOriginal() = feed.selectAttachedAvcCommentary(owner, null)
     }
 
-    fun bindCommentary(evidenceOwner: Any, programmeLease: Any, cameras: List<AvcCamera>) {
-        if (token === evidenceOwner && phase == Phase.SINGLE_ACTIVE && cameras == visible)
-            commentary = Commentary(programmeLease, cameras.associate { it.channel to it.feed }, cameras.first().channel)
+    fun bindCommentary(evidenceOwner: Any, programmeLease: Any, cameras: List<AvcCamera>,
+                       canDetach: () -> Boolean = { false }) {
+        if (token === evidenceOwner && phase == Phase.SINGLE_ACTIVE && commentary == null &&
+            cameras.isNotEmpty() && cameras == visible && cameras.first().feed === surfaceRoot?.firstOrNull()?.feed)
+            commentary = Commentary(programmeLease, cameras.associate { it.channel to it.feed },
+                cameras.first().channel, canDetach)
     }
 
     fun commentary(epoch: Long, speed: Float): Commentary? = commentary?.takeIf {
         retainedProgramme(it.feed, epoch, speed) && it.feed.hasAttachedAvcCommentary
     }
 
+    /** Keep the original player as the audio clock only when a surviving
+     * camera's exact commentary track is already selected on that player. */
+    fun armProgrammeRemoval(attachment: Commentary, next: List<AvcCamera>, epoch: Long, speed: Float): Boolean {
+        if (commentary(epoch, speed) !== attachment || programmeRemoval != null ||
+            visible.firstOrNull()?.feed !== attachment.feed || next.size !in 2 until visible.size ||
+            next.any { it.feed === attachment.feed } || visible.filter { it in next } != next ||
+            !selectedSurvivor(attachment, next)) return false
+        programmeRemoval = next.toList()
+        return true
+    }
+
+    private fun selectedSurvivor(attachment: Commentary, next: List<AvcCamera>): Boolean {
+        if (!attachment.canDetach() ||
+            next.any { it.tile.feed !== it.feed || it.tile.channel.channelId != it.channel }) return false
+        val selected = next.singleOrNull { attachment.ownsSelection(it.tile) } ?: return false
+        return attachment.selected(selected.tile)
+    }
+
+    fun isProgrammeRemovalArmed(next: List<AvcCamera>, epoch: Long, speed: Float): Boolean =
+        programmeRemoval == next && commentary(epoch, speed)?.let { selectedSurvivor(it, next) } == true
+
+    fun keepsDetachedSelection(next: List<AvcCamera>, epoch: Long, speed: Float): Boolean {
+        val owner = commentary(epoch, speed) ?: return false
+        return isProgrammeRemovalArmed(next, epoch, speed) ||
+            (visible == next && next.none { it.feed === owner.feed })
+    }
+
+    fun cancelProgrammeRemoval(attachment: Commentary) {
+        if (commentary === attachment) programmeRemoval = null
+    }
+
     fun bind(owner: Any, cameras: List<AvcCamera>, epoch: Long, speed: Float, capacity: Int = cameras.size, canReplace: Boolean = false) {
-        if (token !== owner || phase != Phase.SINGLE_ACTIVE) return
+        if (token !== owner || phase != Phase.SINGLE_ACTIVE || surfaceRoot != null || cameras.isEmpty()) return
         surfaceRoot = cameras
         expansionCapacity = capacity
         replacementReserved = canReplace
@@ -114,6 +150,7 @@ internal class AvcHandoffEvidence {
 
     fun canChangeAtBoundary(next: List<AvcCamera>, epoch: Long, speed: Float): Boolean {
         if (phase != Phase.SINGLE_ACTIVE || epoch != surfaceEpoch || speed != surfaceSpeed ||
+            programmeRemoval != null || visible.firstOrNull()?.feed !== surfaceRoot?.firstOrNull()?.feed ||
             visible.size < 2 || next.size !in 2..expansionCapacity || next.first() != visible.first() ||
             next.map { it.channel }.distinct().size != next.size) return false
         val current = visible.associateBy { it.channel }
@@ -124,7 +161,7 @@ internal class AvcHandoffEvidence {
     }
 
     fun whilePreparingLayout(next: List<AvcCamera>, epoch: Long, speed: Float): List<AvcCamera>? =
-        visible.takeIf { canChangeAtBoundary(next, epoch, speed) }
+        visible.takeIf { canChangeAtBoundary(next, epoch, speed) || isProgrammeRemovalArmed(next, epoch, speed) }
 
     fun changeAtBoundary(owner: Any, next: List<AvcCamera>, sizes: Map<String, List<Pair<Int,Int>>>): Boolean {
         if (owner !== token || !canChangeAtBoundary(next, surfaceEpoch, surfaceSpeed)) return false
@@ -147,7 +184,7 @@ internal class AvcHandoffEvidence {
 
     fun retainedProgramme(feed: FeedPlayer, epoch: Long, speed: Float): Boolean =
         phase == Phase.SINGLE_ACTIVE && epoch == surfaceEpoch && speed == surfaceSpeed &&
-            visible.firstOrNull()?.feed === feed
+            surfaceRoot?.firstOrNull()?.feed === feed
 
     fun installedLabels(): List<String>? {
         if (phase != Phase.SINGLE_ACTIVE) return null
@@ -161,8 +198,10 @@ internal class AvcHandoffEvidence {
     fun surfaceKey(next: List<AvcCamera>, epoch: Long, speed: Float): List<AvcCamera> {
         val prior = installed ?: return next
         val root = surfaceRoot ?: return next
-        if (phase != Phase.SINGLE_ACTIVE || surfaceEpoch != epoch || speed != surfaceSpeed ||
-            next.isEmpty() || next.first() != visible.first()) return next
+        if (phase != Phase.SINGLE_ACTIVE || surfaceEpoch != epoch || speed != surfaceSpeed || next.isEmpty()) return next
+        if (next == visible) return root
+        if (programmeRemoval != null) return if (isProgrammeRemovalArmed(next, epoch, speed)) root else next
+        if (visible.first().feed !== root.first().feed || next.first() != visible.first()) return next
         if (visible.filter { it in next } == next || canChangeAtBoundary(next, epoch, speed)) return root
         if (visible.size != 1 || revealDeadline <= android.os.SystemClock.elapsedRealtime() ||
             !canReveal() || next.size != prior.size || next.indices.any { i ->
@@ -174,8 +213,14 @@ internal class AvcHandoffEvidence {
 
     fun project(owner: Any, next: List<AvcCamera>, graceMs: Long, authorized: () -> Boolean): Boolean {
         if (token !== owner || phase != Phase.SINGLE_ACTIVE || next == visible ||
+            visible.firstOrNull()?.feed !== surfaceRoot?.firstOrNull()?.feed ||
             canChangeAtBoundary(next, surfaceEpoch, surfaceSpeed) ||
             surfaceKey(next, surfaceEpoch, surfaceSpeed) !== surfaceRoot) return false
+        if (programmeRemoval != null) {
+            if (!authorized() || !isProgrammeRemovalArmed(next, surfaceEpoch, surfaceSpeed)) return false
+            programmeRemoval = null
+            installed = next
+        }
         revealDeadline = if (next.size == 1 && visible == installed && graceMs > 0)
             android.os.SystemClock.elapsedRealtime() + graceMs else 0L
         canReveal = authorized
@@ -264,6 +309,7 @@ internal class AvcHandoffEvidence {
             canReveal = { false }
             visible = emptyList()
             commentary = null
+            programmeRemoval = null
             presentation = null
             offered = emptyMap()
             admitted = emptyMap()

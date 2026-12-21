@@ -42,7 +42,9 @@ internal object AvcSceneSink {
      * [rowProjection] selects visible IDs and a scene for the exact replay timestamp
      * and encoded camera order, or returns null to drop the row without a swap.
      * Scene source indices refer to the returned list, including during a subset reveal.
-     * The caller enforces rendition limits for cameras added after admission. */
+     * The caller enforces rendition limits for cameras added after admission.
+     * [allowProgrammeDrop] confirms that an ordered subset can keep the
+     * original audio clock after its first video lane has been removed. */
     fun play(groups: Sequence<List<AvcArchiveSamples.Lane>>, cameras: List<Int>, surface: Surface,
              scene: () -> VideoScene, clock: AvcProgrammeClock, maxWidth: Int, maxHeight: Int,
              budget: Long, active: () -> Boolean, late: (Long) -> Unit, decoderName: String? = null,
@@ -56,6 +58,7 @@ internal object AvcSceneSink {
              maxCameras: Int = cameras.size,
              rowProjection: ((Long, List<Int>) -> Pair<List<Int>, VideoScene>?)? = null,
              primed: AvcSequenceDecoder.PrimedInput? = null,
+             allowProgrammeDrop: ((List<Int>, List<Int>) -> Boolean)? = null,
              submitted: (Long) -> Unit) {
         require(cameras.size in 2..8 && cameras.distinct().size == cameras.size)
         require(maxCameras in cameras.size..8)
@@ -72,17 +75,21 @@ internal object AvcSceneSink {
                     val program = GlProgram(VERTEX, FRAGMENT)
                     try {
                         Renderer(program, maxCameras).use { renderer ->
+                            // Decoder order can advance ahead of visible rows. Gate a
+                            // change against the last encoded group, never the UI projection.
+                            var previous = ids
                             val checked = groups.onEach { lanes ->
                                 val order = lanes.map { it.camera }
-                                if (rowProjection != null) {
-                                    // The caller admits new offers at a shared IDR. The running
-                                    // codec and the original programme clock stay fixed.
-                                    require(order.size in 2..maxCameras && order.first() == ids.first() &&
-                                        order.distinct().size == order.size)
-                                } else {
-                                    require(order == ids || projection != null && order.size in 2 until ids.size &&
-                                        order.first() == ids.first() && ids.filter { it in order } == order)
+                                require(order.size in 2..maxCameras && order.distinct().size == order.size)
+                                if (rowProjection == null) {
+                                    require(order == ids || projection != null && order.size < ids.size &&
+                                        ids.filter { it in order } == order)
                                 }
+                                if (order.first() != previous.first()) {
+                                    require(order.size < previous.size && previous.filter { it in order } == order &&
+                                        allowProgrammeDrop?.invoke(previous, order) == true)
+                                }
+                                previous = order
                                 for (lane in lanes) {
                                     val index = ids.indexOf(lane.camera)
                                     val format = lane.source.getTrackFormat(lane.track)

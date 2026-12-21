@@ -532,6 +532,9 @@ class AppState(
         tiles.forEach { tile ->
             tile.feed.setCaptions(settings.subtitles && tile.feed === owner, settings.captionLanguage)
         }
+        detachedAvcProgramme?.tile?.feed?.let { feed ->
+            feed.setCaptions(settings.subtitles && feed === owner, settings.captionLanguage)
+        }
     }
 
     private fun sendCaptionPreferenceToReceiver() {
@@ -597,12 +600,33 @@ class AppState(
         selectionTrace?.switchTiming?.projectionCommitted(generation, restored, count)
     }
 
+    private class DetachedAvcProgramme(val tile: Tile, val attachment: AvcHandoffEvidence.Commentary) {
+        var resumePositionMs: Long? = null
+    }
+
+    private var detachedAvcProgramme by mutableStateOf<DetachedAvcProgramme?>(null)
+
     private fun attachedAvcCommentary() = avcHandoff.commentary(avcPlaybackEpoch, playbackSpeed)
-        ?.takeIf { attachment -> tiles.any { it.feed === attachment.feed } }
+        ?.takeIf { attachment -> detachedAvcProgramme?.attachment === attachment ||
+            tiles.any { it.feed === attachment.feed } }
 
     private fun avcProgramme(): Tile {
-        val host = attachedAvcCommentary()?.feed
+        val commentary = attachedAvcCommentary()
+        detachedAvcProgramme?.takeIf { it.attachment === commentary }?.let { return it.tile }
+        val host = commentary?.feed
         return tiles.firstOrNull { it.feed === host } ?: tiles.firstOrNull { it.audible } ?: tiles.first()
+    }
+
+    internal fun avcRetirementPosition(feed: FeedPlayer, position: Long): Long =
+        detachedAvcProgramme?.takeIf { it.tile.feed === feed }?.resumePositionMs ?: position
+
+    internal fun releaseDetachedAvcProgramme(feed: FeedPlayer): Boolean {
+        if (detachedAvcProgramme?.tile?.feed !== feed) return false
+        detachedAvcProgramme = null
+        retirePlaybackOwners(listOf(feed), { it.release() }) { error ->
+            android.util.Log.w("GrandVisorSingleDecoder", "AVC_PROGRAMME_RELEASE_FAILED type=${error.javaClass.simpleName}")
+        }
+        return true
     }
 
     internal fun restartAvcExpansion(cameras: List<AvcCamera>) {
@@ -647,6 +671,10 @@ class AppState(
     internal fun confirmAvcProgramme(contentId: Long, feed: FeedPlayer) {
         val route = ordinaryAvcArchive?.takeIf { it.contentId == contentId } ?: return
         if (!avcHandoff.retainedProgramme(feed, avcPlaybackEpoch, playbackSpeed)) return
+        rememberAvcRouteSource(route, feed)
+    }
+
+    private fun rememberAvcRouteSource(route: OrdinaryAvcArchive, feed: FeedPlayer) {
         val source = feed.sourceStream
         if (source.licenseUrl != null || ManifestProtocol.fromUrl(source.url) != ManifestProtocol.HLS) return
         // This programme is now verified by the running clear decoder.
@@ -672,6 +700,8 @@ class AppState(
                 tile.protectedCompositionHidden) return null
             AvcCamera(tile, tile.feed, tile.channel.channelId ?: return null)
         }
+        if (detachedAvcProgramme != null &&
+            !avcHandoff.keepsDetachedSelection(selection, avcPlaybackEpoch, playbackSpeed)) return null
         if (!requireLayout || selection.all { it.tile.hasLayoutSlot }) return selection
         return if (retainWhileLayout) avcHandoff.whilePreparingLayout(selection, avcPlaybackEpoch, playbackSpeed)
             else null
@@ -3465,6 +3495,11 @@ class AppState(
                 if (primary && mutedAll) tile.feed.playerOrNull?.volume = 0f
                 tile.feed.playerOrNull?.playWhenReady = primary && playing
             }
+            if (programme !in tiles) {
+                programme.feed.setAudible(true)
+                if (mutedAll) programme.feed.player.volume = 0f
+                programme.feed.player.playWhenReady = playing
+            }
             return
         }
         val localPreference = playbackDecoderPreference
@@ -4024,6 +4059,7 @@ class AppState(
     private val loginEpoch = PlayOfferEpoch()
 
     private fun invalidatePlayOffers() {
+        detachedAvcProgramme?.attachment?.feed?.playerOrNull?.takeUnless { it.isReleased }?.playWhenReady = false
         playOfferEpoch.invalidate()
         manualCameraOrder.clear()
         sharedArchiveMiss.clear()
@@ -4874,18 +4910,22 @@ class AppState(
      * minute is done, so the record is dropped.
      */
     fun saveWatch() {
-        val leader = leaderTile() ?: return
-        val player = leader.feed.player
+        val retained = detachedAvcProgramme?.tile?.takeIf { host ->
+            !castPlaybackHandedOff && tiles.any { it.contentId == host.contentId }
+        }
+        val leader = retained ?: leaderTile() ?: return
+        val player = leader.feed.playerOrNull ?: return
         val live = leader.contentId in knownLiveContentIds || player.isCurrentMediaItemLive
         val duration = if (castPlaybackHandedOff) durationMs else player.duration.takeIf { it > 0 } ?: 0L
-        val position = if (castPlaybackHandedOff) castFramePositionMs else player.currentPosition
+        val position = if (castPlaybackHandedOff) castFramePositionMs
+            else avcRetirementPosition(leader.feed, player.currentPosition)
         noteSeen(leader.contentId, position, duration, live)
         if (!live && duration > 0 && position > duration - 60_000) {
             clearSavedWatch()
             return
         }
         val session = tiles.filter { it.contentId == leader.contentId }
-        val big = session.firstOrNull { it.id == bigTileId } ?: session.first()
+        val big = session.firstOrNull { it.id == bigTileId } ?: session.firstOrNull() ?: return
         val layout = if (canvasW > 0f) SavedLayout.of(session.map { tile ->
             protectedCompositionBounds[tile]?.let { Slot(it.x, it.y, it.w) } ?: Slot(tile.x, tile.y, tile.w)
         }, canvasW, canvasH) else null
@@ -6470,7 +6510,8 @@ class AppState(
                                       actionTrace:SelectionPresentationTrace? = null,
                                       allowClearProjection:Boolean = true) {
         if (allowClearProjection && adds.isEmpty() && !fromStart &&
-            (hideDuringExpansion(contentId,freed) || projectFiniteArchiveSelection(contentId,freed)!=null)) return
+            (removeAvcProgrammePicture(contentId, freed, actionTrace) ||
+                hideDuringExpansion(contentId,freed) || projectFiniteArchiveSelection(contentId,freed)!=null)) return
         val snapshot = tiles.map { it.id to it.feed }
         val single = playbackDecoderPreference == DecoderMode.SINGLE
         val finalCount = tiles.size - freed.size + adds.size
@@ -13812,6 +13853,7 @@ class AppState(
     }
 
     private fun selectAttachedAvcCommentary(attachment: AvcHandoffEvidence.Commentary, tile: Tile): Boolean {
+        if (detachedAvcProgramme != null && tile.feed.isDescriptorOnly) return false
         val authorized = avcAuthorization(tile.contentId)
         if (!authorized()) return false
         if (!attachment.select(tile)) return false
@@ -14322,7 +14364,8 @@ class AppState(
     private fun removeSelected(tile: Tile, actionTrace:SelectionPresentationTrace? = null) {
         if (tile !in tiles) return
         prioritizeCameraEdit(tile.contentId)
-        if (hideDuringExpansion(tile.contentId,listOf(tile)) ||
+        if (removeAvcProgrammePicture(tile.contentId, listOf(tile), actionTrace) ||
+            hideDuringExpansion(tile.contentId,listOf(tile)) ||
             projectFiniteArchiveSelection(tile.contentId, listOf(tile))!=null) return
         val survivor = tiles.singleOrNull { it !== tile }
         // While a splice is armed, canRetainFiniteHost deliberately refuses
@@ -14353,6 +14396,57 @@ class AppState(
             !canRetainFiniteHost(tile.contentId,tiles.filter{it!==tile}.map{it.feed.sourceStream},tile))) {
             applyPickedFeedBatch(tile.contentId, listOf(tile), emptyList(), fromStart = false, actionTrace = actionTrace)
         } else removeCommitted(tile, actionTrace)
+    }
+
+    /** Drop the original video lane when this player already supplies a
+     * surviving camera's commentary. Its decoder attempt still owns the clock. */
+    private fun removeAvcProgrammePicture(contentId: Long, freed: List<Tile>,
+                                          actionTrace: SelectionPresentationTrace?): Boolean {
+        if (detachedAvcProgramme != null || freed.isEmpty() || freed.distinct().size != freed.size ||
+            !playing || busy || selectionTransitions.pending != null || cameraPublication != null ||
+            archiveAudioSelectionJob?.isActive == true || benchmarkSeekPending ||
+            playbackWork.pendingSeek.targetMs != null || freed.any { it !in tiles || it.contentId != contentId || it.audible })
+            return false
+        val route = ordinaryAvcArchive?.takeIf { it.contentId == contentId } ?: return false
+        val attachment = attachedAvcCommentary() ?: return false
+        val selected = avcArchiveSelection() ?: return false
+        val programme = selected.first().tile
+        val audible = tiles.singleOrNull { it.audible } ?: return false
+        // The selected survivor must already have a player that can take
+        // over if a seek or a surface change ends the retained AVC attempt.
+        if (programme !in freed || programme.feed !== attachment.feed || audible.feed.isDescriptorOnly ||
+            audible.feed.playerOrNull?.isReleased != false ||
+            !attachment.ownsSelection(audible) || !attachment.selected(audible) ||
+            programme.feed.playerOrNull?.isPlaying != true || observedActiveVideoDecoders != 1) return false
+        val survivors = selected.filter { it.tile !in freed }
+        if (!avcHandoff.armProgrammeRemoval(attachment, survivors, avcPlaybackEpoch, playbackSpeed)) return false
+        val transition = beginCameraSelection(currentInstalledSceneBinding(), BatchSelectionIntent(freed.map { it.id }, emptyList()))
+        if (!selectionTransitions.accept(transition)) {
+            avcHandoff.cancelProgrammeRemoval(attachment)
+            selectionTransitions.cancel(transition)
+            return false
+        }
+        detachedAvcProgramme = DetachedAvcProgramme(programme, attachment)
+        rememberAvcRouteSource(route, audible.feed)
+        endArrange()
+        freed.forEach { tile ->
+            tile.layoutMotion?.cancel()
+            if (audioHint === tile) audioHint = null
+            if (targetTile === tile) targetTile = null
+            if (bigTileId == tile.id) bigTileId = null
+            if (focusTileId == tile.id) focusTileId = null
+        }
+        tileMenu = null
+        tiles.removeAll(freed)
+        handPlaced = false
+        requestFeedSelectionLayout(removedFeeds = true)
+        if (actionTrace != null && selectionTrace === actionTrace) selectionFeedbackTrace = actionTrace
+        retirePlaybackOwners(freed.filterNot { it === programme }.map { it.feed }, { it.release() }) { error ->
+            android.util.Log.w("GrandVisorSingleDecoder", "AVC_REMOVED_FEED_RELEASE_FAILED type=${error.javaClass.simpleName}")
+        }
+        applyVideoBudget()
+        showChrome()
+        return true
     }
 
     private fun removeCommitted(tile:Tile,actionTrace:SelectionPresentationTrace?,preparedSurvivor:Pair<Tile,FeedPlayer>?=null,cancelOffer:Boolean=true){
@@ -14611,8 +14705,14 @@ class AppState(
 
     // Shared playback. The first tile leads; the others follow it.
 
-    private fun leaderTile() = if (nativeArchiveTiles.isNotEmpty()) protectedCompositionHost
-        else if (directAvcRoute()) avcProgramme() else protectedCompositionAudioMaster ?: tiles.firstOrNull()
+    private fun leaderTile() = when {
+        nativeArchiveTiles.isNotEmpty() -> protectedCompositionHost
+        directAvcRoute() -> avcProgramme()
+        protectedCompositionAudioMaster != null -> protectedCompositionAudioMaster
+        detachedAvcProgramme != null -> tiles.firstOrNull { it.audible && !it.feed.isDescriptorOnly }
+            ?: tiles.firstOrNull { !it.feed.isDescriptorOnly }
+        else -> tiles.firstOrNull()
+    }
 
     fun togglePlay() {
         if (bakedRecoveryPending) releaseCastRelay()
@@ -16120,6 +16220,7 @@ class AppState(
         return true
     }
     private fun seekToNow(targetMs: Long) {
+        val detached = detachedAvcProgramme?.takeIf { directAvcRoute() }
         avcPlaybackEpoch++
         castTimingClockProbe.invalidate()
         googleTimingClockProbe.invalidate()
@@ -16127,6 +16228,17 @@ class AppState(
         val pendingBakedRestart = playbackWork.castRestartJob?.isActive == true || bakedQualityRestartPending
         cancelCastQualityRestart()
         playbackWork.cancelCastRestart()
+        if (detached != null) {
+            val duration = detached.attachment.feed.player.duration
+            val target = if (duration > 0) targetMs.coerceIn(0L, duration) else targetMs.coerceAtLeast(0L)
+            // The current attempt drains its codec before letting a surviving
+            // player start at the requested position.
+            detached.resumePositionMs = target
+            positionMs = target
+            recordBenchmarkSeekDispatch(target)
+            showChrome()
+            return
+        }
         // An explicit seek supersedes even the first uninstalled native
         // Cast candidate. Never apply it only to the unrelated local clock.
         (nativeComposedCast ?: preparingNativeCast)?.let { session ->

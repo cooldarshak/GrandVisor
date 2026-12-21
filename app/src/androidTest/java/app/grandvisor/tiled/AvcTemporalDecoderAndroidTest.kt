@@ -51,21 +51,24 @@ class AvcTemporalDecoderAndroidTest {
     @Test fun threeReorderedCameras() = decode(3,true)
     @Test fun fourCameras() = decode(4)
 
-    @Test fun eightMixedCamerasChangeResolutionOnOneDecoder() = verifyMixedGroups(false)
+    @Test fun eightMixedCamerasChangeResolutionOnOneDecoder() = verifyMixedGroups(0..7, 0..7)
 
-    @Test fun expandsFromTwoToEightMixedCamerasOnSameDecoderAtIdr() = verifyMixedGroups(true)
+    @Test fun expandsFromTwoToEightMixedCamerasOnSameDecoderAtIdr() = verifyMixedGroups(0..1, 0..7)
 
-    private fun verifyMixedGroups(expand: Boolean) {
+    @Test fun removesFirstCameraAndKeepsTwoSurvivingCamerasOnSameDecoderAtIdr() =
+        verifyMixedGroups(0..7, 1..2)
+
+    private fun verifyMixedGroups(first: IntRange, second: IntRange) {
         val assets = InstrumentationRegistry.getInstrumentation().context.assets
         val reference = assets.open("avc-sequence.sha256").bufferedReader().use { it.readLines() }
         val expected = reference.associate { line ->
             val (camera, width, height, race, hash) = line.split(' ')
             AvcSequenceDecoder.Output(race.toLong(), camera.toInt(), width.toInt(), height.toInt()) to hash
-        }.filterKeys { !expand || it.raceUs >= 500_000L || it.camera in 0..1 }.toMutableMap()
-        assertEquals(if (expand) 250 else 400, expected.size)
-        val groups = (0..1).asSequence().map { i ->
+        }.filterKeys { it.camera in (if (it.raceUs < 500_000L) first else second) }.toMutableMap()
+        assertEquals(25 * (first.count() + second.count()), expected.size)
+        val groups = listOf(first, second).asSequence().mapIndexed { i, cameras ->
             val wire = assets.open("avc-sequence-$i.bin").use { it.readBytes() }
-            i * 500_000L to if (expand && i == 0) firstTwoCameras(wire) else wire
+            i * 500_000L to if (cameras.count() == 8) wire else selectCameras(wire, cameras)
         }
         val owners = AvcCodecOwners()
         AvcSequenceDecoder.decode(groups, 320, 180, 16L * 1024 * 1024, { true }, owners = owners) { stamp, image ->
@@ -79,17 +82,20 @@ class AvcTemporalDecoderAndroidTest {
 
     /** Keep complete camera records. The fixture contains an IDR at the
      * start of each lane, so the shortened group needs no new encoding. */
-    private fun firstTwoCameras(wire: ByteArray): ByteArray {
+    private fun selectCameras(wire: ByteArray, cameras: IntRange): ByteArray {
         val input = java.nio.ByteBuffer.wrap(wire)
         check(input.int == 20_000)
         val pictures = input.int
         check(pictures == 25 && input.int == 8)
+        val selected = java.nio.ByteBuffer.allocate(wire.size)
+        selected.putInt(20_000).putInt(pictures).putInt(cameras.count())
         fun skipNal() {
             val size = input.int
             check(size in 1..input.remaining())
             input.position(input.position() + size)
         }
-        repeat(2) { id ->
+        repeat(8) { id ->
+            val start = input.position()
             check(input.int == id)
             input.position(input.position() + 8) // Width and height.
             repeat(2) { skipNal() } // SPS and PPS.
@@ -99,8 +105,9 @@ class AvcTemporalDecoderAndroidTest {
                 check(count in 1..64)
                 repeat(count) { skipNal() }
             }
+            if (id in cameras) selected.put(wire, start, input.position() - start)
         }
-        return wire.copyOf(input.position()).also { java.nio.ByteBuffer.wrap(it).putInt(8, 2) }
+        return selected.array().copyOf(selected.position())
     }
 
     @Test fun actualExtractorPtsDriveSynchronizedMixedResolutionFrames() {
