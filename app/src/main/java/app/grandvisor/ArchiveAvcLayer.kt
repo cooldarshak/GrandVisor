@@ -37,10 +37,11 @@ internal fun ArchiveAvcLayer(app: AppState, cameras: List<AvcCamera>, width: Flo
     val epoch = app.avcPlaybackEpoch
     // A→subset→A can return the same list key while the decoder is already
     // consuming fewer lanes. Key against the last visible set as well.
-    val surface = app.avcHandoff.surfaceKey(cameras, epoch, app.playbackSpeed)
+    val retainedSurface = app.avcHandoff.retainedSurface(cameras, epoch, app.playbackSpeed)
+    val surface = retainedSurface ?: cameras
     if (cameras.size == 1 && surface.size == 1) return
     val owner = androidx.compose.runtime.remember { AvcSurfaceIdentity() }
-    val serial = owner.next(cameras, surface)
+    val serial = owner.next(cameras, retaining = retainedSurface != null)
     androidx.compose.runtime.SideEffect { owner.commit(cameras, serial) }
     key(surface, serial, epoch, app.playbackSpeed) {
         AndroidView(
@@ -62,8 +63,8 @@ internal class AvcSurfaceIdentity {
     private var previous = emptyList<AvcCamera>()
     private var serial = 0L
 
-    fun next(cameras: List<AvcCamera>, surface: List<AvcCamera>): Long =
-        if (surface === cameras && cameras != previous && previous.isNotEmpty()) serial + 1 else serial
+    fun next(cameras: List<AvcCamera>, retaining: Boolean): Long =
+        if (!retaining && cameras != previous && previous.isNotEmpty()) serial + 1 else serial
 
     fun commit(cameras: List<AvcCamera>, value: Long) {
         previous = cameras
@@ -441,8 +442,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     requested[i].feed.sourceStream == pending.streams[i] && !requested[i].feed.hasLoadedDrmKeys
                 }
             }
-            if (requested != cameras) return installed && (app.avcHandoff.canChangeAtBoundary(requested, epoch, speed) ||
-                app.avcHandoff.surfaceKey(requested, epoch, speed) !== requested)
+            if (requested != cameras) return installed &&
+                app.avcHandoff.retainedSurface(requested, epoch, speed) != null
             return cameras.all { camera ->
                 val i = original.indexOfFirst { it.channel == camera.channel }
                 val source = addedLeases[camera.feed] ?: originalStreams.getOrNull(i)

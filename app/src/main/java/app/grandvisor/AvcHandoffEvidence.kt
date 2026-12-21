@@ -289,19 +289,19 @@ internal class AvcHandoffEvidence {
 
     // Only a complete hide followed by an exact restore can reclaim the
     // original sequence. A partial shrink may have already retired lanes.
-    fun surfaceKey(next: List<AvcCamera>, epoch: Long, speed: Float): List<AvcCamera> {
-        val prior = installed ?: return next
-        val root = surfaceRoot ?: return next
-        if (phase != Phase.SINGLE_ACTIVE || surfaceEpoch != epoch || speed != surfaceSpeed || next.isEmpty()) return next
+    fun retainedSurface(next: List<AvcCamera>, epoch: Long, speed: Float): List<AvcCamera>? {
+        val prior = installed ?: return null
+        val root = surfaceRoot ?: return null
+        if (phase != Phase.SINGLE_ACTIVE || surfaceEpoch != epoch || speed != surfaceSpeed || next.isEmpty()) return null
         if (next == visible) return root
-        if (programmeRemoval != null) return if (isProgrammeRemovalArmed(next, epoch, speed)) root else next
-        if (visible.first().feed !== root.first().feed || next.first() != visible.first()) return next
+        if (programmeRemoval != null) return if (isProgrammeRemovalArmed(next, epoch, speed)) root else null
+        if (visible.first().feed !== root.first().feed || next.first() != visible.first()) return null
         if (visible.filter { it in next } == next || canChangeAtBoundary(next, epoch, speed)) return root
         if (visible.size != 1 || revealDeadline <= android.os.SystemClock.elapsedRealtime() ||
             !canReveal() || next.size != prior.size || next.indices.any { i ->
                 next[i].channel != prior[i].channel || next[i].feed.sourceStream != prior[i].feed.sourceStream ||
                     (i > 0 && !next[i].feed.canTransferDirectAvc)
-            }) return next
+            }) return null
         return root
     }
 
@@ -310,7 +310,7 @@ internal class AvcHandoffEvidence {
         if (token !== owner || phase != Phase.SINGLE_ACTIVE || next == visible ||
             visible.firstOrNull()?.feed !== surfaceRoot?.firstOrNull()?.feed ||
             canChangeAtBoundary(next, surfaceEpoch, surfaceSpeed) ||
-            surfaceKey(next, surfaceEpoch, surfaceSpeed) !== surfaceRoot) return false
+            retainedSurface(next, surfaceEpoch, surfaceSpeed) == null) return false
         if (programmeRemoval != null) {
             if (!authorized() || !isProgrammeRemovalArmed(next, surfaceEpoch, surfaceSpeed)) return false
             programmeRemoval = null
