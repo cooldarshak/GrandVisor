@@ -101,6 +101,7 @@ jobs:
               "eightCamerasKeepOrderAndIndependentQualityWithoutAnyMediaRequests",
               "reopeningSameFeedsReusesOnlyFreshNetworkAndAccountScopedPlaylists",
               "pickerWarmsExplicitRenditionButLeavesAutoForTheFinalViewport",
+              "pickerWarmsAutoOnlyWhenTheOfferDeterminesItsRendition",
               "noStorePlaylistsAreReadAgain",
               "autoFollowsRenderedTileWithoutLimitingManualQuality",
               "undeclaredRateStaysUnknownAndConflictingRatesDecline",

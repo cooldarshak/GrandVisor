@@ -925,10 +925,17 @@ def avc_picker_candidate(row):
     if isinstance(receipt, dict):
         height, start = receipt.get("height"), receipt.get("startUs")
         size = receipt.get("bytes")
+        resident = receipt.get("previouslyResident")
+        sized = type(size) is int and 0 < size < 2**63
+        valid_storage = (sized or "bytes" not in receipt) if "previouslyResident" not in receipt else (
+            resident is True and size is None or resident is False and sized
+        )
         if (type(height) is int and 2 <= height <= 1080 and height % 2 == 0
-                and type(start) is int and 0 <= start < 2**63
-                and ("bytes" not in receipt or type(size) is int and 0 < size < 2**63)):
-            return dict(status="STORED", height=height, startUs=start, bytes=size)
+                and type(start) is int and 0 <= start < 2**63 and valid_storage):
+            result = dict(status="STORED", height=height, startUs=start, bytes=size)
+            if "previouslyResident" in receipt:
+                result["previouslyResident"] = resident
+            return result
     return dict(status="INVALID")
 
 

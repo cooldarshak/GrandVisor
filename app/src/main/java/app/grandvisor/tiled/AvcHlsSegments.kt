@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.media3.common.util.UriUtil
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
 import app.grandvisor.A4SwitchTiming
+import app.grandvisor.OriginRecoveryPriority
 import app.grandvisor.cast.readJoinedAudio
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ExecutionException
@@ -28,6 +29,7 @@ internal class AvcHlsSegments(
     private val networkScope: () -> Any? = { null },
     private val fragmentBudget: () -> Long = { 0L },
     private val optionalRead: Boolean = false,
+    private val ownsProgrammeVideo: () -> Boolean = { false },
     private val active: () -> Boolean
 ) : AutoCloseable {
     private var byteBudget = byteBudget
@@ -129,6 +131,9 @@ internal class AvcHlsSegments(
     private var initialWindowOpened = false
     @Volatile private var closed = false
 
+    private fun readPriority() = if (!optionalRead && ownsProgrammeVideo())
+        OriginRecoveryPriority.PROGRAMME else OriginRecoveryPriority.PREPARATION
+
     private fun loadInit(key: MapKey): Init {
         check(!closed && active())
         val uri = key.uri
@@ -142,7 +147,8 @@ internal class AvcHlsSegments(
         val hit = cache?.initializationHit(request, networkScope = key.network, requireNetworkScope = true)
         val body = if (hit == null) {
             reader.read(uri, limit.toInt(), key.offset, key.length, trackClearMemory = true,
-                cacheMetadata = cache != null, speculative = optionalRead, switchRead = trace?.Read(A4SwitchTiming.Role.INIT, lane = key.camera))
+                cacheMetadata = cache != null, speculative = optionalRead, recoveryPriority = readPriority(),
+                switchRead = trace?.Read(A4SwitchTiming.Role.INIT, lane = key.camera))
         } else {
             // A cache hit owns a private copy with the same charge and wipe
             // lifetime as a download. It cannot originate another deadline.
@@ -246,8 +252,10 @@ internal class AvcHlsSegments(
             // replacement. On failure the ordinary finally owns an empty slot.
             prepared.body = CmafHttpReader.Response(uri, ByteArray(0), 0L, 0L, null, 0L,
                 ArchiveResponseFreshness.Outcome.NOT_REQUESTED)
+            val priority = readPriority()
             val replacement = reader.read(uri, cap.toInt(), lane.segment.byteRangeOffset,
                 lane.segment.byteRangeLength, trackClearMemory = true, speculative = optionalRead,
+                recoveryPriority = priority, programmeSegmentGroup = priority == OriginRecoveryPriority.PROGRAMME,
                 switchRead = prepared.trace?.Read(A4SwitchTiming.Role.VIDEO, group = 0, lane = camera))
             held += replacement.bytes.size
             prepared.body = replacement
@@ -596,8 +604,10 @@ internal class AvcHlsSegments(
     /** Optional preparation of a single authorized camera before Apply.
      * This stores compressed bytes only. The decoder worker still verifies
      * the exact initialization, common GOP schedule and admission. */
+    data class PickerFragment(val bytes: Int?, val previouslyResident: Boolean)
+
     fun warmPickerFragment(choice: Choice, programme: HlsMediaPlaylist, startUs: Long,
-                           durationUs: Long): FiniteArchiveMetadataReuse.FragmentKey? {
+                           durationUs: Long): PickerFragment? {
         require(optionalRead && !ahead && !used && !closed)
         used = true
         val cache = finiteReuse ?: return null
@@ -612,7 +622,7 @@ internal class AvcHlsSegments(
         val init = ensureInit(mapKey(choice.camera, lane))
         val key = fragmentKey(choice, lane, init.key, init.identity) ?: return null
         if (!active() || network != networkScope() || ticket != cache.fragmentTicket()) return null
-        if (cache.hasFragments(listOf(key), budget, network)) return key
+        if (cache.hasFragments(listOf(key), budget, network)) return PickerFragment(null, true)
         val cap = minOf(byteBudget - held, app.grandvisor.PickerWarmSelectionPolicy.videoLimit(choice.size.second).toLong())
         val segment = lane.segment
         val length = segment.byteRangeLength
@@ -633,10 +643,9 @@ internal class AvcHlsSegments(
         if (!active() || network != networkScope() || ticket != cache.fragmentTicket()) return null
         init.validated?.invoke()
         init.validated = null
-        return key.takeIf {
-            cache.rememberReplayFragment(key, response.bytes, deadline - android.os.SystemClock.elapsedRealtime(),
-                budget, ticket, network, optional = true, expiresAtMs = deadline)
-        }
+        return if (cache.rememberReplayFragment(key, response.bytes, deadline - android.os.SystemClock.elapsedRealtime(),
+                budget, ticket, network, optional = true, expiresAtMs = deadline))
+            PickerFragment(response.bytes.size, false) else null
     }
 
     private fun cached(request: Request, budget: Long, cap: Int, uri: Uri): Video? {
@@ -750,11 +759,13 @@ internal class AvcHlsSegments(
                                 hit.queueMs = (started - queued) / 1_000_000L
                                 hit.waitMs = (System.nanoTime() - started) / 1_000_000L
                             }
-                            completed[i] = hit ?: Video(
-                                reader.read(uri, cap, segment.byteRangeOffset, segment.byteRangeLength,
+                            completed[i] = hit ?: run {
+                                val priority = readPriority()
+                                Video(reader.read(uri, cap, segment.byteRangeOffset, segment.byteRangeLength,
                                     trackClearMemory = true, speculative = optionalRead, cacheMetadata = request != null,
-                                    switchRead = trace?.Read(A4SwitchTiming.Role.VIDEO, group = 0, lane = choices[i].camera)),
-                                request)
+                                    recoveryPriority = priority, programmeSegmentGroup = priority == OriginRecoveryPriority.PROGRAMME,
+                                    switchRead = trace?.Read(A4SwitchTiming.Role.VIDEO, group = 0, lane = choices[i].camera)), request)
+                            }
                         }
                     }
                     // Completion order lets either lane cancel its sibling.

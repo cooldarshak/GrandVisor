@@ -65,8 +65,9 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         preparedBeforeApply=value
         preparedFragments=count
     }
-    @Synchronized fun avcPickerStored(height: Int, startUs: Long) {
+    @Synchronized fun avcPickerStored(height: Int, startUs: Long, bytes: Int?, previouslyResident: Boolean) {
         avcPickerSnapshot = JSONObject().put("height", height).put("startUs", startUs)
+            .put("bytes", bytes ?: JSONObject.NULL).put("previouslyResident", previouslyResident)
     }
     private var atIntent: JSONObject? = null
     private var retention: JSONObject? = null

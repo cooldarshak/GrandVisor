@@ -137,6 +137,24 @@ class AvcManifestBootstrapTest {
         assertEquals(listOf("/8/master", "/8/large", "/7/master", "/7/small"), reads.map { it.path })
     }
 
+    @Test fun pickerWarmsAutoOnlyWhenTheOfferDeterminesItsRendition() {
+        val scope = FiniteArchiveMetadataReuse().scope("agent", "account", "subscription")
+        val network = Any()
+        val single = master().lineSequence().take(3).joinToString("\n")
+        val reader = reader(cacheControl = "max-age=30") { path, text ->
+            if (path.endsWith("/master")) single else text
+        }
+        val source = sources.first().copy(quality = VideoQuality.AUTO)
+        runBlocking {
+            assertNull(AvcManifestBootstrap.warm(source, reader, scope, { network }, cadenceUs = 40_000) { true })
+            assertEquals(listOf("/8/master"), reads.map { it.path })
+            val warm = requireNotNull(AvcManifestBootstrap.warm(source, reader, scope, { network }, cadenceUs = 20_000) { true })
+            assertEquals(540, warm.size.height)
+        }
+        assertEquals(listOf("/8/master", "/8/small"), reads.map { it.path })
+        assertEquals(0, outstanding.get())
+    }
+
     @Test fun noStorePlaylistsAreReadAgain() {
         val scope = FiniteArchiveMetadataReuse().scope("agent", "account", "subscription")
         val network = Any()

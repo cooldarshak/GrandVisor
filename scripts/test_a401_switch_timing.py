@@ -278,8 +278,12 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertIn("reuse and readiness unverified", out.getvalue())
         self.assertIn("Fully prepared additions at Apply ALL 0/1 attempted, readiness unknown 1", out.getvalue())
         timing.update(atIntent=dict(incomingCount=1, incomingAlreadyInstalled=0))
+        existing = dict(receipt, previouslyResident=True, bytes=None)
+        timing["avcPickerStoredBeforeApply"] = existing
+        self.assertEqual(dict(existing, status="STORED"), avc_picker_candidate(row))
         for invalid in (None, False, {}, dict(receipt, height=721), dict(receipt, startUs=-1),
-                        dict(receipt, startUs=False), dict(receipt, bytes=True), dict(receipt, bytes=0)):
+                        dict(receipt, startUs=False), dict(receipt, bytes=True), dict(receipt, bytes=0),
+                        dict(receipt, previouslyResident=True), dict(existing, previouslyResident=False)):
             timing["avcPickerStoredBeforeApply"] = invalid
             self.assertEqual(dict(status="INVALID"), avc_picker_candidate(row))
             self.assertEqual("UNKNOWN", intent_class(row))

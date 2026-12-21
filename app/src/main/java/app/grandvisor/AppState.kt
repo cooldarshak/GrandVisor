@@ -776,7 +776,7 @@ class AppState(
         finiteArchiveMetadataReuse.scope(userAgent, api.ascendon.orEmpty(), api.entitlement.orEmpty())
 
     internal fun avcArchiveReader() = app.grandvisor.tiled.CmafHttpReader(
-        MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent)))
+        MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent), OriginRecoveryPriority.PREPARATION))
 
     internal val playbackDecoderPreference: DecoderMode
         get() = if (tiles.size in 2..MAX_FEEDS && matchesOrdinaryAvcArchive() && !directAvcRoute()) DecoderMode.MULTIPLE else settings.decoderMode
@@ -3707,8 +3707,10 @@ class AppState(
     private var pickerWarmupCandidate: Channel? = null
     private var pickerWarmupAttempts = 0
     private data class AvcPickerStored(val contentId: Long, val channel: Channel, val epoch: Long, val height: Int,
-                                       val positionUs: Long, val network: DefaultNetworkEpochReducer.Snapshot)
+                                       val positionUs: Long, val network: DefaultNetworkEpochReducer.Snapshot,
+                                       val bytes: Int?, val previouslyResident: Boolean)
     private val avcPickerStored = java.util.concurrent.atomic.AtomicReference<AvcPickerStored?>(null)
+    private var avcPickerDeliberate: java.util.concurrent.atomic.AtomicBoolean? = null
     private enum class PickerWarmOutcome { PENDING, STORED, DECLINED, TIMEOUT, FAILED, CANCELLED }
     private data class PickerMetadataWarm(
         val contentId:Long,val channel:Channel,val label:String,val uri:String,
@@ -5112,6 +5114,7 @@ class AppState(
         if(!keepPromoted)retirePromotedPickerWarm()
         pickerWarmupEpoch.incrementAndGet()
         avcPickerStored.set(null)
+        avcPickerDeliberate = null
         pickerMetadataWarm?.receipt?.retireReads()
         pickerMetadataWarm=null
         pickerWarmupJob?.cancel()
@@ -5363,8 +5366,12 @@ class AppState(
                                    deliberate: Boolean) {
         if (picker !== sheet || isPlaying(sheet.contentId, candidate) || !PlanRProduction.prefetch ||
             (controlledPlaybackExperiment && !allowDiagnosticWarm) ||
-            !playing || planRPreparationActive || benchmarkSeekPending || pickerWarmupAttempts >= 8 ||
-            (pickerWarmupCandidate == candidate && pickerWarmupJob?.isActive == true)) return
+            !playing || planRPreparationActive || benchmarkSeekPending) return
+        if (pickerWarmupCandidate == candidate && pickerWarmupJob?.isActive == true) {
+            if (deliberate) avcPickerDeliberate?.set(true)
+            return
+        }
+        if (pickerWarmupAttempts >= 8) return
         val owner = benchmarkPlaybackOwner ?: return
         val player = owner.playerOrNull ?: return
         if (owner.recoveringProgramme || owner.buffering || player.totalBufferedDuration < 6_000L) return
@@ -5401,13 +5408,11 @@ class AppState(
                 ?: return null
             return programme to target
         }
-        val initialWindow = if (deliberate && PlanRProduction.reuse && cache.snapshotsEnabled() &&
-            requested.quality != VideoQuality.AUTO) programmeWindow() else null
-        val videoLimit = initialWindow?.let {
-            PickerWarmSelectionPolicy.videoLimit(requested.quality.maxHeight).toLong() +
-                app.grandvisor.tiled.F1HlsFeedCapture.MAX_INIT_BYTES
-        } ?: 0L
+        val mayWarmVideo = PlanRProduction.reuse && cache.snapshotsEnabled()
+        val initialWindow = if (deliberate && mayWarmVideo) programmeWindow() else null
         cancelPickerWarmup()
+        val pressed = java.util.concurrent.atomic.AtomicBoolean(deliberate)
+        avcPickerDeliberate = pressed
         val epoch = pickerWarmupEpoch.get()
         pickerWarmupCandidate = candidate
         pickerWarmupAttempts++
@@ -5420,7 +5425,7 @@ class AppState(
                     app.grandvisor.tiled.NativeStitchingDeviceBudget.observePressure(memory))
                     return@withLock
                 val reservation = app.grandvisor.tiled.SpeculativeMemoryAdmission.process.tryReserve(
-                    4L * app.grandvisor.tiled.F1HlsFeedCapture.MAX_MANIFEST_BYTES + 2L * videoLimit,
+                    4L * app.grandvisor.tiled.F1HlsFeedCapture.MAX_MANIFEST_BYTES,
                     app.grandvisor.tiled.SpeculativeMemoryAdmission.limit(memory)) ?: return@withLock
                 reservation.use {
                     fun current() = pickerWarmupEpoch.get() == epoch && DefaultNetworkEpoch.snapshot() == network &&
@@ -5431,36 +5436,45 @@ class AppState(
                             val lane = app.grandvisor.tiled.AvcManifestBootstrap.warm(requested, reader, cache,
                                 programme = initialWindow?.first, cadenceUs = cadenceUs,
                                 networkScope = { network.takeIf { current() } }, active = ::current)
-                            if (lane == null || initialWindow == null) return@withTimeoutOrNull
+                            if (lane == null || !mayWarmVideo) return@withTimeoutOrNull
                             val window = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-                                if (picker !== sheet || avcPlaybackEpoch != activePlaybackEpoch ||
+                                if (!pressed.get() || picker !== sheet || avcPlaybackEpoch != activePlaybackEpoch ||
                                     owner !== benchmarkPlaybackOwner || !authorized() || !current() ||
                                     player.isReleased || settings.videoQualityForFeed(stream.profileLabel) != requested.quality)
                                     return@withContext null
                                 programmeWindow()?.takeIf { (programme, target) ->
-                                    programme.startTimeUs == initialWindow.first.startTimeUs &&
+                                    initialWindow == null || (programme.startTimeUs == initialWindow.first.startTimeUs &&
                                         target.durationUs == initialWindow.second.durationUs &&
                                         (target.programmeStartUs == initialWindow.second.programmeStartUs ||
                                             PickerWarmSelectionPolicy.advanceWindow(initialWindow.second.programmeStartUs,
-                                                initialWindow.second.durationUs, target.programmeStartUs))
+                                                initialWindow.second.durationUs, target.programmeStartUs)))
                                 }
                             } ?: return@withTimeoutOrNull
                             val (programme, target) = window
                             val positionUs = Math.subtractExact(target.programmeStartUs, programme.startTimeUs)
                             val budget = cache.sourceBudget(memory.available - memory.threshold, memory.jvmHeadroom, mayExpandCache, wide)
                             if (budget <= 0 || !current()) return@withTimeoutOrNull
-                            kotlinx.coroutines.runInterruptible {
-                                app.grandvisor.tiled.AvcHlsSegments(reader, videoLimit,
-                                    timing = { _, period, _ ->
-                                        require((cadenceUs == 0L || cadenceUs == period) &&
-                                            (lane.cadenceUs == 0L || lane.cadenceUs == period))
-                                    },
-                                    finiteReuse = cache, networkScope = { network.takeIf { current() } },
-                                    fragmentBudget = { budget }, optionalRead = true, active = ::current).use { segments ->
-                                    val choice = app.grandvisor.tiled.AvcHlsSegments.Choice(camera, lane.playlist,
-                                        lane.size.width to lane.size.height)
-                                    if (segments.warmPickerFragment(choice, programme, positionUs, target.durationUs) != null && current())
-                                        avcPickerStored.set(AvcPickerStored(sheet.contentId, candidate, epoch, lane.size.height, positionUs, network))
+                            val videoLimit = PickerWarmSelectionPolicy.videoLimit(lane.size.height).toLong() +
+                                app.grandvisor.tiled.F1HlsFeedCapture.MAX_INIT_BYTES
+                            val videoReservation = app.grandvisor.tiled.SpeculativeMemoryAdmission.process.tryReserve(
+                                2L * videoLimit, app.grandvisor.tiled.SpeculativeMemoryAdmission.limit(memory))
+                                ?: return@withTimeoutOrNull
+                            videoReservation.use {
+                                kotlinx.coroutines.runInterruptible {
+                                    app.grandvisor.tiled.AvcHlsSegments(reader, videoLimit,
+                                        timing = { _, period, _ ->
+                                            require((cadenceUs == 0L || cadenceUs == period) &&
+                                                (lane.cadenceUs == 0L || lane.cadenceUs == period))
+                                        },
+                                        finiteReuse = cache, networkScope = { network.takeIf { current() } },
+                                        fragmentBudget = { budget }, optionalRead = true, active = ::current).use { segments ->
+                                        val choice = app.grandvisor.tiled.AvcHlsSegments.Choice(camera, lane.playlist,
+                                            lane.size.width to lane.size.height)
+                                        val stored = segments.warmPickerFragment(choice, programme, positionUs, target.durationUs)
+                                        if (stored != null && current())
+                                            avcPickerStored.set(AvcPickerStored(sheet.contentId, candidate, epoch, lane.size.height,
+                                                positionUs, network, stored.bytes, stored.previouslyResident))
+                                    }
                                 }
                             }
                         }
@@ -6163,7 +6177,8 @@ class AppState(
         actionTrace?.switchTiming?.pickerPrepared(promoted && preparedBeforeApply > 0, if (promoted) preparedBeforeApply else 0, promoted,
             parentsBeforeApply?.takeIf { promoted }, promoted && readyBeforeApply)
         if (actionTrace != null && avcStoredBeforeApply != null)
-            actionTrace.switchTiming.avcPickerStored(avcStoredBeforeApply.height, avcStoredBeforeApply.positionUs)
+            actionTrace.switchTiming.avcPickerStored(avcStoredBeforeApply.height, avcStoredBeforeApply.positionUs,
+                avcStoredBeforeApply.bytes, avcStoredBeforeApply.previouslyResident)
         // One offer owner and one final composition. launchOffer deliberately
         // cancels its previous job, so launching switchFeed for each selected
         // replacement silently discarded all but the last operation.

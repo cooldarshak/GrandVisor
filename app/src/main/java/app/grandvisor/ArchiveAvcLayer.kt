@@ -372,7 +372,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
         private var claimed = false
         private var observedAt = -1L
         private var leased = false
-        private var installed = false
+        @Volatile private var installed = false
         @Volatile private var clock: AvcProgrammeClock? = null
         private var cadence = 0L
         lateinit var job: Job
@@ -650,7 +650,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         }
                         AvcHlsSegments(reader, allowance, ahead = true, timing = timing, switchTiming = switchTiming,
                             finiteReuse = finiteReuse, networkScope = networkScope, fragmentBudget = ::fragmentBudget,
-                            active = active).use { media ->
+                            ownsProgrammeVideo = { installed }, active = active).use { media ->
                             lateinit var lanes: List<AvcRenditions>
                             lateinit var limits: List<AvcRenditions.Size>
                             lateinit var reserved: AvcPlaybackAdmission.ExpansionBudget

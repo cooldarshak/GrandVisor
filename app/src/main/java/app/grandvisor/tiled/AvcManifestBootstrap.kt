@@ -185,17 +185,23 @@ internal object AvcManifestBootstrap {
         active: () -> Boolean
     ): Lane? = runInterruptible(Dispatchers.IO) {
         require(secure(Uri.parse(source.url)))
-        // AUTO depends on the final layout, which may change on Apply.
-        if (source.quality == VideoQuality.AUTO) {
-            readMaster(source, reader, null, finiteReuse, networkScope, speculative = true, active = active)
-            return@runInterruptible null
-        }
         if (programme != null) {
             checkClearTags(programme)
             validate(programme, active)
         }
-        val lane = loadLane(source, reader, null, finiteReuse, networkScope, speculative = true,
-            active = active, cadenceUs = cadenceUs)
+        val lane = if (source.quality == VideoQuality.AUTO) {
+            val master = readMaster(source, reader, null, finiteReuse, networkScope, speculative = true, active = active)
+            // A one-rendition offer is independent of viewport. Leave all
+            // other Auto choices to the final tile layout.
+            val variant = master.variants.singleOrNull { eligible(it.format, source.quality) && secure(it.url) }
+                ?: return@runInterruptible null
+            val offeredCadence = period(variant.format)
+            if (cadenceUs > 0 && offeredCadence > 0 && offeredCadence != cadenceUs) return@runInterruptible null
+            readVariant(source, master, variant, reader, null, finiteReuse, networkScope, speculative = true, active = active)
+        } else {
+            loadLane(source, reader, null, finiteReuse, networkScope, speculative = true, active = active,
+                cadenceUs = cadenceUs)
+        }
         check(active() && !Thread.currentThread().isInterrupted)
         lane.takeIf { programme == null || alignedWith(it.playlist, programme) }
     }
