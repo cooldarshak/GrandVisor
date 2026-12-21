@@ -1215,6 +1215,8 @@ If the original player already supplies a surviving camera's selected commentary
 
 The AVC decoder now records input acquisitions and queues, output acquisitions and returns, unmatched output tokens, and codec release for its exact generation. Ordinary terminal completion requires balanced slots and no pending output. Cancellation reports outstanding slots separately from successful codec release. Compare observed texture and submitted media timestamps for the entire surface generation, including in-place edits. Retired owners and legitimate new seek or surface generations cannot contribute regressions to a new owner.
 
+The AVC clock records why its epoch ended. Explicit seeks, other decoder-clock discontinuities, source transitions, source errors, end of replay and worker retirement remain distinct so a camera edit cannot hide a timestamp regression behind a generic teardown report.
+
 Paused timing towers wait for a relevant shared-clock or data change after their existing update cap. TV maps without selectable driver targets suppress unchanged metadata publications while keeping car motion on the draw clock. Keep full metadata updates for moving TV focus targets, pit prediction and baked capture. AVC frame delivery also avoids boxed memory-counter updates and duplicate timestamp sorting. Measure resource savings on the same workload before qualifying A4-06 or A4-07.
 
 ### Validated AVC fragment reuse and edit evidence

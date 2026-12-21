@@ -424,9 +424,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         (claimed || app.avcHandoff.phase == null) &&
                         programme.playerOrNull?.playbackState != androidx.media3.common.Player.STATE_ENDED
                     commentaryPlaylists.close()
+                    val clockTermination = clock?.termination?.name ?: if (clock != null) "OWNER_RETIRED" else "NO_CLOCK"
                     try { restore() } finally {
                         if (claimed) {
-                            report("RETIRED")
+                            report("RETIRED", clockTermination)
                             app.avcHandoff.finish(token)
                         }
                         if (fallback && current()) app.declineAvc(cameras)

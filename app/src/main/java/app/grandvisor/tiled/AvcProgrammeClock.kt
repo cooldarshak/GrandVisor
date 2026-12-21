@@ -11,11 +11,15 @@ import kotlin.concurrent.withLock
  * replay timeline, never the synthetic timestamps used by the video decoder.
  * A seek or owner change requires a fresh epoch and newly aligned inputs. */
 internal class AvcProgrammeClock(private val player: Player) : Player.Listener, AutoCloseable {
+    enum class Termination { OWNER_RETIRED, SEEK, DISCONTINUITY, MEDIA_CHANGED, SOURCE_ERROR, ENDED, IDLE, LOOPER_LOST }
+
     private val handler = Handler(player.applicationLooper)
     private val lock = ReentrantLock()
     private val changed = lock.newCondition()
-    @Volatile private var closed = false
-    val valid get() = !closed
+    @Volatile var termination: Termination? = null
+        private set
+    val valid get() = termination == null
+    private var discontinuityReason: Int? = null
     private var targetUs = -1L
     private var observedUs = -1L
     private val tick = Runnable { sample() }
@@ -25,12 +29,28 @@ internal class AvcProgrammeClock(private val player: Player) : Player.Listener, 
         player.addListener(this)
     }
 
+    override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+        discontinuityReason = reason
+    }
+
     override fun onEvents(player: Player, events: Player.Events) {
-        if (events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
-            events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) || player.playerError != null ||
-            player.playbackState == Player.STATE_ENDED || player.playbackState == Player.STATE_IDLE) {
-            close()
-        } else sample()
+        val cause = terminalPlayerState() ?: when {
+            events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) -> Termination.MEDIA_CHANGED
+            events.contains(Player.EVENT_POSITION_DISCONTINUITY) -> when (discontinuityReason) {
+                Player.DISCONTINUITY_REASON_SEEK, Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT -> Termination.SEEK
+                else -> Termination.DISCONTINUITY
+            }
+            else -> null
+        }
+        discontinuityReason = null
+        if (cause != null) close(cause) else sample()
+    }
+
+    private fun terminalPlayerState(): Termination? = when {
+        player.playerError != null -> Termination.SOURCE_ERROR
+        player.playbackState == Player.STATE_ENDED -> Termination.ENDED
+        player.playbackState == Player.STATE_IDLE -> Termination.IDLE
+        else -> null
     }
 
     // Demand-driven. No repeating timer while paused or when no pictures
@@ -38,9 +58,8 @@ internal class AvcProgrammeClock(private val player: Player) : Player.Listener, 
     private fun sample() {
         handler.removeCallbacks(tick)
         val target = lock.withLock { targetUs }
-        if (closed || target < 0) return
-        if (player.playerError != null || player.playbackState == Player.STATE_ENDED ||
-            player.playbackState == Player.STATE_IDLE) return close()
+        if (!valid || target < 0) return
+        terminalPlayerState()?.let { return close(it) }
         if (player.playbackState != Player.STATE_READY) return
         val position = Math.multiplyExact(player.currentPosition, 1000L)
         if (position >= target) {
@@ -52,7 +71,7 @@ internal class AvcProgrammeClock(private val player: Player) : Player.Listener, 
             }
         } else if (player.isPlaying) {
             val delay = delayMs(target - position, player.playbackParameters.speed)
-            if (!handler.postDelayed(tick, delay)) close()
+            if (!handler.postDelayed(tick, delay)) close(Termination.LOOPER_LOST)
         }
     }
 
@@ -61,30 +80,34 @@ internal class AvcProgrammeClock(private val player: Player) : Player.Listener, 
         check(Looper.myLooper() != handler.looper)
         require(timeUs >= 0 && periodUs > 0)
         val position = lock.withLock {
-            check(!closed && targetUs == -1L)
+            check(valid && targetUs == -1L)
             targetUs = timeUs
             observedUs = -1
             try {
-                check(handler.post(tick))
-                while (!closed && observedUs < 0) {
+                if (!handler.post(tick)) close(Termination.LOOPER_LOST)
+                while (valid && observedUs < 0) {
                     changed.await(100, TimeUnit.MILLISECONDS)
-                    if (observedUs < 0 && (!active() || !handler.looper.thread.isAlive))
+                    if (observedUs < 0 && (!active() || !handler.looper.thread.isAlive)) {
+                        close(if (handler.looper.thread.isAlive) Termination.OWNER_RETIRED else Termination.LOOPER_LOST)
                         throw java.util.concurrent.CancellationException("AVC programme detached")
+                    }
                 }
-                check(!closed)
+                check(valid)
                 observedUs
             } finally {
                 targetUs = -1
             }
         }
-        check(active() && !closed)
+        check(active() && valid)
         return inFrame(position, timeUs, periodUs)
     }
 
-    override fun close() {
+    override fun close() = close(Termination.OWNER_RETIRED)
+
+    private fun close(cause: Termination) {
         lock.withLock {
-            if (closed) return
-            closed = true
+            if (!valid) return
+            termination = cause
             changed.signalAll()
         }
         handler.removeCallbacks(tick)
