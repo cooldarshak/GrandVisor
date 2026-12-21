@@ -7,7 +7,76 @@ permissions:
   contents: read
 
 jobs:
+  candidate-native:
+    if: github.ref == 'refs/heads/rustnativev2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {abi: arm64-v8a, target: aarch64-linux-android}
+          - {abi: armeabi-v7a, target: armv7-linux-androideabi}
+          - {abi: x86, target: i686-linux-android}
+          - {abi: x86_64, target: x86_64-linux-android}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Reuse pinned cargo-ndk installation
+        id: cargo-ndk
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/cargo-ndk
+          key: grandvisor-cargo-ndk-4.1.2-rust-1.91.1-ubuntu24-${{ runner.arch }}
+      - name: Install NDK and Rust
+        env:
+          CARGO_NDK_CACHE_HIT: ${{ steps.cargo-ndk.outputs.cache-hit }}
+          RUST_ANDROID_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          sdkmanager "ndk;28.2.13676358"
+          rustup toolchain install 1.91.1 --profile minimal --target "$RUST_ANDROID_TARGET"
+          if [[ "$CARGO_NDK_CACHE_HIT" != true ]]; then
+            cargo +1.91.1 install cargo-ndk --version 4.1.2 --locked --root "$RUNNER_TEMP/cargo-ndk"
+          fi
+      - name: Verify native policy and composition
+        if: matrix.abi == 'arm64-v8a'
+        working-directory: native/architecture-g
+        run: |
+          rustup component add clippy --toolchain 1.91.1
+          cargo +1.91.1 test --locked --lib
+          cargo +1.91.1 clippy --locked --lib -- -D warnings
+      - name: Build JNI library from this commit
+        working-directory: native/architecture-g
+        env:
+          ANDROID_ABI: ${{ matrix.abi }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/cargo-ndk/bin:$PATH"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          cargo +1.91.1 ndk --platform 29 -t "$ANDROID_ABI" -o "$RUNNER_TEMP/grandvisor-jni" build --locked --release --lib
+          test -s "$RUNNER_TEMP/grandvisor-jni/$ANDROID_ABI/libpitwall_g0.so"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-jni-${{ matrix.abi }}
+          path: ${{ runner.temp }}/grandvisor-jni/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 2
+      - name: Save pinned cargo-ndk installation
+        if: matrix.abi == 'arm64-v8a' && steps.cargo-ndk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/cargo-ndk
+          key: ${{ steps.cargo-ndk.outputs.cache-primary-key }}
+
   candidate:
+    needs: [candidate-native]
     if: github.ref == 'refs/heads/rustnativev2'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -29,15 +98,12 @@ jobs:
         with:
           packages: platform-tools
       - uses: gradle/actions/setup-gradle@v4
-      - name: Reuse pinned cargo-ndk installation
-        id: cargo-ndk
-        uses: actions/cache@v4
+      - uses: actions/download-artifact@v4
         with:
-          path: ${{ runner.temp }}/cargo-ndk
-          key: grandvisor-cargo-ndk-4.1.2-rust-1.91.1-ubuntu24-${{ runner.arch }}
-      - name: Install SDK, NDK and Rust
-        env:
-          CARGO_NDK_CACHE_HIT: ${{ steps.cargo-ndk.outputs.cache-hit }}
+          pattern: candidate-jni-*
+          path: ${{ runner.temp }}/grandvisor-jni
+          merge-multiple: true
+      - name: Install Android build tools and verify all JNI inputs
         shell: bash
         run: |
           set -euo pipefail
@@ -48,25 +114,10 @@ jobs:
           elif grep -qE '^[[:space:]]*platforms;android-37[[:space:]]*\|' "$RUNNER_TEMP/android-packages"; then
             sdkmanager "platforms;android-37"
           fi
-          rustup toolchain install 1.91.1 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
-          if [[ "$CARGO_NDK_CACHE_HIT" != true ]]; then
-            cargo +1.91.1 install cargo-ndk --version 4.1.2 --locked --root "$RUNNER_TEMP/cargo-ndk"
-          fi
+          for abi in armeabi-v7a arm64-v8a x86 x86_64; do
+            test -s "$RUNNER_TEMP/grandvisor-jni/$abi/libpitwall_g0.so"
+          done
           echo "PITWALL_BUILT_AT=$(LC_ALL=C git show -s --date=format-local:'%b %-d, %H:%M' --format=%cd HEAD)" >> "$GITHUB_ENV"
-      - name: Verify native policy and composition
-        working-directory: native/architecture-g
-        run: |
-          rustup component add clippy --toolchain 1.91.1
-          cargo +1.91.1 test --locked --lib
-          cargo +1.91.1 clippy --locked --lib -- -D warnings
-      - name: Build JNI libraries from this commit
-        working-directory: native/architecture-g
-        shell: bash
-        run: |
-          set -euo pipefail
-          export PATH="$RUNNER_TEMP/cargo-ndk/bin:$PATH"
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-          cargo +1.91.1 ndk --platform 29 -t armeabi-v7a -t arm64-v8a -t x86 -t x86_64 -o "$RUNNER_TEMP/grandvisor-jni" build --locked --release --lib
           echo "PITWALL_G0_JNI_LIB_DIR=$RUNNER_TEMP/grandvisor-jni" >> "$GITHUB_ENV"
       - name: Verify login, updater and playback regressions
         run: |

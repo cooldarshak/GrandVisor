@@ -3122,10 +3122,18 @@ class ProductionWiringTests(unittest.TestCase):
 
     def test_candidate_acceptance_requires_both_emulator_routes(self):
         workflow = contents(".github/workflows/grandvisor-candidate.yml")
-        candidate, remaining = workflow.split("\n  signed-smoke-pair:", 1)
+        native, remaining = workflow.split("\n  candidate:", 1)
+        candidate, remaining = remaining.split("\n  signed-smoke-pair:", 1)
         acceptance, remaining = remaining.split("\n  a4-emulator:", 1)
         matrix, smoke = remaining.split("\n  signed-smoke:", 1)
-        self.assertNotIn("needs:", candidate)
+        self.assertIn("needs: [candidate-native]", candidate)
+        self.assertIn("pattern: candidate-jni-*", candidate)
+        self.assertIn('test -s "$RUNNER_TEMP/grandvisor-jni/$abi/libpitwall_g0.so"', candidate)
+        for abi in ("arm64-v8a", "armeabi-v7a", "x86", "x86_64"):
+            self.assertIn("abi: "+abi+",", native)
+        self.assertIn("cargo +1.91.1 test --locked --lib", native)
+        self.assertIn("cargo +1.91.1 clippy --locked --lib -- -D warnings", native)
+        self.assertNotIn("APK_SIGNING_", native)
         self.assertNotIn("needs:", matrix)
         self.assertIn("needs: [candidate]", smoke)
         self.assertIn("needs: [signed-smoke, a4-emulator]", acceptance)
