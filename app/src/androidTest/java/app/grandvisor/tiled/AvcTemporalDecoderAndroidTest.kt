@@ -72,6 +72,7 @@ class AvcTemporalDecoderAndroidTest {
 
     @Test fun maplessTransportPlaylistsFeedOneDecoderAcrossSegmentBoundaries() {
         val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        val sizes = listOf(352 to 288, 640 to 360)
         val choices = List(2) { camera ->
             val playlist = """
                 #EXTM3U
@@ -86,8 +87,7 @@ class AvcTemporalDecoderAndroidTest {
             val parsed = HlsPlaylistParser().parse(Uri.parse("https://fixture.invalid/$camera.m3u8"),
                 playlist.byteInputStream()) as HlsMediaPlaylist
             AvcManifestBootstrap.validate(parsed, { true }, allowTransportStream = true)
-            val size = if (camera == 0) 352 to 288 else 640 to 360
-            AvcHlsSegments.Choice(camera, parsed, size)
+            AvcHlsSegments.Choice(camera, parsed, sizes[camera])
         }
         val reader = CmafHttpReader {
             ByteArrayDataSource { uri -> assets.open(requireNotNull(uri.lastPathSegment)).use { it.readBytes() } }
@@ -101,7 +101,17 @@ class AvcTemporalDecoderAndroidTest {
         val owners = AvcCodecOwners()
         var rows = 0
         AvcHlsSegments(reader, 8L * 1024 * 1024, ahead = true, allowTransportStream = true, active = { true }).use { media ->
-            val groups = media.groups(0, 2_000_000L) { choices }.onEach { lanes ->
+            val groups = media.groups(0, 2_000_000L) { startUs ->
+                // The encoded fixture swaps camera resolutions in its second
+                // window. Supply the exact offered dimensions for both.
+                when (startUs) {
+                    0L -> choices
+                    1_000_000L -> choices.map { choice ->
+                        AvcHlsSegments.Choice(choice.camera, choice.playlist, sizes[1 - choice.camera])
+                    }
+                    else -> error("Unexpected map-less fixture window")
+                }
+            }.onEach { lanes ->
                 assertTrue(lanes.all { it.hasLimitedBt709(it.source.getTrackFormat(it.track)) })
             }
             AvcSequenceDecoder.play(groups, 640, 360, 32L * 1024 * 1024, { true },
