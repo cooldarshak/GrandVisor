@@ -587,7 +587,7 @@ class AppState(
         val plan = service.entitlement
         val offer = sessions[contentId]
         return { auth == AuthState.SIGNED_IN && api === service && token == service.ascendon &&
-            plan == service.entitlement && offer != null && sessions[contentId] === offer }
+            plan == service.entitlement && !token.isNullOrBlank() && sessions[contentId] === offer }
     }
 
     internal fun avcProjection(restored: Int, count: Int) {
@@ -630,11 +630,13 @@ class AppState(
     } == true
 
     internal val avcHandoff = AvcHandoffEvidence()
+    internal var avcPlaybackEpoch by mutableLongStateOf(0L)
+        private set
     internal fun avcArchiveSelection(): List<AvcCamera>? {
         val single = tiles.singleOrNull()
         val hide = single != null && !inPip && !browsing && single.audible &&
             localAvcArchiveEligible(single.contentId) &&
-            avcHandoff.retainedProgramme(single.feed, hudClockEpoch, playbackSpeed)
+            avcHandoff.retainedProgramme(single.feed, avcPlaybackEpoch, playbackSpeed)
         if ((!hide && !directAvcRoute()) || archiveCompositionStarting ||
             !playbackSpeed.isFinite() || playbackSpeed <= 0f) return null
         return tiles.sortedByDescending { it.audible }.map { tile ->
@@ -645,6 +647,9 @@ class AppState(
     }
 
     internal fun avcQuality(camera: AvcCamera) = qualityFor(camera.tile)
+
+    internal fun avcSwitchTiming(contentId: Long): A4SwitchTiming? =
+        selectionTrace?.takeIf { it.contentId == contentId }?.switchTiming
 
     internal fun avcArchiveReader() = app.grandvisor.tiled.CmafHttpReader(
         MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent)))
@@ -15881,6 +15886,7 @@ class AppState(
         return true
     }
     private fun seekToNow(targetMs: Long) {
+        avcPlaybackEpoch++
         castTimingClockProbe.invalidate()
         googleTimingClockProbe.invalidate()
         if (bakedRecoveryPending) releaseCastRelay()

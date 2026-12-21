@@ -17,7 +17,7 @@ import org.robolectric.annotation.Config
 class AvcRenditionsTest {
     private var elapsed = 0L
     private val root = "https://fixture.invalid/"
-    private fun media(name: String, second: Int = 0): HlsMediaPlaylist {
+    private fun media(name: String, second: Int = 0, edit: (String) -> String = { it }): HlsMediaPlaylist {
         val source = """
             #EXTM3U
             #EXT-X-VERSION:7
@@ -30,16 +30,16 @@ class AvcRenditionsTest {
             1.m4s
             #EXT-X-ENDLIST
         """.trimIndent()
-        return HlsPlaylistParser().parse(Uri.parse(root+name),source.byteInputStream()) as HlsMediaPlaylist
+        return HlsPlaylistParser().parse(Uri.parse(root+name),edit(source).byteInputStream()) as HlsMediaPlaylist
     }
-    private fun lane(id: Int, codec: String = "avc1.4D402A", fps: Int = 50): AvcRenditions {
+    private fun lane(id: Int, codec: String = "avc1.4D402A", fps: Int = 50, group: String = ""): AvcRenditions {
         val source = """
             #EXTM3U
             #EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=960x540,FRAME-RATE=50,CODECS="avc1.4d401f"
             small
             #EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1280x720,FRAME-RATE=50,CODECS="avc1.4d4020"
             medium
-            #EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080,FRAME-RATE=$fps,CODECS="$codec"
+            #EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080,FRAME-RATE=$fps,CODECS="$codec"$group
             large
         """.trimIndent()
         val master = HlsPlaylistParser().parse(Uri.parse(root+"master"),source.byteInputStream()) as HlsMultivariantPlaylist
@@ -84,19 +84,96 @@ class AvcRenditionsTest {
 
     @Test fun capacityAndClockChangesCannotReuseAnInvalidVariant() {
         val lane = lane(12)
-        assertThrows(IllegalArgumentException::class.java) {
-            lane.select(VideoQuality.P1080,lane.original) { error("Must reject before read") }
-        }
+        val initial = lane.select(VideoQuality.P720, lane.original) { failRead() }
+        assertSame(initial, lane.select(VideoQuality.P1080, lane.original) { failRead() })
+        assertSame(initial, lane.select(VideoQuality.P270, lane.original) { failRead() })
         val max = AvcRenditions.envelopes(listOf(lane)).first().single()
-        assertThrows(IllegalArgumentException::class.java) {
-            lane.select(VideoQuality.P1080,max) { media("large",1) }
-        }
+        assertSame(initial, lane.select(VideoQuality.P1080, max) { media("large", 1) })
+        assertSame(initial, lane.select(VideoQuality.P1080, max) { failRead() })
+        elapsed += 5_000
         assertEquals(1080,lane.select(VideoQuality.P1080,max) { media("large") }.size!!.second)
         for (profile in listOf("avc1.64002a", "avc1.42e02a")) {
             assertEquals(1080,lane(1,profile).select(VideoQuality.P1080,max) { media("large") }.size!!.second)
         }
-        for (bad in listOf(lane(42,"avc1.6e002a"),lane(42,"hvc1.1.6.L93.B0"),lane(42,fps=25))) {
-            assertEquals(720,bad.select(VideoQuality.P1080,max) { error("Unusable variant") }.size!!.second)
+        for (bad in listOf(lane(42,"avc1.6e002a"),lane(42,"hvc1.1.6.L93.B0"),lane(42,fps=25),
+            lane(42, "avc1.64002a,hvc1.1.6.L93.B0"), lane(42, group = ",AUDIO=\"commentary\""))) {
+            assertEquals(720,bad.select(VideoQuality.P1080,max) { failRead() }.size!!.second)
+        }
+    }
+
+    private fun failRead(): Nothing = throw AssertionError("Unexpected optional request")
+
+    @Test fun bandwidthLimitSelectsBestFittingRungBeforeRequestingBytes() {
+        val lane = lane(12)
+        val full = Size(1920, 1080, 8_000_000)
+        lane.select(VideoQuality.P540, full, { 20_000L }) { media("small") }
+        val result = lane.select(VideoQuality.P1080, full.copy(rate = 7_999_999)) { failRead() }
+        assertEquals(1280 to 720, result.size)
+    }
+
+    @Test fun failedOptionalUpgradeKeepsFreshSelectionAndRetriesAfterCooldown() {
+        val lane = lane(12)
+        val limit = Size(1920, 1080, 8_000_000)
+        val small = lane.select(VideoQuality.P540, limit, { 15_000L }) { media("small") }
+        assertSame(small, lane.select(VideoQuality.P1080, limit) { throw java.net.SocketTimeoutException() })
+        elapsed = 4_999
+        assertSame(small, lane.select(VideoQuality.P1080, limit) { failRead() })
+        elapsed++
+        val upgraded = lane.select(VideoQuality.P1080, limit) { media("large") }
+        assertEquals(1920 to 1080, upgraded.size)
+    }
+
+    @Test fun staleOrNoStorePlaylistDoesNotBecomeAnIncumbentOnFailure() {
+        for (expiry in listOf(0L, 100L)) {
+            elapsed = 0
+            val lane = lane(12)
+            val limit = Size(1920, 1080, 8_000_000)
+            lane.select(VideoQuality.P540, limit, { expiry }) { media("small") }
+            elapsed = 100
+            val result = lane.select(VideoQuality.P1080, limit) { throw java.io.IOException() }
+            assertEquals(1280 to 720, result.size)
+        }
+    }
+
+    @Test fun unsafeOrRetimedSegmentsNeverReplaceTheIncumbent() {
+        val invalid = listOf(
+            media("other"),
+            media("large") { it.replaceFirst("EXTINF:2", "EXTINF:1").replace("EXTINF:2", "EXTINF:3") },
+            media("large") { it.replace("1.m4s", "#EXT-X-GAP\n1.m4s") },
+            media("large") { it.replace("init.mp4", "http://fixture.invalid/init.mp4") },
+            media("large") { it.replace("1.m4s", "#EXT-X-KEY:METHOD=AES-128,URI=\"key\"\n1.m4s") }
+        )
+        for (bad in invalid) {
+            val lane = lane(12)
+            val limit = Size(1920, 1080, 8_000_000)
+            val small = lane.select(VideoQuality.P540, limit, { 15_000L }) { media("small") }
+            assertSame(small, lane.select(VideoQuality.P1080, limit) { bad })
+        }
+    }
+
+    @Test fun permanentReadFailureDoesNotScheduleRepeatedRequests() {
+        val lane = lane(12)
+        val limit = Size(1920, 1080, 8_000_000)
+        val original = lane.select(VideoQuality.P1080, limit) { throw PermanentCaptureException("refused") }
+        elapsed = 60_000
+        assertSame(original, lane.select(VideoQuality.P1080, limit) { failRead() })
+    }
+
+    @Test fun cancellationAndOwnerLossCannotReturnAnIncumbent() {
+        val lane = lane(12)
+        val limit = Size(1920, 1080, 8_000_000)
+        assertThrows(java.util.concurrent.CancellationException::class.java) {
+            lane.select(VideoQuality.P1080, limit) { throw java.util.concurrent.CancellationException() }
+        }
+        assertThrows(java.io.InterruptedIOException::class.java) {
+            lane.select(VideoQuality.P1080, limit) { throw java.io.InterruptedIOException() }
+        }
+        var active = true
+        assertThrows(IllegalStateException::class.java) {
+            lane.select(VideoQuality.P1080, limit, active = { active }) {
+                active = false
+                media("large")
+            }
         }
     }
 }

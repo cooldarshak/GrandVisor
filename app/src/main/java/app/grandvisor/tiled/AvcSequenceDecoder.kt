@@ -37,16 +37,17 @@ internal object AvcSequenceDecoder {
     fun play(groups: Sequence<List<AvcArchiveSamples.Lane>>, maxWidth: Int, maxHeight: Int,
              budget: Long, active: () -> Boolean,
              clock: AvcProgrammeClock? = null, decoderName: String? = null, late: (Long) -> Unit = {},
-             owners: AvcCodecOwners = AvcCodecOwners(), present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
-        val queue = AvcFrameQueue(budget, app.grandvisor.MediaMemoryAccounting.process)
+             owners: AvcCodecOwners = AvcCodecOwners(), codecRate: Int? = null,
+             lanes: Int = 8, present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
+        val queue = AvcFrameQueue.mapped(budget, app.grandvisor.MediaMemoryAccounting.process)
         try {
             if (clock == null) {
-                decodeRows(groups, maxWidth, maxHeight, budget, active, decoderName, null, queue, owners, present)
+                decodeRows(groups, maxWidth, maxHeight, budget, active, decoderName, null, queue, owners, codecRate, lanes, present)
                 return
             }
             val pipe = AvcPresentationPipe<ReadyRow>(active)
             pipe.run({
-                decodeRows(groups, maxWidth, maxHeight, budget, pipe::running, decoderName, pipe, queue, owners, present)
+                decodeRows(groups, maxWidth, maxHeight, budget, pipe::running, decoderName, pipe, queue, owners, codecRate, lanes, present)
             }) { row ->
                 if (clock.awaitFrame(row.time, row.period, active)) present(row.time, row.frames)
                 else late(row.time)
@@ -59,11 +60,12 @@ internal object AvcSequenceDecoder {
     private fun decodeRows(groups: Sequence<List<AvcArchiveSamples.Lane>>, maxWidth: Int, maxHeight: Int,
                            budget: Long, active: () -> Boolean, decoderName: String?,
                            pipe: AvcPresentationPipe<ReadyRow>?, queue: AvcFrameQueue, owners: AvcCodecOwners,
+                           codecRate: Int?, lanes: Int,
                            present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
         var period = 0L
         var maximumRows = 1
         val largestImage = maxWidth.toLong() * maxHeight * 3 / 2
-        val scratch = ByteBuffer.allocateDirect(AvcArchiveSamples.STAGING_BYTES)
+        val scratch = ByteBuffer.allocateDirect(AvcArchiveSamples.stagingBytes(lanes))
         val charge = Any()
         val memory = app.grandvisor.MediaMemoryAccounting.process
         val kind = app.grandvisor.MediaMemoryAccounting.Kind.AVC_DIRECT
@@ -83,7 +85,7 @@ internal object AvcSequenceDecoder {
                         else pipe.submit(ReadyRow(time, period, frames))
                     }
                     pipe?.reclaim(if (eos) 1 else maximumRows, { queue.needsSpace(largestImage) }) { queue.recycle(it.frames) }
-                }, decoderName, owners) { stamp, image ->
+                }, decoderName, owners, codecRate) { stamp, image ->
                 queue.receive(stamp) { AvcFrameQueue.copyImage(image, it) }
             }
             check(queue.empty)
@@ -102,12 +104,12 @@ internal object AvcSequenceDecoder {
             scratch.put(data)
             scratch.flip()
             start to scratch
-        }, maxWidth, maxHeight, budget, active, register, afterRelease, decoderName, owners, consume)
+        }, maxWidth, maxHeight, budget, active, register, afterRelease, decoderName, owners, null, consume)
     }
 
     private fun decodeBuffers(groups: Sequence<Pair<Long, ByteBuffer>>, maxWidth: Int, maxHeight: Int,
                budget: Long, active: () -> Boolean, register: (List<Output>) -> Unit,
-               afterRelease: (Boolean) -> Unit, decoderName: String?, owners: AvcCodecOwners,
+               afterRelease: (Boolean) -> Unit, decoderName: String?, owners: AvcCodecOwners, codecRate: Int?,
                consume: (Output, Image) -> Unit) {
         check(Looper.myLooper() != Looper.getMainLooper())
         require(maxWidth in 1..1920 && maxHeight in 1..1080 && budget > 0)
@@ -134,6 +136,7 @@ internal object AvcSequenceDecoder {
         var packet: Packet? = packets.next()
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC,
             packet!!.output.width, packet.output.height).apply {
+            codecRate?.let { setFloat(MediaFormat.KEY_OPERATING_RATE, it.toFloat()) }
             setInteger(MediaFormat.KEY_MAX_WIDTH, maxWidth)
             setInteger(MediaFormat.KEY_MAX_HEIGHT, maxHeight)
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
@@ -153,9 +156,14 @@ internal object AvcSequenceDecoder {
             var progress = SystemClock.elapsedRealtime()
             while (true) {
                 check(active() && SystemClock.elapsedRealtime() - progress < 10_000L)
+                var queued = false
                 if (!eos) {
+                    // Never borrow an input slot while a playlist or fragment
+                    // read can block the packet iterator.
+                    if (packet == null && packets.hasNext()) packet = packets.next()
                     val slot = codec.dequeueInputBuffer(2_000)
                     if (slot >= 0) {
+                        queued = true
                         val p = packet
                         if (p == null) {
                             codec.queueInputBuffer(slot, 0, 0, nextToken, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -166,11 +174,11 @@ internal object AvcSequenceDecoder {
                             buffer.put(p.data)
                             pending[p.token] = p.output
                             codec.queueInputBuffer(slot, 0, buffer.position(), p.token, 0)
-                            packet = if (packets.hasNext()) packets.next() else null
+                            packet = null
                         }
                     }
                 }
-                val slot = codec.dequeueOutputBuffer(info, 2_000)
+                val slot = codec.dequeueOutputBuffer(info, if (queued) 0L else 2_000L)
                 if (slot < 0) continue
                 try {
                     if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {

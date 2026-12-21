@@ -47,6 +47,7 @@ internal object AvcSceneSink {
              swapped: ((VideoScene, Long, Long) -> Unit)? = null,
              projection: (() -> Pair<List<Int>, VideoScene>)? = null,
              onProjectedSize: ((Long, List<Int>, List<Pair<Int, Int>>) -> Unit)? = null,
+             codecRate: Int? = null,
              submitted: (Long) -> Unit) {
         require(cameras.size in 2..8 && cameras.distinct().size == cameras.size)
         require(maxWidth in 2..1920 && maxHeight in 2..1080)
@@ -80,7 +81,7 @@ internal object AvcSceneSink {
                             }
                             var submittedIds = emptyList<Int>()
                             var submittedSizes = emptyList<Pair<Int, Int>>()
-                            AvcSequenceDecoder.play(checked, maxWidth, maxHeight, budget, active, clock, decoderName, late, owners) { time, row ->
+                            AvcSequenceDecoder.play(checked, maxWidth, maxHeight, budget, active, clock, decoderName, late, owners, codecRate, ids.size) { time, row ->
                                 check(surface.isValid && active())
                                 val view = projection?.invoke()
                                 val visible = view?.first ?: ids

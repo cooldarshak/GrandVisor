@@ -29,7 +29,7 @@ internal data class AvcCamera(val tile: Tile, val feed: FeedPlayer, val channel:
 internal fun ArchiveAvcLayer(app: AppState, cameras: List<AvcCamera>, width: Float, height: Float) {
     if (width <= 0 || height <= 0) return
     val scope = rememberCoroutineScope()
-    val epoch = app.hudClockEpoch
+    val epoch = app.avcPlaybackEpoch
     // A→subset→A can return the same list key while the decoder is already
     // consuming fewer lanes. Key against the last visible set as well.
     val surface = app.avcHandoff.surfaceKey(cameras, epoch, app.playbackSpeed)
@@ -132,9 +132,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
         @Volatile private var lastSwapNs = 0L
         private var retire: Job? = null
         fun project(next: List<AvcCamera>): Boolean {
+            if (!authorized() || !job.isActive) return false
             val grace = if (next.size == 1) RetainedArchiveProjection.dispatchGraceMs(0, 1,
                 programme.player.totalBufferedDuration, programme.recoveringProgramme, speed,
-                app.thermal >= android.os.PowerManager.THERMAL_STATUS_CRITICAL) else 0L
+                app.playbackThermalStatus >= android.os.PowerManager.THERMAL_STATUS_SEVERE) else 0L
             if (!installed || !app.avcHandoff.project(token, next, grace) {
                     authorized() && networkAtStart == DefaultNetworkEpoch.snapshot()
                 }) return false
@@ -175,8 +176,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
         private var cadence = 0L
         lateinit var job: Job
 
-        fun current() = !released && session === this && epoch == app.hudClockEpoch && speed == app.playbackSpeed &&
-            app.avcArchiveSelection() == cameras && cameras.all { camera ->
+        fun current() = !released && session === this && epoch == app.avcPlaybackEpoch && speed == app.playbackSpeed &&
+            authorized() && app.avcArchiveSelection() == cameras && cameras.all { camera ->
                 val i = original.indexOfFirst { it.channel == camera.channel }
                 i >= 0 && camera.feed.sourceStream == originalStreams[i] && !camera.feed.hasLoadedDrmKeys
             }
@@ -275,16 +276,17 @@ private class AvcOutputView(context: Context, private val app: AppState,
             val initial = requireNotNull(displayState).qualities
             val ids = cameras.map { it.channel }
             val labels = sources.map { it.profileLabel }
-            val network = DefaultNetworkEpoch.snapshot()
+            val network = networkAtStart
             if (!network.known) return report("DECLINED", "NO_NETWORK_OWNER")
             val reader = app.avcArchiveReader()
             val parent = currentCoroutineContext()
+            val switchTiming = app.avcSwitchTiming(cameras.first().tile.contentId)
             val requests = sources.mapIndexed { i, source ->
                 val tile = cameras[i].tile
                 AvcManifestBootstrap.Source(ids[i], source.url, initial[i], tile.w.toInt(), tile.h.toInt())
             }
             val manifests = withContext(Dispatchers.IO) {
-                AvcManifestBootstrap.load(requests, reader) {
+                AvcManifestBootstrap.load(requests, reader, switchTiming) {
                     parent.isActive && DefaultNetworkEpoch.snapshot() == network
                 }
             }
@@ -367,7 +369,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             measured = period
                             maxGroup = maxOf(maxGroup, count)
                         }
-                        AvcHlsSegments(reader, allowance, ahead = true, timing = timing, active = active).use { media ->
+                        AvcHlsSegments(reader, allowance, ahead = true, timing = timing, switchTiming = switchTiming, active = active).use { media ->
                             lateinit var lanes: List<AvcRenditions>
                             lateinit var limits: List<AvcRenditions.Size>
                             val groups = media.groups(start, end) select@{ cursor ->
@@ -447,7 +449,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                     }
                                     if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                                         "AVC_SWAP positionUs=$time heights=${sizes.joinToString(",") { it.second.toString() }}")
-                                }) {
+                                }, codecRate = cost.codecRate) {
                                 submitted.incrementAndGet()
                                 last.set(it)
                             }

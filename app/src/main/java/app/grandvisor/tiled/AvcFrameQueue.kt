@@ -2,13 +2,17 @@ package app.grandvisor.tiled
 
 import android.graphics.ImageFormat
 import android.media.Image
+import android.os.SharedMemory
+import java.util.IdentityHashMap
 import java.nio.ByteBuffer
 
 /** Worker-local. Register in presentation order before queuing decoder inputs.
  * Return I420 buffers to the pool as soon as the synchronous sink returns.
  * A caller must invalidate the worker on seek, owner loss or admission change. */
 internal class AvcFrameQueue(private val budget: Long,
-                             private val accounting: app.grandvisor.MediaMemoryAccounting? = null) : AutoCloseable {
+                             private val accounting: app.grandvisor.MediaMemoryAccounting? = null,
+                             private val allocate: (Int) -> ByteBuffer = ByteBuffer::allocateDirect,
+                             private val unmap: (ByteBuffer) -> Unit = {}) : AutoCloseable {
     private val publish = accounting?.recorder(this, app.grandvisor.MediaMemoryAccounting.Kind.AVC_DIRECT)
     private fun record() { publish?.invoke(allocated, inUse) }
     private var trimSeen = trimEpoch.get()
@@ -18,15 +22,16 @@ internal class AvcFrameQueue(private val budget: Long,
         val epoch = trimEpoch.get()
         if (trimSeen == epoch) return
         trimSeen = epoch
-        pool.clear()
-        allocated = inUse
+        while (pool.isNotEmpty()) release(pool.removeFirst())
         record()
     }
 
     override fun close() {
         rows.clear()
         pool.clear()
-        allocated = 0L
+        // The presentation pipe has already joined. Include rows whose
+        // copy or presentation failed before they could reach the free pool.
+        while (storage.isNotEmpty()) release(storage.keys.first())
         inUse = 0L
         record()
     }
@@ -36,6 +41,12 @@ internal class AvcFrameQueue(private val budget: Long,
     }
     private val rows = linkedMapOf<Long, Row>()
     private val pool = ArrayDeque<ByteBuffer>()
+    private val storage = IdentityHashMap<ByteBuffer, Unit>()
+    private fun release(bytes: ByteBuffer) {
+        check(storage.remove(bytes) != null)
+        unmap(bytes)
+        allocated -= bytes.capacity()
+    }
     private var allocated = 0L
     private var inUse = 0L
     fun needsSpace(bytes: Long): Boolean {
@@ -75,10 +86,12 @@ internal class AvcFrameQueue(private val budget: Long,
         trimIfRequested()
         val reuse = pool.indexOfLast { it.capacity() == size }
         val bytes = if (reuse >= 0) pool.removeAt(reuse) else {
-            while (allocated + size > budget && pool.isNotEmpty()) allocated -= pool.removeFirst().capacity()
+            while (allocated + size > budget && pool.isNotEmpty()) release(pool.removeFirst())
             check(allocated + size <= budget)
-            allocated += size
-            ByteBuffer.allocateDirect(size)
+            allocate(size).also {
+                storage[it] = Unit
+                allocated += size
+            }
         }
         bytes.clear()
         copy(bytes)
@@ -103,6 +116,12 @@ internal class AvcFrameQueue(private val budget: Long,
     companion object {
         private val trimEpoch = java.util.concurrent.atomic.AtomicLong()
         fun requestTrim() { trimEpoch.incrementAndGet() }
+
+        fun mapped(budget: Long, accounting: app.grandvisor.MediaMemoryAccounting): AvcFrameQueue =
+            AvcFrameQueue(budget, accounting, allocate = { size ->
+                // The mapping remains valid after closing the descriptor.
+                SharedMemory.create("gv-avc-frame", size).use { it.mapReadWrite() }
+            }, unmap = SharedMemory::unmap)
 
         fun copyImage(image: Image, output: ByteBuffer) {
             val crop = image.cropRect

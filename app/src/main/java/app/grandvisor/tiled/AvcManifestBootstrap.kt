@@ -10,6 +10,7 @@ import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
+import app.grandvisor.A4SwitchTiming
 import app.grandvisor.VideoQuality
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
@@ -32,14 +33,14 @@ internal object AvcManifestBootstrap {
 
     private val profile = Regex("avc[13]\\.(?:42|4d|64)[0-9a-f]{4}", RegexOption.IGNORE_CASE)
 
-    suspend fun load(sources: List<Source>, reader: CmafHttpReader, active: () -> Boolean): List<Lane> = withContext(Dispatchers.IO) {
+    suspend fun load(sources: List<Source>, reader: CmafHttpReader, timing: A4SwitchTiming? = null, active: () -> Boolean): List<Lane> = withContext(Dispatchers.IO) {
         require(sources.size in 2..8)
         val selected = sources.toList()
         require(selected.distinctBy { it.camera }.size == selected.size &&
             selected.distinctBy { it.url }.size == selected.size && selected.all { secure(Uri.parse(it.url)) })
         val lanes = mapArchiveFeedsBounded(selected, concurrency = 4) { source ->
             runInterruptible {
-                val master = read(reader, Uri.parse(source.url), null, active) as? HlsMultivariantPlaylist
+                val master = read(reader, Uri.parse(source.url), null, active, timing?.Read(A4SwitchTiming.Role.MASTER, lane = source.camera)) as? HlsMultivariantPlaylist
                     ?: error("Expected an AVC master playlist")
                 require(master.sessionKeyDrmInitData.isEmpty())
                 val offers = master.variants.filter { eligible(it.format, source.quality) && secure(it.url) }
@@ -52,7 +53,7 @@ internal object AvcManifestBootstrap {
                     offers.filter { it.format.width >= source.viewportWidth ||
                         it.format.height >= source.viewportHeight }.minWithOrNull(order) else null)
                     ?: offers.maxWithOrNull(order) ?: error("No compatible AVC rendition")
-                val media = read(reader, variant.url, master, active) as? HlsMediaPlaylist
+                val media = read(reader, variant.url, master, active, timing?.Read(A4SwitchTiming.Role.VIDEO_PLAYLIST, lane = source.camera)) as? HlsMediaPlaylist
                     ?: error("Expected a video playlist")
                 validate(media, active)
                 val format = variant.format
@@ -78,12 +79,12 @@ internal object AvcManifestBootstrap {
         lanes
     }
 
-    private fun secure(uri: Uri) = uri.scheme == "https" && !uri.host.isNullOrBlank() &&
+    fun secure(uri: Uri) = uri.scheme == "https" && !uri.host.isNullOrBlank() &&
         uri.userInfo == null && uri.fragment == null && '\\' !in uri.toString()
 
     private fun bitrate(format: Format) = maxOf(format.peakBitrate, format.averageBitrate)
 
-    private fun eligible(f: Format, quality: VideoQuality): Boolean {
+    fun eligible(f: Format, quality: VideoQuality): Boolean {
         if (f.drmInitData != null || f.roleFlags and C.ROLE_FLAG_TRICK_PLAY != 0 ||
             f.width !in 2..minOf(1920, quality.maxWidth) || f.width % 2 != 0 ||
             f.height !in 2..minOf(1080, quality.maxHeight) || f.height % 2 != 0 ||
@@ -95,10 +96,10 @@ internal object AvcManifestBootstrap {
     }
 
     private fun read(reader: CmafHttpReader, url: Uri, master: HlsMultivariantPlaylist?,
-                     active: () -> Boolean): HlsPlaylist {
+                     active: () -> Boolean, trace: A4SwitchTiming.Read?): HlsPlaylist {
         check(active() && !Thread.currentThread().isInterrupted)
         val response = reader.read(DataSpec(url), F1HlsFeedCapture.MAX_MANIFEST_BYTES,
-            verifyEnd = true, trackClearMemory = true, cacheMetadata = true)
+            verifyEnd = true, trackClearMemory = true, cacheMetadata = true, switchRead = trace)
         try {
             check(active())
             // The rendition anchor used for later switches is the exact variant URL.
@@ -117,7 +118,7 @@ internal object AvcManifestBootstrap {
         }
     }
 
-    private fun validate(media: HlsMediaPlaylist, active: () -> Boolean) {
+    fun validate(media: HlsMediaPlaylist, active: () -> Boolean) {
         require(media.hasEndTag && media.hasProgramDateTime && media.protectionSchemes == null &&
             media.segments.isNotEmpty() && media.trailingParts.isEmpty())
         fun clear(segment: HlsMediaPlaylist.Segment) {

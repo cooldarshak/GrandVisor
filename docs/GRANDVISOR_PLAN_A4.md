@@ -1156,3 +1156,11 @@ The programme supplies the clock. The worker keeps the inspected first interval 
 A reduction to one visible camera can show the existing programme from the current decoder during the existing dispatch grace. New lookahead waits while only one camera is visible. An exact, still-authorized full restore can use buffered rows within that grace. A changed account, network, offer, channel order, programme, playback epoch or speed requires new admission. Partial retirement does not qualify as a complete installed restore.
 
 Motion evidence now samples owners at the texture update as well as after the action. A one-camera observation requires a retained removal, an advancing swap pair and a matching projection generation. Resource analysis separates inactive players from unmaterialized descriptors. These transitions require runtime verification.
+
+### AVC decoder resource and quality changes
+
+AVC frame storage uses shared-memory mappings with explicit release after presentation and decoding stop. Admission charges those mappings against OS headroom and keeps compressed staging in the JVM estimate. The compressed group limit scales with the number of cameras and includes framing on both sides of JNI. Hardware admission uses the aggregate AVC macroblock rate for mixed-resolution feeds.
+
+Quality changes select the best rendition within the running decoder's admitted envelope. If the optional playlist fails or changes the replay timeline, playback keeps a fresh compatible playlist or returns to the initial one. Manifest, playlist, initialization and media reads for the first interval now appear in the selection trace. Playback seeks have a separate AVC generation so a map-offset edit cannot restart the video decoder.
+
+New camera sets outside the retained selection still require decoder handoff. Same-codec expansion at a future synchronized IDR and sustained device capacity at the highest offered resolutions remain open. No benchmark threshold changed.

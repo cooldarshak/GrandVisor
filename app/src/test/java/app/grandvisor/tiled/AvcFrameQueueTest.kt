@@ -114,4 +114,24 @@ class AvcFrameQueueTest {
         queue.close()
         assertTrue(accounting.snapshot().isEmpty())
     }
+    @Test fun trimAndCloseReleaseEachAllocationOnceEvenOnCopyFailure() {
+        val freed = mutableListOf<java.nio.ByteBuffer>()
+        val queue = AvcFrameQueue(36, unmap = { buffer ->
+            assertTrue(freed.none { it === buffer })
+            freed.add(buffer)
+        })
+        val first = listOf(frame(0,1),frame(0,2))
+        queue.register(first)
+        first.forEach { queue.receive(it) {} }
+        queue.drain({ true }) { _, _ -> }
+        AvcFrameQueue.requestTrim()
+        queue.trimIfRequested()
+        assertEquals(2, freed.size)
+        val second = first.map { it.copy(raceUs = 1) }
+        queue.register(second)
+        assertThrows(IllegalStateException::class.java) { queue.receive(second.first()) { error("copy") } }
+        queue.close()
+        queue.close()
+        assertEquals(3, freed.size)
+    }
 }

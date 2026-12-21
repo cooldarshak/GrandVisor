@@ -64,7 +64,11 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeAvcSequence_packDirect(
     catch_unwind(AssertUnwindSafe(|| {
         let size = usize::try_from(length).ok()?;
         let capacity = env.get_direct_buffer_capacity(&data).ok()?;
-        if size == 0 || size > capacity.min(8 * 1024 * 1024) || base < 0 || race < 0 || budget <= 0
+        if size == 0
+            || size > capacity.min(crate::avc_wire::MAX_INPUT_BYTES)
+            || base < 0
+            || race < 0
+            || budget <= 0
         {
             return None;
         }

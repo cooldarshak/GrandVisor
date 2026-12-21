@@ -6,6 +6,7 @@ import android.media.MediaFormat
 import android.net.Uri
 import androidx.media3.common.util.UriUtil
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+import app.grandvisor.A4SwitchTiming
 import app.grandvisor.cast.readJoinedAudio
 
 /** Worker-owned clear, video-only fMP4 inputs. The owner supplies the current
@@ -16,6 +17,7 @@ internal class AvcHlsSegments(
     byteBudget: Long,
     private val ahead: Boolean = false,
     private val timing: ((Int, Long, Int) -> Unit)? = null,
+    private val switchTiming: A4SwitchTiming? = null,
     private val active: () -> Boolean
 ) : AutoCloseable {
     private var byteBudget = byteBudget
@@ -48,15 +50,16 @@ internal class AvcHlsSegments(
     }
     private var held = 0L
     private var used = false
+    private var initialWindowOpened = false
     @Volatile private var closed = false
 
-    private fun read(uri: Uri, segment: HlsMediaPlaylist.Segment, cap: Int): CmafHttpReader.Response {
+    private fun read(uri: Uri, segment: HlsMediaPlaylist.Segment, cap: Int, trace: A4SwitchTiming.Read?): CmafHttpReader.Response {
         check(!closed && active())
         require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null)
         val limit = minOf(byteBudget - held, cap.toLong())
         check(limit > 0)
         val body = reader.read(uri, limit.toInt(), segment.byteRangeOffset, segment.byteRangeLength,
-            trackClearMemory = true)
+            trackClearMemory = true, switchRead = trace)
         held += body.bytes.size
         return body
     }
@@ -78,7 +81,8 @@ internal class AvcHlsSegments(
             map.byteRangeOffset, map.byteRangeLength)
         val init = maps[camera]?.takeIf { it.key.matches(key) } ?: run {
             maps.remove(camera)?.let { retire(it.bytes) }
-            val body = read(key.uri, map, F1HlsFeedCapture.MAX_INIT_BYTES)
+            val body = read(key.uri, map, F1HlsFeedCapture.MAX_INIT_BYTES,
+                switchTiming?.takeUnless { initialWindowOpened }?.Read(A4SwitchTiming.Role.INIT, lane = camera))
             try {
                 val report = CmafBoxInspector.inspect(body.bytes)
                 check(report.errors.isEmpty() && report.fragmented && report.fragments.isEmpty())
@@ -134,7 +138,7 @@ internal class AvcHlsSegments(
 
     // Reserve the maximum possible response for each concurrent lane. A narrow
     // budget falls back to serial reads and recovers unused space after each wave.
-    private fun fetch(lanes: List<AvcArchiveWindow.Lane>, allowance: Long): List<CmafHttpReader.Response> {
+    private fun fetch(lanes: List<AvcArchiveWindow.Lane>, allowance: Long, tracedCameras: List<Int>? = null): List<CmafHttpReader.Response> {
         val completed = arrayOfNulls<CmafHttpReader.Response>(lanes.size)
         var remaining = allowance
         var index = 0
@@ -162,7 +166,10 @@ internal class AvcHlsSegments(
                             val uri = UriUtil.resolveToUri(lane.playlist.baseUri, segment.url)
                             require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null)
                             completed[i] = reader.read(uri, cap, segment.byteRangeOffset,
-                                segment.byteRangeLength, trackClearMemory = true)
+                                segment.byteRangeLength, trackClearMemory = true,
+                                switchRead = tracedCameras?.let {
+                                    switchTiming?.Read(A4SwitchTiming.Role.VIDEO, lane = it[i])
+                                })
                         }, downloads))
                     }
                 } finally {
@@ -214,7 +221,7 @@ internal class AvcHlsSegments(
                     (ids == null || cursor == window.startUs))
                 ids = cameras
                 origin = programme
-                val bodies = prepared?.bodies ?: fetch(window.lanes, byteBudget - held).also { batch ->
+                val bodies = prepared?.bodies ?: fetch(window.lanes, byteBudget - held, cameras.takeUnless { initialWindowOpened }).also { batch ->
                     media.addAll(batch)
                     held += batch.sumOf { it.bytes.size.toLong() }
                 }
@@ -227,6 +234,7 @@ internal class AvcHlsSegments(
                         }
                     }
                 }
+                initialWindowOpened = true
                 if (window.endUs < stopUs) {
                     if (timing != null && cursor == positionUs) postponed = { prepareNext(window.endUs, select) }
                     else prepareNext(window.endUs, select)

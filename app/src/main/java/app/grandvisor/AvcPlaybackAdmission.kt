@@ -8,7 +8,7 @@ import app.grandvisor.tiled.NativeStitchingDeviceBudget
 /** One bounded clear replay admission, independent of season, channel or phone model. */
 internal object AvcPlaybackAdmission {
     data class Cost(val width: Int, val height: Int, val fps: Int, val pictures: Long,
-                    val input: Long, val heap: Long, val total: Long)
+                    val input: Long, val heap: Long, val total: Long, val codecRate: Int)
 
     fun inputAllowance(bitrates: List<Int>, secondsUs: Long): Long {
         require(bitrates.size in 2..8 && bitrates.all { it > 0 } && secondsUs > 0)
@@ -42,14 +42,22 @@ internal object AvcPlaybackAdmission {
         val input = inputAllowance(bitrates, secondsUs)
         // Java owns the staging area and both input windows. The Rust packet
         // builder and serialized output are native allocations in the OS budget.
-        val staging = app.grandvisor.tiled.AvcArchiveSamples.STAGING_BYTES.toLong()
-        val heap = 2 * input + pictures + staging
+        val staging = app.grandvisor.tiled.AvcArchiveSamples.stagingBytes(spans.size).toLong()
+        val heap = 2 * input + staging
+        // Decoded planes are explicitly unmapped after worker retirement.
+        // Budget the mapped bytes and one page of slack per possible image.
+        val mappingSlack = spans.size * (first.count + 1) * (16L * 1024)
         val surfacePixels = outputWidth.toLong() * outputHeight
         if (surfacePixels > Int.MAX_VALUE) return null
-        val total = heap + 3L * surfacePixels * 4 + textures + 16L * pixels * 3 / 2 + 3L * input + 3L * staging
+        val total = heap + pictures + mappingSlack + 3L * surfacePixels * 4 + textures + 16L * pixels * 3 / 2 + 3L * input + 3L * staging
         val fps = kotlin.math.ceil(1_000_000.0 / step * spans.size * maxOf(1f, speed))
         if (fps > Int.MAX_VALUE) return null
-        return Cost(width, height, fps.toInt(), pictures, input, heap, total)
+        // Android reports AVC throughput at one configured size. For
+        // mixed views, compare the total macroblocks with that size's rate.
+        fun blocks(w: Int, h: Int) = ((w + 15L) / 16) * ((h + 15L) / 16)
+        val groupBlocks = spans.sumOf { blocks(it.width, it.height) }
+        val codecRate = kotlin.math.ceil(groupBlocks.toDouble() * fps / spans.size / blocks(width, height)).toInt()
+        return Cost(width, height, fps.toInt(), pictures, input, heap, total, codecRate)
     }
 
     fun fits(cost: Cost, memory: NativeStitchingDeviceBudget.Headroom): Boolean =
@@ -66,12 +74,12 @@ internal object AvcPlaybackAdmission {
                 caps.isFeatureSupported(CodecCapabilities.FEATURE_AdaptivePlayback) &&
                     !caps.isFeatureRequired(CodecCapabilities.FEATURE_SecurePlayback) &&
                     CodecCapabilities.COLOR_FormatYUV420Flexible in caps.colorFormats &&
-                    video.areSizeAndRateSupported(cost.width, cost.height, cost.fps.toDouble()) &&
+                    video.areSizeAndRateSupported(cost.width, cost.height, cost.codecRate.toDouble()) &&
                     (video.getAchievableFrameRatesFor(cost.width, cost.height)?.upper?.let {
-                        it >= cost.fps
+                        it >= cost.codecRate
                     } ?: video.supportedPerformancePoints?.any {
                         it.covers(android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint(
-                            cost.width, cost.height, cost.fps))
+                            cost.width, cost.height, cost.codecRate))
                     } == true)
             }.getOrDefault(false)
         }?.name

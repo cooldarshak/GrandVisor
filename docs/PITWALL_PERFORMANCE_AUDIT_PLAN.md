@@ -7591,3 +7591,7 @@ The first media group now supplies measured cadence and group length. Require re
 ### Retained AVC evidence
 
 Keep the generation, visible source count, ordered scene proof, programme time and ownership at consumption for a brief AVC removal. The subsequent ordinary decoder restart belongs to retirement evidence. Never use its counters as proof of the earlier projection.
+
+### AVC memory and read attribution
+
+Charge decoded mapped planes to OS headroom and report their lifetime through AVC direct memory accounting. Carry the admitted rate into codec configuration. Attribute the initial master, video playlist, initialization and media reads to the selection trace. Defer consolidated validation until implementation is complete.

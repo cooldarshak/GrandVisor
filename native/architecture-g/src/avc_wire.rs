@@ -1,6 +1,15 @@
 //! Bounded clear AVC batch interface shared with the Android decoder.
 use crate::avc_sequence::{Camera, Picture, Writer};
 
+// Keep the original four-camera allowance for smaller groups. Count all
+// framing bytes, including the input prefix, before parsing camera payloads.
+const LANE_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_INPUT_BYTES: usize = 8 * LANE_BYTES;
+
+fn input_fits(lanes: u32, bytes: usize) -> bool {
+    (2..=8).contains(&lanes) && bytes <= lanes.max(4) as usize * LANE_BYTES
+}
+
 fn number(data: &mut &[u8]) -> Option<u32> {
     Some(u32::from_be_bytes(data.split_off(..4)?.try_into().ok()?))
 }
@@ -52,8 +61,9 @@ fn parameter(data: &[u8]) -> Option<&[u8]> {
 // GVAS: one clear, independently seekable group per lane. All times have
 // already been projected onto the same replay timeline by the source.
 fn extracted<'a>(mut data: &'a [u8], race: u64) -> Option<(u64, Vec<Camera<'a>>)> {
+    let bytes = data.len().checked_add(b"GVAS".len())?;
     let lanes = number(&mut data)?;
-    if !(2..=8).contains(&lanes) {
+    if !input_fits(lanes, bytes) {
         return None;
     }
     let mut cameras = Vec::new();
@@ -118,7 +128,8 @@ fn extracted<'a>(mut data: &'a [u8], race: u64) -> Option<(u64, Vec<Camera<'a>>)
 /// One batch per JNI call, no persistent decoder state. Caller assigns a
 /// disjoint timestamp range for each batch and owns output invalidation.
 pub fn pack(mut data: &[u8], base_us: u64, race_us: u64, budget: u64) -> Option<Vec<u8>> {
-    if data.len() > 8 * 1024 * 1024 || base_us > i64::MAX as u64 - 800 {
+    let bytes = data.len();
+    if bytes > MAX_INPUT_BYTES || base_us > i64::MAX as u64 - 800 {
         return None;
     }
     if let Some(samples) = data.strip_prefix(b"GVAS") {
@@ -128,7 +139,7 @@ pub fn pack(mut data: &[u8], base_us: u64, race_us: u64, budget: u64) -> Option<
     let period = u64::from(number(&mut data)?);
     let count = number(&mut data)?;
     let lanes = number(&mut data)?;
-    if !(2..=8).contains(&lanes) || !(1..=100).contains(&count) {
+    if !input_fits(lanes, bytes) || !(1..=100).contains(&count) {
         return None;
     }
     let mut cameras = Vec::new();
@@ -211,6 +222,18 @@ fn serialize(base_us: u64, period: u64, cameras: &[Camera<'_>], budget: u64) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compressed_group_limit_includes_framing_at_each_lane_count() {
+        for (lanes, mib) in [(2, 8), (3, 8), (4, 8), (5, 10), (6, 12), (7, 14), (8, 16)] {
+            let bytes = mib * 1024 * 1024;
+            assert!(input_fits(lanes, bytes));
+            assert!(!input_fits(lanes, bytes + 1));
+        }
+        assert_eq!(MAX_INPUT_BYTES, 16 * 1024 * 1024);
+        assert!(!input_fits(1, 1));
+        assert!(!input_fits(u32::MAX, 1));
+    }
+
     #[test]
     fn packed_headers_preserve_payload_and_reordered_tokens() {
         let cameras = [11, 22].map(|id| Camera {
