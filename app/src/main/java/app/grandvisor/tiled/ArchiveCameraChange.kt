@@ -163,7 +163,7 @@ internal object ArchiveCameraChange {
     const val PINNED_IDR_LEAD_US = 225_000L
     // Leave room for another render/render-to-loader dispatch. A missing
     // watermark allows the standard lead only, never a shortened handoff.
-    private const val UNREAD_MARGIN_US = 60_000L
+    const val UNREAD_MARGIN_US = 60_000L
     fun unread(cutUs: Long, readUs: Long) = readUs < 0 || cutUs - readUs > UNREAD_MARGIN_US
 
     // The renderer can be in the next segment before the player clock crosses
@@ -510,7 +510,12 @@ internal object ArchiveCameraChange {
             minimum-1 else minimum
         val local = firstLocalCut?.invoke(localFloor)
         if (firstLocalCut != null) current()
-        var target = local?.takeIf { it.adaptive && it.internalCut && it.group >= localFloor }
+        // A whole-parent hint is only for the skipped immediate predecessor.
+        // No startup, discarded retry or short pinned margin can opt into it.
+        var target = local?.takeIf {
+            it.adaptive && it.group >= localFloor && (it.internalCut ||
+                (localFloor < minimum && it.group == localFloor && !it.pinnedParent && !it.pinnedIdr))
+        }
             ?: next(minimum) ?: return null
         if (discardedGroup != null && target.group <= discardedGroup) {
             report("BOUNDARY_MOVED",target.group,0L)

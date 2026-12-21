@@ -345,6 +345,8 @@ def runtime_evidence(path):
                                     details += " avcParents=" + timeline["status"]
                                     for i, parent in enumerate(timeline.get("parents", [])):
                                         details += f" parent{i}={parent.get('reason', parent['stage'])}"
+                                        if "armedNs" in parent:
+                                            details += f" parent{i}_cutKind={parent['cutKind']}"
                                         for key in ("sampledNs", "armedNs", "claimedNs", "rejectedNs"):
                                             if key in parent:
                                                 details += f" parent{i}_{key}={parent[key]}"
@@ -434,6 +436,11 @@ def runtime_evidence(path):
                     if f"parent{i}" not in fields:
                         break
                     counts[prefix + "outcome_" + fields[f"parent{i}"]] += 1
+                    kind = fields.get(f"parent{i}_cutKind")
+                    if kind:
+                        counts[prefix + "armed_" + kind] += 1
+                        if fields[f"parent{i}"] == "CLAIMED":
+                            counts[prefix + "claimed_" + kind] += 1
                     for key in ("sampledNs", "armedNs", "claimedNs", "rejectedNs"):
                         stamp = fields.get(f"parent{i}_{key}")
                         if stamp:
@@ -1038,14 +1045,19 @@ def avc_parent_timeline(row):
         if not isinstance(event, dict):
             return invalid
         start, end, ns = (event.get(k) for k in ("parentStartUs", "parentEndUs", "fromIntentNs"))
-        if (any(type(v) is not int or not 0 <= v < 2**63 for v in (start, end, ns))
-                or end <= start or ns < previous_ns):
+        # Historical receipts had only parent-start cuts. The media position
+        # can advance at arm, but it cannot change after the owner fence.
+        cut = event.get("cutUs", start)
+        if (any(type(v) is not int or not 0 <= v < 2**63 for v in (start, end, cut, ns))
+                or not start <= cut < end or ns < previous_ns):
             return invalid
         previous_ns = ns
         stage = event.get("stage")
         if stage != "REJECTED" and "reason" in event:
             return invalid
         if stage == "SAMPLED":
+            if cut != start:
+                return invalid
             if parents:
                 prior = parents[-1]
                 # One adoption retry can use an unread parent whose metadata
@@ -1055,7 +1067,8 @@ def avc_parent_timeline(row):
                          and (len(parents) < 2 or parents[-2]["parentStartUs"] != start))
                 if prior["stage"] != "REJECTED" or start < prior["parentEndUs"] and not retry:
                     return invalid
-            parents.append(dict(parentStartUs=start, parentEndUs=end, stage=stage, sampledNs=ns))
+            parents.append(dict(parentStartUs=start, parentEndUs=end, stage=stage, sampledNs=ns,
+                                fromIntentNs=ns, cutUs=cut, cutOffsetUs=0, cutKind="PARENT_START"))
             continue
         if not parents:
             return invalid
@@ -1064,17 +1077,22 @@ def avc_parent_timeline(row):
             return invalid
         prior = parent["stage"]
         if stage == "ARMED" and prior == "SAMPLED":
-            parent.update(armedNs=ns, sampleToArmNs=ns-parent["sampledNs"])
+            parent.update(armedNs=ns, sampleToArmNs=ns-parent["sampledNs"],
+                          cutUs=cut, cutOffsetUs=cut-start, cutKind="INTERNAL" if cut > start else "PARENT_START")
+        elif cut != parent["cutUs"]:
+            return invalid
         elif stage == "CLAIMED" and prior == "ARMED":
             parent.update(claimedNs=ns, armToClaimNs=ns-parent["armedNs"])
         elif stage == "REJECTED" and prior in ("SAMPLED", "ARMED"):
             reason = event.get("reason")
-            if not isinstance(reason, str) or reason not in reasons or (reason == "CLAIM_REFUSED" and prior != "ARMED"):
+            if (not isinstance(reason, str) or reason not in reasons
+                    or reason == "CLAIM_REFUSED" and prior != "ARMED"
+                    or prior == "ARMED" and reason not in ("CLAIM_REFUSED", "VALIDATION_FAILED")):
                 return invalid
             parent.update(rejectedNs=ns, reason=reason)
         else:
             return invalid
-        parent["stage"] = stage
+        parent.update(stage=stage, fromIntentNs=ns)
     # Count only explicit, completed AVC reads on this parent. A read alone
     # cannot establish adoption, and startup reads may have no edit parent.
     for read in timing.get("reads") or []:

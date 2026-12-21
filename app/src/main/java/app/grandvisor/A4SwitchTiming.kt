@@ -23,13 +23,19 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         CLAIM_REFUSED, ABANDONED
     }
 
-    // AVC cuts are at the programme-relative start of the sampled parent.
+    // AVC parents and cuts use the programme-relative clock.
     // Arming means the combined inputs passed validation, before the owner
     // fence claims them. Neither event implies a submission or presentation.
     inner class AvcParent(private val startUs: Long, private val endUs: Long) {
+        private var cutUs = startUs
+        fun moveCut(positionUs: Long) {
+            require(positionUs in startUs until endUs)
+            cutUs = positionUs
+        }
+
         private fun record(stage: String, reason: AvcReject? = null) {
             add(avcParents, 24, JSONObject().put("stage", stage).put("reason", reason?.name)
-                .put("parentStartUs", startUs).put("parentEndUs", endUs)
+                .put("parentStartUs", startUs).put("parentEndUs", endUs).put("cutUs", cutUs)
                 .put("fromIntentNs", now() - startNs))
         }
         init { record("SAMPLED") }

@@ -5,6 +5,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AvcPlaybackAdmissionTest {
+    @Test fun laterCutRequiresFreshClockAndRoomForTheNextProgrammeFetch() {
+        val sample = AvcPlaybackAdmission.ClockSample(3_000_000L, 12_000L, 10_000_000_000L)
+        fun admit(clock: AvcPlaybackAdmission.ClockSample = sample, ageNs: Long = 100_000_000L,
+                  lastPresented: Long = 3_150_000L, nextReadNs: Long = 450_000_000L, reads: Int = 1) =
+            AvcPlaybackAdmission.canWaitForLaterCut(clock, sample.observedNs + ageNs, lastPresented, 4_000_000L,
+                4_600_000L, nextReadNs, reads)
+        assertTrue(admit())
+        assertFalse(admit(ageNs = -1L))
+        assertFalse(admit(ageNs = 201_000_000L))
+        assertFalse(admit(clock = sample.copy(bufferedMs = 11_999L)))
+        assertFalse(admit(lastPresented = 3_940_000L))
+        assertFalse(admit(nextReadNs = 0L))
+        assertFalse(admit(nextReadNs = 540_000_000L))
+        assertFalse(admit(reads = 2))
+    }
+
     private fun span(w: Int, h: Int) = AvcSampleWindow.Span(0, 500000, 25, w, h, 20000, true)
     private val mixed = listOf(span(1920,1080), span(1280,720), span(960,540), span(1280,720))
     private val rates = listOf(8000000, 4000000, 2000000, 4000000)

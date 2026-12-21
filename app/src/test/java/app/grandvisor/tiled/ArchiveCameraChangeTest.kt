@@ -109,6 +109,47 @@ class ArchiveCameraChangeTest {
         }
     }
 
+    @Test fun skippedParentCanUseOneLocalProofWithoutAnyInternalCuts() = runBlocking<Unit> {
+        val parent = group(248)
+        val fallback = group(249)
+        val position = parent.startUs / 1000 - 1200L
+        // A cold forecast selected the successor before the picker inputs arrived.
+        val prepared = ArchiveCameraChange.prepare(
+            next = { if (it <= parent.group) parent else fallback },
+            speed = 1f, current = {}, positionMs = { position },
+            startupMediaPreparation = true, predictedMiss = { true },
+            load = { it == fallback },
+        ) { _, _, _ -> }
+        assertEquals(fallback, prepared)
+        for (outcome in listOf("READY", "EVICTED", "MOVED", "DISCARDED", "SHORT_MARGIN")) {
+            val loads = mutableListOf<Int>()
+            var probes = 0
+            val result = ArchiveCameraChange.prepare(
+                initialGroup = requireNotNull(prepared).group,
+                discardedGroup = parent.group.takeIf { outcome == "DISCARDED" },
+                firstLocalCut = {
+                    probes++
+                    parent.copy(pinnedParent = outcome == "SHORT_MARGIN")
+                },
+                next = { floor ->
+                    if (floor <= parent.group && outcome != "MOVED") parent else fallback
+                },
+                speed = 1f, current = {}, positionMs = { position },
+                load = {
+                    loads += it.group
+                    it == fallback || outcome != "EVICTED"
+                },
+            ) { _, _, _ -> }
+            assertEquals(1, probes)
+            assertEquals(if (outcome == "READY") parent else fallback, result)
+            assertEquals(when (outcome) {
+                "READY" -> listOf(248)
+                "DISCARDED", "SHORT_MARGIN" -> listOf(249)
+                else -> listOf(248, 249)
+            }, loads)
+        }
+    }
+
     @Test fun retirementCanUseMeasuredSingleReadWithoutSkippingReachableParent() = runBlocking<Unit> {
         val clock=ArchiveStartupClock(0L,1f,true,true,programmeBufferMs=6000,recentReadMs=300,
             incumbentLabels=setOf("F1","LEC","NOR"))

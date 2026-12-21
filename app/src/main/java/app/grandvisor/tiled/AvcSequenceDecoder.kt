@@ -30,17 +30,70 @@ internal object AvcSequenceDecoder {
               maxHeight: Int, budget: Long, active: () -> Boolean, cpu: AvcCpuCounters? = null): PrimedInput {
         val scratch = ByteBuffer.allocateDirect(AvcArchiveSamples.stagingBytes(laneCapacity))
         val (start, wire) = cpu.measureCpu(AvcCpuCounters.EXTRACT) { AvcArchiveSamples.read(input, active, scratch) }
-        val written = cpu.measureCpu(AvcCpuCounters.PACK) {
-            NativeAvcSequence.packDirect(wire, wire.remaining(), 0L, start, budget)
-        }
-        require(written in 1..wire.capacity())
-        wire.limit(written)
+        pack(wire, 0L, start, budget, cpu)
         cpu.measureCpu(AvcCpuCounters.UNPACK) { unpack(wire.duplicate(), 0L, start, budget, maxWidth, maxHeight) }
         return PrimedInput(start, wire)
     }
 
+    private fun pack(wire: ByteBuffer, base: Long, start: Long, budget: Long, cpu: AvcCpuCounters?) {
+        val written = cpu.measureCpu(AvcCpuCounters.PACK) {
+            NativeAvcSequence.packDirect(wire, wire.remaining(), base, start, budget)
+        }
+        require(written in 1..wire.capacity())
+        wire.limit(written)
+    }
+
+    /** Only the decoder's group iterator may probe, after all previous packet slices
+     * have been queued. The caller owns the disposable extractors. The subsequent
+     * real read clears the same scratch and assigns the live decoder tokens. */
+    fun preflightLaterGop(input: List<AvcArchiveSamples.Lane>, primed: PrimedInput,
+                          expectedStartUs: Long, expectedEndUs: Long, cadenceUs: Long,
+                          maxWidth: Int, maxHeight: Int, budget: Long,
+                          active: () -> Boolean, cpu: AvcCpuCounters? = null): Boolean {
+        val scratch = primed.wire
+        if (!active() || scratch.hasRemaining() || input.size !in 2..8 ||
+            scratch.capacity() < AvcArchiveSamples.stagingBytes(input.size) ||
+            expectedStartUs <= primed.start || expectedEndUs <= expectedStartUs ||
+            (cadenceUs != 20_000L && cadenceUs != 40_000L) ||
+            maxWidth !in 1..1920 || maxHeight !in 1..1080 || budget <= 0L) return false
+        return try {
+            val (start, wire) = cpu.measureCpu(AvcCpuCounters.EXTRACT) {
+                AvcArchiveSamples.read(input, active, scratch)
+            }
+            if (start != expectedStartUs || !active()) return false
+            // read leaves each clone at its next sync, or all at EOS.
+            for (lane in input) {
+                if (lane.source.sampleTrackIndex != -1 &&
+                    Math.addExact(lane.source.sampleTime, lane.offsetUs) != expectedEndUs) return false
+            }
+            pack(wire, 0L, start, budget, cpu)
+            if (!active()) return false
+            val batch = cpu.measureCpu(AvcCpuCounters.UNPACK) {
+                unpack(wire, 0L, start, budget, maxWidth, maxHeight)
+            }
+            active() && batch.matchesProbe(expectedStartUs, expectedEndUs, cadenceUs, input.size) { input[it].camera }
+        } catch (cancelled: java.util.concurrent.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        } finally {
+            scratch.position(scratch.limit())
+        }
+    }
+
     internal class Batch(val periodUs: Long, val framesPerLane: Int, val nextRaceUs: Long,
-                         val packets: List<Packet>)
+                         val packets: List<Packet>) {
+        // unpack already checked all packets against each lane's initial IDR.
+        internal inline fun matchesProbe(start: Long, end: Long, cadence: Long, lanes: Int,
+                                         cameraAt: (Int) -> Int): Boolean {
+            if (periodUs != cadence || nextRaceUs != end || packets.size != framesPerLane * lanes) return false
+            for (lane in 0 until lanes) {
+                val idr = packets[lane * framesPerLane].output
+                if (idr.raceUs != start || idr.camera != cameraAt(lane)) return false
+            }
+            return true
+        }
+    }
 
     // Check the receipt against each token as it is read. Decode order can
     // differ from presentation order within a lane, except for the initial IDR.
@@ -192,11 +245,7 @@ internal object AvcSequenceDecoder {
             check(active() && (expectedStart == null || start == expectedStart))
             check(wire.position() == 0 && wire.isDirect && !wire.isReadOnly)
             if (primed == null || nextToken != 0L) {
-                val written = cpu.measureCpu(AvcCpuCounters.PACK) {
-                    NativeAvcSequence.packDirect(wire, wire.remaining(), nextToken, start, budget)
-                }
-                require(written in 1..wire.capacity())
-                wire.limit(written)
+                pack(wire, nextToken, start, budget, cpu)
             }
             val group = cpu.measureCpu(AvcCpuCounters.UNPACK) {
                 unpack(wire, nextToken, start, budget, maxWidth, maxHeight)

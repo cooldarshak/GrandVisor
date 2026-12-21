@@ -17,6 +17,7 @@ class A401EditEvidenceTest {
         timing.Read(A4SwitchTiming.Role.VIDEO, lane = 21, avcParentStartUs = 4_000_000L, avcExpansion = true).finish(300)
         timing.reused(null, 22, 1, 2, 400, false, avcParentStartUs = 4_000_000L, avcExpansion = true)
         now += 500L
+        second.moveCut(4_500_000L)
         second.arm()
         val before = timing.snapshot()
         now += 1L
@@ -27,6 +28,9 @@ class A401EditEvidenceTest {
         assertEquals(listOf("SAMPLED", "REJECTED", "SAMPLED", "ARMED", "CLAIMED"),
             (0 until stages.length()).map { stages.getJSONObject(it).getString("stage") })
         assertEquals("METADATA_PENDING", stages.getJSONObject(1).getString("reason"))
+        assertEquals(4_000_000L, stages.getJSONObject(2).getLong("cutUs"))
+        assertEquals(4_500_000L, stages.getJSONObject(3).getLong("cutUs"))
+        assertEquals(4_500_000L, stages.getJSONObject(4).getLong("cutUs"))
         assertEquals(801L, stages.getJSONObject(3).getLong("fromIntentNs"))
         assertEquals(802L, stages.getJSONObject(4).getLong("fromIntentNs"))
         assertEquals(6_000_000L, stages.getJSONObject(4).getLong("parentEndUs"))

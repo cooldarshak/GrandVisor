@@ -620,6 +620,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
             val outputHeight = height
             val end = first.durationUs
             val pickerFence = AvcHlsSegments.PickerFence()
+            val demandClock = AtomicReference<AvcPlaybackAdmission.ClockSample?>(null)
             coroutineScope {
                 val language = app.settings.commentary
                 val offers = AtomicReference<Map<Int, android.net.Uri>>(emptyMap())
@@ -641,11 +642,17 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     var cachePosition = -1L
                     try {
                         while (isActive) {
-                            delay(100)
+                            delay(AvcPlaybackAdmission.CLOCK_SAMPLE_MS)
                             check(current() && clock?.valid != false)
                             cacheMayExpand.set(app.avcArchiveMayExpandCache)
-                            if (!player.isPlaying) continue
+                            if (!player.isPlaying) {
+                                demandClock.set(null)
+                                continue
+                            }
                             val now = player.currentPosition
+                            demandClock.set(if (installed && speed == 1f && !programme.recoveringProgramme)
+                                AvcPlaybackAdmission.ClockSample(Math.multiplyExact(now, 1000L),
+                                    player.totalBufferedDuration, System.nanoTime()) else null)
                             if (now >= 0L && now != cachePosition) {
                                 finiteReuse.playbackPosition(Math.multiplyExact(now, 1000L))
                                 cachePosition = now
@@ -714,6 +721,25 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             lateinit var reserved: AvcPlaybackAdmission.ExpansionBudget
                             val groups = media.groups(start, end,
                                 allowProgrammeDrop = ::permitsProgrammeDrop,
+                                laterRunway = later@{ cutUs, parentEndUs ->
+                                    val sample = demandClock.get() ?: return@later false
+                                    val readNs = media.recentProgrammeReadNs() ?: return@later false
+                                    val request = expansion ?: return@later false
+                                    !request.accepted && request.incoming != null &&
+                                        request.selectionEpoch == app.avcSelectionEpoch() && codecGeneration > 0L &&
+                                        active() && installed && clock?.valid == true && speed == 1f && app.playing &&
+                                        app.avcPlaybackEpoch == epoch && !programme.recoveringProgramme &&
+                                        app.playbackThermalStatus < android.os.PowerManager.THERMAL_STATUS_SEVERE &&
+                                        AvcPlaybackAdmission.canWaitForLaterCut(sample, System.nanoTime(), last.get(),
+                                            cutUs, parentEndUs, readNs, MediaOriginRecovery.programmeReads.get())
+                                },
+                                laterProof = { input, cutUs, endUs, period ->
+                                    primed?.let {
+                                        AvcSequenceDecoder.preflightLaterGop(input, it, cutUs, endUs, period,
+                                            reserved.cost.width, reserved.cost.height, reserved.cost.pictures,
+                                            active, cpuCounters)
+                                    } == true
+                                },
                                 transition = sample@{ parentStartUs, parentEndUs, incumbent, blocked, resample ->
                                     val request = expansion ?: return@sample null
                                     if (request.accepted) return@sample null

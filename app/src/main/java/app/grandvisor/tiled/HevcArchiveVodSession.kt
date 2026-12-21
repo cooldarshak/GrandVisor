@@ -1552,14 +1552,33 @@ internal class HevcArchiveVodSession(
         next: HevcArchiveVodSession, positionMs: () -> Long, retainedSlots: Set<Int>,
         speed: Float, minimumGroup: Int, bufferedMs:Long,
     ): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
-        if (!adaptiveVideoEligible || !next.adaptiveVideoEligible || queuedCutsUs.isEmpty() ||
+        if (!adaptiveVideoEligible || !next.adaptiveVideoEligible ||
             !ArchiveCameraChange.indexedCutsAllowed(speed)) return null
-        fun hint(cuts:List<Long>) = nextSplice(next,positionMs(),retainedSlots,speed,minimumGroup,
-            startupCuts=cuts)?.takeIf { it.internalCut }
-        val first = hint(queuedCutsUs) ?: return null
+        val queue = currentQueue()
+        if (queue.cuts.isEmpty() && queue.parents.isEmpty()) return null
+        fun hint(cuts:List<Long>, at:Long = positionMs()) =
+            nextSplice(next,at,retainedSlots,speed,minimumGroup,startupCuts=cuts)
+        val position = positionMs()
+        val first = hint(queue.cuts, position) ?: return null
         val group = first.group
         if (next.pieces(group).isNotEmpty() || next.failedCameraProbe==group) return null
         val epoch = next.productionEpoch
+        if (!first.internalCut) {
+            // The cold forecast skipped this parent. One resident-only probe
+            // can reclaim its first IDR even on a queue with no internal cuts.
+            val incumbentEpoch = productionEpoch
+            if (group != minimumGroup || groups[group].partIndex != null ||
+                next.groups[group].partIndex != null) return null
+            fun allowed(at:Long, parents:List<Long>) =
+                !closed && !next.closed && productionEpoch == incumbentEpoch && next.productionEpoch == epoch &&
+                    committedSeek.get() == null && next.committedSeek.get() == null &&
+                    next.preparedMovingCameraGroup == group + 1 && first.startUs in parents &&
+                    ArchiveCameraChange.earlierLocalProofAllowed(first.startUs,at,rendererReadUs,speed,
+                        bufferedMs,next.sourceInputs.size)
+            if (!allowed(position,queue.parents) ||
+                !kotlinx.coroutines.withContext(Dispatchers.IO) { next.localCameraInputs(group) }) return null
+            return first.takeIf { allowed(positionMs(),queuedParentsUs) }
+        }
         val earlier = group < (next.preparedMovingCameraGroup ?: 0)
         fun safe(startUs:Long) = !earlier || (committedSeek.get()==null && next.committedSeek.get()==null &&
             ArchiveCameraChange.earlierLocalProofAllowed(startUs,positionMs(),rendererReadUs,speed,bufferedMs,
@@ -1567,7 +1586,7 @@ internal class HevcArchiveVodSession(
         // A near IDR may lack proof time while another in this same parent
         // remains usable. Re-read the queue after the asynchronous local check.
         fun eligible() = hint(if (earlier) queuedCutsUs.filter(::safe) else queuedCutsUs)
-            ?.takeIf { it.group == group && safe(it.startUs) }
+            ?.takeIf { it.internalCut && it.group == group && safe(it.startUs) }
         if (!safe(first.startUs) && eligible()==null) return null
         // A preceding parent gets only a resident proof. Never wait for a shared
         // flight, interrupt the prepared successor, or reopen a failed read.

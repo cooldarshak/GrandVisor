@@ -9,9 +9,9 @@ from tempfile import TemporaryDirectory
 from a4_avc_sequence import field, pixels
 
 
-def fixture(path, size, pattern, rate):
+def fixture(path, size, pattern, rate, *, gops=1):
     run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
-         f"{pattern}=size={size}:rate={rate}", "-frames:v", str(rate), "-pix_fmt", "yuv420p",
+         f"{pattern}=size={size}:rate={rate}", "-frames:v", str(rate*gops), "-pix_fmt", "yuv420p",
          "-c:v", "libx264", "-profile:v", "main", "-threads", "1",
          "-x264-params", f"keyint={rate}:scenecut=0:bframes=2:b-adapt=0:open-gop=0",
          "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
@@ -42,9 +42,30 @@ def fixture(path, size, pattern, rate):
         assert pos == end
         units.append((int(p["pts"]), annex))
     assert units[0][0] == 0 and units != sorted(units)
+    assert [i for i, packet in enumerate(packets) if "K" in packet["flags"]] == [g*rate for g in range(gops)]
     raw = run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "rawvideo",
                "-pix_fmt", "yuv420p", "-"], check=True, capture_output=True).stdout
     return config, units, raw
+
+
+def later_gop_fixture(root):
+    """Two local closed GOPs per camera. Camera 2 joins at the second IDR."""
+    hashes = []
+    for camera, (width, height, pattern) in enumerate(((352, 288, "testsrc2"),
+                                                       (320, 180, "smptebars"),
+                                                       (640, 360, "testsrc2"))):
+        _, samples, raw = fixture(root / f"suffix-{camera}.mp4", f"{width}x{height}", pattern, 25, gops=2)
+        size = width * height * 3 // 2
+        if len(raw) != 50 * size or len(samples) != 50:
+            raise ValueError("Incomplete two-GOP AVC fixture")
+        for start in (0, 25):
+            pts = [stamp for stamp, _ in samples[start:start+25]]
+            if pts[0] != start * 40000 or sorted(pts) != [i * 40000 for i in range(start, start+25)]:
+                raise ValueError("Unexpected GOP timing")
+        for frame in range(25 if camera == 2 else 0, 50):
+            digest = sha256(raw[frame*size:(frame+1)*size]).hexdigest()
+            hashes.append(f"{camera} {width} {height} {2000000 + frame*40000} {digest}")
+    (root / "suffix.sha256").write_text("\n".join(hashes)+"\n")
 
 
 def exercise(tool, root, rate):
@@ -167,5 +188,6 @@ if __name__ == "__main__":
         run(["rustc", "--edition=2021", "-O", Path(__file__).with_name("a4_avc_sequence.rs"),
              "-o", tool], check=True)
         switching_playlists(assets)
+        later_gop_fixture(assets)
         for fps in (25, 50):
             exercise(tool, assets, fps)

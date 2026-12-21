@@ -351,6 +351,8 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertNotIn("cacheReads", missed)
         self.assertEqual(100, success["sampleToArmNs"])
         self.assertEqual(55, success["armToClaimNs"])
+        self.assertEqual((4000000, 0, "PARENT_START"),
+                         (success["cutUs"], success["cutOffsetUs"], success["cutKind"]))
         self.assertEqual(1, success["networkReads"])
         self.assertEqual(1, success["cacheReads"])
         self.assertEqual(0, verified_internal_hits(self.report))
@@ -392,8 +394,47 @@ class A401SwitchTimingTest(unittest.TestCase):
         prefix = "manual_TILE_HANDLER_avcParents_"
         self.assertEqual(1, counts[prefix+"outcome_LATE"])
         self.assertEqual(1, counts[prefix+"outcome_CLAIMED"])
+        self.assertEqual(1, counts[prefix+"claimed_PARENT_START"])
         self.assertEqual([455/1e6], times[prefix+"claimedFromIntent"])
         self.assertNotIn("manual_TILE_HANDLER", times)
+
+    def test_avc_internal_cut_requires_exact_arm_and_terminal_position(self):
+        from scripts.a401_switch_timing import avc_parent_timeline
+        sample = dict(stage="SAMPLED", parentStartUs=4000000, parentEndUs=6000000,
+                      cutUs=4000000, fromIntentNs=100)
+        arm = dict(sample, stage="ARMED", cutUs=4500000, fromIntentNs=200)
+        claim = dict(arm, stage="CLAIMED", fromIntentNs=355)
+        refuse = dict(claim, stage="REJECTED", reason="CLAIM_REFUSED")
+
+        def parse(*events):
+            return avc_parent_timeline(dict(switchTiming=dict(avcParents=events, dropped=0)))
+
+        for terminal in (claim, refuse):
+            result = parse(sample, arm, terminal)
+            self.assertEqual("OBSERVED", result["status"])
+            parent, = result["parents"]
+            self.assertEqual((4000000, 6000000, 4500000, 500000, "INTERNAL"),
+                             tuple(parent[k] for k in ("parentStartUs", "parentEndUs", "cutUs",
+                                                       "cutOffsetUs", "cutKind")))
+            self.assertEqual(355, parent["fromIntentNs"])
+            self.assertEqual(terminal["stage"], parent["stage"])
+            self.assertEqual(dict(status="INVALID"), parse(sample, arm, dict(terminal, cutUs=4600000)))
+        legacy = dict(claim)
+        del legacy["cutUs"]
+        for bad in ([sample, arm, legacy], [sample, arm, dict(claim, fromIntentNs=199)],
+                    [dict(sample, cutUs=4500000), arm, claim], [sample, arm, dict(refuse, reason="LATE")],
+                    [sample, dict(refuse, reason="METADATA_PENDING")]):
+            self.assertEqual(dict(status="INVALID"), parse(*bad))
+        for cut in (3999999, 6000000, None, False, 4500000.0, "4500000"):
+            self.assertEqual(dict(status="INVALID"), parse(sample, dict(arm, cutUs=cut), dict(claim, cutUs=cut)))
+
+        row = self.report["switches"][0]
+        row["switchTiming"]["avcParents"] = [sample, arm, claim]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            analyze([self.report])
+        for text in ("'cutUs': 4500000", "'cutKind': 'INTERNAL'", "'fromIntentNs': 355"):
+            self.assertIn(text, out.getvalue())
 
     def test_compressed_picker_gops_require_matching_candidates_and_give_no_ready_credit(self):
         from scripts.a401_switch_timing import avc_picker_gop, addition_readiness, verified_internal_hits

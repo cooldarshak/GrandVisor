@@ -186,6 +186,98 @@ class AvcTemporalDecoderAndroidTest {
                 files.forEach { it.delete() }
             }
         }
+        verifyLaterGopExpansion()
+    }
+
+    /** Exercise the decoder's suffix probe and live group iterator. The inputs
+     * are local files, so this cannot establish HLS cache or runway eligibility. */
+    private fun verifyLaterGopExpansion() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val assets = instrumentation.context.assets
+        val expected = assets.open("suffix.sha256").bufferedReader().use { it.readLines() }
+            .associate { line ->
+                val (lane, width, height, time, hash) = line.split(' ')
+                AvcSequenceDecoder.Output(time.toLong(), lane.toInt(), width.toInt(), height.toInt()) to hash
+            }.toMutableMap()
+        assertEquals(125, expected.size)
+        val files = mutableListOf<File>()
+        val live = mutableListOf<MediaExtractor>()
+        val owners = AvcCodecOwners()
+        val startUs = 2_000_000L
+        val cutUs = 3_000_000L
+        val endUs = 4_000_000L
+        val budget = 32L * 1024 * 1024
+        val deadline = SystemClock.elapsedRealtime() + 30_000L
+        val active = { SystemClock.elapsedRealtime() < deadline }
+        fun open(camera: Int, sources: MutableList<MediaExtractor>): AvcArchiveSamples.Lane {
+            val source = MediaExtractor()
+            sources.add(source)
+            source.setDataSource(files[camera].absolutePath)
+            source.selectTrack(0)
+            return AvcArchiveSamples.Lane(camera, source, 0, startUs)
+        }
+        fun advanceToCut(lane: AvcArchiveSamples.Lane) {
+            repeat(25) { i ->
+                assertEquals(if (i == 0) MediaExtractor.SAMPLE_FLAG_SYNC else 0, lane.source.sampleFlags)
+                assertTrue(lane.source.advance())
+            }
+            assertEquals(cutUs, lane.offsetUs + lane.source.sampleTime)
+            assertEquals(MediaExtractor.SAMPLE_FLAG_SYNC, lane.source.sampleFlags)
+        }
+        try {
+            repeat(3) { camera ->
+                val file = File.createTempFile("avc-suffix", ".mp4", instrumentation.targetContext.cacheDir)
+                files.add(file)
+                assets.open("suffix-$camera.mp4").use { input -> file.outputStream().use { input.copyTo(it) } }
+            }
+            val prefix = listOf(open(0, live), open(1, live))
+            AvcSequenceDecoder.prime(prefix, 3, 640, 360, budget, active).use { primed ->
+                val target = prefix + open(2, live).also { advanceToCut(it) }
+                fun probe(end: Long): Boolean {
+                    val disposable = mutableListOf<MediaExtractor>()
+                    try {
+                        val clones = target.map { open(it.camera, disposable).also(::advanceToCut) }
+                        val accepted = AvcSequenceDecoder.preflightLaterGop(clones, primed, cutUs, end,
+                            40_000L, 640, 360, budget, active)
+                        if (accepted) assertTrue(disposable.all { it.sampleTrackIndex == -1 })
+                        return accepted
+                    } finally {
+                        disposable.forEach { it.release() }
+                    }
+                }
+                val suffix = sequence {
+                    // Only probe after the prefix slices have left the shared scratch.
+                    assertTrue(owners.singleRunning())
+                    assertFalse(probe(endUs + 40_000L))
+                    assertTrue(probe(endUs))
+                    for (lane in target) {
+                        assertEquals(cutUs, lane.offsetUs + lane.source.sampleTime)
+                        assertEquals(MediaExtractor.SAMPLE_FLAG_SYNC, lane.source.sampleFlags)
+                    }
+                    yield(target)
+                }
+                var rows = 0
+                AvcSequenceDecoder.play(suffix, 640, 360, budget, active, owners = owners,
+                    lanes = 3, primed = primed) { time, frames ->
+                    assertEquals(1L, requireNotNull(owners.activeGeneration()))
+                    assertEquals(startUs + rows++ * 40_000L, time)
+                    assertEquals(if (time < cutUs) listOf(0, 1) else listOf(0, 1, 2), frames.map { it.stamp.camera })
+                    for (frame in frames) {
+                        assertEquals(time, frame.stamp.raceUs)
+                        val hash = MessageDigest.getInstance("SHA-256").apply { update(frame.i420.duplicate()) }
+                            .digest().joinToString("") { "%02x".format(it) }
+                        assertEquals(frame.stamp.toString(), requireNotNull(expected.remove(frame.stamp)), hash)
+                    }
+                }
+                assertEquals(50, rows)
+                assertTrue(expected.isEmpty())
+                assertTrue(live.all { it.sampleTrackIndex == -1 })
+                assertReleased(owners, interrupted = false)
+            }
+        } finally {
+            live.forEach { it.release() }
+            files.forEach { it.delete() }
+        }
     }
 
     private fun assertReleased(owners: AvcCodecOwners, interrupted: Boolean) {

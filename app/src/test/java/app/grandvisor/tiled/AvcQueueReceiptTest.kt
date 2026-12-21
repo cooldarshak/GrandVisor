@@ -2,7 +2,9 @@ package app.grandvisor.tiled
 
 import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AvcQueueReceiptTest {
@@ -31,6 +33,19 @@ class AvcQueueReceiptTest {
         assertEquals(3, batch.framesPerLane)
         assertEquals(60_100L, batch.nextRaceUs)
         assertEquals(listOf(10L, 12L, 11L, 13L, 15L, 14L), batch.packets.map { it.token })
+    }
+
+    @Test fun laterProbeRequiresTheExactTimingAndRequestedLaneOrder() {
+        val batch = read(wire())
+        fun matches(start: Long = 100L, end: Long = 60_100L, cadence: Long = 20_000L,
+                    ids: List<Int> = listOf(11, 22)) =
+            batch.matchesProbe(start, end, cadence, ids.size) { ids[it] }
+        assertTrue(matches())
+        assertFalse(matches(start = 101L))
+        assertFalse(matches(end = 60_101L))
+        assertFalse(matches(cadence = 40_000L))
+        assertFalse(matches(ids = listOf(22, 11)))
+        assertFalse(matches(ids = listOf(11, 22, 33)))
     }
 
     @Test fun rejectsInconsistentHeadersAndPacketOwners() {
