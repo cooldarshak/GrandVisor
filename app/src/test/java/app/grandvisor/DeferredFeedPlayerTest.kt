@@ -1,6 +1,10 @@
 package app.grandvisor
 
 import androidx.media3.common.C
+import android.net.Uri
+import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
+import app.grandvisor.tiled.AvcHlsSegments
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -15,6 +19,61 @@ class DeferredFeedPlayerTest {
         PlayInfo("https://127.0.0.1:1/unused.mpd", null, "DASH"),
         "", "", "Pitwall-test", false, false, "en", startWithVideo = false,
         deferClearOrdinaryPrepare = true, descriptorOnly = true)
+
+    @Test fun warmWindowMustBelongToTheCurrentAvcDecoderAndPrecedeApply() {
+        val cameras = (1..2).map { id ->
+            val feed = descriptor()
+            AvcCamera(Tile(id, 42L, Channel("Camera", id), feed), feed, id)
+        }
+        try {
+            val source = """
+                #EXTM3U
+                #EXT-X-VERSION:7
+                #EXT-X-TARGETDURATION:2
+                #EXT-X-PROGRAM-DATE-TIME:2025-01-01T00:00:00Z
+                #EXT-X-MAP:URI="init.mp4"
+                #EXTINF:2,
+                first.m4s
+                #EXTINF:2,
+                second.m4s
+                #EXT-X-ENDLIST
+            """.trimIndent()
+            val programme = HlsPlaylistParser().parse(Uri.parse("https://fixture.invalid/race.m3u8"),
+                source.byteInputStream()) as HlsMediaPlaylist
+            val evidence = AvcHandoffEvidence()
+            val owner = Any()
+            assertTrue(evidence.begin(owner))
+            for (phase in listOf(AvcHandoffEvidence.Phase.OVERLAP, AvcHandoffEvidence.Phase.HANDOFF,
+                AvcHandoffEvidence.Phase.SINGLE_ACTIVE)) assertTrue(evidence.move(owner, phase))
+            evidence.bind(owner, cameras, 1, 1f, cadenceUs = 20_000)
+            val fence = AvcHlsSegments.PickerFence()
+            val startUs = 2_000_000L
+            val turn = requireNotNull(fence.begin(startUs))
+            fence.fetching(turn, AvcHlsSegments.Unread(startUs, programme.startTimeUs + startUs, startUs, listOf(1, 2)))
+            val published = requireNotNull(fence.snapshot()).publishedNs
+            val network = DefaultNetworkEpochReducer.Snapshot(1L, true, 1L)
+            fun read(epoch: Long = 1L, speed: Float = 1f, generation: Long = 9L, position: Long = 1500,
+                     handler: Long = published, activeNetwork: DefaultNetworkEpochReducer.Snapshot = network) =
+                evidence.pickerWindow(epoch, speed, generation, position, handler, activeNetwork)
+            evidence.bindPickerFence(Any(), 9L, network, programme, fence)
+            assertNull(read())
+            evidence.bindPickerFence(owner, 9L, network, programme, fence)
+            assertNull(read(handler = published - 1))
+            assertNull(read(generation = 8L))
+            assertNull(read(epoch = 2L))
+            assertNull(read(speed = 1.5f))
+            assertNull(read(position = 2000))
+            assertNull(read(activeNetwork = network.copy(generation = 2L)))
+            val (ownerPlaylist, window) = requireNotNull(read())
+            assertSame(programme, ownerPlaylist)
+            assertEquals(2000L, window.positionMs)
+            assertEquals(programme.startTimeUs + startUs, window.programmeStartUs)
+            fence.sampled(turn)
+            assertNull(read(handler = Long.MAX_VALUE))
+        } finally {
+            cameras.forEach { it.feed.release() }
+        }
+    }
 
     @Test fun restoringTheOriginalCameraListAfterProjectionRequiresANewSurface() {
         val cameras = (1..3).map { id ->

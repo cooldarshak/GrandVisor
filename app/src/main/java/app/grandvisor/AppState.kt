@@ -5407,10 +5407,7 @@ class AppState(
             if (!player.isPlaying || player.isCurrentMediaItemLive || owner.buffering || owner.recoveringProgramme ||
                 !PickerWarmSelectionPolicy.directVideoAllowed(player.totalBufferedDuration, speed,
                     MediaOriginRecovery.programmeReads.get())) return null
-            val programme = (player.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest)?.mediaPlaylist ?: return null
-            val target = PickerWarmSelectionPolicy.directWindow(programme, owner.windowStartMs(), player.currentPosition, speed)
-                ?: return null
-            return programme to target
+            return avcPickerMediaWindow(owner, player, Long.MAX_VALUE)
         }
         val mayWarmVideo = PlanRProduction.reuse && cache.snapshotsEnabled()
         val initialWindow = if (deliberate && mayWarmVideo) programmeWindow() else null
@@ -5480,7 +5477,16 @@ class AppState(
                                             val intended = AvcPickerStored(activePlaybackEpoch, lane.size.height,
                                                 positionUs, network, stored.bytes, stored.previouslyResident, stream.profileLabel,
                                                 requested.quality, authorized, stored.proof)
-                                            sheet.avcStoredCandidates[camera] = intended
+                                            sheet.avcStoredCandidates.compute(camera) { _, previous ->
+                                                val prior = previous?.takeIf {
+                                                    stored.proof == null && stored.previouslyResident &&
+                                                        it.playbackEpoch == activePlaybackEpoch && it.positionUs == positionUs &&
+                                                        it.network == network && it.quality == requested.quality &&
+                                                        it.profileLabel == stream.profileLabel &&
+                                                        it.proof?.resident?.current(stream.url, network) == true
+                                                }
+                                                prior ?: intended
+                                            }
                                             intended.publishedAtNs = System.nanoTime()
                                         }
                                     }
@@ -6107,9 +6113,7 @@ class AppState(
         val owner = benchmarkPlaybackOwner ?: return null
         val player = owner.playerOrNull ?: return null
         if (owner.recoveringProgramme || !player.isPlaying || player.isCurrentMediaItemLive) return null
-        val programme = (player.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest)?.mediaPlaylist
-        val target = PickerWarmSelectionPolicy.directWindow(
-            programme, owner.windowStartMs(), player.currentPosition, player.playbackParameters.speed) ?: return null
+        val (_, target) = avcPickerMediaWindow(owner, player, handlerNs) ?: return null
         val cadence = avcHandoff.verifiedCadenceUs(avcPlaybackEpoch, playbackSpeed).takeIf { it > 0L }
             ?: app.grandvisor.tiled.AvcManifestBootstrap.advertisedCadenceUs(player.videoFormat?.frameRate)
         val offer = sessions[sheet.contentId] ?: return null
@@ -6122,6 +6126,21 @@ class AppState(
         if (requests.size != sheet.selected.size) return null
         return app.grandvisor.tiled.AvcHlsSegments.attestPickerGroup(candidates.map { requireNotNull(it.second.proof) },
             requests, network, handlerNs, target.programmeStartUs, target.durationUs, pickedCount(sheet), cadence)
+    }
+
+    private fun avcPickerMediaWindow(owner: FeedPlayer, player: Player, handlerNs: Long):
+        Pair<androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist,
+            app.grandvisor.tiled.F1HlsFeedCapture.PickerMediaWindow>? {
+        val speed = player.playbackParameters.speed
+        val position = player.currentPosition
+        if (avcHandoff.phase != null) {
+            if (detachedAvcProgramme != null) return null
+            return avcHandoff.pickerWindow(avcPlaybackEpoch, speed, avcCodecs.activeGeneration(), position,
+                handlerNs, DefaultNetworkEpoch.snapshot())
+        }
+        val programme = (player.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest)?.mediaPlaylist ?: return null
+        val target = PickerWarmSelectionPolicy.directWindow(programme, owner.windowStartMs(), position, speed) ?: return null
+        return programme to target
     }
 
     /**

@@ -367,6 +367,32 @@ class A401SwitchTimingTest(unittest.TestCase):
             bad["avcPickerGopBeforeApply"] = proof
             self.assertEqual(dict(status="INVALID"), avc_picker_gop(dict(row, switchTiming=bad)))
 
+    def test_picker_gop_limits_follow_full_layout_and_include_wire_header(self):
+        from scripts.a401_switch_timing import avc_picker_gop
+        candidates = [dict(channelId=i, height=540, startUs=0, bytes=4096,
+                           previouslyResident=False, observedAgoMs=10) for i in (1, 2)]
+        proof = dict(scope="INCOMING_COMPRESSED_GOPS", cadenceUs=40000, incomingCount=2,
+                     groups=1, maxFrames=2, peakBytes=10)
+
+        def status(row, **changes):
+            timing = dict(avcPickerCandidatesBeforeApply=candidates, avcPickerGopBeforeApply=dict(proof, **changes))
+            return avc_picker_gop(dict(row, switchTiming=timing))["status"]
+
+        for count, cap_mib in ((2, 8), (4, 8), (5, 10), (8, 16)):
+            ids = list(range(1, count + 1))
+            for row in (dict(targetFeeds=count, requestedChannelIds=ids),
+                        dict(requestedSources=[f"channel-{i}" for i in ids])):
+                with self.subTest(row=row):
+                    self.assertEqual("OBSERVED", status(row))
+                    self.assertEqual("OBSERVED", status(row, groups=256, maxFrames=100, peakBytes=cap_mib << 20))
+                    for invalid in (dict(groups=257), dict(maxFrames=1), dict(maxFrames=101),
+                                    dict(peakBytes=9), dict(peakBytes=(cap_mib << 20) + 1)):
+                        self.assertEqual("INVALID", status(row, **invalid))
+        for row in ({}, dict(targetFeeds=1), dict(targetFeeds=9), dict(targetFeeds=2.0),
+                    dict(targetFeeds=8, requestedChannelIds=[1, 2]),
+                    dict(requestedChannelIds=[1, 2], requestedSources=["channel-1", "channel-2", "channel-3"])):
+            self.assertEqual("INVALID", status(row))
+
     def test_manual_picker_gops_count_observations_and_keep_peaks_separate_from_motion(self):
         candidate = dict(channelId=21, height=540, startUs=0, bytes=None,
                          previouslyResident=True, observedAgoMs=0)
@@ -379,7 +405,7 @@ class A401SwitchTimingTest(unittest.TestCase):
             if receipt:
                 timing["avcPickerGopBeforeApply"] = receipt
             edit = dict(input=dict(source="TILE_HANDLER"), tapMonotonicNs=tap,
-                        requestedSources=["channel-21"], switchTiming=timing)
+                        requestedSources=["channel-10", "channel-21"], switchTiming=timing)
             entries.append("SELECTION_RESULT " + json.dumps(edit))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"picker.zip"

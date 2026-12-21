@@ -3,6 +3,9 @@ package app.grandvisor
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+import app.grandvisor.tiled.AvcHlsSegments
+import app.grandvisor.tiled.F1HlsFeedCapture
 
 /** Serialize an edit's arrival on Main with the media worker's IDR claim. */
 internal class AvcExpansionFence {
@@ -86,6 +89,10 @@ internal class AvcHandoffEvidence {
     private var surfaceEpoch = 0L
     private var surfaceSpeed = 0f
     private var surfaceCadenceUs = 0L
+    private class PickerSource(val generation: Long, val network: DefaultNetworkEpochReducer.Snapshot,
+                               val programme: HlsMediaPlaylist,
+                               val fence: AvcHlsSegments.PickerFence)
+    private var pickerSource: PickerSource? = null
     private var commentary: Commentary? = null
     private var programmeRemoval: List<AvcCamera>? = null
 
@@ -179,6 +186,28 @@ internal class AvcHandoffEvidence {
 
     fun verifiedCadenceUs(epoch: Long, speed: Float): Long =
         if (phase == Phase.SINGLE_ACTIVE && epoch == surfaceEpoch && speed == surfaceSpeed) surfaceCadenceUs else 0L
+
+    fun bindPickerFence(owner: Any, generation: Long, network: DefaultNetworkEpochReducer.Snapshot,
+                        programme: HlsMediaPlaylist, fence: AvcHlsSegments.PickerFence) {
+        if (token === owner && phase == Phase.SINGLE_ACTIVE && generation > 0 && network.known)
+            pickerSource = PickerSource(generation, network, programme, fence)
+    }
+
+    fun pickerWindow(epoch: Long, speed: Float, generation: Long?, positionMs: Long, handlerNs: Long,
+                     network: DefaultNetworkEpochReducer.Snapshot):
+        Pair<HlsMediaPlaylist, F1HlsFeedCapture.PickerMediaWindow>? {
+        val source = pickerSource ?: return null
+        if (generation != source.generation || network != source.network ||
+            verifiedCadenceUs(epoch, speed) <= 0L) return null
+        val unread = source.fence.snapshot() ?: return null
+        if (unread.publishedNs > handlerNs || unread.cameras.size != visible.size ||
+            unread.cameras.indices.any { unread.cameras[it] != visible[it].channel }) return null
+        if (unread.startUs < 0 || unread.durationUs <= 0 ||
+            unread.programmeStartUs - source.programme.startTimeUs != unread.startUs) return null
+        val startMs = unread.startUs / 1_000L + if (unread.startUs % 1_000L == 0L) 0L else 1L
+        if (startMs <= positionMs || source.fence.snapshot() !== unread) return null
+        return source.programme to F1HlsFeedCapture.PickerMediaWindow(startMs, unread.programmeStartUs, unread.durationUs)
+    }
 
     fun canChangeAtBoundary(next: List<AvcCamera>, epoch: Long, speed: Float): Boolean {
         if (phase != Phase.SINGLE_ACTIVE || epoch != surfaceEpoch || speed != surfaceSpeed ||
@@ -351,6 +380,7 @@ internal class AvcHandoffEvidence {
             installed = null
             surfaceRoot = null
             surfaceCadenceUs = 0L
+            pickerSource = null
             expansionCapacity = 0
             replacementReserved = false
             projected = false

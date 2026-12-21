@@ -31,6 +31,7 @@ internal class AvcHlsSegments(
     private val fragmentBudget: () -> Long = { 0L },
     private val optionalRead: Boolean = false,
     private val ownsProgrammeVideo: () -> Boolean = { false },
+    private val pickerFence: PickerFence? = null,
     private val active: () -> Boolean
 ) : AutoCloseable {
     private var byteBudget = byteBudget
@@ -45,6 +46,76 @@ internal class AvcHlsSegments(
 
     class Choice(val camera: Int, val playlist: HlsMediaPlaylist, val size: Pair<Int, Int>? = null,
                  val change: AvcRenditions.Change? = null, val switchTrace: A4SwitchTiming? = null)
+
+    /** Sole parent for which the producer has not sampled a camera edit yet.
+     * This says nothing about cached bytes, admission or decoder readiness. */
+    class Unread internal constructor(val startUs: Long, val programmeStartUs: Long,
+                                      val durationUs: Long, cameras: List<Int>) {
+        val cameras: List<Int> = java.util.Collections.unmodifiableList(cameras.toList())
+        @Volatile var publishedNs: Long = Long.MAX_VALUE
+            private set
+
+        internal fun markPublished() { publishedNs = System.nanoTime() }
+    }
+
+    /** One fence per playback attempt. The consumer reads only a volatile
+     * snapshot. A late worker cannot republish a sampled or retired parent. */
+    class PickerFence {
+        internal class Turn(val startUs: Long)
+        @Volatile private var window: Unread? = null
+        private var retired = false
+        private var pending: Turn? = null
+        private var sampled = false
+        private var expected: Long? = null
+
+        fun snapshot(): Unread? = window?.takeIf { it.publishedNs != Long.MAX_VALUE }
+
+        @Synchronized internal fun begin(startUs: Long): Turn? {
+            if (retired || pending != null || expected?.let { it != startUs } == true) {
+                retire()
+                return null
+            }
+            window = null
+            sampled = false
+            return Turn(startUs).also { pending = it }
+        }
+
+        private fun publish(value: Unread?) {
+            window = value
+            // Set the timestamp after volatile publication so an observation
+            // completed during Apply cannot count as pre-handler evidence.
+            value?.markPublished()
+        }
+
+        @Synchronized internal fun fetching(turn: Turn, value: Unread) {
+            if (pending === turn && !sampled && value.startUs == turn.startUs && window == null)
+                publish(value)
+        }
+
+        @Synchronized internal fun sampled(turn: Turn) {
+            if (pending !== turn) return
+            window = null
+            sampled = true
+        }
+
+        @Synchronized internal fun advance(turn: Turn, endUs: Long, next: Unread?) {
+            if (pending !== turn || !sampled) return
+            if (endUs <= turn.startUs || next != null && next.startUs != endUs) {
+                retire()
+                return
+            }
+            pending = null
+            expected = endUs
+            publish(next)
+        }
+
+        @Synchronized internal fun retire() {
+            retired = true
+            pending = null
+            window = null
+        }
+    }
+
     private class MapKey(val owner: HlsMediaPlaylist, val camera: Int, val uri: Uri, val offset: Long, val length: Long, val network: Any?) {
         fun matches(other: MapKey) = owner === other.owner && camera == other.camera && uri == other.uri &&
             offset == other.offset && length == other.length && network == other.network
@@ -343,7 +414,17 @@ internal class AvcHlsSegments(
         check(held <= byteBudget)
     }
 
-    private fun prepareNext(start: Long, firstCamera: Int, select: (Long) -> List<Choice>,
+    private fun unread(selected: List<Choice>, window: AvcArchiveWindow.Result, start: Long, stop: Long): Unread? {
+        if (window.status != AvcArchiveWindow.Status.ALIGNED || window.startUs != start ||
+            window.endUs > stop || closed || !active()) return null
+        val origin = selected.first().playlist.startTimeUs
+        if (origin <= 0 || selected.any { it.playlist.startTimeUs != origin }) return null
+        val cameras = selected.map { it.camera }
+        if (cameras.distinct().size != cameras.size) return null
+        return Unread(start, origin + start, window.endUs - start, cameras)
+    }
+
+    private fun prepareNext(start: Long, stopUs: Long, firstCamera: Int, select: (Long) -> List<Choice>,
                             transition: ((Long, List<Choice>) -> List<Choice>?)?) {
         val pending = next ?: return
         val windowBudget = byteBudget
@@ -352,12 +433,24 @@ internal class AvcHlsSegments(
         // until the old sources are released. Never schedule a fourth.
         val allowOptional = held <= windowBudget
         val known = maps.toMap()
+        val fence = pickerFence?.takeIf { transition != null }
+        val turn = fence?.begin(start)
         pending.schedule(start) {
             check(active() && !closed)
             val selected = select(start).toList()
             val forecast = AvcArchiveWindow.locate(selected.map { it.playlist }, start)
             require(forecast.status == AvcArchiveWindow.Status.ALIGNED && forecast.startUs == start)
-            val bodies = fetch(selected, forecast.lanes, allowance, known = known)
+            val observable = turn != null && allowOptional && !preparing.get() && selected.first().camera == firstCamera
+            if (observable && fence != null && turn != null) {
+                unread(selected, forecast, start, stopUs)?.let { fence.fetching(turn, it) }
+            }
+            val bodies = try {
+                fetch(selected, forecast.lanes, allowance, known = known)
+            } finally {
+                // An edit may still reach this parent while the incumbent
+                // reads. Withdraw it before invoking the actual transition.
+                if (fence != null && turn != null) fence.sampled(turn)
+            }
             try {
                 // Keep a first-lane removal separate from an optional
                 // replacement or quality edit at the same boundary.
@@ -377,6 +470,15 @@ internal class AvcHlsSegments(
                         prepareExpansion(selected, proposal ?: selected, start, forecast.endUs,
                             windowBudget - retainedBytes, changes)
                     }
+                }
+                if (fence != null && turn != null) {
+                    // A pending optional swap has no committed next lane set.
+                    // Resume observation when the consumer schedules it.
+                    val end = forecast.endUs
+                    val successor = if (observable && expansion == null && end < stopUs && !preparing.get())
+                        unread(selected, AvcArchiveWindow.locate(selected.map { it.playlist }, end), end, stopUs)
+                    else null
+                    fence.advance(turn, end, successor)
                 }
                 Prepared(selected, bodies, expansion)
             } catch (failure: Throwable) {
@@ -931,8 +1033,8 @@ internal class AvcHlsSegments(
                 if (window.endUs < stopUs) {
                     val firstCamera = selected.first().camera
                     if (timing != null && cursor == positionUs)
-                        postponed = { prepareNext(window.endUs, firstCamera, select, transition) }
-                    else prepareNext(window.endUs, firstCamera, select, transition)
+                        postponed = { prepareNext(window.endUs, stopUs, firstCamera, select, transition) }
+                    else prepareNext(window.endUs, stopUs, firstCamera, select, transition)
                 }
                 do {
                     check(active() && !closed)
@@ -971,6 +1073,7 @@ internal class AvcHlsSegments(
     override fun close() {
         if (closed) return
         closed = true
+        pickerFence?.retire()
         next?.close()
         executor?.shutdownNow()
         optional?.shutdown()

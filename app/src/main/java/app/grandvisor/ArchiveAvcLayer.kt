@@ -610,6 +610,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
             val outputWidth = width
             val outputHeight = height
             val end = first.durationUs
+            val pickerFence = AvcHlsSegments.PickerFence()
             coroutineScope {
                 val language = app.settings.commentary
                 val offers = AtomicReference<Map<Int, android.net.Uri>>(emptyMap())
@@ -656,6 +657,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                     app.avcHandoff.bind(token, cameras, epoch, speed, cadence,
                                         expansionBudget?.maxCameras ?: cameras.size,
                                         canReplace = expansionBudget?.canReplace == true)
+                                    app.avcHandoff.bindPickerFence(token, codecGeneration, network, first, pickerFence)
                                     if (programme.hasAttachedAvcCommentary)
                                         app.avcHandoff.bindCommentary(token, this@Attempt, cameras) {
                                             job.isActive && authorized() && expansion == null &&
@@ -696,7 +698,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         }
                         AvcHlsSegments(reader, allowance, ahead = true, timing = timing, switchTiming = switchTiming,
                             finiteReuse = finiteReuse, networkScope = networkScope, fragmentBudget = ::fragmentBudget,
-                            ownsProgrammeVideo = { installed }, active = active).use { media ->
+                            ownsProgrammeVideo = { installed }, pickerFence = pickerFence, active = active).use { media ->
                             lateinit var lanes: List<AvcRenditions>
                             lateinit var limits: List<AvcRenditions.Size>
                             lateinit var reserved: AvcPlaybackAdmission.ExpansionBudget

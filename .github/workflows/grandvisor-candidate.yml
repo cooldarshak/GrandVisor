@@ -72,7 +72,7 @@ jobs:
             --tests '*AvcFragmentTimingTest' --tests '*AvcManifestBootstrapTest' --tests '*AvcArchiveSamplesTest' \
             --tests '*DeferredFeedPlayerTest' --tests '*HudCombinedPanelTest' --tests '*OverlayTowerSamplerTest' \
             --tests '*RibbonGeometryTest' --tests '*SceneReleaseStepsTest' \
-            --tests '*AvcPickerProofTest' --tests '*AvcSceneSinkTest' \
+            --tests '*AvcPickerProofTest' --tests '*AvcPickerFenceTest' --tests '*AvcSceneSinkTest' \
             --tests '*PickerFragmentTransferTest' --tests '*ArchiveDistantPressureTest' --tests '*PipHintTest' \
             --tests '*ViewerFeedbackFenceTest' --tests '*TowerRegionVisualKeysTest' --tests '*ViewerPainterProjectionTest' \
             --tests '*OverlayPerformanceProbeTest' --tests '*HevcFeedProfileProbeTest' --tests '*SceneGraphicsOwnersTest' \
@@ -123,6 +123,8 @@ jobs:
               "retiringOneRowTwiceCannotAliasAnotherRowsPlanes",
               "layoutChangesReuseDirectSlotsInPainterOrderWithOriginalClipping",
               "projectionBorrowsMatchingRowAndClearsSubsetReferencesEvenOnFailure",
+              "warmWindowMustBelongToTheCurrentAvcDecoderAndPrecedeApply",
+              "onlyOneUnsampledParentIsVisibleAcrossLookaheadTurns",
               "timingAccessWaitsForReplacementCredentialsWithoutReplacingTheSession",
               "oldArchiveAbsenceEndsRecoveryWithoutClearingIndependentSpeedOwner",
               "jvmRowReuseStopsAtFirstAppearanceLapTyreAndBackwardSeek",

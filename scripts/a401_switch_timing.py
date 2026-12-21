@@ -1004,12 +1004,30 @@ def avc_picker_gop(row):
         return None
     receipt = timing["avcPickerGopBeforeApply"]
     candidates = (avc_picker_candidate(row) or {}).get("candidates")
+    # Benchmark rows declare targetFeeds and manual traces carry requestedSources.
+    # The staging cap follows the complete layout, including retained cameras.
+    target = row.get("targetFeeds")
+    for key in ("requestedChannelIds", "requestedSources"):
+        if key not in row:
+            continue
+        requested = row[key]
+        if not isinstance(requested, list):
+            return dict(status="INVALID")
+        if target is None and "targetFeeds" not in row:
+            target = len(requested)
+        if len(requested) != target:
+            return dict(status="INVALID")
+    # Mirror AvcHlsSegments.attestPickerGroup and AvcArchiveSamples.inputBytes.
+    # Each group includes an eight-byte header and a nonempty wire payload per input.
     if (not candidates or not isinstance(receipt, dict)
+            or type(target) is not int or not 2 <= target <= 8 or len(candidates) > target
             or receipt.get("scope") != "INCOMING_COMPRESSED_GOPS"
             or type(receipt.get("cadenceUs")) is not int or receipt["cadenceUs"] not in (20000, 40000)
             or type(receipt.get("incomingCount")) is not int or receipt["incomingCount"] != len(candidates)
-            or any(type(receipt.get(k)) is not int or not 0 < receipt[k] < 2**bits
-                   for k, bits in (("groups", 31), ("maxFrames", 31), ("peakBytes", 63)))):
+            or type(receipt.get("groups")) is not int or not 1 <= receipt["groups"] <= 256
+            or type(receipt.get("maxFrames")) is not int or not 2 <= receipt["maxFrames"] <= 100
+            or type(receipt.get("peakBytes")) is not int
+            or not 8 + len(candidates) <= receipt["peakBytes"] <= max(4, target) * 2 * 1024 * 1024):
         return dict(status="INVALID")
     return dict(status="OBSERVED", scope=receipt["scope"], cadenceUs=receipt["cadenceUs"],
                 incomingCount=len(candidates), groups=receipt["groups"],
