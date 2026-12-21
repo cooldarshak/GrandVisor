@@ -297,15 +297,17 @@ internal class HevcArchiveVodSession(
         if(headroom.lowRam||headroom.lowMemory||NativeStitchingDeviceBudget.observePressure(headroom))return 0L
         val budget = finiteReuse.sourceBudget(
             headroom.available-headroom.threshold,headroom.jvmHeadroom,observedHeat in 0..3, sourceInputs.size >= 5)
-        if (app.grandvisor.DiagnosticLogs.recording && lastReportedBudget != budget) {
-            lastReportedBudget = budget
-            android.util.Log.i("GrandVisorSingleDecoder","CAMERA_CACHE_TIER bytes=$budget feeds=${sourceInputs.size} " +
-                "heapFree=${headroom.jvmHeadroom} availableAboveThreshold=${headroom.available-headroom.threshold} " +
-                "retained=${finiteReuse.retainedBytes()} heat=$observedHeat recentCapacityMiss=${finiteReuse.recentlyFull()}")
+        if (pickerSourceBudget != budget) {
+            pickerSourceBudget = budget
+            if (app.grandvisor.DiagnosticLogs.recording)
+                android.util.Log.i("GrandVisorSingleDecoder","CAMERA_CACHE_TIER bytes=$budget feeds=${sourceInputs.size} " +
+                    "heapFree=${headroom.jvmHeadroom} availableAboveThreshold=${headroom.available-headroom.threshold} " +
+                    "retained=${finiteReuse.retainedBytes()} heat=$observedHeat recentCapacityMiss=${finiteReuse.recentlyFull()}")
         }
         return budget
     }
-    @Volatile private var lastReportedBudget = -1L
+    @Volatile internal var pickerSourceBudget = -1L
+        private set
     private val compatibleMaps = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val cacheLock = Any()
     private val preparedHandoff = ArchivePreparedHandoff(android.os.SystemClock::elapsedRealtime)
@@ -1006,26 +1008,30 @@ internal class HevcArchiveVodSession(
         return reuse.hasFragments(keys, budget, fragmentNetworkScope())
     }
 
-    // Diagnostic snapshot only. Use the last admitted budget to avoid a
-    // system-memory query or an allocation on the Apply thread.
+    // Use the last admitted budget to avoid a system-memory query on Apply.
     internal fun residentPickerIncumbents(window: F1HlsFeedCapture.PickerMediaWindow,
-                                          retainedHeights: Map<String, Int>, network: Any, handlerNs: Long): Boolean {
-        val reuse = finiteReuse ?: return false
-        val budget = lastReportedBudget
-        if (closed || budget <= 0 || retainedHeights.isEmpty() || fragmentNetworkScope() != network) return false
-        val clock = sourceInputs.singleOrNull { it.label == clockLabel }?.playlist ?: return false
-        if (!clock.hasProgramDateTime || window.programmeStartUs < clock.startTimeUs) return false
+                                          retainedHeights: Map<String, Int>, network: Any, handlerNs: Long): Boolean =
+        residentPickerIncumbentInputs(window, retainedHeights, network, handlerNs) != null
+
+    internal fun residentPickerIncumbentInputs(window: F1HlsFeedCapture.PickerMediaWindow,
+                                                retainedHeights: Map<String, Int>, network: Any, handlerNs: Long):
+        Map<FiniteArchiveMetadataReuse.FragmentKey, Int>? {
+        val reuse = finiteReuse ?: return null
+        val budget = pickerSourceBudget
+        if (closed || budget <= 0 || retainedHeights.isEmpty() || fragmentNetworkScope() != network) return null
+        val clock = sourceInputs.singleOrNull { it.label == clockLabel }?.playlist ?: return null
+        if (!clock.hasProgramDateTime || window.programmeStartUs < clock.startTimeUs) return null
         val startUs = window.programmeStartUs - clock.startTimeUs
         val number = segmentAt(startUs)
-        val group = groups.getOrNull(number) ?: return false
-        if (group.partIndex != null || group.startUs != startUs || group.durationUs != window.durationUs) return false
-        val keys = cameraKeys(number) ?: return false
+        val group = groups.getOrNull(number) ?: return null
+        if (group.partIndex != null || group.startUs != startUs || group.durationUs != window.durationUs) return null
+        val keys = cameraKeys(number) ?: return null
         val retainedKeys = retainedHeights.map { (label, height) ->
             val lane = sourceLabels.indexOf(label)
-            if (lane < 0 || sourceInputs[lane].format?.height != height) return false
+            if (lane < 0 || sourceInputs[lane].format?.height != height) return null
             keys[lane]
         }
-        return reuse.hadFragments(retainedKeys, budget, network, handlerNs)
+        return reuse.residentCameraInputs(retainedKeys, budget, network, handlerNs)
     }
 
     private fun cameraKeys(number:Int):List<FiniteArchiveMetadataReuse.FragmentKey>? {
@@ -1543,7 +1549,8 @@ internal class HevcArchiveVodSession(
     internal fun preparedPickerSplice(next: HevcArchiveVodSession, number: Int,
                                       positionMs: Long, speed: Float): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
         if (positionMs < 0 || speed != 1f || rendererReadUs < 0 || !adaptiveVideoEligible ||
-            sourceLabels.size != 1 || next.sourceLabels.size != 2 || next.sourceLabels.first() != sourceLabels.single()) return null
+            sourceLabels.size != 1 || next.sourceLabels.size !in 2..(reservedAtlasSlots ?: 2) ||
+            next.sourceLabels.first() != sourceLabels.single() || next.reservedAtlasSlots != reservedAtlasSlots) return null
         val group = groups.getOrNull(number) ?: return null
         val spec = nextSplice(next, positionMs, setOf(0), speed, minimumGroup = number) ?: return null
         if (spec.group != number || !ArchiveCameraChange.canArmAt(spec, positionMs, speed) ||

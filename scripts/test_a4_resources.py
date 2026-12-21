@@ -1,5 +1,5 @@
 import unittest
-from a4_resources import audit, compare
+from a4_resources import AVC_CPU_STAGES, audit, avc_app_cpu, compare
 
 
 def fixture():
@@ -23,6 +23,20 @@ def fixture():
 
 
 class Resources(unittest.TestCase):
+    def test_avc_texture_transfer_reports_only_window_deltas(self):
+        window = dict(frameSource="AVC_MOVING_TEXTURE", mediaOwnerId=9, avcProgrammeOwnerId=9)
+        first = dict(scope="APP_THREAD_CPU", available=True,
+                     **{stage: dict(cpuNs=1, calls=1) for stage in AVC_CPU_STAGES})
+        second = dict(first)
+        self.assertNotIn("textureTransfer", avc_app_cpu([dict(avcAppCpu=first), dict(avcAppCpu=second)], window))
+        first["textureTransfer"] = dict(bytes=100, uploads=2, reuses=1)
+        second["textureTransfer"] = dict(bytes=300, uploads=3, reuses=6)
+        samples = [dict(avcAppCpu=first), dict(avcAppCpu=second)]
+        self.assertEqual(dict(bytes=200, uploads=1, reuses=5), avc_app_cpu(samples, window)["textureTransfer"])
+        second["textureTransfer"]["uploads"] = 2
+        with self.assertRaisesRegex(ValueError, "changed without an upload"):
+            avc_app_cpu(samples, window)
+
     def test_resource_samples_reject_unobserved_or_replaced_default_network(self):
         report = fixture()
         self.assertEqual("UNVERIFIED_LEGACY", audit(report)["networkEpochEvidence"])

@@ -203,7 +203,7 @@ private fun ReceiverTower(state: CastTimingReceiver, scale: Float, onDriver: (St
                 val backend=vector?.tower
                 val legacy=OverlayRendererMode.fromPreference(receiverRendererPreference(LocalContext.current))
                 val content:@Composable ()->Unit={
-                    TimingTowerContents(timing, visibleTable.rows, f.header, visibleTable.tyres, visibleTable.speeds,
+                    TimingTowerContents(timing.drivers,timing.isRace, visibleTable.rows, f.header, visibleTable.tyres, visibleTable.speeds,
                         f.onTop, f.speedUnit, f.tvLayout, rendererMode=backend?.rendererMode()?:legacy,
                         preparedText=prepared?.text.orEmpty(),rowOffscreen=vector?.rowOffscreen?:true) { onDriver(it, if(f.explicitMapPolicy)CastDriverSelectionPolicy.TOWER else CastDriverSelectionPolicy.LEGACY) }
                 }

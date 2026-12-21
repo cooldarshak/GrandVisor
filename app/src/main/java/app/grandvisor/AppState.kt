@@ -3769,6 +3769,9 @@ class AppState(
         val upcoming: app.grandvisor.tiled.F1HlsFeedCapture.PickerMediaWindow?)
     private var pickerMetadataWarm:PickerMetadataWarm?=null
     private var promotedPickerWarm:PickerMetadataWarm?=null
+    private data class PickerArchiveTarget(val warmEpoch: Long, val channels: List<Channel>,
+                                           val programmeStartUs: Long, val durationUs: Long)
+    private var pickerArchiveTarget: PickerArchiveTarget? = null
     private var pickerArchiveJob: Job? = null
     private var pickerPreparedArchive: PickerPreparedArchive? = null
     private val promotedPickerEpoch=java.util.concurrent.atomic.AtomicLong(-1L)
@@ -3782,6 +3785,7 @@ class AppState(
 
     private class PickerPreparedArchive(
         val contentId: Long,
+        val channels: List<Channel>,
         val streams: List<PlayInfo>,
         private val heights: Map<String, Int>,
         private val slots: Int?,
@@ -5211,6 +5215,14 @@ class AppState(
         )
     }
 
+    private fun cancelPickerArchivePreparation() {
+        pickerArchiveTarget = null
+        pickerArchiveJob?.cancel()
+        pickerArchiveJob = null
+        pickerPreparedArchive?.close()
+        pickerPreparedArchive = null
+    }
+
     private fun cancelPickerWarmup(keepPromoted:Boolean=false) {
         focusWarmJob?.cancel()
         focusWarmJob = null
@@ -5223,10 +5235,7 @@ class AppState(
         pickerWarmupJob?.cancel()
         pickerWarmupJob = null
         pickerWarmupCandidate = null
-        pickerArchiveJob?.cancel()
-        pickerArchiveJob = null
-        pickerPreparedArchive?.close()
-        pickerPreparedArchive = null
+        cancelPickerArchivePreparation()
         directPickerPreload?.let { candidate ->
             directPickerPreload = null
             runCatching { candidate.close() }.onFailure {
@@ -5609,6 +5618,8 @@ class AppState(
         val candidate = pending ?: sheet.selected.lastOrNull()
         val count = pickedCount(sheet) + if (pending == null) 0 else 1
         if (pending == null && picker === sheet) {
+            if (pickerArchiveTarget?.let { it.channels != sheet.selected.toList() || sheet.removing.isNotEmpty() } == true)
+                cancelPickerArchivePreparation()
             if (candidate != null) prioritizeCameraEdit(sheet.contentId, sheet.selected)
         }
         if (PlanRProduction.current?.profile == PlanRProductionProfile.DIRECT_SOURCE_PRELOAD) {
@@ -5880,6 +5891,9 @@ class AppState(
                                                 currentOffer() && request.first in sheet.selected && candidate in sheet.selected
                                             }
                                             result("ADDITIONAL channelId=${request.first.channelId} stored=$used advanced=$advanced windowMs=${window.positionMs}")
+                                            if (used && !direct) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                                                pickerMetadataWarm?.takeIf { it.epoch == epoch }?.let { stagePickerArchive(sheet, it) }
+                                            }
                                         } catch (cancel: kotlinx.coroutines.CancellationException) {
                                             throw cancel
                                         } catch (error: Exception) {
@@ -5918,11 +5932,13 @@ class AppState(
         job.start()
     }
 
-    /** One exact local camera addition may finish its native input preparation
-     * while the picker remains open. The running player still owns every frame. */
+    /** An exact addition to the installed programme may compose one read-only
+     * parent while the picker remains open. The running player owns every frame. */
     private fun stagePickerArchive(sheet: FeedPicker, warm: PickerMetadataWarm) {
-        if (picker !== sheet || sheet.selected.singleOrNull() != warm.channel || sheet.removing.isNotEmpty() ||
-            pickerArchiveJob?.isActive == true || !PlanRProduction.reuse || PlanRProduction.current != null ||
+        val channels = sheet.selected.toList()
+        if (picker !== sheet || warm.channel !in channels || sheet.removing.isNotEmpty() ||
+            channels.size > roomForFeeds ||
+            !PlanRProduction.reuse || PlanRProduction.current != null ||
             archiveCompositionStarting || cameraPublication != null || isTclG09() ||
             settings.compactClearAtlasTrial || !settings.nativeRustStitching) return
         val tile = tiles.singleOrNull()?.takeIf { it.contentId == warm.contentId && it.audible } ?: return
@@ -5934,25 +5950,30 @@ class AppState(
         if (!isInstalledClearSceneOwner(owner, binding.atlas)) return
         val outputEpoch = owner.preparedArchiveOutputEpoch() ?: return
         val window = warm.upcoming ?: return
+        val target = PickerArchiveTarget(warm.epoch, channels, window.programmeStartUs, window.durationUs)
+        if (pickerArchiveTarget == target) return
         val group = graph.segmentAt(window.positionMs * 1_000L)
         val offer = sessions[warm.contentId] ?: return
-        val incoming = runCatching { offer.channelStream(warm.channel, warm.contentId) }.getOrNull() ?: return
         val main = tile.feed.sourceStream
         if (runCatching { offer.channelStream(tile.channel, warm.contentId) }.getOrNull() != main) return
-        val streams = listOf(main, incoming)
+        val incoming = channels.map { channel ->
+            runCatching { offer.channelStream(channel, warm.contentId) }.getOrNull() ?: return
+        }
+        val streams = listOf(main) + incoming
         val labels = streams.map { it.profileLabel }
-        if (labels != listOf(graph.sourceLabels.singleOrNull(), warm.label) || main.profileGroup != incoming.profileGroup ||
-            main.profileLabel == incoming.profileLabel ||
+        if (graph.sourceLabels.singleOrNull() != main.profileLabel || labels.distinct().size != labels.size ||
+            incoming[channels.indexOf(warm.channel)].let { it.profileLabel != warm.label || it.url != warm.uri } ||
+            streams.any { it.profileGroup != main.profileGroup } ||
             streams.any { it.licenseUrl != null || ManifestProtocol.fromUrl(it.url) != ManifestProtocol.HLS ||
-                Uri.parse(it.url).scheme != "https" } || incoming.url != warm.uri) return
+                Uri.parse(it.url).scheme != "https" }) return
         val programme = main.profileLabel
         val slots = graph.reservedAtlasSlots
         val reservedHeight = if (slots != null) graph.selectedHeight ?: return else null
         val qualities = labels.map(settings::videoQualityForFeed)
         val desired = labels.zip(qualities.map { it.targetHeight }).toMap()
         val overrides = labels.filter(settings::hasQualityOverride)
-        if (slots == null && (overrides.size != labels.size || desired.values.any { it <= 0 }) ||
-            slots != null && (slots < 2 || desired.values.any { it != 0 && it != reservedHeight })) return
+        if (slots == null && (channels.size != 1 || overrides.size != labels.size || desired.values.any { it <= 0 }) ||
+            slots != null && (streams.size > slots || desired.values.any { it != 0 && it != reservedHeight })) return
         // Auto is exact here only with a running reserved atlas. Its ordinary
         // Apply path also uses the installed rendition for every new lane.
         val preferred = reservedHeight
@@ -5963,7 +5984,8 @@ class AppState(
         val plan = ArchiveCompositionSourcePolicy.select(streams, localReplay = true)
         if (!plan.mayContainClearArchive ||
             plan.feeds.map { it.label to it.manifestUrl } != streams.map { it.profileLabel to it.url }) return
-        val requests = mapOf(warm.label to (warm.uri to warm.height))
+        val requests = incoming.associate { it.profileLabel to (it.url to heights.getValue(it.profileLabel)) }
+        val retained = mapOf(programme to heights.getValue(programme))
         val sourceScope = PlanRMediaTransport.metadataCacheScope() ?: return
         val principal = api
         val token = principal.ascendon ?: return
@@ -5972,6 +5994,19 @@ class AppState(
         val playbackEpoch = ordinaryArchiveEpoch
         val clockEpoch = hudClockEpoch
         val programmeBufferMs = 12_000L
+        fun residentInputs(): Map<app.grandvisor.tiled.FiniteArchiveMetadataReuse.FragmentKey, Int>? {
+            val now = System.nanoTime()
+            val checked = warm.receipt.pickerInputsBefore(sourceScope, now, window.programmeStartUs, window.durationUs, requests)
+                ?: return null
+            val incumbent = graph.residentPickerIncumbentInputs(window, retained, sourceScope, now) ?: return null
+            val inputs = incumbent + checked
+            return inputs.takeIf { it.size == streams.size && it.values.sumOf(Int::toLong) <= graph.pickerSourceBudget }
+        }
+        val inputs = residentInputs() ?: return
+        val sourceBytes = inputs.values.sumOf(Int::toLong)
+        val outputReserve = maxOf(sourceBytes, PickerWarmSelectionPolicy.videoLimit(preferred).toLong() * (slots ?: streams.size))
+        val charge = app.grandvisor.tiled.SpeculativeMemoryAdmission.charge(sourceBytes, outputReserve) ?: return
+        fun requested() = picker === sheet && sheet.selected.toList() == channels && sheet.removing.isEmpty()
         fun authorized(): Boolean {
             val player = owner.playerOrNull ?: return false
             return android.os.SystemClock.elapsedRealtime() < deadline &&
@@ -5992,20 +6027,20 @@ class AppState(
                 playbackThermalStatus in 0..2 && thermal < 4 && settings.commentary == commentary &&
                 labels.map(settings::videoQualityForFeed) == qualities &&
                 labels.filter(settings::hasQualityOverride) == overrides &&
-                warm.receipt.readyBefore(sourceScope, System.nanoTime(), window.programmeStartUs, window.durationUs, requests)
+                residentInputs() == inputs
         }
-        if (!authorized() || !graph.residentPickerIncumbents(window, mapOf(programme to heights.getValue(programme)),
-                sourceScope, System.nanoTime())) return
+        if (!authorized()) return
         val access = PickerArchiveAccess(MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent,
-            mapOf("ascendontoken" to token, "entitlementtoken" to entitlement)), OriginRecoveryPriority.PREPARATION))
+            mapOf("ascendontoken" to token, "entitlementtoken" to entitlement)), OriginRecoveryPriority.PREPARATION), inputs)
         val capture = F1ArchiveFeedCapture(userAgent, token, entitlement, dataSourceFactory = access,
             finiteMetadataReuse = finiteArchiveMetadataReuse)
+        cancelPickerArchivePreparation()
+        pickerArchiveTarget = target
         pickerArchiveJob = scope.launch {
             var session: HevcArchiveVodSession? = null
             var reservation: AutoCloseable? = null
             var offerToApply: PickerPreparedArchive? = null
             try {
-                val charge = 3L * PickerWarmSelectionPolicy.videoLimit(heights.values.max())
                 val memory = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val headroom = app.grandvisor.tiled.NativeStitchingDeviceBudget.sample(context) ?: return@withContext null
                     if (headroom.lowRam || headroom.lowMemory) null
@@ -6024,7 +6059,7 @@ class AppState(
                         initialThermalStatus = archiveWorkThermalStatus, programmeReserveMs = programmeBufferMs,
                         incumbentLabels = setOf(programme), startupClock = {
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-                                if (!authorized() || picker !== sheet || sheet.selected.singleOrNull() != warm.channel)
+                                if (!authorized() || !requested())
                                     throw kotlinx.coroutines.CancellationException("Picker archive preparation superseded")
                                 ArchiveStartupClock(window.positionMs, 1f, advancing = false,
                                     programmeBufferMs = programmeBufferMs, incumbentLabels = setOf(programme))
@@ -6032,23 +6067,24 @@ class AppState(
                         })
                     val next = requireNotNull(session)
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        if (next.sourceLabels != labels || next.actualSourceDimensions.mapValues { it.value.second } != heights ||
+                        if (!access.complete() || next.sourceLabels != labels ||
+                            next.actualSourceDimensions.mapValues { it.value.second } != heights ||
                             graph.adaptiveTimelineBlock(next, programme) != null ||
                             !next.retainPreparedPickerGroup(group, window.positionMs)) null
                         else next
                     }
                 } ?: return@launch
-                if (!authorized() || picker !== sheet || sheet.selected.singleOrNull() != warm.channel ||
-                    sheet.removing.isNotEmpty() || !owner.canRetainArchiveDecoder(prepared, programme, adaptiveSplice = true))
+                if (!authorized() || !requested() || !owner.canRetainArchiveDecoder(prepared, programme, adaptiveSplice = true))
                     return@launch
-                val candidate = PickerPreparedArchive(warm.contentId, streams, heights, slots, group, owner, graph,
+                val candidate = PickerPreparedArchive(warm.contentId, channels, streams, heights, slots, group, owner, graph,
                     access, requireNotNull(reservation), ::authorized, prepared)
                 offerToApply = candidate
                 session = null
                 reservation = null
                 pickerPreparedArchive = candidate
                 if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
-                    "PICKER_ARCHIVE_PREPARATION epoch=${warm.epoch} state=STAGED group=$group")
+                    "PICKER_ARCHIVE_PREPARATION epoch=${warm.epoch} state=STAGED group=$group " +
+                        "feeds=${labels.size} sourceBytes=$sourceBytes reserveBytes=$charge")
                 kotlinx.coroutines.delay((deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(1L))
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -6526,7 +6562,7 @@ class AppState(
         val promoted = directCandidate==null && promotePickerMetadata(sheet)
         val preparedArchive = pickerPreparedArchive?.takeIf {
             promoted && !fromStart && it.contentId == sheet.contentId && sheet.removing.isEmpty() &&
-                sheet.selected.size == 1 && it.admissibleAtApply()
+                sheet.selected.toList() == it.channels && it.admissibleAtApply()
         }
         if (preparedArchive != null) {
             pickerPreparedArchive = null

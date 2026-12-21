@@ -378,7 +378,7 @@ class RemoteFocusTest {
         rule.setContent{
             AppTheme{
                 Box(Modifier.width(379.dp).height(180.dp)){
-                    TimingTowerContents(timing,rows,header,emptyMap(),emptyMap(),null,Settings.KMH,true,
+                    TimingTowerContents(timing.drivers,timing.isRace,rows,header,emptyMap(),emptyMap(),null,Settings.KMH,true,
                         onDriver={selected.add(it)})
                 }
             }

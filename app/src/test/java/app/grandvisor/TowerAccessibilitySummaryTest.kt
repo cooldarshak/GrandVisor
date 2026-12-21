@@ -136,7 +136,7 @@ class TowerAccessibilitySummaryTest {
         rule.setContent {
             Box(androidx.compose.ui.Modifier.size(420.dp, 220.dp)) {
                 TimingTowerContents(
-                    timing = session, rows = listOf("44" to state),
+                    drivers = session.drivers, isRace = session.isRace, rows = listOf("44" to state),
                     header = TowerSessionHeaderData("QUALIFYING", "TRACK CLEAR", androidx.compose.ui.graphics.Color.Green, "Q1 1:22", emptyList()),
                     tyres = mapOf("44" to Tyre("SOFT", 6)), speeds = mapOf("44" to (200 to 8)),
                     onTop = "44", speedUnit = Settings.KMH, tvLayout = false,

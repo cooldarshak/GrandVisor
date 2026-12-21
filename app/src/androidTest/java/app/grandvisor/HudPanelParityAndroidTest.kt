@@ -122,7 +122,7 @@ class HudPanelParityAndroidTest {
                                             Box(modifier){
                                                 val sample=remember(renderTime){OverlayTowerSampler(timing).sample(renderTime)}
                                                 val backend=if(f.host==Host.RAW||f.host==Host.COMBINED_RAW)OverlayRendererMode.GLES else OverlayRendererMode.COMPOSE
-                                                TimingTowerContents(timing,sample.rows,sample.header,sample.tyres,sample.speeds,
+                                                TimingTowerContents(timing.drivers,timing.isRace,sample.rows,sample.header,sample.tyres,sample.speeds,
                                                     "1","km/h",false,normalizedSectors=sample.normalizedSectors,
                                                     rendererMode=backend,sampleMediaTimeMs=renderTime,proofScrollIdle={towerIdle.set(it)}){selected.set(it)}
                                             }

@@ -36,4 +36,16 @@ class AvcCpuCountersTest {
         val disabled: AvcCpuCounters? = null
         assertEquals(100L, disabled.measureCpu(AvcCpuCounters.SWAP) { ++now })
     }
+
+    @Test fun phaseTextureReuseDoesNotCountAsAnotherUpload() {
+        val cpu = AvcCpuCounters { 0L }
+        cpu.recordTextures(345_600, 1, 0)
+        val first = cpu.snapshot()
+        cpu.recordTextures(0, 0, 2)
+        val later = cpu.snapshot()
+        assertEquals(345_600L, later.textureBytes)
+        assertEquals(1L, later.textureUploads)
+        assertEquals(2L, later.textureReuses)
+        assertEquals(0L, first.textureReuses)
+    }
 }

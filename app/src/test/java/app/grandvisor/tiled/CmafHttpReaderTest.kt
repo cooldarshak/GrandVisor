@@ -54,7 +54,7 @@ class CmafHttpReaderTest {
     @Test fun preparedPickerDoesNotOpenTheOriginUntilTheForegroundTakesOwnership() {
         val bytes = byteArrayOf(1, 2, 3, 4)
         var opens = 0
-        val access = PickerArchiveAccess {
+        val access = PickerArchiveAccess(DataSource.Factory {
             val source = BytesSource(bytes, bytes.size.toLong())
             object : DataSource by source {
                 override fun open(dataSpec: DataSpec): Long {
@@ -62,7 +62,7 @@ class CmafHttpReaderTest {
                     return source.open(dataSpec)
                 }
             }
-        }
+        })
         val reader = CmafHttpReader(access)
         assertThrows(java.io.IOException::class.java) { reader.read(uri, 32) }
         assertEquals(0, opens)

@@ -1174,7 +1174,7 @@ class OverlayProductionComparisonAndroidTest {
             Column(modifier) {
                 if (scope.tower && historyProof) {
                     historyTower?.let { (sampleTime,sample) ->
-                        TimingTowerContents(timing, sample.rows, sample.header, sample.tyres, sample.speeds,
+                        TimingTowerContents(timing.drivers,timing.isRace, sample.rows, sample.header, sample.tyres, sample.speeds,
                             "1", "km/h", true, normalizedSectors = sample.normalizedSectors,
                             rendererMode = towerMode, rowOffscreen = rowOffscreen, sampleMediaTimeMs=sampleTime) {}
                     }
@@ -1192,7 +1192,7 @@ class OverlayProductionComparisonAndroidTest {
                 }
                 val tyres = timing.drivers.keys.mapIndexed { index, number -> number to Tyre("SOFT", index + 1) }.toMap()
                 val speeds = timing.drivers.keys.mapIndexed { index, number -> number to (250 + index + tick % 3 to 6) }.toMap()
-                TimingTowerContents(timing, rows, towerSessionHeader(timing, tick * 200L), tyres, speeds,
+                TimingTowerContents(timing.drivers,timing.isRace, rows, towerSessionHeader(timing, tick * 200L), tyres, speeds,
                     "1", "km/h", true, rendererMode = towerMode, rowOffscreen = rowOffscreen) {}
                 }
             }

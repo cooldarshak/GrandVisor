@@ -11,11 +11,25 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** The preparation may borrow resident data. The same capture can open
  * authorized origin reads only after transfer to the normal foreground path. */
-internal class PickerArchiveAccess(private val origin: DataSource.Factory) : DataSource.Factory {
+internal class PickerArchiveAccess(
+    private val origin: DataSource.Factory,
+    previewInputs: Map<FiniteArchiveMetadataReuse.FragmentKey, Int> = emptyMap(),
+) : DataSource.Factory {
     private val accepted = AtomicBoolean(false)
+    private val remainingInputs = previewInputs.toMutableMap()
     val staging get() = !accepted.get()
 
-    fun activate() { check(accepted.compareAndSet(false, true)) }
+    @Synchronized fun activate() {
+        check(remainingInputs.isEmpty() && accepted.compareAndSet(false, true))
+    }
+
+    @Synchronized fun borrow(key: FiniteArchiveMetadataReuse.FragmentKey, bytes: Int): Boolean {
+        if (!staging || remainingInputs[key] != bytes) return false
+        remainingInputs.remove(key)
+        return true
+    }
+
+    @Synchronized fun complete(): Boolean = remainingInputs.isEmpty()
 
     fun prioritizeProgramme() = (origin as? MediaOriginRecovery.Factory)?.prioritizeProgramme()
 

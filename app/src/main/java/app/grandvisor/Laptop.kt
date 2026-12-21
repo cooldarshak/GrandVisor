@@ -296,7 +296,7 @@ private fun TimingTowerMounted(app:AppState,timing:SessionTiming,admissionReason
     val sessionOwner = timingOverlayKey(app.timingOverlayOwner, timing, timing.radioBase,
         timing.live, timing.startUtcMs)
     var sample by remember(app, sessionOwner) { mutableStateOf<TowerSample?>(null, androidx.compose.runtime.referentialEqualityPolicy()) }
-    var sampleMediaTime by remember(app, sessionOwner) { mutableStateOf<Long?>(null) }
+    val mediaDrawClock = remember(app, sessionOwner) { TowerRowDrawClock(null) }
     // Retain old rows locally while sampling, but never certify them as the
     // new seek epoch in a baked Cast frame. Even visually equal rows must
     // acknowledge the current generation and timing source.
@@ -379,9 +379,9 @@ private fun TimingTowerMounted(app:AppState,timing:SessionTiming,admissionReason
             if (app.hudClockEpoch==sampleEpoch && (sharedHudClock==null || sharedHudClock.epoch.value==sampleEpoch) &&
                 currentTiming === source && (sample !== next || sampledEpoch != sampleEpoch || sampledSource !== source)) {
                 // Source/epoch acknowledgement can change independently of displayed rows.
+                mediaDrawClock.update(now)
                 androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
                     sample = next
-                    sampleMediaTime = now
                     sampledEpoch=sampleEpoch;sampledSource=source
                 }
             }
@@ -405,11 +405,11 @@ private fun TimingTowerMounted(app:AppState,timing:SessionTiming,admissionReason
     val hostReason=if(wantsHost&&!embedded)admissionReason else null
     if(wantsHost && hostReason!=null)androidx.compose.runtime.SideEffect{scene?.unavailable("tower",hostReason)}
     val rowsContent:@Composable ()->Unit={
-        TimingTowerContents(timing, visible.rows, visible.header, visible.tyres, visible.speeds,
+        TimingTowerContents(timing.drivers, timing.isRace, visible.rows, visible.header, visible.tyres, visible.speeds,
             onTop, app.settings.speedUnit, app.layoutMode == LayoutMode.TV,
             normalizedSectors = visible.normalizedSectors, preparedText=visible.preparedText,
             rendererMode = backend?.rendererMode() ?: hudPanelMode(app.settings.overlayRendererMode,app.towerOpacity,interactive=app.arranging||app.isTv||app.towerOpacity!=1f),
-            rowOffscreen=vector?.rowOffscreen?:true,sampleMediaTimeMs = sampleMediaTime, onDriver = app::showOnboard)
+            rowOffscreen=vector?.rowOffscreen?:true,publishedDrawClock = mediaDrawClock, onDriver = app::showOnboard)
     }
     // Both the embedded painter and the inline startup/failure painter use
     // the same complete group. Applying alpha to only the child SurfaceView
@@ -427,13 +427,14 @@ private fun TimingTowerMounted(app:AppState,timing:SessionTiming,admissionReason
 /** The phone and TV receiver use this same table; receiver data is already sampled on the phone. */
 @Composable
 internal fun TimingTowerContents(
-    timing: SessionTiming, rows: List<Pair<String, CardState>>, header: TowerSessionHeaderData,
+    drivers: Map<String, DriverInfo>, isRace: Boolean, rows: List<Pair<String, CardState>>, header: TowerSessionHeaderData,
     tyres: Map<String, Tyre?>, speeds: Map<String, Pair<Int?, Int?>>, onTop: String?,
     speedUnit: String, tvLayout: Boolean, normalizedSectors: Map<String, List<SectorCell?>> = emptyMap(),
     rendererMode: OverlayRendererMode = OverlayRendererMode.COMPOSE,
     preparedText: Map<String,TowerRowText> = emptyMap(),
     rowOffscreen: Boolean = true,
     sampleMediaTimeMs: Long? = null,
+    publishedDrawClock: TowerRowDrawClock? = null,
     proofScrollIdle: ((Boolean)->Unit)? = null,
     onDriver: (String) -> Unit,
 ) {
@@ -451,8 +452,8 @@ internal fun TimingTowerContents(
             }
         ) {
             val listState = rememberLazyListState()
-            val rowDrawClock=remember{TowerRowDrawClock(sampleMediaTimeMs)}
-            androidx.compose.runtime.SideEffect{rowDrawClock.update(sampleMediaTimeMs)}
+            val rowDrawClock = publishedDrawClock ?: remember { TowerRowDrawClock(sampleMediaTimeMs) }
+            if (publishedDrawClock == null) androidx.compose.runtime.SideEffect { rowDrawClock.update(sampleMediaTimeMs) }
             if(proofScrollIdle!=null){
                 val idle=!listState.isScrollInProgress
                 androidx.compose.runtime.SideEffect{proofScrollIdle(idle)}
@@ -503,7 +504,7 @@ internal fun TimingTowerContents(
             val density=LocalDensity.current
             val direction=LocalLayoutDirection.current
             val fine=planJ?.vector?.fineTower?:OverlayAtlasExperiment.fineTower
-            val cache=if(alternate)remember(density,direction,fine,timing.isRace){TowerSpriteCache(density,direction,fine,timing.isRace)}else null
+            val cache=if(alternate)remember(density,direction,fine,isRace){TowerSpriteCache(density,direction,fine,isRace)}else null
             val panelWidth=with(baseDensity){maxWidth.toPx()}
             val panelHeight=with(baseDensity){maxHeight.toPx()}
             val rawReason=LocalPlanJRawReason.current
@@ -533,7 +534,7 @@ internal fun TimingTowerContents(
                     if(capture!=null)Modifier.onGloballyPositioned{capture.rows(it)}else Modifier)) {
                     if (alternate && !rawComplete && cache!=null) {
                         // Header-only and unrelated recompositions must not dirty all rows.
-                        val source = remember(cache, listState, timing.drivers, rows, tyres, speeds,
+                        val source = remember(cache, listState, drivers, rows, tyres, speeds,
                             speedUnit, onTop, normalizedSectors, preparedText, rowHeight, rowDrawClock) {
                             val layout = OverlayLayoutRevision()
                             OverlaySpriteSource({ layout.observe(listState.layoutInfo) }) { _, width, height ->
@@ -542,7 +543,7 @@ internal fun TimingTowerContents(
                             for (item in listState.layoutInfo.visibleItemsInfo) {
                                 val (number, state) = rows.getOrNull(item.index) ?: continue
                                 if (item.key != item.index) continue
-                                cache.append(out, width, item.size, item.offset, timing.drivers[number], number,
+                                cache.append(out, width, item.size, item.offset, drivers[number], number,
                                     state, tyres[number], speeds[number]?.first, speeds[number]?.second,
                                     speedUnit, number == onTop, normalizedSectors[number], preparedText[number], stripeSlot = item.index)
                             }
@@ -564,8 +565,8 @@ internal fun TimingTowerContents(
                         // branch built hundreds of nested Text/Row/Canvas layout nodes on each
                         // timing sample. The native row preserves the broadcast columns,
                         // clickable driver, tyre and sectors, and one TalkBack semantics node.
-                        TvTowerRow(timing.drivers[number], number, state, tyres[number], kmh, gear,
-                            speedUnit, number == onTop, rowHeight, rowDrawProbe, normalizedSectors[number], renderContent = !alternate||((rawComplete||rawMarkers)&&!rawPresented), rowOffscreen = rowOffscreen, showPitInLast=timing.isRace, preparedText=preparedText[number],
+                        TvTowerRow(drivers[number], number, state, tyres[number], kmh, gear,
+                            speedUnit, number == onTop, rowHeight, rowDrawProbe, normalizedSectors[number], renderContent = !alternate||((rawComplete||rawMarkers)&&!rawPresented), rowOffscreen = rowOffscreen, showPitInLast=isRace, preparedText=preparedText[number],
                             onVisualInteraction=if(rawComplete&&!bakedOwned&&planJ==null)({rawInteraction=true})else null, drawClock=rowDrawClock, stripeSlot=slot) { onDriver(number) }
                     }
                 }
@@ -586,7 +587,7 @@ internal fun TimingTowerContents(
                     listOf("session","track","counter")+header.weather.indices.map{"weather-$it"}+
                         (0..7).map{"heading-$it"}+(if(rows.isNotEmpty())listOf("scroll")else emptyList())
                 }
-                val source=remember(cache,capture,listState,timing.drivers,rows,tyres,speeds,speedUnit,onTop,
+                val source=remember(cache,capture,listState,drivers,rows,tyres,speeds,speedUnit,onTop,
                     normalizedSectors,preparedText,rowHeight,keys,rowDrawClock) {
                     val layout=OverlayLayoutRevision()
                     var lastLayout=-1L;var lastText=-1L;var revision=0L
@@ -606,7 +607,7 @@ internal fun TimingTowerContents(
                                 val (number,state)=rows.getOrNull(item.index)?:continue
                                 if(item.key!=item.index)continue
                                 cache.append(out,(bounds.right-bounds.left).toInt().coerceAtLeast(1),
-                                    item.size,item.offset,timing.drivers[number],number,state,tyres[number],
+                                    item.size,item.offset,drivers[number],number,state,tyres[number],
                                     speeds[number]?.first,speeds[number]?.second,speedUnit,number==onTop,
                                     normalizedSectors[number],preparedText[number], stripeSlot = item.index)
                             }

@@ -99,6 +99,9 @@ def avc_app_cpu(samples, window):
           and window["mediaOwnerId"] == window.get("avcProgrammeOwnerId"),
           "AVC CPU counters require a verified AVC sample clock")
     previous, first = {}, {}
+    texture_previous = texture_first = None
+    track_textures = any(isinstance(s.get("avcAppCpu"), dict) and "textureTransfer" in s["avcAppCpu"]
+                         for s in samples)
     available = True
     for sample in samples:
         receipt = sample.get("avcAppCpu")
@@ -106,6 +109,19 @@ def avc_app_cpu(samples, window):
               and type(receipt.get("available")) is bool, "Missing or invalid AVC CPU sample")
         check(available or not receipt["available"], "AVC CPU clock availability reset")
         available = receipt["available"]
+        if track_textures:
+            transfer = receipt.get("textureTransfer")
+            keys = ("bytes", "uploads", "reuses")
+            check(isinstance(transfer, dict) and all(type(transfer.get(k)) is int
+                  and 0 <= transfer[k] < 2**63 for k in keys), "Invalid AVC texture transfer")
+            current = tuple(transfer[k] for k in keys)
+            if texture_previous is not None:
+                check(all(a >= b for a, b in zip(current, texture_previous))
+                      and (current[0] == texture_previous[0] or current[1] > texture_previous[1]),
+                      "AVC texture transfer reset or changed without an upload")
+            else:
+                texture_first = current
+            texture_previous = current
         for stage in AVC_CPU_STAGES:
             counter = receipt.get(stage)
             check(isinstance(counter, dict) and all(type(counter.get(k)) is int and 0 <= counter[k] < 2**63
@@ -122,8 +138,11 @@ def avc_app_cpu(samples, window):
     for stage, (ns, calls) in previous.items():
         start_ns, start_calls = first[stage]
         deltas[stage] = dict(calls=calls-start_calls, cpuNs=ns-start_ns if available else None)
-    return dict(scope="APP_THREAD_CPU", available=available, deltas=deltas,
+    result = dict(scope="APP_THREAD_CPU", available=available, deltas=deltas,
                 codecExecution="NOT_MEASURED", gpuExecution="NOT_MEASURED")
+    if texture_previous is not None:
+        result["textureTransfer"] = {key: end - start for key, start, end in zip(keys, texture_first, texture_previous)}
+    return result
 
 
 def telemetry(row):

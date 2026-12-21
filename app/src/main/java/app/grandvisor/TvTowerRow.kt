@@ -60,7 +60,7 @@ internal class TowerRemoteSelection {
  * A change in one driver's row must not invalidate every other Canvas merely
  * to carry the tower sample's timestamp. */
 internal class TowerRowDrawClock(initial:Long?){
-    private var stamp=initial
+    @Volatile private var stamp=initial
     fun update(value:Long?){stamp=value}
     fun read():Long?=stamp
 }

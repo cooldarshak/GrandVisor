@@ -154,7 +154,7 @@ internal object AvcSceneSink {
         require(maximumSizes == null || maximumSizes.size == cameras.size)
         val ids = cameras.toList()
         withOutput(surface, active) { display, window, program ->
-            Renderer(program, maxCameras).use { renderer ->
+            Renderer(program, maxCameras, cpu).use { renderer ->
                 // Decoder order can advance ahead of visible rows. Gate a
                 // change against the last encoded group, never the UI projection.
                 var previous = ids
@@ -283,7 +283,7 @@ internal object AvcSceneSink {
         }
     }
 
-    private class Renderer(program: GlProgram, cameras: Int) : AutoCloseable {
+    private class Renderer(program: GlProgram, cameras: Int, private val counters: AvcCpuCounters?) : AutoCloseable {
         private var payload = 0L
         private fun record(bytes: Long) = app.grandvisor.MediaMemoryAccounting.process.record(
             this, app.grandvisor.MediaMemoryAccounting.Kind.AVC_TEXTURE_PAYLOAD, bytes)
@@ -297,6 +297,7 @@ internal object AvcSceneSink {
         private var model: VideoScene? = null
         private val windows = AvcWindowGeometry(cameras)
         private val sizes = LongArray(textures.size)
+        private val uploaded = arrayOfNulls<AvcSequenceDecoder.Output>(cameras)
         private val uv = buffer(floatArrayOf(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
 
         private fun buffer(values: FloatArray): FloatBuffer =
@@ -327,6 +328,7 @@ internal object AvcSceneSink {
                     textures[plane] = 0
                     sizes[plane] = 0L
                 }
+                uploaded.fill(null, required / 3, allocated / 3)
                 record(payload)
             }
             allocated = required
@@ -347,14 +349,22 @@ internal object AvcSceneSink {
                 model = scene
             }
             glClear(GL_COLOR_BUFFER_BIT)
+            var uploadedBytes = 0L
+            var uploadCount = 0
             for (slot in 0 until windows.size) {
                 val index = windows.source(slot)
                 val vertices = windows.vertices(slot)
                 val frame = row[index]
                 val texture = projection.textureSlot(index)
+                val fresh = uploaded[texture] !== frame.stamp
                 var offset = 0
                 for (i in 0..2) {
                     val plane = texture * 3 + i
+                    glActiveTexture(GL_TEXTURE0 + i)
+                    if (!fresh) {
+                        glBindTexture(GL_TEXTURE_2D, textures[plane])
+                        continue
+                    }
                     val w = frame.stamp.width shr minOf(i, 1)
                     val h = frame.stamp.height shr minOf(i, 1)
                     val size = (w.toLong() shl 32) or h.toLong()
@@ -363,7 +373,6 @@ internal object AvcSceneSink {
                     pixels.limit(offset + w * h)
                     pixels.position(offset)
                     offset += w*h
-                    glActiveTexture(GL_TEXTURE0 + i)
                     if (sizes[plane] != size) {
                         GlUtil.bindTexture(GL_TEXTURE_2D, textures[plane], GL_LINEAR)
                         glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, w, h, 0,
@@ -378,11 +387,21 @@ internal object AvcSceneSink {
                             GL_LUMINANCE, GL_UNSIGNED_BYTE, pixels)
                     }
                 }
-                frame.i420.clear()
+                if (fresh) {
+                    frame.i420.clear()
+                    // Retain only the immutable stamp. The pixels still
+                    // belong to the frame lease and are returned after draw.
+                    uploaded[texture] = frame.stamp
+                    if (counters != null) {
+                        uploadCount++
+                        uploadedBytes += offset
+                    }
+                }
                 glVertexAttribPointer(position, 2, GL_FLOAT, false, 0, vertices)
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
             }
             GlUtil.checkGlError()
+            counters?.recordTextures(uploadedBytes, uploadCount, windows.size - uploadCount)
         }
     }
 }

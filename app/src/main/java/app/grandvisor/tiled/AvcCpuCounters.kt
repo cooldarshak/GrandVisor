@@ -19,6 +19,9 @@ internal class AvcCpuCounters(private val clock: LongSupplier = LongSupplier { D
     private val ns = LongArray(6)
     private val calls = LongArray(6)
     private var available = true
+    private var textureBytes = 0L
+    private var textureUploads = 0L
+    private var textureReuses = 0L
 
     data class Snapshot(
         val available: Boolean,
@@ -26,6 +29,7 @@ internal class AvcCpuCounters(private val clock: LongSupplier = LongSupplier { D
         val i420Ns: Long, val renderNs: Long, val swapNs: Long,
         val extractCalls: Long, val packCalls: Long, val unpackCalls: Long,
         val i420Calls: Long, val renderCalls: Long, val swapCalls: Long,
+        val textureBytes: Long = 0L, val textureUploads: Long = 0L, val textureReuses: Long = 0L,
     )
 
     internal fun now(): Long = clock.asLong
@@ -40,9 +44,17 @@ internal class AvcCpuCounters(private val clock: LongSupplier = LongSupplier { D
     }
 
     @Synchronized
+    fun recordTextures(bytes: Long, uploads: Int, reuses: Int) {
+        textureBytes += bytes
+        textureUploads += uploads
+        textureReuses += reuses
+    }
+
+    @Synchronized
     fun snapshot() = Snapshot(available,
         ns[EXTRACT], ns[PACK], ns[UNPACK], ns[I420], ns[RENDER], ns[SWAP],
-        calls[EXTRACT], calls[PACK], calls[UNPACK], calls[I420], calls[RENDER], calls[SWAP])
+        calls[EXTRACT], calls[PACK], calls[UNPACK], calls[I420], calls[RENDER], calls[SWAP],
+        textureBytes, textureUploads, textureReuses)
 }
 
 /** Disabled diagnostics cost one null check. No clock, counter or lambda allocation. */

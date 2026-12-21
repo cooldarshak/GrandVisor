@@ -116,25 +116,31 @@ internal class FiniteArchiveMetadataReuse(
         }
 
         internal fun readyBefore(network: Any, handlerNs: Long, startUs: Long, durationUs: Long,
-                                 requests: Map<String, Pair<String,Int>>): Boolean = synchronized(owner) {
-            if (closed || !isCurrent() || !owner.mediaAllowed || requests.isEmpty()) return false
+                                 requests: Map<String, Pair<String,Int>>): Boolean =
+            pickerInputsBefore(network, handlerNs, startUs, durationUs, requests) != null
+
+        internal fun pickerInputsBefore(network: Any, handlerNs: Long, startUs: Long, durationUs: Long,
+                                         requests: Map<String, Pair<String,Int>>): Map<FragmentKey, Int>? = synchronized(owner) {
+            if (closed || !isCurrent() || !owner.mediaAllowed || requests.isEmpty()) return null
             val scope = Scope(owner, epoch, warmReceipt = this)
             val now = owner.nowMs()
-            requests.all { (label, request) ->
-                val proof = preparedSources[label] ?: return false
+            val inputs = LinkedHashMap<FragmentKey, Int>(requests.size)
+            for ((label, request) in requests) {
+                val proof = preparedSources[label] ?: return null
                 val source = proof.source
-                val master = proof.master.get() ?: return false
-                val media = proof.media.get() ?: return false
-                proof.completedNs <= handlerNs && proof.manifest == request.first &&
-                    source.height == request.second && source.network == network &&
-                    kotlin.math.abs(source.programmeStartUs - startUs) <= 1_000L &&
-                    kotlin.math.abs(source.key.durationUs - durationUs) <= 1_000L &&
-                    scope.prerequisitesResident(master, media, proof.init, network) &&
-                    owner.fragments.any { (key, entry) ->
-                        key == source.key && entry.warmReceipt === this &&
-                            entry.networkScope == network && entry.expires > now
-                    }
+                val master = proof.master.get() ?: return null
+                val media = proof.media.get() ?: return null
+                if (proof.completedNs > handlerNs || proof.manifest != request.first || source.height != request.second ||
+                    source.network != network || kotlin.math.abs(source.programmeStartUs - startUs) > 1_000L ||
+                    kotlin.math.abs(source.key.durationUs - durationUs) > 1_000L ||
+                    !scope.prerequisitesResident(master, media, proof.init, network)) return null
+                val entry = owner.fragments.entries.firstOrNull { (key, item) ->
+                    key == source.key && item.warmReceipt === this && item.networkScope == network &&
+                        item.expires > now && item.storedAtNs <= handlerNs
+                }?.value ?: return null
+                if (inputs.put(source.key, entry.bytes.size) != null) return null
             }
+            inputs
         }
         // Unlike the cumulative store counter this excludes entries lost
         // to pressure, expiry or network change before Apply.
@@ -241,7 +247,7 @@ internal class FiniteArchiveMetadataReuse(
                                      val warmReceipt:WarmReceipt? = null,val networkScope:Any? = null, var optional:Boolean=false,
                                      var undoUntil:Long = 0L, val programme:Boolean = false,
                                      val usage: FragmentUsage, var cameraUntil:Long = 0L) {
-        val storedAtNs = if (app.grandvisor.DiagnosticLogs.recording) System.nanoTime() else Long.MAX_VALUE
+        val storedAtNs = System.nanoTime()
         fun reserved(now:Long) = undoUntil>now || cameraUntil>now || warmReceipt!=null
     }
     private val fragments=LinkedHashMap<FragmentKey,FragmentEntry>(8,.75f,true)
@@ -883,9 +889,13 @@ internal class FiniteArchiveMetadataReuse(
             owner.rememberInit(epoch,key,bytes,ttl,false,proof)
         fun hasFragments(keys:List<FragmentKey>,budget:Long,network:Any?):Boolean =
             owner.hasFragments(epoch,keys,budget,expectedReceipt,network)
-        internal fun hadFragments(keys: List<FragmentKey>, budget: Long, network: Any, beforeNs: Long): Boolean =
-            keys.isNotEmpty() && owner.cameraLanes(epoch, keys, budget, expectedReceipt, network,
-                prioritize = false, beforeNs = beforeNs).size == keys.size
+        internal fun residentCameraInputs(keys: List<FragmentKey>, budget: Long, network: Any,
+                                          beforeNs: Long): Map<FragmentKey, Int>? {
+            val inputs = LinkedHashMap<FragmentKey, Int>(keys.size)
+            owner.cameraLanes(epoch, keys, budget, expectedReceipt, network,
+                prioritize = false, beforeNs = beforeNs, scopedMeasurements = inputs)
+            return inputs.takeIf { it.isNotEmpty() && it.size == keys.size }
+        }
         // Touch the whole requested group before the first worker can
         // shrink the LRU. This changes eviction order only. No bytes,
         // expiry extension, counters or consumption receipts are produced.
@@ -977,7 +987,8 @@ internal class FiniteArchiveMetadataReuse(
                         rewindFromUs:Long?=null,requireNetworkScope:Boolean=false,
                         maxCopyBytes:Int=Int.MAX_VALUE):FragmentHit? =
             if (pickerArchiveAccess?.staging == true)
-                owner.borrowPickerFragment(epoch, key, minOf(budget, maxCopyBytes.toLong()), expectedReceipt, networkScope)
+                owner.borrowPickerFragment(epoch, key, minOf(budget, maxCopyBytes.toLong()),
+                    expectedReceipt, networkScope, pickerArchiveAccess)
             else owner.fragment(epoch,key,budget,expectedReceipt,networkScope,optional,rewindFromUs,
                 requireNetworkScope,maxCopyBytes)
         fun rememberFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?=fragmentTicket())=
@@ -1250,7 +1261,8 @@ internal class FiniteArchiveMetadataReuse(
         keys.isNotEmpty() && cameraLanes(epoch,keys,budget,expected,network,false).size==keys.size
 
     @Synchronized private fun cameraLanes(epoch:Long, keys:List<FragmentKey>, budget:Long,
-            expected:WarmReceipt?, network:Any?, prioritize:Boolean, beforeNs:Long? = null):Set<Int> {
+            expected:WarmReceipt?, network:Any?, prioritize:Boolean, beforeNs:Long? = null,
+            scopedMeasurements: MutableMap<FragmentKey, Int>? = null):Set<Int> {
         if (epoch!=generation || !mediaAllowed || keys.isEmpty() || budget<=0) return emptySet()
         val now=nowMs()
         val lanes=mutableSetOf<Int>()
@@ -1258,9 +1270,11 @@ internal class FiniteArchiveMetadataReuse(
         for ((i,key) in keys.withIndex()) {
             val entry=fragments.entries.firstOrNull { it.key==key }?.value ?: continue
             if (entry.expires<=now || entry.bytes.size>room || beforeNs != null && entry.storedAtNs > beforeNs ||
+                scopedMeasurements != null && (network == null || entry.networkScope != network) ||
                 entry.networkScope!=null && entry.networkScope!=network ||
                 entry.warmReceipt!=null && (entry.warmReceipt!==expected || entry.networkScope!=network)) continue
             room-=entry.bytes.size
+            scopedMeasurements?.put(key, entry.bytes.size)
             lanes+=i
         }
         if (prioritize) lanes.forEach { lane ->
@@ -1276,11 +1290,13 @@ internal class FiniteArchiveMetadataReuse(
     /** Borrow a bounded private copy for speculative composition. Keep the
      * original available for the same picker receipt and foreground fallback. */
     @Synchronized private fun borrowPickerFragment(epoch: Long, key: FragmentKey, limit: Long,
-                                                   receipt: WarmReceipt?, network: Any?): FragmentHit? {
+                                                   receipt: WarmReceipt?, network: Any?,
+                                                   access: PickerArchiveAccess): FragmentHit? {
         if (epoch != generation || receipt?.mediaCurrent(mediaEpoch) != true || network == null || limit <= 0) return null
         val entry = fragments.entries.firstOrNull { it.key == key }?.value ?: return null
         if (entry.expires <= nowMs() || entry.bytes.size > limit || entry.networkScope != network ||
-            entry.warmReceipt != null && entry.warmReceipt !== receipt) return null
+            entry.warmReceipt != null && entry.warmReceipt !== receipt ||
+            !access.borrow(key, entry.bytes.size)) return null
         val bytes = entry.bytes.copyOf()
         if (entry.expires <= nowMs()) {
             bytes.fill(0)

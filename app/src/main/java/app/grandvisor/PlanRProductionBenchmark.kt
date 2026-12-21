@@ -2982,7 +2982,11 @@ internal object PlanRProductionBenchmark {
                             .put("unpack", stage(measured.unpackNs, measured.unpackCalls))
                             .put("i420", stage(measured.i420Ns, measured.i420Calls))
                             .put("render", stage(measured.renderNs, measured.renderCalls))
-                            .put("swap", stage(measured.swapNs, measured.swapCalls)))
+                            .put("swap", stage(measured.swapNs, measured.swapCalls))
+                            .put("textureTransfer", JSONObject()
+                                .put("bytes", measured.textureBytes)
+                                .put("uploads", measured.textureUploads)
+                                .put("reuses", measured.textureReuses)))
                     }
                     samples.put(observed?.annotate(sample) ?: sample)
                     priorTime=last.elapsed
