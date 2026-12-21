@@ -1170,19 +1170,23 @@ def short_qualification(report):
         status = "INVALID"
     else:
         recorded, discarded, findings = (evidence.get(key) for key in ("recorded", "discarded", "findings"))
+        unmatched = evidence.get("unmatchedArchiveClaims", 0)
         if any(type(count) is not int or not 0 <= count <= 2**31 - 1
-               for count in (recorded, discarded, findings)) or findings > recorded:
+               for count in (recorded, discarded, findings, unmatched)) or findings + unmatched > recorded:
             status = "INVALID"
         elif findings:
             status = "CONFLICT"
         elif discarded:
             status = "TRUNCATED"
+        elif unmatched:
+            status = "UNMATCHED_ARCHIVE_CLAIMS"
         elif not recorded:
             status = "EMPTY"
         else:
             status = "RECONCILED"
     reviewed = dict(qualification, operationReconciliationStatus=status)
-    if status != "RECONCILED" and qualification.get("screenResult") in ("SCREEN_COMPLETE", "FOCUSED_CASES_COMPLETE"):
+    if status != "RECONCILED" and qualification.get("screenResult") in (
+            "SCREEN_COMPLETE", "FOCUSED_CASES_COMPLETE", "METADATA_PAIR_VERIFIED"):
         reviewed.update(reportedScreenResult=qualification["screenResult"], screenResult="PARTIAL")
     return reviewed
 

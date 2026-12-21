@@ -66,15 +66,21 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         preparedFragments=count
     }
     private var avcPickerSnapshots: JSONArray? = null
-    @Synchronized fun avcPickerStored(candidates: List<Pair<Int, AvcPickerStored>>) {
-        val at = android.os.SystemClock.elapsedRealtime()
+    private var avcPickerGop: JSONObject? = null
+    @Synchronized fun avcPickerStored(candidates: List<Pair<Int, AvcPickerStored>>, handlerNs: Long,
+                                      group: app.grandvisor.tiled.AvcHlsSegments.PickerGroup?) {
         val snapshots = candidates.map { (id, candidate) ->
             JSONObject().put("channelId", id).put("height", candidate.height).put("startUs", candidate.positionUs)
                 .put("bytes", candidate.bytes ?: JSONObject.NULL).put("previouslyResident", candidate.previouslyResident)
-                .put("observedAgoMs", (at - candidate.observedAtMs).coerceAtLeast(0L))
+                .put("observedAgoMs", (handlerNs - candidate.publishedAtNs) / 1_000_000L)
         }
         avcPickerSnapshot = snapshots.lastOrNull()
         avcPickerSnapshots = JSONArray(snapshots)
+        avcPickerGop = group?.let {
+            JSONObject().put("cadenceUs", it.cadenceUs).put("groups", it.groupCount)
+                .put("maxFrames", it.maxFrames).put("peakBytes", it.peakBytes)
+                .put("incomingCount", candidates.size).put("scope", "INCOMING_COMPRESSED_GOPS")
+        }
     }
     private var atIntent: JSONObject? = null
     private var retention: JSONObject? = null
@@ -227,6 +233,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         .put("pickerFragmentBeforeApply",preparedBeforeApply).put("atIntent",atIntent).put("retention",retention)
         .put("avcPickerStoredBeforeApply",avcPickerSnapshot)
         .put("avcPickerCandidatesBeforeApply",avcPickerSnapshots)
+        .put("avcPickerGopBeforeApply",avcPickerGop)
         .put("reads",JSONArray(reads)).put("groups",JSONArray(groups)).put("arms",JSONArray(arms))
         .put("dropped",dropped)
 }

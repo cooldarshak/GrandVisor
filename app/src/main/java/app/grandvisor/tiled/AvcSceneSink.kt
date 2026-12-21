@@ -13,6 +13,68 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 
+/** Worker-owned GL client arrays. Slots follow painter order, while the row
+ * index is resolved anew by window ID on every layout revision. */
+internal class AvcWindowGeometry(capacity: Int) {
+    init { require(capacity in 1..8) }
+    private val positions = Array(capacity) {
+        ByteBuffer.allocateDirect(8 * Float.SIZE_BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer()
+    }
+    private val sources = IntArray(capacity)
+    var size = 0
+        private set
+
+    fun update(scene: VideoScene) {
+        require(scene.windows.size in 1..positions.size)
+        val quads = scene.quads()
+        for (i in quads.indices) {
+            val quad = quads[i]
+            sources[i] = scene.windows.first { it.id == quad.id }.source
+            val buffer = positions[i]
+            buffer.clear()
+            buffer.put(quad.positions)
+            buffer.flip()
+        }
+        size = quads.size
+    }
+
+    fun source(slot: Int): Int = sources[slot]
+    fun vertices(slot: Int): FloatBuffer = positions[slot]
+}
+
+/** Synchronous projection only. The decoder can recycle the entire row when
+ * the callback returns, including on failed swaps and partial projections. */
+internal class AvcVisibleRow(private val capacity: Int) {
+    init { require(capacity in 1..8) }
+    private val scratch = ArrayList<AvcFrameQueue.Frame>(capacity)
+
+    internal inline fun present(row: List<AvcFrameQueue.Frame>, visible: List<Int>,
+        draw: (List<AvcFrameQueue.Frame>) -> Unit) {
+        require(visible.size in 1..row.size && row.size <= capacity)
+        require(visible.indices.all { visible.indexOf(visible[it]) == it })
+        if (visible.size == row.size && visible.indices.all { row[it].stamp.camera == visible[it] }) {
+            draw(row)
+            return
+        }
+        try {
+            for (i in visible.indices) {
+                val camera = visible[i]
+                var match: AvcFrameQueue.Frame? = null
+                for (j in row.indices) {
+                    val frame = row[j]
+                    if (frame.stamp.camera != camera) continue
+                    require(match == null) { "Duplicate AVC camera in row" }
+                    match = frame
+                }
+                scratch.add(requireNotNull(match) { "Missing AVC camera in row" })
+            }
+            draw(scratch)
+        } finally {
+            scratch.clear()
+        }
+    }
+}
+
 /** One worker, one EGL context and a single swap for all visible cameras.
  * For admitted SDR limited-range BT.709 only. The platform owns the Surface.
  * Camera ids stay in encoded source order even when the user moves windows. */
@@ -108,6 +170,7 @@ internal object AvcSceneSink {
                             var submittedIds = emptyList<Int>()
                             var submittedSizes = emptyList<Pair<Int, Int>>()
                             var rowIds = ids
+                            val projected = AvcVisibleRow(maxCameras)
                             AvcSequenceDecoder.play(checked, maxWidth, maxHeight, budget, active, clock,
                                 decoderName, late, owners, codecRate, maxCameras, primed, onCodecGeneration) present@{ time, row ->
                                 check(surface.isValid && active())
@@ -120,28 +183,24 @@ internal object AvcSceneSink {
                                 } else projection?.invoke()
                                 val visible = view?.first ?: ids
                                 val model = view?.second ?: scene()
-                                require(visible.size in 1..row.size && model.sources == visible.size &&
-                                    visible.indices.all { visible.indexOf(visible[it]) == it })
+                                require(model.sources == visible.size)
                                 // Already queued rows may still contain retired cameras.
                                 // Map by authorized channel identity, never compacted row index.
-                                val drawn = if (visible.size == row.size && visible.indices.all {
-                                    row[it].stamp.camera == visible[it]
-                                }) row else visible.map { id ->
-                                    row.single { it.stamp.camera == id }
-                                }
-                                renderer.draw(model, drawn)
-                                check(clock.valid && active() && surface.isValid && EGL14.eglSwapBuffers(display, window))
-                                swapped?.invoke(model, time, System.nanoTime())
-                                submitted(time)
-                                if ((onSizeChange != null || onProjectedSize != null) &&
-                                    (visible != submittedIds || drawn.indices.any {
-                                        drawn[it].stamp.width != submittedSizes[it].first ||
-                                            drawn[it].stamp.height != submittedSizes[it].second
-                                    })) {
-                                    submittedIds = visible
-                                    submittedSizes = drawn.map { it.stamp.width to it.stamp.height }
-                                    onSizeChange?.invoke(time, submittedSizes)
-                                    onProjectedSize?.invoke(time, visible, submittedSizes)
+                                projected.present(row, visible) { drawn ->
+                                    renderer.draw(model, drawn)
+                                    check(clock.valid && active() && surface.isValid && EGL14.eglSwapBuffers(display, window))
+                                    swapped?.invoke(model, time, System.nanoTime())
+                                    submitted(time)
+                                    if ((onSizeChange != null || onProjectedSize != null) &&
+                                        (visible != submittedIds || drawn.indices.any {
+                                            drawn[it].stamp.width != submittedSizes[it].first ||
+                                                drawn[it].stamp.height != submittedSizes[it].second
+                                        })) {
+                                        submittedIds = visible
+                                        submittedSizes = drawn.map { it.stamp.width to it.stamp.height }
+                                        onSizeChange?.invoke(time, submittedSizes)
+                                        onProjectedSize?.invoke(time, visible, submittedSizes)
+                                    }
                                 }
                             }
                         }
@@ -162,7 +221,7 @@ internal object AvcSceneSink {
         private val textures = IntArray(3 * cameras)
         private val position = program.getAttributeArrayLocationAndEnable("position")
         private var model: VideoScene? = null
-        private var windows = emptyList<Pair<Int, FloatBuffer>>()
+        private val windows = AvcWindowGeometry(cameras)
         private val sizes = LongArray(textures.size)
         private val uv = buffer(floatArrayOf(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
 
@@ -186,13 +245,14 @@ internal object AvcSceneSink {
         fun draw(scene: VideoScene, row: List<AvcFrameQueue.Frame>) {
             require(scene.sources == row.size && scene.windows.isNotEmpty())
             if (model !== scene) {
-                val source = scene.windows.associate { it.id to it.source }
-                windows = scene.quads().map { source.getValue(it.id) to buffer(it.positions) }
+                windows.update(scene)
                 glViewport(0, 0, scene.width.toInt(), scene.height.toInt())
                 model = scene
             }
             glClear(GL_COLOR_BUFFER_BIT)
-            for ((index, vertices) in windows) {
+            for (slot in 0 until windows.size) {
+                val index = windows.source(slot)
+                val vertices = windows.vertices(slot)
                 val frame = row[index]
                 var offset = 0
                 for (i in 0..2) {

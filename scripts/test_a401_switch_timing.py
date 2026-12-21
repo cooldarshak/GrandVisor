@@ -331,6 +331,69 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertEqual([75, 0], times["manual_TILE_HANDLER_avcCandidateAge"])
         self.assertNotIn("manual_TILE_HANDLER", times)
 
+    def test_compressed_picker_gops_require_matching_candidates_and_give_no_ready_credit(self):
+        from scripts.a401_switch_timing import avc_picker_gop, addition_readiness, verified_internal_hits
+        candidate = dict(channelId=21, height=540, startUs=0, bytes=4096,
+                         previouslyResident=False, observedAgoMs=10)
+        timing = self.report["switches"][0]["switchTiming"]
+        timing.update(avcPickerCandidatesBeforeApply=[candidate], avcPickerStoredBeforeApply=candidate)
+        row = self.report["switches"][0]
+        row.update(requestedChannelIds=[10, 21], priorChannelIds=[10], traceId=1, internalLimitMs=500,
+                   handlerToMovingLayoutSubmissionMs=500, verdict="WITHIN_INTERNAL_LIMIT",
+                   allRequestedFramesVerified=True, eglMotionEvidence="MATCHED_ATLAS_MOTION")
+        self.assertIsNone(avc_picker_gop(row))
+        proof = dict(scope="INCOMING_COMPRESSED_GOPS", cadenceUs=20000, incomingCount=1,
+                     groups=3, maxFrames=25, peakBytes=2048)
+        for cadence in (20000, 40000):
+            timing["avcPickerGopBeforeApply"] = dict(proof, cadenceUs=cadence)
+            self.assertEqual(dict(proof, cadenceUs=cadence, status="OBSERVED"), avc_picker_gop(row))
+            self.assertEqual(dict(attempts=1, ready=0, unknown=1), addition_readiness([row])["ALL"])
+            self.assertEqual(0, verified_internal_hits(self.report))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            analyze([self.report])
+        self.assertIn("AVC compressed GOPs before Apply", out.getvalue())
+        self.assertIn("'peakBytes': 2048", out.getvalue())
+        self.assertIn("incoming only, reuse and readiness unverified", out.getvalue())
+        for invalid in (None, {}, dict(proof, scope="ALL"), dict(proof, cadenceUs=30000),
+                        dict(proof, cadenceUs=20000.0), dict(proof, incomingCount=True),
+                        dict(proof, incomingCount=2), dict(proof, groups=0), dict(proof, groups=2**31),
+                        dict(proof, maxFrames=False), dict(proof, maxFrames=-1),
+                        dict(proof, peakBytes=0), dict(proof, peakBytes=2**63)):
+            bad = dict(timing, avcPickerGopBeforeApply=invalid)
+            self.assertEqual(dict(status="INVALID"), avc_picker_gop(dict(row, switchTiming=bad)))
+        for bad in (dict(avcPickerStoredBeforeApply=candidate),
+                    dict(avcPickerCandidatesBeforeApply=[dict(candidate, observedAgoMs=-1)])):
+            bad["avcPickerGopBeforeApply"] = proof
+            self.assertEqual(dict(status="INVALID"), avc_picker_gop(dict(row, switchTiming=bad)))
+
+    def test_manual_picker_gops_count_observations_and_keep_peaks_separate_from_motion(self):
+        candidate = dict(channelId=21, height=540, startUs=0, bytes=None,
+                         previouslyResident=True, observedAgoMs=0)
+        proof = dict(scope="INCOMING_COMPRESSED_GOPS", cadenceUs=20000, incomingCount=1,
+                     groups=3, maxFrames=25, peakBytes=2048)
+        entries = []
+        for tap, receipt in enumerate((proof, dict(proof, cadenceUs=40000, maxFrames=12, peakBytes=3072),
+                                       dict(proof, incomingCount=2), None), 1):
+            timing = dict(avcPickerCandidatesBeforeApply=[candidate])
+            if receipt:
+                timing["avcPickerGopBeforeApply"] = receipt
+            edit = dict(input=dict(source="TILE_HANDLER"), tapMonotonicNs=tap,
+                        requestedSources=["channel-21"], switchTiming=timing)
+            entries.append("SELECTION_RESULT " + json.dumps(edit))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"picker.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                for name in ("first.log.txt", "second.log.txt"):
+                    archive.writestr(name, "\n".join(entries))
+            counts, times = runtime_evidence(path)
+        prefix = "manual_TILE_HANDLER_avcPickerGopBeforeApply_"
+        for field, expected in dict(OBSERVED=2, INVALID=1, cadenceUs_20000=1, cadenceUs_40000=1,
+                                    incomingCount=2, groups=6, maxFrames=25, peakBytes=3072).items():
+            self.assertEqual(expected, counts[prefix + field], field)
+        self.assertEqual(4, counts["manual_TILE_HANDLER_avcPickerBeforeApply_STORED"])
+        self.assertNotIn("manual_TILE_HANDLER", times)
+
     def test_manual_picker_receipt_survives_missing_motion_and_overlapping_logs(self):
         from scripts.a401_switch_timing import analyze_exports
         edit = dict(input=dict(source="TILE_HANDLER"), tapMonotonicNs=42, outcome="TIMEOUT",

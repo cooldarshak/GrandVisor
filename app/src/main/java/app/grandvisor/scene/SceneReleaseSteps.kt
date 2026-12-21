@@ -1,5 +1,24 @@
 package app.grandvisor.scene
 
+/** Keep the GL queue open until its decoder listeners and workers are retired.
+ * A surface replacement uses the same thread for the next output. */
+internal fun postSceneRetirement(
+    terminal: Boolean,
+    post: (Runnable) -> Boolean,
+    destroy: () -> Unit,
+    quit: () -> Unit,
+): Boolean {
+    val queued = post(Runnable {
+        try {
+            destroy()
+        } finally {
+            if (terminal) quit()
+        }
+    })
+    if (!queued && terminal) quit()
+    return queued
+}
+
 /** Independent platform retirement steps on the resource's owning looper.
  * A failing vendor release must not skip later independent owners. */
 internal class SceneReleaseSteps(private val onFailure: (String, Exception) -> Unit) {

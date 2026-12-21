@@ -75,9 +75,11 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
+            if (released) return
             if (rootView.display?.displayId == displayId) {
                 val previousHz = selectedDisplayHz
                 logDisplayMode("mode-changed")
+                if (released) return
                 val changedHz = kotlin.math.abs(selectedDisplayHz - previousHz) >= 0.5f
                 if (changedHz) {
                     codecCorrelation?.resetPipelineHealth(attachedCodecSurface)
@@ -122,12 +124,13 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (released) return
         displayManager.registerDisplayListener(modeListener, displayHandler)
         logDisplayMode("attach")
     }
 
     override fun onDetachedFromWindow() {
-        displayManager.unregisterDisplayListener(modeListener)
+        if (!released) displayManager.unregisterDisplayListener(modeListener)
         previousModeSignature = null
         onDisplaySelected(null)
         super.onDetachedFromWindow()
@@ -175,7 +178,7 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
         if (generation != 0L && codecCorrelation?.atlasFence?.current(generation) != true) return
         detachDecoderInput("owner-or-surface-changed")
         if (codecCorrelation?.atlasFence?.attach(surface, generation) {
-                gl.post { guarded(epoch) { if (input === surface && !released) scheduleVideoFrame() } }
+                if (!released) gl.post { guarded(epoch) { if (input === surface && !released) scheduleVideoFrame() } }
             } == false) return
         codecCorrelation?.attach(surface)
         try { owner.setVideoSurface(surface) } catch (failure: Throwable) {
@@ -387,6 +390,7 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
 
     fun bind(nextPlayer: ExoPlayer, nextScene: VideoScene,
              speed: Float = 1f, correlation: SceneCodecTimestampCorrelation? = null) {
+        if (released) return
         // Retire the previous player before changing its correlation owner.
         if (player != null && player !== nextPlayer) detachDecoderInput("player-replaced")
         if (codecCorrelation !== correlation) {
@@ -425,6 +429,7 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
         playbackSpeed = normalizedSpeed
         scene = nextScene
         logDisplayMode("bind")
+        if (released) return
         if (player !== nextPlayer) {
             detachDecoderInput("player-replaced")
             player = nextPlayer
@@ -476,10 +481,12 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
+        if (released) return
         detachDecoderInput("output-replaced")
         val lifetime = surfaceLifetime.advance()
         val readinessEpoch = outputReadiness.invalidate()
         onOutputLost()
+        if (released) return
         val surface = holder.surface
         gl.post {
             // Android can destroy and recreate a surface before this callback
@@ -499,10 +506,12 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
         }
     }
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        if (released) return
         outputWidth = width; outputHeight = height; onOutputSize(width, height)
-        gl.post { guarded { recordGraphicsOwner(); scheduleVideoFrame() } }
+        if (!released) gl.post { guarded { recordGraphicsOwner(); scheduleVideoFrame() } }
     }
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        if (released) return
         surfaceLifetime.advance()
         outputReadiness.invalidate()
         // SurfaceHolder's Surface is only valid until this callback returns.
@@ -510,17 +519,22 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
         // decoder/arena/GL-context retirement stays queued off the UI thread.
         surfaceLifetime.drainOutputAccess()
         onOutputLost()
-        detachOutput()
+        if (!released) detachOutput(terminal = false)
     }
-    private fun detachOutput() {
+    private fun detachOutput(terminal: Boolean) {
         // The caller has invalidated the output and drained native access.
         // Clear Media3 on its looper; never wait here for full GL teardown.
         SceneGraphicsOwners.process.beginRetirement(graphicsOwnerId)
-        detachDecoderInput("output-detached")
-        if (!gl.post { destroy() }) {
-            if (SceneGraphicsOwners.process.snapshot().containsKey(graphicsOwnerId))
-                SceneGraphicsOwners.process.retirementFailure()
-            Log.w("GrandVisorSingleDecoder", "SECURE_EGL_RELEASE_QUEUE_CLOSED")
+        try {
+            detachDecoderInput("output-detached")
+        } finally {
+            // Ingress can still post while destroy waits behind an EGL call.
+            // Quit only after GL has removed listeners and closed both latch paths.
+            if (!postSceneRetirement(terminal, gl::post, ::destroy) { thread.quitSafely() }) {
+                if (SceneGraphicsOwners.process.snapshot().containsKey(graphicsOwnerId))
+                    SceneGraphicsOwners.process.retirementFailure()
+                Log.w("GrandVisorSingleDecoder", "SECURE_EGL_RELEASE_QUEUE_CLOSED")
+            }
         }
     }
     fun release() {
@@ -531,20 +545,25 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
         outputReadiness.invalidate()
         surfaceLifetime.drainOutputAccess()
         holder.removeCallback(this)
-        detachOutput()
-        codecCorrelation = null
-        scene = null
-        onDisplaySelected = {}
-        onFailure = {}
-        onFirstFrame = {}
-        onSceneSubmitted = {}
-        onClearVideoSubmittedForTest = null
-        onClearVideoLatchedForTest = null
-        onClearVideoFlowForTest = null
-        onClearVideoPresentedForTest = null
-        onOutputLost = {}
-        onOutputSize = { _, _ -> }
-        player = null; gl.removeCallbacks(glQueueProbe); thread.quitSafely()
+        displayManager.unregisterDisplayListener(modeListener)
+        gl.removeCallbacks(glQueueProbe)
+        try {
+            detachOutput(terminal = true)
+        } finally {
+            codecCorrelation = null
+            scene = null
+            onDisplaySelected = {}
+            onFailure = {}
+            onFirstFrame = {}
+            onSceneSubmitted = {}
+            onClearVideoSubmittedForTest = null
+            onClearVideoLatchedForTest = null
+            onClearVideoFlowForTest = null
+            onClearVideoPresentedForTest = null
+            onOutputLost = {}
+            onOutputSize = { _, _ -> }
+            player = null
+        }
     }
 
     private fun initialize(output: Surface, readinessEpoch: Long, lifetime: Long) {

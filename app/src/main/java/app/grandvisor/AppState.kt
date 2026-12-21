@@ -49,9 +49,12 @@ private fun Channel.key() = channelId ?: -1
 
 internal class AvcPickerStored(val playbackEpoch: Long, val height: Int, val positionUs: Long,
                                val network: DefaultNetworkEpochReducer.Snapshot, val bytes: Int?,
-                               val previouslyResident: Boolean, val observedAtMs: Long,
+                               val previouslyResident: Boolean,
                                val profileLabel: String, val quality: VideoQuality,
-                               val authorized: () -> Boolean)
+                               val authorized: () -> Boolean,
+                               val proof: app.grandvisor.tiled.AvcHlsSegments.PickerProof?) {
+    @Volatile var publishedAtNs = Long.MAX_VALUE
+}
 
 /** The sheet for choosing which of a session's feeds to watch. */
 /** [live]: on air now, so the sheet asks whether to start live or from the beginning. */
@@ -5395,11 +5398,7 @@ class AppState(
             settings.videoQualityForFeed(stream.profileLabel))
         val activePlaybackEpoch = avcPlaybackEpoch
         val cadenceUs = avcHandoff.verifiedCadenceUs(activePlaybackEpoch, playbackSpeed).takeIf { it > 0L }
-            ?: when (player.videoFormat?.frameRate) {
-                25f -> 40_000L
-                50f -> 20_000L
-                else -> 0L
-            }
+            ?: app.grandvisor.tiled.AvcManifestBootstrap.advertisedCadenceUs(player.videoFormat?.frameRate)
         val mayExpandCache = avcArchiveMayExpandCache
         val wide = pickedCount(sheet) >= 5
         fun programmeWindow(): Pair<androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist,
@@ -5475,12 +5474,15 @@ class AppState(
                                         fragmentBudget = { budget }, optionalRead = true, active = ::current).use { segments ->
                                         val choice = app.grandvisor.tiled.AvcHlsSegments.Choice(camera, lane.playlist,
                                             lane.size.width to lane.size.height)
-                                        val stored = segments.warmPickerFragment(choice, programme, positionUs, target.durationUs)
-                                        if (stored != null && current())
-                                            sheet.avcStoredCandidates[camera] = AvcPickerStored(activePlaybackEpoch, lane.size.height,
-                                                positionUs, network, stored.bytes, stored.previouslyResident,
-                                                android.os.SystemClock.elapsedRealtime(), stream.profileLabel,
-                                                requested.quality, authorized)
+                                        val stored = segments.warmPickerFragment(choice, programme, positionUs, target.durationUs,
+                                            master = lane.master)
+                                        if (stored != null && current()) {
+                                            val intended = AvcPickerStored(activePlaybackEpoch, lane.size.height,
+                                                positionUs, network, stored.bytes, stored.previouslyResident, stream.profileLabel,
+                                                requested.quality, authorized, stored.proof)
+                                            sheet.avcStoredCandidates[camera] = intended
+                                            intended.publishedAtNs = System.nanoTime()
+                                        }
                                     }
                                 }
                             }
@@ -6097,6 +6099,31 @@ class AppState(
             target.programmeStartUs, target.durationUs, requests)
     }
 
+    private fun avcPickerCompressedGroup(sheet: FeedPicker, candidates: List<Pair<Int, AvcPickerStored>>,
+                                        network: DefaultNetworkEpochReducer.Snapshot,
+                                        handlerNs: Long): app.grandvisor.tiled.AvcHlsSegments.PickerGroup? {
+        if (sheet.selected.isEmpty() || candidates.size != sheet.selected.size || !network.known ||
+            candidates.any { it.second.proof == null } || !matchesOrdinaryAvcArchive()) return null
+        val owner = benchmarkPlaybackOwner ?: return null
+        val player = owner.playerOrNull ?: return null
+        if (owner.recoveringProgramme || !player.isPlaying || player.isCurrentMediaItemLive) return null
+        val programme = (player.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest)?.mediaPlaylist
+        val target = PickerWarmSelectionPolicy.directWindow(
+            programme, owner.windowStartMs(), player.currentPosition, player.playbackParameters.speed) ?: return null
+        val cadence = avcHandoff.verifiedCadenceUs(avcPlaybackEpoch, playbackSpeed).takeIf { it > 0L }
+            ?: app.grandvisor.tiled.AvcManifestBootstrap.advertisedCadenceUs(player.videoFormat?.frameRate)
+        val offer = sessions[sheet.contentId] ?: return null
+        val requests = sheet.selected.associate { channel ->
+            val id = channel.channelId ?: return null
+            val stream = runCatching { offer.channelStream(channel, sheet.contentId) }.getOrNull() ?: return null
+            if (stream.licenseUrl != null || ManifestProtocol.fromUrl(stream.url) != ManifestProtocol.HLS) return null
+            id to stream.url
+        }
+        if (requests.size != sheet.selected.size) return null
+        return app.grandvisor.tiled.AvcHlsSegments.attestPickerGroup(candidates.map { requireNotNull(it.second.proof) },
+            requests, network, handlerNs, target.programmeStartUs, target.durationUs, pickedCount(sheet), cadence)
+    }
+
     /**
      * Applies the sheet. A feed unpicked and another picked in its place take over the same tile,
      * so the layout and the audio stay put; leftovers are removed or added.
@@ -6169,10 +6196,13 @@ class AppState(
             val id = channel.channelId ?: return@mapNotNull null
             val evidence = sheet.avcStoredCandidates[id] ?: return@mapNotNull null
             (id to evidence).takeIf {
-                evidence.playbackEpoch == avcPlaybackEpoch && evidence.network == avcNetwork && evidence.authorized() &&
+                evidence.publishedAtNs <= handler && evidence.playbackEpoch == avcPlaybackEpoch &&
+                    evidence.network == avcNetwork && evidence.authorized() &&
                     settings.videoQualityForFeed(evidence.profileLabel) == evidence.quality
             }
         }
+        val avcCompressedGroup = if (DiagnosticLogs.recording && !fromStart && avcStoredBeforeApply.isNotEmpty())
+            avcPickerCompressedGroup(sheet, avcStoredBeforeApply, avcNetwork, handler) else null
         val readyBeforeApply = inputReceipt != null && !fromStart && pickerAllReady(sheet, handler)
         val parentsBeforeApply = pickerMetadataWarm?.let { it.receipt.residentMetadata(it.network) }
         val preparedBeforeApply = pickerMetadataWarm?.let { warm ->
@@ -6189,7 +6219,7 @@ class AppState(
         actionTrace?.switchTiming?.pickerPrepared(promoted && preparedBeforeApply > 0, if (promoted) preparedBeforeApply else 0, promoted,
             parentsBeforeApply?.takeIf { promoted }, promoted && readyBeforeApply)
         if (actionTrace != null && avcStoredBeforeApply.isNotEmpty())
-            actionTrace.switchTiming.avcPickerStored(avcStoredBeforeApply)
+            actionTrace.switchTiming.avcPickerStored(avcStoredBeforeApply, handler, avcCompressedGroup)
         // One offer owner and one final composition. launchOffer deliberately
         // cancels its previous job, so launching switchFeed for each selected
         // replacement silently discarded all but the last operation.

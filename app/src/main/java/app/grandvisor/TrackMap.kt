@@ -1749,55 +1749,44 @@ internal class Ribbon(
     private fun distance(f: Float): Float =
         ((if (clockwise) f else -f) * perimeter + shift).mod(perimeter)
 
-    private fun cornerPoint(cx: Float, cy: Float, startDeg: Float, distance: Float): Offset {
+    private inline fun corner(cx: Float, cy: Float, startDeg: Float, distance: Float,
+        result: (Offset, Offset) -> Offset): Offset {
         val angle = Math.toRadians((startDeg + 90f * distance / arc).toDouble())
-        return Offset(cx + rr * kotlin.math.cos(angle).toFloat(),
+        val p = Offset(cx + rr * kotlin.math.cos(angle).toFloat(),
             cy + rr * kotlin.math.sin(angle).toFloat())
-    }
-
-    private fun cornerInward(cx: Float, cy: Float, startDeg: Float, distance: Float): Offset {
-        val p = cornerPoint(cx, cy, startDeg, distance)
+        // Preserve the original subtraction after rounding to screen coordinates.
         val normal = Offset(cx - p.x, cy - p.y)
-        return if (rr > 0f) normal / rr else normal
+        return result(p, if (rr > 0f) normal / rr else normal)
     }
 
-    fun point(f: Float): Offset {
+    private inline fun project(f: Float, result: (Offset, Offset) -> Offset): Offset {
         var d = distance(f)
-        if (d < top) return Offset(l + rr + d, t)
+        if (d < top) return result(Offset(l + rr + d, t), Offset(0f, 1f))
         d -= top
-        if (d < arc) return cornerPoint(r - rr, t + rr, -90f, d)
+        if (d < arc) return corner(r - rr, t + rr, -90f, d, result)
         d -= arc
-        if (d < side) return Offset(r, t + rr + d)
+        if (d < side) return result(Offset(r, t + rr + d), Offset(-1f, 0f))
         d -= side
-        if (d < arc) return cornerPoint(r - rr, b - rr, 0f, d)
+        if (d < arc) return corner(r - rr, b - rr, 0f, d, result)
         d -= arc
-        if (d < top) return Offset(r - rr - d, b)
+        if (d < top) return result(Offset(r - rr - d, b), Offset(0f, -1f))
         d -= top
-        if (d < arc) return cornerPoint(l + rr, b - rr, 90f, d)
+        if (d < arc) return corner(l + rr, b - rr, 90f, d, result)
         d -= arc
-        if (d < side) return Offset(l, b - rr - d)
+        if (d < side) return result(Offset(l, b - rr - d), Offset(1f, 0f))
         d -= side
-        return cornerPoint(l + rr, t + rr, 180f, d)
+        return corner(l + rr, t + rr, 180f, d, result)
     }
 
-    /** Unit vector pointing into the screen. */
-    fun inward(f: Float): Offset {
-        var d = distance(f)
-        if (d < top) return Offset(0f, 1f)
-        d -= top
-        if (d < arc) return cornerInward(r - rr, t + rr, -90f, d)
-        d -= arc
-        if (d < side) return Offset(-1f, 0f)
-        d -= side
-        if (d < arc) return cornerInward(r - rr, b - rr, 0f, d)
-        d -= arc
-        if (d < top) return Offset(0f, -1f)
-        d -= top
-        if (d < arc) return cornerInward(l + rr, b - rr, 90f, d)
-        d -= arc
-        if (d < side) return Offset(1f, 0f)
-        d -= side
-        return cornerInward(l + rr, t + rr, 180f, d)
+    fun point(f: Float): Offset = project(f) { p, _ -> p }
+    fun inward(f: Float): Offset = project(f) { _, normal -> normal }
+
+    /** Caller-owned scratch. A marker and its label share a single segment
+     * traversal and corner projection without allocating a Pair per car. */
+    class Normal { var inward = Offset.Zero }
+    fun pointWithNormal(f: Float, out: Normal): Offset = project(f) { p, normal ->
+        out.inward = normal
+        p
     }
 
     fun path() = Path().apply {
@@ -1960,6 +1949,7 @@ internal fun EdgeDrawingContent(timing: SessionTiming, width: Float, height: Flo
     val eventValidity = remember(eventLayer) { OverlayRecordingValidity() }
     val movingProjection = remember(ribbon, nativeRequested) { OverlayEdgeProjection(nativeRequested) }
     val reusedCollisionRows = remember(ribbon) { FloatArray(3) }
+    val markerNormal = remember(ribbon) { Ribbon.Normal() }
     // Track outline, turn glyphs and start/finish marks are independent of the moving cars.
     // Give them a separate retained Compose draw layer, as the regular map already does.
     val taken = remember(ribbon, marks, finishLabel, startLabel, timing.hasStartFinish) {
@@ -2020,7 +2010,8 @@ internal fun EdgeDrawingContent(timing: SessionTiming, width: Float, height: Flo
                     else movingProjection.drawCar(index).state
                 val f = if (movingCars == null) cars[index].second
                     else movingProjection.fraction(index)
-                val p = ribbon.point(f)
+                val p = ribbon.pointWithNormal(f, markerNormal)
+                val inward = markerNormal.inward
                 marker(number, state, p, number == stop?.number)
                 val label = names[number] ?: continue
                 val along = f * ribbon.perimeter
@@ -2043,7 +2034,7 @@ internal fun EdgeDrawingContent(timing: SessionTiming, width: Float, height: Flo
                     }
                 }
                 lastAt[level] = along
-                val at = p + ribbon.inward(f) * (14 + level * 13).dp.toPx()
+                val at = p + inward * (14 + level * 13).dp.toPx()
                 labelAt(number, state, label, at - Offset(label.size.width / 2f,
                     label.size.height / 2f))
             }

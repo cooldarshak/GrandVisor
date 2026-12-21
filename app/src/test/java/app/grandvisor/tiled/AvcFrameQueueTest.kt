@@ -114,6 +114,26 @@ class AvcFrameQueueTest {
         queue.close()
         assertTrue(accounting.snapshot().isEmpty())
     }
+
+    @Test fun retiringOneRowTwiceCannotAliasAnotherRowsPlanes() {
+        val queue = AvcFrameQueue(48)
+        val stamps = listOf(frame(0, 1), frame(0, 2), frame(1, 1), frame(1, 2))
+        val rows = mutableListOf<List<AvcFrameQueue.Frame>>()
+        queue.use {
+            it.register(stamps)
+            stamps.forEach { stamp -> queue.receive(stamp) {} }
+            queue.drain({ true }, transfer = true) { _, frames -> rows.add(frames) }
+            queue.recycle(rows.first())
+            assertThrows(IllegalStateException::class.java) { queue.recycle(rows.first()) }
+            val next = listOf(frame(2, 1), frame(2, 2))
+            queue.register(next)
+            next.forEach { stamp -> queue.receive(stamp) {} }
+            assertThrows(IllegalStateException::class.java) { queue.recycle(rows.first()) }
+            queue.recycle(rows.last())
+            queue.drain({ true }) { _, _ -> }
+            assertFalse(queue.needsSpace(48))
+        }
+    }
     @Test fun trimAndCloseReleaseEachAllocationOnceEvenOnCopyFailure() {
         val freed = mutableListOf<java.nio.ByteBuffer>()
         val queue = AvcFrameQueue(36, unmap = { buffer ->

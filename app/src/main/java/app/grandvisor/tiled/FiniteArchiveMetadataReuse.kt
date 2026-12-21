@@ -170,6 +170,32 @@ internal class FiniteArchiveMetadataReuse(
     }
     data class FragmentHit(val bytes:ByteArray,val pickerId:Long?,val cacheEpoch:Long,
                            val usage:FragmentUsage)
+    /** Historical evidence only. Neither a read permit nor a reference
+     * that can keep an evicted response, playlist or cache alive. */
+    internal class AvcResidency internal constructor(
+        owner: FiniteArchiveMetadataReuse, master: HlsMultivariantPlaylist, media: HlsMediaPlaylist,
+        private val epoch: Long, private val ticket: Long, private val network: Any,
+        private val version: Long, private val expiresAtMs: Long, val bytes: Int, val budget: Long
+    ) {
+        private val cache = java.lang.ref.WeakReference(owner)
+        private val parent = java.lang.ref.WeakReference(master)
+        private val variant = java.lang.ref.WeakReference(media)
+
+        fun sameVariant(other: AvcResidency) = variant.get()?.baseUri == other.variant.get()?.baseUri
+
+        fun sameSnapshot(other: AvcResidency): Boolean =
+            cache.get()?.let { it === other.cache.get() } == true && epoch == other.epoch &&
+                ticket == other.ticket && version == other.version
+
+        fun current(url: String, requestedNetwork: Any): Boolean {
+            val owner = cache.get() ?: return false
+            return network == requestedNetwork && parent.get()?.baseUri == url && variant.get() != null &&
+                owner.nowMs() < expiresAtMs && owner.mediaAllowed && owner.generation == epoch &&
+                owner.mediaEpoch == ticket && owner.avcRetirements == version
+        }
+    }
+    internal class AvcStore(val residency: AvcResidency?)
+
     data class DirectInitProof(val report:CmafBoxInspector.Report,val digest:String)
     private data class InitEntry(val bytes:MetadataPayload,val expires:Long,var unusedWarmup:Boolean=false,
                                  var directProof:DirectInitProof?=null,
@@ -203,7 +229,12 @@ internal class FiniteArchiveMetadataReuse(
         return CacheTrace(traceIds.incrementAndGet()).also { removalHistory[fingerprint] = it }
     }
 
+    // All retirements run under this cache's monitor. Even an unrelated
+    // eviction invalidates the small picker snapshot. Apply never waits
+    // behind a copy, invokes JNI or walks an access-order map.
+    @Volatile private var avcRetirements = 0L
     private fun removed(key:FragmentKey, reason:String) {
+        avcRetirements++
         if (!app.grandvisor.DiagnosticLogs.recording) return
         val trace = cacheTrace(key)
         trace.reason = reason
@@ -298,6 +329,7 @@ internal class FiniteArchiveMetadataReuse(
         check(heapMetadataBytes+nativeMetadataBytes==playlistRawBytes+initBytes)
     }
     private fun retirePlaylist(entry:PlaylistEntry){
+        avcRetirements++
         playlistRawBytes-=entry.raw?.size?:0
         playlistWeight-=entry.weight
         check(playlistRawBytes>=0&&playlistWeight>=0)
@@ -305,6 +337,7 @@ internal class FiniteArchiveMetadataReuse(
         if(entry.unusedWarmup)count(Lookup.WARMED_PLAYLIST_DISCARDED)
     }
     private fun retireInit(entry:InitEntry){
+        avcRetirements++
         initBytes-=entry.bytes.size
         check(initBytes>=0)
         retirePayload(entry.bytes)
@@ -903,6 +936,38 @@ internal class FiniteArchiveMetadataReuse(
                                    expiresAtMs:Long=Long.MAX_VALUE):Boolean =
             snapshotsEnabled() && owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket,
                 networkScope=network,optional=optional,positionUs=positionUs,programme=programme,expiresAtMs=expiresAtMs)
+        // Capture the exact new holder and its parents in the store's
+        // critical section. A missing or stale prerequisite loses evidence,
+        // without changing normal retention or later demand validation.
+        internal fun rememberAvcPicker(
+            key: FragmentKey, bytes: ByteArray, expiresAtMs: Long, budget: Long, ticket: Long, network: Any,
+            master: HlsMultivariantPlaylist?, media: HlsMediaPlaylist, initKey: InitKey, initDigest: String
+        ): AvcStore? = synchronized(owner) {
+            val now = owner.nowMs()
+            if (expiresAtMs <= now || !rememberReplayFragment(key, bytes, expiresAtMs - now, budget,
+                    ticket, network, optional = true, expiresAtMs = expiresAtMs)) return null
+            val stored = AvcStore(null)
+            if (master == null) return stored
+            val parent = owner.playlists.entries.firstOrNull { (k, entry) ->
+                k.master == null && k.verifiedBody == null && k.uri == master.baseUri &&
+                    entry.value === master && entry.rawScope == network
+            }?.value ?: return stored
+            val variant = owner.playlists.entries.firstOrNull { (k, entry) ->
+                k.master === master && k.verifiedBody == null && k.uri == media.baseUri &&
+                    entry.value === media && entry.rawScope == network
+            }?.value ?: return stored
+            val init = owner.currentInitEntry(initKey)?.takeIf {
+                it.networkScope == network && it.scopedDigest == initDigest
+            } ?: return stored
+            val fragment = owner.fragments.entries.firstOrNull { it.key == key }?.value ?: return stored
+            if (fragment.networkScope != network || fragment.warmReceipt != null ||
+                fragment.usage.ticket != ticket || fragment.bytes.size != bytes.size) return stored
+            val expiry = minOf(parent.expires, variant.expires, init.expires, fragment.expires)
+            if (expiry <= owner.nowMs()) return stored
+            AvcStore(AvcResidency(owner, master, media, epoch, ticket, network, owner.avcRetirements,
+                expiry, bytes.size, budget.coerceAtMost(MAX_FRAGMENT_BYTES)))
+        }
+
         fun rememberPickerFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?,networkScope:Any):Boolean =
             warmReceipt?.let { owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket,it,networkScope) } == true
         fun trimFragments()=owner.trimFragments(epoch)

@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ProviderInfo
 import android.database.Cursor
+import app.grandvisor.PlanA31OwnerTrace.Effect
 import android.net.Uri
 import org.robolectric.Shadows.shadowOf
 import android.os.SystemClock
@@ -25,6 +26,71 @@ import java.util.zip.ZipFile
 @RunWith(RobolectricTestRunner::class)
 class PlanA31PublicationTest {
     private val app:Context get() = RuntimeEnvironment.getApplication()
+
+    private fun PlanA31OwnerTrace.OperationCapture.archive(effect: Effect, enter: Boolean = false,
+        lane: String = "PREFETCH", native: Boolean = true, owner: Long = 1L,
+        generation: Long = 3L, ticket: Long = 7L) {
+        record(owner, "archive.admit", generation, ticket, true, native, native, !native,
+            lane + if (enter) "_ENTER" else "_TRY_CLAIM", if (native) "NONE" else "NATIVE_REFUSED", effect)
+    }
+
+    @Test fun archiveWaitsRetainTheirQueueAndCannotReattachNativeAuthority() {
+        val capture = PlanA31OwnerTrace.OperationCapture()
+        capture.archive(Effect.QUEUED, enter = true)
+        capture.archive(Effect.WAIT)
+        capture.archive(Effect.WAIT)
+        capture.archive(Effect.ACTIVE)
+        capture.archive(Effect.QUEUED, enter = true, lane = "FOREGROUND", ticket = 8)
+        capture.archive(Effect.WAIT, lane = "FOREGROUND", ticket = 8, native = false)
+        capture.archive(Effect.ACTIVE, lane = "FOREGROUND", ticket = 8, native = false)
+        val report = capture.finish()
+        assertEquals(0, report.getInt("findings"))
+        assertEquals(0, report.getInt("unmatchedArchiveClaims"))
+        val grants = report.getJSONObject("nativeArchiveGrantsByRoute")
+        assertEquals(1, grants.length())
+        assertEquals(1, grants.getInt("PREFETCH_TRY_CLAIM"))
+        assertEquals(2, report.getJSONObject("operations").getJSONObject("archive.admit")
+            .getJSONObject("FOREGROUND_TRY_CLAIM").getInt("reference"))
+
+        for (first in listOf(Effect.FULL, Effect.CLOSED, Effect.ACTIVE, Effect.QUEUED)) {
+            val conflict = PlanA31OwnerTrace.OperationCapture()
+            conflict.archive(first, enter = true)
+            conflict.archive(Effect.ACTIVE, lane = if (first == Effect.QUEUED) "FOREGROUND" else "PREFETCH")
+            val rejected = conflict.finish()
+            assertEquals(1, rejected.getInt("findings"))
+            assertFalse(rejected.getJSONObject("nativeArchiveGrantsByRoute").has("PREFETCH_TRY_CLAIM"))
+        }
+        val retired = PlanA31OwnerTrace.OperationCapture()
+        retired.archive(Effect.QUEUED, enter = true)
+        retired.archive(Effect.WAIT, native = false)
+        retired.archive(Effect.ACTIVE)
+        retired.archive(Effect.CLOSED, native = false)
+        retired.archive(Effect.WAIT, native = false)
+        assertEquals(2, retired.finish().getInt("findings"))
+        assertEquals(0, retired.finish().getJSONObject("nativeArchiveGrantsByRoute").length())
+    }
+
+    @Test fun archiveCaptureStartingInsideAWaitDoesNotGrantOrFailAnUnobservedEntry() {
+        val capture = PlanA31OwnerTrace.OperationCapture()
+        capture.archive(Effect.QUEUED, enter = true, owner = 2)
+        capture.archive(Effect.QUEUED, enter = true, generation = 4)
+        capture.archive(Effect.QUEUED, enter = true, ticket = 8)
+        capture.archive(Effect.WAIT)
+        capture.archive(Effect.ACTIVE)
+        val report = capture.finish()
+        assertEquals(5, report.getInt("recorded"))
+        assertEquals(2, report.getInt("unmatchedArchiveClaims"))
+        assertEquals(0, report.getInt("findings"))
+        assertEquals(0, report.getJSONObject("nativeArchiveGrantsByRoute").length())
+        assertFalse(report.getJSONObject("operations").getJSONObject("archive.admit").has("PREFETCH_TRY_CLAIM"))
+
+        val contradictory = PlanA31OwnerTrace.OperationCapture()
+        contradictory.archive(Effect.ACTIVE)
+        contradictory.archive(Effect.ACTIVE)
+        contradictory.archive(Effect.QUEUED, enter = true)
+        assertEquals(2, contradictory.finish().getInt("findings"))
+        assertEquals(1, contradictory.finish().getInt("unmatchedArchiveClaims"))
+    }
 
     @Test fun mediaEffectsNeverReceiveNativeCreditAndSchedulingKeepsFallbackIdentity() {
         val owner = PlanA31OwnerTrace.Owner()
@@ -142,6 +208,10 @@ class PlanA31PublicationTest {
         assertEquals("FOCUSED_CASES_COMPLETE", verdict("screenResult"))
         for ((evidence, status, reason) in listOf(
             Triple(JSONObject(complete.toString()).put("discarded", 1), "TRUNCATED", "ownership capture discarded receipts"),
+            Triple(PlanA31OwnerTrace.OperationCapture().apply { archive(Effect.ACTIVE) }.finish(),
+                "UNMATCHED_ARCHIVE_CLAIMS", "archive claims lack a captured queue entry"),
+            Triple(JSONObject(complete.toString()).put("unmatchedArchiveClaims", 2),
+                "INVALID", "ownership receipt counters are invalid"),
             Triple(JSONObject(complete.toString()).put("recorded", 0), "EMPTY", "ownership receipts are missing"),
             Triple(JSONObject(complete.toString()).put("findings", true), "INVALID", "ownership receipt counters are invalid"),
             Triple(JSONObject.NULL, "NOT_RECORDED", "ownership receipts are missing"),

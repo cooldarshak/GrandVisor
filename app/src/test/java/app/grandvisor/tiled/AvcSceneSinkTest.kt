@@ -1,0 +1,73 @@
+package app.grandvisor.tiled
+
+import app.grandvisor.scene.VideoScene
+import app.grandvisor.scene.VideoWindow
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.junit.Assert.*
+import org.junit.Test
+
+class AvcSceneSinkTest {
+    @Test fun layoutChangesReuseDirectSlotsInPainterOrderWithOriginalClipping() {
+        val geometry = AvcWindowGeometry(2)
+        val slots = List(2) { geometry.vertices(it) }
+        val a = VideoWindow(91, 0, -10f, 4f, 80f, 40f, 1f)
+        val b = VideoWindow(17, 1, 50f, -8f, 64f, 60f, 0f)
+        val scene = VideoScene(100f, 50f, 4, 2, 2, listOf(a, b))
+        val moved = scene.copy(windows = listOf(a.copy(z = -1f, x = 12f), b))
+        val subset = VideoScene(100f, 50f, 2, 2, 1, listOf(b.copy(source = 0)))
+        for (layout in listOf(scene, moved, subset, scene)) {
+            geometry.update(layout)
+            val expected = layout.quads()
+            assertEquals(expected.size, geometry.size)
+            expected.forEachIndexed { index, quad ->
+                val buffer = geometry.vertices(index)
+                assertSame(slots[index], buffer)
+                assertTrue(buffer.isDirect)
+                assertEquals(ByteOrder.nativeOrder(), buffer.order())
+                assertEquals(0, buffer.position())
+                assertEquals(8, buffer.remaining())
+                assertEquals(layout.windows.single { it.id == quad.id }.source, geometry.source(index))
+                val actual = FloatArray(8)
+                buffer.get(actual)
+                assertArrayEquals(quad.positions, actual, 0f)
+            }
+        }
+    }
+
+    @Test fun projectionBorrowsMatchingRowAndClearsSubsetReferencesEvenOnFailure() {
+        val projection = AvcVisibleRow(3)
+        val cameras = listOf(27, 6, 44)
+        val row = cameras.map { camera ->
+            AvcFrameQueue.Frame(AvcSequenceDecoder.Output(0L, camera, 2, 2), ByteBuffer.allocateDirect(6))
+        }
+        projection.present(row, cameras) { assertSame(row, it) }
+        lateinit var scratch: List<AvcFrameQueue.Frame>
+        projection.present(row, listOf(44, 27)) {
+            scratch = it
+            assertEquals(2, it.size)
+            assertSame(row[2], it[0])
+            assertSame(row[0], it[1])
+        }
+        assertTrue(scratch.isEmpty())
+        assertThrows(IllegalStateException::class.java) {
+            projection.present(row, listOf(6)) {
+                assertSame(scratch, it)
+                assertSame(row[1], it.single())
+                error("swap failed")
+            }
+        }
+        assertTrue(scratch.isEmpty())
+        for (invalid in listOf(listOf(27, 99), listOf(27, 27))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                projection.present(row, invalid) { fail("Invalid projection reached draw") }
+            }
+            assertTrue(scratch.isEmpty())
+        }
+        projection.present(row, listOf(6, 44, 27)) {
+            assertSame(scratch, it)
+            assertEquals(listOf(6, 44, 27), it.map { frame -> frame.stamp.camera })
+        }
+        assertTrue(scratch.isEmpty())
+    }
+}

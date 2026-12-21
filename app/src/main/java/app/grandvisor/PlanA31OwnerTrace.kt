@@ -38,8 +38,9 @@ internal object PlanA31OwnerTrace {
         private val controlOutcomes = mutableSetOf<Key>()
         private val metadataLookups = mutableSetOf<Key>()
         private var metadataPayloadMismatches = 0
-        private val archiveAdmissions = mutableSetOf<Key>()
-        private val archiveGrants = mutableSetOf<Key>()
+        private data class Admission(val lane: String, val queued: Boolean, val native: Boolean, val unmatched: Boolean)
+        private val archiveAdmissions = mutableMapOf<Key, Admission>()
+        private var unmatchedArchiveClaims = 0
         private val nativeArchiveGrantsByRoute = mutableMapOf<String, Int>()
         private val startedSelections = mutableMapOf<Key, String>()
         private val completedSelections = mutableMapOf<String, Int>()
@@ -47,6 +48,32 @@ internal object PlanA31OwnerTrace {
         private var recorded = 0
         private var discarded = 0
         private var finished = false
+
+        // ArchiveBufferPolicy serializes each lane's receipts under the admission lock.
+        // The capture can open while a waiter is already queued. Keep that chain
+        // for contradiction checks without crediting its grants or fallback work.
+        private fun admission(key: Key, route: String, effect: Effect?, native: Boolean): Admission? {
+            if (key.owner <= 0 || key.generation < 0 || key.ticket <= 0) return null
+            val previous = archiveAdmissions[key]
+            val lane = route.substringBefore('_')
+            val unmatched = when (route) {
+                "FOREGROUND_ENTER", "PREFETCH_ENTER" -> {
+                    if (previous != null || effect != Effect.ACTIVE && effect != Effect.QUEUED &&
+                        effect != Effect.FULL && effect != Effect.CLOSED) return null
+                    false
+                }
+                "FOREGROUND_TRY_CLAIM", "PREFETCH_TRY_CLAIM" -> {
+                    if (effect != Effect.ACTIVE && effect != Effect.WAIT && effect != Effect.CLOSED) return null
+                    // A native queue can retire to local fallback but cannot reopen
+                    // until its incumbent and all existing waiters have drained.
+                    if (previous != null && (previous.lane != lane || !previous.queued || !previous.native && native))
+                        return null
+                    previous?.unmatched ?: true
+                }
+                else -> return null
+            }
+            return Admission(lane, effect == Effect.QUEUED || effect == Effect.WAIT, native, unmatched)
+        }
 
         @Synchronized internal fun record(owner: Long, operation: String, generation: Long, ticket: Long,
                                           invoked: Boolean, accepted: Boolean, consumed: Boolean,
@@ -58,15 +85,21 @@ internal object PlanA31OwnerTrace {
             }
             recorded++
             val key = Key(owner, operation, generation, ticket)
-            val admissionConflict = if (operation == "archive.admit") {
-                val enter = route == "FOREGROUND_ENTER" || route == "PREFETCH_ENTER"
-                val claim = route == "FOREGROUND_TRY_CLAIM" || route == "PREFETCH_TRY_CLAIM"
-                val allowed = if (enter) effect == Effect.ACTIVE || effect == Effect.QUEUED ||
-                    effect == Effect.FULL || effect == Effect.CLOSED else
-                    claim && (effect == Effect.ACTIVE || effect == Effect.WAIT || effect == Effect.CLOSED)
-                !allowed || ticket <= 0 || accepted == reference || accepted != consumed || (enter && !archiveAdmissions.add(key)) ||
-                    (effect == Effect.ACTIVE && !archiveGrants.add(key))
-            } else false
+            if (operation == "archive.admit") {
+                val receipt = admission(key, route, effect, accepted)
+                val allowedFallback = reason == "NATIVE_REFUSED" || reason == "NATIVE_UNAVAILABLE" ||
+                    reason == "PLATFORM_ROUTE"
+                if (receipt == null || accepted == reference || accepted != consumed ||
+                    accepted && (!invoked || reason == "STALE") || reference && !allowedFallback) {
+                    findings++
+                    return
+                }
+                archiveAdmissions[key] = receipt
+                if (receipt.unmatched) {
+                    unmatchedArchiveClaims++
+                    return
+                }
+            }
             val conflict = when (operation) {
                 "selection.begin", "selection.accept", "selection.cancel" -> when {
                     consumed -> !consumedSelections.add(key) || key in referenceSelections
@@ -94,7 +127,7 @@ internal object PlanA31OwnerTrace {
             val terminalConflict = consumed && (operation=="selection.accept" || operation=="selection.cancel") &&
                 !terminalSelections.add(key.copy(operation="selection.terminal"))
             val abandoned = operation.startsWith("selection.") && accepted && !consumed && reason!="STALE"
-            if (conflict || terminalConflict || abandoned || admissionConflict ||
+            if (conflict || terminalConflict || abandoned ||
                 accepted && (!invoked || reference) || consumed && (!accepted || reason == "STALE")) {
                 findings++
                 return
@@ -140,6 +173,7 @@ internal object PlanA31OwnerTrace {
                 .put("unfinishedNativeSelections",startedSelections.size)
                 .put("completedSelectionsByRoute", JSONObject(completedSelections))
                 .put("nativeArchiveGrantsByRoute", JSONObject(nativeArchiveGrantsByRoute))
+                .put("unmatchedArchiveClaims", unmatchedArchiveClaims)
                 .put("operations", operations)
         }
     }

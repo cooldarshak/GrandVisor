@@ -32,6 +32,7 @@ internal class AvcRenditions(
         Offer(variant.url, Size(f.width, f.height, maxOf(f.peakBitrate, f.averageBitrate)))
     }.sortedWith(compareByDescending<Offer> { it.size.height }.thenByDescending { it.size.width }
         .thenByDescending { it.size.rate })
+    val offeredEnvelope: Size = offers.fold(original) { envelope, offer -> envelope.include(offer.size) }
     private val initialChoice = AvcHlsSegments.Choice(camera, initial, original.width to original.height)
     private class Cached(val offer: Offer, val choice: AvcHlsSegments.Choice, val expires: Long)
     private var usingCached = false

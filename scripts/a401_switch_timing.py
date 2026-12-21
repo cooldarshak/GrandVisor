@@ -334,6 +334,12 @@ def runtime_evidence(path):
                                         for i, record in enumerate(records):
                                             if "observedAgoMs" in record:
                                                 details += f" avcAge{i}={record['observedAgoMs']}"
+                                gop = avc_picker_gop(edit)
+                                if gop:
+                                    details += " avcGop=" + gop["status"]
+                                    if gop["status"] == "OBSERVED":
+                                        for field in ("cadenceUs", "groups", "maxFrames", "peakBytes", "incomingCount"):
+                                            details += f" avcGop_{field}={gop[field]}"
                                 part[f"MANUAL source={source} tap={tap} ms={ms if measured else -1}{details}"] = 1
                         continue
                     if len(raw) > 4096:
@@ -404,6 +410,15 @@ def runtime_evidence(path):
                     for i in range(int(fields["avcCandidateCount"])):
                         if f"avcAge{i}" in fields:
                             transfer_ms.setdefault(lane+"_avcCandidateAge", []).append(int(fields[f"avcAge{i}"]))
+            if "avcGop" in fields:
+                prefix = lane + "_avcPickerGopBeforeApply_"
+                counts[prefix + fields["avcGop"]] += 1
+                if fields["avcGop"] == "OBSERVED":
+                    counts[prefix + "cadenceUs_" + fields["avcGop_cadenceUs"]] += 1
+                    for key in ("groups", "incomingCount"):
+                        counts[prefix + key] += int(fields["avcGop_" + key])
+                    for key in ("maxFrames", "peakBytes"):
+                        counts[prefix + key] = max(counts[prefix + key], int(fields["avcGop_" + key]))
             if float(fields["ms"])>=0:
                 transfer_ms.setdefault(lane,[]).append(float(fields["ms"]))
             else:
@@ -982,6 +997,25 @@ def avc_picker_candidate(row):
     return dict(status="STORED", candidates=records)
 
 
+def avc_picker_gop(row):
+    """Compressed incoming groups alone establish neither decoder readiness nor reuse."""
+    timing = row.get("switchTiming")
+    if not isinstance(timing, dict) or "avcPickerGopBeforeApply" not in timing:
+        return None
+    receipt = timing["avcPickerGopBeforeApply"]
+    candidates = (avc_picker_candidate(row) or {}).get("candidates")
+    if (not candidates or not isinstance(receipt, dict)
+            or receipt.get("scope") != "INCOMING_COMPRESSED_GOPS"
+            or type(receipt.get("cadenceUs")) is not int or receipt["cadenceUs"] not in (20000, 40000)
+            or type(receipt.get("incomingCount")) is not int or receipt["incomingCount"] != len(candidates)
+            or any(type(receipt.get(k)) is not int or not 0 < receipt[k] < 2**bits
+                   for k, bits in (("groups", 31), ("maxFrames", 31), ("peakBytes", 63)))):
+        return dict(status="INVALID")
+    return dict(status="OBSERVED", scope=receipt["scope"], cadenceUs=receipt["cadenceUs"],
+                incomingCount=len(candidates), groups=receipt["groups"],
+                maxFrames=receipt["maxFrames"], peakBytes=receipt["peakBytes"])
+
+
 READY_FLAGS = ("pickerAllReadyBeforeApply", "pickerPromoted", "pickerFragmentBeforeApply")
 
 
@@ -1258,6 +1292,10 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
                 if candidate:
                     print("AVC picker candidate before Apply", report["run"], "trace", row.get("traceId"),
                           candidate, "historical storage only, reuse and readiness unverified")
+                gop = avc_picker_gop(row)
+                if gop:
+                    print("AVC compressed GOPs before Apply", report["run"], "trace", row.get("traceId"),
+                          gop, "incoming only, reuse and readiness unverified")
         if report.get("dependentStepsSkipped"):
             print("Run", report["run"], "skipped dependent steps", report["dependentStepsSkipped"])
         # Keep each rejection attached to its actual predecessor in the same

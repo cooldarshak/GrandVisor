@@ -100,10 +100,14 @@ internal object PlanA31Qualification {
                 val recorded = operationEvidence.opt("recorded") as? Int ?: -1
                 val discarded = operationEvidence.opt("discarded") as? Int ?: -1
                 val findings = operationEvidence.opt("findings") as? Int ?: -1
+                val unmatched = if (operationEvidence.has("unmatchedArchiveClaims"))
+                    operationEvidence.opt("unmatchedArchiveClaims") as? Int ?: -1 else 0
                 when {
-                    recorded < 0 || discarded < 0 || findings !in 0..recorded -> "INVALID"
+                    recorded < 0 || discarded < 0 || findings !in 0..recorded ||
+                        unmatched !in 0..(recorded-findings) -> "INVALID"
                     findings > 0 -> "CONFLICT"
                     discarded > 0 -> "TRUNCATED"
+                    unmatched > 0 -> "UNMATCHED_ARCHIVE_CLAIMS"
                     recorded == 0 -> "EMPTY"
                     else -> "RECONCILED"
                 }
@@ -149,6 +153,7 @@ internal object PlanA31Qualification {
             else "Sampled native selection receipts reconciled by owner, operation, generation and ticket",
             when (operationStatus) {
                 "TRUNCATED" -> "Ownership capture discarded ${operationEvidence?.optInt("discarded")} receipts"
+                "UNMATCHED_ARCHIVE_CLAIMS" -> "Archive claims lack a captured queue entry"
                 "NOT_RECORDED", "EMPTY" -> "Ownership receipts are missing"
                 "INVALID" -> "Ownership receipt counters are invalid"
                 else -> "Full installed-route correlation and independent log verification"
@@ -211,6 +216,7 @@ internal object PlanA31Qualification {
         val reason = when (qualification.getString("operationReconciliationStatus")) {
             "CONFLICT" -> "ownership receipts did not reconcile"
             "TRUNCATED" -> "ownership capture discarded receipts"
+            "UNMATCHED_ARCHIVE_CLAIMS" -> "archive claims lack a captured queue entry"
             "EMPTY", "NOT_RECORDED" -> "ownership receipts are missing"
             "INVALID" -> "ownership receipt counters are invalid"
             else -> return

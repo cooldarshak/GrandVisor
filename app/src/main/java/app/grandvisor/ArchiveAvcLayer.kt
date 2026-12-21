@@ -85,10 +85,11 @@ private class AvcOutputView(context: Context, private val app: AppState,
         val previous = displayState
         // Keep the same scene object on quality-only updates. The EGL worker
         // rebuilds vertex buffers when the geometry object changes.
-        val model = Display(next, qualities, previous?.scene?.takeIf { it == scene } ?: scene)
+        val model = previous?.takeIf { it.cameras == next && it.qualities == qualities && it.scene == scene }
+            ?: Display(next, qualities, previous?.scene?.takeIf { it == scene } ?: scene)
         val owner = session
         if (owner?.reconcileExpansion(model) == false) return
-        if (previous != null && previous.cameras == next && previous.qualities == qualities && previous.scene == scene) return
+        if (model === previous) return
         if (next != cameras) {
             if (owner != null && app.avcHandoff.canChangeAtBoundary(next, epoch, app.playbackSpeed)) {
                 owner.prepareExpansion(model)
@@ -143,7 +144,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
     private data class ReservedSlot(val priorId: Int?, val limit: AvcRenditions.Size)
     private data class ProgrammeDrop(val before: List<Int>, val after: List<Int>)
 
-    private class Expansion(initialDisplay: Display, val previous: Display, val selectionEpoch: Long) {
+    private class Expansion(private val initialDisplay: Display, val previous: Display, val selectionEpoch: Long) {
         @Volatile var display = initialDisplay
         val newIndices = initialDisplay.ids.indices.filter { initialDisplay.ids[it] !in previous.ids }
         val streams = initialDisplay.cameras.map { it.feed.sourceStream }
@@ -154,7 +155,19 @@ private class AvcOutputView(context: Context, private val app: AppState,
         val accepted get() = fence.accepted
 
         fun matches(next: Display) = display.cameras == next.cameras && display.qualities == next.qualities &&
-            display.scene.width == next.scene.width && display.scene.height == next.scene.height
+            display.scene.width == next.scene.width && display.scene.height == next.scene.height &&
+            matchesIncomingQuality(next)
+
+        private fun matchesIncomingQuality(next: Display): Boolean = newIndices.all { i ->
+            if (next.qualities[i] != VideoQuality.AUTO) return@all true
+            val channel = next.ids[i]
+            val lane = lanes[channel] ?: return@all true
+            val limit = if (accepted) assigned[channel]?.limit ?: return@all true else lane.offeredEnvelope
+            val before = initialDisplay.scene.windows[i]
+            val after = next.scene.windows[i]
+            lane.sameAutoTarget(limit, before.width.toInt(), before.height.toInt(),
+                after.width.toInt(), after.height.toInt())
+        }
     }
 
     private inner class Attempt(val texture: SurfaceTexture) {
@@ -260,17 +273,22 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         check(newLanes.all { it.cadenceUs == 0L || it.cadenceUs == cadence })
                         request.assigned = assignSlots(next.ids, cameras.map { it.channel },
                             newLanes.map { it.size }, budget) ?: error("AVC lane capacity")
+                        request.lanes = newLanes.mapIndexed { i, lane ->
+                            val camera = cameras[i]
+                            camera.channel to AvcRenditions(camera.channel, lane.master, lane.playlist,
+                                lane.size, next.qualities[request.newIndices[i]], cadence, metadata, networkScope)
+                        }.toMap()
+                        val currentDisplay = request.display
+                        if (!request.matches(currentDisplay)) {
+                            if (reconcileExpansion(currentDisplay)) prepareExpansion(currentDisplay)
+                            return@withTimeoutOrNull true
+                        }
                         check(cameras.all { it.feed.canTransferDirectAvc })
                         for (camera in cameras) {
                             camera.feed.takeDirectAvcVideo(this@Attempt, programme = false)
                             addedLeases[camera.feed] = camera.feed.sourceStream
                         }
                         check(cameras.all { it.feed.avcVideoRetired(this@Attempt, false) })
-                        request.lanes = newLanes.mapIndexed { i, lane ->
-                            val camera = cameras[i]
-                            camera.channel to AvcRenditions(camera.channel, lane.master, lane.playlist,
-                                lane.size, next.qualities[request.newIndices[i]], cadence, metadata, networkScope)
-                        }.toMap()
                         request.incoming = newLanes.mapIndexed { i, lane ->
                             AvcHlsSegments.Choice(cameras[i].channel, lane.playlist, lane.size.width to lane.size.height,
                                 switchTrace = trace)

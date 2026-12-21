@@ -22,8 +22,10 @@ internal class AvcFrameQueue(private val budget: Long,
         val epoch = trimEpoch.get()
         if (trimSeen == epoch) return
         trimSeen = epoch
-        while (pool.isNotEmpty()) release(pool.removeFirst())
+        val retirement = ArchiveRetirementSteps()
+        while (pool.isNotEmpty()) retirement.run { release(removeFree()) }
         record()
+        retirement.finish()
     }
 
     override fun close() {
@@ -31,17 +33,29 @@ internal class AvcFrameQueue(private val budget: Long,
         pool.clear()
         // The presentation pipe has already joined. Include rows whose
         // copy or presentation failed before they could reach the free pool.
-        while (storage.isNotEmpty()) release(storage.keys.first())
+        val retirement = ArchiveRetirementSteps()
+        for (buffer in storage.keys.toList()) retirement.run { release(buffer) }
         inUse = 0L
         record()
+        retirement.finish()
     }
     data class Frame(val stamp: AvcSequenceDecoder.Output, val i420: ByteBuffer)
     private class Row(val expected: List<AvcSequenceDecoder.Output>) {
         val frames = arrayOfNulls<Frame>(expected.size)
     }
     private val rows = linkedMapOf<Long, Row>()
-    private val pool = ArrayDeque<ByteBuffer>()
-    private val storage = IdentityHashMap<ByteBuffer, Unit>()
+    private val pool = LinkedHashMap<Int, ArrayDeque<ByteBuffer>>()
+    // Identity is required because ByteBuffer equality includes its content
+    // and current limits. A returned mapping cannot enter the pool twice.
+    private val storage = IdentityHashMap<ByteBuffer, Frame?>()
+
+    private fun removeFree(): ByteBuffer {
+        val buckets = pool.values.iterator()
+        val bucket = buckets.next()
+        val result = bucket.removeFirst()
+        if (bucket.isEmpty()) buckets.remove()
+        return result
+    }
     private fun release(bytes: ByteBuffer) {
         check(storage.containsKey(bytes))
         val size = bytes.capacity()
@@ -58,9 +72,13 @@ internal class AvcFrameQueue(private val budget: Long,
 
     fun recycle(frames: List<Frame>) {
         for (frame in frames) {
-            inUse -= frame.i420.capacity()
+            val pixels = frame.i420
+            check(storage[pixels] === frame)
+            storage[pixels] = null
+            val size = pixels.capacity()
+            inUse -= size
             check(inUse >= 0)
-            pool.addLast(frame.i420)
+            pool.getOrPut(size) { ArrayDeque() }.addLast(pixels)
         }
         record()
     }
@@ -88,21 +106,25 @@ internal class AvcFrameQueue(private val budget: Long,
             stamp.width % 2 == 0 && stamp.height % 2 == 0)
         val size = stamp.width * stamp.height * 3 / 2
         trimIfRequested()
-        val reuse = pool.indexOfLast { it.capacity() == size }
-        val bytes = if (reuse >= 0) pool.removeAt(reuse) else {
-            while (allocated + size > budget && pool.isNotEmpty()) release(pool.removeFirst())
-            check(allocated + size <= budget)
-            allocate(size).also {
-                storage[it] = Unit
-                allocated += size
+        val bucket = pool[size]
+        val bytes = if (bucket != null) {
+            bucket.removeLast().also {
+                if (bucket.isEmpty()) pool.remove(size)
+                check(storage.containsKey(it) && storage[it] == null)
             }
+        } else {
+            while (allocated + size > budget && pool.isNotEmpty()) release(removeFree())
+            check(allocated + size <= budget)
+            allocate(size).also { allocated += size }
         }
+        val lease = Frame(stamp, bytes)
+        storage[bytes] = lease
         bytes.clear()
         copy(bytes)
         bytes.clear()
         inUse += size
         record()
-        row.frames[index] = Frame(stamp, bytes)
+        row.frames[index] = lease
     }
 
     fun drain(active: () -> Boolean, transfer: Boolean = false, present: (Long, List<Frame>) -> Unit) {

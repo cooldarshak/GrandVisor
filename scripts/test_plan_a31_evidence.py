@@ -280,6 +280,11 @@ class Audit(unittest.TestCase):
         good = {"scope": "SAMPLED_CALLER_RECEIPTS", "recorded": 2, "discarded": 0, "findings": 0}
         for evidence, status in (
             (good, "RECONCILED"), ({**good, "discarded": 1}, "TRUNCATED"),
+            ({**good, "unmatchedArchiveClaims": 0}, "RECONCILED"),
+            ({**good, "unmatchedArchiveClaims": 1}, "UNMATCHED_ARCHIVE_CLAIMS"),
+            ({**good, "unmatchedArchiveClaims": 1, "findings": 1}, "CONFLICT"),
+            ({**good, "unmatchedArchiveClaims": 2, "findings": 1}, "INVALID"),
+            ({**good, "unmatchedArchiveClaims": True}, "INVALID"),
             ({**good, "recorded": 0}, "EMPTY"), ({**good, "findings": 1}, "CONFLICT"),
             ({**good, "findings": True}, "INVALID"), ({**good, "findings": 3}, "INVALID"),
             ({**good, "recorded": 2**31}, "INVALID"), ({**good, "scope": "OTHER"}, "INVALID"),
@@ -294,6 +299,9 @@ class Audit(unittest.TestCase):
                     self.assertEqual("PARTIAL", reviewed["screenResult"])
                     self.assertEqual(original["screenResult"], reviewed["reportedScreenResult"])
         self.assertEqual("FOCUSED_CASES_COMPLETE", original["screenResult"])
+        metadata = dict(report, qualification={"screenResult": "METADATA_PAIR_VERIFIED"},
+                        operationEvidence={**good, "unmatchedArchiveClaims": 1})
+        self.assertEqual("PARTIAL", screen.short_qualification(metadata)["screenResult"])
 
     def test_resume_needs_original_sealed_pair_and_keeps_independent_durations(self):
         prior, report = resume_fixture()

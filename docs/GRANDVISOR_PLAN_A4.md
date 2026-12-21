@@ -19,6 +19,12 @@ Fence the AVC decoder's IDR claim against the current selection epoch. A newer e
 
 Recalculate Auto AVC quality when a window crosses into another offered rendition. Manual quality stays within the requested cap and admitted decoder budget. A viewport change that still resolves to the same rendition can keep its preparation. Quality transitions reuse freshly scoped playlists and recheck the exact programme segment boundaries.
 
+Picker receipts use the Apply handler's monotonic clock. When every incoming AVC proof predates Apply and still describes a fresh, scoped compressed window, verify common sync timestamps, group lengths and staging size. This stage excludes incumbent queues, decoder admission and display timing. The benchmark can distinguish that proof from storage alone.
+
+Keep protected-scene GL ingress attached to a live handler until terminal destruction finishes, and fence late callbacks by scene ownership. Edge-map labels and marker positions share the same ribbon projection. Android archive ownership summaries require a same-lane queued request before crediting a native grant and flag partial captures.
+
+AVC reuses bounded client vertex arrays across layout changes and keeps temporary row projections only through the synchronous draw. Decoded mappings are pooled by size. Recycling requires the exact frame that borrowed the mapping so a late return cannot re-enqueue a buffer already reused by a newer frame.
+
 Timing authentication failures wait for replacement credentials. Distinguish missing archive data, mapping and parser failures from transient reads. A separately validated map or tower can remain available when the other panel fails. The metadata scheduler's diagnostic model can retire independently of production's live buffer and worker policy.
 
 **Release decision — hold.** Build 40 met 13 of 20 internal edit deadlines. Only two of nine additions or replacements met the target. The four-to-eight transition took 9.569 seconds. Internal submission can precede display. No historical run qualifies changed code.

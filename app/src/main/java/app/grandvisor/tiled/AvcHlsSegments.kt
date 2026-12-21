@@ -6,6 +6,7 @@ import android.media.MediaFormat
 import android.net.Uri
 import androidx.media3.common.util.UriUtil
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import app.grandvisor.A4SwitchTiming
 import app.grandvisor.OriginRecoveryPriority
 import app.grandvisor.cast.readJoinedAudio
@@ -121,6 +122,7 @@ internal class AvcHlsSegments(
     // Omitted maps still back extractors until releaseSegment finishes.
     private val retiring = mutableListOf<Init>()
     private var compareGroups = false
+    private var verifyPickerSamples = false
     private var postponed: (() -> Unit)? = null
     fun enableLookahead() {
         postponed?.invoke()
@@ -284,7 +286,7 @@ internal class AvcHlsSegments(
         check(origin == pts || origin == 0L)
         timing?.let { observe ->
             val parsed = report.fragments.single()
-            val fragment = if (parsed.sampleTimings.any { it.sampleFlags == null || it.sampleSizeBytes == null })
+            val fragment = if (verifyPickerSamples || parsed.sampleTimings.any { it.sampleFlags == null || it.sampleSizeBytes == null })
                 completeSamples(parsed, joined(), origin) else parsed
             val (cadence, count) = AvcFragmentTiming.measure(fragment)
             observe(camera, cadence, count)
@@ -461,59 +463,65 @@ internal class AvcHlsSegments(
         }
     }
 
-    private data class Group(val startUs: Long, val frames: Int)
+    internal data class Group(val startUs: Long, val frames: Int, val wireBytes: Long)
 
-    // AvcFragmentTiming.measure has already established an exact cadence
-    // and complete presentation slots within each GOP (including B frames).
-    // Compare the entire sync schedule relative to the shared window origin
-    // and bound each GVAS group before the decoder receives any new lane.
+    // The same GVAS layout and exact relative sync schedule are used for
+    // both the picker observation and decoder-time admission.
+    private fun visitGroups(input: AvcArchiveSamples.Lane, fragment: CmafBoxInspector.FragmentMetadata,
+                            limit: Long, visit: (Group) -> Unit) {
+        val source = input.source
+        require(source.sampleTrackIndex == input.track && source.sampleFlags == MediaExtractor.SAMPLE_FLAG_SYNC)
+        val format = source.getTrackFormat(input.track)
+        fun field(name: String): Int {
+            val size = requireNotNull(format.getByteBuffer(name)).remaining()
+            require(size in 5..4100)
+            return 4 + size
+        }
+        val header = 16L + field("csd-0") + field("csd-1")
+        val scale = requireNotNull(fragment.timescale)
+        val samples = fragment.sampleTimings
+        val first = requireNotNull(samples.first().presentationTimeTicks)
+        require(source.sampleSize == samples.first().sampleSizeBytes)
+        var start = 0
+        while (start < samples.size) {
+            val ticks = Math.subtractExact(requireNotNull(samples[start].presentationTimeTicks), first)
+            val micros = Math.multiplyExact(ticks, 1_000_000L)
+            require(micros % scale == 0L)
+            var bytes = header
+            var end = start
+            while (end < samples.size) {
+                val sample = samples[end]
+                val sync = requireNotNull(sample.sampleFlags) and 0x10000L == 0L
+                if (end > start && sync) break
+                require(end != start || sync)
+                val size = requireNotNull(sample.sampleSizeBytes)
+                require(size in 1..limit)
+                bytes += 12 + size
+                end++
+            }
+            visit(Group(micros / scale, end - start, bytes))
+            start = end
+        }
+    }
+
     private fun validateGroups(inputs: List<AvcArchiveSamples.Lane>, reports: List<CmafBoxInspector.FragmentMetadata>) {
         require(inputs.size == reports.size)
         val limit = AvcArchiveSamples.inputBytes(inputs.size).toLong()
         val totals = mutableListOf<Long>()
         val reference = mutableListOf<Group>()
         for ((index, input) in inputs.withIndex()) {
-            val source = input.source
-            require(source.sampleTrackIndex == input.track && source.sampleFlags == MediaExtractor.SAMPLE_FLAG_SYNC)
-            val format = source.getTrackFormat(input.track)
-            fun field(name: String): Int {
-                val size = requireNotNull(format.getByteBuffer(name)).remaining()
-                require(size in 5..4100)
-                return 4 + size
-            }
-            val header = 16L + field("csd-0") + field("csd-1")
-            val fragment = reports[index]
-            val scale = requireNotNull(fragment.timescale)
-            val samples = fragment.sampleTimings
-            val first = requireNotNull(samples.first().presentationTimeTicks)
-            require(source.sampleSize == samples.first().sampleSizeBytes)
             var group = 0
-            var start = 0
-            while (start < samples.size) {
-                val ticks = Math.subtractExact(requireNotNull(samples[start].presentationTimeTicks), first)
-                val micros = Math.multiplyExact(ticks, 1_000_000L)
-                require(micros % scale == 0L)
-                var bytes = header
-                var end = start
-                while (end < samples.size) {
-                    val sample = samples[end]
-                    val sync = requireNotNull(sample.sampleFlags) and 0x10000L == 0L
-                    if (end > start && sync) break
-                    require(end != start || sync)
-                    val size = requireNotNull(sample.sampleSizeBytes)
-                    require(size in 1..limit)
-                    bytes += 12 + size
-                    end++
-                }
-                val signature = Group(micros / scale, end - start)
+            visitGroups(input, reports[index], limit) { current ->
                 if (index == 0) {
-                    reference += signature
+                    reference += current
                     totals += 8L // magic and lane count
-                } else require(reference.getOrNull(group) == signature)
-                totals[group] = totals[group] + bytes
+                } else {
+                    val expected = requireNotNull(reference.getOrNull(group))
+                    require(current.startUs == expected.startUs && current.frames == expected.frames)
+                }
+                totals[group] = totals[group] + current.wireBytes
                 require(totals[group] <= limit)
                 group++
-                start = end
             }
             require(group == reference.size)
         }
@@ -604,10 +612,22 @@ internal class AvcHlsSegments(
     /** Optional preparation of a single authorized camera before Apply.
      * This stores compressed bytes only. The decoder worker still verifies
      * the exact initialization, common GOP schedule and admission. */
-    data class PickerFragment(val bytes: Int?, val previouslyResident: Boolean)
+    data class PickerFragment(val bytes: Int?, val previouslyResident: Boolean, val proof: PickerProof? = null)
+
+    class PickerProof internal constructor(
+        internal val camera: Int, internal val programmeStartUs: Long, internal val durationUs: Long,
+        internal val cadenceUs: Long, groups: List<Group>, internal val resident: FiniteArchiveMetadataReuse.AvcResidency,
+        internal val completedNs: Long
+    ) {
+        private val schedule = groups.toList()
+        internal val groupCount get() = schedule.size
+        internal fun group(index: Int) = schedule[index]
+    }
+
+    data class PickerGroup(val cadenceUs: Long, val groupCount: Int, val maxFrames: Int, val peakBytes: Long)
 
     fun warmPickerFragment(choice: Choice, programme: HlsMediaPlaylist, startUs: Long,
-                           durationUs: Long): PickerFragment? {
+                           durationUs: Long, master: HlsMultivariantPlaylist? = null): PickerFragment? {
         require(optionalRead && !ahead && !used && !closed)
         used = true
         val cache = finiteReuse ?: return null
@@ -636,16 +656,38 @@ internal class AvcHlsSegments(
         adopt(listOf(body))
         val deadline = response.metadataExpiresAtMs
         if (response.uri != uri || deadline <= android.os.SystemClock.elapsedRealtime()) return null
+        // Verify every extractor sample on the optional worker. An existing
+        // resident hint above remains historical and never earns this proof.
+        val offer = master?.variants?.singleOrNull { it.url.toString() == choice.playlist.baseUri }
+        verifyPickerSamples = offer != null && offer.format.width == choice.size.first &&
+            offer.format.height == choice.size.second && AvcManifestBootstrap.secure(offer.url) &&
+            AvcManifestBootstrap.eligible(offer.format, app.grandvisor.VideoQuality.AUTO)
+        compareGroups = verifyPickerSamples
         val inputs = openBatch(listOf(choice), listOf(lane), startUs, window.endUs, listOf(body))
         validateColor(inputs)
         val extractor = inputs.single().source
         require(extractor.sampleFlags == MediaExtractor.SAMPLE_FLAG_SYNC)
-        if (!active() || network != networkScope() || ticket != cache.fragmentTicket()) return null
+        if (!active() || network != networkScope() || ticket != cache.fragmentTicket() ||
+            maps[choice.camera] !== init || init.key.network != network || body.request?.key != key) return null
+        val groups = mutableListOf<Group>()
+        val fragment = fragments.singleOrNull()
+        if (fragment != null) {
+            visitGroups(inputs.single(), fragment, AvcArchiveSamples.inputBytes(8).toLong()) {
+                if (groups.size <= MAX_PICKER_GROUPS) groups += it
+            }
+        }
         init.validated?.invoke()
         init.validated = null
-        return if (cache.rememberReplayFragment(key, response.bytes, deadline - android.os.SystemClock.elapsedRealtime(),
-                budget, ticket, network, optional = true, expiresAtMs = deadline))
-            PickerFragment(response.bytes.size, false) else null
+        val initKey = FiniteArchiveMetadataReuse.InitKey(init.key.uri.toString(), init.key.offset, init.key.length)
+        val stored = cache.rememberAvcPicker(key, response.bytes, deadline, budget, ticket, network,
+            master, choice.playlist, initKey, requireNotNull(init.identity)) ?: return null
+        val proof = if (stored.residency != null && fragment != null && groups.size in 1..MAX_PICKER_GROUPS &&
+            programme.startTimeUs == choice.playlist.startTimeUs && active() && network == networkScope() &&
+            ticket == cache.fragmentTicket()) {
+            PickerProof(choice.camera, Math.addExact(programme.startTimeUs, startUs), durationUs,
+                durationUs / fragment.sampleCount, groups, stored.residency, System.nanoTime())
+        } else null
+        return PickerFragment(response.bytes.size, false, proof)
     }
 
     private fun cached(request: Request, budget: Long, cap: Int, uri: Uri): Video? {
@@ -940,6 +982,51 @@ internal class AvcHlsSegments(
     }
 
     companion object {
+        // Bound the amount of scalar-only work on the Apply thread.
+        private const val MAX_PICKER_GROUPS = 256
+
+        /** Only the incoming compressed lanes. Retained lanes, decoder
+         * capacity, actual splice selection and presentation remain unproved. */
+        fun attestPickerGroup(proofs: List<PickerProof>, requests: Map<Int, String>, network: Any,
+                              handlerNs: Long, programmeStartUs: Long, durationUs: Long, targetCount: Int,
+                              cadenceUs: Long): PickerGroup? {
+            if (targetCount !in 2..8 || proofs.size !in 1..targetCount || requests.size != proofs.size ||
+                programmeStartUs <= 0L || durationUs <= 0L || cadenceUs != 20_000L && cadenceUs != 40_000L ||
+                requests.values.toSet().size != requests.size || proofs.map { it.camera }.toSet() != requests.keys)
+                return null
+            val first = proofs.first()
+            if (first.groupCount !in 1..MAX_PICKER_GROUPS) return null
+            val budget = proofs.minOf { it.resident.budget }
+            if (proofs.sumOf { it.resident.bytes.toLong() } > budget) return null
+            for ((index, proof) in proofs.withIndex()) {
+                if ((0 until index).any { proof.resident.sameVariant(proofs[it].resident) }) return null
+                if (proof.completedNs > handlerNs || proof.programmeStartUs != programmeStartUs ||
+                    proof.durationUs != durationUs || proof.cadenceUs != cadenceUs ||
+                    proof.groupCount != first.groupCount || !first.resident.sameSnapshot(proof.resident)) return null
+            }
+            val limit = AvcArchiveSamples.inputBytes(targetCount).toLong()
+            var cursor = 0L
+            var largest = 0
+            var peak = 0L
+            for (i in 0 until first.groupCount) {
+                val expected = first.group(i)
+                if (expected.startUs != cursor || expected.frames !in 2..100) return null
+                var bytes = 8L
+                for (proof in proofs) {
+                    val group = proof.group(i)
+                    if (group.startUs != cursor || group.frames != expected.frames ||
+                        group.wireBytes !in 1L..(limit - bytes)) return null
+                    bytes += group.wireBytes
+                }
+                largest = maxOf(largest, expected.frames)
+                peak = maxOf(peak, bytes)
+                cursor += cadenceUs * expected.frames
+            }
+            if (cursor != durationUs || proofs.any { !it.resident.current(requests.getValue(it.camera), network) })
+                return null
+            return PickerGroup(cadenceUs, first.groupCount, largest, peak)
+        }
+
         internal fun firstPtsUs(report: CmafBoxInspector.Report, track: CmafBoxInspector.TrackMetadata,
                                 durationUs: Long): Long {
             require(!report.initializationSegmentPresent && report.errors.isEmpty())

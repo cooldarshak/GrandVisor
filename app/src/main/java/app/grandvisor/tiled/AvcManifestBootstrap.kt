@@ -255,11 +255,13 @@ internal object AvcManifestBootstrap {
             ?: offers.maxWithOrNull(order)
     }
 
-    private fun period(format: Format) = when (format.frameRate) {
+    fun advertisedCadenceUs(frameRate: Float?) = when (frameRate) {
         50f -> 20_000L
         25f -> 40_000L
         else -> 0L
     }
+
+    private fun period(format: Format) = advertisedCadenceUs(format.frameRate)
 
     private fun readVariant(
         source: Source, master: HlsMultivariantPlaylist, variant: HlsMultivariantPlaylist.Variant,
