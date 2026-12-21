@@ -51,16 +51,21 @@ class AvcTemporalDecoderAndroidTest {
     @Test fun threeReorderedCameras() = decode(3,true)
     @Test fun fourCameras() = decode(4)
 
-    @Test fun eightMixedCamerasChangeResolutionOnOneDecoder() {
+    @Test fun eightMixedCamerasChangeResolutionOnOneDecoder() = verifyMixedGroups(false)
+
+    @Test fun expandsFromTwoToEightMixedCamerasOnSameDecoderAtIdr() = verifyMixedGroups(true)
+
+    private fun verifyMixedGroups(expand: Boolean) {
         val assets = InstrumentationRegistry.getInstrumentation().context.assets
         val reference = assets.open("avc-sequence.sha256").bufferedReader().use { it.readLines() }
         val expected = reference.associate { line ->
             val (camera, width, height, race, hash) = line.split(' ')
             AvcSequenceDecoder.Output(race.toLong(), camera.toInt(), width.toInt(), height.toInt()) to hash
-        }.toMutableMap()
-        assertEquals(400, expected.size)
+        }.filterKeys { !expand || it.raceUs >= 500_000L || it.camera in 0..1 }.toMutableMap()
+        assertEquals(if (expand) 250 else 400, expected.size)
         val groups = (0..1).asSequence().map { i ->
-            i * 500_000L to assets.open("avc-sequence-$i.bin").use { it.readBytes() }
+            val wire = assets.open("avc-sequence-$i.bin").use { it.readBytes() }
+            i * 500_000L to if (expand && i == 0) firstTwoCameras(wire) else wire
         }
         val owners = AvcCodecOwners()
         AvcSequenceDecoder.decode(groups, 320, 180, 16L * 1024 * 1024, { true }, owners = owners) { stamp, image ->
@@ -70,6 +75,32 @@ class AvcTemporalDecoderAndroidTest {
         }
         assertTrue(expected.isEmpty())
         assertEquals(0, owners.count)
+    }
+
+    /** Keep complete camera records. The fixture contains an IDR at the
+     * start of each lane, so the shortened group needs no new encoding. */
+    private fun firstTwoCameras(wire: ByteArray): ByteArray {
+        val input = java.nio.ByteBuffer.wrap(wire)
+        check(input.int == 20_000)
+        val pictures = input.int
+        check(pictures == 25 && input.int == 8)
+        fun skipNal() {
+            val size = input.int
+            check(size in 1..input.remaining())
+            input.position(input.position() + size)
+        }
+        repeat(2) { id ->
+            check(input.int == id)
+            input.position(input.position() + 8) // Width and height.
+            repeat(2) { skipNal() } // SPS and PPS.
+            repeat(pictures) {
+                input.int // Display order.
+                val count = input.int
+                check(count in 1..64)
+                repeat(count) { skipNal() }
+            }
+        }
+        return wire.copyOf(input.position()).also { java.nio.ByteBuffer.wrap(it).putInt(8, 2) }
     }
 
     @Test fun actualExtractorPtsDriveSynchronizedMixedResolutionFrames() {

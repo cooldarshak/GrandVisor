@@ -7599,3 +7599,7 @@ Charge decoded mapped planes to OS headroom and report their lifetime through AV
 ### AVC cache and late windows
 
 Check exact network identity on AVC init lookups even when the legacy metadata cache permits unscoped entries for another route. Preserve the read deadline on reuse. Record the original preflight and rebase attempt under the same camera selection. Keep the incumbent decoder when the original media window passes during preflight.
+
+### AVC expansion fixture
+
+Exercise a change in lane count at a synchronized IDR. Require exact camera pixels throughout and successful retirement of the same decoder generation. A passing decoded-image fixture would still leave production handoff and presentation timing to qualify.

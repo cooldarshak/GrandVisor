@@ -43,9 +43,11 @@ internal class AvcFrameQueue(private val budget: Long,
     private val pool = ArrayDeque<ByteBuffer>()
     private val storage = IdentityHashMap<ByteBuffer, Unit>()
     private fun release(bytes: ByteBuffer) {
-        check(storage.remove(bytes) != null)
+        check(storage.containsKey(bytes))
+        val size = bytes.capacity()
         unmap(bytes)
-        allocated -= bytes.capacity()
+        storage.remove(bytes)
+        allocated -= size
     }
     private var allocated = 0L
     private var inUse = 0L

@@ -1168,3 +1168,7 @@ New camera sets outside the retained selection still require decoder handoff. Sa
 ### AVC cache and preflight follow-up
 
 AVC bootstrap now uses the shared metadata cache for fresh master playlists, rendition playlists and init ranges under the current account and network. Cache hits still pass clear AVC and timeline checks. A preflight that finishes after its media window has passed retries once at the current programme position before retiring the ordinary decoder. The brief installed reveal also checks that the selected quality has stayed the same.
+
+### Same-decoder expansion qualification
+
+The device test now exercises a two-camera GOP followed by an eight-camera GOP on one decoder, with independent pixel hashes and an unchanged codec generation. It uses existing low-resolution fixtures. This establishes a check for the decoder path and leaves production camera admission, full-resolution continuity and throughput open. Android's adaptive playback feature alone cannot qualify mixed-resolution image output because the AVC decoder uses buffer output.
