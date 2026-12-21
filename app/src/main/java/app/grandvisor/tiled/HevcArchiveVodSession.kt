@@ -2693,15 +2693,8 @@ internal class HevcArchiveVodSession(
         } catch (error: Exception) {
             bufferProduction.reset()
             val root = (error as? java.util.concurrent.ExecutionException)?.cause as? Exception ?: error
-            // A socket timeout is a network failure, not a seek cancellation:
-            // SocketTimeoutException extends InterruptedIOException.
             if (root is ArchiveWarmupCancelledException) throw root
-            if (Thread.currentThread().isInterrupted ||
-                root is InterruptedException || root is java.util.concurrent.CancellationException ||
-                (root is java.io.InterruptedIOException && root !is java.net.SocketTimeoutException)) {
-                Thread.currentThread().interrupt()
-                throw ArchiveWarmupCancelledException()
-            }
+            if (archivePreparationCancelled(error, root)) throw ArchiveWarmupCancelledException()
             if (error is ProtectedArchiveBackendRequired) throw error
             val message = if (root is IllegalArgumentException || root is IllegalStateException)
                 app.grandvisor.DiagnosticRedaction.redact(root.message.orEmpty()).take(220)
@@ -3576,4 +3569,13 @@ $segments
             return result
         }
     }
+}
+
+// Only a direct InterruptedException clears the waiting thread's interrupt flag.
+// A cancelled worker or interrupted socket must not poison the next edit on this dispatcher.
+internal fun archivePreparationCancelled(error: Exception, root: Exception): Boolean {
+    if (error is InterruptedException) Thread.currentThread().interrupt()
+    return Thread.currentThread().isInterrupted ||
+        root is InterruptedException || root is java.util.concurrent.CancellationException ||
+        (root is java.io.InterruptedIOException && root !is java.net.SocketTimeoutException)
 }
