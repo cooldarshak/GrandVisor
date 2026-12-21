@@ -60,7 +60,7 @@ jobs:
           RUST_ANDROID_TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          sdkmanager "ndk;28.2.13676358"
+          python3 scripts/install_android_sdk_packages.py "ndk;28.2.13676358"
           rustup toolchain install 1.91.1 --profile minimal --target "$RUST_ANDROID_TARGET"
           if [[ "$CARGO_NDK_CACHE_HIT" != true ]]; then
             cargo +1.91.1 install cargo-ndk --version 4.1.2 --locked --root "$RUNNER_TEMP/cargo-ndk"
@@ -135,12 +135,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+          python3 scripts/install_android_sdk_packages.py "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
           sdkmanager --list > "$RUNNER_TEMP/android-packages"
           if grep -qE '^[[:space:]]*platforms;android-37\.0[[:space:]]*\|' "$RUNNER_TEMP/android-packages"; then
-            sdkmanager "platforms;android-37.0"
+            python3 scripts/install_android_sdk_packages.py "platforms;android-37.0"
           elif grep -qE '^[[:space:]]*platforms;android-37[[:space:]]*\|' "$RUNNER_TEMP/android-packages"; then
-            sdkmanager "platforms;android-37"
+            python3 scripts/install_android_sdk_packages.py "platforms;android-37"
           fi
           for abi in armeabi-v7a arm64-v8a x86 x86_64; do
             test -s "$RUNNER_TEMP/grandvisor-jni/$abi/libpitwall_g0.so"
@@ -630,12 +630,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+          python3 scripts/install_android_sdk_packages.py "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
           sdkmanager --list > "$RUNNER_TEMP/android-packages"
           if grep -qE '^[[:space:]]*platforms;android-37\.0[[:space:]]*\|' "$RUNNER_TEMP/android-packages"; then
-            sdkmanager "platforms;android-37.0"
+            python3 scripts/install_android_sdk_packages.py "platforms;android-37.0"
           elif grep -qE '^[[:space:]]*platforms;android-37[[:space:]]*\|' "$RUNNER_TEMP/android-packages"; then
-            sdkmanager "platforms;android-37"
+            python3 scripts/install_android_sdk_packages.py "platforms;android-37"
           fi
           rustup toolchain install 1.91.1 --profile minimal --target "$RUST_ANDROID_TARGET"
           if [[ "$CARGO_NDK_CACHE_HIT" != true ]]; then

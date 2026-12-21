@@ -10,23 +10,11 @@ import time
 from pathlib import Path
 
 from emulator_shards import PROFILES
+from install_android_sdk_packages import install_sdk
 
 
 def run(args, env, timeout, **kwargs):
     return subprocess.run(args, env=env, timeout=timeout, check=True, **kwargs)
-
-
-def install_sdk(packages, env, runner=run, pause=time.sleep):
-    """Retry SDK transport/archive installation only, never test assertions."""
-    for attempt in range(1, 4):
-        try:
-            runner(["sdkmanager", "--install", *packages], env, 240)
-            return
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            if attempt == 3:
-                raise
-            print(f"G0_SDK_INSTALL_RETRY attempt={attempt + 1}", flush=True)
-            pause(5 * attempt)
 
 
 def group_alive(pid):
