@@ -889,7 +889,7 @@ class FeedPlayer(
         val primary: TrackSelectionOverride,
         val priorOverrides: List<TrackSelectionOverride>,
     )
-    private lateinit var avcAudioSources: () -> HlsMediaSource.Factory
+    private lateinit var avcAudioSources: (PreparedArchivePlaylistStore) -> HlsMediaSource.Factory
     private var avcLease: AvcLease? = null
     internal fun observeArchiveAvc(enabled: Boolean) { outputCadence.observeArchiveAvc = enabled }
 
@@ -962,7 +962,8 @@ class FeedPlayer(
     /** The caller verifies each separate clear audio playlist against the
      * programme timeline. Install before binding the AVC clock: replacing
      * the source can send a position discontinuity even on the same player. */
-    internal fun installAvcCommentary(owner: Any, choices: Map<Int, Uri>, position: Long, play: Boolean): Boolean {
+    internal fun installAvcCommentary(owner: Any, choices: Map<Int, Uri>, prepared: PreparedArchivePlaylistStore,
+                                      position: Long, play: Boolean): Boolean {
         val lease = avcProgrammeLease(owner) ?: return false
         if (lease.commentary != null || remotePlaybackSuspended || hasLoadedDrmKeys ||
             sourceStream.licenseUrl != null || player.playerError != null || player.isCurrentMediaItemLive ||
@@ -986,7 +987,7 @@ class FeedPlayer(
             parameters.overrides.values.filter { it.mediaTrackGroup.type == C.TRACK_TYPE_AUDIO })
         val base = FilteringMediaSource(directSources().createMediaSource(originalMediaItem),
             setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_TEXT))
-        val factory = avcAudioSources()
+        val factory = avcAudioSources(prepared)
         val alternates = uris.map { uri ->
             val item = MediaItem.Builder().setUri(uri).setMimeType(MimeTypes.APPLICATION_M3U8).build()
             sourceAllocations.source(FilteringMediaSource(factory.createMediaSource(item), setOf(C.TRACK_TYPE_AUDIO)),
@@ -1428,8 +1429,13 @@ class FeedPlayer(
             Media3SourceAllocationLedger.Kind.SOURCE_MIXED)
         }
         val sources=directSources()
-        avcAudioSources = {
-            HlsMediaSource.Factory(MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent)))
+        avcAudioSources = { prepared ->
+            val origin = MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent))
+            val manifests = prepared.factory(origin)
+            val dataSources = HlsDataSourceFactory { type ->
+                if (type == C.DATA_TYPE_MANIFEST) manifests.createDataSource() else origin.createDataSource()
+            }
+            HlsMediaSource.Factory(dataSources)
                 .setDrmSessionManagerProvider { androidx.media3.exoplayer.drm.DrmSessionManager.DRM_UNSUPPORTED }
                 .setLoadErrorHandlingPolicy(BoundedMediaNetworkRetryPolicy(context.applicationContext))
         }

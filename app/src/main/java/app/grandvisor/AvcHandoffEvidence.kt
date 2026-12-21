@@ -81,9 +81,9 @@ internal class AvcHandoffEvidence {
         fun selectOriginal() = feed.selectAttachedAvcCommentary(owner, null)
     }
 
-    fun bindCommentary(owner: Any, cameras: List<AvcCamera>) {
-        if (token === owner && phase == Phase.SINGLE_ACTIVE && cameras == visible)
-            commentary = Commentary(owner, cameras.associate { it.channel to it.feed }, cameras.first().channel)
+    fun bindCommentary(evidenceOwner: Any, programmeLease: Any, cameras: List<AvcCamera>) {
+        if (token === evidenceOwner && phase == Phase.SINGLE_ACTIVE && cameras == visible)
+            commentary = Commentary(programmeLease, cameras.associate { it.channel to it.feed }, cameras.first().channel)
     }
 
     fun commentary(epoch: Long, speed: Float): Commentary? = commentary?.takeIf {

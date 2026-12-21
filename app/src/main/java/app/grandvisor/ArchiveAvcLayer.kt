@@ -20,6 +20,7 @@ import app.grandvisor.tiled.AvcProgrammeClock
 import app.grandvisor.tiled.AvcRenditions
 import app.grandvisor.tiled.AvcSceneSink
 import app.grandvisor.tiled.NativeStitchingDeviceBudget
+import app.grandvisor.tiled.PreparedArchivePlaylistStore
 import kotlinx.coroutines.*
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -158,6 +159,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
         private val originalStreams = original.map { it.feed.sourceStream }
         private val authorized = app.avcAuthorization(original.first().tile.contentId)
         private val networkAtStart = DefaultNetworkEpoch.snapshot()
+        private val commentaryNetwork = { DefaultNetworkEpoch.snapshot().takeIf { it == networkAtStart } }
+        private val commentaryPlaylists = PreparedArchivePlaylistStore(currentScope = commentaryNetwork)
         @Volatile private var lastSwapNs = 0L
         private var retire: Job? = null
         @Volatile private var expansion: Expansion? = null
@@ -402,6 +405,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     retire?.cancel()
                     expansionJob?.cancel()
                     val fallback = cameras.size > 1 && isActive && current() && (claimed || app.avcHandoff.phase == null)
+                    commentaryPlaylists.close()
                     try { restore() } finally {
                         if (claimed) {
                             report("RETIRED")
@@ -524,7 +528,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 val discoverCommentary = launch(Dispatchers.IO) {
                     val discovery = currentCoroutineContext()
                     val verified = withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
-                        AvcManifestBootstrap.programmeOffers(ids, manifests, language, reader, finiteReuse, networkScope) {
+                        AvcManifestBootstrap.programmeOffers(ids, manifests, language, reader, finiteReuse, networkScope,
+                            commentaryPlaylists) {
                             discovery.isActive && parent.isActive
                         }
                     }.orEmpty()
@@ -558,7 +563,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                         expansionBudget?.maxCameras ?: cameras.size,
                                         canReplace = expansionBudget?.canReplace == true)
                                     if (programme.hasAttachedAvcCommentary)
-                                        app.avcHandoff.bindCommentary(token, cameras)
+                                        app.avcHandoff.bindCommentary(token, this@Attempt, cameras)
                                     app.confirmAvcProgramme(cameras.first().tile.contentId, programme)
                                     app.avcHandoff.observeDrops(token, late)
                                     visibleSwaps = AvcSwapPair(cameras.map { it.tile.id })
@@ -709,7 +714,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                     val origin = programme.windowStartMs()
                                     val length = player.duration
                                     if (origin != null && length > 0 &&
-                                        programme.installAvcCommentary(this@Attempt, choices, position, player.playWhenReady)) {
+                                        programme.installAvcCommentary(this@Attempt, choices, commentaryPlaylists,
+                                            position, player.playWhenReady)) {
                                         val available = withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
                                             while (current() && active() && player.playerError == null) {
                                                 if (player.isPlaying && programme.windowStartMs() == origin &&

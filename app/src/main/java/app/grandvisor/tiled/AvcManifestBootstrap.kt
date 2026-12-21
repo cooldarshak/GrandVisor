@@ -94,7 +94,7 @@ internal object AvcManifestBootstrap {
     suspend fun programmeOffers(
         ids: List<Int>, lanes: List<Lane>, commentary: String,
         reader: CmafHttpReader, finiteReuse: FiniteArchiveMetadataReuse.Scope,
-        networkScope: () -> Any?, active: () -> Boolean
+        networkScope: () -> Any?, prepared: PreparedArchivePlaylistStore, active: () -> Boolean
     ): Map<Int, Uri> = withContext(Dispatchers.IO) {
         require(ids.size in 1..8 && ids.size == lanes.size && ids.distinct().size == ids.size)
         val network = networkScope() ?: return@withContext emptyMap()
@@ -111,7 +111,7 @@ internal object AvcManifestBootstrap {
                         source.master.baseUri == url.toString() }) return@runInterruptible null
                 try {
                     read(reader, url, lane.master, current, null, A4SwitchTiming.Role.PROGRAMME,
-                        camera, finiteReuse, networkScope, speculative = true) { audio ->
+                        camera, finiteReuse, networkScope, speculative = true, prepared = prepared) { audio ->
                         require(audio is HlsMediaPlaylist)
                         validateSegments(audio, current, requireMap = false)
                         require(ArchiveAudioSelectionPlan.sameTimeline(audio.startTimeUs,
@@ -224,19 +224,25 @@ internal object AvcManifestBootstrap {
         reader: CmafHttpReader, url: Uri, master: HlsMultivariantPlaylist?, active: () -> Boolean,
         timing: A4SwitchTiming?, role: A4SwitchTiming.Role, camera: Int,
         finiteReuse: FiniteArchiveMetadataReuse.Scope?, networkScope: () -> Any?, speculative: Boolean,
+        prepared: PreparedArchivePlaylistStore? = null,
         validateOffer: ((HlsPlaylist) -> Unit)? = null
     ): HlsPlaylist {
         check(active() && !Thread.currentThread().isInterrupted)
         val network = networkScope()
         val key = FiniteArchiveMetadataReuse.PlaylistKey(url.toString(), master)
         if (network != null) {
-            val hit = finiteReuse?.playlistHit(key, speculative = speculative, networkScope = network, requireNetworkScope = true,
-                includeRaw = false)
-            if (hit != null && active() && networkScope() == network && hit.value.baseUri == url.toString()) {
-                checkClearTags(hit.value)
-                validateOffer?.invoke(hit.value)
-                timing?.metadataHit(role)
-                return hit.value
+            val hit = finiteReuse?.playlistHit(key, speculative = speculative, networkScope = network,
+                requireNetworkScope = true, includeRaw = prepared != null)
+            try {
+                if (hit != null && active() && networkScope() == network && hit.value.baseUri == url.toString()) {
+                    checkClearTags(hit.value)
+                    validateOffer?.invoke(hit.value)
+                    hit.raw?.let { prepared?.remember(url, it, hit.expiresAtMs, network) }
+                    timing?.metadataHit(role)
+                    return hit.value
+                }
+            } finally {
+                hit?.raw?.fill(0)
             }
         }
 
@@ -255,6 +261,7 @@ internal object AvcManifestBootstrap {
             validateOffer?.invoke(result)
             if (resolved == url && network != null && networkScope() == network && active() &&
                 (result is HlsMultivariantPlaylist || result is HlsMediaPlaylist && result.hasEndTag)) {
+                prepared?.remember(url, response.bytes, response.metadataExpiresAtMs, network)
                 finiteReuse?.rememberPlaylistUntil(key, result, response.metadataExpiresAtMs,
                     warmup = speculative, raw = null, rawScope = network)
             }
