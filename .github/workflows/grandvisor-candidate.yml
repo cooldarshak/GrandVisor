@@ -111,6 +111,7 @@ jobs:
               "toggleDuringDispatchAndReturnNeverExposesUnrelatedCues",
               "globalChoiceAppliesOneBatchOnlyToInheritingFeeds",
               "retiredFrameCannotPublishEvenWhenThePlatformSwapSucceeded",
+              "rendererAbortInterruptsReadWaitBeforeRetiringDecoder",
               "expiredSecondWaveRetiresPublishedBodiesWhileBlockedReaderKeepsItsCharge",
               "malformedReplayTopicsStopWhileEmptyPublicationAndTransportHaveDifferentRetryBudgets",
               "eightCamerasKeepOrderAndIndependentQualityWithoutAnyMediaRequests",

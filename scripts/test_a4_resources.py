@@ -295,7 +295,7 @@ class Resources(unittest.TestCase):
             audit(run)
 
     def test_unverified_energy(self):
-        result=audit(fixture())
+        result=audit(dict(fixture(),mapMode="TRACK",tower=True))
         self.assertTrue(result['withinCpuAndPss'])
         self.assertFalse(result['energyAvailable'])
         self.assertEqual(result['reverseMinusForwardPctPoints'][8]['high'],0)
@@ -318,11 +318,63 @@ class Resources(unittest.TestCase):
 
     def test_no_overlay_or_energy_credit_without_evidence(self):
         report=fixture()
+        legacy = audit(report)
+        self.assertEqual("UNVERIFIED_LEGACY", legacy["overlayEvidence"])
+        self.assertIsNone(legacy["withinCpuAndPss"])
         report['bothOverlays']=False
         self.assertIsNone(audit(report)['withinCpuAndPss'])
         report['resourceWindows'][0]['metrics']['resourceScreen']='UNVERIFIED'
         with self.assertRaises(ValueError):
             audit(report)
+
+    def test_standalone_overlay_ceilings_require_consistent_visual_headers(self):
+        report = fixture()
+        for mode in ("OFF", "TRACK", "EDGE", "PIT"):
+            for tower in (False, True):
+                both = mode != "OFF" and tower
+                run = dict(report, mapMode=mode, tower=tower, bothOverlays=both)
+                result = audit(run)
+                self.assertEqual("VERIFIED", result["overlayEvidence"])
+                self.assertIs(True if both else None, result["withinCpuAndPss"])
+                self.assertEqual("UNVERIFIED", result["physicalAcceptance"])
+                with self.assertRaisesRegex(ValueError, "Overlay mismatch"):
+                    audit(dict(run, bothOverlays=not both))
+        for patch in (dict(tower=True), dict(mapMode="TRACK"), dict(mapMode="?", tower=True),
+                      dict(mapMode="TRACK", tower=1), dict(bothOverlays=1)):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                audit(dict(report, **patch))
+
+    def test_cycles_reconcile_policy_across_all_device_samples(self):
+        report = fixture()
+        owners = report["resourceWindows"][0]["samples"][0]["owners"]
+        rows = [dict(cycle=i, owners=owners) for i in range(101)]
+        for row in rows[::5]:
+            row["device"] = dict(pssKiB=100000)
+        report.update(workload="CYCLES", completedCycles=100, resourceWindows=rows)
+        self.assertEqual("UNVERIFIED_LEGACY", audit(report)["thermalAdaptationEvidence"])
+        for row in rows[::5]:
+            row["device"]["thermalPlaybackAdaptation"] = False
+        self.assertEqual("UNVERIFIED_LEGACY", audit(report)["thermalAdaptationEvidence"])
+        middle = rows[55]["device"]
+        middle["thermalPlaybackAdaptation"] = True
+        with self.assertRaisesRegex(ValueError, "changed during sampling"):
+            audit(report)
+        report["thermalAdaptation"] = False
+        with self.assertRaisesRegex(ValueError, "differs from declared policy"):
+            audit(report)
+        for value in (0, None, "false"):
+            middle["thermalPlaybackAdaptation"] = value
+            with self.assertRaisesRegex(ValueError, "thermal adaptation sample"):
+                audit(report)
+        del middle["thermalPlaybackAdaptation"]
+        with self.assertRaisesRegex(ValueError, "thermal adaptation sample"):
+            audit(report)
+        middle["thermalPlaybackAdaptation"] = False
+        with self.assertRaisesRegex(ValueError, "thermal adaptation header"):
+            audit(dict(report, thermalAdaptation=0))
+        result = audit(report)
+        self.assertEqual("VERIFIED", result["thermalAdaptationEvidence"])
+        self.assertEqual("UNVERIFIED", result["physicalAcceptance"])
 
     def test_sustained_pairs_do_not_invent_thermal_or_energy_deltas(self):
         from copy import deepcopy

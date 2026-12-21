@@ -50,9 +50,11 @@ internal class AvcPresentationPipe<T : Any>(private val active: () -> Boolean) {
             }
         }, "GrandVisor-AVC")
         decoder.start()
+        var producerTerminal = false
         try {
             while (running()) {
                 val message = ready.poll(50, TimeUnit.MILLISECONDS) ?: continue
+                if (message.value == null) producerTerminal = true
                 message.failure?.let { throw it }
                 val row = message.value ?: break
                 if (!running()) break
@@ -61,6 +63,9 @@ internal class AvcPresentationPipe<T : Any>(private val active: () -> Boolean) {
             }
         } finally {
             stopped.set(true)
+            // The producer can be waiting on an interruptible lookahead
+            // future even though this renderer has already failed or retired.
+            if (!producerTerminal && decoder.isAlive) decoder.interrupt()
             // Do not release the extractors, surface or direct buffers while a
             // decoder still owns them. Reader cancellation has a separate epoch.
             var interrupted = false

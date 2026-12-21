@@ -294,6 +294,7 @@ internal class AvcHlsSegments(
         }
         @Synchronized fun fail(error: Exception) { failure = error }
         @Synchronized fun pending() = !expired && ready == null && failure == null
+        @Synchronized fun failed() = expired || failure != null
         @Synchronized fun takeReady(): Incoming? {
             if (ready == null) expire()
             failure?.let { throw it }
@@ -303,8 +304,8 @@ internal class AvcHlsSegments(
             expired = true
             worker?.interrupt()
         }
-        fun discard() {
-            parent?.reject(AvcReject.ABANDONED)
+        fun discard(reason: AvcReject = AvcReject.ABANDONED) {
+            parent?.reject(reason)
             val unused = synchronized(this) {
                 expire()
                 ready.also { ready = null }
@@ -827,19 +828,34 @@ internal class AvcHlsSegments(
     // endUs remains the parent fence for successor download runway. The
     // disposable decoder probe consumes only the first group after the cut.
     internal data class LaterCut(val startUs: Long, val endUs: Long, val cadenceUs: Long,
-                                 val groupFrames: List<Int>) {
-        val prefixFrames = groupFrames.first()
+                                 val groupFrames: List<Int>, val prefixGroups: Int = 1) {
+        val prefixFrames = (0 until prefixGroups).sumOf { groupFrames[it] }
         val cutUs = startUs + cadenceUs * prefixFrames
-        val groupEndUs = cutUs + cadenceUs * groupFrames[1]
+        val groupEndUs = cutUs + cadenceUs * groupFrames[prefixGroups]
+
+        // Forecast only. Recheck the live clock after each ordinary GOP.
+        // Even if several are too close, never skip a producer observation.
+        fun firstSafeUs(includeCurrent: Boolean, runway: (Long, Long) -> Boolean): Long? {
+            var sync = cutUs
+            for (index in prefixGroups until groupFrames.size) {
+                if ((includeCurrent || index != prefixGroups) && runway(sync, endUs)) return sync
+                sync += cadenceUs * groupFrames[index]
+            }
+            return null
+        }
+
+        fun next(): LaterCut? = if (prefixGroups + 1 < groupFrames.size)
+            copy(prefixGroups = prefixGroups + 1) else null
 
         // A null observation is actual extractor EOS, never a missing flag.
         fun matchesExit(nextSyncUs: Long?): Boolean =
             if (groupEndUs == endUs) nextSyncUs == null else nextSyncUs == groupEndUs
     }
 
-    private class Later(val cut: LaterCut, val runway: (Long, Long) -> Boolean,
-                        val proof: (List<AvcArchiveSamples.Lane>, Long, Long, Long) -> Boolean) {
-        fun permitted() = runway(cut.cutUs, cut.endUs)
+    private class Later(var cut: LaterCut, val runway: (Long, Long) -> Boolean,
+                        val proof: (List<AvcArchiveSamples.Lane>, Long, Long, Long) -> Boolean,
+                        val scopeCurrent: () -> Boolean) {
+        fun permitted() = scopeCurrent() && runway(cut.cutUs, cut.endUs)
     }
 
     private fun atCut(lane: AvcArchiveSamples.Lane, cut: LaterCut): Boolean {
@@ -848,28 +864,33 @@ internal class AvcHlsSegments(
             Math.addExact(source.sampleTime, lane.offsetUs) == cut.cutUs
     }
 
-    // Walk only the bounded first GOP. Fragmented MP4 seekTo may land on
-    // the parent start. Never shift the source offset to compensate.
+    // Walk only clones and isolated incoming cursors. Fragmented MP4
+    // seekTo may land on the parent start. Verify every intervening IDR
+    // on the original clock within the validated short-parent frame cap.
     private fun skipPrefix(lane: AvcArchiveSamples.Lane, cut: LaterCut) {
         val source = lane.source
-        require(Math.addExact(source.sampleTime, lane.offsetUs) == cut.startUs)
-        repeat(cut.prefixFrames) { index ->
-            check(active() && !closed)
-            require(source.sampleTrackIndex == lane.track &&
-                source.sampleFlags == (if (index == 0) MediaExtractor.SAMPLE_FLAG_SYNC else 0))
-            require(source.advance())
+        var expectedUs = cut.startUs
+        for (group in 0 until cut.prefixGroups) {
+            require(Math.addExact(source.sampleTime, lane.offsetUs) == expectedUs)
+            repeat(cut.groupFrames[group]) { index ->
+                check(active() && !closed)
+                require(source.sampleTrackIndex == lane.track &&
+                    source.sampleFlags == (if (index == 0) MediaExtractor.SAMPLE_FLAG_SYNC else 0))
+                require(source.advance())
+            }
+            expectedUs += cut.cadenceUs * cut.groupFrames[group]
         }
         require(atCut(lane, cut))
     }
 
     // Clones borrow the existing clear bytes. Only isolated incoming cursors
     // and these probes advance here. An unclaimed miss leaves every retained
-    // extractor positioned exactly where the first GOP read stopped.
+    // extractor positioned exactly where the preceding GOP read stopped.
     private fun proveLater(later: Later, target: List<AvcArchiveSamples.Lane>, plans: List<PlannedFragment>,
                            extra: AvcHlsSegments) {
         val cut = later.cut
         require(extra.residentOnly && later.permitted() &&
-            laterCut(cut.startUs, cut.endUs, plans.map { it.timing }) == cut)
+            laterCut(cut.startUs, cut.endUs, plans.map { it.timing }) == cut.copy(prefixGroups = 1))
         val probes = ArrayList<MediaExtractor>(target.size)
         try {
             val clones = target.map { lane ->
@@ -1346,6 +1367,11 @@ internal class AvcHlsSegments(
                     timing != null && finiteReuse != null && qualityOverlap && !preparing.get())
                     transition?.invoke(window.startUs, window.endUs, selected, null, true)
                 else null
+                val ticket = if (resample != null) finiteReuse?.fragmentTicket() else null
+                val network = if (ticket != null) networkScope() else null
+                val scopeCurrent = if (ticket != null && network != null) {
+                    { networkScope() == network && finiteReuse?.fragmentTicket() == ticket }
+                } else null
                 if (resample != null) {
                     pickerFence?.withdrawSuccessor(window.endUs)
                     val proposal = resample.choices.toList()
@@ -1367,10 +1393,11 @@ internal class AvcHlsSegments(
                 // closed GOP remains after the prefix. No ordinary download,
                 // quality change or startup parent can hold this slot.
                 val later = if (attempt != null && resample != null && laterRunway != null &&
-                    laterProof != null && window.endUs <= stopUs && attempt.pending()) {
+                    laterProof != null && window.endUs <= stopUs && attempt.pending() &&
+                    scopeCurrent != null) {
                     laterCut(window.startUs, window.endUs, fragments.map { it.timing })?.let {
-                        Later(it, laterRunway, laterProof)
-                    }?.takeIf { it.permitted() && attempt.pending() }
+                        Later(it, laterRunway, laterProof, scopeCurrent)
+                    }?.takeIf { it.scopeCurrent() && it.cut.firstSafeUs(true, it.runway) != null && attempt.pending() }
                 } else null
                 if (later != null) {
                     carried = requireNotNull(attempt)
@@ -1379,7 +1406,10 @@ internal class AvcHlsSegments(
                     expansion = null
                     // A local miss must leave the request eligible for the
                     // next ordinary parent, including its normal demand read.
-                    val target = acceptExpansion(attempt, cursor, inputs, onTransitionAccepted,
+                    val target = if (scopeCurrent?.invoke() == false) {
+                        attempt.discard(AvcReject.VALIDATION_FAILED)
+                        null
+                    } else acceptExpansion(attempt, cursor, inputs, onTransitionAccepted,
                         if (resample == null) onTransitionRejected else null)
                     if (target != null) {
                         selected = target.choices
@@ -1423,9 +1453,32 @@ internal class AvcHlsSegments(
                     // their original camera stamps and playback deadlines.
                     val candidate = carried
                     if (candidate != null && later != null) {
+                        val cut = later.cut
+                        val mismatch = try {
+                            !later.scopeCurrent() || inputs.any { !atCut(it, cut) }
+                        } catch (_: Exception) {
+                            true
+                        }
+                        val safe = if (mismatch || candidate.failed()) null
+                            else cut.firstSafeUs(!candidate.pending(), later.runway)
+                        if (safe != null && safe != cut.cutUs && !candidate.failed()) {
+                            // Keep exactly the original optional slot. Decode
+                            // one ordinary GOP, even when the first viable
+                            // cut is farther away. No proof has run yet.
+                            later.cut = requireNotNull(cut.next())
+                            continue
+                        }
                         carried = null
-                        val target = acceptExpansion(candidate, later.cut.cutUs, inputs,
-                            onTransitionAccepted, null, later)
+                        val reason = when {
+                            mismatch -> AvcReject.VALIDATION_FAILED
+                            candidate.failed() -> AvcReject.PREPARATION_FAILED
+                            safe == null -> AvcReject.LATE
+                            else -> null
+                        }
+                        val target = if (reason != null) {
+                            candidate.discard(reason)
+                            null
+                        } else acceptExpansion(candidate, cut.cutUs, inputs, onTransitionAccepted, null, later)
                         if (target != null) {
                             selected = target.choices
                             ids = selected.map { it.camera }
@@ -1481,7 +1534,7 @@ internal class AvcHlsSegments(
 
     companion object {
         // Keep the previous longest parent (two 100-frame groups at
-        // 25 fps). Extra internal sync points never earn another attempt.
+        // 25 fps). Extra sync points share one read and one proof attempt.
         private const val MAX_LATER_PARENT_US = 2L * 100 * 40_000L
 
         internal fun laterCut(startUs: Long, endUs: Long, plans: List<AvcFragmentTiming.Plan>): LaterCut? {

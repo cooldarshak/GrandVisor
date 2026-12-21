@@ -60,4 +60,31 @@ class AvcPresentationPipeTest {
         assertSame(fault, seen)
         assertFalse(pipe.running())
     }
+
+    @Test(timeout = 5000) fun rendererAbortInterruptsReadWaitBeforeRetiringDecoder() {
+        val pipe = AvcPresentationPipe<Int> { true }
+        val waitingForRead = CountDownLatch(1)
+        val interrupted = AtomicBoolean()
+        val retired = AtomicBoolean()
+        val failure = IllegalStateException("surface retired")
+        val actual = assertThrows(IllegalStateException::class.java) {
+            pipe.run({
+                try {
+                    pipe.submit(1)
+                    waitingForRead.countDown()
+                    CountDownLatch(1).await(2, TimeUnit.SECONDS)
+                } catch (_: InterruptedException) {
+                    interrupted.set(true)
+                } finally {
+                    retired.set(true)
+                }
+            }) {
+                assertTrue(waitingForRead.await(2, TimeUnit.SECONDS))
+                throw failure
+            }
+        }
+        assertSame(failure, actual)
+        assertTrue(interrupted.get())
+        assertTrue(retired.get())
+    }
 }

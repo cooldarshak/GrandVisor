@@ -281,6 +281,36 @@ def cycle_ownership(report, rows, pss):
                 retirementFlags=issues, risingSeries=rising, ownerSeries=details)
 
 
+def overlay_evidence(report):
+    both = report.get("bothOverlays")
+    check("bothOverlays" not in report or type(both) is bool, "Invalid combined overlay flag")
+    if "mapMode" not in report and "tower" not in report:
+        # A combined flag alone cannot establish the workload for the ceilings.
+        return None
+    mode, tower = report.get("mapMode"), report.get("tower")
+    check(mode in ("TRACK", "EDGE", "PIT", "OFF") and type(tower) is bool, "Invalid overlay configuration")
+    check(both is (mode != "OFF" and tower), "Overlay mismatch")
+    return both
+
+
+def thermal_evidence(report, samples):
+    # Old cycle exports may lack policy observations altogether. A partial
+    # export or a contradictory sample must never be interpreted as legacy.
+    declared = report.get("thermalAdaptation")
+    check("thermalAdaptation" not in report or type(declared) is bool, "Invalid thermal adaptation header")
+    if (report["workload"] == "CYCLES" and declared is None
+            and not any("thermalPlaybackAdaptation" in sample for sample in samples)):
+        return "UNVERIFIED_LEGACY"
+    previous = None
+    for sample in samples:
+        observed = sample.get("thermalPlaybackAdaptation")
+        check(type(observed) is bool, "Missing or invalid thermal adaptation sample")
+        check(declared is None or observed is declared, "Thermal adaptation differs from declared policy")
+        check(previous is None or observed is previous, "Thermal adaptation changed during sampling")
+        previous = observed
+    return "UNVERIFIED_LEGACY" if declared is None else "VERIFIED"
+
+
 def audit(report):
     check(report['kind'] == 'A4_RESOURCES' and report['result'] == 'Resource sampling completed'
           and report['restoredOriginalSelectionAndVisualMode'] is True, 'Incomplete or unrestored')
@@ -289,11 +319,15 @@ def audit(report):
     rows = report['resourceWindows']
     mode = report['workload']
     check(report.get('resourceSchema') == 1, 'Unknown resource schema')
+    both = overlay_evidence(report)
     result = dict(workload=mode, physicalAcceptance='UNVERIFIED',
-                  bothOverlays=report.get('bothOverlays') is True,
+                  bothOverlays=both, overlayEvidence="UNVERIFIED_LEGACY" if both is None else "VERIFIED",
                   coolingPauses=len(report.get('thermalCheckpoints', [])))
+    if mode == 'CYCLES':
+        check(all(isinstance(row.get('device'), dict) for row in rows[::5]), 'Missing cycle device sample')
     device_samples = ([r['device'] for r in rows if 'device' in r] if mode == 'CYCLES'
                       else [sample for row in rows for sample in row['samples']])
+    result["thermalAdaptationEvidence"] = thermal_evidence(report, device_samples)
     epoch = report.get('resourceNetworkEpoch')
     scoped = 'resourceNetworkEpoch' in report or any(
         'defaultNetworkEpoch' in s.get('deviceEvidence', {}) for s in device_samples)
@@ -342,11 +376,6 @@ def audit(report):
               abs(duration - rows[0]['positionMs'] - rows[0]['requestedMs'] * report['playbackSpeed'] - 5000) <= 2000,
               'Incomplete replay span')
     conditions, heights, cpu, energy, limits = set(), {}, [], [], []
-    # Only an absent header is legacy. JSON numbers compare equal to Python
-    # booleans, so validate both sides before accepting a policy match.
-    declared = report.get("thermalAdaptation")
-    check("thermalAdaptation" not in report or type(declared) is bool, "Invalid thermal adaptation header")
-    result["thermalAdaptationEvidence"] = "UNVERIFIED_LEGACY" if declared is None else "VERIFIED"
     # Legacy reports lack the post-inventory position. Never downgrade a
     # partially populated modern export to the legacy interpretation.
     measured = any(any(k in row for k in (*CLOCK_FIELDS, "clockVerified")) for row in rows)
@@ -379,11 +408,8 @@ def audit(report):
             e = sample['deviceEvidence']
             check(e['networkValidated'] and e['networkTransports'] and e['displayRefreshHz'] > 0
                   and e['brightnessSetting'] >= 0 and e['batteryPlugged'] >= 0, 'Missing conditions')
-            observed = sample.get("thermalPlaybackAdaptation")
-            check(type(observed) is bool, "Missing or invalid thermal adaptation sample")
-            check(declared is None or observed is declared, "Thermal adaptation differs from declared policy")
             conditions.add((tuple(e['networkTransports']), e['displayRefreshHz'], e['brightnessSetting'],
-                            e['brightnessMode'], e['batteryPlugged'], observed))
+                            e['brightnessMode'], e['batteryPlugged']))
             check(owner_generation(sample['owners'], parked=parked) == generation and sample['audioUnderruns'] == 0
                   and sample['pssKiB'] > 0, 'Playback or memory invalid')
             if i:
@@ -448,6 +474,7 @@ def compare(control, candidate, experiment="build"):
     check(mode == trial["workload"] and mode in ("STEADY", "ENDURANCE", "RACE"), "Unmatched workload")
     check(baseline["thermalAdaptationEvidence"] == trial["thermalAdaptationEvidence"] == "VERIFIED",
           "Unverified thermal adaptation policy")
+    check(baseline["overlayEvidence"] == trial["overlayEvidence"] == "VERIFIED", "Unverified overlays")
     check(baseline["clockEvidence"] == trial["clockEvidence"], "Replay clock evidence differs")
     check(baseline["sampleClockEvidence"] == trial["sampleClockEvidence"], "Sample clock evidence differs")
     check(baseline["networkEpochEvidence"] == trial["networkEpochEvidence"], "Network epoch evidence differs")
@@ -465,8 +492,6 @@ def compare(control, candidate, experiment="build"):
     if experiment == "overlays":
         check(control["mapMode"] == "OFF" and control["tower"] is False and
               (candidate["mapMode"] != "OFF" or candidate["tower"] is True), "Need off versus enabled overlays")
-    for run in (control,candidate):
-        check(run["bothOverlays"] is (run["mapMode"] != "OFF" and run["tower"] is True), "Overlay mismatch")
     power = baseline["energyAvailable"] and trial["energyAvailable"]
     deltas = []
     for i, (a, b) in enumerate(zip(control["resourceWindows"], candidate["resourceWindows"])):

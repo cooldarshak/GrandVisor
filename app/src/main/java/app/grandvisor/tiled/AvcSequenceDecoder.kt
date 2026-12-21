@@ -270,6 +270,7 @@ internal object AvcSequenceDecoder {
         val ownership = if (recordNativeOwnership) PlanA31OwnerTrace.Owner() else null
         val slots = AvcCodecOwners.Slots()
         var completed = false
+        var failure: Throwable? = null
         try {
             onCodecGeneration(generation)
             check(active())
@@ -341,12 +342,17 @@ internal object AvcSequenceDecoder {
             check(eos && pending.isEmpty() && slots.inputAcquired == slots.inputQueued &&
                 slots.outputAcquired == slots.outputReturned)
             completed = true
+        } catch (error: Throwable) {
+            failure = error
         } finally {
+            val retirement = ArchiveRetirementSteps(failure)
             var released = false
-            try {
+            retirement.run {
                 codec.release()
                 released = true
-            } finally { owners.finish(generation, completed, released, slots) }
+            }
+            retirement.run { owners.finish(generation, completed, released, slots) }
+            retirement.finish()
         }
     }
 }

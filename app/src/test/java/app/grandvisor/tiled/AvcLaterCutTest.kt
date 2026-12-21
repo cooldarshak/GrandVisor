@@ -34,7 +34,7 @@ class AvcLaterCutTest {
         return AvcFragmentTiming.Plan(20_000L, frames.max(), groups)
     }
 
-    @Test fun multiGroupParentProbesOnlyFirstInternalIdrAndRequiresNextSync() {
+    @Test fun multiGroupParentStartsAtFirstInternalIdrAndRequiresNextSync() {
         val plan = schedule(32, 32, 32)
         val other = plan.copy(groups = plan.groups.map { it.copy(sampleWireBytes = 700L) })
         val cut = requireNotNull(AvcHlsSegments.laterCut(8_000_000L, 9_920_000L, listOf(plan, other)))
@@ -45,6 +45,42 @@ class AvcLaterCutTest {
         assertFalse(cut.matchesExit(null))
         assertFalse(cut.matchesExit(9_280_001L))
         assertFalse(cut.matchesExit(cut.endUs))
+    }
+
+    @Test fun shortOpeningGroupsCanReachALaterSafeSyncWithoutSkippingObservations() {
+        val plan = schedule(4, 8, 20, 24, 36)
+        val first = requireNotNull(AvcHlsSegments.laterCut(1_000_000L, 2_840_000L, listOf(plan, plan)))
+        val observed = mutableListOf<Long>()
+        val runway = { start: Long, end: Long ->
+            observed += start
+            end == 2_840_000L && start > 1_300_000L && end - start > 500_000L
+        }
+        assertEquals(1_640_000L, first.firstSafeUs(true, runway))
+        assertEquals(listOf(1_080_000L, 1_240_000L, 1_640_000L), observed)
+        val second = requireNotNull(first.next())
+        assertEquals(1_240_000L, second.cutUs)
+        assertEquals(1_640_000L, second.firstSafeUs(true, runway))
+        val third = requireNotNull(second.next())
+        assertEquals(32, third.prefixFrames)
+        assertEquals(third.cutUs, third.firstSafeUs(true, runway))
+        assertTrue(third.matchesExit(2_120_000L))
+        assertFalse(third.matchesExit(null))
+        assertNull(third.firstSafeUs(true) { _, _ -> false })
+    }
+
+    @Test fun pendingReadExcludesCurrentSyncAndExpiresAtFinalBoundary() {
+        val plan = schedule(16, 24, 40)
+        val first = requireNotNull(AvcHlsSegments.laterCut(0L, 1_600_000L, listOf(plan, plan)))
+        assertEquals(320_000L, first.firstSafeUs(true) { _, _ -> true })
+        assertEquals(800_000L, first.firstSafeUs(false) { _, _ -> true })
+        assertNull(first.firstSafeUs(false) { start, end -> end - start > 800_000L })
+        val last = requireNotNull(first.next())
+        assertEquals(40, last.prefixFrames)
+        assertEquals(800_000L, last.firstSafeUs(true) { _, _ -> true })
+        assertTrue(last.matchesExit(null))
+        assertFalse(last.matchesExit(last.endUs))
+        assertNull(last.firstSafeUs(false) { _, _ -> true })
+        assertNull(last.next())
     }
 
     @Test fun suffixMustAgreeEvenWhenProbedGroupAndParentEndMatch() {
