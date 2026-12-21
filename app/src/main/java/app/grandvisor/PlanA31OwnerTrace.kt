@@ -10,8 +10,9 @@ internal object PlanA31OwnerTrace {
     private val activeControls = AtomicReference<ControlCapture?>()
     private val activeOperations = AtomicReference<OperationCapture?>()
     val controlCapture get() = activeControls.get()
+    val observingOperations get() = DiagnosticLogs.recording || activeOperations.get() != null
 
-    enum class Effect { COMPLETED, FAILED, SKIPPED, ACTIVE, QUEUED, FULL, CLOSED, WAIT }
+    enum class Effect { COMPLETED, FAILED, SKIPPED, ACTIVE, QUEUED, FULL, CLOSED, WAIT, GRANTED, DENIED }
 
     fun beginControls(): ControlCapture? = ControlCapture().takeIf { activeControls.compareAndSet(null,it) }
 
@@ -35,6 +36,7 @@ internal object PlanA31OwnerTrace {
         private val reasons = mutableMapOf<String,Int>()
         private val consumedSelections = mutableSetOf<Key>()
         private val referenceSelections = mutableSetOf<Key>()
+        private val publications = mutableSetOf<Key>()
         private val controlOutcomes = mutableSetOf<Key>()
         private val metadataLookups = mutableSetOf<Key>()
         private var metadataPayloadMismatches = 0
@@ -43,6 +45,9 @@ internal object PlanA31OwnerTrace {
         private var unmatchedArchiveClaims = 0
         private val nativeArchiveGrantsByRoute = mutableMapOf<String, Int>()
         private val startedSelections = mutableMapOf<Key, String>()
+        private val reservations = mutableMapOf<Key, String>()
+        private val grants = mutableSetOf<Key>()
+        private var unmatchedPermissions = 0
         private val completedSelections = mutableMapOf<String, Int>()
         private var findings = 0
         private var recorded = 0
@@ -85,6 +90,47 @@ internal object PlanA31OwnerTrace {
             }
             recorded++
             val key = Key(owner, operation, generation, ticket)
+            if (operation == "selection.restore" || operation == "session.reserve" || operation == "session.claim") {
+                val restore = operation == "selection.restore"
+                val authority = route.substringBefore('_')
+                val grant = effect == Effect.GRANTED
+                val platform = authority == "PLATFORM"
+                val valid = (authority == "ORDINARY" || authority == "CANDIDATE" || platform) &&
+                    (if (restore) route == authority && generation == ticket
+                     else route.substringAfter('_', "") in listOf("QUALITY", "COMMENTARY")) &&
+                    generation >= 0 && ticket > 0 && (grant || effect == Effect.DENIED) &&
+                    when (reason) {
+                        "PLATFORM_ROUTE" -> platform && !invoked && reference && !accepted && !consumed
+                        "NONE" -> grant && !platform && invoked && accepted && consumed && !reference
+                        "STALE" -> !grant && !reference && !accepted && !consumed && (!platform || !invoked)
+                        "NATIVE_REFUSED" -> !grant && !platform && invoked && !reference && !accepted && !consumed
+                        else -> false
+                    }
+                if (!valid || grant && !grants.add(key)) {
+                    findings++
+                    return
+                }
+                if (operation == "session.reserve") {
+                    if (reservations.put(key, route) != null) {
+                        findings++
+                        return
+                    }
+                } else if (grant) {
+                    val prior = key.copy(operation = if (restore) "selection.begin" else "session.reserve")
+                    val source = if (restore) startedSelections[prior] else reservations[prior]
+                    if (source == null && !(restore && platform && prior in referenceSelections)) {
+                        unmatchedPermissions++
+                        return
+                    }
+                    val matched = if (restore)
+                        platform || source == (if (authority == "ORDINARY") "ORDINARY" else "OTHER")
+                    else source == route && prior in grants
+                    if (!matched) {
+                        findings++
+                        return
+                    }
+                }
+            }
             if (operation == "archive.admit") {
                 val receipt = admission(key, route, effect, accepted)
                 val allowedFallback = reason == "NATIVE_REFUSED" || reason == "NATIVE_UNAVAILABLE" ||
@@ -101,6 +147,18 @@ internal object PlanA31OwnerTrace {
                 }
             }
             val conflict = when (operation) {
+                "selection.publish" -> {
+                    val valid = when (route) {
+                        "ORDINARY", "CANDIDATE" -> invoked && (
+                            accepted && consumed && !reference && reason == "NONE" ||
+                            !consumed && !reference && reason == "STALE" ||
+                            !accepted && !consumed && reference && reason == "NATIVE_REFUSED")
+                        "PLATFORM" -> !invoked && !accepted && !consumed && reference && reason == "PLATFORM_ROUTE"
+                        "SHADOW" -> invoked && !accepted && !consumed && reference && reason == "SHADOW"
+                        else -> false
+                    }
+                    !valid || effect != null || generation < 0 || ticket <= 0 || !publications.add(key)
+                }
                 "selection.begin", "selection.accept", "selection.cancel" -> when {
                     consumed -> !consumedSelections.add(key) || key in referenceSelections
                     reference -> { referenceSelections.add(key); key in consumedSelections }
@@ -174,6 +232,7 @@ internal object PlanA31OwnerTrace {
                 .put("completedSelectionsByRoute", JSONObject(completedSelections))
                 .put("nativeArchiveGrantsByRoute", JSONObject(nativeArchiveGrantsByRoute))
                 .put("unmatchedArchiveClaims", unmatchedArchiveClaims)
+                .put("unmatchedPermissions", unmatchedPermissions)
                 .put("operations", operations)
         }
     }

@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile, is_zipfile
 
 ASSET = "assets/plan-a31-ownership.json"
+PERMISSIONS = {"selection.restore", "session.reserve", "session.claim"}
 MANIFEST = Path("app/src/main") / ASSET
 ROOT = Path(__file__).resolve().parent.parent
 AVC_ROUTES = {
@@ -78,10 +79,10 @@ def receipts(lines):
 
 
 def ordered_receipts(lines):
-    """Only archive queue transitions depend on the order of exported log segments."""
+    """Rebuild queue and permission order across rotated log segments."""
     admissions = []
     for event in receipts(lines):
-        if event.get("operation") == "archive.admit":
+        if event.get("operation") == "archive.admit" or event.get("operation") in PERMISSIONS:
             admissions.append(event)
         else:
             yield event
@@ -132,6 +133,12 @@ def reconcile(manifest, lines):
     applied_selection = set()
     reference_selection = set()
     seen_controls = set()
+    publications = set()
+    starts = {}
+    ends = {}
+    reservations = {}
+    grants = set()
+    unmatched_permissions = 0
     metadata_lookups = set()
     avc_consumed = set()
     unverified_avc = Counter()
@@ -184,6 +191,49 @@ def reconcile(manifest, lines):
             reasons.append("STALE_CONSUMPTION")
         effect = event.get("effect")
         route = event.get("route", "UNKNOWN")
+        if operation in PERMISSIONS and not reasons:
+            restore = operation == "selection.restore"
+            grant = effect == "GRANTED"
+            authority, _, kind = route.partition("_")
+            platform = authority == "PLATFORM"
+            identity = (*key[:2], event["generation"], event["ticket"])
+            flags = invoked, accepted, consumed, reference
+            reason = event.get("reason")
+            valid = (
+                reason == "PLATFORM_ROUTE" and platform and flags == ("false", "false", "false", "true")
+                or reason == "NONE" and grant and not platform and flags == ("true", "true", "true", "false")
+                or reason == "STALE" and not grant and (not platform or invoked == "false")
+                and flags[1:] == ("false", "false", "false")
+                or reason == "NATIVE_REFUSED" and not platform and not grant
+                and flags == ("true", "false", "false", "false")
+            )
+            if (not valid or effect not in ("GRANTED", "DENIED") or authority not in ("ORDINARY", "CANDIDATE", "PLATFORM")
+                    or (route != authority or identity[2] != identity[3] if restore else kind not in ("QUALITY", "COMMENTARY"))
+                    or any(not re.fullmatch(r"0|[1-9][0-9]{0,18}", value) or int(value) >= 2**63
+                           for value in (*identity[1:], key[2])) or identity[3] == "0"):
+                reasons.append("INVALID_PERMISSION")
+            elif grant and (operation, identity) in grants:
+                reasons.append("DUPLICATE_PERMISSION_GRANT")
+            elif operation == "session.reserve":
+                if identity in reservations:
+                    reasons.append("DUPLICATE_RESERVATION")
+                else:
+                    reservations[identity] = (route, grant)
+            elif grant:
+                source = starts.get(identity) if restore else reservations.get(identity)
+                if source is None:
+                    unmatched_permissions += 1
+                    grants.add((operation, identity))
+                    continue
+                if restore:
+                    start_route, native, sequence = source
+                    if (int(key[2]) <= sequence or int(key[2]) >= ends.get(identity, 2**63)
+                            or not platform and (not native or start_route != ("ORDINARY" if authority == "ORDINARY" else "OTHER"))):
+                        reasons.append("INVALID_RESTORE_SOURCE")
+                elif source != (route, True):
+                    reasons.append("INVALID_CLAIM_SOURCE")
+            if grant and not reasons:
+                grants.add((operation, identity))
         if operation == "platform.media":
             if (effect != "COMPLETED" or event.get("route") not in ("MEDIA3_DIRECT_FRAME","MEDIA3_COMPOSED_FRAME")
                     or any(v != "false" for v in (invoked,accepted,consumed,reference))):
@@ -192,6 +242,26 @@ def reconcile(manifest, lines):
                          "archive.avc.timing",
                          "hud.draw") and accepted != consumed:
             reasons.append("UNUSED_ARCHIVE_OR_DRAW_DECISION")
+        if operation == "selection.publish" and "INVALID_IDENTITY" not in reasons:
+            publication = (*key[:2], event["generation"], event["ticket"])
+            if publication in publications:
+                reasons.append("DUPLICATE_PUBLICATION")
+            publications.add(publication)
+            outcome = (invoked, accepted, consumed, reference, event.get("reason"))
+            valid = (
+                route in ("ORDINARY", "CANDIDATE") and outcome in (
+                    ("true", "true", "true", "false", "NONE"),
+                    ("true", "true", "false", "false", "STALE"),
+                    ("true", "false", "false", "false", "STALE"),
+                    ("true", "false", "false", "true", "NATIVE_REFUSED"))
+                or route == "PLATFORM" and outcome == ("false", "false", "false", "true", "PLATFORM_ROUTE")
+                or route == "SHADOW" and outcome == ("true", "false", "false", "true", "SHADOW")
+            )
+            if (not valid or effect is not None
+                    or not re.fullmatch(r"[1-9][0-9]{0,18}", event["ticket"])
+                    or not re.fullmatch(r"0|[1-9][0-9]{0,18}", event["generation"])
+                    or max(int(event["ticket"]), int(event["generation"])) >= 2**63):
+                reasons.append("INVALID_PUBLICATION")
         if operation == "metadata.lookup" and "INVALID_IDENTITY" not in reasons:
             lookup = (*key[:2], event["generation"], event["ticket"])
             kind, _, outcome = route.partition("_")
@@ -278,12 +348,19 @@ def reconcile(manifest, lines):
         if reasons:
             findings.append({"operation": operation, "identity": key, "findings": reasons})
         else:
+            if operation in ("selection.begin", "selection.accept", "selection.cancel") and (
+                    consumed == "true" or reference == "true") and len(key[2]) <= 19:
+                identity = (*key[:2], event["generation"], event["ticket"])
+                if operation == "selection.begin":
+                    starts[identity] = (route, consumed == "true", int(key[2]))
+                elif consumed == "true":
+                    ends[identity] = int(key[2])
             if reference == "true":
                 fallbacks[(operation, route, event["reason"])] += 1
             if (consumed == "true" and (operation != "session.control" or effect == "COMPLETED")
                     and (operation != "archive.admit" or effect in ("ACTIVE", "QUEUED"))):
                 native_routes[operation].add(route)
-                if operation.startswith("selection.") and route == "ORDINARY":
+                if operation in ("selection.begin", "selection.accept", "selection.cancel") and route == "ORDINARY":
                     ordinary[(*key[:2],event["generation"],event["ticket"])].add(operation)
             scope = counts[operation]
             group = by_generation[(*key[:2], event["generation"], operation, event.get("route", "UNKNOWN"))]
@@ -311,7 +388,10 @@ def reconcile(manifest, lines):
             scope["records"] += 1
     required = {
         "selection.begin": ("ORDINARY",), "selection.accept": ("ORDINARY",),
-        "selection.cancel": ("ORDINARY",), "session.control": ("ORDINARY",),
+        "selection.cancel": ("ORDINARY",), "selection.publish": ("ORDINARY",), "session.control": ("ORDINARY",),
+        "selection.restore": ("ORDINARY",),
+        "session.reserve": ("ORDINARY_QUALITY", "ORDINARY_COMMENTARY"),
+        "session.claim": ("ORDINARY_QUALITY", "ORDINARY_COMMENTARY"),
         "session.seek": ("BOUND_SESSION",), "map.pose": ("SCREEN_RENDER_SAMPLE",),
         "tower.rank": ("SCREEN_RENDER_SAMPLE",), "hud.draw": ("SCREEN_RENDER_SAMPLE",),
         "archive.schedule": ("WARM_LIMIT","MEMORY_LIMIT"), "archive.stitch": ("CACHE_PUBLICATION",),
@@ -325,9 +405,10 @@ def reconcile(manifest, lines):
                      for route in required.get(op, ("UNCLASSIFIED",)) if route not in native_routes[op])
     paired = {op: sum("selection.begin" in group and op in group for group in ordinary.values())
               for op in ("selection.accept", "selection.cancel")}
-    return {"status": "FAIL" if findings else "UNVERIFIED" if unmatched_claims or unverified_avc or not seen else "OBSERVED_RECEIPTS_ONLY",
+    return {"status": "FAIL" if findings else "UNVERIFIED" if unmatched_claims or unmatched_permissions or unverified_avc or not seen else "OBSERVED_RECEIPTS_ONLY",
             "coverage": {"scope": "OBSERVATIONS_ONLY", "missingNativeRoutes": missing,
                          "unmatchedArchiveClaims": unmatched_claims,
+                         "unmatchedPermissions": unmatched_permissions,
                          "unverifiedAvcReceipts": dict(unverified_avc),
                          "matchedOrdinarySelections": paired,
                          "fallbacks": [dict(operation=op,route=route,reason=reason,records=n)

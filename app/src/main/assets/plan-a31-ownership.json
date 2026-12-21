@@ -17,6 +17,39 @@
       "pending": "Prove actual app command and generation consumption on the exact APK"
     },
     {
+      "ids": ["selection.publish"],
+      "checkpoints": ["01", "02", "03", "07"],
+      "owner": "Rust confirms the installed identity on a bound clear replay. Android publishes the actual binding",
+      "entry": ["AppState.kt", "selectionTransitions.publishInstalled"],
+      "consumer": ["SelectionTransitionCoordinator.kt", "selection.publish"],
+      "binding": ["NativeSessionShadow.java", "nativeCommand"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_NativeSessionShadow_nativeCommand"],
+      "fallback": ["NATIVE_REFUSED", "PLATFORM_ROUTE", "SHADOW"],
+      "pending": "Observe actual installation changes apart from initial handle snapshots and request completion"
+    },
+    {
+      "ids": ["selection.restore"],
+      "checkpoints": ["02", "03", "07"],
+      "owner": "Bound Rust session grants single-use restoration permission on a pending selection",
+      "entry": ["AppState.kt", "selectionTransitions.claimRestore"],
+      "consumer": ["SelectionTransitionCoordinator.kt", "selection.restore"],
+      "binding": ["NativeSessionShadow.java", "nativeSessionControl"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_NativeSessionShadow_nativeSessionControl"],
+      "fallback": ["PLATFORM_ROUTE"],
+      "pending": "Confirm incumbent restoration separately from permission to restore"
+    },
+    {
+      "ids": ["session.reserve", "session.claim"],
+      "checkpoints": ["02", "07"],
+      "owner": "Bound Rust session reserves and grants single-use quality and commentary permissions",
+      "entry": ["AppState.kt", "selectionTransitions.reservePlaybackEffect"],
+      "consumer": ["SelectionTransitionCoordinator.kt", "session.claim"],
+      "binding": ["NativeSessionShadow.java", "nativeSessionControl"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_NativeSessionShadow_nativeSessionControl"],
+      "fallback": ["PLATFORM_ROUTE"],
+      "pending": "Observe each claimed permission and independently verify the resulting playback"
+    },
+    {
       "ids": ["session.control"],
       "checkpoints": ["02", "07"],
       "owner": "Rust on bound session. Android validates and applies platform effects",

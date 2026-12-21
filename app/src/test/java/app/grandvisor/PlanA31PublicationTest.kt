@@ -118,6 +118,64 @@ class PlanA31PublicationTest {
         assertEquals(1,operations.getJSONObject("hud.draw").getJSONObject("SCREEN_RENDER_SAMPLE").getInt("consumed"))
     }
 
+    @Test fun operationCaptureAloneSeesDistinctControlsAndInstallsInOneEpoch() {
+        val coordinator = SelectionTransitionCoordinator<Any, Unit>()
+        val router = PlaybackControlRouter(coordinator, { false }, { false }, { false }, {})
+        assertFalse(DiagnosticLogs.recording)
+        assertNull(PlanA31OwnerTrace.controlCapture)
+        val capture = checkNotNull(PlanA31OwnerTrace.beginOperations())
+        val result = try {
+            coordinator.publishInstalled(Any())
+            coordinator.publishInstalled(null)
+            repeat(2) {
+                router.dispatch(1, 0, 1, 0, { PlaybackControlEffectPolicy.Decision.APPLY }) {}
+            }
+            capture.finish()
+        } finally { capture.finish() }
+        assertEquals(0, result.getInt("findings"))
+        for (op in listOf("selection.publish", "session.control")) {
+            val platform = result.getJSONObject("operations").getJSONObject(op).getJSONObject("PLATFORM")
+            assertEquals(2, platform.getInt("reference"))
+            assertEquals(0, platform.getInt("consumed"))
+        }
+        val controls = checkNotNull(PlanA31OwnerTrace.beginControls())
+        val together = checkNotNull(PlanA31OwnerTrace.beginOperations())
+        try {
+            repeat(2) {
+                router.dispatch(1, 0, 1, 0, { PlaybackControlEffectPolicy.Decision.APPLY }) {}
+            }
+            assertEquals(2, controls.finish().getJSONObject("routes").getJSONObject("PLATFORM").getInt("completed"))
+            val paired = together.finish()
+            assertEquals(2, paired.getInt("recorded"))
+            assertEquals(0, paired.getInt("findings"))
+        } finally {
+            controls.finish()
+            together.finish()
+        }
+    }
+
+    @Test fun permissionsDoNotCreditPlaybackAndClaimsNeedTheirReservation() {
+        val coordinator = SelectionTransitionCoordinator<Any, Unit>()
+        val missing = coordinator.reservePlaybackEffect(SelectionTransitionCoordinator.DelayedEffect.QUALITY)
+        val capture = checkNotNull(PlanA31OwnerTrace.beginOperations())
+        val report = try {
+            assertTrue(coordinator.claimEffect(missing))
+            val receipt = coordinator.reservePlaybackEffect(SelectionTransitionCoordinator.DelayedEffect.COMMENTARY)
+            assertTrue(coordinator.claimEffect(receipt))
+            assertFalse(coordinator.claimEffect(receipt))
+            val token = coordinator.begin(null, Unit)
+            assertTrue(coordinator.claimRestore(token, null))
+            assertFalse(coordinator.claimRestore(token, null))
+            capture.finish()
+        } finally { capture.finish() }
+        assertEquals(0, report.getInt("findings"))
+        assertEquals(1, report.getInt("unmatchedPermissions"))
+        val ops = report.getJSONObject("operations")
+        assertFalse(ops.has("session.control"))
+        assertEquals(2, ops.getJSONObject("session.claim").getJSONObject("PLATFORM_COMMENTARY").getInt("records"))
+        assertEquals(0, ops.getJSONObject("selection.restore").getJSONObject("PLATFORM").getInt("consumed"))
+    }
+
     @Test fun oneClickScreensOnlyConsumedCallerReceiptsFromTheCurrentRun() {
         val pairs = PlanA22CampaignMode.QUALIFICATION.pairs(41L)
         val owner = PlanA31OwnerTrace.Owner()

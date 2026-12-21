@@ -7,6 +7,46 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class PlanA2SelectionShadowObserverAndroidTest {
+    private fun publicationReceiptCannotOverwriteAReentrantReplacement() {
+        val coordinator = SelectionTransitionCoordinator<Any, Any>()
+        val latest = Any()
+        var replace = true
+        val capture = checkNotNull(PlanA31OwnerTrace.beginOperations())
+        val report = try {
+            assertTrue(coordinator.enableNativeCandidate { line ->
+                if (replace && line.startsWith("A3_SESSION ") && " op=4 " in line) {
+                    replace = false
+                    coordinator.publishInstalled(latest)
+                }
+            })
+            coordinator.publishInstalled(Any())
+            assertSame(latest, coordinator.installed)
+            val permission = coordinator.reservePlaybackEffect(SelectionTransitionCoordinator.DelayedEffect.QUALITY)
+            assertTrue(coordinator.claimEffect(permission))
+            assertFalse(coordinator.claimEffect(permission))
+            val token = coordinator.begin(latest, Any())
+            assertTrue(coordinator.claimRestore(token, latest))
+            assertFalse(coordinator.claimRestore(token, latest))
+            coordinator.cancel(token)
+            capture.finish()
+        } finally {
+            capture.finish()
+            coordinator.disableNativeShadow()
+        }
+        assertEquals(0, report.getInt("findings"))
+        val publications = report.getJSONObject("operations").getJSONObject("selection.publish")
+            .getJSONObject("CANDIDATE")
+        assertEquals(2, publications.getInt("records"))
+        assertEquals(1, publications.getInt("consumed"))
+        assertEquals(0, publications.getInt("reference"))
+        assertEquals(0, report.getInt("unmatchedPermissions"))
+        val operations = report.getJSONObject("operations")
+        assertEquals(1, operations.getJSONObject("selection.restore").getJSONObject("CANDIDATE").getInt("consumed"))
+        for (op in listOf("session.reserve", "session.claim"))
+            assertEquals(1, operations.getJSONObject(op).getJSONObject("CANDIDATE_QUALITY").getInt("consumed"))
+        assertFalse(operations.has("session.control"))
+    }
+
     @Test fun stoppingAndReopeningSameReplayRejectsPriorReceiptsAndSeekTargets() {
         val lines=java.util.Collections.synchronizedList(mutableListOf<String>())
         val coordinator=SelectionTransitionCoordinator<Any,Any>()
@@ -67,6 +107,7 @@ class PlanA2SelectionShadowObserverAndroidTest {
             assertFalse(lines.any{"UNQUALIFIED" in it})
         }finally{coordinator.disableNativeShadow()}
         assertTrue(lines.any{"close=CONFIRMED" in it})
+        publicationReceiptCannotOverwriteAReentrantReplacement()
     }
     @Test fun nativeCandidateAppliesSelectionAndLatestSeekBeforeKotlinEffects() {
         val lines=java.util.Collections.synchronizedList(mutableListOf<String>())

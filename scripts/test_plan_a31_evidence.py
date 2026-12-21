@@ -285,6 +285,8 @@ class Audit(unittest.TestCase):
             ({**good, "unmatchedArchiveClaims": 1, "findings": 1}, "CONFLICT"),
             ({**good, "unmatchedArchiveClaims": 2, "findings": 1}, "INVALID"),
             ({**good, "unmatchedArchiveClaims": True}, "INVALID"),
+            ({**good, "unmatchedPermissions": 1}, "UNMATCHED_PERMISSIONS"),
+            ({**good, "unmatchedPermissions": True}, "INVALID"),
             ({**good, "recorded": 0}, "EMPTY"), ({**good, "findings": 1}, "CONFLICT"),
             ({**good, "findings": True}, "INVALID"), ({**good, "findings": 3}, "INVALID"),
             ({**good, "recorded": 2**31}, "INVALID"), ({**good, "scope": "OTHER"}, "INVALID"),

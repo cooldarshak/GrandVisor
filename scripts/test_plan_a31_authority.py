@@ -145,6 +145,66 @@ class OwnershipManifestTest(unittest.TestCase):
         self.assertEqual(1, coverage["matchedOrdinarySelections"]["selection.accept"])
         self.assertNotIn("session.control/ORDINARY", coverage["missingNativeRoutes"])
 
+    def test_publications_are_independent_of_selection_terminal_and_handle_snapshot(self):
+        def publish(seq, ticket, route="ORDINARY"):
+            return (f"A31_OWNER session=s operation=selection.publish owner=1 sequence={seq} generation=0 "
+                    f"ticket={ticket} invoked=true accepted=true consumed=true reference=false "
+                    f"route={route} reason=NONE")
+        first = publish(1, 1)
+        other = publish(2, 2, "CANDIDATE")
+        refused = publish(3, 3).replace("accepted=true consumed=true reference=false",
+                                        "accepted=false consumed=false reference=true").replace("NONE", "NATIVE_REFUSED")
+        platform = refused.replace("invoked=true", "invoked=false").replace("ORDINARY", "PLATFORM").replace(
+            "NATIVE_REFUSED", "PLATFORM_ROUTE").replace("sequence=3", "sequence=4").replace("ticket=3", "ticket=4")
+        shadow = refused.replace("ORDINARY", "SHADOW").replace("NATIVE_REFUSED", "SHADOW").replace(
+            "sequence=3", "sequence=5").replace("ticket=3", "ticket=5")
+        stale = publish(6, 6).replace("consumed=true", "consumed=false").replace("NONE", "STALE")
+        cases = [other, refused, platform, shadow, stale]
+        partial = reconcile(self.manifest, cases)
+        self.assertFalse(partial["findings"])
+        self.assertIn("selection.publish/ORDINARY", partial["coverage"]["missingNativeRoutes"])
+        terminal = publish(7, 1).replace("selection.publish", "selection.cancel")
+        result = reconcile(self.manifest, cases + [first, publish(8, 7), terminal])
+        self.assertFalse(result["findings"])
+        self.assertNotIn("selection.publish/ORDINARY", result["coverage"]["missingNativeRoutes"])
+        self.assertEqual(3, result["operations"]["selection.publish"]["consumed"])
+        self.assertEqual(3, result["operations"]["selection.publish"]["reference"])
+        self.assertEqual(0, result["coverage"]["matchedOrdinarySelections"]["selection.cancel"])
+        for invalid in (publish(9, 1), publish(9, 0), publish(9, 2, "SHADOW"),
+                        publish(9, 2).replace("consumed=true", "consumed=false"),
+                        publish(9, 2) + " effect=COMPLETED"):
+            self.assertEqual("FAIL", reconcile(self.manifest, [first, invalid])["status"])
+
+    def test_permissions_require_the_exact_selection_or_reservation_and_one_grant(self):
+        def event(seq, op, route="ORDINARY", ticket=3):
+            return (f"A31_OWNER session=s operation={op} owner=1 sequence={seq} generation=3 "
+                    f"ticket={ticket} invoked=true accepted=true consumed=true reference=false "
+                    f"route={route} reason=NONE")
+        start = event(1, "selection.begin")
+        restore = event(2, "selection.restore") + " effect=GRANTED"
+        end = event(3, "selection.accept")
+        reserve = event(4, "session.reserve", "ORDINARY_QUALITY", 5) + " effect=GRANTED"
+        claim = event(5, "session.claim", "ORDINARY_QUALITY", 5) + " effect=GRANTED"
+        stale = claim.replace("sequence=5", "sequence=6").replace("accepted=true consumed=true",
+            "accepted=false consumed=false").replace("NONE", "STALE").replace("GRANTED", "DENIED")
+        result = reconcile(self.manifest, [stale, claim, reserve, end, restore, start])
+        self.assertEqual("OBSERVED_RECEIPTS_ONLY", result["status"])
+        self.assertEqual(1, result["operations"]["session.claim"]["consumed"])
+        self.assertIn("session.claim/ORDINARY_COMMENTARY", result["coverage"]["missingNativeRoutes"])
+        self.assertNotIn("session.claim/ORDINARY_QUALITY", result["coverage"]["missingNativeRoutes"])
+        for partial in ([restore], [claim], [reserve, claim.replace("owner=1", "owner=2")],
+                        [reserve, claim.replace("generation=3", "generation=4")]):
+            evidence = reconcile(self.manifest, partial)
+            self.assertEqual("UNVERIFIED", evidence["status"])
+            self.assertEqual(1, evidence["coverage"]["unmatchedPermissions"])
+        for records in ([start, end, restore.replace("sequence=2", "sequence=4")],
+                        [start, restore, restore.replace("sequence=2", "sequence=4")],
+                        [reserve, claim, claim.replace("sequence=5", "sequence=6")],
+                        [reserve, claim.replace("QUALITY", "COMMENTARY")],
+                        [reserve, claim.replace("ORDINARY", "CANDIDATE")],
+                        [reserve, claim.replace("GRANTED", "COMPLETED")]):
+            self.assertEqual("FAIL", reconcile(self.manifest, records)["status"])
+
     def test_generation_and_terminal_receipts(self):
         def event(seq, op="accept", gen=3):
             return (f"A31_OWNER session=fixture operation=selection.{op} owner=1 generation={gen} "

@@ -102,12 +102,15 @@ internal object PlanA31Qualification {
                 val findings = operationEvidence.opt("findings") as? Int ?: -1
                 val unmatched = if (operationEvidence.has("unmatchedArchiveClaims"))
                     operationEvidence.opt("unmatchedArchiveClaims") as? Int ?: -1 else 0
+                val permissions = if (operationEvidence.has("unmatchedPermissions"))
+                    operationEvidence.opt("unmatchedPermissions") as? Int ?: -1 else 0
                 when {
                     recorded < 0 || discarded < 0 || findings !in 0..recorded ||
-                        unmatched !in 0..(recorded-findings) -> "INVALID"
+                        unmatched !in 0..(recorded-findings) || permissions !in 0..(recorded-findings-unmatched) -> "INVALID"
                     findings > 0 -> "CONFLICT"
                     discarded > 0 -> "TRUNCATED"
                     unmatched > 0 -> "UNMATCHED_ARCHIVE_CLAIMS"
+                    permissions > 0 -> "UNMATCHED_PERMISSIONS"
                     recorded == 0 -> "EMPTY"
                     else -> "RECONCILED"
                 }
@@ -154,6 +157,7 @@ internal object PlanA31Qualification {
             when (operationStatus) {
                 "TRUNCATED" -> "Ownership capture discarded ${operationEvidence?.optInt("discarded")} receipts"
                 "UNMATCHED_ARCHIVE_CLAIMS" -> "Archive claims lack a captured queue entry"
+                "UNMATCHED_PERMISSIONS" -> "Permission grants lack a captured selection or reservation"
                 "NOT_RECORDED", "EMPTY" -> "Ownership receipts are missing"
                 "INVALID" -> "Ownership receipt counters are invalid"
                 else -> "Full installed-route correlation and independent log verification"
@@ -217,6 +221,7 @@ internal object PlanA31Qualification {
             "CONFLICT" -> "ownership receipts did not reconcile"
             "TRUNCATED" -> "ownership capture discarded receipts"
             "UNMATCHED_ARCHIVE_CLAIMS" -> "archive claims lack a captured queue entry"
+            "UNMATCHED_PERMISSIONS" -> "permission grants lack a captured selection or reservation"
             "EMPTY", "NOT_RECORDED" -> "ownership receipts are missing"
             "INVALID" -> "ownership receipt counters are invalid"
             else -> return

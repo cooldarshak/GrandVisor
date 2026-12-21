@@ -11,6 +11,7 @@ internal class SelectionTransitionCoordinator<Installed, Request>(
     private var shadow:NativeSelectionShadowObserver?=null
     private var candidate=false
     private var requestSerial=0L
+    private var publicationSerial=0L
     private var restorePermitted=false
     private var candidateReport:((String)->Unit)?=null
     private val ownership = PlanA31OwnerTrace.Owner()
@@ -93,8 +94,20 @@ internal class SelectionTransitionCoordinator<Installed, Request>(
     }
 
     enum class DelayedEffect(val wire:Int) { QUALITY(1), COMMENTARY(2) }
+    private var permissionSerial = 0L
     class Receipt internal constructor(internal val owner:NativeSelectionShadowObserver?,internal val epoch:Long,
-        internal val kind:DelayedEffect,internal val serial:Long)
+        internal val kind:DelayedEffect,internal val serial:Long,internal val ticket:Long,internal val route:String)
+
+    private fun permission(operation:String, generation:Long, ticket:Long, route:String,
+                           invoked:Boolean, granted:Boolean, reason:String): Boolean {
+        if (PlanA31OwnerTrace.observingOperations) {
+            val native = granted && invoked
+            ownership.decision(operation, generation, ticket, invoked, native, native,
+                reason == "PLATFORM_ROUTE", route, reason,
+                if (granted) PlanA31OwnerTrace.Effect.GRANTED else PlanA31OwnerTrace.Effect.DENIED)
+        }
+        return granted
+    }
 
     // A route without an active Rust handle (including a pending selection)
     // still needs a single-use callback fence. Only that route allocates a
@@ -106,9 +119,20 @@ internal class SelectionTransitionCoordinator<Installed, Request>(
         if (pending == null && candidateActive()) {
             // A refused or superseded native request may not mint a fresh
             // platform ticket. Only a ticket stored below can be claimed.
-            return reserveEffect(kind) ?: Receipt(null, epoch, kind, 0L)
+            val ticket = ++permissionSerial
+            val route = if (ordinaryCandidate) "ORDINARY" else "CANDIDATE"
+            return reserveEffect(kind, ticket, route) ?: Receipt(null, epoch, kind, 0L, ticket, route)
         }
-        return Receipt(null, epoch, kind, 0L).also { platformTickets[kind.ordinal] = it }
+        return Receipt(null, epoch, kind, 0L, ++permissionSerial, "PLATFORM").also {
+            platformTickets[kind.ordinal] = it
+            delayedPermission("session.reserve", it, false, true, "PLATFORM_ROUTE")
+        }
+    }
+
+    private fun delayedPermission(operation:String, receipt:Receipt, invoked:Boolean, granted:Boolean, reason:String):Boolean {
+        if (!PlanA31OwnerTrace.observingOperations) return granted
+        return permission(operation, receipt.epoch, receipt.ticket, "${receipt.route}_${receipt.kind.name}",
+            invoked, granted, reason)
     }
 
     private fun delayedCommand(owner:NativeSelectionShadowObserver,op:Int,kind:DelayedEffect,ticket:Long):Int {
@@ -124,26 +148,36 @@ internal class SelectionTransitionCoordinator<Installed, Request>(
 
     // Ineligible routes use the existing platform owner fences. On a
     // quiescent candidate the actual serial is issued on its selection handle.
-    @Synchronized fun reserveEffect(kind:DelayedEffect):Receipt? {
+    @Synchronized fun reserveEffect(kind:DelayedEffect):Receipt? =
+        reserveEffect(kind, ++permissionSerial, if (ordinaryCandidate) "ORDINARY" else "CANDIDATE")
+
+    private fun reserveEffect(kind:DelayedEffect, ticket:Long, route:String):Receipt? {
         if(!candidateActive() || pending!=null) return null
         val owner=shadow ?: return null
         val serial=owner.nextControlSerial() ?: run { mismatch(owner,"CONTROL_SERIAL_EXHAUSTED"); return null }
         val issuingEpoch=epoch
-        if(delayedCommand(owner,8,kind,0L)!=1 || epoch!=issuingEpoch || pending!=null) return null
-        return Receipt(owner,issuingEpoch,kind,serial)
+        val result = delayedCommand(owner,8,kind,0L)
+        val granted = result==1 && epoch==issuingEpoch && pending==null
+        val receipt = Receipt(owner,issuingEpoch,kind,serial,ticket,route)
+        delayedPermission("session.reserve",receipt,true,granted,
+            if (granted) "NONE" else if (result == 0) "NATIVE_REFUSED" else "STALE")
+        return receipt.takeIf { granted }
     }
 
     // A receipt that was issued by Rust must never fall through to a
     // different owner's platform callback, even if the UI looks identical.
     @Synchronized fun claimEffect(receipt:Receipt):Boolean {
+        fun denied() = delayedPermission("session.claim",receipt,false,false,"STALE")
         if (receipt.owner == null) {
-            if (receipt.epoch != epoch || platformTickets[receipt.kind.ordinal] !== receipt) return false
+            if (receipt.epoch != epoch || platformTickets[receipt.kind.ordinal] !== receipt) return denied()
             platformTickets[receipt.kind.ordinal] = null
-            return true
+            return delayedPermission("session.claim",receipt,false,true,"PLATFORM_ROUTE")
         }
-        if(receipt.owner!==shadow || receipt.epoch!=epoch || !candidateActive()) return false
+        if(receipt.owner!==shadow || receipt.epoch!=epoch || !candidateActive()) return denied()
         val result=delayedCommand(receipt.owner,9,receipt.kind,receipt.serial)
-        return result==1 && receipt.owner===shadow && receipt.epoch==epoch && candidateActive()
+        val granted = result==1 && receipt.owner===shadow && receipt.epoch==epoch && candidateActive()
+        return delayedPermission("session.claim",receipt,true,granted,
+            if (granted) "NONE" else if (result == 0) "NATIVE_REFUSED" else "STALE")
     }
 
     @Synchronized fun reduceSeek(op:Int,arg:Long):NativeSeekResult? {
@@ -230,30 +264,33 @@ internal class SelectionTransitionCoordinator<Installed, Request>(
      * A delayed acknowledgement cannot replace a newer owner, even after ABA. */
     @Synchronized fun claimRestore(token:Long, actual:Installed?):Boolean {
         if (pending?.epoch != token || installed !== actual) return false
-        if (candidateActive()) {
+        val active = candidateActive()
+        val route = if (!active) "PLATFORM" else if (ordinaryCandidate) "ORDINARY" else "CANDIDATE"
+        fun report(granted:Boolean, reason:String) = permission("selection.restore",token,token,route,active,granted,reason)
+        if (active) {
             val owner = shadow ?: return false
             val started = PlanA2ActivationEvidence.boundaryStart()
             val wire = owner.control(token,7,0,0,0)
             PlanA2ActivationEvidence.boundaryFinish(PlanA2ActivationEvidence.BoundaryOp.RESTORE_CLAIM_JNI,
                 started,wire==1||wire==3,44L,4L)
             if (owner !== shadow || pending?.epoch != token || installed !== actual || !candidateActive())
-                return false
+                return report(false,"STALE")
             if (wire == 3) {
                 noteNativeDecision()
                 restorePermitted = false
-                return false
+                return report(false,"STALE")
             }
             if (wire != 1 || !restorePermitted) {
                 mismatch(owner,"RESTORE_PERMISSION")
-                return false
+                return report(false,"NATIVE_REFUSED")
             }
             noteNativeDecision()
         } else {
             noteReferenceDecision()
-            if (!restorePermitted) return false
+            if (!restorePermitted) return report(false,"PLATFORM_ROUTE")
         }
         restorePermitted = false
-        return true
+        return report(true,if (active) "NONE" else "PLATFORM_ROUTE")
     }
 
     /** Only the outstanding Android payload can be consumed. Rust decides
@@ -328,8 +365,22 @@ internal class SelectionTransitionCoordinator<Installed, Request>(
     @Synchronized fun publishInstalled(actual: Installed?) {
         val active=candidateActive()
         val owner=if(active)shadow else null
+        val issuingEpoch = epoch
+        val route = when {
+            active -> if (ordinaryCandidate) "ORDINARY" else "CANDIDATE"
+            shadow != null -> "SHADOW"
+            else -> "PLATFORM"
+        }
+        val ticket = ++publicationSerial
         val native=if(active)owner?.reduce(4,0L,actual) else null
-        val valid=native?.epoch==epoch&&native.pendingEpoch==pending?.epoch
+        // A reporter may publish a newer installation or replace the session.
+        // A late reply must not overwrite that binding or retire its owner.
+        if (active && (owner !== shadow || issuingEpoch != epoch || ticket != publicationSerial)) {
+            ownership.decision("selection.publish", issuingEpoch, ticket, true, native != null,
+                false, false, route, "STALE")
+            return
+        }
+        val valid=native?.effect==4&&native.epoch==epoch&&native.pendingEpoch==pending?.epoch
         if(active&&!valid&&owner!=null){
             if(native==null)retireFailed(owner) else mismatch(owner,"PUBLISH_RECEIPT")
         }
@@ -340,5 +391,17 @@ internal class SelectionTransitionCoordinator<Installed, Request>(
         }
         installed = actual
         if(!active||!valid)observe(4,0L,4)
+        // An install, replacement and removal can all share a selection epoch.
+        // The initial handle snapshot is not a publication by this caller.
+        if (PlanA31OwnerTrace.observingOperations) {
+            val reason = when {
+                valid -> "NONE"
+                active -> "NATIVE_REFUSED"
+                route == "SHADOW" -> "SHADOW"
+                else -> "PLATFORM_ROUTE"
+            }
+            ownership.decision("selection.publish", issuingEpoch, ticket, active || route == "SHADOW",
+                valid, valid, !valid, route, reason)
+        }
     }
 }
