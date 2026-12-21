@@ -33,7 +33,7 @@ Run `python3 scripts/a401_switch_timing.py report.json` to inspect the pairs. Re
 
 ### What still has fixed values
 
-The repository inventory covered 1,985 files including 96 binary assets. Reviewing the 22 remaining ten-digit candidates in the runtime trees found time conversions, an animation duration, HEVC level limits and deterministic test generators. No candidate in that group was a replay identifier. The scan is heuristic and does not prove that no hardcoding remains.
+The repository inventory covered 1,988 files including 96 binary assets. Reviewing the 22 remaining ten-digit candidates in the runtime trees found time conversions, an animation duration, HEVC level limits and deterministic test generators. No candidate in that group was a replay identifier. The scan is heuristic and does not prove that no hardcoding remains.
 
 | Category | Current decision |
 | --- | --- |
@@ -967,14 +967,40 @@ order, uses the existing scene windows and submits one EGL swap per complete
 row. The worker owns a dedicated EGL context. The screen owner retains the
 surface. A host Mesa shader check reproduced black, white, red, green and
 blue within one code value and read distinct left and right camera patterns.
-The Android integration test uses two clear MP4 inputs and a stepped Player
-clock to read back the two windows. It does not measure real-time throughput.
+The Android integration test uses two clear fragmented MP4 playlists and a
+stepped Player clock to read back the two windows. It does not measure real-time throughput.
 
 Before enabling the route, require provider-authorized clear inputs, a common
 replay timebase, bounded segment retention, one audio-only player, eligible
 adaptive hardware and a reversible surface handoff. Account for all decoder,
 YUV, staging and GPU texture buffers in the same resource decision. Reject
 unsupported color metadata or insufficient memory before replacing playback.
+
+### Validating archive inputs
+
+The ordinary AVC diagnostic reads the active Media3 playlists at the first
+camera's current position. It issues no requests. `avcHls=ALIGNED` means
+each finite playlist maps that programme date and time to the same full
+segment interval. The media sequence and segment index can differ across
+cameras. Missing clocks, gaps, discontinuities, absent initialization maps,
+protected entries and incompatible segment boundaries yield separate results.
+Older reports have no playlist evidence.
+
+The integration path bounds the bytes held for initialization and media.
+It uses the existing authorized reader, validates single-track clear AVC,
+checks sample timing against the shared interval and keeps each initialization
+scoped to the owning playlist and byte range. Local extraction reads a joined
+view of the two responses without writing video to disk. The caller selects
+the rendition at each boundary. Closing the worker releases extractors and
+clears the backing responses even when the consumer abandons the sequence.
+
+Both host HLS fixtures contained 25 pictures. The first presentation timestamp
+was 80 ms after decode time. Every relative presentation timestamp and decoded
+picture matched the corresponding source. This verifies the generated media.
+It does not validate a service response or a phone's decoder. The production
+reader still needs an owner that supplies authorized playlist snapshots and
+an audio-only programme across camera selection, seeking and teardown.
+Do not infer single-decoder operation from an aligned playlist receipt.
 
 ### Checking for a common AVC resolution
 

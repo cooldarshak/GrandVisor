@@ -1,5 +1,9 @@
 package app.grandvisor.tiled
 
+import android.net.Uri
+import androidx.media3.datasource.ByteArrayDataSource
+import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
 import android.graphics.ImageFormat
 import android.graphics.PixelFormat
 import android.media.ImageReader
@@ -115,25 +119,24 @@ class AvcTemporalDecoderAndroidTest {
         val scene = VideoScene(320f, 144f, 320, 144, 2, listOf(
             VideoWindow(1, 0, 0f, 0f, 160f, 144f, 0f),
             VideoWindow(2, 1, 160f, 0f, 160f, 144f, 1f)))
-        val sources = mutableListOf<MediaExtractor>()
-        val files = mutableListOf<File>()
+        val assets = instrumentation.context.assets
+        val readerSource = CmafHttpReader {
+            ByteArrayDataSource { uri -> assets.open(requireNotNull(uri.lastPathSegment)).use { it.readBytes() } }
+        }
+        val segments = AvcHlsSegments(readerSource, 8L * 1024 * 1024) { clock.valid }
         try {
-            val lanes = (0..1).map { camera ->
-                val file = File.createTempFile("scene", ".mp4", instrumentation.targetContext.cacheDir)
-                files.add(file)
-                instrumentation.context.assets.open("extract-25-0-$camera.mp4").use { input ->
-                    file.outputStream().use { input.copyTo(it) }
+            val choices = (0..1).map { camera ->
+                val name = "camera-$camera.m3u8"
+                val playlist = assets.open(name).use {
+                    HlsPlaylistParser().parse(Uri.parse("https://fixture.invalid/$name"), it) as HlsMediaPlaylist
                 }
-                val source = MediaExtractor()
-                sources.add(source)
-                source.setDataSource(file.absolutePath)
-                source.selectTrack(0)
-                AvcArchiveSamples.Lane(camera, source, 0, 0L)
+                AvcHlsSegments.Choice(camera, playlist)
             }
+            val groups = segments.groups(0, choices.first().playlist.durationUs) { choices }
             ImageReader.newInstance(320, 144, PixelFormat.RGBA_8888, 2).use { reader ->
                 val deadline = SystemClock.elapsedRealtime() + 30_000L
                 var frames = 0
-                AvcSceneSink.play(sequenceOf(lanes), listOf(0, 1), reader.surface, { scene }, clock,
+                AvcSceneSink.play(groups, listOf(0, 1), reader.surface, { scene }, clock,
                     640, 360, 32L * 1024 * 1024, { SystemClock.elapsedRealtime() < deadline },
                     { error("Unexpected late row at $it") }) { time ->
                     assertEquals(position.get() * 1000, time)
@@ -159,8 +162,7 @@ class AvcTemporalDecoderAndroidTest {
             }
         } finally {
             clock.close()
-            sources.forEach { it.release() }
-            files.forEach { it.delete() }
+            segments.close()
         }
     }
 

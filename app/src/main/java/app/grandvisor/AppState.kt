@@ -3685,7 +3685,13 @@ class AppState(
             AvcTrackInventory.read(tile.channel.channelId, player.videoFormat, player.currentTracks)
         }
         val timing = AvcSampleWindow.describe(tiles.map { it.feed.avcSyncWindows })
-        return "content=${tiles.first().contentId} ${AvcTrackInventory.describe(lanes)} $timing"
+        val playlists = tiles.map {
+            (it.feed.playerOrNull?.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest)?.mediaPlaylist
+        }
+        val position = tiles.first().feed.playerOrNull?.currentPosition ?: return null
+        val window = app.grandvisor.tiled.AvcArchiveWindow.locate(playlists,
+            if (position in 0..Long.MAX_VALUE / 1000) position * 1000 else -1)
+        return "content=${tiles.first().contentId} ${AvcTrackInventory.describe(lanes)} $timing ${window.summary()}"
     }
 
     internal fun logPlaybackSample() {

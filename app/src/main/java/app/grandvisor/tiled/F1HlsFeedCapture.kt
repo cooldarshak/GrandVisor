@@ -1980,7 +1980,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         }
     }
 
-    private companion object {
+    internal companion object {
         const val MAX_MANIFEST_BYTES = 2 * 1024 * 1024
         const val MAX_INIT_BYTES = 2 * 1024 * 1024
         const val MAX_MEDIA_BYTES = 8 * 1024 * 1024

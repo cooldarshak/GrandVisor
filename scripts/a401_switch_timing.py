@@ -517,6 +517,7 @@ def runtime_evidence(path):
             # Count observations, not sessions. Never use dimensions or keyframe
             # alignment alone as evidence of single-decoder presentation.
             counts["avcInventory_" + fields.get("result", "UNKNOWN")] += 1
+            counts["avcHls_" + fields.get("avcHls", "NOT_RECORDED")] += 1
             sync = fields.get("sync", "NOT_RECORDED")
             if sync == "TIMESTAMPS_ONLY":
                 try:

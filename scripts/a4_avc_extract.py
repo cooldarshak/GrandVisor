@@ -56,6 +56,27 @@ def exercise(tool, root, rate):
         for index, (width, height) in enumerate(sizes):
             config, samples, raw = fixture(root/f"extract-{rate}-{group}-{index}.mp4",
                 f"{width}x{height}", ("testsrc2", "smptebars")[index], rate)
+            if group == 0 and rate == 25:
+                run(["ffmpeg", "-v", "error", "-y", "-i", str(root/f"extract-{rate}-{group}-{index}.mp4"),
+                     "-map", "0:v", "-c", "copy", "-hls_segment_type", "fmp4",
+                     "-hls_fmp4_init_filename", f"camera-{index}-init.mp4", "-hls_playlist_type", "vod",
+                     "-hls_time", "1", "-f", "hls", str(root/f"camera-{index}.m3u8")], check=True)
+                playlist = root/f"camera-{index}.m3u8"
+                playlist.write_text(playlist.read_text().replace("#EXTINF:",
+                    "#EXT-X-PROGRAM-DATE-TIME:2024-01-01T00:00:00Z\n#EXTINF:"))
+                names = [line for line in playlist.read_text().splitlines() if line and not line.startswith("#")]
+                assert len(names) == 1
+                fragment = (root/f"camera-{index}-init.mp4").read_bytes() + (root/names[0]).read_bytes()
+                packets = json.loads(run(["ffprobe", "-v", "error", "-show_entries", "packet=pts_time,flags",
+                    "-of", "json", "-"], input=fragment, capture_output=True, check=True).stdout)["packets"]
+                pts = [round(float(packet["pts_time"]) * 1_000_000) for packet in packets]
+                assert "K" in packets[0]["flags"]
+                assert [time - pts[0] for time in pts] == [time for time, _ in samples]
+                recovered = run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-fps_mode", "passthrough",
+                    "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"], input=fragment,
+                    check=True, capture_output=True).stdout
+                assert recovered == raw
+                print(f"Camera {index}: {len(pts)} HLS pictures verified, presentation origin {pts[0]} us")
             wire.extend(pack(">III", index, width, height) + field(config[0]) + field(config[1]))
             wire.extend(pack(">I", len(samples)))
             size = width*height*3//2

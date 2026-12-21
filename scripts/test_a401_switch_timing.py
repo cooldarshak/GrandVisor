@@ -12,7 +12,7 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 class A401SwitchTimingTest(unittest.TestCase):
     def test_inventory_separates_geometry_from_measured_windows(self):
         prefix = "12-21 10:24:48.630 1 1 I PitwallPlayback: event=avcTrackInventory result=GEOMETRY_ONLY"
-        entries = [prefix, prefix+" sync=TIMESTAMPS_ONLY durationUs=500000 framesPerLane=25 groupYuvBytes=160000",
+        entries = [prefix, prefix+" sync=TIMESTAMPS_ONLY durationUs=500000 framesPerLane=25 groupYuvBytes=160000 avcHls=ALIGNED",
                    prefix+" sync=TIMESTAMPS_ONLY durationUs=500000 framesPerLane=0 groupYuvBytes=1",
                    "12-21 10:24:48.630 1 1 I GrandVisorSingleDecoder: CAMERA_METADATA_PLAN workers=3 capacity=6",
                    "12-21 10:24:48.631 1 1 I GrandVisorSingleDecoder: CAMERA_METADATA_RESIZE from=3 to=2"]
@@ -23,6 +23,8 @@ class A401SwitchTimingTest(unittest.TestCase):
                     archive.writestr(name, "\n".join(entries))
             counts, times = runtime_evidence(path)
         self.assertEqual(3, counts["avcInventory_GEOMETRY_ONLY"])
+        self.assertEqual(2, counts["avcHls_NOT_RECORDED"])
+        self.assertEqual(1, counts["avcHls_ALIGNED"])
         self.assertEqual(160000, counts["avcPeakGroupYuvBytes"])
         for k in ("avcSync_INVALID", "avcSync_NOT_RECORDED", "avcPeriodUs_20000",
                   "metadataCapacity_6", "metadataResize_3_to_2"):
