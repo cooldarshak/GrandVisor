@@ -88,6 +88,7 @@ run_required_instrumentation() {
   local runner=app.grandvisor.tiled.MinifiedNativeProofRunner
   local named_gate=false
   if [[ "$class_name" == app.grandvisor.tiled.AvcTemporalDecoderAndroidTest ||
+        "$class_name" == app.grandvisor.tiled.AvcPhasedTransportAndroidTest ||
         "$class_name" == app.grandvisor.CampaignButtonsAndroidTest ]]; then
     named_gate=true
     extra+=(-r)
@@ -142,6 +143,10 @@ required = {
         "moves1080pBetweenCamerasInMixedWideHeaderGroupsOnOneDecoder",
         "cancelledPresentationJoinsCodecProducerBeforeExtractorTeardown",
         "maplessTransportPlaylistsFeedOneDecoderAcrossSegmentBoundaries",
+        "staggeredTransportGroupsKeepOriginalTimestampsOnOneDecoder",
+    },
+    "app.grandvisor.tiled.AvcPhasedTransportAndroidTest": {
+        "keepsStaggeredPicturesAndRetiresOnlyAfterTheNextOriginalIdr",
     },
     "app.grandvisor.CampaignButtonsAndroidTest": {"fiveStartsAndTwoResumesExplainRefusalsWithoutPlayback"},
 }[name]
@@ -415,7 +420,8 @@ if [[ "$mode" == a4 ]]; then
     run_required_instrumentation "app.grandvisor.$name" "$expected" "$RUNNER_TEMP/$name.txt" || failed_gates+=("$name")
   done
   run_extra_integration_gate app.grandvisor.CampaignButtonsAndroidTest 'OK (1 test)'
-  run_extra_integration_gate app.grandvisor.tiled.AvcTemporalDecoderAndroidTest 'OK (13 tests)'
+  run_extra_integration_gate app.grandvisor.tiled.AvcTemporalDecoderAndroidTest 'OK (14 tests)'
+  run_extra_integration_gate app.grandvisor.tiled.AvcPhasedTransportAndroidTest 'OK (1 test)'
   run_extra_integration_gate app.grandvisor.tiled.ArchiveSegmentDeliveryAndroidTest 'OK (2 tests)'
   run_extra_integration_gate app.grandvisor.tiled.HevcComposedPlaybackInstrumentationTest 'OK (1 test)'
   run_extra_integration_gate app.grandvisor.tiled.ArchiveStartupPlaybackAndroidTest 'OK (4 tests)'

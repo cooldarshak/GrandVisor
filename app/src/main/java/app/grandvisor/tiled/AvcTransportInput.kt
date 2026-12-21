@@ -10,7 +10,10 @@ import java.nio.ByteBuffer
 /** Clear, independently decodable HLS transport segments on the programme clock. */
 internal object AvcTransportInput {
     class Opened(val source: AvcArchiveSamples.SampleSource, val plan: AvcFragmentTiming.Plan,
-                 val firstPtsUs: Long)
+                 val firstPtsUs: Long, val relativePtsInDecodeOrder: LongArray,
+                 private val forkSource: () -> AvcArchiveSamples.SampleSource) {
+        fun fork(): AvcArchiveSamples.SampleSource = forkSource()
+    }
 
     enum class Proof { PACKETS_AND_SAMPLES, AUDIO_CLOCK, COLOUR, CADENCE_AND_GROUPS, CLOCK_CONTINUITY, CAMERA_GROUPS }
 
@@ -58,7 +61,9 @@ internal object AvcTransportInput {
             val plan = AvcFragmentTiming.readReceipt(requireNotNull(NativeAvcSequence.planFragment(table)) {
                 "Transport timestamps do not form complete independent groups"
             })
-            return Opened(TransportSamples(extracted, format, owner), plan, extracted.firstPtsUs)
+            val cursor = TransportSamples(extracted, format, owner)
+            return Opened(cursor, plan, extracted.firstPtsUs, LongArray(samples.size) { samples[it].ptsUs },
+                cursor::fork)
                 .also { handedOff = true }
         } catch (failure: IllegalArgumentException) {
             throw Unsupported(proof, failure)
@@ -74,28 +79,29 @@ internal object AvcTransportInput {
 
     private class TransportSamples(private val video: AvcLegacyTsDemux.Video,
                                    private val format: MediaFormat,
-                                   private val owner: Any) : AvcArchiveSamples.SampleSource {
+                                   private val owner: Any?,
+                                   private val parentCurrent: () -> Boolean = { true }) : AvcArchiveSamples.SampleSource {
         private var index = 0
-        private var closed = false
-        private val sample get() = video.samples.getOrNull(index)
-        override val clear get() = !closed
-        override val sampleTrackIndex get() = if (!closed && sample != null) 0 else -1
+        @Volatile private var closed = false
+        private val sample get() = video.samples.getOrNull(index).takeIf { clear }
+        override val clear get() = !closed && parentCurrent()
+        override val sampleTrackIndex get() = if (sample != null) 0 else -1
         override val sampleTime get() = sample?.let { Math.subtractExact(it.ptsUs, video.firstPtsUs) } ?: -1L
         override val sampleSize get() = sample?.size?.toLong() ?: -1L
         override val sampleFlags get() = if (sample?.sync == true) MediaExtractor.SAMPLE_FLAG_SYNC else 0
         override fun getTrackFormat(track: Int): MediaFormat {
-            require(!closed && track == 0)
+            require(clear && track == 0)
             return format
         }
         override fun readSampleData(buffer: ByteBuffer, offset: Int): Int {
-            check(!closed)
+            check(clear)
             val current = sample ?: return -1
             buffer.position(offset)
             buffer.put(video.storage, current.offset, current.size)
             return current.size
         }
         override fun advance(): Boolean {
-            check(!closed)
+            check(clear)
             if (sample == null) return false
             index++
             return sample != null
@@ -103,8 +109,14 @@ internal object AvcTransportInput {
         override fun close() {
             if (closed) return
             closed = true
-            video.storage.fill(0)
-            MediaMemoryAccounting.process.record(owner, MediaMemoryAccounting.Kind.CLEAR_SOURCE, 0L)
+            if (owner != null) {
+                video.storage.fill(0)
+                MediaMemoryAccounting.process.record(owner, MediaMemoryAccounting.Kind.CLEAR_SOURCE, 0L)
+            }
+        }
+        fun fork(): AvcArchiveSamples.SampleSource {
+            check(clear && owner != null)
+            return TransportSamples(video, format, null) { clear }
         }
     }
 

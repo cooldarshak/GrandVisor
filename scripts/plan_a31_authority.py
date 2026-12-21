@@ -16,6 +16,7 @@ MANIFEST = Path("app/src/main") / ASSET
 ROOT = Path(__file__).resolve().parent.parent
 AVC_ROUTES = {
     "archive.avc.timing": "AVC_GOP_PLAN",
+    "archive.avc.phase_rows": "AVC_PHASE_ROWS",
     "archive.avc.stitch": "AVC_VIDEO_QUEUE",
     "archive.avc.planes": "AVC_I420_POOL",
 }

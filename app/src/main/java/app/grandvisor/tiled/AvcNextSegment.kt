@@ -34,6 +34,10 @@ internal class AvcNextSegment<K : Any, T : Any>(
     }
     private var pending: Pair<K, Slot<T>>? = null
 
+    internal fun isReady(key: K): Boolean = pending?.let { (expected, slot) ->
+        expected == key && slot.result.isDone
+    } == true
+
     fun schedule(key: K, read: () -> T) {
         check(pending == null)
         val slot = Slot<T>()

@@ -10,6 +10,12 @@ fn input_fits(lanes: u32, bytes: usize) -> bool {
     (2..=8).contains(&lanes) && bytes <= lanes.max(4) as usize * LANE_BYTES
 }
 
+#[derive(Clone, Copy)]
+enum WireFormat {
+    Aligned,
+    PhaseLane,
+}
+
 fn number(data: &mut &[u8]) -> Option<u32> {
     Some(u32::from_be_bytes(data.split_off(..4)?.try_into().ok()?))
 }
@@ -86,14 +92,23 @@ fn picture_units<'a>(
     Some(units)
 }
 
-// GVAS: one clear, independently seekable group per lane. All times have
-// already been projected onto the same replay timeline by the source.
-fn extracted<'a>(mut data: &'a [u8], race: u64) -> Option<(u64, Vec<Camera<'a>>)> {
+// GVAS: aligned clear, independently seekable groups.
+// GVAP: one such lane, with its exclusive end before the lane descriptor.
+// The source has already mapped access units and the next IDR onto the replay clock.
+fn extracted<'a>(
+    mut data: &'a [u8],
+    race: u64,
+    format: WireFormat,
+) -> Option<(u64, Vec<Camera<'a>>)> {
     let bytes = data.len().checked_add(b"GVAS".len())?;
     let lanes = number(&mut data)?;
-    if !input_fits(lanes, bytes) {
-        return None;
-    }
+    let expected_end = match format {
+        WireFormat::Aligned if input_fits(lanes, bytes) => None,
+        WireFormat::PhaseLane if lanes == 1 && bytes <= 4 * LANE_BYTES => {
+            Some(u64::from_be_bytes(data.split_off(..8)?.try_into().ok()?))
+        }
+        _ => return None,
+    };
     let mut cameras = Vec::new();
     let mut period = None;
     for _ in 0..lanes {
@@ -139,7 +154,14 @@ fn extracted<'a>(mut data: &'a [u8], race: u64) -> Option<(u64, Vec<Camera<'a>>)
     if !data.is_empty() {
         return None;
     }
-    Some((period?, cameras))
+    let period = period?;
+    if let Some(end) = expected_end {
+        let duration = period.checked_mul(cameras[0].pictures.len() as u64)?;
+        if race.checked_add(duration)? != end {
+            return None;
+        }
+    }
+    Some((period, cameras))
 }
 
 /// One batch per JNI call, no persistent decoder state. Caller assigns a
@@ -150,8 +172,12 @@ pub fn pack(mut data: &[u8], base_us: u64, race_us: u64, budget: u64) -> Option<
         return None;
     }
     if let Some(samples) = data.strip_prefix(b"GVAS") {
-        let (period, cameras) = extracted(samples, race_us)?;
-        return serialize(base_us, period, &cameras, budget);
+        let (period, cameras) = extracted(samples, race_us, WireFormat::Aligned)?;
+        return serialize(base_us, period, &cameras, budget, WireFormat::Aligned);
+    }
+    if let Some(samples) = data.strip_prefix(b"GVAP") {
+        let (period, cameras) = extracted(samples, race_us, WireFormat::PhaseLane)?;
+        return serialize(base_us, period, &cameras, budget, WireFormat::PhaseLane);
     }
     let period = u64::from(number(&mut data)?);
     let count = number(&mut data)?;
@@ -195,10 +221,16 @@ pub fn pack(mut data: &[u8], base_us: u64, race_us: u64, budget: u64) -> Option<
     if !data.is_empty() {
         return None;
     }
-    serialize(base_us, period, &cameras, budget)
+    serialize(base_us, period, &cameras, budget, WireFormat::Aligned)
 }
 
-fn serialize(base_us: u64, period: u64, cameras: &[Camera<'_>], budget: u64) -> Option<Vec<u8>> {
+fn serialize(
+    base_us: u64,
+    period: u64,
+    cameras: &[Camera<'_>],
+    budget: u64,
+    format: WireFormat,
+) -> Option<Vec<u8>> {
     for lane in cameras {
         let (visible, macroblocks) = crate::avc_interleave::sequence_geometry(lane.sps)?;
         if visible != (lane.width, lane.height) {
@@ -222,10 +254,26 @@ fn serialize(base_us: u64, period: u64, cameras: &[Camera<'_>], budget: u64) -> 
     }
     const PREFIX: usize = 32;
     const HEADER: usize = 32;
-    let batch = Writer::default().write_with_headers(1, cameras, period, budget, [PREFIX, HEADER])?;
+    let mut writer = Writer::default();
+    let (batch, magic) = match (format, cameras) {
+        (WireFormat::Aligned, _) => (
+            writer.write_with_headers(1, cameras, period, budget, [PREFIX, HEADER])?,
+            b"GVQ1",
+        ),
+        (WireFormat::PhaseLane, [camera]) => (
+            writer.write_independent_gop_with_headers(
+                1,
+                camera,
+                period,
+                budget,
+                [PREFIX, HEADER],
+            )?,
+            b"GVP1",
+        ),
+        (WireFormat::PhaseLane, _) => return None,
+    };
     let mut out = batch.data;
-    // Both GVAS and the host fixture format return the same queue protocol.
-    out[..4].copy_from_slice(b"GVQ1");
+    out[..4].copy_from_slice(magic);
     out[4..12].copy_from_slice(&batch.minimum_yuv_bytes.to_be_bytes());
     out[12..16].copy_from_slice(&(batch.packets.len() as u32).to_be_bytes());
     out[16..20].copy_from_slice(&batch.period_us.to_be_bytes());
@@ -356,7 +404,112 @@ mod tests {
             }
             expected.extend_from_slice(&plain.data[packet.bytes.clone()]);
         }
-        assert_eq!(serialize(10, 20_000, &cameras, 4608).unwrap(), expected);
+        assert_eq!(
+            serialize(10, 20_000, &cameras, 4608, WireFormat::Aligned).unwrap(),
+            expected
+        );
+    }
+
+    const PHASE_SPS: &[u8] = &[0, 0, 0, 1, 0x67, 77, 64, 32, 0xf4, 0x5c, 0x80];
+    const PHASE_PPS: &[u8] = &[0, 0, 0, 1, 0x68, 0xea];
+    const PHASE_IDR: &[u8] = &[0, 0, 0, 1, 0x65, 0xb8];
+    const PHASE_INTER: &[u8] = &[0, 0, 0, 1, 0x41, 0xe0];
+    const PHASE_START: u64 = 989_000;
+    const PHASE_END: u64 = PHASE_START + 60_000;
+
+    fn phase_input(end: u64, samples: &[(u64, &[u8])]) -> Vec<u8> {
+        let mut data = b"GVAP".to_vec();
+        data.extend_from_slice(&1u32.to_be_bytes());
+        data.extend_from_slice(&end.to_be_bytes());
+        for value in [42u32, 32, 16] {
+            data.extend_from_slice(&value.to_be_bytes());
+        }
+        for field in [PHASE_SPS, PHASE_PPS] {
+            data.extend_from_slice(&(field.len() as u32).to_be_bytes());
+            data.extend_from_slice(field);
+        }
+        data.extend_from_slice(&(samples.len() as u32).to_be_bytes());
+        for (stamp, sample) in samples {
+            data.extend_from_slice(&stamp.to_be_bytes());
+            data.extend_from_slice(&(sample.len() as u32).to_be_bytes());
+            data.extend_from_slice(sample);
+        }
+        data
+    }
+
+    fn phase_samples() -> [(u64, &'static [u8]); 3] {
+        [
+            (PHASE_START, PHASE_IDR),
+            (PHASE_START + 40_000, PHASE_INTER),
+            (PHASE_START + 20_000, PHASE_INTER),
+        ]
+    }
+
+    #[test]
+    fn phase_lane_packs_original_pts_in_decode_order_with_own_header() {
+        let samples = phase_samples();
+        let bytes = phase_input(PHASE_END, &samples);
+        let packed = pack(&bytes, 100, PHASE_START, 2304).unwrap();
+        let mut expected = b"GVP1".to_vec();
+        expected.extend_from_slice(&2304u64.to_be_bytes());
+        for header in [3u32, 20_000, 3] {
+            expected.extend_from_slice(&header.to_be_bytes());
+        }
+        expected.extend_from_slice(&PHASE_END.to_be_bytes());
+        for ((time, sample), token) in samples.into_iter().zip([100u64, 102, 101]) {
+            expected.extend_from_slice(&token.to_be_bytes());
+            expected.extend_from_slice(&time.to_be_bytes());
+            let first = time == PHASE_START;
+            let parameters = if first {
+                PHASE_SPS.len() + PHASE_PPS.len()
+            } else {
+                0
+            };
+            for value in [42u32, 32, 16, (sample.len() + parameters) as u32] {
+                expected.extend_from_slice(&value.to_be_bytes());
+            }
+            if first {
+                expected.extend_from_slice(PHASE_SPS);
+                expected.extend_from_slice(PHASE_PPS);
+            }
+            expected.extend_from_slice(sample);
+        }
+        assert_eq!(packed, expected);
+
+        // Independently phased input cannot opt old consumers into the new shape.
+        let mut aligned = bytes.clone();
+        aligned[..4].copy_from_slice(b"GVAS");
+        aligned.drain(8..16);
+        assert!(pack(&aligned, 100, PHASE_START, 2304).is_none());
+        let mut wrong_count = bytes;
+        wrong_count[4..8].copy_from_slice(&2u32.to_be_bytes());
+        assert!(pack(&wrong_count, 100, PHASE_START, 2304).is_none());
+    }
+
+    #[test]
+    fn phase_lane_rejects_bad_boundaries_and_incomplete_or_invalid_gops() {
+        let samples = phase_samples();
+        let input = phase_input(PHASE_END, &samples);
+        for n in 0..input.len() {
+            assert!(pack(&input[..n], 0, PHASE_START, 2304).is_none());
+        }
+        assert!(pack(&input, 0, PHASE_START, 2303).is_none());
+        assert!(pack(&input, 0, PHASE_START + 1, 2304).is_none());
+        assert!(pack(&phase_input(PHASE_END + 1, &samples), 0, PHASE_START, 2304).is_none());
+        let shortened = [samples[0], samples[2]];
+        assert!(pack(&phase_input(PHASE_END, &shortened), 0, PHASE_START, 2304).is_none());
+        for invalid in [
+            [(PHASE_START, PHASE_INTER), samples[1], samples[2]],
+            [samples[0], samples[1], samples[1]],
+            [samples[0], (samples[1].0, PHASE_IDR), samples[2]],
+            [
+                samples[0],
+                (samples[1].0, &[0, 0, 1, 0x41, 0x50]),
+                samples[2],
+            ],
+        ] {
+            assert!(pack(&phase_input(PHASE_END, &invalid), 0, PHASE_START, 2304).is_none());
+        }
     }
 
     #[test]

@@ -133,6 +133,94 @@ class AvcTemporalDecoderAndroidTest {
         assertReleased(owners, interrupted = false)
     }
 
+    @Test fun staggeredTransportGroupsKeepOriginalTimestampsOnOneDecoder() {
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        val cameraPhaseUs = longArrayOf(0L, 7_000L)
+        val durationUs = 1_000_000L
+        val expected = assets.open("extract-50.sha256").bufferedReader().use { it.readLines() }
+            .associate { line ->
+                val (cameraText, width, height, time, hash) = line.split(' ')
+                val camera = cameraText.toInt()
+                AvcSequenceDecoder.Output(time.toLong() + cameraPhaseUs[camera], camera,
+                    width.toInt(), height.toInt()) to hash
+            }.toMutableMap()
+        val owners = AvcCodecOwners()
+        val planned = hashSetOf<AvcSequenceDecoder.Output>()
+        val references = expected.toMap()
+        val groups = mutableListOf<AvcSequenceDecoder.IndependentGroup>()
+        val sourcePts = List(cameraPhaseUs.size) { mutableListOf<AvcSequenceDecoder.Output>() }
+        val budget = 64L * 1024 * 1024
+        try {
+            for (group in 0..1) {
+                for (camera in cameraPhaseUs.indices.reversed()) {
+                    val bytes = assets.open("avc-transport-$group-$camera.ts").use { it.readBytes() }
+                    val opened = AvcTransportInput.open(bytes, durationUs) { true }
+                    val source = opened.source
+                    val startUs = group * durationUs + cameraPhaseUs[camera]
+                    val lane = AvcArchiveSamples.Lane(camera, source, 0, startUs)
+                    groups.add(AvcSequenceDecoder.IndependentGroup(lane, startUs + durationUs))
+                    assertEquals(1, opened.plan.groups.size)
+                    val format = source.getTrackFormat(0)
+                    for (pts in opened.relativePtsInDecodeOrder) {
+                        sourcePts[camera].add(AvcSequenceDecoder.Output(startUs + pts, camera,
+                            format.getInteger(android.media.MediaFormat.KEY_WIDTH),
+                            format.getInteger(android.media.MediaFormat.KEY_HEIGHT)))
+                    }
+                }
+            }
+            val intervals = sourcePts.map { stamps ->
+                val ordered = stamps.sortedBy { it.raceUs }
+                // A later access unit, including the next IDR, closes each
+                // tested interval. The final picture still enters the codec.
+                val closed = ordered.zipWithNext().associate { (current, next) -> current to next.raceUs }
+                stamps.filter { it in closed }.withIndex().sortedBy { it.value.raceUs }.map { (index, stamp) ->
+                    AvcPhasedRows.Picture(stamp, closed.getValue(stamp), index)
+                }
+            }
+            val programmePts = intervals.first().map { it.stamp.raceUs }.drop(1)
+            val phasePlan = requireNotNull(AvcPhasedRows.plan(0, programmePts, intervals, budget))
+            assertEquals(98, phasePlan.rows.size)
+            assertNull(AvcPhasedRows.plan(0, programmePts, intervals, phasePlan.detachedBytes - 1))
+            var presented = 0
+            AvcFrameQueue.mapped(budget, app.grandvisor.MediaMemoryAccounting.process).use { queue ->
+                queue.registerPhases(phasePlan.rows, phasePlan.detachedBytes)
+                AvcSequenceDecoder.decodeIndependent(groups.asSequence(), 640, 360, budget,
+                    { true }, ClearEmulatorCodecProof.avcDecoder(), owners,
+                    register = { outputs ->
+                        for (output in outputs) {
+                            assertTrue(expected.contains(output))
+                            assertTrue(planned.add(output))
+                        }
+                    }, afterRelease = {
+                        queue.drain({ true }) { time, frames ->
+                            val row = phasePlan.rows[presented++]
+                            assertEquals(row.programmeUs, time)
+                            assertEquals(row.shown, frames.map { it.stamp })
+                            assertEquals(13_000L, time - frames[1].stamp.raceUs)
+                            for (frame in frames) {
+                                val actual = MessageDigest.getInstance("SHA-256").apply { update(frame.i420.duplicate()) }
+                                    .digest().joinToString("") { "%02x".format(it) }
+                                assertEquals(references[frame.stamp], actual)
+                            }
+                        }
+                    }) { stamp, image ->
+                    assertEquals(1L, requireNotNull(owners.activeGeneration()))
+                    assertTrue(planned.remove(stamp))
+                    assertEquals(stamp.toString(), requireNotNull(expected.remove(stamp)),
+                        pixelHash(image, stamp.width, stamp.height))
+                    queue.receive(stamp) { pixels -> AvcFrameQueue.copyImage(image, pixels) }
+                }
+                assertTrue(queue.empty)
+            }
+            assertEquals(phasePlan.rows.size, presented)
+        } finally {
+            groups.asReversed().forEach { it.lane.source.close() }
+        }
+        assertTrue(planned.isEmpty())
+        assertTrue(expected.isEmpty())
+        assertReleased(owners, interrupted = false)
+    }
+
     @Test fun eightMixedCamerasChangeResolutionOnOneDecoder() = verifyMixedGroups(0..7, 0..7)
 
     @Test fun expandsFromTwoToEightMixedCamerasOnSameDecoderAtIdr() = verifyMixedGroups(0..1, 0..7)

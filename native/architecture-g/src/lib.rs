@@ -25,6 +25,8 @@ pub mod avc_sequence;
 #[cfg(any(target_os = "android", test))]
 mod avc_fragment;
 #[cfg(any(target_os = "android", test))]
+mod avc_phase;
+#[cfg(any(target_os = "android", test))]
 mod avc_plane;
 pub mod avc_wire;
 pub mod cbcs_metadata;

@@ -54,11 +54,14 @@ internal object AvcArchiveSamples {
     const val STAGING_BYTES = QUEUE_HEADER_BYTES + 8 * (LANE_BYTES + LANE_OVERHEAD)
     fun stagingBytes(lanes: Int) = inputBytes(lanes) + QUEUE_HEADER_BYTES + lanes * LANE_OVERHEAD
 
-    fun read(lanes: List<Lane>, active: () -> Boolean, wire: ByteBuffer): Pair<Long, ByteBuffer> {
-        require(lanes.size in 2..8 && lanes.distinctBy { it.camera }.size == lanes.size)
+    fun read(lanes: List<Lane>, active: () -> Boolean, wire: ByteBuffer,
+             independentEndUs: Long? = null): Pair<Long, ByteBuffer> {
+        val independent = independentEndUs != null
+        val validLanes = if (independent) 1..1 else 2..8
+        require(lanes.size in validLanes && lanes.distinctBy { it.camera }.size == lanes.size)
         require(wire.isDirect && !wire.isReadOnly)
         wire.clear()
-        wire.limit(inputBytes(lanes.size))
+        wire.limit(inputBytes(maxOf(2, lanes.size)))
         // MediaExtractor can change the buffer cursor. Keep one independent
         // view per group so that cursor cannot change the packet writer.
         val sampleBytes = wire.duplicate()
@@ -67,7 +70,8 @@ internal object AvcArchiveSamples {
             require(data.remaining() in 5..4100)
             wire.putInt(data.remaining()).put(data)
         }
-        wire.putInt(0x47564153).putInt(lanes.size) // GVAS
+        wire.putInt(if (independent) 0x47564150 else 0x47564153).putInt(lanes.size) // GVAP or GVAS
+        if (independentEndUs != null) wire.putLong(independentEndUs)
         var race: Long? = null
         var next: Long? = null
         var finished = 0
@@ -115,6 +119,9 @@ internal object AvcArchiveSamples {
             wire.putInt(countOffset, count)
         }
         require(finished == 0 || finished == lanes.size)
+        if (independentEndUs != null) {
+            require(independentEndUs > requireNotNull(race) && (next == null || next == independentEndUs))
+        }
         wire.flip()
         return requireNotNull(race) to wire
     }

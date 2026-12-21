@@ -3202,6 +3202,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn('python3 scripts/a4_avc_temporal.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"',
                       contents(".github/workflows/grandvisor-candidate.yml"))
         counts["AvcTemporalDecoderAndroidTest"]=(avc[0],"tests")
+        phased = re.findall(
+            r"run_extra_integration_gate app\.grandvisor\.tiled\.AvcPhasedTransportAndroidTest 'OK \((\d+) test\)'", a4)
+        self.assertEqual(len(phased), 1)
+        counts["AvcPhasedTransportAndroidTest"] = (phased[0], "test")
         # The exact phone candidate has its own named-case inventory.
         phone_manifest=contents("scripts/plan_v_phone_instrumentation_manifest.json")
         self.assertIn("app.grandvisor.Media3TimelinePreflightAndroidTest#realAndroidSamePlayerTimelineLeaseTransfersWithoutRepreparing",phone_manifest)

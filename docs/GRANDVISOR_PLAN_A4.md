@@ -342,6 +342,12 @@ A mismatched AVC transport window can defer takeover to the next programme bound
 
 Phone and TV emulator run 51 reached Rust packing for the map-less fixture. Both rejected MPEG-TS access units with SEI before the redundant SPS and PPS. The packer now removes only matching in-band parameter copies before the first slice and preserves the SEI. The host check repacks the original transport bytes and compares the complete result with the independently verified MP4 path.
 
+Phone and TV emulator run 53 passed the aligned legacy transport fixture. Each profile checked 100 programme rows and 200 decoded picture hashes across two transport windows on one codec generation. The second window exercises a verified change in per-camera dimensions. [Emulator run 53](https://github.com/cooldarshak/GrandVisor/actions/runs/50873194747)
+
+The independently phased transport route keeps each camera’s original presentation timestamps. It plans composite rows in Rust using frames whose verified display intervals contain the programme frame time. Android registers those rows, advances a single decoder through independently verified groups, and retains only samples required across the next boundary. The renderer follows the existing Media3 programme clock. One bounded worker prepares the next window after the current window’s last GOP is copied to decoder input staging. A short first window can try one later verified boundary while the existing programme keeps playing. Resource admission prices mixed lanes at the fastest supported cadence and allows space for two adjacent windows. A terminal transport segment without a corroborating next IDR returns to ordinary playback.
+
+The phased source fixture uses three independently encoded 50 fps TS windows per camera. It checks an onboard offset of 7 ms, six unique source reads, exact input reuse across a boundary, startup replanning and retirement. The Android decoder case independently checks original picture hashes and the composed programme rows. Real Imola still requires scoped timeline evidence, one-player ownership, advancing pictures, uninterrupted audio and capacity checks at the requested quality.
+
 #### Build 33 · phone run 984523382
 
 Source ca61c6b. Only the 1.0.2538 summary is scored. The archive also contains an earlier 1.0.2536 log. The test measured moving layout submissions, not physical display latency.

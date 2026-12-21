@@ -101,6 +101,8 @@ internal inline fun swapCurrentAvcRow(current: () -> Boolean, swap: () -> Boolea
  * Camera ids stay in encoded source order even when the user moves windows. */
 @UnstableApi
 internal object AvcSceneSink {
+    internal data class PhasedInput(val windows: Sequence<AvcSequenceDecoder.PhasedWindow>, val cadenceUs: Long,
+                                    val lookaheadReady: () -> Boolean)
     private const val VERTEX = """
         attribute vec2 position;
         attribute vec2 uv;
@@ -144,6 +146,7 @@ internal object AvcSceneSink {
              allowProgrammeDrop: ((List<Int>, List<Int>) -> Boolean)? = null,
              onCodecGeneration: (Long) -> Unit = {},
              cpu: AvcCpuCounters? = null,
+             phased: PhasedInput? = null,
              submitted: (Long) -> Unit) {
         require(cameras.size in 2..8 && cameras.distinct().size == cameras.size)
         require(maxCameras in cameras.size..8)
@@ -155,6 +158,17 @@ internal object AvcSceneSink {
                 // Decoder order can advance ahead of visible rows. Gate a
                 // change against the last encoded group, never the UI projection.
                 var previous = ids
+                fun checkFormat(lane: AvcArchiveSamples.Lane) {
+                    val index = ids.indexOf(lane.camera)
+                    val format = lane.source.getTrackFormat(lane.track)
+                    val width = format.getInteger(MediaFormat.KEY_WIDTH)
+                    val height = format.getInteger(MediaFormat.KEY_HEIGHT)
+                    require(width in 2..maxWidth && height in 2..maxHeight)
+                    maximumSizes?.getOrNull(index)?.let { limit ->
+                        require(width <= limit.first && height <= limit.second)
+                    }
+                    require(lane.hasLimitedBt709(format))
+                }
                 val checked = groups.onEach { lanes ->
                     val order = lanes.map { it.camera }
                     require(order.size in 2..maxCameras && order.distinct().size == order.size)
@@ -167,24 +181,13 @@ internal object AvcSceneSink {
                             allowProgrammeDrop?.invoke(previous, order) == true)
                     }
                     previous = order
-                    for (lane in lanes) {
-                        val index = ids.indexOf(lane.camera)
-                        val format = lane.source.getTrackFormat(lane.track)
-                        val width = format.getInteger(MediaFormat.KEY_WIDTH)
-                        val height = format.getInteger(MediaFormat.KEY_HEIGHT)
-                        require(width in 2..maxWidth && height in 2..maxHeight)
-                        maximumSizes?.getOrNull(index)?.let { limit ->
-                            require(width <= limit.first && height <= limit.second)
-                        }
-                        require(lane.hasLimitedBt709(format))
-                    }
+                    lanes.forEach(::checkFormat)
                 }
                 var submittedIds = emptyList<Int>()
                 var submittedSizes = emptyList<Pair<Int, Int>>()
                 var rowIds = ids
                 val projected = AvcVisibleRow(maxCameras)
-                AvcSequenceDecoder.play(checked, maxWidth, maxHeight, budget, active, clock,
-                    decoderName, late, owners, codecRate, maxCameras, primed, onCodecGeneration, cpu) present@{ time, row ->
+                val present: (Long, List<AvcFrameQueue.Frame>) -> Unit = present@{ time, row ->
                     check(surface.isValid && active())
                     val view = if (rowProjection != null) {
                         // Queued rows can straddle a lane change. Never substitute the
@@ -216,6 +219,20 @@ internal object AvcSceneSink {
                             onProjectedSize?.invoke(time, visible, submittedSizes)
                         }
                     }
+                }
+                if (phased == null) {
+                    AvcSequenceDecoder.play(checked, maxWidth, maxHeight, budget, active, clock,
+                        decoderName, late, owners, codecRate, maxCameras, primed, onCodecGeneration, cpu, present)
+                } else {
+                    val windows = phased.windows.map { window ->
+                        window.copy(groups = window.groups.onEach {
+                            require(it.lane.camera in ids)
+                            checkFormat(it.lane)
+                        })
+                    }
+                    AvcSequenceDecoder.playPhased(windows, maxWidth, maxHeight, budget, clock, phased.cadenceUs,
+                        active, late, requireNotNull(decoderName), owners, requireNotNull(codecRate),
+                        onCodecGeneration, cpu, phased.lookaheadReady, present)
                 }
             }
         }

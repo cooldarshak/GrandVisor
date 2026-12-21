@@ -1,7 +1,8 @@
 //! Clear AVC access units in decoder order. Each lane starts at its own IDR.
 //! Preserve entire prediction chains, including differently sized pictures.
 //! A caller must establish authorization, SPS dimensions, 8-bit 4:2:0,
-//! adaptive output support and closed, aligned GOPs before admission.
+//! adaptive output support and closed GOPs before admission. The multi-lane
+//! writer also requires a shared presentation grid.
 use std::ops::Range;
 
 pub struct Picture<'a> {
@@ -107,12 +108,40 @@ impl Writer {
         cameras: &[Camera<'_>],
         period_us: u64,
         yuv_budget: u64,
+        headers: [usize; 2],
+    ) -> Option<Batch> {
+        if !(2..=8).contains(&cameras.len()) {
+            return None;
+        }
+        self.write_batch(generation, cameras, period_us, yuv_budget, headers)
+    }
+
+    pub(crate) fn write_independent_gop_with_headers(
+        &mut self,
+        generation: u64,
+        camera: &Camera<'_>,
+        period_us: u64,
+        yuv_budget: u64,
+        headers: [usize; 2],
+    ) -> Option<Batch> {
+        self.write_batch(
+            generation,
+            std::slice::from_ref(camera),
+            period_us,
+            yuv_budget,
+            headers,
+        )
+    }
+
+    fn write_batch(
+        &mut self,
+        generation: u64,
+        cameras: &[Camera<'_>],
+        period_us: u64,
+        yuv_budget: u64,
         [batch_header, packet_header]: [usize; 2],
     ) -> Option<Batch> {
-        if !(2..=8).contains(&cameras.len())
-            || !matches!(period_us, 20000 | 40000)
-            || self.generation.is_some_and(|g| g > generation)
-        {
+        if !matches!(period_us, 20000 | 40000) || self.generation.is_some_and(|g| g > generation) {
             return None;
         }
         let count = cameras[0].pictures.len();

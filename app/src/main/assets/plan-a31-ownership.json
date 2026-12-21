@@ -182,6 +182,17 @@
       "pending": "Qualify actual provider cadence and startup costs"
     },
     {
+      "ids": ["archive.avc.phase_rows"],
+      "checkpoints": ["03", "07", "08"],
+      "owner": "Rust assigns verified per-camera pictures to programme rows. Android registers accepted row and buffer leases",
+      "entry": ["tiled/AvcPhasedRows.kt", "NativeAvcSequence.planPhasedRows"],
+      "consumer": ["tiled/AvcSequenceDecoder.kt", "archive.avc.phase_rows"],
+      "binding": ["tiled/NativeAvcSequence.java", "planPhasedRows"],
+      "symbol": ["avc_jni.rs", "Java_app_grandvisor_tiled_NativeAvcSequence_planPhasedRows"],
+      "fallback": [],
+      "pending": "Qualify source alignment and accepted phase rows on compatible archive devices"
+    },
+    {
       "ids": ["archive.avc.stitch"],
       "checkpoints": ["03", "07", "08"],
       "owner": "Rust validates timing and transforms clear AVC groups. Android queues accepted packets to MediaCodec",

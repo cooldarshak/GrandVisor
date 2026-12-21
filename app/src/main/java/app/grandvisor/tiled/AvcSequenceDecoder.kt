@@ -98,15 +98,17 @@ internal object AvcSequenceDecoder {
     // Check the receipt against each token as it is read. Decode order can
     // differ from presentation order within a lane, except for the initial IDR.
     internal fun unpack(input: ByteBuffer, base: Long, start: Long, budget: Long,
-                        maxWidth: Int, maxHeight: Int): Batch {
-        require(input.remaining() >= AvcArchiveSamples.QUEUE_HEADER_BYTES && input.int == 0x47565131) // GVQ1
+                        maxWidth: Int, maxHeight: Int, independent: Boolean = false): Batch {
+        val signature = if (independent) 0x47565031 else 0x47565131 // GVP1 or GVQ1
+        require(input.remaining() >= AvcArchiveSamples.QUEUE_HEADER_BYTES && input.int == signature)
         require(input.long in 1..budget)
         val count = input.int
         val period = input.int.toLong()
         val frames = input.int
         val end = input.long
         require(period == 20_000L || period == 40_000L)
-        require(frames in 2..100 && count % frames == 0 && count / frames in 2..8)
+        val validLanes = if (independent) 1..1 else 2..8
+        require(frames in 2..100 && count % frames == 0 && count / frames in validLanes)
         require(base in 0..Long.MAX_VALUE - count && start >= 0 && end >= start && end - start == period * frames)
         val seen = BooleanArray(count)
         val cameras = IntArray(count / frames)
@@ -225,17 +227,129 @@ internal object AvcSequenceDecoder {
             afterRelease, decoderName, owners, null, consume = consume)
     }
 
+    /** Empty dependencies across cameras are established by independent
+     * groups. Their race timestamps can overlap while codec tokens are unique. */
+    internal data class IndependentGroup(val lane: AvcArchiveSamples.Lane, val verifiedEndUs: Long,
+                                         val onSamplesCopied: (() -> Unit)? = null)
+
+    internal fun verifyIndependent(group: IndependentGroup, scratch: ByteBuffer, maxWidth: Int, maxHeight: Int,
+                                   budget: Long, active: () -> Boolean, cpu: AvcCpuCounters?) {
+        val (start, wire) = cpu.measureCpu(AvcCpuCounters.EXTRACT) {
+            AvcArchiveSamples.read(listOf(group.lane), active, scratch, group.verifiedEndUs)
+        }
+        pack(wire, 0L, start, budget, cpu)
+        val check = cpu.measureCpu(AvcCpuCounters.UNPACK) {
+            unpack(wire, 0L, start, budget, maxWidth, maxHeight, independent = true)
+        }
+        require(check.nextRaceUs == group.verifiedEndUs &&
+            check.packets.first().output.camera == group.lane.camera)
+    }
+
+    internal data class PhasedWindow(val plan: AvcPhasedRows.Plan, val intervals: List<AvcPhasedRows.Picture>,
+                                     val carry: List<Output>,
+                                     val nextProgrammeUs: Long, val groups: Sequence<IndependentGroup>)
+
+    internal fun playPhased(windows: Sequence<PhasedWindow>, maxWidth: Int, maxHeight: Int,
+                            budget: Long, clock: AvcProgrammeClock, cadenceUs: Long, active: () -> Boolean,
+                            late: (Long) -> Unit, decoderName: String, owners: AvcCodecOwners, codecRate: Int,
+                            onCodecGeneration: (Long) -> Unit, cpu: AvcCpuCounters?, lookaheadReady: () -> Boolean,
+                            present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
+        require(cadenceUs == 20_000L || cadenceUs == 40_000L)
+        val account = app.grandvisor.MediaMemoryAccounting.process
+        val pipe = AvcPresentationPipe<ReadyRow>(active)
+        AvcFrameQueue.mapped(budget, account).use { queue ->
+            pipe.run({
+                val scratch = ByteBuffer.allocateDirect(AvcArchiveSamples.stagingBytes(2))
+                val charge = Any()
+                val kind = app.grandvisor.MediaMemoryAccounting.Kind.AVC_DIRECT
+                account.record(charge, kind, scratch.capacity().toLong())
+                val ownership = PlanA31OwnerTrace.Owner()
+                var generation = 0L
+                var firstReceiptUs: Long? = null
+                fun recordPhase(programmeUs: Long) {
+                    ownership.decision("archive.avc.phase_rows", generation, programmeUs,
+                        invoked = true, accepted = true, consumed = true, reference = false, route = "AVC_PHASE_ROWS")
+                }
+                try {
+                    val packets = windows.flatMap { window ->
+                        check(pipe.running())
+                        val needed = window.plan.rows.flatMap { it.shown }.toMutableSet().apply { addAll(window.carry) }
+                        queue.registerPhases(window.plan.rows, window.plan.detachedBytes,
+                            window.intervals.filter { it.stamp in needed }, window.nextProgrammeUs)
+                        val time = window.plan.rows.first().programmeUs
+                        if (generation == 0L) firstReceiptUs = time else recordPhase(time)
+                        window.groups.map { gop ->
+                            val coded = cpu.measureCpu(AvcCpuCounters.EXTRACT) {
+                                AvcArchiveSamples.read(listOf(gop.lane), pipe::running, scratch, gop.verifiedEndUs)
+                            }
+                            gop.onSamplesCopied?.invoke()
+                            coded
+                        }
+                    }
+                    val reserveBytes = maxWidth.toLong() * maxHeight * 3 / 2
+                    decodeBuffers(packets, maxWidth, maxHeight, budget, pipe::running, {}, {
+                        queue.drain(pipe::running, transfer = true) { time, frames ->
+                            pipe.submit(ReadyRow(time, cadenceUs, frames))
+                        }
+                        pipe.reclaim(2, { queue.needsSpace(reserveBytes) }) { queue.recycle(it.frames) }
+                    }, decoderName, owners, codecRate, recordNativeOwnership = true,
+                        onCodecGeneration = {
+                            generation = it
+                            firstReceiptUs?.let(::recordPhase)
+                            firstReceiptUs = null
+                            onCodecGeneration(it)
+                        }, cpu = cpu, independent = true,
+                        groupReady = lookaheadReady) { stamp, image ->
+                        queue.receive(stamp) { pixels ->
+                            cpu.measureCpu(AvcCpuCounters.I420) { AvcFrameQueue.copyImage(image, pixels) }
+                        }
+                    }
+                    pipe.reclaim(1, { false }) { queue.recycle(it.frames) }
+                    check(queue.empty)
+                } finally {
+                    account.record(charge, kind, 0L)
+                }
+            }) { row ->
+                if (clock.awaitFrame(row.time, row.period, active)) present(row.time, row.frames)
+                else late(row.time)
+            }
+        }
+    }
+
+    internal fun decodeIndependent(groups: Sequence<IndependentGroup>, maxWidth: Int, maxHeight: Int,
+                                   budget: Long, active: () -> Boolean, decoderName: String?,
+                                   owners: AvcCodecOwners, register: (List<Output>) -> Unit,
+                                   afterRelease: (Boolean) -> Unit, consume: (Output, Image) -> Unit) {
+        val scratch = ByteBuffer.allocateDirect(AvcArchiveSamples.stagingBytes(2))
+        val account = app.grandvisor.MediaMemoryAccounting.process
+        val charge = Any()
+        account.record(charge, app.grandvisor.MediaMemoryAccounting.Kind.AVC_DIRECT, scratch.capacity().toLong())
+        try {
+            decodeBuffers(groups.map {
+                AvcArchiveSamples.read(listOf(it.lane), active, scratch, independentEndUs = it.verifiedEndUs)
+            },
+                maxWidth, maxHeight, budget, active, { register(it.packets.map(Packet::output)) }, afterRelease,
+                decoderName, owners, null, independent = true, consume = consume)
+        } finally {
+            account.record(charge, app.grandvisor.MediaMemoryAccounting.Kind.AVC_DIRECT, 0)
+        }
+    }
+
     private fun decodeBuffers(groups: Sequence<Pair<Long, ByteBuffer>>, maxWidth: Int, maxHeight: Int,
                budget: Long, active: () -> Boolean, register: (Batch) -> Unit,
                afterRelease: (Boolean) -> Unit, decoderName: String?, owners: AvcCodecOwners, codecRate: Int?,
                primed: PrimedInput? = null,
                recordNativeOwnership: Boolean = false,
                onCodecGeneration: (Long) -> Unit = {}, cpu: AvcCpuCounters? = null,
+               independent: Boolean = false,
+               groupReady: () -> Boolean = { true },
                consume: (Output, Image) -> Unit) {
         check(Looper.myLooper() != Looper.getMainLooper())
         require(maxWidth in 1..1920 && maxHeight in 1..1080 && budget > 0)
         var nextToken = 0L
         var expectedStart: Long? = null
+        var packetsInGroup = 0
+        val laneEnds = if (independent) hashMapOf<Int, Long>() else null
         val pending = HashMap<Long, Output>()
         val input = sequence {
             if (primed != null) yield(primed.start to primed.wire)
@@ -248,15 +362,23 @@ internal object AvcSequenceDecoder {
                 pack(wire, nextToken, start, budget, cpu)
             }
             val group = cpu.measureCpu(AvcCpuCounters.UNPACK) {
-                unpack(wire, nextToken, start, budget, maxWidth, maxHeight)
+                unpack(wire, nextToken, start, budget, maxWidth, maxHeight, independent)
             }
-            expectedStart = group.nextRaceUs
+            if (laneEnds == null) {
+                expectedStart = group.nextRaceUs
+            } else {
+                val lane = group.packets.first().output.camera
+                val previousEnd = laneEnds.put(lane, group.nextRaceUs)
+                require(laneEnds.size <= 8 && (previousEnd == null || previousEnd == start))
+            }
             register(group)
             nextToken += group.packets.size
+            packetsInGroup = group.packets.size
             group.packets.asSequence()
         }.iterator()
         require(packets.hasNext())
-        var packet: Packet? = packets.next()
+        fun nextPacket(): Packet = packets.next().also { packetsInGroup-- }
+        var packet: Packet? = nextPacket()
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC,
             packet!!.output.width, packet.output.height).apply {
             codecRate?.let { setFloat(MediaFormat.KEY_OPERATING_RATE, it.toFloat()) }
@@ -280,14 +402,22 @@ internal object AvcSequenceDecoder {
             owners.started(generation)
             val info = MediaCodec.BufferInfo()
             var eos = false
+            var exhausted = false
             var progress = SystemClock.elapsedRealtime()
             while (true) {
-                check(active() && SystemClock.elapsedRealtime() - progress < 10_000L)
+                check(active())
                 var queued = false
-                if (!eos) {
+                val inputReady = packet != null || exhausted || packetsInGroup > 0 || groupReady()
+                // Drain outputs while a bounded media read is pending. Its
+                // separate deadline does not count as codec inactivity.
+                if (!inputReady) progress = SystemClock.elapsedRealtime()
+                check(SystemClock.elapsedRealtime() - progress < 10_000L)
+                if (!eos && inputReady) {
                     // Never borrow an input slot while a playlist or fragment
                     // read can block the packet iterator.
-                    if (packet == null && packets.hasNext()) packet = packets.next()
+                    if (packet == null && !exhausted) {
+                        if (packets.hasNext()) packet = nextPacket() else exhausted = true
+                    }
                     val slot = codec.dequeueInputBuffer(2_000)
                     if (slot >= 0) {
                         slots.inputAcquired++

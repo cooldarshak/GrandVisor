@@ -1,0 +1,136 @@
+package app.grandvisor.tiled
+
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.ByteArrayDataSource
+import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.nio.ByteBuffer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@OptIn(UnstableApi::class)
+@RunWith(AndroidJUnit4::class)
+class AvcPhasedTransportAndroidTest {
+    @Test fun keepsStaggeredPicturesAndRetiresOnlyAfterTheNextOriginalIdr() {
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        val sizes = listOf(352 to 288, 640 to 360)
+        val choices = sizes.mapIndexed { camera, size ->
+            val name = "phase-$camera.m3u8"
+            val playlist = assets.open(name).use { body ->
+                HlsPlaylistParser().parse(Uri.parse("https://fixture.invalid/$name"), body) as HlsMediaPlaylist
+            }
+            AvcHlsSegments.Choice(camera, playlist, size)
+        }
+        val reads = mutableListOf<String>()
+        val reader = CmafHttpReader {
+            ByteArrayDataSource { uri ->
+                val name = requireNotNull(uri.lastPathSegment)
+                reads.add(name)
+                assets.open(name).use { it.readBytes() }
+            }
+        }
+        val detachedBudget = 96L * 1024 * 1024
+        val inputBudget = 4L * 1024 * 1024
+        val scratch = ByteBuffer.allocateDirect(AvcArchiveSamples.stagingBytes(2))
+        val probed = mutableListOf<Pair<Int, Long>>()
+        val submitted = mutableListOf<Pair<Int, Long>>()
+        var network = 1
+        var nextToken = 0L
+
+        fun pack(group: AvcSequenceDecoder.IndependentGroup, records: MutableList<Pair<Int, Long>>) {
+            val (start, wire) = AvcArchiveSamples.read(listOf(group.lane), { true }, scratch,
+                independentEndUs = group.verifiedEndUs)
+            val packed = NativeAvcSequence.packDirect(wire, wire.limit(), nextToken, start, detachedBudget)
+            assertTrue(packed > 32)
+            assertEquals(0x47565031, wire.getInt(0)) // GVP1
+            assertEquals(50, wire.getInt(12))
+            assertEquals(group.verifiedEndUs, wire.getLong(24))
+            records.add(group.lane.camera to start)
+            nextToken += 50
+        }
+
+        val plans = mutableListOf<List<AvcFrameQueue.PhaseRow>>()
+        AvcPhasedTransport(reader, choices, 0, inputBudget, { network }, { true }).use { transport ->
+            fun complete(window: AvcPhasedTransport.Window) {
+                val plan = requireNotNull(AvcPhasedRows.plan(0, window.programmePts, window.lanes, detachedBudget))
+                plans.add(plan.rows)
+                transport.probeGroups(window) { pack(it, probed) }
+                transport.groups(window).forEach { pack(it, submitted) }
+                transport.finish(window)
+                assertEquals(probed, submitted)
+            }
+
+            val first = transport.prepare(1L, 1_060_000L)
+            assertEquals(20_000L, first.startUs)
+            assertEquals(1_000_000L, first.nextProgrammeUs)
+            assertEquals(49, first.programmePts.size)
+            assertEquals(listOf(AvcSequenceDecoder.Output(987_000L, 1, 640, 360)), first.carry)
+            complete(first)
+
+            val second = transport.prepare(first.nextProgrammeUs, 1_060_000L)
+            assertEquals(listOf(1_000_000L), second.programmePts)
+            val retained = requireNotNull(second.lanes[1].find { it.stamp == first.carry.single() })
+            assertEquals(1_007_000L, retained.endUs)
+            complete(second)
+            assertEquals(first.carry.single(), plans[1].single().shown[1])
+
+            val third = transport.prepare(second.nextProgrammeUs, 1_060_000L)
+            assertEquals(listOf(1_020_000L, 1_040_000L), third.programmePts)
+            assertTrue(third.carry.isEmpty())
+            complete(third)
+            assertEquals(listOf(1_007_000L, 1_027_000L), plans.last().map { it.shown[1].raceUs })
+            assertEquals(listOf(1 to 7_000L, 0 to 0L, 0 to 1_000_000L, 1 to 1_007_000L), submitted)
+            assertEquals(6, reads.size)
+            assertEquals(List(3) { group -> List(2) { camera -> "phase-$group-$camera.ts" } }.flatten().toSet(),
+                reads.toSet())
+
+            network++
+            assertFalse(transport.isCurrent())
+            assertTrue(runCatching { transport.prepare(third.nextProgrammeUs, 1_100_000L) }.isFailure)
+            assertEquals(6, reads.size)
+        }
+
+        AvcPhasedTransport(reader, choices, 0, inputBudget, { network }, { true }).use { transport ->
+            val failure = runCatching { transport.prepare(2_020_000L, 2_050_000L) }.exceptionOrNull()
+            assertTrue(failure is AvcPhasedTransport.TerminalWindow)
+            assertEquals(6, reads.size)
+        }
+
+        AvcPhasedTransport(reader, choices, 0, inputBudget, { network }, { true }).use { transport ->
+            val discarded = transport.prepare(1L, 1_060_000L)
+            val initialProofs = mutableListOf<Pair<Int, Long>>()
+            transport.probeGroups(discarded) { pack(it, initialProofs) }
+            transport.abandonPrepared(discarded)
+
+            val rebased = transport.prepare(101_000L, 1_060_000L)
+            assertEquals(120_000L, rebased.startUs)
+            assertEquals(2, rebased.newGroupCount)
+            transport.probeGroups(rebased) { error("Tried to repeat a verified rebased group") }
+            val initialGroups = mutableListOf<Pair<Int, Long>>()
+            assertEquals(10, reads.size)
+            var successor: AvcPhasedTransport.Window? = null
+            val groups = transport.groups(rebased) {
+                check(successor == null)
+                // Hand storage ownership forward while the old generator still
+                // holds its final yield. Its next resume must not read the
+                // retired programme parent or finish the new pending window.
+                successor = transport.prepare(rebased.nextProgrammeUs, 1_060_000L)
+            }.iterator()
+            while (groups.hasNext()) {
+                val group = groups.next()
+                pack(group, initialGroups)
+                requireNotNull(group.onSamplesCopied).invoke()
+            }
+            assertEquals(initialProofs, initialGroups)
+            assertEquals(1, requireNotNull(successor).newGroupCount)
+            assertEquals(11, reads.size)
+        }
+    }
+}

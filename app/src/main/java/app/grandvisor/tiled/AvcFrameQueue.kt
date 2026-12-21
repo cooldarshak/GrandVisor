@@ -30,6 +30,7 @@ internal class AvcFrameQueue(private val budget: Long,
 
     override fun close() {
         rows.clear()
+        phaseLeases.clear()
         pool.clear()
         // The presentation pipe has already joined. Include rows whose
         // copy or presentation failed before they could reach the free pool.
@@ -43,7 +44,13 @@ internal class AvcFrameQueue(private val budget: Long,
     private class Row(val expected: List<AvcSequenceDecoder.Output>) {
         val frames = arrayOfNulls<Frame>(expected.size)
     }
+    internal data class PhaseRow(val programmeUs: Long, val shown: List<AvcSequenceDecoder.Output>)
+    private class PhaseLease(val endUs: Long, var uses: Int = 0, var frame: Frame? = null)
     private val rows = linkedMapOf<Long, Row>()
+    private val phaseLeases = hashMapOf<AvcSequenceDecoder.Output, PhaseLease>()
+    private var phasePlan = false
+    private var phaseThroughUs = -1L
+    private var phaseReserved = 0L
     private val pool = LinkedHashMap<Int, ArrayDeque<ByteBuffer>>()
     // Identity is required because ByteBuffer equality includes its content
     // and current limits. A returned mapping cannot enter the pool twice.
@@ -74,18 +81,32 @@ internal class AvcFrameQueue(private val budget: Long,
         for (frame in frames) {
             val pixels = frame.i420
             check(storage[pixels] === frame)
-            storage[pixels] = null
-            val size = pixels.capacity()
-            inUse -= size
-            check(inUse >= 0)
-            pool.getOrPut(size) { ArrayDeque() }.addLast(pixels)
+            if (phasePlan) {
+                val lease = checkNotNull(phaseLeases[frame.stamp])
+                check(lease.frame === frame && lease.uses > 0)
+                if (--lease.uses > 0 || lease.endUs > phaseThroughUs) continue
+                phaseLeases.remove(frame.stamp)
+                phaseReserved -= frameBytes(frame.stamp)
+            }
+            returnFrame(frame)
         }
         record()
+    }
+
+    private fun returnFrame(frame: Frame) {
+        val pixels = frame.i420
+        check(storage[pixels] === frame)
+        storage[pixels] = null
+        val size = pixels.capacity()
+        inUse -= size
+        check(inUse >= 0)
+        pool.getOrPut(size) { ArrayDeque() }.addLast(pixels)
     }
     private var last = -1L
     val empty get() = rows.isEmpty()
 
     fun register(stamps: List<AvcSequenceDecoder.Output>) {
+        check(!phasePlan)
         val groups = stamps.groupBy { it.raceUs }.toSortedMap()
         val cameras = groups.values.first().map { it.camera }
         require(cameras.size in 2..8 && cameras.toSet().size == cameras.size)
@@ -98,13 +119,84 @@ internal class AvcFrameQueue(private val budget: Long,
         }
     }
 
+    /** Register complete programme rows and retain only decoded samples
+     * whose proved intervals can also serve the following window. */
+    fun registerPhases(plan: List<PhaseRow>, maxUniqueBytes: Long,
+                       available: List<AvcPhasedRows.Picture> = emptyList(),
+                       throughUs: Long = Long.MAX_VALUE) {
+        check(phasePlan || rows.isEmpty() && last == -1L)
+        require(plan.size in 1..100 && maxUniqueBytes in 1..budget &&
+            throughUs > phaseThroughUs && (!phasePlan || plan.first().programmeUs == phaseThroughUs))
+        val cameras = plan.first().shown.map { it.camera }
+        require(cameras.size in 2..8 && cameras.distinct().size == cameras.size)
+        val intervals = available.associate { it.stamp to it.endUs }
+        require(intervals.size == available.size)
+        val newLeases = hashMapOf<AvcSequenceDecoder.Output, PhaseLease>()
+        val addedUses = hashMapOf<AvcSequenceDecoder.Output, Int>()
+        fun borrow(stamp: AvcSequenceDecoder.Output, endUs: Long) {
+            val existing = phaseLeases[stamp] ?: newLeases[stamp]
+            if (existing != null) {
+                require(existing.endUs == endUs)
+            } else {
+                newLeases[stamp] = PhaseLease(endUs)
+            }
+        }
+        var previousTime = last
+        for ((time, stamps) in plan) {
+            require(time > previousTime && time < throughUs && stamps.map { it.camera } == cameras)
+            for (stamp in stamps) {
+                val endUs = intervals[stamp] ?: if (available.isEmpty()) throughUs else error("Missing picture interval")
+                require(stamp.raceUs in 0..time && time < endUs)
+                borrow(stamp, endUs)
+                addedUses[stamp] = (addedUses[stamp] ?: 0) + 1
+            }
+            previousTime = time
+        }
+        require(addedUses.keys.sumOf { frameBytes(it).toLong() } == maxUniqueBytes)
+        for ((stamp, endUs) in intervals) {
+            if (endUs > throughUs) borrow(stamp, endUs)
+        }
+        val expired = phaseLeases.entries.filter {
+            it.value.uses == 0 && it.value.endUs <= throughUs && it.key !in addedUses
+        }
+        val committedBytes = phaseReserved - expired.sumOf { frameBytes(it.key).toLong() } +
+            newLeases.keys.sumOf { frameBytes(it).toLong() }
+        require(committedBytes in 1..budget)
+        for ((stamp, lease) in expired) {
+            phaseLeases.remove(stamp)
+            lease.frame?.let(::returnFrame)
+        }
+        phaseLeases.putAll(newLeases)
+        phaseReserved = committedBytes
+        for ((stamp, uses) in addedUses) phaseLeases.getValue(stamp).uses += uses
+        for ((time, stamps) in plan) rows[time] = Row(stamps)
+        last = previousTime
+        phaseThroughUs = throughUs
+        phasePlan = true
+        record()
+    }
+
     fun receive(stamp: AvcSequenceDecoder.Output, copy: (ByteBuffer) -> Unit) {
+        if (phasePlan) {
+            val lease = phaseLeases[stamp] ?: return // verified preroll can be decoded without detaching
+            check(lease.frame == null)
+            lease.frame = allocateFrame(stamp, copy)
+            return
+        }
         val row = requireNotNull(rows[stamp.raceUs])
         val index = row.expected.indexOf(stamp)
         require(index >= 0 && row.frames[index] == null)
+        row.frames[index] = allocateFrame(stamp, copy)
+    }
+
+    private fun frameBytes(stamp: AvcSequenceDecoder.Output): Int {
         require(stamp.width in 2..1920 && stamp.height in 2..1080 &&
             stamp.width % 2 == 0 && stamp.height % 2 == 0)
-        val size = stamp.width * stamp.height * 3 / 2
+        return stamp.width * stamp.height * 3 / 2
+    }
+
+    private fun allocateFrame(stamp: AvcSequenceDecoder.Output, copy: (ByteBuffer) -> Unit): Frame {
+        val size = frameBytes(stamp)
         trimIfRequested()
         val bucket = pool[size]
         val bytes = if (bucket != null) {
@@ -124,15 +216,19 @@ internal class AvcFrameQueue(private val budget: Long,
         bytes.clear()
         inUse += size
         record()
-        row.frames[index] = lease
+        return lease
     }
 
     fun drain(active: () -> Boolean, transfer: Boolean = false, present: (Long, List<Frame>) -> Unit) {
         while (rows.isNotEmpty()) {
             val (time, row) = rows.entries.first()
-            if (row.frames.any { it == null }) return
+            val frames = if (phasePlan) {
+                row.expected.map { phaseLeases[it]?.frame ?: return }
+            } else {
+                if (row.frames.any { it == null }) return
+                row.frames.requireNoNulls().asList()
+            }
             check(active())
-            val frames = row.frames.requireNoNulls().asList()
             present(time, frames)
             if (!transfer) recycle(frames)
             rows.remove(time)

@@ -68,6 +68,13 @@ def later_gop_fixture(root):
     (root / "suffix.sha256").write_text("\n".join(hashes)+"\n")
 
 
+def mux_transport(source, output, offset_seconds):
+    run(["ffmpeg", "-v", "error", "-y", "-i", str(source), "-c:v", "copy",
+         "-mpegts_copyts", "1", "-muxdelay", "0", "-output_ts_offset", offset_seconds,
+         "-avoid_negative_ts", "make_non_negative",
+         "-f", "mpegts", str(output)], check=True)
+
+
 def exercise(tool, root, rate):
     expected, hashes = [], []
     stream = bytearray()
@@ -81,10 +88,7 @@ def exercise(tool, root, rate):
             if transport_wire is not None:
                 source = root / f"extract-{rate}-{group}-{index}.mp4"
                 output = root / f"avc-transport-{group}-{index}.ts"
-                run(["ffmpeg", "-v", "error", "-y", "-i", str(source), "-c:v", "copy",
-                     "-mpegts_copyts", "1", "-muxdelay", "0", "-output_ts_offset", str(group + 1),
-                     "-avoid_negative_ts", "make_non_negative",
-                     "-f", "mpegts", str(output)], check=True)
+                mux_transport(source, output, str(group + 1))
                 packets = json.loads(run(["ffprobe", "-v", "error", "-show_packets", "-show_data",
                     "-of", "json", str(output)], capture_output=True, check=True).stdout)["packets"]
                 times = [round(float(packet["pts_time"]) * 1_000_000) for packet in packets]
@@ -163,6 +167,33 @@ def exercise(tool, root, rate):
         print(f"{len(expected)} original MPEG-TS pictures packed identically across consecutive windows")
 
 
+def phased_transport_playlists(root):
+    """Fixed renditions and original source clocks, 7 ms apart."""
+    for camera in range(2):
+        phase_ms = camera * 7
+        playlist = [
+            "#EXTM3U", "#EXT-X-TARGETDURATION:1",
+            f"#EXT-X-PROGRAM-DATE-TIME:2024-01-01T00:00:00.{phase_ms:03d}Z",
+        ]
+        source = root / f"extract-50-0-{camera}.mp4"
+        for group in range(3):
+            name = f"phase-{group}-{camera}.ts"
+            output = root / name
+            mux_transport(source, output, f"{group + 1}.{phase_ms:03d}")
+            result = run(["ffprobe", "-v", "error", "-show_entries", "packet=pts_time,flags",
+                          "-of", "json", str(output)], capture_output=True, check=True)
+            packets = json.loads(result.stdout)["packets"]
+            pts = [round(float(packet["pts_time"]) * 1_000_000) for packet in packets]
+            start = (group + 1) * 1_000_000 + phase_ms * 1000
+            assert pts[0] == start and pts != sorted(pts)
+            assert sorted(pts) == [start + frame * 20_000 for frame in range(50)]
+            assert [idx for idx, packet in enumerate(packets) if "K" in packet["flags"]] == [0]
+            playlist.extend(["#EXTINF:1.0,", name])
+        playlist.append("#EXT-X-ENDLIST")
+        (root / f"phase-{camera}.m3u8").write_text("\n".join(playlist) + "\n")
+    print("Verified six phased AVC groups with independent 50 fps transport clocks")
+
+
 def switching_playlists(root):
     """Two independent camera masters. Each offers both sizes across three real intervals."""
     for camera, pattern in enumerate(("testsrc2", "smptebars")):
@@ -218,3 +249,4 @@ if __name__ == "__main__":
         later_gop_fixture(assets)
         for fps in (25, 50):
             exercise(tool, assets, fps)
+        phased_transport_playlists(assets)

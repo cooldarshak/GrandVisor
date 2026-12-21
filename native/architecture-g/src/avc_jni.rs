@@ -5,22 +5,22 @@ use jni::{
 };
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-#[no_mangle]
-pub extern "system" fn Java_app_grandvisor_tiled_NativeAvcSequence_planFragment(
+fn plan_longs(
     env: JNIEnv,
-    _class: JClass,
     table: JLongArray,
+    valid_length: impl FnOnce(usize) -> bool,
+    plan: impl FnOnce(&[i64]) -> Option<Vec<i64>>,
 ) -> jlongArray {
     catch_unwind(AssertUnwindSafe(|| {
         let length = usize::try_from(env.get_array_length(&table).ok()?).ok()?;
-        if !crate::avc_fragment::valid_length(length) {
+        if !valid_length(length) {
             return None;
         }
         let mut input = Vec::new();
         input.try_reserve_exact(length).ok()?;
         input.resize(length, 0);
         env.get_long_array_region(&table, 0, &mut input).ok()?;
-        let plan = crate::avc_fragment::plan(&input)?;
+        let plan = plan(&input)?;
         let output = env.new_long_array(i32::try_from(plan.len()).ok()?).ok()?;
         env.set_long_array_region(&output, 0, &plan).ok()?;
         Some(output.into_raw())
@@ -28,6 +28,35 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeAvcSequence_planFragment(
     .ok()
     .flatten()
     .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_grandvisor_tiled_NativeAvcSequence_planFragment(
+    env: JNIEnv,
+    _class: JClass,
+    table: JLongArray,
+) -> jlongArray {
+    plan_longs(
+        env,
+        table,
+        crate::avc_fragment::valid_length,
+        crate::avc_fragment::plan,
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_grandvisor_tiled_NativeAvcSequence_planPhasedRows(
+    env: JNIEnv,
+    _class: JClass,
+    table: JLongArray,
+    max_detached_bytes: jlong,
+) -> jlongArray {
+    if max_detached_bytes <= 0 {
+        return std::ptr::null_mut();
+    }
+    plan_longs(env, table, crate::avc_phase::valid_length, |input| {
+        crate::avc_phase::plan(input, max_detached_bytes)
+    })
 }
 
 #[no_mangle]

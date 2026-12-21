@@ -14,14 +14,20 @@ import app.grandvisor.tiled.AvcManifestBootstrap
 import androidx.media3.exoplayer.hls.HlsManifest
 import app.grandvisor.scene.VideoScene
 import app.grandvisor.scene.VideoWindow
+import app.grandvisor.tiled.AvcArchiveSamples
 import app.grandvisor.tiled.AvcArchiveWindow
 import app.grandvisor.tiled.AvcCpuCounters
 import app.grandvisor.tiled.AvcHlsSegments
+import app.grandvisor.tiled.AvcPhasedRows
+import app.grandvisor.tiled.AvcPhasedTransport
 import app.grandvisor.tiled.AvcProgrammeClock
+import app.grandvisor.tiled.AvcPhasedLookahead
 import app.grandvisor.tiled.AvcRenditions
 import app.grandvisor.tiled.AvcSceneSink
 import app.grandvisor.tiled.AvcSequenceDecoder
 import app.grandvisor.tiled.AvcTransportInput
+import app.grandvisor.tiled.ArchiveCameraChange
+import app.grandvisor.tiled.ArchiveFetchDeadline
 import app.grandvisor.tiled.NativeStitchingDeviceBudget
 import app.grandvisor.tiled.PreparedArchivePlaylistStore
 import kotlinx.coroutines.*
@@ -97,6 +103,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
         val owner = session
         if (owner?.reconcileExpansion(model) == false) return
         if (model === previous) return
+        if (next == cameras && previous != null && previous.qualities != qualities &&
+            owner?.restartPhasedQuality(next) == true) return
         if (next != cameras) {
             if (owner != null && app.avcHandoff.canChangeAtBoundary(next, epoch, app.playbackSpeed)) {
                 owner.prepareExpansion(model)
@@ -201,6 +209,13 @@ private class AvcOutputView(context: Context, private val app: AppState,
         @Volatile private var codecGeneration = 0L
         private val cpuCounters = if (PlanRProductionBenchmark.collectAvcCpu) AvcCpuCounters() else null
         @Volatile private var programmeDrop: ProgrammeDrop? = null
+        @Volatile private var phasedTransportActive = false
+
+        fun restartPhasedQuality(next: List<AvcCamera>): Boolean {
+            if (!phasedTransportActive || !authorized() || !job.isActive) return false
+            app.restartAvcExpansion(next)
+            return true
+        }
 
         private fun permitsProgrammeDrop(previous: List<Int>, next: List<Int>): Boolean {
             val drop = programmeDrop ?: return false
@@ -413,6 +428,14 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     yield()
                     delay(grace)
                     if (session === this@Attempt && cameras.size == 1) stop()
+                }
+            } else if (phasedTransportActive && next != original) {
+                // Apply the authorized projection now. Re-admit the reduced
+                // source set on the next control turn to stop obsolete reads.
+                retire = scope.launch {
+                    yield()
+                    if (session === this@Attempt && cameras == next && authorized())
+                        app.restartAvcExpansion(next)
                 }
             }
             addedLeases.keys.removeAll { it.terminalPlayerReleased }
@@ -643,9 +666,13 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     AvcArchiveWindow.nextCommonTransportWindow(playlists, start, bufferedMs * 1000L) ?: currentWindow
                 else currentWindow
             } else currentWindow
-            if (window.status != AvcArchiveWindow.Status.ALIGNED) return report("DECLINED", window.summary())
+            val staggeredTransport = window.status == AvcArchiveWindow.Status.MISALIGNED &&
+                playlists.all(AvcManifestBootstrap::usesTransportStream)
+            if (window.status != AvcArchiveWindow.Status.ALIGNED && !staggeredTransport)
+                return report("DECLINED", window.summary())
             val groupsStartUs = maxOf(start, window.startUs)
-            if (window.transportStream)
+            if (staggeredTransport) report("PREFLIGHT", "MPEG_TS_STAGGERED")
+            else if (window.transportStream)
                 report("PREFLIGHT", if (window.startUs > start) "MPEG_TS_NEXT_COMMON_WINDOW" else "MPEG_TS")
             val outputWidth = width
             val outputHeight = height
@@ -728,12 +755,283 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         throw failure
                     }
                 }
+                suspend fun takeProgramme(firstRowUs: Long, firstWindowEndUs: Long, period: Long,
+                                          lanes: List<AvcRenditions>, limits: List<AvcRenditions.Size>,
+                                          reserved: AvcPlaybackAdmission.ExpansionBudget,
+                                          active: () -> Boolean,
+                                          minimumLeadUs: Long = 0L): AvcProgrammeClock = withContext(Dispatchers.Main.immediate) {
+                    if (firstRowUs > start) {
+                        val waitMs = ((firstRowUs - start) / (speed * 1000.0)).toLong()
+                        val reached = withTimeoutOrNull(waitMs.coerceIn(1_000L, 5_000L) +
+                            AvcPlaybackAdmission.CLOCK_SAMPLE_MS) {
+                            while (current() && active() && (!player.playWhenReady ||
+                                    player.currentPosition * 1000L < firstRowUs))
+                                delay(AvcPlaybackAdmission.CLOCK_SAMPLE_MS)
+                            current() && active()
+                        }
+                        if (reached != true) throw StalePreflight()
+                    } else {
+                        while (current() && active() && !player.playWhenReady)
+                            delay(AvcPlaybackAdmission.CLOCK_SAMPLE_MS)
+                    }
+                    check(current() && active() && cameras.all { it.feed.canTransferDirectAvc })
+                    val remainingUs = firstWindowEndUs - player.currentPosition * 1000L
+                    if (remainingUs <= 0L || remainingUs < minimumLeadUs) {
+                        report("PREFLIGHT_STALE", "PROGRAMME_ADVANCED_PAST_WINDOW")
+                        throw StalePreflight()
+                    }
+                    check(app.avcHandoff.move(token, AvcHandoffEvidence.Phase.OVERLAP))
+                    // HWUI can skip a fully transparent warm surface.
+                    alpha = 1f / 255f
+                    app.avcHandoff.offers(token, labels, lanes.map { lane ->
+                        lane.sizes().map { it.width to it.height }.distinct()
+                    }, lanes.zip(limits).map { (lane, limit) -> lane.sizes().filter { it.fits(limit) }.maxOf { it.height } })
+                    cadence = period
+                    expansionBudget = reserved
+                    originalLimits = ids.zip(limits).toMap()
+                    laneLimits = originalLimits
+                    check(app.avcHandoff.move(token, AvcHandoffEvidence.Phase.HANDOFF))
+                    leased = true
+                    cameras.forEachIndexed { i, camera -> camera.feed.takeDirectAvcVideo(this@Attempt, i == 0) }
+                    suspend fun awaitProgramme(): Boolean = withTimeoutOrNull(3000L) {
+                        while (app.observedActiveVideoDecoders != 0 || cameras.indices.any {
+                                !cameras[it].feed.avcVideoRetired(this@Attempt, it == 0)
+                            }) {
+                            check(current() && active())
+                            delay(16)
+                        }
+                        true
+                    } == true
+                    check(awaitProgramme())
+                    discoverCommentary.cancel()
+                    val choices = offers.get()
+                    if (choices.isNotEmpty() && app.settings.commentary == language) {
+                        val position = player.currentPosition
+                        val origin = programme.windowStartMs()
+                        val length = player.duration
+                        if (origin != null && length > 0 &&
+                            programme.installAvcCommentary(this@Attempt, choices, commentaryPlaylists,
+                                position, player.playWhenReady)) {
+                            val available = withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
+                                while (current() && active() && player.playerError == null) {
+                                    if (player.isPlaying && programme.windowStartMs() == origin &&
+                                        player.duration == length && player.currentPosition >= position &&
+                                        programme.isAttachedAvcCommentarySelected(this@Attempt, null) &&
+                                        programme.supportedAvcCommentaryCameras(this@Attempt).isNotEmpty()) return@withTimeoutOrNull true
+                                    delay(16)
+                                }
+                                false
+                            } == true
+                            if (!available) {
+                                check(current() && active())
+                                val resumeAt = if (programme.windowStartMs() == origin && player.duration == length)
+                                    player.currentPosition.coerceIn(position, length) else position
+                                check(programme.restoreAvcCommentary(this@Attempt, resumeAt, player.playWhenReady))
+                                check(awaitProgramme())
+                            }
+                            report(if (available) "COMMENTARY_ATTACHED" else "COMMENTARY_ROLLED_BACK")
+                        }
+                    }
+                    // Audio may resume on the next group while the loader
+                    // publishes READY. The clock drops already elapsed rows.
+                    check(current() && active() && player.currentPosition * 1000L < end)
+                    AvcProgrammeClock(player).also { clock = it }
+                }
+
+                fun render(groups: Sequence<List<AvcArchiveSamples.Lane>>,
+                           audio: AvcProgrammeClock, reserved: AvcPlaybackAdmission.ExpansionBudget,
+                           active: () -> Boolean, codec: String, limits: List<AvcRenditions.Size>,
+                           firstInput: AvcSequenceDecoder.PrimedInput? = null,
+                           phased: AvcSceneSink.PhasedInput? = null) {
+                    var lastPublishedScene: VideoScene? = null
+                    AvcSceneSink.play(groups, ids, output, { requireNotNull(displayState).scene },
+                        audio, reserved.cost.width, reserved.cost.height, reserved.cost.pictures,
+                        active, { late.incrementAndGet() }, codec,
+                        limits.map { it.width to it.height }, owners = app.avcCodecs,
+                        swapped = { model, time, ns ->
+                            visibleSwaps?.submitted(model, time, ns)
+                            lastSwapNs = ns
+                            if (model !== lastPublishedScene) {
+                                lastPublishedScene = model
+                                val request = expansion?.takeIf { it.accepted && it.display.scene === model }
+                                val drawn = request?.display ?: displayState?.takeIf { it.scene === model }
+                                if (drawn != null) scope.launch {
+                                    if (request != null && request === expansion) presentExpansion(request)
+                                    if (drawn.ids == channelIds && current())
+                                        app.avcHandoff.presented(token, model,
+                                            drawn.cameras.map { it.feed.sourceStream.profileLabel })
+                                }
+                            }
+                        },
+                        projection = {
+                            val display = requireNotNull(displayState)
+                            display.projection
+                        },
+                        onProjectedSize = { time, selectedIds, sizes ->
+                            scope.launch {
+                                val request = expansion
+                                if (request != null && request.accepted && selectedIds == request.display.ids)
+                                    presentExpansion(request)
+                                if (selectedIds == channelIds) {
+                                    val selectedLabels = cameras.map { it.feed.sourceStream.profileLabel }
+                                    app.avcHandoff.swapped(token, selectedLabels, sizes)
+                                }
+                            }
+                            if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                                "AVC_SWAP positionUs=$time heights=${sizes.joinToString(",") { it.second.toString() }}")
+                        }, codecRate = reserved.cost.codecRate, maxCameras = reserved.maxCameras, primed = firstInput,
+                        allowProgrammeDrop = ::permitsProgrammeDrop,
+                        onCodecGeneration = { codecGeneration = it },
+                        cpu = cpuCounters, phased = phased,
+                        rowProjection = { _, rowIds ->
+                            val request = expansion
+                            val oldDisplay = requireNotNull(displayState)
+                            when {
+                                request?.accepted == true && app.avcPlaybackEpoch == epoch &&
+                                    request.selectionEpoch == app.avcSelectionEpoch() &&
+                                    rowIds == request.display.ids -> request.display.projection
+                                oldDisplay.ids.all { it in rowIds } -> oldDisplay.projection
+                                else -> null
+                            }
+                        }) {
+                        submitted.incrementAndGet()
+                        last.set(it)
+                    }
+                }
+
                 var primed: AvcSequenceDecoder.PrimedInput? = null
                 try {
                     withContext(Dispatchers.IO) {
                         val worker = currentCoroutineContext()
                         val active = { worker.isActive && clock?.valid != false && output.isValid &&
                             DefaultNetworkEpoch.snapshot() == network }
+                        if (staggeredTransport) {
+                            val sizes = manifests.map { it.size }
+                            val rates = sizes.map { it.rate }
+                            val targetUs = playlists.maxOf { it.targetDurationUs }
+                            val sourceBudget = 3 * AvcPlaybackAdmission.inputAllowance(rates, targetUs)
+                            val stagingBytes = AvcArchiveSamples.stagingBytes(2).toLong()
+                            val headroom = requireNotNull(NativeStitchingDeviceBudget.sample(context))
+                            check(AvcPlaybackAdmission.canInspectInput(sourceBudget + stagingBytes, headroom))
+                            val choices = manifests.mapIndexed { i, m ->
+                                AvcHlsSegments.Choice(ids[i], m.playlist, m.size.width to m.size.height)
+                            }
+                            val phaseActive = { active() && authorized() }
+                            val transport = AvcPhasedTransport(reader, choices, ids.first(), sourceBudget, networkScope,
+                                phaseActive, ownsProgrammeVideo = { installed })
+                            val probeOwner = Any()
+                            val probeKind = MediaMemoryAccounting.Kind.AVC_DIRECT
+                            val timeoutMs = ((targetUs / (1000.0 * speed)).toLong() * 3)
+                                .coerceIn(1_000L, ArchiveFetchDeadline.GROUP_TIMEOUT_MS)
+                            data class PreparedPhase(val window: AvcPhasedTransport.Window, val plan: AvcPhasedRows.Plan)
+                            AvcPhasedLookahead<List<PreparedPhase>>(timeoutMs, transport::invalidate) {
+                                try { transport.close() } finally {
+                                    MediaMemoryAccounting.process.record(probeOwner, probeKind, 0L)
+                                }
+                            }.use { lookahead ->
+                                val minimumLeadUs = ArchiveCameraChange.queueLeadUs(speed)
+                                var initialWindow = transport.prepare(start, end)
+                                if (initialWindow.nextProgrammeUs - initialWindow.startUs < minimumLeadUs) {
+                                    val retryAt = initialWindow.nextProgrammeUs
+                                    transport.abandonPrepared(initialWindow)
+                                    initialWindow = transport.prepare(retryAt, end)
+                                }
+                                require(initialWindow.nextProgrammeUs - initialWindow.startUs >= minimumLeadUs)
+                                val period = initialWindow.nextProgrammeUs - initialWindow.programmePts.last()
+                                require(period == 20_000L || period == 40_000L)
+                                val initialPlan = requireNotNull(AvcPhasedRows.plan(0, initialWindow.programmePts,
+                                    initialWindow.lanes, Long.MAX_VALUE))
+                                // Price all lanes at the fastest admitted cadence. Two
+                                // adjacent windows can coexist during codec output reorder.
+                                val fastestUs = 20_000L
+                                val nominalRows = ((targetUs + fastestUs - 1) / fastestUs).coerceIn(2L, 100L).toInt()
+                                val spans = sizes.map {
+                                    AvcSampleWindow.Span(0, fastestUs * nominalRows, nominalRows,
+                                        it.width, it.height, fastestUs, false)
+                                }
+                                val base = requireNotNull(AvcPlaybackAdmission.cost(spans, targetUs, rates,
+                                    outputWidth, outputHeight, speed, usesTransportStream = true))
+                                val pictures = maxOf(base.pictures, initialPlan.detachedBytes) +
+                                    base.pictures + initialWindow.carryBytes
+                                val extraHeap = (sourceBudget + 2 * stagingBytes - base.heap).coerceAtLeast(0L)
+                                val cost = base.copy(pictures = pictures, heap = base.heap + extraHeap,
+                                    total = base.total + extraHeap + pictures - base.pictures)
+                                check(AvcPlaybackAdmission.fits(cost, headroom))
+                                val codec = requireNotNull(AvcPlaybackAdmission.hardwareSelection()(cost)) {
+                                    "Staggered AVC codec capacity"
+                                }
+                                val lanes = manifests.mapIndexed { i, m ->
+                                    AvcRenditions(ids[i], m.master, m.playlist, m.size, initial[i], period, finiteReuse, networkScope)
+                                }
+                                val probe = java.nio.ByteBuffer.allocateDirect(stagingBytes.toInt())
+                                MediaMemoryAccounting.process.record(probeOwner, probeKind, stagingBytes)
+                                fun prove(window: AvcPhasedTransport.Window) {
+                                    require(window.newGroupCount > 0) { "No new independent phased group" }
+                                    transport.probeGroups(window) { group ->
+                                        AvcSequenceDecoder.verifyIndependent(group, probe, cost.width, cost.height,
+                                            cost.pictures, phaseActive, cpuCounters)
+                                    }
+                                }
+                                prove(initialWindow)
+                                maximumGroupFrames = nominalRows
+                                val reserved = AvcPlaybackAdmission.ExpansionBudget(cost, ids.size, 0)
+                                val audio = takeProgramme(initialWindow.startUs, initialWindow.nextProgrammeUs, period,
+                                    lanes, sizes, reserved, phaseActive, minimumLeadUs)
+                                fun prepareNext(startUs: Long): List<PreparedPhase> {
+                                    val prepared = ArrayList<PreparedPhase>()
+                                    var cursor = startUs
+                                    while (cursor < end) {
+                                        val next = try {
+                                            transport.prepare(cursor, end)
+                                        } catch (_: AvcPhasedTransport.TerminalWindow) {
+                                            report("PHASE_TAIL", "NO_SUCCESSOR_ANCHOR")
+                                            break
+                                        }
+                                        val plan = requireNotNull(AvcPhasedRows.plan(0, next.programmePts,
+                                            next.lanes, cost.pictures))
+                                        prepared.add(PreparedPhase(next, plan))
+                                        if (next.newGroupCount > 0) {
+                                            prove(next)
+                                            break
+                                        }
+                                        // This window uses only pictures already in the
+                                        // carry queue. Finish its source work here so
+                                        // the decoder can consume the rows without I/O.
+                                        check(transport.groups(next).none())
+                                        transport.finish(next)
+                                        cursor = next.nextProgrammeUs
+                                    }
+                                    return prepared
+                                }
+                                val windows = sequence {
+                                    val ready = ArrayDeque<PreparedPhase>()
+                                    ready.addLast(PreparedPhase(initialWindow, initialPlan))
+                                    while (phaseActive() && ready.isNotEmpty()) {
+                                        val phase = ready.removeFirst()
+                                        val current = phase.window
+                                        check(current.nextProgrammeUs - current.programmePts.last() == period)
+                                        val groups = if (current.newGroupCount == 0) emptySequence()
+                                            else transport.groups(current) {
+                                                val successor = current.nextProgrammeUs
+                                                if (successor < end)
+                                                    lookahead.schedule(successor) { prepareNext(successor) }
+                                            }
+                                        yield(AvcSequenceDecoder.PhasedWindow(phase.plan, current.lanes.flatten(),
+                                            current.carry, current.nextProgrammeUs, groups))
+                                        if (ready.isEmpty() && current.newGroupCount > 0 && current.nextProgrammeUs < end)
+                                            ready.addAll(lookahead.take(current.nextProgrammeUs, phaseActive))
+                                    }
+                                }
+                                phasedTransportActive = true
+                                try {
+                                    render(emptySequence(), audio, reserved, phaseActive, codec, sizes,
+                                        phased = AvcSceneSink.PhasedInput(windows, period, lookahead::ready))
+                                } finally {
+                                    phasedTransportActive = false
+                                }
+                            }
+                            return@withContext
+                        }
                         val duration = window.endUs - window.startUs
                         val allowance = AvcPlaybackAdmission.inputAllowance(manifests.map { it.size.rate }, duration)
                         val free = requireNotNull(NativeStitchingDeviceBudget.sample(context))
@@ -894,138 +1192,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             val firstInput = AvcSequenceDecoder.prime(iterator.next(), reserved.maxCameras,
                                 reserved.cost.width, reserved.cost.height, reserved.cost.pictures, active, cpu = cpuCounters)
                             primed = firstInput
-                            val audio = withContext(Dispatchers.Main.immediate) {
-                                if (window.startUs > start) {
-                                    val waitMs = ((window.startUs - start) / (speed * 1000.0)).toLong()
-                                    val reached = withTimeoutOrNull(waitMs.coerceIn(1_000L, 5_000L) +
-                                        AvcPlaybackAdmission.CLOCK_SAMPLE_MS) {
-                                        while (current() && active() && (!player.playWhenReady ||
-                                                player.currentPosition * 1000L < window.startUs))
-                                            delay(AvcPlaybackAdmission.CLOCK_SAMPLE_MS)
-                                        current() && active()
-                                    }
-                                    if (reached != true) throw StalePreflight()
-                                } else {
-                                    while (current() && active() && !player.playWhenReady)
-                                        delay(AvcPlaybackAdmission.CLOCK_SAMPLE_MS)
-                                }
-                                check(current() && active() && cameras.all { it.feed.canTransferDirectAvc })
-                                if (player.currentPosition * 1000L >= window.endUs) {
-                                    report("PREFLIGHT_STALE", "PROGRAMME_ADVANCED_PAST_WINDOW")
-                                    throw StalePreflight()
-                                }
-                                check(app.avcHandoff.move(token, AvcHandoffEvidence.Phase.OVERLAP))
-                                // HWUI can skip a fully transparent warm surface.
-                                alpha = 1f / 255f
-                                app.avcHandoff.offers(token, labels, lanes.map { lane ->
-                                    lane.sizes().map { it.width to it.height }.distinct()
-                                }, lanes.zip(sizes).map { (lane, limit) -> lane.sizes().filter { it.fits(limit) }.maxOf { it.height } })
-                                cadence = period
-                                expansionBudget = reserved
-                                originalLimits = ids.zip(limits).toMap()
-                                laneLimits = originalLimits
-                                check(app.avcHandoff.move(token, AvcHandoffEvidence.Phase.HANDOFF))
-                                leased = true
-                                cameras.forEachIndexed { i, camera -> camera.feed.takeDirectAvcVideo(this@Attempt, i == 0) }
-                                suspend fun awaitProgramme(): Boolean = withTimeoutOrNull(3000L) {
-                                    while (app.observedActiveVideoDecoders != 0 || cameras.indices.any {
-                                            !cameras[it].feed.avcVideoRetired(this@Attempt, it == 0)
-                                        }) {
-                                        check(current() && active())
-                                        delay(16)
-                                    }
-                                    true
-                                } == true
-                                check(awaitProgramme())
-                                discoverCommentary.cancel()
-                                val choices = offers.get()
-                                if (choices.isNotEmpty() && app.settings.commentary == language) {
-                                    val position = player.currentPosition
-                                    val origin = programme.windowStartMs()
-                                    val length = player.duration
-                                    if (origin != null && length > 0 &&
-                                        programme.installAvcCommentary(this@Attempt, choices, commentaryPlaylists,
-                                            position, player.playWhenReady)) {
-                                        val available = withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
-                                            while (current() && active() && player.playerError == null) {
-                                                if (player.isPlaying && programme.windowStartMs() == origin &&
-                                                    player.duration == length && player.currentPosition >= position &&
-                                                    programme.isAttachedAvcCommentarySelected(this@Attempt, null) &&
-                                                    programme.supportedAvcCommentaryCameras(this@Attempt).isNotEmpty()) return@withTimeoutOrNull true
-                                                delay(16)
-                                            }
-                                            false
-                                        } == true
-                                        if (!available) {
-                                            check(current() && active())
-                                            val resumeAt = if (programme.windowStartMs() == origin && player.duration == length)
-                                                player.currentPosition.coerceIn(position, length) else position
-                                            check(programme.restoreAvcCommentary(this@Attempt, resumeAt, player.playWhenReady))
-                                            check(awaitProgramme())
-                                        }
-                                        report(if (available) "COMMENTARY_ATTACHED" else "COMMENTARY_ROLLED_BACK")
-                                    }
-                                }
-                                // Audio may resume on the next group while the loader
-                                // publishes READY. The clock drops already elapsed rows.
-                                check(current() && active() && player.currentPosition * 1000L < end)
-                                AvcProgrammeClock(player).also { clock = it }
-                            }
+                            val audio = takeProgramme(window.startUs, window.endUs, period, lanes, limits, reserved, active)
                             media.enableLookahead()
-                            var lastPublishedScene: VideoScene? = null
-                            AvcSceneSink.play(iterator.asSequence(), ids, output, { requireNotNull(displayState).scene },
-                                audio, reserved.cost.width, reserved.cost.height, reserved.cost.pictures,
-                                active, { late.incrementAndGet() }, codec,
-                                limits.map { it.width to it.height }, owners = app.avcCodecs,
-                                swapped = { model, time, ns ->
-                                    visibleSwaps?.submitted(model, time, ns)
-                                    lastSwapNs = ns
-                                    if (model !== lastPublishedScene) {
-                                        lastPublishedScene = model
-                                        val request = expansion?.takeIf { it.accepted && it.display.scene === model }
-                                        val drawn = request?.display ?: displayState?.takeIf { it.scene === model }
-                                        if (drawn != null) scope.launch {
-                                            if (request != null && request === expansion) presentExpansion(request)
-                                            if (drawn.ids == channelIds && current())
-                                                app.avcHandoff.presented(token, model,
-                                                    drawn.cameras.map { it.feed.sourceStream.profileLabel })
-                                        }
-                                    }
-                                },
-                                projection = {
-                                    val display = requireNotNull(displayState)
-                                    display.projection
-                                },
-                                onProjectedSize = { time, selectedIds, sizes ->
-                                    scope.launch {
-                                        val request = expansion
-                                        if (request != null && request.accepted && selectedIds == request.display.ids)
-                                            presentExpansion(request)
-                                        if (selectedIds == channelIds) {
-                                            val selectedLabels = cameras.map { it.feed.sourceStream.profileLabel }
-                                            app.avcHandoff.swapped(token, selectedLabels, sizes)
-                                        }
-                                    }
-                                    if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
-                                        "AVC_SWAP positionUs=$time heights=${sizes.joinToString(",") { it.second.toString() }}")
-                                }, codecRate = reserved.cost.codecRate, maxCameras = reserved.maxCameras, primed = firstInput,
-                                allowProgrammeDrop = ::permitsProgrammeDrop,
-                                onCodecGeneration = { codecGeneration = it },
-                                cpu = cpuCounters,
-                                rowProjection = { _, rowIds ->
-                                    val request = expansion
-                                    val oldDisplay = requireNotNull(displayState)
-                                    when {
-                                        request?.accepted == true && app.avcPlaybackEpoch == epoch &&
-                                            request.selectionEpoch == app.avcSelectionEpoch() &&
-                                            rowIds == request.display.ids -> request.display.projection
-                                        oldDisplay.ids.all { it in rowIds } -> oldDisplay.projection
-                                        else -> null
-                                    }
-                                }) {
-                                submitted.incrementAndGet()
-                                last.set(it)
-                            }
+                            render(iterator.asSequence(), audio, reserved, active, codec, limits, firstInput)
+
                         }
                     }
                 } finally {
