@@ -5,8 +5,11 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.test.platform.app.InstrumentationRegistry
@@ -16,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,12 +35,16 @@ class CampaignButtonsAndroidTest {
         val isolated = object : ContextWrapper(activity) {
             override fun getApplicationContext(): Context = this
             override fun getFilesDir() = folder
-            override fun getSharedPreferences(name: String, mode: Int) =
-                super.getSharedPreferences(if (name == "f1mv") folder.name else name, mode)
+            override fun getSharedPreferences(name: String, mode: Int) = super.getSharedPreferences(when (name) {
+                "f1mv" -> folder.name
+                "pitwall_diagnostics" -> folder.name + "-diagnostics"
+                else -> name
+            }, mode)
         }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         var owner: AppState? = null
         val previous = VideoThermalBudget.adaptationEnabled
+        val scroll = ScrollState(0)
         // Compose publishes virtual descendants. A node provider may support
         // child traversal and actions without implementing platform text search.
         // Walk the current window on every attempt, including after recomposition.
@@ -72,16 +80,51 @@ class CampaignButtonsAndroidTest {
                 SystemClock.sleep(75)
             }
         }
-        fun tap(label: String, expected: String, count: Int) {
-            waitFor("tap $count on $label") { find(label,true) }
+        // The production sheet scrolls. Keep advanced controls reachable on
+        // small screens and return to the live region after each request.
+        fun top() = inst.runOnMainSync { scroll.dispatchRawDelta(-scroll.value.toFloat()) }
+        fun press(label: String) {
+            top()
+            waitFor("tap $label") {
+                if (find(label, true)) return@waitFor true
+                inst.runOnMainSync {
+                    val step = if (scroll.value >= scroll.maxValue) -scroll.value else activity.root.height / 3
+                    scroll.dispatchRawDelta(step.toFloat())
+                }
+                false
+            }
+            top()
+        }
+        fun idle() {
+            assertFalse(PlanRBenchmarkRequest.running)
+            inst.runOnMainSync {
+                val state = checkNotNull(owner)
+                assertTrue(state.benchmarkPlaybackOwner == null)
+                assertTrue(state.tiles.isEmpty())
+            }
+        }
+        fun tap(label: String, expected: String, count: Int, action: PlanA22Launch.Action) {
+            press(label)
             waitFor(expected) {
                 val events = runCatching { org.json.JSONObject(File(folder,"plan-a22-admission.json").readText())
                     .getJSONArray("events") }.getOrNull()
                 events != null && (0 until events.length()).count { events.getJSONObject(it).optString("phase") == "BLOCKED" } == count &&
+                    events.getJSONObject(events.length()-1).optString("action") == action.name &&
                     PlanA22Zip.lastLaunchMessage(isolated)?.contains(expected) == true &&
                     find(expected,false)
             }
-            assertFalse(PlanRBenchmarkRequest.running)
+            idle()
+        }
+        fun refuseWithoutLogging(label: String) {
+            val expected = "Enable diagnostic logging first"
+            // Require a new refusal, even if the previous A4 message is visible.
+            assertEquals("Start a recorded replay", PlanRProductionBenchmark.status)
+            press(label)
+            waitFor(expected) {
+                PlanRProductionBenchmark.status == expected && PlanRProductionBenchmark.lastA401 == expected &&
+                    find(expected, false)
+            }
+            idle()
         }
         try {
             inst.runOnMainSync {
@@ -92,17 +135,24 @@ class CampaignButtonsAndroidTest {
                 activity.root.addView(panel)
                 panel.setContent {
                     AppTheme { CompositionLocalProvider(LocalContext provides isolated) {
-                        Column { CampaignDiagnosticsControls(state) }
+                        Column(Modifier.verticalScroll(scroll)) { CampaignDiagnosticsControls(state) }
                     } }
                 }
             }
             inst.waitForIdleSync()
-            repeat(5) { tap("Run complete Plan", "Start a recorded replay", it + 1) }
-            repeat(2) { tap("Run remaining benchmark", "No saved benchmark", it + 6) }
+            tap("Run A3.1 qualification", "Start a recorded replay", 1, PlanA22Launch.Action.QUALIFICATION)
+            refuseWithoutLogging("Run A4-01 feed switching test")
+            tap("Run remaining A3.1 tests", "Start a recorded replay", 2, PlanA22Launch.Action.QUALIFICATION_REMAINING)
+            press("A4 resource tests")
+            refuseWithoutLogging(A4ResourceRun.SCREEN.label)
+            press("Hide resource tests")
+            repeat(5) { tap("Run complete Plan", "Start a recorded replay", it + 3, PlanA22Launch.Action.COMPLETE) }
+            repeat(2) { tap("Run remaining benchmark", "No saved benchmark", it + 8, PlanA22Launch.Action.REMAINING) }
         } finally {
             inst.runOnMainSync { owner?.close(); scope.cancel(); activity.finish(); VideoThermalBudget.setAdaptation(previous) }
             assertTrue("test host teardown",activity.awaitDestroyed())
             target.deleteSharedPreferences(folder.name)
+            target.deleteSharedPreferences(folder.name + "-diagnostics")
             folder.deleteRecursively()
         }
     }

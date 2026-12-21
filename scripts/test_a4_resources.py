@@ -140,6 +140,61 @@ class Resources(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Different AVC programme"):
             audit(report)
 
+    def test_avc_thread_counters_are_optional_scoped_deltas_only(self):
+        report = fixture()
+        row = report["resourceWindows"][1]
+        report.update(workload="RACE", order=[4], resourceWindows=[row], sampleClockVersion=1,
+                      initialPositionMs=0, replayDurationMs=66000)
+        row.update(positionMs=1000, measuredPositionMs=1000, endPositionMs=61000,
+                   remainingMs=5000, expectedAdvanceMs=60000, mediaAdvanceMs=60000, clockVerified=True)
+        samples = row["samples"]
+        stages = ("extract", "pack", "unpack", "i420", "render", "swap")
+        for i, sample in enumerate(samples):
+            sample.update(mediaOwnerId=15, mediaPositionMs=1000 + sample["elapsedMs"], mediaPlaying=True,
+                          avcAppCpu=dict(scope="APP_THREAD_CPU", available=True,
+                                         **{stage: dict(cpuNs=800 + i*n, calls=5+i)
+                                            for n, stage in enumerate(stages, 1)}))
+        with self.assertRaisesRegex(ValueError, "verified AVC sample clock"):
+            audit(report)
+        row.update(frameSource="AVC_MOVING_TEXTURE", avcGeneration=12)
+        for sample in samples:
+            sample.update(avcGeneration=12, avcProgrammeOwnerId=15, avcProgrammeVisible=True,
+                          detachedAvcProgramme=False, avcDescriptors=3, parkedAvcPlayers=0, avcGaps=0, dropped=0)
+        result = audit(report)
+        cpu = result["windowTelemetry"][0]["avcAppCpu"]
+        self.assertEqual("APP_THREAD_CPU", cpu["scope"])
+        self.assertTrue(cpu["available"])
+        self.assertEqual("NOT_MEASURED", cpu["gpuExecution"])
+        self.assertEqual("NOT_MEASURED", cpu["codecExecution"])
+        self.assertEqual({stage: dict(cpuNs=12*n, calls=12) for n, stage in enumerate(stages, 1)}, cpu["deltas"])
+        point = samples[4]
+        receipt = point["avcAppCpu"]
+        for target, field, invalid in ((point, "avcGeneration", 13), (point, "mediaOwnerId", 16),
+                                       (receipt, "scope", "GPU"), (receipt, "available", 1),
+                                       (receipt, "available", False), (receipt, "i420", None),
+                                       (receipt["render"], "cpuNs", -1), (receipt["pack"], "calls", True),
+                                       (receipt["swap"], "calls", 1), (receipt["unpack"], "cpuNs", 2),
+                                       (receipt["extract"], "calls", 8)):
+            original = target[field]
+            target[field] = invalid
+            with self.subTest(field=field, invalid=invalid), self.assertRaises(ValueError):
+                audit(report)
+            target[field] = original
+        del point["avcAppCpu"]
+        with self.assertRaisesRegex(ValueError, "invalid AVC CPU sample"):
+            audit(report)
+        point["avcAppCpu"] = receipt
+        samples[-1]["avcAppCpu"]["available"] = False
+        missing_time = audit(report)["windowTelemetry"][0]["avcAppCpu"]
+        self.assertFalse(missing_time["available"])
+        self.assertTrue(all(s == dict(cpuNs=None, calls=12) for s in missing_time["deltas"].values()))
+        for sample in samples:
+            del sample["avcAppCpu"]
+        baseline = audit(report)
+        self.assertNotIn("avcAppCpu", baseline["windowTelemetry"][0])
+        for key in ("withinCpuAndPss", "physicalAcceptance", "observedCpuPct"):
+            self.assertEqual(baseline[key], result[key])
+
     def test_race_clock_checks_actual_replay_remaining(self):
         report = fixture()
         row = report["resourceWindows"][1]

@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.hls.HlsManifest
 import app.grandvisor.scene.VideoScene
 import app.grandvisor.scene.VideoWindow
 import app.grandvisor.tiled.AvcArchiveWindow
+import app.grandvisor.tiled.AvcCpuCounters
 import app.grandvisor.tiled.AvcHlsSegments
 import app.grandvisor.tiled.AvcProgrammeClock
 import app.grandvisor.tiled.AvcRenditions
@@ -149,7 +150,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
     private data class ReservedSlot(val priorId: Int?, val limit: AvcRenditions.Size)
     private data class ProgrammeDrop(val before: List<Int>, val after: List<Int>)
 
-    private class Expansion(private val initialDisplay: Display, val previous: Display, val selectionEpoch: Long) {
+    private class Expansion(private val initialDisplay: Display, val previous: Display, val selectionEpoch: Long,
+                            val trace: A4SwitchTiming?) {
         @Volatile var display = initialDisplay
         val newIndices = initialDisplay.ids.indices.filter { initialDisplay.ids[it] !in previous.ids }
         val streams = initialDisplay.cameras.map { it.feed.sourceStream }
@@ -195,6 +197,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
         @Volatile private var addedLanes: Map<Int, AvcRenditions> = emptyMap()
         @Volatile private var maximumGroupFrames = 0
         @Volatile private var codecGeneration = 0L
+        private val cpuCounters = if (PlanRProductionBenchmark.collectAvcCpu) AvcCpuCounters() else null
         @Volatile private var programmeDrop: ProgrammeDrop? = null
 
         private fun permitsProgrammeDrop(previous: List<Int>, next: List<Int>): Boolean {
@@ -248,14 +251,14 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 return
             }
 
-            val request = Expansion(next, prior, app.avcSelectionEpoch())
+            val trace = app.avcSwitchTiming(next.cameras.first().tile.contentId)
+            val request = Expansion(next, prior, app.avcSelectionEpoch(), trace)
             val networkScope = { DefaultNetworkEpoch.snapshot().takeIf { it == networkAtStart } }
             val requested = request.newIndices.map { i ->
                 AvcManifestBootstrap.Source(next.ids[i], request.streams[i].url, next.qualities[i],
                     next.scene.windows[i].width.toInt(), next.scene.windows[i].height.toInt())
             }
             val metadata = app.avcMetadataScope()
-            val trace = app.avcSwitchTiming(next.cameras.first().tile.contentId)
             val reader = app.avcArchiveReader()
             val windowMs = (programmeTimeline.targetDurationUs / (1_000.0 * speed)).toLong()
             // Allow more than one segment opportunity without holding the
@@ -664,6 +667,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                         expansionBudget?.maxCameras ?: cameras.size,
                                         canReplace = expansionBudget?.canReplace == true)
                                     app.avcHandoff.bindPickerFence(token, codecGeneration, network, first, pickerFence)
+                                    app.avcHandoff.bindCpuCounters(token, cpuCounters)
                                     if (programme.hasAttachedAvcCommentary)
                                         app.avcHandoff.bindCommentary(token, this@Attempt, cameras) {
                                             job.isActive && authorized() && expansion == null &&
@@ -692,7 +696,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         val duration = window.endUs - window.startUs
                         val allowance = AvcPlaybackAdmission.inputAllowance(manifests.map { it.size.rate }, duration)
                         val free = requireNotNull(NativeStitchingDeviceBudget.sample(context))
-                        check(!free.lowMemory && !free.lowRam && allowance <= free.jvmHeadroom / 4)
+                        check(AvcPlaybackAdmission.canInspectInput(allowance, free))
                         var measured = 0L
                         var maxGroup = 0
                         val timing = { id: Int, period: Long, count: Int ->
@@ -710,14 +714,25 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             lateinit var reserved: AvcPlaybackAdmission.ExpansionBudget
                             val groups = media.groups(start, end,
                                 allowProgrammeDrop = ::permitsProgrammeDrop,
-                                transition = { _, incumbent ->
-                                    val request = expansion
-                                    val additions = request?.incoming
-                                    if (request == null || request.accepted || request.selectionEpoch != app.avcSelectionEpoch() ||
-                                        additions == null ||
-                                        incumbent.map { it.camera } != request.previous.ids) null else {
+                                transition = sample@{ parentStartUs, parentEndUs, incumbent, blocked, resample ->
+                                    val request = expansion ?: return@sample null
+                                    if (request.accepted) return@sample null
+                                    val additions = request.incoming
+                                    val reason = when {
+                                        blocked != null -> blocked
+                                        request.selectionEpoch != app.avcSelectionEpoch() -> A4SwitchTiming.AvcReject.STALE_SELECTION
+                                        additions == null -> A4SwitchTiming.AvcReject.METADATA_PENDING
+                                        incumbent.map { it.camera } != request.previous.ids -> A4SwitchTiming.AvcReject.INCUMBENT_CHANGED
+                                        else -> null
+                                    }
+                                    if (resample && reason != null) return@sample null
+                                    val parent = request.trace?.AvcParent(parentStartUs, parentEndUs)
+                                    if (reason != null || additions == null) {
+                                        parent?.reject(reason ?: A4SwitchTiming.AvcReject.METADATA_PENDING)
+                                        null
+                                    } else {
                                         val choices = (incumbent + additions).associateBy { it.camera }
-                                        request.display.ids.map(choices::getValue)
+                                        AvcHlsSegments.Transition(request.display.ids.map(choices::getValue), parent)
                                     }
                                 },
                                 onTransitionRejected = { _, rejected ->
@@ -813,7 +828,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             maximumGroupFrames = maxGroup
                             media.boundReads(reserved.cost.input, allowQualityOverlap = reserved.canReplace)
                             val firstInput = AvcSequenceDecoder.prime(iterator.next(), reserved.maxCameras,
-                                reserved.cost.width, reserved.cost.height, reserved.cost.pictures, active)
+                                reserved.cost.width, reserved.cost.height, reserved.cost.pictures, active, cpu = cpuCounters)
                             primed = firstInput
                             val audio = withContext(Dispatchers.Main.immediate) {
                                 while (current() && active() && !player.playWhenReady) delay(50)
@@ -919,6 +934,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 }, codecRate = reserved.cost.codecRate, maxCameras = reserved.maxCameras, primed = firstInput,
                                 allowProgrammeDrop = ::permitsProgrammeDrop,
                                 onCodecGeneration = { codecGeneration = it },
+                                cpu = cpuCounters,
                                 rowProjection = { _, rowIds ->
                                     val request = expansion
                                     val oldDisplay = requireNotNull(displayState)

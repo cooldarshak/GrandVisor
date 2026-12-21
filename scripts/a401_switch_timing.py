@@ -340,6 +340,14 @@ def runtime_evidence(path):
                                     if gop["status"] == "OBSERVED":
                                         for field in ("cadenceUs", "groups", "maxFrames", "peakBytes", "incomingCount"):
                                             details += f" avcGop_{field}={gop[field]}"
+                                timeline = avc_parent_timeline(edit)
+                                if timeline:
+                                    details += " avcParents=" + timeline["status"]
+                                    for i, parent in enumerate(timeline.get("parents", [])):
+                                        details += f" parent{i}={parent.get('reason', parent['stage'])}"
+                                        for key in ("sampledNs", "armedNs", "claimedNs", "rejectedNs"):
+                                            if key in parent:
+                                                details += f" parent{i}_{key}={parent[key]}"
                                 part[f"MANUAL source={source} tap={tap} ms={ms if measured else -1}{details}"] = 1
                         continue
                     if len(raw) > 4096:
@@ -419,6 +427,17 @@ def runtime_evidence(path):
                         counts[prefix + key] += int(fields["avcGop_" + key])
                     for key in ("maxFrames", "peakBytes"):
                         counts[prefix + key] = max(counts[prefix + key], int(fields["avcGop_" + key]))
+            if "avcParents" in fields:
+                prefix = lane + "_avcParents_"
+                counts[prefix + fields["avcParents"]] += 1
+                for i in range(24):
+                    if f"parent{i}" not in fields:
+                        break
+                    counts[prefix + "outcome_" + fields[f"parent{i}"]] += 1
+                    for key in ("sampledNs", "armedNs", "claimedNs", "rejectedNs"):
+                        stamp = fields.get(f"parent{i}_{key}")
+                        if stamp:
+                            transfer_ms.setdefault(prefix + key[:-2] + "FromIntent", []).append(int(stamp)/1e6)
             if float(fields["ms"])>=0:
                 transfer_ms.setdefault(lane,[]).append(float(fields["ms"]))
             else:
@@ -997,6 +1016,83 @@ def avc_picker_candidate(row):
     return dict(status="STORED", candidates=records)
 
 
+def avc_parent_timeline(row):
+    """Validate parent transitions independently of HEVC groups and displayed motion."""
+    timing = row.get("switchTiming")
+    if not isinstance(timing, dict) or "avcParents" not in timing or timing["avcParents"] == []:
+        return None
+    events = timing["avcParents"]
+    invalid = dict(status="INVALID")
+    if not isinstance(events, list) or len(events) > 24:
+        return invalid
+    if type(timing.get("dropped")) is not int or timing["dropped"] < 0:
+        return invalid
+    if timing["dropped"]:
+        return dict(status="INCOMPLETE")
+    reasons = {"NO_OVERLAP_BUDGET", "WORKER_BUSY", "PROGRAMME_CHANGED", "METADATA_PENDING",
+               "STALE_SELECTION", "INCUMBENT_CHANGED", "NOT_SCHEDULED", "LATE",
+               "PREPARATION_FAILED", "VALIDATION_FAILED", "CLAIM_REFUSED", "ABANDONED"}
+    parents = []
+    previous_ns = -1
+    for event in events:
+        if not isinstance(event, dict):
+            return invalid
+        start, end, ns = (event.get(k) for k in ("parentStartUs", "parentEndUs", "fromIntentNs"))
+        if (any(type(v) is not int or not 0 <= v < 2**63 for v in (start, end, ns))
+                or end <= start or ns < previous_ns):
+            return invalid
+        previous_ns = ns
+        stage = event.get("stage")
+        if stage != "REJECTED" and "reason" in event:
+            return invalid
+        if stage == "SAMPLED":
+            if parents:
+                prior = parents[-1]
+                # One adoption retry can use an unread parent whose metadata
+                # was still pending during lookahead. No read began on that miss.
+                retry = (prior.get("reason") == "METADATA_PENDING"
+                         and (start, end) == (prior["parentStartUs"], prior["parentEndUs"])
+                         and (len(parents) < 2 or parents[-2]["parentStartUs"] != start))
+                if prior["stage"] != "REJECTED" or start < prior["parentEndUs"] and not retry:
+                    return invalid
+            parents.append(dict(parentStartUs=start, parentEndUs=end, stage=stage, sampledNs=ns))
+            continue
+        if not parents:
+            return invalid
+        parent = parents[-1]
+        if start != parent["parentStartUs"] or end != parent["parentEndUs"]:
+            return invalid
+        prior = parent["stage"]
+        if stage == "ARMED" and prior == "SAMPLED":
+            parent.update(armedNs=ns, sampleToArmNs=ns-parent["sampledNs"])
+        elif stage == "CLAIMED" and prior == "ARMED":
+            parent.update(claimedNs=ns, armToClaimNs=ns-parent["armedNs"])
+        elif stage == "REJECTED" and prior in ("SAMPLED", "ARMED"):
+            reason = event.get("reason")
+            if not isinstance(reason, str) or reason not in reasons or (reason == "CLAIM_REFUSED" and prior != "ARMED"):
+                return invalid
+            parent.update(rejectedNs=ns, reason=reason)
+        else:
+            return invalid
+        parent["stage"] = stage
+    # Count only explicit, completed AVC reads on this parent. A read alone
+    # cannot establish adoption, and startup reads may have no edit parent.
+    for read in timing.get("reads") or []:
+        if (not isinstance(read, dict) or read.get("role") != "VIDEO" or read.get("completed") is not True
+                or read.get("avcExpansion") is not True
+                or type(read.get("avcParentStartUs")) is not int or "group" in read):
+            continue
+        for parent in reversed(parents):
+            if parent["parentStartUs"] == read["avcParentStartUs"] and parent.get("reason") != "METADATA_PENDING":
+                if read.get("source") == "CACHE":
+                    parent["cacheReads"] = parent.get("cacheReads", 0) + 1
+                elif "source" not in read:
+                    parent["networkReads"] = parent.get("networkReads", 0) + 1
+                break
+    complete = parents[-1]["stage"] in ("REJECTED", "CLAIMED")
+    return dict(status="OBSERVED" if complete else "INCOMPLETE", parents=parents)
+
+
 def avc_picker_gop(row):
     """Compressed incoming groups alone establish neither decoder readiness nor reuse."""
     timing = row.get("switchTiming")
@@ -1306,6 +1402,10 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
         for row in report["switches"]:
             if row.get("switchTiming"):
                 print("Edit breakdown", report["run"], edit_breakdown(row))
+                timeline = avc_parent_timeline(row)
+                if timeline:
+                    print("AVC parent transitions", report["run"], "trace", row.get("traceId"),
+                          timeline, "programme-relative us, elapsed ns from intent, presentation unverified")
                 candidate = avc_picker_candidate(row)
                 if candidate:
                     print("AVC picker candidate before Apply", report["run"], "trace", row.get("traceId"),

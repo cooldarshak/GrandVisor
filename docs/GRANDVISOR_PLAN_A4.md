@@ -25,6 +25,12 @@ Once an AVC decoder owns playback, picker warming follows its producer's next un
 
 The existing Rust AVC packet response carries the validated cadence, frames per lane and next race time in its batch header. Android consumes those values and checks the packet mapping in the same pass that binds buffers to MediaCodec. This removes repeated timing scans without another JNI call. AVC startup also joins equivalent initialization reads within the same authorization, range and network. Programme demand retains independent admission.
 
+Low-RAM devices can try an AVC base layout when the measured headroom fits the conservative native budget and a compatible hardware decoder is available. They reserve no additional camera slots. A replacement can overlap only when its measured budget fits. An explicit quality change outside the installed envelope starts a new AVC admission.
+
+Measure AVC parent sampling, admission and claim separately from advancing picture evidence. If metadata arrives after the first observation, allow one cache-only recheck at adoption of the same prepared parent. Keep the incumbent on a cache miss and do not wait for optional preparation. A cut at a later IDR within that parent still needs independent payload proof and a safe next-read schedule.
+
+Resource runs record per-attempt AVC app-thread CPU for compressed extraction, Rust packing, Kotlin receipt parsing, I420 copying, renderer submission and EGL swap. Hardware decoder and GPU utilization are separate measurements. The phone and TV instrumentation gate also checks A3.1, A4-01 and resource diagnostic controls when playback is unavailable.
+
 Keep protected-scene GL ingress attached to a live handler until terminal destruction finishes, and fence late callbacks by scene ownership. Edge-map labels and marker positions share the same ribbon projection. Android archive ownership summaries require a same-lane queued request before crediting a native grant and flag partial captures.
 
 AVC reuses bounded client vertex arrays across layout changes and keeps temporary row projections only through the synchronous draw. Decoded mappings are pooled by size. Recycling requires the exact frame that borrowed the mapping so a late return cannot re-enqueue a buffer already reused by a newer frame.

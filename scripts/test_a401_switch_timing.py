@@ -331,6 +331,70 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertEqual([75, 0], times["manual_TILE_HANDLER_avcCandidateAge"])
         self.assertNotIn("manual_TILE_HANDLER", times)
 
+    def test_avc_parent_timeline_matches_one_parent_and_never_implies_motion(self):
+        from scripts.a401_switch_timing import avc_parent_timeline, verified_internal_hits
+        sample = dict(stage="SAMPLED", parentStartUs=2000000, parentEndUs=4000000, fromIntentNs=100)
+        late = dict(sample, stage="REJECTED", reason="LATE", fromIntentNs=200)
+        retry = dict(sample, parentStartUs=4000000, parentEndUs=6000000, fromIntentNs=300)
+        arm = dict(retry, stage="ARMED", fromIntentNs=400)
+        claim = dict(retry, stage="CLAIMED", fromIntentNs=455)
+        events = [sample, late, retry, arm, claim]
+        network = dict(role="VIDEO", completed=True, avcParentStartUs=4000000, avcExpansion=True)
+        reads = [network, dict(network, source="CACHE"), dict(network, group=0), dict(network, avcExpansion=False),
+                 dict(network, completed=False), dict(network, avcParentStartUs=0)]
+        row = self.report["switches"][0]
+        row["switchTiming"].update(avcParents=events, reads=reads)
+        result = avc_parent_timeline(row)
+        self.assertEqual("OBSERVED", result["status"])
+        missed, success = result["parents"]
+        self.assertEqual("LATE", missed["reason"])
+        self.assertNotIn("cacheReads", missed)
+        self.assertEqual(100, success["sampleToArmNs"])
+        self.assertEqual(55, success["armToClaimNs"])
+        self.assertEqual(1, success["networkReads"])
+        self.assertEqual(1, success["cacheReads"])
+        self.assertEqual(0, verified_internal_hits(self.report))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            analyze([self.report])
+        self.assertIn("AVC parent transitions", out.getvalue())
+        self.assertIn("presentation unverified", out.getvalue())
+
+        def timeline(records, dropped=0):
+            return avc_parent_timeline(dict(switchTiming=dict(avcParents=records, dropped=dropped)))
+        self.assertIsNone(avc_parent_timeline({}))
+        self.assertIsNone(timeline([]))
+        self.assertEqual(dict(status="INCOMPLETE"), timeline(events, dropped=1))
+        self.assertEqual("INCOMPLETE", timeline(events[:-1])["status"])
+        refused = dict(claim, stage="REJECTED", reason="CLAIM_REFUSED")
+        self.assertEqual("CLAIM_REFUSED", timeline([retry, arm, refused])["parents"][0]["reason"])
+        pending = dict(retry, stage="REJECTED", reason="METADATA_PENDING")
+        adoption = [retry, pending, retry, arm, claim]
+        result = avc_parent_timeline(dict(switchTiming=dict(avcParents=adoption, reads=reads, dropped=0)))
+        self.assertEqual("OBSERVED", result["status"])
+        self.assertNotIn("cacheReads", result["parents"][0])
+        self.assertEqual(1, result["parents"][1]["cacheReads"])
+        self.assertEqual(dict(status="INVALID"), timeline([retry, pending] + adoption))
+        self.assertEqual(dict(status="INVALID"), timeline([retry, pending, dict(retry, parentEndUs=6000001)]))
+        for bad in (None, events * 5, [retry, claim], [retry, refused], [retry, arm, claim, claim],
+                    [sample, late, sample], [retry, arm, dict(claim, parentEndUs=7000000)],
+                    [retry, dict(arm, fromIntentNs=299)], [dict(sample, parentStartUs=True)],
+                    [dict(sample, fromIntentNs=-1)], [sample, dict(late, reason="OTHER")]):
+            self.assertEqual(dict(status="INVALID"), timeline(bad))
+
+        edit = dict(input=dict(source="TILE_HANDLER"), tapMonotonicNs=42, switchTiming=row["switchTiming"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"timeline.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                for name in ("first.log.txt", "second.log.txt"):
+                    archive.writestr(name, "SELECTION_RESULT " + json.dumps(edit))
+            counts, times = runtime_evidence(path)
+        prefix = "manual_TILE_HANDLER_avcParents_"
+        self.assertEqual(1, counts[prefix+"outcome_LATE"])
+        self.assertEqual(1, counts[prefix+"outcome_CLAIMED"])
+        self.assertEqual([455/1e6], times[prefix+"claimedFromIntent"])
+        self.assertNotIn("manual_TILE_HANDLER", times)
+
     def test_compressed_picker_gops_require_matching_candidates_and_give_no_ready_credit(self):
         from scripts.a401_switch_timing import avc_picker_gop, addition_readiness, verified_internal_hits
         candidate = dict(channelId=21, height=540, startUs=0, bytes=4096,

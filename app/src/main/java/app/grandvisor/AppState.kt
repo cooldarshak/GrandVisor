@@ -15519,7 +15519,8 @@ class AppState(
         }
         if (avcDeclined.isNotEmpty() && tiles.size in 2..MAX_AVC_FEEDS && matchesOrdinaryAvcArchive())
             prepareAvcProgramme()
-        else if (!requestDirectCastQuality(tile) && !requestComposedCastQuality() && composed && !castPlaybackHandedOff)
+        else if (!restartAvcForQuality(selected.filter { it.feed.sourceStream.profileLabel == label }) &&
+            !requestDirectCastQuality(tile) && !requestComposedCastQuality() && composed && !castPlaybackHandedOff)
             scheduleQualityRestart(tile.contentId)
         showChrome()
     }
@@ -15535,11 +15536,28 @@ class AppState(
         val contentId = changed.firstOrNull()?.contentId
         if (contentId != null && avcDeclined.isNotEmpty() && tiles.size in 2..MAX_AVC_FEEDS && matchesOrdinaryAvcArchive())
             prepareAvcProgramme()
-        else if (contentId != null && !requestComposedCastQuality() && !directAvcRoute() && playbackDecoderPreference == DecoderMode.SINGLE &&
+        else if (contentId != null && !restartAvcForQuality(changed) &&
+            !requestComposedCastQuality() && !directAvcRoute() && playbackDecoderPreference == DecoderMode.SINGLE &&
             tiles.size > 1 && tiles.all { it.contentId == contentId } && !castPlaybackHandedOff)
             scheduleQualityRestart(contentId)
         qualitySheetOpen = false
         showChrome()
+    }
+
+    private fun restartAvcForQuality(changed: List<Tile>): Boolean {
+        if (changed.isEmpty() || tiles.size < 2 || !directAvcRoute() ||
+            avcHandoff.phase != AvcHandoffEvidence.Phase.SINGLE_ACTIVE) return false
+        val rebuild = changed.any { tile ->
+            val label = tile.feed.sourceStream.profileLabel
+            val requested = qualityFor(tile)
+            if (requested == VideoQuality.AUTO) return@any !avcHandoff.supportsQualityOverlap()
+            val height = avcHandoff.available(label)?.filter { (w, h) -> w <= requested.maxWidth && h <= requested.maxHeight }
+                ?.maxOfOrNull { it.second } ?: return@any false
+            val inPlace = avcHandoff.supportsQualityOverlap() && height <= (avcHandoff.admittedHeight(label) ?: 0)
+            !inPlace && avcHandoff.rendition(label)?.second != height
+        }
+        if (rebuild) avcPlaybackEpoch++
+        return rebuild
     }
 
     fun chooseSpeed(value: Float) {

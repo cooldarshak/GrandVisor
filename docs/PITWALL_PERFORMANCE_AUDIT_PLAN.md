@@ -10,6 +10,7 @@
 - Classify AVC bootstrap and optional picker work as preparation. Promote only demand from the installed video route to programme priority. A picker press can continue the current metadata request. Candidate storage records dedicated byte evidence and does not certify a foreground hit.
 - Match an AVC expansion claim and its subsequent media reads to the exact selection epoch. Retire unclaimed work without restarting the incumbent decoder. Match Rust archive claims to their queued lane admission before crediting ownership. Check each sampled replay interval for stalls even if the clock catches up by the end of the measurement.
 - Use handler-clock receipts for compressed incoming AVC group alignment. Preserve decoder-time checks and separate actual motion. Keep the protected scene's GL queue alive until ingress retirement and destruction finish.
+- Distinguish the actual AVC parent, producer sample, admission, and queued claim in switching reports. Resource samples may include per-stage app-thread CPU. Use separate evidence for hardware and physical output.
 
 ## Combined Samsung test build, December 8
 

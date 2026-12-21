@@ -86,6 +86,46 @@ def verify_sample_clock(report, row, ownership):
     return dict(mediaOwnerId=owner, maxAbsIntervalDriftMs=worst_step, maxAbsCumulativeDriftMs=worst_total)
 
 
+AVC_CPU_STAGES = ("extract", "pack", "unpack", "i420", "render", "swap")
+
+
+def avc_app_cpu(samples, window):
+    """Cumulative app-thread counters published when each operation exits, including failures."""
+    if not any("avcAppCpu" in sample for sample in samples):
+        return None
+    # The verified sample clock binds every point to the same programme
+    # player and codec generation. Never splice counters across attempts.
+    check(window["frameSource"] == "AVC_MOVING_TEXTURE" and "mediaOwnerId" in window
+          and window["mediaOwnerId"] == window.get("avcProgrammeOwnerId"),
+          "AVC CPU counters require a verified AVC sample clock")
+    previous, first = {}, {}
+    available = True
+    for sample in samples:
+        receipt = sample.get("avcAppCpu")
+        check(isinstance(receipt, dict) and receipt.get("scope") == "APP_THREAD_CPU"
+              and type(receipt.get("available")) is bool, "Missing or invalid AVC CPU sample")
+        check(available or not receipt["available"], "AVC CPU clock availability reset")
+        available = receipt["available"]
+        for stage in AVC_CPU_STAGES:
+            counter = receipt.get(stage)
+            check(isinstance(counter, dict) and all(type(counter.get(k)) is int and 0 <= counter[k] < 2**63
+                  for k in ("cpuNs", "calls")), "Invalid AVC CPU counter for " + stage)
+            ns, calls = counter["cpuNs"], counter["calls"]
+            prior_ns, prior_calls = previous.get(stage, (0, 0))
+            check(ns >= prior_ns and calls >= prior_calls and (ns == prior_ns or calls > prior_calls),
+                  "AVC CPU counters reset or changed without a call for " + stage)
+            previous[stage] = ns, calls
+            first.setdefault(stage, (ns, calls))
+    # These intervals cannot be added to process CPU. Neither a render nor
+    # a swap measures GPU execution, decoder execution or wall-clock waits.
+    deltas = {}
+    for stage, (ns, calls) in previous.items():
+        start_ns, start_calls = first[stage]
+        deltas[stage] = dict(calls=calls-start_calls, cpuNs=ns-start_ns if available else None)
+    return dict(scope="APP_THREAD_CPU", available=available, deltas=deltas,
+                codecExecution="NOT_MEASURED", gpuExecution="NOT_MEASURED")
+
+
 def telemetry(row):
     samples = row["samples"]
     thermal = [s.get("thermalStatus") for s in samples]
@@ -363,6 +403,9 @@ def audit(report):
         if sampled:
             details.update(verify_sample_clock(report, row, ownership))
         details.update(ownership)
+        stages = avc_app_cpu(samples, details)
+        if stages is not None:
+            details["avcAppCpu"] = stages
         windows.append(details)
         dropped.append(details["dropped"])
         cpu.append(percent)

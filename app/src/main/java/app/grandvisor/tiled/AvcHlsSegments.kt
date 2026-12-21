@@ -8,6 +8,7 @@ import androidx.media3.common.util.UriUtil
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import app.grandvisor.A4SwitchTiming
+import app.grandvisor.A4SwitchTiming.AvcReject
 import app.grandvisor.OriginRecoveryPriority
 import app.grandvisor.cast.readJoinedAudio
 import java.util.concurrent.ArrayBlockingQueue
@@ -46,6 +47,7 @@ internal class AvcHlsSegments(
 
     class Choice(val camera: Int, val playlist: HlsMediaPlaylist, val size: Pair<Int, Int>? = null,
                  val change: AvcRenditions.Change? = null, val switchTrace: A4SwitchTiming? = null)
+    class Transition(val choices: List<Choice>, val parent: A4SwitchTiming.AvcParent?)
 
     /** Sole parent for which the producer has not sampled a camera edit yet.
      * This says nothing about cached bytes, admission or decoder readiness. */
@@ -109,6 +111,12 @@ internal class AvcHlsSegments(
             publish(next)
         }
 
+        // A new adoption proposal can change the lanes of the advertised
+        // successor. No worker may revise it until the next ordered begin.
+        @Synchronized internal fun withdrawSuccessor(startUs: Long) {
+            if (pending == null && expected == startUs) window = null
+        }
+
         @Synchronized internal fun retire() {
             retired = true
             pending = null
@@ -127,6 +135,7 @@ internal class AvcHlsSegments(
                         var usage: FiniteArchiveMetadataReuse.FragmentUsage? = null) {
         val bytes get() = body.bytes
         var trace: A4SwitchTiming? = null
+        var expansionRead = false
         var queueMs = 0L
         var waitMs = 0L
     }
@@ -134,7 +143,7 @@ internal class AvcHlsSegments(
     private val media = mutableListOf<Video>()
     private val sources = mutableListOf<MediaExtractor>()
     private class Prepared(val choices: List<Choice>, val bodies: List<Video>,
-                           val expansion: Expansion?)
+                           val expansion: Expansion?, val canResample: Boolean)
     private val executor = if (ahead) Executors.newSingleThreadExecutor() else null
     private val downloads = ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(2))
     private val next = executor?.let { pool ->
@@ -149,7 +158,8 @@ internal class AvcHlsSegments(
     private class Target(val choices: List<Choice>, val inputs: List<AvcArchiveSamples.Lane>)
     private class Incoming(val owner: AvcHlsSegments, val choices: List<Choice>,
                            val inputs: List<AvcArchiveSamples.Lane>, val measurements: List<Timing>)
-    private class Expansion(val choices: List<Choice>, val changes: List<AvcRenditions.Change>) {
+    private class Expansion(val choices: List<Choice>, val changes: List<AvcRenditions.Change>,
+                            val parent: A4SwitchTiming.AvcParent?) {
         // The boundary either takes a complete result or closes the slot.
         // A worker finishing late then retains cleanup responsibility.
         @Volatile var expired = false
@@ -182,6 +192,7 @@ internal class AvcHlsSegments(
             worker?.interrupt()
         }
         fun discard() {
+            parent?.reject(AvcReject.ABANDONED)
             val unused = synchronized(this) {
                 expire()
                 ready.also { ready = null }
@@ -194,6 +205,9 @@ internal class AvcHlsSegments(
     private val retiring = mutableListOf<Init>()
     private var compareGroups = false
     private var verifyPickerSamples = false
+    // Only the isolated second-chance owner uses resident data exclusively.
+    // Never start an origin request while the decoder opens its incumbent.
+    private var residentOnly = false
     private var postponed: (() -> Unit)? = null
     fun enableLookahead() {
         postponed?.invoke()
@@ -219,6 +233,7 @@ internal class AvcHlsSegments(
         val request = FiniteArchiveMetadataReuse.InitKey(uri.toString(), key.offset, key.length)
         val hit = cache?.initializationHit(request, networkScope = key.network, requireNetworkScope = true)
         val body = if (hit == null) {
+            check(!residentOnly)
             val priority = readPriority()
             fun open() = reader.read(uri, limit.toInt(), key.offset, key.length, trackClearMemory = true,
                 cacheMetadata = cache != null, speculative = optionalRead, recoveryPriority = priority,
@@ -319,6 +334,7 @@ internal class AvcHlsSegments(
         val bound = request?.takeIf { it.network == init.key.network && it.ticket == finiteReuse?.fragmentTicket() }
             ?.let { fragmentKey(choice, lane, init.key, init.identity) }
         if (prepared.usage != null && (bound == null || request?.key != bound)) {
+            check(!residentOnly)
             // The network or init can change between lookahead and adoption.
             // Drop stale private copies before reserving a fresh demand read.
             prepared.request = null
@@ -335,7 +351,8 @@ internal class AvcHlsSegments(
             val replacement = reader.read(uri, cap.toInt(), lane.segment.byteRangeOffset,
                 lane.segment.byteRangeLength, trackClearMemory = true, speculative = optionalRead,
                 recoveryPriority = priority, programmeSegmentGroup = priority == OriginRecoveryPriority.PROGRAMME,
-                switchRead = prepared.trace?.Read(A4SwitchTiming.Role.VIDEO, group = 0, lane = camera))
+                switchRead = prepared.trace?.Read(A4SwitchTiming.Role.VIDEO, lane = camera,
+                    avcParentStartUs = startUs, avcExpansion = prepared.expansionRead))
             held += replacement.bytes.size
             prepared.body = replacement
         } else if (request != null) {
@@ -431,7 +448,7 @@ internal class AvcHlsSegments(
     }
 
     private fun prepareNext(start: Long, stopUs: Long, firstCamera: Int, select: (Long) -> List<Choice>,
-                            transition: ((Long, List<Choice>) -> List<Choice>?)?) {
+                            transition: ((Long, Long, List<Choice>, AvcReject?, Boolean) -> Transition?)?) {
         val pending = next ?: return
         val windowBudget = byteBudget
         val allowance = windowBudget - maps.values.sumOf { it.bytes.bytes.size.toLong() }
@@ -451,7 +468,7 @@ internal class AvcHlsSegments(
                 unread(selected, forecast, start, stopUs)?.let { fence.fetching(turn, it) }
             }
             val bodies = try {
-                fetch(selected, forecast.lanes, allowance, known = known)
+                fetch(selected, forecast.lanes, allowance, start, known = known)
             } finally {
                 // An edit may still reach this parent while the incumbent
                 // reads. Withdraw it before invoking the actual transition.
@@ -460,10 +477,17 @@ internal class AvcHlsSegments(
             try {
                 // Keep a first-lane removal separate from an optional
                 // replacement or quality edit at the same boundary.
-                val expansion = if (!allowOptional || preparing.get() || selected.first().camera != firstCamera) null else {
+                val blocked = when {
+                    !allowOptional -> AvcReject.NO_OVERLAP_BUDGET
+                    preparing.get() -> AvcReject.WORKER_BUSY
+                    selected.first().camera != firstCamera -> AvcReject.PROGRAMME_CHANGED
+                    else -> null
+                }
+                val sampled = transition?.invoke(start, forecast.endUs, selected, blocked, false)
+                val expansion = if (blocked != null) null else {
                     // Camera edits own this boundary first. Never borrow their
                     // overlap allowance for a simultaneous quality transition.
-                    val proposal = transition?.invoke(start, selected)?.toList()
+                    val proposal = sampled?.choices?.toList()
                     val changes = if (proposal == null && qualityOverlap)
                         selected.mapNotNull { it.change } else emptyList()
                     if (proposal == null && !qualityOverlap && selected.any { it.change != null })
@@ -474,7 +498,7 @@ internal class AvcHlsSegments(
                             if (retained) bodies[i].bytes.size.toLong() else 0L
                         }
                         prepareExpansion(selected, proposal ?: selected, start, forecast.endUs,
-                            windowBudget - retainedBytes, changes)
+                            windowBudget - retainedBytes, changes, sampled?.parent)
                     }
                 }
                 if (fence != null && turn != null) {
@@ -486,7 +510,8 @@ internal class AvcHlsSegments(
                     else null
                     fence.advance(turn, end, successor)
                 }
-                Prepared(selected, bodies, expansion)
+                Prepared(selected, bodies, expansion, canResample = blocked == null &&
+                    sampled == null && expansion == null && selected.none { it.change != null })
             } catch (failure: Throwable) {
                 bodies.forEach(::wipe)
                 throw failure
@@ -498,10 +523,14 @@ internal class AvcHlsSegments(
     // can finish late, but cannot block the next regular lookahead or publish
     // into a later interval. Only incoming lanes use the optional window.
     private fun prepareExpansion(base: List<Choice>, requested: List<Choice>, start: Long,
-                                 end: Long, allowance: Long, changes: List<AvcRenditions.Change>): Expansion? {
-        val pool = optional ?: return null
-        if (allowance <= 0L || !preparing.compareAndSet(false, true)) return null
-        val attempt = Expansion(requested, changes)
+                                 end: Long, allowance: Long, changes: List<AvcRenditions.Change>,
+                                 parent: A4SwitchTiming.AvcParent?, cacheOnly: Boolean = false): Expansion? {
+        val pool = optional
+        if (pool == null || allowance <= 0L || !preparing.compareAndSet(false, true)) {
+            parent?.reject(if (allowance <= 0L) AvcReject.NO_OVERLAP_BUDGET else AvcReject.NOT_SCHEDULED)
+            return null
+        }
+        val attempt = Expansion(requested, changes, parent)
         val work = Runnable {
             if (!attempt.begin()) {
                 preparing.set(false)
@@ -512,6 +541,7 @@ internal class AvcHlsSegments(
                 timing = { id, period, count -> measurements += Timing(id, period, count) },
                 finiteReuse = finiteReuse, networkScope = networkScope, fragmentBudget = fragmentBudget, optionalRead = true,
                 active = { active() && !closed && !attempt.expired && changes.all { it.current() } })
+            extra.residentOnly = cacheOnly
             var transferred = false
             try {
                 val incumbent = base.associateBy { it.camera }
@@ -537,7 +567,7 @@ internal class AvcHlsSegments(
                 require(choices.all { it.playlist.startTimeUs == base.first().playlist.startTimeUs } &&
                     added.all { it.size != null })
                 val lanes = indices.map { window.lanes[it] }
-                val bodies = extra.fetch(added, lanes, allowance)
+                val bodies = extra.fetch(added, lanes, allowance, start)
                 extra.adopt(bodies)
                 extra.compareGroups = true
                 val inputs = extra.openBatch(added, lanes, start, end, bodies)
@@ -556,6 +586,7 @@ internal class AvcHlsSegments(
             pool.execute(work)
         } catch (rejected: java.util.concurrent.RejectedExecutionException) {
             preparing.set(false)
+            parent?.reject(AvcReject.NOT_SCHEDULED)
             if (!closed) throw rejected
             return null
         }
@@ -647,6 +678,7 @@ internal class AvcHlsSegments(
         var transferred = false
         try {
             val ready = attempt.takeReady() ?: run {
+                attempt.parent?.reject(AvcReject.LATE)
                 if (attempt.changes.isNotEmpty()) qualityOutcome(start, "LATE", attempt.choices)
                 return null
             }
@@ -671,7 +703,12 @@ internal class AvcHlsSegments(
             ready.measurements.forEach { observe(it.id, it.cadence, it.count) }
             check(active() && !closed)
             if (attempt.changes.isEmpty()) {
-                if (accepted?.invoke(start, ready.choices) != true) return null
+                attempt.parent?.arm()
+                if (accepted?.invoke(start, ready.choices) != true) {
+                    attempt.parent?.reject(AvcReject.CLAIM_REFUSED)
+                    return null
+                }
+                attempt.parent?.claim()
             } else {
                 if (!attempt.changes.all { it.current() }) {
                     qualityOutcome(start, "STALE", attempt.choices)
@@ -700,6 +737,8 @@ internal class AvcHlsSegments(
             extra.held = 0
             return Target(ready.choices, target)
         } catch (failure: Exception) {
+            if (!transferred) attempt.parent?.reject(
+                if (incoming == null) AvcReject.PREPARATION_FAILED else AvcReject.VALIDATION_FAILED)
             if (!active() || closed || transferred) throw failure
             if (attempt.changes.isEmpty()) rejected?.invoke(start, attempt.choices)
             else if (attempt.changes.all { it.current() }) {
@@ -853,7 +892,7 @@ internal class AvcHlsSegments(
 
     // Reserve the maximum possible response for each concurrent lane. A narrow
     // budget falls back to serial reads and recovers unused space after each wave.
-    private fun fetch(choices: List<Choice>, lanes: List<AvcArchiveWindow.Lane>, allowance: Long,
+    private fun fetch(choices: List<Choice>, lanes: List<AvcArchiveWindow.Lane>, allowance: Long, parentStartUs: Long,
                       tracedCameras: List<Int>? = null, known: Map<Int, Init>? = null): List<Video> {
         val completed = arrayOfNulls<Video>(lanes.size)
         val budget = cacheBudget()
@@ -886,13 +925,15 @@ internal class AvcHlsSegments(
                     plans.add(index++ to reserved.toInt())
                     free -= reserved
                 }
-                val batch = ArchiveFetchBatch<Unit>(downloads, plans.size)
+                // The cache-only owner already runs on the optional worker.
+                // Avoid creating download threads to copy local bytes.
+                val batch = if (residentOnly) null else ArchiveFetchBatch<Unit>(downloads, plans.size)
                 try {
                     for ((slot, plan) in plans.withIndex()) {
                         val (i, cap) = plan
                         val trace = if (optionalRead) choices[i].switchTrace else switchTiming?.takeIf { tracedCameras != null }
                         val queued = if (trace != null) System.nanoTime() else 0L
-                        batch.submit(slot) {
+                        val read: () -> Unit = {
                             check(active() && !closed)
                             val started = if (trace != null) System.nanoTime() else 0L
                             val lane = lanes[i]
@@ -906,22 +947,28 @@ internal class AvcHlsSegments(
                             val hit = request?.let { cached(it, budget, cap, uri) }
                             if (hit != null && trace != null) {
                                 hit.trace = trace
+                                hit.expansionRead = optionalRead
                                 hit.queueMs = (started - queued) / 1_000_000L
                                 hit.waitMs = (System.nanoTime() - started) / 1_000_000L
                             }
                             completed[i] = hit ?: run {
+                                check(!residentOnly)
                                 val priority = readPriority()
                                 Video(reader.read(uri, cap, segment.byteRangeOffset, segment.byteRangeLength,
                                     trackClearMemory = true, speculative = optionalRead, cacheMetadata = request != null,
                                     recoveryPriority = priority, programmeSegmentGroup = priority == OriginRecoveryPriority.PROGRAMME,
-                                    switchRead = trace?.Read(A4SwitchTiming.Role.VIDEO, group = 0, lane = choices[i].camera)), request)
+                                    switchRead = trace?.Read(A4SwitchTiming.Role.VIDEO, lane = choices[i].camera,
+                                        queueMs = (started - queued) / 1_000_000L, avcParentStartUs = parentStartUs,
+                                        avcExpansion = optionalRead)), request)
                             }
                         }
+                        if (batch == null) read() else batch.submit(slot, read)
                     }
                     // Completion order lets either lane cancel its sibling.
                     // The reader retains its existing transport deadlines.
-                    batch.awaitAll { Long.MAX_VALUE }
+                    batch?.awaitAll { Long.MAX_VALUE }
                 } catch (error: Throwable) {
+                    if (batch == null) throw error
                     val cause = if (error is ExecutionException) error.cause ?: error else error
                     val retirement = ArchiveRetirementSteps(cause)
                     retirement.run { batch.cancel() }
@@ -953,9 +1000,10 @@ internal class AvcHlsSegments(
      * video lane requires a separately authorized ordered shrink, without
      * changing the programme clock or its origin. The decoder worker must
      * confirm the proposal is still current in onTransitionAccepted.
-     * A missed deadline keeps the incumbent. */
+     * The last transition argument indicates a single cache-only resample
+     * at adoption. A missed deadline keeps the incumbent. */
     fun groups(positionUs: Long, stopUs: Long,
-               transition: ((Long, List<Choice>) -> List<Choice>?)? = null,
+               transition: ((Long, Long, List<Choice>, AvcReject?, Boolean) -> Transition?)? = null,
                onTransitionRejected: ((Long, List<Choice>) -> Unit)? = null,
                onTransitionAccepted: ((Long, List<Choice>) -> Boolean)? = null,
                allowProgrammeDrop: ((List<Int>, List<Int>) -> Boolean)? = null,
@@ -998,8 +1046,24 @@ internal class AvcHlsSegments(
                     for (id in previous) if (id !in cameras) maps.remove(id)?.let { retire(it.bytes) }
                 }
                 ids = cameras
-                val bodies = prepared?.bodies ?: fetch(selected, window.lanes, byteBudget - held,
+                val bodies = prepared?.bodies ?: fetch(selected, window.lanes, byteBudget - held, window.startUs,
                     cameras.takeUnless { initialWindowOpened }).also(::adopt)
+                // A camera request can become ready after lookahead sampled
+                // this parent. Allow one cache-only attempt before opening
+                // the incumbent, with exactly the same no-wait deadline.
+                val resample = if (prepared?.canResample == true && previous == cameras &&
+                    timing != null && finiteReuse != null && qualityOverlap && !preparing.get())
+                    transition?.invoke(window.startUs, window.endUs, selected, null, true)
+                else null
+                if (resample != null) {
+                    pickerFence?.withdrawSuccessor(window.endUs)
+                    val proposal = resample.choices.toList()
+                    val retained = selected.indices.sumOf { i ->
+                        if (selected[i] in proposal) bodies[i].bytes.size.toLong() else 0L
+                    }
+                    expansion = prepareExpansion(selected, proposal, window.startUs, window.endUs,
+                        byteBudget - retained, emptyList(), resample.parent, cacheOnly = true)
+                }
                 val preflight = (!initialWindowOpened || droppingFirst) && timing != null
                 compareGroups = expansion != null || preflight
                 var inputs = openBatch(selected, window.lanes, window.startUs, window.endUs, bodies)
@@ -1010,7 +1074,10 @@ internal class AvcHlsSegments(
                 val attempt = expansion
                 if (attempt != null) {
                     expansion = null
-                    val target = acceptExpansion(attempt, cursor, inputs, onTransitionAccepted, onTransitionRejected)
+                    // A local miss must leave the request eligible for the
+                    // next ordinary parent, including its normal demand read.
+                    val target = acceptExpansion(attempt, cursor, inputs, onTransitionAccepted,
+                        if (resample == null) onTransitionRejected else null)
                     if (target != null) {
                         selected = target.choices
                         ids = selected.map { it.camera }
@@ -1033,7 +1100,8 @@ internal class AvcHlsSegments(
                     val request = video.request ?: continue
                     if (video.usage != null && request.network == networkScope() &&
                         request.ticket == finiteReuse?.fragmentTicket() && active() && !closed)
-                        trace.reused(0, input.camera, video.queueMs, video.waitMs, video.bytes.size, joined = false)
+                        trace.reused(null, input.camera, video.queueMs, video.waitMs, video.bytes.size,
+                            joined = false, avcParentStartUs = window.startUs, avcExpansion = video.expansionRead)
                 }
                 initialWindowOpened = true
                 if (window.endUs < stopUs) {

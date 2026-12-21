@@ -53,6 +53,7 @@ internal object PlanRProductionBenchmark {
     private var deviceWindowsOnly=false
     private var overlaySuite:PlanVOverlayConfig?=null
     private var resourceSuite:A4ResourceRun?=null
+    internal val collectAvcCpu get() = running && resourceSuite != null
     private var a401Suite=false
     internal val runningPickerReplay get() = a401Suite && running
     var lastA401 by mutableStateOf<String?>(null)
@@ -2952,6 +2953,17 @@ internal object PlanRProductionBenchmark {
                             counters==null || dropped==null -> JSONObject.NULL
                             else -> counters.droppedBufferCount-dropped
                         })
+                    if (avc != null) app.avcHandoff.resourceCpuSample()?.let { measured ->
+                        fun stage(ns: Long, calls: Long) = JSONObject().put("cpuNs", ns).put("calls", calls)
+                        sample.put("avcAppCpu", JSONObject().put("scope", "APP_THREAD_CPU")
+                            .put("available", measured.available)
+                            .put("extract", stage(measured.extractNs, measured.extractCalls))
+                            .put("pack", stage(measured.packNs, measured.packCalls))
+                            .put("unpack", stage(measured.unpackNs, measured.unpackCalls))
+                            .put("i420", stage(measured.i420Ns, measured.i420Calls))
+                            .put("render", stage(measured.renderNs, measured.renderCalls))
+                            .put("swap", stage(measured.swapNs, measured.swapCalls)))
+                    }
                     samples.put(observed?.annotate(sample) ?: sample)
                     priorTime=last.elapsed
                     priorPosition=position

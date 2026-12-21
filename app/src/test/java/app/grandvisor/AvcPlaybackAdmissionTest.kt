@@ -50,6 +50,23 @@ class AvcPlaybackAdmissionTest {
         AvcPlaybackAdmission.reserveExpansion(base, mixed.size, 25, 20_000, 2_000_000,
             rates, 1920, 1080, 1.5f, memory, supports)
 
+    @Test fun lowRamCanAdmitMeasuredBaseWithoutOptionalOverlap() {
+        val threshold = 64L * 1024 * 1024
+        val device = Headroom(true, false, threshold + 8L * base.total, threshold, 4L * base.heap)
+        assertTrue(AvcPlaybackAdmission.canInspectInput(base.input, device))
+        assertTrue(AvcPlaybackAdmission.fits(base, device))
+        assertFalse(AvcPlaybackAdmission.fits(base, device.copy(available = device.available - 1)))
+        assertFalse(AvcPlaybackAdmission.fits(base, device.copy(jvmHeadroom = device.jvmHeadroom - 1)))
+        assertFalse(AvcPlaybackAdmission.canInspectInput(base.input, device.copy(lowMemory = true)))
+        assertEquals(AvcPlaybackAdmission.ExpansionBudget(base, mixed.size, 0),
+            expand(device) { error("Low-RAM admission must not reserve a decoder overlap") })
+        val replacement = base.copy(heap = base.heap + base.input, total = base.total + base.input)
+        val enoughForReplacement = device.copy(available = threshold + 8L * replacement.total,
+            jvmHeadroom = 4L * replacement.heap)
+        assertEquals(AvcPlaybackAdmission.ExpansionBudget(replacement, mixed.size, 0, canReplace = true),
+            expand(enoughForReplacement) { error("Low-RAM admission must not reserve extra camera slots") })
+    }
+
     @Test fun expansionUsesFullGeometryAndAnOverlappingInputWindow() {
         val reserve = expand { true }
         assertEquals(8, reserve.maxCameras)

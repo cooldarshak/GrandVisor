@@ -86,7 +86,10 @@ run_required_instrumentation() {
   local output="$3"
   local -a extra=()
   local runner=app.grandvisor.tiled.MinifiedNativeProofRunner
-  if [[ "$class_name" == app.grandvisor.tiled.AvcTemporalDecoderAndroidTest ]]; then
+  local named_gate=false
+  if [[ "$class_name" == app.grandvisor.tiled.AvcTemporalDecoderAndroidTest ||
+        "$class_name" == app.grandvisor.CampaignButtonsAndroidTest ]]; then
+    named_gate=true
     extra+=(-r)
   fi
   if [[ $# -ge 4 ]]; then extra+=(-e overlayScope "$4"); fi
@@ -121,7 +124,7 @@ run_required_instrumentation() {
       # tr child per case behind when the container init did not reap exits.
       if [[ "$(tr -d '\r' < "$output" | grep -Fxc "$expected_footer" || true)" == 1 ]] &&
          ! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|Process crashed' "$output"; then
-        if [[ "$class_name" == app.grandvisor.tiled.AvcTemporalDecoderAndroidTest ]]; then
+        if [[ "$named_gate" == true ]]; then
           python3 - "$class_name" "$output" <<'PY' || return 1
 from pathlib import Path
 import re
@@ -131,10 +134,15 @@ from scripts.plan_v_phone_instrumentation import verify
 name, output = sys.argv[1:]
 source = Path("app/src/androidTest/java", *name.split(".")).with_suffix(".kt")
 methods = re.findall(r"^\s*@Test\s+fun\s+(\w+)\(", source.read_text(), re.M)
-required = {"moves1080pBetweenCamerasInMixedWideHeaderGroupsOnOneDecoder",
-            "cancelledPresentationJoinsCodecProducerBeforeExtractorTeardown"}
+required = {
+    "app.grandvisor.tiled.AvcTemporalDecoderAndroidTest": {
+        "moves1080pBetweenCamerasInMixedWideHeaderGroupsOnOneDecoder",
+        "cancelledPresentationJoinsCodecProducerBeforeExtractorTeardown",
+    },
+    "app.grandvisor.CampaignButtonsAndroidTest": {"fiveStartsAndTwoResumesExplainRefusalsWithoutPlayback"},
+}[name]
 if not required.issubset(methods):
-    raise ValueError("Missing AVC mixed-resolution or producer teardown case")
+    raise ValueError("Missing required instrumentation case in " + name)
 verify(Path(output).read_text(), [name + "#" + method for method in methods])
 PY
         fi
@@ -402,6 +410,7 @@ if [[ "$mode" == a4 ]]; then
     if [[ "$count" == 1 ]]; then expected="OK (1 test)"; fi
     run_required_instrumentation "app.grandvisor.$name" "$expected" "$RUNNER_TEMP/$name.txt" || failed_gates+=("$name")
   done
+  run_extra_integration_gate app.grandvisor.CampaignButtonsAndroidTest 'OK (1 test)'
   run_extra_integration_gate app.grandvisor.tiled.AvcTemporalDecoderAndroidTest 'OK (12 tests)'
   run_extra_integration_gate app.grandvisor.tiled.ArchiveSegmentDeliveryAndroidTest 'OK (2 tests)'
   run_extra_integration_gate app.grandvisor.tiled.HevcComposedPlaybackInstrumentationTest 'OK (1 test)'

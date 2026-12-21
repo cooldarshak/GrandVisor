@@ -122,6 +122,7 @@ internal object AvcSceneSink {
              primed: AvcSequenceDecoder.PrimedInput? = null,
              allowProgrammeDrop: ((List<Int>, List<Int>) -> Boolean)? = null,
              onCodecGeneration: (Long) -> Unit = {},
+             cpu: AvcCpuCounters? = null,
              submitted: (Long) -> Unit) {
         require(cameras.size in 2..8 && cameras.distinct().size == cameras.size)
         require(maxCameras in cameras.size..8)
@@ -172,7 +173,7 @@ internal object AvcSceneSink {
                             var rowIds = ids
                             val projected = AvcVisibleRow(maxCameras)
                             AvcSequenceDecoder.play(checked, maxWidth, maxHeight, budget, active, clock,
-                                decoderName, late, owners, codecRate, maxCameras, primed, onCodecGeneration) present@{ time, row ->
+                                decoderName, late, owners, codecRate, maxCameras, primed, onCodecGeneration, cpu) present@{ time, row ->
                                 check(surface.isValid && active())
                                 val view = if (rowProjection != null) {
                                     // Queued rows can straddle a lane change. Never substitute the
@@ -187,8 +188,9 @@ internal object AvcSceneSink {
                                 // Already queued rows may still contain retired cameras.
                                 // Map by authorized channel identity, never compacted row index.
                                 projected.present(row, visible) { drawn ->
-                                    renderer.draw(model, drawn)
-                                    check(clock.valid && active() && surface.isValid && EGL14.eglSwapBuffers(display, window))
+                                    cpu.measureCpu(AvcCpuCounters.RENDER) { renderer.draw(model, drawn) }
+                                    check(clock.valid && active() && surface.isValid)
+                                    check(cpu.measureCpu(AvcCpuCounters.SWAP) { EGL14.eglSwapBuffers(display, window) })
                                     swapped?.invoke(model, time, System.nanoTime())
                                     submitted(time)
                                     if ((onSizeChange != null || onProjectedSize != null) &&

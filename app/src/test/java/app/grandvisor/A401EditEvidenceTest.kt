@@ -7,6 +7,41 @@ import org.junit.Test
 
 class A401EditEvidenceTest {
 
+    @Test fun avcParentTimesAreRelativeToIntentAndNeverUseAtlasGroupNumbers() {
+        var now = 9_000_000_000L
+        val timing = A4SwitchTiming(now) { now }
+        now += 101L
+        timing.AvcParent(2_000_000L, 4_000_000L).reject(A4SwitchTiming.AvcReject.METADATA_PENDING)
+        now += 200L
+        val second = timing.AvcParent(4_000_000L, 6_000_000L)
+        timing.Read(A4SwitchTiming.Role.VIDEO, lane = 21, avcParentStartUs = 4_000_000L, avcExpansion = true).finish(300)
+        timing.reused(null, 22, 1, 2, 400, false, avcParentStartUs = 4_000_000L, avcExpansion = true)
+        now += 500L
+        second.arm()
+        val before = timing.snapshot()
+        now += 1L
+        second.claim()
+        val after = timing.snapshot()
+        assertEquals(4, before.getJSONArray("avcParents").length())
+        val stages = after.getJSONArray("avcParents")
+        assertEquals(listOf("SAMPLED", "REJECTED", "SAMPLED", "ARMED", "CLAIMED"),
+            (0 until stages.length()).map { stages.getJSONObject(it).getString("stage") })
+        assertEquals("METADATA_PENDING", stages.getJSONObject(1).getString("reason"))
+        assertEquals(801L, stages.getJSONObject(3).getLong("fromIntentNs"))
+        assertEquals(802L, stages.getJSONObject(4).getLong("fromIntentNs"))
+        assertEquals(6_000_000L, stages.getJSONObject(4).getLong("parentEndUs"))
+        for (i in 0..1) {
+            val read = after.getJSONArray("reads").getJSONObject(i)
+            assertEquals(4_000_000L, read.getLong("avcParentStartUs"))
+            assertTrue(read.getBoolean("avcExpansion"))
+            assertFalse(read.has("group"))
+        }
+        assertEquals(0, after.getJSONArray("arms").length())
+        repeat(10) { timing.AvcParent(0, 1).reject(A4SwitchTiming.AvcReject.LATE) }
+        assertEquals(24, timing.snapshot().getJSONArray("avcParents").length())
+        assertEquals(1, timing.snapshot().getInt("dropped"))
+    }
+
     @Test fun build39CanCompareTheOuterArmsWithoutRelaxingReserveOrEpochChecks() {
         val rows=JSONArray()
         listOf(49723,24766,30544,51663).forEachIndexed { index,reserve ->

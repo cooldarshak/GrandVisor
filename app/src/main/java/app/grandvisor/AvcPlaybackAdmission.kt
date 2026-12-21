@@ -61,10 +61,17 @@ internal object AvcPlaybackAdmission {
         return Cost(width, height, fps.toInt(), pictures, input, heap, total, codecRate)
     }
 
-    fun fits(cost: Cost, memory: NativeStitchingDeviceBudget.Headroom): Boolean =
-        !memory.lowRam && !memory.lowMemory && memory.threshold >= 0 &&
-            memory.available > memory.threshold && cost.heap <= memory.jvmHeadroom / 2 &&
-            cost.total <= (memory.available - memory.threshold) / 2
+    fun canInspectInput(bytes: Long, memory: NativeStitchingDeviceBudget.Headroom): Boolean =
+        bytes > 0L && !memory.lowMemory && bytes <= memory.jvmHeadroom / 4 &&
+            (!memory.lowRam || bytes <= NativeStitchingDeviceBudget.fragmentHeadroom(memory))
+
+    fun fits(cost: Cost, memory: NativeStitchingDeviceBudget.Headroom): Boolean {
+        if (memory.lowMemory || memory.threshold < 0 || memory.available <= memory.threshold) return false
+        val osBudget = if (memory.lowRam) NativeStitchingDeviceBudget.fragmentHeadroom(memory)
+            else (memory.available - memory.threshold) / 2
+        val jvmBudget = memory.jvmHeadroom / if (memory.lowRam) 4 else 2
+        return cost.heap <= jvmBudget && cost.total <= osBudget
+    }
 
     data class ExpansionBudget(val cost: Cost, val maxCameras: Int, val additionalRate: Int,
                                val canReplace: Boolean = false)
@@ -103,6 +110,11 @@ internal object AvcPlaybackAdmission {
         if (cameraCount !in 2..8 || existingRates.size != cameraCount || existingRates.any { it <= 0 } ||
             durationUs <= 0 || outputWidth <= 0 || outputHeight <= 0 || !speed.isFinite() || speed <= 0 ||
             maxGroup !in 2..100 || cadenceUs !in listOf(20_000L, 40_000L)) return unchanged
+        if (memory.lowRam) {
+            val replacement = base.withOverlap()
+            return if (fits(replacement, memory)) ExpansionBudget(replacement, cameraCount, 0, canReplace = true)
+                else unchanged
+        }
         val rate = existingRates.max()
         // New lanes can use the entire decoder envelope. Existing lanes
         // remain subject to the original per-camera dimensions and bitrates.

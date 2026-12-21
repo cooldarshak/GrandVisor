@@ -10,11 +10,33 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     private val reads = ArrayList<JSONObject>()
     private val groups = ArrayList<JSONObject>()
     private val arms = ArrayList<JSONObject>()
+    private val avcParents = ArrayList<JSONObject>()
     private var dropped = 0
     private val estimates = ArrayList<JSONObject>()
     private val missed = ArrayList<JSONObject>()
     private val moved = ArrayList<JSONObject>()
     private val boundaries = ArrayList<JSONObject>()
+
+    enum class AvcReject {
+        NO_OVERLAP_BUDGET, WORKER_BUSY, PROGRAMME_CHANGED, METADATA_PENDING, STALE_SELECTION,
+        INCUMBENT_CHANGED, NOT_SCHEDULED, LATE, PREPARATION_FAILED, VALIDATION_FAILED,
+        CLAIM_REFUSED, ABANDONED
+    }
+
+    // AVC cuts are at the programme-relative start of the sampled parent.
+    // Arming means the combined inputs passed validation, before the owner
+    // fence claims them. Neither event implies a submission or presentation.
+    inner class AvcParent(private val startUs: Long, private val endUs: Long) {
+        private fun record(stage: String, reason: AvcReject? = null) {
+            add(avcParents, 24, JSONObject().put("stage", stage).put("reason", reason?.name)
+                .put("parentStartUs", startUs).put("parentEndUs", endUs)
+                .put("fromIntentNs", now() - startNs))
+        }
+        init { record("SAMPLED") }
+        fun arm() = record("ARMED")
+        fun claim() = record("CLAIMED")
+        fun reject(reason: AvcReject) = record("REJECTED", reason)
+    }
 
     fun boundary(stage:String,positionUs:Long,readUs:Long,
                  evidence:app.grandvisor.tiled.ArchiveCameraChange.BoundaryEvidence,
@@ -122,7 +144,8 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     private fun elapsedMs() = (now() - startNs).coerceAtLeast(0L) / 1_000_000.0
 
     inner class Read(private val role: Role, private val group: Int? = null, private val lane: Int? = null,
-                     private val queueMs: Long? = null) {
+                     private val queueMs: Long? = null, private val avcParentStartUs: Long? = null,
+                     private val avcExpansion: Boolean? = null) {
         private val begin = elapsedMs()
         private var received = 0L
         fun received(count:Int) { if (count > 0) received += count }
@@ -130,6 +153,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
                    opened: Long = -1, firstBody: Long = -1, closeStarted: Long = -1, headerWaitNs: Long? = null) {
             val end = elapsedMs()
             val item = JSONObject().put("role", role.name).put("group",group).put("lane",lane)
+                .put("avcParentStartUs", avcParentStartUs).put("avcExpansion", avcExpansion)
                 .put("workerQueueMs",queueMs).put("beginMs",begin).put("endMs",end)
                 .put("completed",bytes != null).put("bytes",bytes ?: JSONObject.NULL)
                 .put("discardedBodyBytes",if (bytes == null) received else 0L)
@@ -163,8 +187,10 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
             .put("endMs",elapsedMs()).put("completed",true))
     }
 
-    fun reused(group: Int, lane: Int, queued: Long, waitMs: Long, bytes: Int, joined: Boolean) {
+    fun reused(group: Int?, lane: Int, queued: Long, waitMs: Long, bytes: Int, joined: Boolean,
+               avcParentStartUs: Long? = null, avcExpansion: Boolean? = null) {
         add(reads,64,JSONObject().put("role","VIDEO").put("group",group).put("lane",lane)
+            .put("avcParentStartUs", avcParentStartUs).put("avcExpansion", avcExpansion)
             .put("source",if (joined) "JOINED" else "CACHE").put("workerQueueMs",queued)
             .put("waitMs",waitMs).put("endMs",elapsedMs()).put("bytes",bytes).put("completed",true))
     }
@@ -234,6 +260,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         .put("avcPickerStoredBeforeApply",avcPickerSnapshot)
         .put("avcPickerCandidatesBeforeApply",avcPickerSnapshots)
         .put("avcPickerGopBeforeApply",avcPickerGop)
+        .put("avcParents", JSONArray(avcParents))
         .put("reads",JSONArray(reads)).put("groups",JSONArray(groups)).put("arms",JSONArray(arms))
         .put("dropped",dropped)
 }

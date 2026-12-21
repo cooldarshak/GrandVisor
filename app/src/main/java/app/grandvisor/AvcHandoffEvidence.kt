@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+import app.grandvisor.tiled.AvcCpuCounters
 import app.grandvisor.tiled.AvcHlsSegments
 import app.grandvisor.tiled.F1HlsFeedCapture
 
@@ -57,6 +58,7 @@ internal class AvcHandoffEvidence {
 
     fun available(label: String) = offered[label]
     fun admittedHeight(label: String): Int? = admitted[label].takeIf { phase == Phase.SINGLE_ACTIVE }
+    fun supportsQualityOverlap() = phase == Phase.SINGLE_ACTIVE && replacementReserved
 
     fun rendition(label: String): Pair<Int,Int>? =
         if (phase == Phase.HANDOFF || phase == Phase.SINGLE_ACTIVE) submitted[label] else null
@@ -74,6 +76,14 @@ internal class AvcHandoffEvidence {
     }
 
     data class Window(val updates: Long, val dropped: Long, val gaps: Long, val feeds: Int)
+    private var cpuCounters: AvcCpuCounters? = null
+
+    fun bindCpuCounters(owner: Any, counters: AvcCpuCounters?) {
+        if (token === owner && phase == Phase.SINGLE_ACTIVE) cpuCounters = counters
+    }
+
+    fun resourceCpuSample(): AvcCpuCounters.Snapshot? =
+        cpuCounters?.takeIf { phase == Phase.SINGLE_ACTIVE }?.snapshot()
 
     fun resourceWindow(): Window? {
         if (phase != Phase.SINGLE_ACTIVE || movingUpdates < 2) return null
@@ -381,6 +391,7 @@ internal class AvcHandoffEvidence {
             surfaceRoot = null
             surfaceCadenceUs = 0L
             pickerSource = null
+            cpuCounters = null
             expansionCapacity = 0
             replacementReserved = false
             projected = false
