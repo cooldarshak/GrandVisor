@@ -6,6 +6,7 @@
 - Keep projected AVC pictures on their encoded texture indices until the encoded row changes. A hidden 540p slot cannot temporarily allocate a second 1080p texture for a visible camera. Validate mixed-resolution cycling and GPU memory on devices.
 - Name the focused driver and expose the action that the local or receiver route actually performs. Wait for a usable viewport before drawing the edge map during resize.
 - Cast records picture framing per encoder format. A valid four-byte AVCC length can look like a three-byte Annex B start code and NAL header. Hold one initial ambiguous picture within a 64 KiB limit and resolve it against the next unambiguous picture. Preserve output order and keep unresolved bytes out of the receiver queue.
+- Android may apply a container edit list and expose a shifted fragment origin. Normalize it only after an independent extractor matches every coded relative timestamp, sample size, sync flag and the end of the fragment. Reuse the existing fast paths for coded and zero-based origins.
 - Both Android emulator profiles verify the stamped image for each AVC swap. Use the Android guest decoder when available and the platform-selected decoder otherwise. The test verifies fixture images and lifecycle. Actual replay compatibility, visible switch deadlines and hardware resource acceptance require matching device runs.
 
 ### AVC preparation, retirement and signed artifact checks

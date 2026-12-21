@@ -104,6 +104,7 @@ jobs:
               "rejectsUnsupportedGroupsAndPresentationTimes",
               "rejectsInconsistentOrInexactCadence",
               "timingTablePreservesExactOffsetsSizesAndMissingFields",
+              "shiftedExtractorOriginRequiresEverySampleIncludingReorderedTimesAndFinalEos",
               "timingReceiptKeepsRelativeGroupsAndRejectsMalformedWireRecords",
               "finalAlignedGroupUsesOriginalClockAcrossDifferentWireSizes",
               "laterCutRequiresFreshClockAndRoomForTheNextProgrammeFetch",

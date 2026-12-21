@@ -500,14 +500,28 @@ internal class AvcHlsSegments(
         check(source.trackCount == 1 && source.drmInitData == null &&
             source.getTrackFormat(0).getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC)
         source.selectTrack(0)
-        // Android may apply an edit list. Only accept the verified coded
-        // presentation origin or a zero-based segment, never a guessed offset.
+        // Some Android extractors apply an edit list. A non-standard
+        // origin needs independent proof of the entire translated track
+        // before the first sample can be placed on the manifest clock.
         val origin = source.sampleTime
-        check(origin == pts || origin == 0L)
+        val parsed = report.fragments.single()
+        val shifted = origin != pts && origin != 0L
+        val fragment = if (shifted || timing != null && (verifyPickerSamples ||
+                parsed.sampleTimings.any { it.sampleFlags == null || it.sampleSizeBytes == null })) {
+            var verified = false
+            try {
+                require(origin >= 0L)
+                if (shifted) require(source.sampleTrackIndex == 0 &&
+                    source.sampleFlags == MediaExtractor.SAMPLE_FLAG_SYNC &&
+                    source.sampleSize == parsed.sampleTimings.first().sampleSizeBytes)
+                completeSamples(parsed, joined(init, body), origin, shifted).also { verified = true }
+            } finally {
+                if (shifted && (app.grandvisor.BuildConfig.DEBUG || app.grandvisor.DiagnosticLogs.recording))
+                    android.util.Log.i("GrandVisorSingleDecoder", "AVC_ORIGIN camera=$camera startUs=$startUs " +
+                        "codedUs=$pts extractorUs=$origin samples=${parsed.sampleCount} verified=$verified")
+            }
+        } else parsed
         timing?.let { observe ->
-            val parsed = report.fragments.single()
-            val fragment = if (verifyPickerSamples || parsed.sampleTimings.any { it.sampleFlags == null || it.sampleSizeBytes == null })
-                completeSamples(parsed, joined(init, body), origin) else parsed
             val plan = AvcFragmentTiming.plan(fragment)
             observe(camera, plan.cadenceUs, plan.largestGroup)
             if ((!initialWindowOpened && switchTiming != null) || choice.switchTrace != null) {
@@ -524,29 +538,17 @@ internal class AvcHlsSegments(
     // same charged bytes, leaving the playback extractor at its first sample.
     // Require every known timestamp, size and sync bit to agree.
     private fun completeSamples(fragment: CmafBoxInspector.FragmentMetadata, data: MediaDataSource,
-                                origin: Long): CmafBoxInspector.FragmentMetadata {
-        val scale = requireNotNull(fragment.timescale)
-        val first = requireNotNull(fragment.sampleTimings.first().presentationTimeTicks)
+                                origin: Long, shifted: Boolean): CmafBoxInspector.FragmentMetadata {
         val probe = MediaExtractor()
         try {
             probe.setDataSource(data)
             require(probe.trackCount == 1 && probe.drmInitData == null)
             probe.selectTrack(0)
-            val samples = fragment.sampleTimings.mapIndexed { i, sample ->
+            return verifyExtractorSamples(fragment, origin, shifted, time = {
                 check(active() && !closed)
-                val ticks = Math.subtractExact(requireNotNull(sample.presentationTimeTicks), first)
-                val micros = Math.multiplyExact(ticks, 1_000_000L)
-                val size = probe.sampleSize
-                val flags = probe.sampleFlags
-                val sync = flags == MediaExtractor.SAMPLE_FLAG_SYNC
-                require(probe.sampleTrackIndex == 0 && (sync || flags == 0) &&
-                    micros % scale == 0L && Math.subtractExact(probe.sampleTime, origin) == micros / scale &&
-                    size > 0 && (sample.sampleSizeBytes == null || sample.sampleSizeBytes == size))
-                sample.sampleFlags?.let { require((it and 0x10000L == 0L) == sync) }
-                require(probe.advance() == (i < fragment.sampleTimings.lastIndex))
-                sample.copy(sampleFlags = sample.sampleFlags ?: if (sync) 0L else 0x10000L, sampleSizeBytes = size)
-            }
-            return fragment.copy(sampleTimings = samples)
+                require(probe.sampleTrackIndex == 0)
+                probe.sampleTime
+            }, size = { probe.sampleSize }, flags = { probe.sampleFlags }, advance = { probe.advance() })
         } finally { probe.release() }
     }
 
@@ -1604,6 +1606,37 @@ internal class AvcHlsSegments(
             if (cursor != durationUs || proofs.any { !it.resident.current(requests.getValue(it.camera), network) })
                 return null
             return PickerGroup(cadenceUs, first.groupCount, largest, peak)
+        }
+
+        // Verify in decode order, including reordered PTS. A shifted
+        // origin must be proved from the box table, never filled in from
+        // the very extractor whose timestamps are being checked.
+        internal inline fun verifyExtractorSamples(
+            fragment: CmafBoxInspector.FragmentMetadata, origin: Long, shifted: Boolean,
+            time: () -> Long, size: () -> Long, flags: () -> Int, advance: () -> Boolean
+        ): CmafBoxInspector.FragmentMetadata {
+            val scale = requireNotNull(fragment.timescale)
+            require(origin >= 0L && scale > 0 && fragment.sampleCount > 0 &&
+                fragment.sampleTimings.size == fragment.sampleCount)
+            val first = requireNotNull(fragment.sampleTimings.first().presentationTimeTicks)
+            val samples = if (shifted) null else ArrayList<CmafBoxInspector.SampleTiming>(fragment.sampleCount)
+            fragment.sampleTimings.forEachIndexed { index, sample ->
+                val ticks = Math.subtractExact(requireNotNull(sample.presentationTimeTicks), first)
+                val micros = Math.multiplyExact(ticks, 1_000_000L)
+                require(micros % scale == 0L && Math.subtractExact(time(), origin) == micros / scale)
+                val bytes = size()
+                val observed = flags()
+                val sync = observed == MediaExtractor.SAMPLE_FLAG_SYNC
+                require(sync || observed == 0)
+                if (shifted) require(sample.sampleFlags != null && sample.sampleSizeBytes != null &&
+                    (index != 0 || sync))
+                require(bytes > 0 && (sample.sampleSizeBytes == null || sample.sampleSizeBytes == bytes))
+                sample.sampleFlags?.let { require((it and 0x10000L == 0L) == sync) }
+                require(advance() == (index < fragment.sampleTimings.lastIndex))
+                samples?.add(sample.copy(
+                    sampleFlags = sample.sampleFlags ?: if (sync) 0L else 0x10000L, sampleSizeBytes = bytes))
+            }
+            return if (samples == null) fragment else fragment.copy(sampleTimings = samples)
         }
 
         internal fun firstPtsUs(report: CmafBoxInspector.Report, track: CmafBoxInspector.TrackMetadata,

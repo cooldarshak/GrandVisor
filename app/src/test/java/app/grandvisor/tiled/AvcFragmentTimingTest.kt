@@ -37,6 +37,35 @@ class AvcFragmentTimingTest {
         assertThrows(IllegalArgumentException::class.java) { ReferenceAvcFragmentTiming.measure(input) }
     }
 
+    @Test fun shiftedExtractorOriginRequiresEverySampleIncludingReorderedTimesAndFinalEos() {
+        val base = fragment(count = 4, order = listOf(0, 2, 1, 3))
+        val table = base.copy(sampleTimings = base.sampleTimings.mapIndexed { index, sample ->
+            sample.copy(sampleSizeBytes = 80L + index)
+        })
+        val times = listOf(80_000L, 120_000L, 100_000L, 140_000L)
+        fun verify(metadata: CmafBoxInspector.FragmentMetadata = table, origin: Long = 80_000L,
+                   pts: List<Long> = times, count: Int = 4, wrongSize: Int = -1, wrongSync: Int = -1,
+                   shifted: Boolean = true): CmafBoxInspector.FragmentMetadata {
+            var i = 0
+            return AvcHlsSegments.verifyExtractorSamples(metadata, origin, shifted, time = { pts[i] },
+                size = { 80L + i + if (i == wrongSize) 1L else 0L },
+                flags = { if ((i == 0) != (i == wrongSync)) 1 else 0 }, advance = { ++i < count })
+        }
+        assertEquals(table, verify())
+        assertThrows(IllegalArgumentException::class.java) { verify(origin = -1L) }
+        assertThrows(IllegalArgumentException::class.java) { verify(origin = 79_999L) }
+        assertThrows(IllegalArgumentException::class.java) { verify(pts = times.dropLast(1) + 140_001L) }
+        assertThrows(IllegalArgumentException::class.java) { verify(pts = times.sorted()) }
+        assertThrows(IllegalArgumentException::class.java) { verify(count = 3) }
+        assertThrows(IllegalArgumentException::class.java) { verify(count = 5) }
+        assertThrows(IllegalArgumentException::class.java) { verify(wrongSize = 3) }
+        assertThrows(IllegalArgumentException::class.java) { verify(wrongSync = 2) }
+        assertThrows(IllegalArgumentException::class.java) { verify(base) }
+        val missing = table.copy(sampleTimings = table.sampleTimings.map { it.copy(sampleFlags = null) })
+        assertThrows(IllegalArgumentException::class.java) { verify(missing) }
+        assertEquals(table.sampleTimings, verify(base, shifted = false).sampleTimings)
+    }
+
     @Test fun timingTablePreservesExactOffsetsSizesAndMissingFields() {
         val pair = fragment(count = 2, missing = setOf(1))
         val measured = pair.copy(sampleTimings = listOf(pair.sampleTimings.first().copy(sampleSizeBytes = 80),
