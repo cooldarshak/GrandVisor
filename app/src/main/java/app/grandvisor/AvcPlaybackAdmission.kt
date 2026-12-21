@@ -17,9 +17,11 @@ internal object AvcPlaybackAdmission {
                            observedReadNs: Long, speed: Float, programmeReads: Int): Boolean {
         val ageNs = nowNs - sample.observedNs
         if (ageNs !in 0L..(2 * CLOCK_SAMPLE_MS * 1_000_000L) || observedReadNs <= 0 ||
-            sample.positionUs < 0L || lastPresentedUs < 0L || cutUs >= parentEndUs ||
+            sample.positionUs < 0L || lastPresentedUs < 0L || cutUs < 0L || cutUs >= parentEndUs ||
             !PickerWarmSelectionPolicy.directVideoAllowed(sample.bufferedMs, speed, programmeReads)) return false
-        val positionUs = maxOf(lastPresentedUs, sample.positionUs + (ageNs / 1_000.0 * speed).toLong())
+        val clockAdvanceUs = (ageNs / 1_000.0 * speed).toLong()
+        if (sample.positionUs > Long.MAX_VALUE - clockAdvanceUs) return false
+        val positionUs = maxOf(lastPresentedUs, sample.positionUs + clockAdvanceUs)
         val requiredUs = kotlin.math.ceil(observedReadNs / 1_000.0 * speed).toLong()
         val margin = (ArchiveCameraChange.UNREAD_MARGIN_US.toDouble() * speed).toLong()
         return cutUs - positionUs > margin && parentEndUs - cutUs - requiredUs > margin

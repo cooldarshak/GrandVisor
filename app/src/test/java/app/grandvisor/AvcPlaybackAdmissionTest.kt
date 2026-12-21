@@ -15,6 +15,7 @@ class AvcPlaybackAdmissionTest {
         assertTrue(admit())
         assertFalse(admit(ageNs = -1L))
         assertFalse(admit(ageNs = 201_000_000L))
+        assertFalse(admit(clock = sample.copy(positionUs = Long.MAX_VALUE)))
         assertFalse(admit(clock = sample.copy(bufferedMs = 11_999L)))
         assertFalse(admit(lastPresented = 3_940_000L))
         assertFalse(admit(nextReadNs = 0L))

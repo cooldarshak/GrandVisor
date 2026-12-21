@@ -650,11 +650,12 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 continue
                             }
                             val now = player.currentPosition
-                            demandClock.set(if (installed && !programme.recoveringProgramme)
-                                AvcPlaybackAdmission.ClockSample(Math.multiplyExact(now, 1000L),
+                            val validPosition = now in 0L..(Long.MAX_VALUE / 1_000L)
+                            demandClock.set(if (validPosition && installed && !programme.recoveringProgramme)
+                                AvcPlaybackAdmission.ClockSample(now * 1_000L,
                                     player.totalBufferedDuration, System.nanoTime()) else null)
-                            if (now >= 0L && now != cachePosition) {
-                                finiteReuse.playbackPosition(Math.multiplyExact(now, 1000L))
+                            if (validPosition && now != cachePosition) {
+                                finiteReuse.playbackPosition(now * 1_000L)
                                 cachePosition = now
                             }
                             val time = last.get()
