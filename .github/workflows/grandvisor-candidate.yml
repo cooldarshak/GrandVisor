@@ -182,6 +182,7 @@ jobs:
               "missingCadenceOrTimebaseNeverTriggersHandoff",
               "transferredAndStaleWindowsHaveExactlyOneOwner",
               "oldSurfaceReleaseCannotCertifyOrInvalidateTheNewOwner",
+              "pickerWakeUsesTheSameMeasuredLeadAsWindowSelection",
               "directPlaneStorageIsReusedWithoutLeakingThePreviousViewport",
               "rejectsUnprovenOrProtectedArchiveIntervalsBeforeReading",
               "metadataUsesSpareWorkersWithoutChangingVideoOrLowReserveLimits",

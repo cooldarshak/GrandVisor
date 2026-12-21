@@ -82,10 +82,11 @@ internal object PickerWarmSelectionPolicy {
         startUs>=0L && durationUs>0L && startUs<=Long.MAX_VALUE-durationUs &&
             nextUs == startUs+durationUs
 
-    fun wakeMs(boundaryMs:Long,positionMs:Long,speed:Float):Long {
-        if (positionMs<0 || boundaryMs<positionMs || !speed.isFinite() || speed<=0f) return 2500L
-        val forecast = forecastMs(positionMs,speed,true)
-        return (((boundaryMs-forecast)/speed.toDouble()).toLong() -
+    fun wakeMs(boundaryMs:Long,forecastPositionMs:Long,speed:Float):Long {
+        if (forecastPositionMs < 0 || boundaryMs < 0 || !speed.isFinite() || speed <= 0f) return 2500L
+        // A forecast already at the cut needs a prompt recheck, not a stale-window sleep.
+        val remaining = (boundaryMs - forecastPositionMs).coerceAtLeast(0L)
+        return ((remaining / speed.toDouble()).toLong() -
             app.grandvisor.tiled.ArchiveCameraChange.QUEUE_LEAD_MS).coerceIn(50L,2500L)
     }
 

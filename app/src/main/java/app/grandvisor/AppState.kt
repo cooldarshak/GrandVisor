@@ -5339,7 +5339,10 @@ class AppState(
                                                 graph ?: return@withContext false
                                                 val predicted = PickerWarmSelectionPolicy.forecastMs(at,rate,graph.adaptiveVideoEligible,
                                                     owner.archiveSceneSession?.recentCameraReadMs() ?: 0L)
-                                                graph.nextPickerMediaWindow(predicted,rate)
+                                                graph.nextPickerMediaWindow(predicted,rate)?.also {
+                                                    // Schedule against the same read sample used to choose the cut.
+                                                    wakeMs = PickerWarmSelectionPolicy.wakeMs(it.queueBoundaryMs,predicted,rate)
+                                                }
                                             } ?: return@withContext false
                                             if (nextWindow.programmeStartUs != window.programmeStartUs) {
                                                 if (advanced || graph?.adaptiveVideoEligible != true ||
@@ -5350,7 +5353,6 @@ class AppState(
                                             }
                                             window = nextWindow
                                             pickerMetadataWarm?.takeIf { it.epoch==epoch }?.upcoming = window
-                                            if (!direct) wakeMs = PickerWarmSelectionPolicy.wakeMs(window.queueBoundaryMs,at,rate)
                                             for (other in sheet.selected.asReversed()) {
                                                 if (!visited.add(other)) continue
                                                 val next = runCatching { offer.channelStream(other,sheet.contentId) }.getOrNull() ?: continue

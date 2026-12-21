@@ -9,9 +9,22 @@ class PickerWarmSelectionPolicyTest {
         for (target in listOf(4999L,5000L,10761L,16520L))
             assertFalse(PickerWarmSelectionPolicy.advanceWindow(5000,5760,target))
         assertFalse(PickerWarmSelectionPolicy.advanceWindow(Long.MAX_VALUE,1,Long.MIN_VALUE))
-        assertEquals(970L,PickerWarmSelectionPolicy.wakeMs(1920,0,1f))
+        assertEquals(970L,PickerWarmSelectionPolicy.wakeMs(1920,PickerWarmSelectionPolicy.forecastMs(0,1f,true),1f))
         assertEquals(610L,PickerWarmSelectionPolicy.wakeMs(1920,0,2f))
         assertEquals(50L,PickerWarmSelectionPolicy.wakeMs(1919,1900,1f))
+    }
+
+    @Test fun pickerWakeUsesTheSameMeasuredLeadAsWindowSelection() {
+        fun waitForRead(read: Long, moving: Boolean = true): Long {
+            val predicted = PickerWarmSelectionPolicy.forecastMs(12000,1f,moving,read)
+            return PickerWarmSelectionPolicy.wakeMs(13920,predicted,1f)
+        }
+        assertEquals(970L, waitForRead(0))
+        assertEquals(570L, waitForRead(1000))
+        assertEquals(50L, waitForRead(1600))
+        assertEquals(1570L, waitForRead(1000, false))
+        assertEquals(50L, PickerWarmSelectionPolicy.wakeMs(13000,13600,1f))
+        assertEquals(2500L, PickerWarmSelectionPolicy.wakeMs(13000,12000,Float.NaN))
     }
 
     @Test fun directCompanionRequiresIdenticalWindowAndSpareProgrammeCapacity() {

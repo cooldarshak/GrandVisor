@@ -25,6 +25,10 @@ The recorded edit took 3,906 ms from handler entry to arming and another 5,664 m
 
 Foreground metadata can now borrow spare measured capacity while keeping a lane available for playback. The existing video worker limits remain in force. Check the recorded capacity, reserve, competing requests and actual deadlines together on the next run. Do not subtract the theoretical savings from the original measurement.
 
+### Picker wake scheduling
+
+Use the same forecast position to select a queued cut and schedule the next check. A second forecast previously replaced the measured read with the cold-start allowance. The regression case uses a 1,920 ms boundary, 1,000 ms recent read and 350 ms queue lead. It schedules the recheck in 570 ms. With no history, the cold default schedules it in 970 ms. These are timer calculations. Only a subsequent playback trace can show whether the earlier wake saves a switch.
+
 ### Build 40 decision audit
 
 The camera scheduler needs to choose a video boundary before the next network request has completed. It can measure completed requests and use them to decide how early to start. It cannot measure a request it skipped. Use these separate results from the same selection and video group.
