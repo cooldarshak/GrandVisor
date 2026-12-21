@@ -7647,3 +7647,7 @@ Record the AVC clock termination cause at retirement. Treat seek adjustment as a
 ### AVC fragments in the shared replay cache
 
 Require fresh, scoped entries with known initialization bytes and a matching rendition and replay window. Read in parallel with other preparation when the cache has no initialization proof. Charge private copies before use. Abandoned or rejected inputs produce neither useful-byte credit nor a cache write. Attribute a validated initial or incoming fragment to the applicable switch trace and preserve the existing latency limits. Distinguish provider responses that prevent retention from an actual zero-hit replay window.
+
+### Archive admission authority receipts
+
+Reattach a native admission lane only between groups with no waiting tickets. Retain a production generation and stable ticket across repeated waits. Distinguish a completed native grant from waiting or Kotlin fallback. The manifest and source verifier include the admission JNI entry. Runtime evidence requires separate foreground and prefetch observations for the same checked artifact.

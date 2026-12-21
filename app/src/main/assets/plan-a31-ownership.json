@@ -74,13 +74,24 @@
     {
       "ids": ["archive.schedule"],
       "checkpoints": ["07", "08"],
-      "owner": "Rust warm limits and eligible lane admission. Android owns worker execution",
+      "owner": "Rust warm and memory limits for eligible archive work",
       "entry": ["tiled/HevcArchiveVodSession.kt", "ArchiveBufferPolicy.demandWarmLimit"],
       "consumer": ["tiled/ArchiveBufferPolicy.kt", "nativeArchiveWarmLimit"],
       "binding": ["NativeSessionShadow.java", "nativeArchiveWarmLimit"],
       "symbol": ["jni_bridge.rs", "Java_app_grandvisor_NativeSessionShadow_nativeArchiveWarmLimit"],
       "fallback": ["NATIVE_REFUSED", "PLATFORM_ROUTE"],
       "pending": "Correlate exact executed lane and consumed output"
+    },
+    {
+      "ids": ["archive.admit"],
+      "checkpoints": ["02", "07", "08"],
+      "owner": "Rust queue admission and grants on eligible archive lanes. Android owns locking, waiting and worker execution",
+      "entry": ["tiled/HevcArchiveVodSession.kt", "admission.run"],
+      "consumer": ["tiled/ArchiveBufferPolicy.kt", "archive.admit"],
+      "binding": ["NativeSessionShadow.java", "nativeLaneEvent"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_NativeSessionShadow_nativeLaneEvent"],
+      "fallback": ["NATIVE_REFUSED", "NATIVE_UNAVAILABLE", "PLATFORM_ROUTE"],
+      "pending": "Qualify foreground and prefetch receipts and observe actual queue claims"
     },
     {
       "ids": ["metadata.mutate"],

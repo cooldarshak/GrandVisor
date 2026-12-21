@@ -83,6 +83,27 @@ class OwnershipManifestTest(unittest.TestCase):
         self.assertEqual(stale["generations"][0]["acceptedUnused"], 1)
         self.assertFalse(stale["findings"])
 
+    def test_archive_wait_can_repeat_but_only_one_grant_is_consumed(self):
+        def event(sequence, route, effect, ticket=2):
+            return (f"A31_OWNER session=fixture operation=archive.admit owner=1 generation=3 "
+                    f"ticket={ticket} sequence={sequence} invoked=true accepted=true consumed=true reference=false "
+                    f"route={route} reason=NONE effect={effect}")
+        records = [
+            event(1, "FOREGROUND_ENTER", "QUEUED"),
+            event(2, "FOREGROUND_TRY_CLAIM", "WAIT"),
+            event(3, "FOREGROUND_TRY_CLAIM", "WAIT"),
+            event(4, "FOREGROUND_TRY_CLAIM", "ACTIVE"),
+            event(5, "PREFETCH_ENTER", "ACTIVE", ticket=3),
+        ]
+        result = reconcile(self.manifest, records)
+        self.assertFalse(result["findings"])
+        self.assertEqual(2, result["operations"]["archive.admit"]["nativeGrants"])
+        self.assertNotIn("archive.admit/PREFETCH_ENTER", result["coverage"]["missingNativeRoutes"])
+        duplicate = reconcile(self.manifest, records + [event(6, "FOREGROUND_TRY_CLAIM", "ACTIVE")])
+        self.assertIn("DUPLICATE_ARCHIVE_GRANT", duplicate["findings"][0]["findings"])
+        invalid = reconcile(self.manifest, [event(7, "FOREGROUND_ENTER", "WAIT")])
+        self.assertIn("INVALID_ARCHIVE_ADMISSION", invalid["findings"][0]["findings"])
+
     def test_exported_receipts_are_bound_to_the_checked_apk(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

@@ -11,7 +11,7 @@ internal object PlanA31OwnerTrace {
     private val activeOperations = AtomicReference<OperationCapture?>()
     val controlCapture get() = activeControls.get()
 
-    enum class Effect { COMPLETED, FAILED, SKIPPED }
+    enum class Effect { COMPLETED, FAILED, SKIPPED, ACTIVE, QUEUED, FULL, CLOSED, WAIT }
 
     fun beginControls(): ControlCapture? = ControlCapture().takeIf { activeControls.compareAndSet(null,it) }
 
@@ -36,6 +36,9 @@ internal object PlanA31OwnerTrace {
         private val consumedSelections = mutableSetOf<Key>()
         private val referenceSelections = mutableSetOf<Key>()
         private val controlOutcomes = mutableSetOf<Key>()
+        private val archiveAdmissions = mutableSetOf<Key>()
+        private val archiveGrants = mutableSetOf<Key>()
+        private val nativeArchiveGrantsByRoute = mutableMapOf<String, Int>()
         private val startedSelections = mutableMapOf<Key, String>()
         private val completedSelections = mutableMapOf<String, Int>()
         private var findings = 0
@@ -45,7 +48,7 @@ internal object PlanA31OwnerTrace {
 
         @Synchronized internal fun record(owner: Long, operation: String, generation: Long, ticket: Long,
                                           invoked: Boolean, accepted: Boolean, consumed: Boolean,
-                                          reference: Boolean, route: String, reason: String) {
+                                          reference: Boolean, route: String, reason: String, effect: Effect? = null) {
             if (finished) return
             if (recorded >= limit) {
                 discarded++
@@ -53,6 +56,15 @@ internal object PlanA31OwnerTrace {
             }
             recorded++
             val key = Key(owner, operation, generation, ticket)
+            val admissionConflict = if (operation == "archive.admit") {
+                val enter = route == "FOREGROUND_ENTER" || route == "PREFETCH_ENTER"
+                val claim = route == "FOREGROUND_TRY_CLAIM" || route == "PREFETCH_TRY_CLAIM"
+                val allowed = if (enter) effect == Effect.ACTIVE || effect == Effect.QUEUED ||
+                    effect == Effect.FULL || effect == Effect.CLOSED else
+                    claim && (effect == Effect.ACTIVE || effect == Effect.WAIT || effect == Effect.CLOSED)
+                !allowed || ticket <= 0 || accepted == reference || accepted != consumed || (enter && !archiveAdmissions.add(key)) ||
+                    (effect == Effect.ACTIVE && !archiveGrants.add(key))
+            } else false
             val conflict = when (operation) {
                 "selection.begin", "selection.accept", "selection.cancel" -> when {
                     consumed -> !consumedSelections.add(key) || key in referenceSelections
@@ -65,7 +77,8 @@ internal object PlanA31OwnerTrace {
             val terminalConflict = consumed && (operation=="selection.accept" || operation=="selection.cancel") &&
                 !terminalSelections.add(key.copy(operation="selection.terminal"))
             val abandoned = operation.startsWith("selection.") && accepted && !consumed && reason!="STALE"
-            if (conflict || terminalConflict || abandoned || accepted && (!invoked || reference) || consumed && (!accepted || reason == "STALE")) {
+            if (conflict || terminalConflict || abandoned || admissionConflict ||
+                accepted && (!invoked || reference) || consumed && (!accepted || reason == "STALE")) {
                 findings++
                 return
             }
@@ -74,6 +87,8 @@ internal object PlanA31OwnerTrace {
                 reasons[reasonKey]=(reasons[reasonKey] ?: 0)+1
             }
             if (consumed) when (operation) {
+                "archive.admit" -> if (effect == Effect.ACTIVE)
+                    nativeArchiveGrantsByRoute[route] = (nativeArchiveGrantsByRoute[route] ?: 0) + 1
                 "selection.begin" -> startedSelections[key] = route
                 "selection.accept", "selection.cancel" -> {
                     val startedRoute = startedSelections.remove(key.copy(operation = "selection.begin"))
@@ -106,6 +121,7 @@ internal object PlanA31OwnerTrace {
                 .put("fallbackAndUnusedByRoute",JSONObject(reasons))
                 .put("unfinishedNativeSelections",startedSelections.size)
                 .put("completedSelectionsByRoute", JSONObject(completedSelections))
+                .put("nativeArchiveGrantsByRoute", JSONObject(nativeArchiveGrantsByRoute))
                 .put("operations", operations)
         }
     }
@@ -132,6 +148,7 @@ internal object PlanA31OwnerTrace {
                 }
                 Effect.FAILED -> counts.failed++
                 Effect.SKIPPED -> counts.skipped++
+                else -> error("Expected a terminal playback control effect")
             }
         }
 
@@ -177,7 +194,7 @@ internal object PlanA31OwnerTrace {
         fun decision(operation:String,generation:Long,ticket:Long,invoked:Boolean,accepted:Boolean,
                      consumed:Boolean,reference:Boolean,route:String,reason:String = "NONE", effect:Effect? = null) {
             activeOperations.get()?.record(identity, operation, generation, ticket, invoked, accepted,
-                consumed, reference, route, reason)
+                consumed, reference, route, reason, effect)
             if (!DiagnosticLogs.recording) return
             android.util.Log.i("PitwallA31Owner","A31_OWNER session=${PlanA22Launch.processSession} operation=$operation owner=$identity " +
                 "generation=$generation ticket=$ticket sequence=${sequence.incrementAndGet()} " +

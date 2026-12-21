@@ -81,6 +81,8 @@ def reconcile(manifest, lines):
     applied_selection = set()
     reference_selection = set()
     seen_controls = set()
+    archive_admissions = set()
+    archive_grants = set()
     # Only credit a matched ordinary selection in the same process, owner,
     # generation and ticket. Log exports can arrive out of sequence.
     ordinary = defaultdict(set)
@@ -112,12 +114,29 @@ def reconcile(manifest, lines):
         if consumed == "true" and event.get("reason") == "STALE":
             reasons.append("STALE_CONSUMPTION")
         effect = event.get("effect")
+        route = event.get("route", "UNKNOWN")
         if operation == "platform.media":
             if (effect != "COMPLETED" or event.get("route") not in ("MEDIA3_DIRECT_FRAME","MEDIA3_COMPOSED_FRAME")
                     or any(v != "false" for v in (invoked,accepted,consumed,reference))):
                 reasons.append("INVALID_MEDIA_EFFECT")
         if operation in ("archive.stitch", "archive.schedule", "hud.draw") and accepted != consumed:
             reasons.append("UNUSED_ARCHIVE_OR_DRAW_DECISION")
+        if operation == "archive.admit" and "INVALID_IDENTITY" not in reasons:
+            enter = route in ("FOREGROUND_ENTER", "PREFETCH_ENTER")
+            claim = route in ("FOREGROUND_TRY_CLAIM", "PREFETCH_TRY_CLAIM")
+            outcomes = ("ACTIVE", "QUEUED", "FULL", "CLOSED") if enter else ("ACTIVE", "WAIT", "CLOSED")
+            admission = (*key[:2], event["generation"], event["ticket"])
+            if (not (enter or claim) or effect not in outcomes or accepted != consumed
+                    or accepted == reference or int(event["ticket"]) <= 0):
+                reasons.append("INVALID_ARCHIVE_ADMISSION")
+            if enter:
+                if admission in archive_admissions:
+                    reasons.append("DUPLICATE_ARCHIVE_ADMISSION")
+                archive_admissions.add(admission)
+            if effect == "ACTIVE":
+                if admission in archive_grants:
+                    reasons.append("DUPLICATE_ARCHIVE_GRANT")
+                archive_grants.add(admission)
         if operation == "session.control" and "INVALID_IDENTITY" not in reasons:
             command = (*key[:2], event["generation"], event["ticket"])
             if command in seen_controls:
@@ -149,10 +168,10 @@ def reconcile(manifest, lines):
         if reasons:
             findings.append({"operation": operation, "identity": key, "findings": reasons})
         else:
-            route = event.get("route", "UNKNOWN")
             if reference == "true":
                 fallbacks[(operation, route, event["reason"])] += 1
-            if consumed == "true" and (operation != "session.control" or effect == "COMPLETED"):
+            if (consumed == "true" and (operation != "session.control" or effect == "COMPLETED")
+                    and (operation != "archive.admit" or effect in ("ACTIVE", "QUEUED"))):
                 native_routes[operation].add(route)
                 if operation.startswith("selection.") and route == "ORDINARY":
                     ordinary[(*key[:2],event["generation"],event["ticket"])].add(operation)
@@ -174,6 +193,9 @@ def reconcile(manifest, lines):
                        "SKIPPED": "effectSkipped"}.get(effect, "effectUnreported")] += 1
                 if effect == "COMPLETED" and consumed == "true":
                     scope["nativeEffectCompleted"] += 1
+            if operation == "archive.admit":
+                scope["nativeGrants"] += effect == "ACTIVE" and consumed == "true"
+                group["nativeGrants"] += effect == "ACTIVE" and consumed == "true"
             scope["records"] += 1
     required = {
         "selection.begin": ("ORDINARY",), "selection.accept": ("ORDINARY",),
@@ -181,6 +203,7 @@ def reconcile(manifest, lines):
         "session.seek": ("BOUND_SESSION",), "map.pose": ("SCREEN_RENDER_SAMPLE",),
         "tower.rank": ("SCREEN_RENDER_SAMPLE",), "hud.draw": ("SCREEN_RENDER_SAMPLE",),
         "archive.schedule": ("WARM_LIMIT","MEMORY_LIMIT"), "archive.stitch": ("CACHE_PUBLICATION",),
+        "archive.admit": ("FOREGROUND_ENTER","PREFETCH_ENTER"),
         "metadata.mutate": ("BOUND_CACHE",), "origin.admit": ("PROGRAMME","PREPARATION"),
     }
     missing = sorted(f"{op}/{route}" for op in operations if op != "platform.media"

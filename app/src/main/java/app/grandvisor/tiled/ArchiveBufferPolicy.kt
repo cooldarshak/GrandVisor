@@ -464,12 +464,17 @@ internal class BoundedArchiveFragmentCache(
  */
 internal class ArchiveWorkAdmission(
     private val maxWaiters: Int,
-    nativeLane:ArchiveLaneCandidate?=if(ArchiveLaneCandidate.enabled)ArchiveLaneCandidate(maxWaiters)else null,
+    nativeLane: ArchiveLaneCandidate? = null,
+    private val prefetch: Boolean = false,
+    private val enabled: () -> Boolean = { ArchiveLaneCandidate.enabled },
+    private val openLane: (Int) -> ArchiveLaneCandidate = { ArchiveLaneCandidate(it) },
 ) : AutoCloseable {
     init { require(maxWaiters >= 0) }
     private val lock = java.util.concurrent.locks.ReentrantLock(true)
     private val changed = lock.newCondition()
     private var nativeLane:ArchiveLaneCandidate?=nativeLane
+    private val owner = app.grandvisor.PlanA31OwnerTrace.Owner()
+    private var admissionSerial = 0L
     private var busy = false
     // A fair mutex alone does not order condition waiters against arrivals
     // after signalAll. Explicit tickets prevent a new foreground group from
@@ -522,20 +527,54 @@ internal class ArchiveWorkAdmission(
         }
     }
 
-    fun <T> run(timeoutNs: Long, work: () -> T): T {
+    // A native model numbers its tickets from one on each open. Keep a
+    // separate identity across retries, including calls made on fallback.
+    private fun recordDecision(generation: Long, id: Long, enter: Boolean, result: Int) {
+        val status = nativeLane?.lastDecision
+        val accepted = status == ArchiveLaneCandidate.Decision.ACCEPTED
+        val invoked = accepted || status == ArchiveLaneCandidate.Decision.REFUSED
+        val reason = when {
+            accepted -> "NONE"
+            invoked -> "NATIVE_REFUSED"
+            status == ArchiveLaneCandidate.Decision.DISABLED || !enabled() -> "PLATFORM_ROUTE"
+            else -> "NATIVE_UNAVAILABLE"
+        }
+        val route = if (prefetch) {
+            if (enter) "PREFETCH_ENTER" else "PREFETCH_TRY_CLAIM"
+        } else {
+            if (enter) "FOREGROUND_ENTER" else "FOREGROUND_TRY_CLAIM"
+        }
+        val effect = when (result) {
+            ArchiveLaneCandidate.ACTIVE -> app.grandvisor.PlanA31OwnerTrace.Effect.ACTIVE
+            ArchiveLaneCandidate.QUEUED -> app.grandvisor.PlanA31OwnerTrace.Effect.QUEUED
+            ArchiveLaneCandidate.FULL -> app.grandvisor.PlanA31OwnerTrace.Effect.FULL
+            ArchiveLaneCandidate.CLOSED -> app.grandvisor.PlanA31OwnerTrace.Effect.CLOSED
+            ArchiveLaneCandidate.WAIT -> app.grandvisor.PlanA31OwnerTrace.Effect.WAIT
+            else -> return
+        }
+        // A logging failure must never strand a native grant or waiter.
+        runCatching {
+            owner.decision("archive.admit", generation, id, invoked, accepted, accepted,
+                !accepted, route, reason, effect)
+        }
+    }
+
+    // Standalone lane probes have no production generation to attribute.
+    fun <T> run(timeoutNs: Long, generation: Long = -1L, work: () -> T): T {
         require(timeoutNs >= 0)
         var nativeTicket=0L
         lock.lockInterruptibly()
         try {
             if (closed) throw IOException("Archive work admission closed")
             if(timeoutNs==0L)throw ArchiveVodMediaException("Archive work admission timed out",retryable=true)
-            // Attach only before the first callable in an empty lane. Enabling
-            // the diagnostic while a producer is active cannot create a
-            // second model that misses that incumbent owner.
-            if(nativeLane==null&&ArchiveLaneCandidate.enabled&&!busy&&waiting.isEmpty())
-                nativeLane=ArchiveLaneCandidate(maxWaiters)
+            // A retired model has no handle. Retry once per idle admission,
+            // never while a local producer or any queued waiter owns state.
+            if (!busy && waiting.isEmpty() && nativeLane?.attached != true && enabled())
+                nativeLane = openLane(maxWaiters)
+            val id = ++admissionSerial
             nativeTicket=nativeLane?.ticket()?:0L
             val admission=enterAdmission(nativeTicket)
+            if (generation >= 0) recordDecision(generation, id, true, admission)
             if(admission==ArchiveLaneCandidate.FULL)throw ArchiveVodMediaException(
                 "Archive work admission queue full",retryable=true)
             if(admission==ArchiveLaneCandidate.CLOSED)throw IOException("Archive work admission closed")
@@ -551,7 +590,9 @@ internal class ArchiveWorkAdmission(
                             if (closed) throw IOException("Archive work admission closed")
                             throw ArchiveVodMediaException("Archive work admission timed out",retryable=true)
                         }
-                        when (tryClaim(nativeTicket,ticket)) {
+                        val claim = tryClaim(nativeTicket,ticket)
+                        if (generation >= 0) recordDecision(generation, id, false, claim)
+                        when (claim) {
                             ArchiveLaneCandidate.CLOSED -> throw IOException("Archive work admission closed")
                             ArchiveLaneCandidate.ACTIVE -> break
                         }

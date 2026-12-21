@@ -33,6 +33,12 @@ internal class ArchiveLaneCandidate(
     private val trace=ids.incrementAndGet()
     private val requested=isEnabled()
     private var handle=if(requested) attempt(0L){open(maxWaiters)}else 0L
+    // Read under the same admission lock as candidateDecision. An attempted
+    // event with an invalid reply is distinct from a missing native model.
+    val attached get() = handle > 0
+    enum class Decision { UNAVAILABLE, DISABLED, REFUSED, ACCEPTED }
+    var lastDecision = Decision.UNAVAILABLE
+        private set
     private var serial=0L
     private var events=0L
     init {
@@ -44,8 +50,10 @@ internal class ArchiveLaneCandidate(
     }
     fun ticket():Long = if(handle>0)++serial else 0L
     fun candidateDecision(op:Int,ticket:Long,lockAccepts:(Int)->Boolean={true}):Int? {
+        lastDecision = Decision.UNAVAILABLE
         if(handle<=0)return null
         if(!isEnabled()){
+            lastDecision = Decision.DISABLED
             retire()
             return null
         }
@@ -59,6 +67,7 @@ internal class ArchiveLaneCandidate(
             else->false
         }
         val accepted=valid&&lockAccepts(actual)
+        lastDecision = if (accepted) Decision.ACCEPTED else Decision.REFUSED
         events++
         safeReport {
             val result=if(accepted)"verdict=APPLIED authority=RUST" else

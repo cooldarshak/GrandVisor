@@ -692,7 +692,7 @@ internal class HevcArchiveVodSession(
     // submitting per-feed jobs; a canceled Future is purged rather than occupying
     // a queue slot until a slow HTTP operation finishes.
     private val foregroundAdmission = ArchiveWorkAdmission(maxWaiters = 4)
-    private val prefetchAdmission = ArchiveWorkAdmission(maxWaiters = 1)
+    private val prefetchAdmission = ArchiveWorkAdmission(maxWaiters = 1, prefetch = true)
     private fun boundedFetchPool(name: String): ThreadPoolExecutor {
         val workers = sourceInputs.size.coerceIn(1, 4)
         val maximum=if(name=="GrandVisorVodFetch")sourceInputs.size.coerceIn(1,8)else workers
@@ -2088,7 +2088,7 @@ internal class HevcArchiveVodSession(
         }
         var shadowStarted=false
         try {
-            admission.run(ArchiveFetchDeadline.remainingNs(requestedAt, System.nanoTime())) {
+            admission.run(ArchiveFetchDeadline.remainingNs(requestedAt, System.nanoTime()), generation = epoch) {
                 shadowStarted=true
                 schedulerShadow?.start(shadowTicket,number)
                 try {

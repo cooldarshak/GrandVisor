@@ -1224,3 +1224,7 @@ Paused timing towers wait for a relevant shared-clock or data change after their
 Use the existing replay cache and 64 MiB ceiling for clear AVC video. Match the replay, network, rendition, aligned time, byte range and validated initialization identity. Keep the origin's freshness deadline. A fragment cache miss does not delay the video request for a new initialization download. Recheck the initialization identity and the media before using a cached fragment. Count accepted cached video separately from manifest reuse and record useful bytes only after the selected extractors consumed the complete fragment.
 
 The benchmark records decoder generation and programme player identity at the input and a matching AVC texture update. Report unknown when either witness is missing. Compare the captured generation and active owner separately from later retirement. These fields leave existing acceptance limits and the F1 Live and driver-onboard feed policy in place.
+
+### Rust archive admission authority
+
+Foreground and prefetch lanes publish correlated Rust or fallback receipts for queue entry and claims. Reopen a disabled, refused or unavailable Rust lane only when its Android lane is idle and has no waiting group. Active workers and existing waiters keep their current admission ownership. Distinguish waiting, queued, full and granted outcomes. The APK inventory checks the native lane symbol across supported ABIs, and the runtime reports flag duplicate grants and show unexercised lanes.
