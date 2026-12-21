@@ -65,10 +65,11 @@ def debug_symbols(src):
     return expected
 
 
-# These two adapters have callers in host or instrumentation tests only.
-# No other orphan should ship without investigation.
+# These adapters have host or instrumentation callers only. Production AVC
+# uses copyI420; the single-plane reference remains in the host comparison.
 PROBE_ONLY = {"Java_app_grandvisor_NativePlanRHttp_open",
-              "Java_app_grandvisor_NativeSessionShadow_nativeRecoveryAdmission"}
+              "Java_app_grandvisor_NativeSessionShadow_nativeRecoveryAdmission",
+              "Java_app_grandvisor_tiled_NativeAvcSequence_copyPlane"}
 
 
 def main():
@@ -82,6 +83,7 @@ def main():
         report = audit(proc.stdout,expected)
         if proc.wait():
             raise SystemExit("DEX inspection failed")
+    report["probeOnlyWithoutAppCallers"] = sorted(set(report["unused"]) & PROBE_ONLY)
     report["unclassifiedUnused"] = sorted(set(report["unused"]) - PROBE_ONLY)
     print(json.dumps(report,indent=2))
     if report["unclassifiedUnused"] or not report["sites"] or any(report[k] for k in ("missing","unexpected","duplicated","retiredScalar")):

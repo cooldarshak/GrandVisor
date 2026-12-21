@@ -1,6 +1,6 @@
 import unittest
 from pathlib import Path
-from a4_dex_calls import audit, debug_symbols
+from a4_dex_calls import PROBE_ONLY, audit, debug_symbols
 
 
 class CompiledCalls(unittest.TestCase):
@@ -28,6 +28,11 @@ class CompiledCalls(unittest.TestCase):
                        "      access        : 0x0109 (PUBLIC STATIC NATIVE)"],set())
         self.assertEqual(proof["retiredScalar"],["Java_app_grandvisor_Card_nativeWidth"])
         self.assertEqual(proof["unexpected"],proof["retiredScalar"])
+
+    def test_single_plane_is_a_probe_but_production_batch_requires_a_compiled_caller(self):
+        prefix = "Java_app_grandvisor_tiled_NativeAvcSequence_"
+        self.assertIn(prefix + "copyPlane", PROBE_ONLY)
+        self.assertNotIn(prefix + "copyI420", PROBE_ONLY)
 
     def test_progressive_ownership(self):
         root = Path(__file__).resolve().parents[1]
