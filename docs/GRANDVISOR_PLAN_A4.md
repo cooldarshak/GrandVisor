@@ -1182,3 +1182,7 @@ The existing picker preparation budget now warms the selected clear AVC source w
 An append-only camera change can keep the existing AVC surface, programme and decoder when the original admission reserved enough capacity. Only incoming cameras prepare new playlists and fragments. The next group checks its full sync schedule, frame counts and compressed staging size before it adopts the new cameras. Late optional reads cannot delay the incumbent group. The viewer publishes the expanded geometry after a matching row swaps.
 
 This route covers additions that retain the same programme and fit the decoder, memory and input envelope. Replacements, programme transfers and capacity failures still use existing handoff paths. Android device validation, sustained 1080p throughput and switching latency remain pending.
+
+### Replacement within the running AVC decoder
+
+A secondary camera can take a retired camera's reserved resolution and bitrate envelope when the programme owner remains unchanged. The worker prepares only incoming camera media. It checks the requested group in final lane order and passes only that set to the running decoder. Removed inputs release at the segment fence. This also allows a replacement in an eight-camera layout if memory can cover the overlapping read.

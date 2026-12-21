@@ -56,34 +56,44 @@ internal class AvcHandoffEvidence {
     private var channels = emptyList<Int>()
     private var surfaceRoot: List<AvcCamera>? = null
     private var expansionCapacity = 0
+    private var replacementReserved = false
     private var installed: List<AvcCamera>? = null
     private var visible = emptyList<AvcCamera>()
     private var surfaceEpoch = 0L
     private var surfaceSpeed = 0f
 
-    fun bind(owner: Any, cameras: List<AvcCamera>, epoch: Long, speed: Float, capacity: Int = cameras.size) {
+    fun bind(owner: Any, cameras: List<AvcCamera>, epoch: Long, speed: Float, capacity: Int = cameras.size, canReplace: Boolean = false) {
         if (token !== owner || phase != Phase.SINGLE_ACTIVE) return
         surfaceRoot = cameras
         expansionCapacity = capacity
+        replacementReserved = canReplace
         installed = cameras
         visible = cameras
         surfaceEpoch = epoch
         surfaceSpeed = speed
     }
 
-    fun canExpand(next: List<AvcCamera>, epoch: Long, speed: Float): Boolean =
-        phase == Phase.SINGLE_ACTIVE && epoch == surfaceEpoch && speed == surfaceSpeed &&
-            visible.size >= 2 && next.size in (visible.size + 1)..expansionCapacity &&
-            next.take(visible.size) == visible && next.map { it.channel }.distinct().size == next.size
+    fun canChangeAtBoundary(next: List<AvcCamera>, epoch: Long, speed: Float): Boolean {
+        if (phase != Phase.SINGLE_ACTIVE || epoch != surfaceEpoch || speed != surfaceSpeed ||
+            visible.size < 2 || next.size !in 2..expansionCapacity || next.first() != visible.first() ||
+            next.map { it.channel }.distinct().size != next.size) return false
+        val current = visible.associateBy { it.channel }
+        // A new owner of the same channel must independently prove continuity.
+        if (next.any { camera -> current[camera.channel]?.let { it != camera } == true }) return false
+        if (next.none { it.channel !in current }) return false
+        return replacementReserved || (next.size > visible.size && next.take(visible.size) == visible)
+    }
 
     fun whilePreparingLayout(next: List<AvcCamera>, epoch: Long, speed: Float): List<AvcCamera>? =
-        visible.takeIf { canExpand(next, epoch, speed) }
+        visible.takeIf { canChangeAtBoundary(next, epoch, speed) }
 
-    fun expand(owner: Any, next: List<AvcCamera>, sizes: Map<String, List<Pair<Int,Int>>>): Boolean {
-        if (owner !== token || !canExpand(next, surfaceEpoch, surfaceSpeed)) return false
+    fun changeAtBoundary(owner: Any, next: List<AvcCamera>, sizes: Map<String, List<Pair<Int,Int>>>): Boolean {
+        if (owner !== token || !canChangeAtBoundary(next, surfaceEpoch, surfaceSpeed)) return false
         installed = next
         visible = next
-        offered = offered + sizes
+        offered = (offered + sizes).filterKeys { label ->
+            next.any { it.feed.sourceStream.profileLabel == label }
+        }
         revealDeadline = 0L
         canReveal = { false }
         projected = false
@@ -113,7 +123,7 @@ internal class AvcHandoffEvidence {
         val root = surfaceRoot ?: return next
         if (phase != Phase.SINGLE_ACTIVE || surfaceEpoch != epoch || speed != surfaceSpeed ||
             next.isEmpty() || next.first() != visible.first()) return next
-        if (visible.filter { it in next } == next || canExpand(next, epoch, speed)) return root
+        if (visible.filter { it in next } == next || canChangeAtBoundary(next, epoch, speed)) return root
         if (visible.size != 1 || revealDeadline <= android.os.SystemClock.elapsedRealtime() ||
             !canReveal() || next.size != prior.size || next.indices.any { i ->
                 next[i].channel != prior[i].channel || next[i].feed.sourceStream != prior[i].feed.sourceStream ||
@@ -124,7 +134,7 @@ internal class AvcHandoffEvidence {
 
     fun project(owner: Any, next: List<AvcCamera>, graceMs: Long, authorized: () -> Boolean): Boolean {
         if (token !== owner || phase != Phase.SINGLE_ACTIVE || next == visible ||
-            canExpand(next, surfaceEpoch, surfaceSpeed) ||
+            canChangeAtBoundary(next, surfaceEpoch, surfaceSpeed) ||
             surfaceKey(next, surfaceEpoch, surfaceSpeed) !== surfaceRoot) return false
         revealDeadline = if (next.size == 1 && visible == installed && graceMs > 0)
             android.os.SystemClock.elapsedRealtime() + graceMs else 0L
@@ -208,6 +218,7 @@ internal class AvcHandoffEvidence {
             installed = null
             surfaceRoot = null
             expansionCapacity = 0
+            replacementReserved = false
             projected = false
             revealDeadline = 0L
             canReveal = { false }

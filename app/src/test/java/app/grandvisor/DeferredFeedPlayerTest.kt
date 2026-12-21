@@ -69,11 +69,36 @@ class DeferredFeedPlayerTest {
             assertSame(root, evidence.surfaceKey(expanded, 1, 1f))
             assertSame(root, evidence.whilePreparingLayout(expanded, 1, 1f))
             assertSame(cameras, evidence.surfaceKey(cameras, 1, 1f))
-            assertFalse(evidence.expand(Any(), expanded, emptyMap()))
-            assertTrue(evidence.expand(owner, expanded, emptyMap()))
+            assertFalse(evidence.changeAtBoundary(Any(), expanded, emptyMap()))
+            assertTrue(evidence.changeAtBoundary(owner, expanded, emptyMap()))
             assertSame(root, evidence.surfaceKey(expanded, 1, 1f))
-            assertFalse(evidence.canExpand(cameras, 1, 1f))
+            assertFalse(evidence.canChangeAtBoundary(cameras, 1, 1f))
             assertNull(evidence.whilePreparingLayout(expanded, 2, 1f))
+        } finally {
+            cameras.forEach { it.feed.release() }
+        }
+    }
+
+    @Test fun replacementUsesReservedSlotAndKeepsTheOriginalProgrammeSurface() {
+        val cameras = (1..3).map { id ->
+            val feed = descriptor()
+            AvcCamera(Tile(id, 42L, Channel("Camera", id), feed), feed, id)
+        }
+        try {
+            val root = cameras.take(2)
+            val replacement = listOf(cameras[0], cameras[2])
+            val evidence = AvcHandoffEvidence()
+            val owner = Any()
+            assertTrue(evidence.begin(owner))
+            for (phase in listOf(AvcHandoffEvidence.Phase.OVERLAP, AvcHandoffEvidence.Phase.HANDOFF,
+                AvcHandoffEvidence.Phase.SINGLE_ACTIVE)) assertTrue(evidence.move(owner, phase))
+            evidence.bind(owner, root, 1, 1f, canReplace = true)
+            assertSame(root, evidence.surfaceKey(replacement, 1, 1f))
+            assertFalse(evidence.canChangeAtBoundary(replacement.reversed(), 1, 1f))
+            assertFalse(evidence.canChangeAtBoundary(replacement, 2, 1f))
+            assertFalse(evidence.canChangeAtBoundary(listOf(root[0], root[1].copy(feed = cameras[2].feed)), 1, 1f))
+            assertTrue(evidence.changeAtBoundary(owner, replacement, emptyMap()))
+            assertSame(root, evidence.surfaceKey(replacement, 1, 1f))
         } finally {
             cameras.forEach { it.feed.release() }
         }

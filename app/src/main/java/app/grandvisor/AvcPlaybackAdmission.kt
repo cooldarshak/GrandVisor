@@ -65,7 +65,12 @@ internal object AvcPlaybackAdmission {
             memory.available > memory.threshold && cost.heap <= memory.jvmHeadroom / 2 &&
             cost.total <= (memory.available - memory.threshold) / 2
 
-    data class ExpansionBudget(val cost: Cost, val maxCameras: Int, val additionalRate: Int)
+    data class ExpansionBudget(val cost: Cost, val maxCameras: Int, val additionalRate: Int,
+                               val canReplace: Boolean = false)
+
+    // A late optional read can overlap both normal input windows.
+    // Count that allocation once against each independent limit.
+    private fun Cost.withOverlap() = copy(heap = heap + input, total = total + input)
 
     /** Called once on the admission worker. Reuse its memory snapshot and
      * pin any optional expansion to the already selected decoder. */
@@ -92,7 +97,8 @@ internal object AvcPlaybackAdmission {
         memory: NativeStitchingDeviceBudget.Headroom, supportsRate: (Cost) -> Boolean,
     ): ExpansionBudget {
         val unchanged = ExpansionBudget(base, cameraCount, 0)
-        if (cameraCount !in 2..7 || existingRates.size != cameraCount ||
+        if (cameraCount !in 2..8 || existingRates.size != cameraCount || existingRates.any { it <= 0 } ||
+            durationUs <= 0 || outputWidth <= 0 || outputHeight <= 0 || !speed.isFinite() || speed <= 0 ||
             maxGroup !in 2..100 || cadenceUs !in listOf(20_000L, 40_000L)) return unchanged
         val rate = existingRates.max()
         // No per-lane geometry survives admission. Charge every picture at
@@ -102,16 +108,16 @@ internal object AvcPlaybackAdmission {
             base.width, base.height, cadenceUs, false)
         for (count in 8 downTo cameraCount + 1) {
             val rates = existingRates + List(count - cameraCount) { rate }
-            val candidate = cost(List(count) { span }, durationUs, rates,
-                outputWidth, outputHeight, speed) ?: return unchanged
-            // A late optional read can overlap both normal input windows.
-            // Count that allocation once against each independent limit.
-            val expanded = candidate.copy(heap = candidate.heap + candidate.input,
-                total = candidate.total + candidate.input)
+            val expanded = cost(List(count) { span }, durationUs, rates,
+                outputWidth, outputHeight, speed)?.withOverlap() ?: continue
             if (fits(expanded, memory) && supportsRate(expanded))
-                return ExpansionBudget(expanded, count, rate)
+                return ExpansionBudget(expanded, count, rate, canReplace = true)
         }
-        return unchanged
+        // Replacing a freed lane within its original limits uses the already
+        // admitted decoder rate, even at eight cameras. Only the read overlaps.
+        val replacement = base.withOverlap()
+        return if (fits(replacement, memory)) ExpansionBudget(replacement, cameraCount, 0, canReplace = true)
+            else unchanged
     }
 
     private fun hardwareCapabilities(info: android.media.MediaCodecInfo): CodecCapabilities? {

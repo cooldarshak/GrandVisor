@@ -53,6 +53,7 @@ class AvcPlaybackAdmissionTest {
     @Test fun expansionUsesFullGeometryAndAnOverlappingInputWindow() {
         val reserve = expand { true }
         assertEquals(8, reserve.maxCameras)
+        assertTrue(reserve.canReplace)
         assertEquals(8_000_000, reserve.additionalRate)
         val worst = requireNotNull(AvcPlaybackAdmission.cost(List(8) { span(1920, 1080) },
             2_000_000, rates + List(4) { 8_000_000 }, 1920, 1080, 1.5f))
@@ -72,17 +73,30 @@ class AvcPlaybackAdmissionTest {
         }
         assertEquals(listOf(600, 525, 450), checks)
         assertEquals(6, reserve.maxCameras)
+        assertTrue(reserve.canReplace)
         val unchanged = AvcPlaybackAdmission.ExpansionBudget(base, mixed.size, 0)
-        assertEquals(unchanged, expand { false })
         assertEquals(unchanged, expand(ample.copy(lowMemory = true)) { error("No hardware probe expected") })
         assertEquals(unchanged, AvcPlaybackAdmission.reserveExpansion(base, mixed.size, 25, 20_000,
             2_000_000, rates.dropLast(1), 1920, 1080, 1.5f, ample) { error("Missing lane") })
     }
 
-    @Test fun fullGenerationDoesNotRequestAnotherCodec() {
+    @Test fun replacementKeepsMixedLanesWhenTheDecoderCannotExpand() {
+        val replacement = base.copy(heap = base.heap + base.input, total = base.total + base.input)
+        val expected = AvcPlaybackAdmission.ExpansionBudget(replacement, mixed.size, 0, canReplace = true)
+        assertEquals(expected, expand { false })
+        val exact = ample.copy(available = replacement.total * 2, jvmHeadroom = replacement.heap * 2)
+        assertEquals(expected, expand(exact) { error("No expansion fits") })
+        val unchanged = AvcPlaybackAdmission.ExpansionBudget(base, mixed.size, 0)
+        assertFalse(unchanged.canReplace)
+        assertEquals(unchanged, expand(exact.copy(available = exact.available - 1)) { true })
+        assertEquals(unchanged, expand(exact.copy(jvmHeadroom = exact.jvmHeadroom - 1)) { true })
+    }
+
+    @Test fun fullGenerationCanReplaceWithoutAnotherCodec() {
         val eight = requireNotNull(AvcPlaybackAdmission.cost(mixed + mixed, 2_000_000, rates + rates, 1920, 1080))
         val reserve = AvcPlaybackAdmission.reserveExpansion(eight, 8, 25, 20_000, 2_000_000,
             rates + rates, 1920, 1080, 1f, ample, "unused")
-        assertEquals(AvcPlaybackAdmission.ExpansionBudget(eight, 8, 0), reserve)
+        val replacement = eight.copy(heap = eight.heap + eight.input, total = eight.total + eight.input)
+        assertEquals(AvcPlaybackAdmission.ExpansionBudget(replacement, 8, 0, canReplace = true), reserve)
     }
 }

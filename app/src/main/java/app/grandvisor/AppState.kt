@@ -634,6 +634,18 @@ class AppState(
         } && ArchiveCompositionSourcePolicy.matchesOrdinaryAvcOffer(tiles.map { it.feed.sourceStream }, route.inspected)
     } == true
 
+    internal fun confirmAvcProgramme(contentId: Long, feed: FeedPlayer) {
+        val route = ordinaryAvcArchive?.takeIf { it.contentId == contentId } ?: return
+        if (!avcHandoff.retainedProgramme(feed, avcPlaybackEpoch, playbackSpeed)) return
+        val source = feed.sourceStream
+        if (source.licenseUrl != null || ManifestProtocol.fromUrl(source.url) != ManifestProtocol.HLS) return
+        // This programme is now verified by the running clear decoder.
+        // Keeping its offer as the route hint survives replacing a secondary
+        // whose previous HEVC inspection originally opened the AVC route.
+        ordinaryAvcArchive = route.copy(inspected = F1DashFeedCapture.Feed(source.profileLabel, source.url,
+            alternativeManifestUrls = source.hlsAlternatives?.forSource(source, source.url).orEmpty()))
+    }
+
     internal val avcHandoff = AvcHandoffEvidence()
     internal var avcPlaybackEpoch by mutableLongStateOf(0L)
         private set

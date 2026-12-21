@@ -85,7 +85,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
         val model = Display(next, qualities, previous?.scene?.takeIf { it == scene } ?: scene)
         if (next != cameras) {
             val owner = session
-            if (owner != null && app.avcHandoff.canExpand(next, epoch, app.playbackSpeed)) {
+            if (owner != null && app.avcHandoff.canChangeAtBoundary(next, epoch, app.playbackSpeed)) {
                 owner.prepareExpansion(model)
                 return
             }
@@ -139,11 +139,15 @@ private class AvcOutputView(context: Context, private val app: AppState,
 
     private class StalePreflight : IllegalStateException()
 
+    private data class ReservedSlot(val priorId: Int?, val limit: AvcRenditions.Size)
+
     private class Expansion(initialDisplay: Display, val previous: Display) {
         @Volatile var display = initialDisplay
+        val newIndices = initialDisplay.ids.indices.filter { initialDisplay.ids[it] !in previous.ids }
         val streams = initialDisplay.cameras.map { it.feed.sourceStream }
         @Volatile var incoming: List<AvcHlsSegments.Choice>? = null
         @Volatile var lanes: Map<Int, AvcRenditions> = emptyMap()
+        @Volatile var assigned: Map<Int, ReservedSlot> = emptyMap()
         @Volatile var accepted = false
     }
 
@@ -161,6 +165,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
         private var programmePlaylist: androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist? = null
         private var expansionBudget: AvcPlaybackAdmission.ExpansionBudget? = null
         private val addedLeases = mutableMapOf<FeedPlayer, PlayInfo>()
+        @Volatile private var laneLimits: Map<Int, AvcRenditions.Size> = emptyMap()
         private var originalLimits: Map<Int, AvcRenditions.Size> = emptyMap()
         @Volatile private var addedLanes: Map<Int, AvcRenditions> = emptyMap()
         @Volatile private var maximumGroupFrames = 0
@@ -189,7 +194,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
 
             val request = Expansion(next, prior)
             val networkScope = { DefaultNetworkEpoch.snapshot().takeIf { it == networkAtStart } }
-            val requested = (prior.ids.size until next.ids.size).map { i ->
+            val requested = request.newIndices.map { i ->
                 AvcManifestBootstrap.Source(next.ids[i], request.streams[i].url, next.qualities[i],
                     next.scene.windows[i].width.toInt(), next.scene.windows[i].height.toInt())
             }
@@ -211,13 +216,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         }
                         ensureActive()
                         check(current() && expansion === request)
-                        val cameras = next.cameras.drop(prior.ids.size)
-                        val limit = AvcRenditions.Size(budget.cost.width, budget.cost.height, budget.additionalRate)
-                        check(newLanes.indices.all { i ->
-                            val lane = newLanes[i]
-                            lane.size.fits(limit) && (originalLimits[cameras[i].channel]?.let(lane.size::fits) != false) &&
-                                (lane.cadenceUs == 0L || lane.cadenceUs == cadence)
-                        })
+                        val cameras = request.newIndices.map(next.cameras::get)
+                        check(newLanes.all { it.cadenceUs == 0L || it.cadenceUs == cadence })
+                        request.assigned = assignSlots(next.ids, cameras.map { it.channel },
+                            newLanes.map { it.size }, budget) ?: error("AVC lane capacity")
                         check(cameras.all { it.feed.canTransferDirectAvc })
                         for (camera in cameras) {
                             camera.feed.takeDirectAvcVideo(this@Attempt, programme = false)
@@ -227,7 +229,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         request.lanes = newLanes.mapIndexed { i, lane ->
                             val camera = cameras[i]
                             camera.channel to AvcRenditions(camera.channel, lane.master, lane.playlist,
-                                lane.size, next.qualities[i + prior.ids.size], cadence)
+                                lane.size, next.qualities[request.newIndices[i]], cadence)
                         }.toMap()
                         request.incoming = newLanes.mapIndexed { i, lane ->
                             AvcHlsSegments.Choice(cameras[i].channel, lane.playlist, lane.size.width to lane.size.height)
@@ -246,14 +248,50 @@ private class AvcOutputView(context: Context, private val app: AppState,
             }
         }
 
+        private fun assignSlots(
+            nextIds: List<Int>, newIds: List<Int>, sizes: List<AvcRenditions.Size>,
+            budget: AvcPlaybackAdmission.ExpansionBudget
+        ): Map<Int, ReservedSlot>? {
+            // Replacements inherit a retired slot's maximum resolution and
+            // rate. Matching whole slots keeps the total admitted envelope.
+            val slots = laneLimits.filterKeys { it !in nextIds || it in newIds }.map { (id, size) ->
+                ReservedSlot(id, size)
+            } + List((budget.maxCameras - laneLimits.size).coerceAtLeast(0)) {
+                ReservedSlot(null, AvcRenditions.Size(budget.cost.width, budget.cost.height, budget.additionalRate))
+            }
+            val used = BooleanArray(slots.size)
+            val assigned = linkedMapOf<Int, ReservedSlot>()
+            fun match(index: Int): Boolean {
+                if (index == newIds.size) return true
+                val id = newIds[index]
+                val size = sizes[index]
+                for ((slotIndex, slot) in slots.withIndex()) {
+                    if (used[slotIndex] || !size.fits(slot.limit)) continue
+                    val original = originalLimits[id]
+                    val limit = if (original == null) slot.limit else AvcRenditions.Size(
+                        minOf(slot.limit.width, original.width), minOf(slot.limit.height, original.height),
+                        minOf(slot.limit.rate, original.rate))
+                    if (!size.fits(limit)) continue
+                    assigned[id] = slot.copy(limit = limit)
+                    used[slotIndex] = true
+                    if (match(index + 1)) return true
+                    used[slotIndex] = false
+                    assigned.remove(id)
+                }
+                return false
+            }
+            return assigned.takeIf { match(0) }
+        }
+
         private fun presentExpansion(request: Expansion) {
             if (expansion !== request || !request.accepted || !current()) return
             val next = request.display
-            val offers = next.cameras.drop(request.previous.ids.size).associate { camera ->
+            val offers = request.newIndices.map(next.cameras::get).associate { camera ->
+                val limit = request.assigned.getValue(camera.channel).limit
                 camera.feed.sourceStream.profileLabel to request.lanes.getValue(camera.channel).sizes()
-                    .map { it.width to it.height }.distinct()
+                    .filter { it.fits(limit) }.map { it.width to it.height }.distinct()
             }
-            if (!app.avcHandoff.expand(token, next.cameras, offers)) {
+            if (!app.avcHandoff.changeAtBoundary(token, next.cameras, offers)) {
                 app.restartAvcExpansion(next.cameras)
                 return
             }
@@ -326,7 +364,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     requested[i].feed.sourceStream == pending.streams[i] && !requested[i].feed.hasLoadedDrmKeys
                 }
             }
-            if (requested != cameras) return installed && app.avcHandoff.canExpand(requested, epoch, speed)
+            if (requested != cameras) return installed && app.avcHandoff.canChangeAtBoundary(requested, epoch, speed)
             return cameras.all { camera ->
                 val i = original.indexOfFirst { it.channel == camera.channel }
                 val source = addedLeases[camera.feed] ?: originalStreams.getOrNull(i)
@@ -495,11 +533,17 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 continue
                             }
                             check(time >= 0 && now - time / 1000 <= 250)
+                            val requested = app.avcArchiveSelection(requireLayout = false).orEmpty()
                             if (app.avcCodecs.singleRunning() && app.observedActiveVideoDecoders == 1 &&
-                                cameras.indices.all { cameras[it].feed.avcVideoRetired(this@Attempt, it == 0) }) {
+                                cameras.all { camera ->
+                                    camera !in requested || camera.feed.avcVideoRetired(this@Attempt, camera.feed === programme)
+                                }) {
                                 if (!confirmed) {
                                     check(app.avcHandoff.move(token, AvcHandoffEvidence.Phase.SINGLE_ACTIVE))
-                                    app.avcHandoff.bind(token, cameras, epoch, speed, expansionBudget?.maxCameras ?: cameras.size)
+                                    app.avcHandoff.bind(token, cameras, epoch, speed,
+                                        expansionBudget?.maxCameras ?: cameras.size,
+                                        canReplace = expansionBudget?.canReplace == true)
+                                    app.confirmAvcProgramme(cameras.first().tile.contentId, programme)
                                     app.avcHandoff.observeDrops(token, late)
                                     visibleSwaps = AvcSwapPair(cameras.map { it.tile.id })
                                     report("SINGLE_ACTIVE")
@@ -541,13 +585,16 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                     val request = expansion
                                     val additions = request?.incoming
                                     if (request == null || request.accepted || additions == null ||
-                                        incumbent.map { it.camera } != request.previous.ids) null else incumbent + additions
+                                        incumbent.map { it.camera } != request.previous.ids) null else {
+                                        val choices = (incumbent + additions).associateBy { it.camera }
+                                        request.display.ids.map(choices::getValue)
+                                    }
                                 },
                                 onTransitionRejected = { _, rejected ->
                                     val request = expansion
                                     val proposed = request?.incoming
                                     if (request != null && proposed != null &&
-                                        rejected.map { it.camera } == request.display.ids && rejected.takeLast(proposed.size) == proposed) {
+                                        rejected.map { it.camera } == request.display.ids && rejected.filter { it.camera !in request.previous.ids } == proposed) {
                                         scope.launch {
                                             if (expansion === request && current())
                                                 app.restartAvcExpansion(request.display.cameras)
@@ -558,8 +605,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                     val request = expansion
                                     val proposed = request?.incoming
                                     if (request == null || proposed == null || selected.map { it.camera } != request.display.ids ||
-                                        selected.takeLast(proposed.size) != proposed || !active()) false else {
+                                        selected.filter { it.camera !in request.previous.ids } != proposed || !active()) false else {
                                         addedLanes = addedLanes + request.lanes
+                                        laneLimits = laneLimits - request.assigned.values.mapNotNull { it.priorId }.toSet() +
+                                            request.assigned.mapValues { it.value.limit }
                                         request.accepted = true
                                         true
                                     }
@@ -577,9 +626,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                     val i = ids.indexOf(id)
                                     val introduced = addedLanes[id]
                                     if (introduced != null) introduced.resolve(snapshot[index],
-                                        if (i >= 0) limits[i] else AvcRenditions.Size(reserved.cost.width,
-                                            reserved.cost.height, reserved.additionalRate),
-                                        reader, active)
+                                        laneLimits.getValue(id), reader, active)
                                     else lanes[i].resolve(snapshot[index], limits[i], reader, active)
                                 }
                                 check(choices.first().playlist.startTimeUs == first.startTimeUs)
@@ -625,6 +672,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 cadence = period
                                 expansionBudget = reserved
                                 originalLimits = ids.zip(limits).toMap()
+                                laneLimits = originalLimits
                                 check(app.avcHandoff.move(token, AvcHandoffEvidence.Phase.HANDOFF))
                                 leased = true
                                 cameras.forEachIndexed { i, camera -> camera.feed.takeDirectAvcVideo(this@Attempt, i == 0) }

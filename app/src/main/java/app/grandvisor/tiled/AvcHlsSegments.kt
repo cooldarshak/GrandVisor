@@ -85,6 +85,8 @@ internal class AvcHlsSegments(
         }
     }
     private val fragments = mutableListOf<CmafBoxInspector.FragmentMetadata>()
+    // Omitted maps still back extractors until releaseSegment finishes.
+    private var retiring = emptyList<Int>()
     private var compareGroups = false
     private var postponed: (() -> Unit)? = null
     fun enableLookahead() {
@@ -218,7 +220,13 @@ internal class AvcHlsSegments(
     private fun prepareNext(start: Long, select: (Long) -> List<Choice>,
                             transition: ((Long, List<Choice>) -> List<Choice>?)?) {
         val pending = next ?: return
-        val allowance = byteBudget - maps.values.sumOf { it.bytes.bytes.size.toLong() }
+        val windowBudget = byteBudget
+        val allowance = windowBudget - maps.values.sumOf {
+            if (it.key.camera in retiring) 0L else it.bytes.bytes.size.toLong()
+        }
+        // A replacement can occupy the third admitted transfer window
+        // until the old sources are released. Never schedule a fourth.
+        val allowOptional = held <= windowBudget
         pending.schedule(start) {
             check(active() && !closed)
             val selected = select(start).toList()
@@ -226,10 +234,13 @@ internal class AvcHlsSegments(
             require(forecast.status == AvcArchiveWindow.Status.ALIGNED && forecast.startUs == start)
             val bodies = fetch(forecast.lanes, allowance)
             try {
-                val proposal = if (preparing.get()) null else transition?.invoke(start, selected)
+                val proposal = if (!allowOptional || preparing.get()) null else transition?.invoke(start, selected)
                 val expansion = proposal?.let {
-                    prepareExpansion(selected, it.toList(), start, forecast.endUs,
-                        allowance - bodies.sumOf { body -> body.bytes.size.toLong() })
+                    val target = it.toList()
+                    val retainedBytes = selected.indices.sumOf { i ->
+                        if (selected[i] in target) bodies[i].bytes.size.toLong() else 0L
+                    }
+                    prepareExpansion(selected, target, start, forecast.endUs, windowBudget - retainedBytes)
                 }
                 Prepared(selected, bodies, expansion)
             } catch (failure: Throwable) {
@@ -241,7 +252,7 @@ internal class AvcHlsSegments(
 
     // The incumbent never joins optional HTTP reads. A single isolated owner
     // can finish late, but cannot block the next regular lookahead or publish
-    // into a later interval. Its reads use only the remaining window budget.
+    // into a later interval. Only incoming lanes use the optional window.
     private fun prepareExpansion(base: List<Choice>, choices: List<Choice>, start: Long,
                                  end: Long, allowance: Long): Expansion? {
         val pool = optional ?: return null
@@ -255,14 +266,18 @@ internal class AvcHlsSegments(
                 active = { active() && !closed && !attempt.expired })
             var transferred = false
             try {
-                require(choices.size in (base.size + 1)..8 && choices.take(base.size) == base &&
+                val incumbent = base.associateBy { it.camera }
+                require(choices.size in 2..8 && choices.first() === base.first() && choices != base &&
                     choices.distinctBy { it.camera }.size == choices.size &&
-                    choices.distinctBy { it.playlist.baseUri }.size == choices.size)
+                    choices.distinctBy { it.playlist.baseUri }.size == choices.size &&
+                    choices.all { it.camera !in incumbent || incumbent[it.camera] === it })
                 val window = AvcArchiveWindow.locate(choices.map { it.playlist }, start)
                 require(window.status == AvcArchiveWindow.Status.ALIGNED && window.startUs == start && window.endUs == end)
-                val added = choices.drop(base.size)
-                require(added.all { it.size != null && it.playlist.startTimeUs == base.first().playlist.startTimeUs })
-                val lanes = window.lanes.drop(base.size)
+                val indices = choices.indices.filter { choices[it].camera !in incumbent }
+                val added = indices.map { choices[it] }
+                require(choices.all { it.playlist.startTimeUs == base.first().playlist.startTimeUs } &&
+                    added.all { it.size != null })
+                val lanes = indices.map { window.lanes[it] }
                 val bodies = extra.fetch(lanes, allowance)
                 extra.adopt(bodies)
                 extra.compareGroups = true
@@ -350,8 +365,21 @@ internal class AvcHlsSegments(
             val ready = attempt.takeReady() ?: return null
             incoming = ready
             val extra = ready.owner
-            check(extra.held <= byteBudget - held && extra.maps.keys.none { it in maps })
-            validateGroups(inputs + ready.inputs, fragments + extra.fragments)
+            check(extra.maps.keys.none { it in maps })
+            // The union is for source ownership only. Project both inputs
+            // and inspection results into target order before validation.
+            val available = inputs + ready.inputs
+            val reports = fragments + extra.fragments
+            val bodies = media + extra.media
+            val indices = attempt.choices.map { choice -> available.indexOfFirst { it.camera == choice.camera } }
+            val target = indices.map { available[it] }
+            val targetBytes = indices.sumOf { i ->
+                val id = available[i].camera
+                val init = maps[id] ?: extra.maps.getValue(id)
+                bodies[i].bytes.size.toLong() + init.bytes.bytes.size
+            }
+            check(targetBytes <= byteBudget)
+            validateGroups(target, indices.map { reports[it] })
             val observe = requireNotNull(timing)
             ready.measurements.forEach { observe(it.id, it.cadence, it.count) }
             check(active() && !closed)
@@ -363,6 +391,7 @@ internal class AvcHlsSegments(
                 init.validated?.invoke()
                 init.validated = null
             }
+            retiring = maps.keys.filter { id -> target.none { it.camera == id } }
             maps.putAll(extra.maps)
             media.addAll(extra.media)
             sources.addAll(extra.sources)
@@ -371,7 +400,7 @@ internal class AvcHlsSegments(
             extra.media.clear()
             extra.sources.clear()
             extra.held = 0
-            return ready.inputs
+            return target
         } catch (failure: Exception) {
             if (!active() || closed || transferred) throw failure
             rejected?.invoke(start, attempt.choices)
@@ -434,9 +463,10 @@ internal class AvcHlsSegments(
 
     /** A new rendition may be selected at each shared segment boundary.
      * Never continue a previously opened decoder across a changed timebase.
-     * With lookahead, transition can append choices to the exact selected
-     * prefix. The decoder worker must confirm the proposal is still current
-     * in onTransitionAccepted. A missed deadline leaves the prefix playing. */
+     * With lookahead, transition can reorder retained Choice instances,
+     * remove secondaries and insert new camera IDs. The programme stays
+     * first. The decoder worker must confirm the proposal is still current
+     * in onTransitionAccepted. A missed deadline keeps the incumbent. */
     fun groups(positionUs: Long, stopUs: Long,
                transition: ((Long, List<Choice>) -> List<Choice>?)? = null,
                onTransitionRejected: ((Long, List<Choice>) -> Unit)? = null,
@@ -478,11 +508,11 @@ internal class AvcHlsSegments(
                 val attempt = expansion
                 if (attempt != null) {
                     expansion = null
-                    val added = acceptExpansion(attempt, cursor, inputs, onTransitionAccepted, onTransitionRejected)
-                    if (added != null) {
+                    val target = acceptExpansion(attempt, cursor, inputs, onTransitionAccepted, onTransitionRejected)
+                    if (target != null) {
                         selected = attempt.choices
                         ids = selected.map { it.camera }
-                        inputs = inputs + added
+                        inputs = target
                     }
                 }
                 // Publish only after every lane passed fragment, extractor
@@ -526,6 +556,8 @@ internal class AvcHlsSegments(
             fragments.clear()
             media.forEach(::retire)
             media.clear()
+            for (id in retiring) maps.remove(id)?.let { retire(it.bytes) }
+            retiring = emptyList()
         }
     }
 
