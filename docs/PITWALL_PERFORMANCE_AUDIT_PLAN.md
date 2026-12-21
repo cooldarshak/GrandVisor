@@ -7635,3 +7635,5 @@ Probe mixed-resolution admission in viewport order with a single codec-capabilit
 ### AVC first-camera removal
 
 Track the original audio owner separately from visible video lanes. Permit the first encoded lane to change only for the exact approved ordered subset, with the same origin and duration. Verify the old lane stops reading after the queued window, the surviving outputs match their sources, and the codec generation and audible commentary continue. A synthetic Android fixture checks the two surviving cameras after the first lane is removed. It does not measure network latency, audible output or physical display continuity.
+
+If the removed camera owns the selected commentary, wait for a verified attached successor track on the same player. Capture the selection epoch before dispatch and abandon superseded requests. During teardown, hold ordinary video roles until the AVC worker stops. Check background pause, saved replay position, seek, Cast handoff, and that the actual surviving source can restart with one media item.

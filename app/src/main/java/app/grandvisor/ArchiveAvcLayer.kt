@@ -490,6 +490,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 }
             }
             app.applyVideoBudget()
+            if (retiredDetachedProgramme) app.resumeAvcSurvivorAfterDetach()
         }
 
         private fun report(state: String, reason: String = "NONE") {

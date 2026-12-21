@@ -79,6 +79,12 @@ internal class AvcHandoffEvidence {
             selectedFeed = tile.feed
         }
 
+        fun canSelect(tile: Tile): Boolean {
+            val camera = tile.channel.channelId ?: return false
+            return cameras[camera] === tile.feed &&
+                feed.canSelectAttachedAvcCommentary(owner, camera.takeUnless { it == primary })
+        }
+
         fun select(tile: Tile): Boolean {
             val camera = tile.channel.channelId ?: return false
             return cameras[camera] === tile.feed &&
