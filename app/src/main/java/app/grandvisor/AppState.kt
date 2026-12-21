@@ -3824,7 +3824,7 @@ class AppState(
         }
 
         private fun cut() = session?.takeIf { authorized() &&
-            owner.canRetainArchiveDecoder(it, streams.first().profileLabel, adaptiveSplice = true) }?.let {
+            owner.canRetainArchiveDecoder(it, streams.first().profileLabel, adaptiveSplice = graph.adaptiveVideoEligible) }?.let {
             graph.preparedPickerSplice(it, group, owner.player.currentPosition, owner.player.playbackParameters.speed)
         }
 
@@ -5944,7 +5944,7 @@ class AppState(
         val tile = tiles.singleOrNull()?.takeIf { it.contentId == warm.contentId && it.audible } ?: return
         val owner = runningClearProgramme(warm.contentId)?.takeIf { it === tile.feed } ?: return
         val graph = owner.archiveVideoGraph?.takeIf {
-            it === owner.archiveSceneSession && it.adaptiveVideoEligible
+            it === owner.archiveSceneSession && it.pickerPreparationEligible
         } ?: return
         val binding = clearSceneBinding?.takeIf { it.atlas === installedAtlasFor(owner) } ?: return
         if (!isInstalledClearSceneOwner(owner, binding.atlas)) return
@@ -5972,7 +5972,7 @@ class AppState(
         val qualities = labels.map(settings::videoQualityForFeed)
         val desired = labels.zip(qualities.map { it.targetHeight }).toMap()
         val overrides = labels.filter(settings::hasQualityOverride)
-        if (slots == null && (channels.size != 1 || overrides.size != labels.size || desired.values.any { it <= 0 }) ||
+        if (slots == null && (overrides.size != labels.size || desired.values.any { it <= 0 }) ||
             slots != null && (streams.size > slots || desired.values.any { it != 0 && it != reservedHeight })) return
         // Auto is exact here only with a running reserved atlas. Its ordinary
         // Apply path also uses the installed rendition for every new lane.
@@ -6067,14 +6067,17 @@ class AppState(
                         })
                     val next = requireNotNull(session)
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val compatible = if (graph.adaptiveVideoEligible) graph.adaptiveTimelineMatches(next, programme)
+                        else graph.spliceCompatible(next, programme)
                         if (!access.complete() || next.sourceLabels != labels ||
                             next.actualSourceDimensions.mapValues { it.value.second } != heights ||
-                            graph.adaptiveTimelineBlock(next, programme) != null ||
+                            !compatible ||
                             !next.retainPreparedPickerGroup(group, window.positionMs)) null
                         else next
                     }
                 } ?: return@launch
-                if (!authorized() || !requested() || !owner.canRetainArchiveDecoder(prepared, programme, adaptiveSplice = true))
+                if (!authorized() || !requested() || !owner.canRetainArchiveDecoder(prepared, programme,
+                        adaptiveSplice = graph.adaptiveVideoEligible))
                     return@launch
                 val candidate = PickerPreparedArchive(warm.contentId, channels, streams, heights, slots, group, owner, graph,
                     access, requireNotNull(reservation), ::authorized, prepared)

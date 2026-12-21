@@ -2104,7 +2104,9 @@ unsupported-video.m3u8
                         val prepared = requireNotNull(root.preparedPickerSplice(next, 1, 1_750, 1f))
                         assertEquals(2_000_000L, prepared.startUs)
                         assertEquals(setOf(0), prepared.retainedSlots)
-                        assertTrue(prepared.pinnedParent)
+                        assertFalse(prepared.adaptive)
+                        assertTrue(next.hasRetainedHandoffAt(2_000L))
+                        assertNull(root.preparedPickerSplice(next, 1, 2_000, 1f))
                         root.invalidateCameraQueue()
                         val first = root.segment(0)
                         val replacement = next.segment(1)
@@ -2124,6 +2126,7 @@ unsupported-video.m3u8
                             assertArrayEquals(replacement, decodedInput)
                             assertTrue(root.localVideoSplice.submitted(splice.startUs, System.nanoTime()))
                             assertNotNull(root.localVideoSplice.publish(next))
+                            assertNull(root.preparedPickerSplice(next, 1, 1_750, 1f))
                         } finally { ds.close() }
                         System.getenv("GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR")?.let { directory ->
                             File(directory, "a25_fixed_archive_switch_$capacity.mp4").outputStream().use { output ->

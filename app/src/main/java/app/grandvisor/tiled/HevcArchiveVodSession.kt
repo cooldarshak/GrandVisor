@@ -290,16 +290,18 @@ internal class HevcArchiveVodSession(
     private val sourceInitDigests by lazy {
         sourceInitialization.read { inits -> inits.map(ClearCompositionCertificates::digest) }
     }
-    private fun reuseBudget():Long{
-        if(finiteReuse==null||!app.grandvisor.PlanRProduction.reuse)return 0L
-        val context=nativeBudgetContext?:return 0L
-        val headroom=runCatching{NativeStitchingDeviceBudget.sample(context)}.getOrNull()?:return 0L
-        if(headroom.lowRam||headroom.lowMemory||NativeStitchingDeviceBudget.observePressure(headroom))return 0L
-        val budget = finiteReuse.sourceBudget(
-            headroom.available-headroom.threshold,headroom.jvmHeadroom,observedHeat in 0..3, sourceInputs.size >= 5)
+    private fun reuseBudget(): Long {
+        val context = nativeBudgetContext
+        val headroom = if (finiteReuse != null && app.grandvisor.PlanRProduction.reuse && context != null)
+            runCatching { NativeStitchingDeviceBudget.sample(context) }.getOrNull() else null
+        val budget = if (headroom != null && !headroom.lowRam && !headroom.lowMemory &&
+            !NativeStitchingDeviceBudget.observePressure(headroom)) {
+            finiteReuse?.sourceBudget(headroom.available - headroom.threshold, headroom.jvmHeadroom,
+                observedHeat in 0..3, sourceInputs.size >= 5) ?: 0L
+        } else 0L
         if (pickerSourceBudget != budget) {
             pickerSourceBudget = budget
-            if (app.grandvisor.DiagnosticLogs.recording)
+            if (app.grandvisor.DiagnosticLogs.recording && headroom != null && finiteReuse != null)
                 android.util.Log.i("GrandVisorSingleDecoder","CAMERA_CACHE_TIER bytes=$budget feeds=${sourceInputs.size} " +
                     "heapFree=${headroom.jvmHeadroom} availableAboveThreshold=${headroom.available-headroom.threshold} " +
                     "retained=${finiteReuse.retainedBytes()} heat=$observedHeat recentCapacityMiss=${finiteReuse.recentlyFull()}")
@@ -1392,6 +1394,9 @@ internal class HevcArchiveVodSession(
 
     internal val adaptiveVideoEligible get() = reservedAtlasSlots == null && !localProgressiveEnabled &&
         !compactTrialActive && archiveStartTimeMs != null && wholeArchiveGroups
+    internal val pickerPreparationEligible get() = adaptiveVideoEligible ||
+        (reservedAtlasSlots != null && !localProgressiveEnabled && !compactTrialActive &&
+            archiveStartTimeMs != null && wholeArchiveGroups)
 
     internal fun supportsAdaptiveOutput(codec: String, speed: Float): Boolean =
         HevcArchiveDecoderCapability.supportsExactClearAtlas(codec, codedWidth, codedHeight,
@@ -1548,10 +1553,17 @@ internal class HevcArchiveVodSession(
 
     internal fun preparedPickerSplice(next: HevcArchiveVodSession, number: Int,
                                       positionMs: Long, speed: Float): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
-        if (positionMs < 0 || speed != 1f || rendererReadUs < 0 || !adaptiveVideoEligible ||
-            sourceLabels.size != 1 || next.sourceLabels.size !in 2..(reservedAtlasSlots ?: 2) ||
-            next.sourceLabels.first() != sourceLabels.single() || next.reservedAtlasSlots != reservedAtlasSlots) return null
+        if (positionMs < 0 || speed != 1f || !pickerPreparationEligible || !next.pickerPreparationEligible ||
+            sourceLabels.size != 1 || next.sourceLabels.size < 2 ||
+            next.sourceLabels.first() != sourceLabels.single() || next.reservedAtlasSlots != reservedAtlasSlots ||
+            next.preparedMovingCameraGroup != number) return null
         val group = groups.getOrNull(number) ?: return null
+        if (!adaptiveVideoEligible) {
+            if (unopenedVideoGroup(positionMs, speed) != number || !spliceCompatible(next, sourceLabels.single()) ||
+                !next.hasRetainedHandoffAt((group.startUs + 999L) / 1_000L)) return null
+            return ArchiveVideoSplice.Spec(next, number, group.startUs, group.startUs + group.durationUs, setOf(0))
+        }
+        if (rendererReadUs < 0) return null
         val spec = nextSplice(next, positionMs, setOf(0), speed, minimumGroup = number) ?: return null
         if (spec.group != number || !ArchiveCameraChange.canArmAt(spec, positionMs, speed) ||
             !ArchiveCameraChange.unread(spec.startUs, rendererReadUs)) return null
@@ -1562,7 +1574,7 @@ internal class HevcArchiveVodSession(
     }
 
     internal fun retainPreparedPickerGroup(number: Int, positionMs: Long): Boolean {
-        if (!adaptiveVideoEligible || positionMs < 0 || segmentAt(ArchiveTimelineSearch.msToUs(positionMs)) != number ||
+        if (!pickerPreparationEligible || positionMs < 0 || segmentAt(ArchiveTimelineSearch.msToUs(positionMs)) != number ||
             !tryRetainCachedHandoffAt(positionMs)) return false
         preparedMovingCameraGroup = number
         return true
@@ -2849,7 +2861,7 @@ internal class HevcArchiveVodSession(
             finiteReuse?.trimFragments()
         // Most useful source bytes arrive on the incumbent lookahead lane.
         // Allow it to fill spare slots only, never evict foreground media.
-        val snapshots = adaptiveVideoEligible && finiteReuse?.snapshotsEnabled() == true &&
+        val snapshots = pickerPreparationEligible && finiteReuse?.snapshotsEnabled() == true &&
             networkCapture == null && transportAttempt == null
         val cacheTicket=if(fragmentBudget>0L && (lane===fetchers || snapshots)) finiteReuse?.fragmentTicket() else null
         val transfers = if (fragmentBudget > 0L && adaptiveVideoEligible && networkCapture == null &&
