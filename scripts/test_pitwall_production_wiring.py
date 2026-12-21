@@ -1120,7 +1120,13 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if(tile !in tiles)return",remove)
         self.assertIn("canStageDirectSurvivor(survivor)",remove)
         self.assertIn("traceSelection(tile.contentId",remove)
-        self.assertIn("applyPickedFeedBatch(tile.contentId, listOf(tile), emptyList(), fromStart = false, actionTrace = actionTrace)",remove)
+        self.assertIn("removeTileAction(tile, false)", remove.split("internal fun benchmarkRemoveTile", 1)[0])
+        handler = remove.split("private fun removeTileAction(", 1)[1].split("private fun removeSelected(", 1)[0]
+        self.assertLess(handler.index("val actionTrace = traceSelection(tile.contentId"), handler.index("removeSelected(tile, actionTrace)"))
+        selected = remove.split("private fun removeSelected(", 1)[1].split("private fun stageAvcProgrammeRemoval(", 1)[0]
+        self.assertIn("removeSelected(tile, actionTrace, allowProgrammeAudioStage = false)", selected)
+        self.assertIn("applyPickedFeedBatch(tile.contentId, listOf(tile), emptyList(), fromStart = false, "
+                      "actionTrace = actionTrace, allowClearProjection = allowProgrammeAudioStage)", " ".join(selected.split()))
         admissible=state.split("private fun canStageDirectSurvivor(",1)[1].split("private fun presentedSurvivor(",1)[0]
         self.assertIn("observedActiveVideoDecoders == 1",admissible)
         self.assertIn("host.hasRenderedFirstFrame",admissible)
@@ -3096,9 +3102,17 @@ class ProductionWiringTests(unittest.TestCase):
         required = set(re.findall(r'^ +"(\w+)",',check.split("PYTEST",1)[0],re.M))
         self.assertIn("cycleSnapshotSeparatesPendingGraphicsFromFailedRelease",required)
         self.assertIn("avcHeadersRejectIncompatibleInputsWithoutExposingMediaOrApprovingSamples",required)
+        # Gradle selects classes. One Kotlin file can contain differently
+        # named test classes, and a selected sibling cannot cover another.
         for path in (ROOT/"app/src/test").rglob("*.kt"):
-            if any(fnmatchcase(path.stem,p) for p in patterns):
-                required.difference_update(re.findall(r"\bfun\s+(\w+)\(",path.read_text()))
+            source = path.read_text()
+            classes = list(re.finditer(r"^(?:(?:internal|public|private|open) +)*class +(\w+)\b", source, re.M))
+            for index, cls in enumerate(classes):
+                if any(fnmatchcase(cls[1], p) for p in patterns):
+                    end = classes[index + 1].start() if index + 1 < len(classes) else len(source)
+                    required.difference_update(re.findall(
+                        r"@(?:org\.junit\.)?Test\b(?:\([^)]*\))?\s+"
+                        r"(?:@Config\([^)]*\)\s+)?fun\s+(\w+)\(", source[cls.end():end]))
         self.assertEqual(set(),required,"Required tests outside the candidate Gradle filters")
 
     def test_candidate_signing_requires_both_emulator_routes(self):

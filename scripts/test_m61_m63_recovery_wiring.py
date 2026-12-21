@@ -46,12 +46,21 @@ class RecoveryWiringTest(unittest.TestCase):
     def test_incomplete_archive_never_commits_core(self):
         timing = self.source("LiveTiming.kt")
         app = self.source("AppState.kt")
-        self.assertIn("val complete=withContext(Dispatchers.Main.immediate){positionsIndexed&&towerIndexed}", timing)
-        self.assertIn("if (!complete)", timing)
+        gate = timing.split("val complete=withContext(Dispatchers.Main.immediate){positionsIndexed&&towerIndexed}", 1)[1]
+        self.assertTrue(gate.lstrip().startswith("if (!complete) {"))
         self.assertIn("towerIndexed = history.laps.isNotEmpty() || primaryVerifiedEmpty", timing)
-        self.assertIn("it.decodedRecords==it.inputRecords&&it.malformedRecords==0", timing)
+        report = timing.split("internal data class PositionParseReport(", 1)[1].split("\n    }", 1)[0]
+        self.assertIn("val verifiedEmpty get() = tracks.isEmpty() && inputRecords > 0 && "
+                      "decodedRecords == inputRecords && malformedRecords == 0", " ".join(report.split()))
+        self.assertIn("positionsIndexed = cachedMap != null || built.isNotEmpty() || positionReport?.verifiedEmpty == true", timing)
         self.assertIn("core.tracks.isNotEmpty() && core.laps.isNotEmpty()", timing)
-        self.assertIn("throw IOException(\"Incomplete replay topics:", timing)
+        incomplete = gate.split("\n            }", 1)[0]
+        self.assertIn("if (!positionsIndexed) add(mapFailure ?: TimingArchiveTopic.POSITIONS.unindexed(", incomplete)
+        self.assertIn("if (!towerIndexed) add(towerFailure ?: TimingArchiveTopic.TOWER.unindexed(", incomplete)
+        self.assertTrue(incomplete.rstrip().endswith(
+            "throw failures.firstOrNull { it is TimingArchiveFormatException } ?: failures.first()"))
+        self.assertNotIn("ReplayCore(", incomplete)
+        self.assertIn("ReplayCore(", gate.split("val loadJob =", 1)[0])
         self.assertIn("?.takeIf { it.tracks.isNotEmpty() && it.laps.isNotEmpty() }", timing)
         self.assertIn("followReplayTiming(owner, ref, token, attempt, replayPublication)", app)
 

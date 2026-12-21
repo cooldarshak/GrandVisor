@@ -337,8 +337,15 @@ class LiveOverlayWiringTest(unittest.TestCase):
             self.assertIn("codecPtsOutstanding=", actual)
         track = source("TrackMap.kt")
         self.assertNotIn("private fun at(f: Float): Pair<Offset, Offset>", track)
-        self.assertIn("private fun cornerPoint(", track)
-        self.assertIn("private fun cornerInward(", track)
+        projection = track.split("private inline fun corner(", 1)[1].split("fun path()", 1)[0]
+        self.assertNotIn("Pair<", projection)
+        self.assertIn("return result(p, if (rr > 0f) normal / rr else normal)", projection)
+        self.assertIn("private inline fun project(f: Float, result: (Offset, Offset) -> Offset)", projection)
+        self.assertEqual(4, projection.count("return corner("))
+        self.assertIn("fun pointWithNormal(f: Float, out: Normal): Offset = project(f) { p, normal ->", projection)
+        self.assertIn("out.inward = normal", projection)
+        self.assertIn("val p = ribbon.pointWithNormal(f, markerNormal)", track)
+        self.assertIn("val inward = markerNormal.inward", track)
         self.assertIn("movingProjection.updateForDraw(movingCars, timing.geometry)", track)
 
     def test_map_draw_phase_resolves_safety_leader_once_per_static_epoch(self):
