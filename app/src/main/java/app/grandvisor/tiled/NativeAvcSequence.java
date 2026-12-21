@@ -10,4 +10,8 @@ final class NativeAvcSequence {
     static native int packDirect(java.nio.ByteBuffer scratch, int length, long baseToken, long raceUs, long yuvBudget);
     static native boolean copyPlane(java.nio.ByteBuffer src, java.nio.ByteBuffer dst,
             int x, int y, int width, int height, int rowStride, int pixelStride, int offset);
+    static native boolean copyI420(java.nio.ByteBuffer yPlane, java.nio.ByteBuffer uPlane,
+            java.nio.ByteBuffer vPlane, java.nio.ByteBuffer dst, int x, int y, int width, int height,
+            int yRow, int yPixel, int uRow, int uPixel, int vRow, int vPixel,
+            int yPosition, int yLimit, int uPosition, int uLimit, int vPosition, int vLimit);
 }

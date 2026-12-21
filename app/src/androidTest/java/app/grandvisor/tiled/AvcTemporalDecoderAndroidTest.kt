@@ -47,6 +47,21 @@ class AvcTemporalDecoderAndroidTest {
         assertEquals(listOf(0,12,14,20,22,0), (0 until 6).map { output.get(it).toInt() })
     }
 
+    @Test fun batchPlaneCopyHonorsReadableWindowsAndRejectsPartialFrames() {
+        val y = java.nio.ByteBuffer.allocateDirect(24)
+        val chroma = java.nio.ByteBuffer.allocateDirect(8)
+        for (i in 0 until y.capacity()) y.put(i, i.toByte())
+        for (i in 0 until chroma.capacity()) chroma.put(i, i.toByte())
+        val output = java.nio.ByteBuffer.allocateDirect(6)
+        fun copy(vLimit: Int) = NativeAvcSequence.copyI420(y, chroma, chroma, output,
+            2, 2, 2, 2, 4, 1, 4, 2, 4, 2, 2, 19, 0, 8, 1, vLimit)
+        assertTrue(copy(8))
+        assertEquals(listOf(12, 13, 16, 17, 6, 7), (0 until output.capacity()).map { output.get(it).toInt() })
+        for (i in 0 until output.capacity()) output.put(i, 99.toByte())
+        assertFalse(copy(7))
+        assertEquals(List(6) { 99 }, (0 until output.capacity()).map { output.get(it).toInt() })
+    }
+
     @Test fun twoCameras() = decode(2)
     @Test fun threeReorderedCameras() = decode(3,true)
     @Test fun fourCameras() = decode(4)

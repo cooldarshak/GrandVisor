@@ -129,21 +129,20 @@ internal class AvcFrameQueue(private val budget: Long,
 
         fun copyImage(image: Image, output: ByteBuffer) {
             val crop = image.cropRect
+            val planes = image.planes
             require(image.format == ImageFormat.YUV_420_888 && crop.left % 2 == 0 && crop.top % 2 == 0)
-            require(output.isDirect && !output.isReadOnly && image.planes.size == 3)
-            var cursor = 0
-            image.planes.forEachIndexed { i, plane ->
-                val factor = if (i == 0) 1 else 2
-                val width = crop.width() / factor
-                val height = crop.height() / factor
-                // Slice preserves the producer's position and excludes hidden
-                // bytes past its limit. Rust borrows this plane until return.
-                check(NativeAvcSequence.copyPlane(plane.buffer.slice(), output,
-                    crop.left / factor, crop.top / factor, width, height,
-                    plane.rowStride, plane.pixelStride, cursor))
-                cursor += width * height
-            }
-            check(cursor == output.capacity())
+            require(output.isDirect && !output.isReadOnly && planes.size == 3)
+            val (y, u, v) = planes
+            val yBuffer = y.buffer
+            val uBuffer = u.buffer
+            val vBuffer = v.buffer
+            // Rust borrows all three planes for one synchronous copy. Pass
+            // each readable window so interleaved chroma can share backing
+            // and the final row need not expose any stride padding.
+            check(NativeAvcSequence.copyI420(yBuffer, uBuffer, vBuffer, output, crop.left, crop.top,
+                crop.width(), crop.height(), y.rowStride, y.pixelStride, u.rowStride, u.pixelStride,
+                v.rowStride, v.pixelStride, yBuffer.position(), yBuffer.limit(), uBuffer.position(),
+                uBuffer.limit(), vBuffer.position(), vBuffer.limit()))
         }
     }
 }

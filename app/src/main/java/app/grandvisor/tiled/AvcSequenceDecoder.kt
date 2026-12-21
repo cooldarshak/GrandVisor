@@ -6,13 +6,14 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.os.Looper
 import android.os.SystemClock
+import app.grandvisor.PlanA31OwnerTrace
 import java.nio.ByteBuffer
 
 /** Worker-confined, single codec output for independently admitted clear AVC groups.
  * Decoder timestamps are output tokens. Only raceUs may drive the playback clock. */
 internal object AvcSequenceDecoder {
     data class Output(val raceUs: Long, val camera: Int, val width: Int, val height: Int)
-    private data class Packet(val token: Long, val output: Output, val data: ByteBuffer)
+    private data class Packet(val token: Long, val output: Output, val data: ByteBuffer, val firstInGroup: Boolean)
 
     class PrimedInput internal constructor(
         internal val start: Long, internal val wire: ByteBuffer
@@ -41,7 +42,7 @@ internal object AvcSequenceDecoder {
         require(input.long in 1..budget)
         val count = input.int
         require(count in 2..800)
-        val packets = List(count) {
+        val packets = List(count) { index ->
             val token = input.long
             require(token in base until base + count)
             val output = Output(input.long, input.int, input.int, input.int)
@@ -49,7 +50,7 @@ internal object AvcSequenceDecoder {
             require(length in 1..input.remaining())
             val data = input.slice().apply { limit(length) }
             input.position(input.position() + length)
-            Packet(token, output, data)
+            Packet(token, output, data, index == 0)
         }
         require(!input.hasRemaining() && packets.distinctBy { it.token }.size == count)
         return packets
@@ -108,7 +109,7 @@ internal object AvcSequenceDecoder {
                         else pipe.submit(ReadyRow(time, period, frames))
                     }
                     pipe?.reclaim(if (eos) 1 else maximumRows, { queue.needsSpace(largestImage) }) { queue.recycle(it.frames) }
-                }, decoderName, owners, codecRate, primed) { stamp, image ->
+                }, decoderName, owners, codecRate, primed, recordNativeOwnership = pipe != null) { stamp, image ->
                 queue.receive(stamp) { AvcFrameQueue.copyImage(image, it) }
             }
             check(queue.empty)
@@ -134,6 +135,7 @@ internal object AvcSequenceDecoder {
                budget: Long, active: () -> Boolean, register: (List<Output>) -> Unit,
                afterRelease: (Boolean) -> Unit, decoderName: String?, owners: AvcCodecOwners, codecRate: Int?,
                primed: PrimedInput? = null,
+               recordNativeOwnership: Boolean = false,
                consume: (Output, Image) -> Unit) {
         check(Looper.myLooper() != Looper.getMainLooper())
         require(maxWidth in 1..1920 && maxHeight in 1..1080 && budget > 0)
@@ -182,6 +184,7 @@ internal object AvcSequenceDecoder {
         val codec = decoderName?.let { MediaCodec.createByCodecName(it) }
             ?: MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         val generation = owners.created()
+        val ownership = if (recordNativeOwnership) PlanA31OwnerTrace.Owner() else null
         val slots = AvcCodecOwners.Slots()
         var completed = false
         try {
@@ -216,6 +219,8 @@ internal object AvcSequenceDecoder {
                             check(!pending.containsKey(p.token))
                             codec.queueInputBuffer(slot, 0, buffer.position(), p.token, 0)
                             pending[p.token] = p.output
+                            if (p.firstInGroup) ownership?.decision("archive.avc.stitch", generation, p.token,
+                                invoked = true, accepted = true, consumed = true, reference = false, route = "AVC_VIDEO_QUEUE")
                             packet = null
                         }
                         slots.inputQueued++
@@ -234,6 +239,7 @@ internal object AvcSequenceDecoder {
                             check(active() && image.cropRect.width() == owner.width &&
                                 image.cropRect.height() == owner.height)
                             consume(owner, image)
+                            ownership?.render("archive.avc.planes", generation, info.presentationTimeUs, route = "AVC_I420_POOL")
                         }
                         progress = SystemClock.elapsedRealtime()
                     }

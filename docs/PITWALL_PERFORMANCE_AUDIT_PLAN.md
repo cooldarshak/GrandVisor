@@ -7651,3 +7651,7 @@ Require fresh, scoped entries with known initialization bytes and a matching ren
 ### Archive admission authority receipts
 
 Reattach a native admission lane only between groups with no waiting tickets. Retain a production generation and stable ticket across repeated waits. Distinguish a completed native grant from waiting or Kotlin fallback. The manifest and source verifier include the admission JNI entry. Runtime evidence requires separate foreground and prefetch observations for the same checked artifact.
+
+### Native AVC batch boundaries
+
+Match the packed AVC group to its first successfully queued packet and sample completed pooled I420 copies by generation. Verify both JNI exports across the packaged ABIs. Compare pixel equality for cropped and interleaved planes. Measure the three copy paths with the same host workload and qualify actual decode and display separately on Android.

@@ -169,12 +169,12 @@ internal object PlanA31OwnerTrace {
         private var lastRenderReceiptNs: Long? = null
 
         /** Sample the correlated event while retaining the existing per-frame counters. */
-        fun render(operation: String, generation: Long, frame: Long) {
+        fun render(operation: String, generation: Long, frame: Long, route: String = "SCREEN_RENDER_SAMPLE") {
             if (!DiagnosticLogs.recording && activeOperations.get() == null) return
             val now = System.nanoTime()
             if (lastRenderReceiptNs?.let { now-it < 1_000_000_000L } == true) return
             lastRenderReceiptNs = now
-            decision(operation,generation,frame,true,true,true,false,"SCREEN_RENDER_SAMPLE")
+            decision(operation,generation,frame,true,true,true,false,route)
         }
 
         // A verified platform event is neither a Rust invocation nor a

@@ -119,7 +119,8 @@ def reconcile(manifest, lines):
             if (effect != "COMPLETED" or event.get("route") not in ("MEDIA3_DIRECT_FRAME","MEDIA3_COMPOSED_FRAME")
                     or any(v != "false" for v in (invoked,accepted,consumed,reference))):
                 reasons.append("INVALID_MEDIA_EFFECT")
-        if operation in ("archive.stitch", "archive.schedule", "hud.draw") and accepted != consumed:
+        if operation in ("archive.stitch", "archive.schedule", "archive.avc.stitch", "archive.avc.planes",
+                         "hud.draw") and accepted != consumed:
             reasons.append("UNUSED_ARCHIVE_OR_DRAW_DECISION")
         if operation == "archive.admit" and "INVALID_IDENTITY" not in reasons:
             enter = route in ("FOREGROUND_ENTER", "PREFETCH_ENTER")
@@ -204,6 +205,7 @@ def reconcile(manifest, lines):
         "tower.rank": ("SCREEN_RENDER_SAMPLE",), "hud.draw": ("SCREEN_RENDER_SAMPLE",),
         "archive.schedule": ("WARM_LIMIT","MEMORY_LIMIT"), "archive.stitch": ("CACHE_PUBLICATION",),
         "archive.admit": ("FOREGROUND_ENTER","PREFETCH_ENTER"),
+        "archive.avc.stitch": ("AVC_VIDEO_QUEUE",), "archive.avc.planes": ("AVC_I420_POOL",),
         "metadata.mutate": ("BOUND_CACHE",), "origin.admit": ("PROGRAMME","PREPARATION"),
     }
     missing = sorted(f"{op}/{route}" for op in operations if op != "platform.media"

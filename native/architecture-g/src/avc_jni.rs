@@ -1,5 +1,76 @@
-use jni::{objects::JClass, sys::jlong, JNIEnv};
+use jni::{
+    objects::{JByteBuffer, JClass},
+    sys::jlong,
+    JNIEnv,
+};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+
+#[no_mangle]
+pub extern "system" fn Java_app_grandvisor_tiled_NativeAvcSequence_copyI420(
+    env: JNIEnv,
+    _class: JClass,
+    y_plane: JByteBuffer,
+    u_plane: JByteBuffer,
+    v_plane: JByteBuffer,
+    dst: JByteBuffer,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    y_row: i32,
+    y_pixel: i32,
+    u_row: i32,
+    u_pixel: i32,
+    v_row: i32,
+    v_pixel: i32,
+    y_position: i32,
+    y_limit: i32,
+    u_position: i32,
+    u_limit: i32,
+    v_position: i32,
+    v_limit: i32,
+) -> jni::sys::jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let direct = |buffer: &JByteBuffer<'_>| {
+            Some((
+                env.get_direct_buffer_address(buffer).ok()?,
+                env.get_direct_buffer_capacity(buffer).ok()?,
+            ))
+        };
+        let sources = [direct(&y_plane)?, direct(&u_plane)?, direct(&v_plane)?];
+        let (output, capacity) = direct(&dst)?;
+        let planes = crate::avc_plane::plan_i420(
+            [x, y, width, height],
+            [[y_row, y_pixel], [u_row, u_pixel], [v_row, v_pixel]],
+            [
+                [y_position, y_limit],
+                [u_position, u_limit],
+                [v_position, v_limit],
+            ],
+            sources.map(|(p, n)| (p as usize, n)),
+            (output as usize, capacity),
+        )?;
+        // SAFETY: the package-private caller holds an open Image and an
+        // exclusive writable direct buffer through this synchronous call.
+        // All input windows, address ranges, exact output size and separation
+        // were checked together. No pointer escapes the call.
+        let mut remaining = unsafe { std::slice::from_raw_parts_mut(output, capacity) };
+        for (plane, (input, _)) in planes.into_iter().zip(sources) {
+            let (target, tail) = remaining.split_at_mut(plane.size);
+            // SAFETY: the planned absolute offsets stay inside the input's
+            // position..limit. The final visible row may lack padding.
+            let visible = unsafe {
+                std::slice::from_raw_parts(input.add(plane.start), plane.end - plane.start)
+            };
+            plane.write(visible, target)?;
+            remaining = tail;
+        }
+        Some(())
+    }))
+    .ok()
+    .flatten()
+    .is_some() as u8
+}
 
 #[no_mangle]
 pub extern "system" fn Java_app_grandvisor_tiled_NativeAvcSequence_copyPlane(

@@ -1,4 +1,4 @@
-//! Plan a single visible plane only. Android owns input until Image.close().
+//! Plan visible planes while Android owns the input until Image.close().
 //! The caller must never assume that the final row includes stride padding.
 #[derive(Debug)]
 pub(crate) struct Plane {
@@ -72,9 +72,101 @@ impl Plane {
     }
 }
 
+/// Validate all three buffer windows before the caller takes any borrows.
+/// Each extent is (address, capacity). Android may expose interleaved UV as
+/// overlapping read-only views, but the writable pool frame must be separate.
+pub(crate) fn plan_i420(
+    crop: [i32; 4],
+    strides: [[i32; 2]; 3],
+    windows: [[i32; 2]; 3],
+    sources: [(usize, usize); 3],
+    dst: (usize, usize),
+) -> Option<[Plane; 3]> {
+    if dst.0 == 0 || crop.iter().any(|v| v % 2 != 0) {
+        return None;
+    }
+    let chroma = crop.map(|v| v / 2);
+    let plan = |i: usize, rect| {
+        let (address, capacity) = sources[i];
+        let [position, limit] = windows[i].map(|v| usize::try_from(v).ok());
+        let (position, limit) = (position?, limit?);
+        if address == 0
+            || capacity > isize::MAX as usize
+            || limit > capacity
+            || !crate::jni_buffers::ranges_disjoint(address, capacity, dst.0, dst.1)
+        {
+            return None;
+        }
+        let mut plane = Plane::new(rect, strides[i], limit.checked_sub(position)?)?;
+        // Plane::new bounds both offsets by limit - position.
+        plane.start += position;
+        plane.end += position;
+        Some(plane)
+    };
+    let planes = [plan(0, crop)?, plan(1, chroma)?, plan(2, chroma)?];
+    let size = planes.iter().try_fold(0usize, |n, p| n.checked_add(p.size))?;
+    (size == dst.1).then_some(planes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn i420_positions_crop_and_shared_chroma_produce_tight_y_u_v() {
+        let y: Vec<u8> = (0..30).collect();
+        let uv: Vec<u8> = (100..116).collect();
+        let inputs = [&y, &uv, &uv];
+        let mut out = [0; 12];
+        let planes = plan_i420(
+            [2, 2, 4, 2],
+            [[6, 1], [6, 2], [6, 2]],
+            [[1, 25], [0, 11], [1, 12]],
+            inputs.map(|v| (v.as_ptr() as usize, v.len())),
+            (out.as_ptr() as usize, out.len()),
+        )
+        .unwrap();
+        let mut remaining = &mut out[..];
+        for (p, src) in planes.into_iter().zip(inputs) {
+            let (target, tail) = remaining.split_at_mut(p.size);
+            p.write(&src[p.start..p.end], target).unwrap();
+            remaining = tail;
+        }
+        assert_eq!(out, [15, 16, 17, 18, 21, 22, 23, 24, 108, 110, 109, 111]);
+    }
+
+    #[test]
+    fn i420_rejects_invalid_final_plane_and_aliases_before_any_write() {
+        let crop = [0, 0, 4, 2];
+        let strides = [[4, 1], [2, 1], [2, 1]];
+        let windows = [[0, 8], [0, 2], [0, 2]];
+        let sources = [(100, 8), (200, 2), (300, 2)];
+        let dst = (108, 12);
+        assert!(plan_i420(crop, strides, windows, sources, dst).is_some());
+        for i in 0..3 {
+            for bad in [[-1, 2], [2, 1], [0, 1], [0, 9]] {
+                let mut invalid = windows;
+                invalid[i] = bad;
+                assert!(plan_i420(crop, strides, invalid, sources, dst).is_none());
+            }
+            let mut invalid = strides;
+            invalid[i][1] = 0;
+            assert!(plan_i420(crop, invalid, windows, sources, dst).is_none());
+            let mut overlap = sources;
+            for address in [0, 107, 119, usize::MAX] {
+                overlap[i].0 = address;
+                assert!(plan_i420(crop, strides, windows, overlap, dst).is_none());
+            }
+        }
+        for invalid in [(0, 12), (108, 11), (108, 13), (usize::MAX, 12)] {
+            assert!(plan_i420(crop, strides, windows, sources, invalid).is_none());
+        }
+        for i in 0..4 {
+            let mut odd = crop;
+            odd[i] += 1;
+            assert!(plan_i420(odd, strides, windows, sources, dst).is_none());
+        }
+    }
+
     #[test]
     fn cropped_interleaved_padded_and_tight_planes_equal_reference() {
         for pixel in [1, 2, 3] {

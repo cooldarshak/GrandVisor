@@ -127,6 +127,28 @@
       "pending": "Qualify decoded geometry, retained motion and audio through physical playback"
     },
     {
+      "ids": ["archive.avc.stitch"],
+      "checkpoints": ["03", "07", "08"],
+      "owner": "Rust transforms clear AVC groups. Android queues accepted packets to MediaCodec",
+      "entry": ["ArchiveAvcLayer.kt", "AvcSequenceDecoder.prime"],
+      "consumer": ["tiled/AvcSequenceDecoder.kt", "archive.avc.stitch"],
+      "binding": ["tiled/NativeAvcSequence.java", "packDirect"],
+      "symbol": ["avc_jni.rs", "Java_app_grandvisor_tiled_NativeAvcSequence_packDirect"],
+      "fallback": [],
+      "pending": "Confirm native group submission, playback and lifetime on supported devices"
+    },
+    {
+      "ids": ["archive.avc.planes"],
+      "checkpoints": ["05", "07", "08"],
+      "owner": "Rust copies all three clear AVC planes in a batch. Android owns the image and pool",
+      "entry": ["tiled/AvcFrameQueue.kt", "NativeAvcSequence.copyI420"],
+      "consumer": ["tiled/AvcSequenceDecoder.kt", "archive.avc.planes"],
+      "binding": ["tiled/NativeAvcSequence.java", "copyI420"],
+      "symbol": ["avc_jni.rs", "Java_app_grandvisor_tiled_NativeAvcSequence_copyI420"],
+      "fallback": [],
+      "pending": "Confirm renderer consumption, frame pixels and per-frame boundary cost"
+    },
+    {
       "ids": ["platform.media"],
       "checkpoints": ["03", "08", "12"],
       "owner": "Media3 and official Android DRM, player, output and lifecycle",

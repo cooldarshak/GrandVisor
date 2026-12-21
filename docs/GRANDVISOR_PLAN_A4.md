@@ -1228,3 +1228,7 @@ The benchmark records decoder generation and programme player identity at the in
 ### Rust archive admission authority
 
 Foreground and prefetch lanes publish correlated Rust or fallback receipts for queue entry and claims. Reopen a disabled, refused or unavailable Rust lane only when its Android lane is idle and has no waiting group. Active workers and existing waiters keep their current admission ownership. Distinguish waiting, queued, full and granted outcomes. The APK inventory checks the native lane symbol across supported ABIs, and the runtime reports flag duplicate grants and show unexercised lanes.
+
+### Batched AVC frame transfer
+
+The AVC worker now copies cropped Y, U and V from each decoded Android image in one Rust call. The batch checks all plane windows, strides and output bounds before writing. Shared chroma input views are supported. A frame uses the existing I420 pool and passes the original buffer positions and limits without allocating plane slices. Keep the old single-plane adapter for the host baseline and regression fixture. The host benchmark compares Kotlin staging, individual JNI calls and the batch with identical pixels. Production ownership receipts start at a successful initial packet submission or completed pooled frame copy. End-to-end CPU, memory and frame pacing still require matched Android runs.

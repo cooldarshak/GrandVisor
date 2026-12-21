@@ -6,6 +6,7 @@ import java.util.Random;
 
 /** Host-only microbenchmark. No network, Android decoder, GPU or UI. */
 final class AvcPlaneBench {
+    private enum Mode { STAGING, DIRECT, BATCH }
     private final ByteBuffer[] src = new ByteBuffer[3];
     private final ByteBuffer dst;
     private final byte[] staging;
@@ -23,13 +24,21 @@ final class AvcPlaneBench {
         dst = ByteBuffer.allocateDirect(staging.length);
     }
 
-    void copy(boolean direct) {
+    private void copy(Mode mode) {
+        if (mode == Mode.BATCH) {
+            int row = w + 16;
+            if (!NativeAvcSequence.copyI420(src[0], src[1], src[2], dst, 0, 0, w, h,
+                    row, 1, row, 2, row, 2, 0, src[0].limit(), 0, src[1].limit(), 0, src[2].limit())) {
+                throw new AssertionError("Batched planes were rejected");
+            }
+            return;
+        }
         int offset = 0;
         for (int i = 0; i < 3; i++) {
             int n = i == 0 ? 1 : 2;
             int width = w / n, height = h / n, row = w + 16;
             ByteBuffer input = src[i].slice();
-            if (direct) {
+            if (mode == Mode.DIRECT) {
                 if (!NativeAvcSequence.copyPlane(input, dst, 0, 0, width, height, row, n, offset))
                     throw new AssertionError("Direct plane was rejected");
             } else {
@@ -59,24 +68,27 @@ final class AvcPlaneBench {
             new AvcPlaneBench(1280, 720, random), new AvcPlaneBench(1280, 720, random)
         };
         for (var f : frames) {
-            f.copy(false);
-            f.dst.put(new byte[f.staging.length]).clear();
-            f.copy(true);
-            if (!f.dst.equals(ByteBuffer.wrap(f.staging))) throw new AssertionError("Pixel mismatch");
+            f.copy(Mode.STAGING);
+            for (var mode : new Mode[] { Mode.DIRECT, Mode.BATCH }) {
+                f.dst.put(new byte[f.staging.length]).clear();
+                f.copy(mode);
+                if (!f.dst.equals(ByteBuffer.wrap(f.staging))) throw new AssertionError("Pixel mismatch in " + mode);
+            }
         }
-        long[][] ns = new long[2][200];
+        Mode[] modes = Mode.values();
+        long[][] ns = new long[modes.length][200];
         for (int i = -50; i < ns[0].length; i++) {
-            for (int t = 0; t < 2; t++) {
-                int k = t ^ (i & 1);
+            for (int t = 0; t < modes.length; t++) {
+                int k = Math.floorMod(t + i, modes.length);
                 long start = System.nanoTime();
-                for (var f : frames) f.copy(k == 1);
+                for (var f : frames) f.copy(modes[k]);
                 if (i >= 0) ns[k][i] = System.nanoTime() - start;
             }
         }
-        for (int t = 0; t < 2; t++) {
+        for (int t = 0; t < modes.length; t++) {
             Arrays.sort(ns[t]);
             System.out.printf("hostOnly=true mode=%s medianUs=%d p95Us=%d%n",
-                t == 0 ? "staging" : "direct", ns[t][99] / 1000, ns[t][189] / 1000);
+                modes[t].name().toLowerCase(java.util.Locale.ROOT), ns[t][99] / 1000, ns[t][189] / 1000);
         }
     }
 }
