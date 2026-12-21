@@ -24,7 +24,12 @@ def header(nal, lanes):
         raise ValueError("Unexpected source SPS")
     body = old[24+len(prefix):-len(tail)].replace(clock, f"{1:032b}{100*lanes:032b}")
     # Avoid requiring a UHD decoder for the 128x96 instrumentation control.
-    level=42 if nal[3]<=31 else (51 if lanes==2 or nal[3]==32 else 52)
+    # Level 4.2 accommodates 720p at 100 fps (360,000 MB/s), while
+    # 200 fps needs 5.1. Use the fixture geometry, not the source level.
+    geometry=old[24+len(prefix):]
+    levels={(8,6):(42,42,42),(60,34):(42,42,42),(80,45):(42,51,51),(120,68):(51,52,52)}
+    level=next(pair[lanes-2] for (w,h),pair in levels.items()
+               if geometry.startswith("0"+ue(w-1)+ue(h-1)))
     return pack(103,old[:16]+f"{level:08b}"+ue(0)+ue(3)+ue(0)+ue(4)+ue(2*lanes)
                 +body+ue(lanes)+ue(2*lanes)+"1")
 
@@ -83,7 +88,7 @@ def wide_headers(stream, bottom):
 
 def weave(tool, inputs, assets=None, wide=False):
     lanes=len(inputs)
-    if lanes not in (2,4):
+    if lanes not in (2,3,4):
         raise ValueError("Unsupported lane count")
     if wide:
         originals=inputs
@@ -99,24 +104,35 @@ def weave(tool, inputs, assets=None, wide=False):
         if intra and any(f[7]!=group[0][7] or f[8]!=bytes.fromhex("68fa83cb20" if wide and i==0 else "68ea83cb20")
                          for i,f in enumerate(group)):
             raise ValueError("Unexpected or mixed configuration")
+        if intra:
+            for f in group:
+                for unit in (f[7],f[8]):
+                    slices.extend(struct.pack(">H",len(unit))+unit)
         for lane,f in enumerate(group):
             prefix.append([f[9]]+([header(originals_sps if wide else f[7],lanes),bytes.fromhex("68ea83cb20")] if intra and not lane else []))
             nal=f[5 if intra else 1]
             display=index if intra else index+(1 if index%25%2 else -1)
-            slices.extend(struct.pack(">BBBQI",lane,7 if wide else 4,
-                                      wide and lane==0,display*20000,len(nal))+nal)
+            slices.extend(struct.pack(">BQI",lane,display*20000,len(nal))+nal)
     data=subprocess.check_output([tool],input=slices)
     out=bytearray()
     pos=0
     packets=bytearray()
     timestamps=[]
     for packet_index,units in enumerate(prefix):
+        if len(units)==3:
+            for k in (1,2):
+                size=struct.unpack_from(">H",data,pos)[0]
+                pos+=2
+                if data[pos:pos+size]!=units[k]:
+                    raise ValueError("Rust parameter mismatch")
+                units[k]=data[pos:pos+size]
+                pos+=size
         begin=len(out)
         pts,length=struct.unpack_from(">QI",data,pos)
         frame,lane=divmod(packet_index,lanes)
         # Independent decode-to-display mapping for each closed 25-frame GOP.
         order=[0]+[v for pair in range(2,25,2) for v in (pair,pair-1)]
-        expected_us=(frame//25*25+order[frame%25])*20000+lane*(20000//lanes)
+        expected_us=(frame//25*25+order[frame%25])*20000+lane*20000//lanes
         if pts!=expected_us:
             raise ValueError("Unexpected camera or picture presentation time")
         timestamps.append(pts)
@@ -126,8 +142,8 @@ def weave(tool, inputs, assets=None, wide=False):
         for nal in units+[unit]:
             out.extend(b"\0\0\0\1"+nal)
         if assets:
-            packets.extend(struct.pack(">I",len(out)-begin)+out[begin:])
-    if sorted(timestamps)!=list(range(0,1_000_000,20_000//lanes)):
+            packets.extend(struct.pack(">QI",pts,len(out)-begin)+out[begin:])
+    if sorted(timestamps)!=[i*20_000//lanes for i in range(50*lanes)]:
         raise ValueError("Incorrect presentation times")
     if assets:
         csd=prefix[0][1:]
@@ -149,7 +165,7 @@ if __name__=="__main__":
             if assets and size!="128x96": continue
             inputs=[source(p,size) for p in ("testsrc2","testsrc","smptebars","smptehdbars")]
             expected=[hashes(x) for x in inputs]
-            for n in (2,4):
+            for n in (2,3,4):
                 actual=hashes(weave(tool,inputs[:n],assets))
                 reference=[x for group in zip(*expected[:n],strict=True) for x in group]
                 if len(actual)!=50*n or actual!=reference:

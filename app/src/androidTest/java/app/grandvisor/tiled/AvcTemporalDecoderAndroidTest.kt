@@ -20,6 +20,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class AvcTemporalDecoderAndroidTest {
     @Test fun twoCameras() = decode(2)
+    @Test fun threeReorderedCameras() = decode(3,true)
     @Test fun fourCameras() = decode(4)
 
     private fun decode(lanes: Int) {
@@ -37,10 +38,12 @@ class AvcTemporalDecoderAndroidTest {
         val extractor = MediaExtractor()
         try {
             val packets = ArrayList<ByteArray>()
+            val timestamps=LongArray(expected.size)
             val format = if (reordered) {
                 assets.open("$path.bin").use { stream ->
                     val input=java.io.DataInputStream(stream)
-                    repeat(2+expected.size) {
+                    repeat(2+expected.size) { packet ->
+                        if (packet>=2) timestamps[packet-2]=input.readLong()
                         val length=input.readInt()
                         require(length in 1..1_048_576)
                         packets.add(ByteArray(length).also { input.readFully(it) })
@@ -83,14 +86,9 @@ class AvcTemporalDecoderAndroidTest {
                                 ended = true
                                 decoder.queueInputBuffer(slot, 0, 0, 1_000_000L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             } else if (reordered) {
-                                // Closed GOP decode order IDR, P2, B1 ... P24, B23.
-                                val index = (sent / lanes) % 25
-                                val display = when {
-                                    index == 0 -> sent
-                                    index % 2 == 1 -> sent + lanes
-                                    else -> sent - lanes
-                                }
-                                decoder.queueInputBuffer(slot,0,size,display*20_000L/lanes,0)
+                                // Queue the native writer's timestamps, then independently
+                                // check presentation order and pixels at decoder output.
+                                decoder.queueInputBuffer(slot,0,size,timestamps[sent],0)
                                 sent++
                             } else {
                                 decoder.queueInputBuffer(slot, 0, size, extractor.sampleTime, 0)

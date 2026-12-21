@@ -870,23 +870,29 @@ Run `python3 scripts/a4_avc_temporal.py` for the generated controls. FFmpeg deco
 
 The 720p50 control uses Main level 3.2 per camera. Combined 100 and 200 fps require 360,000 and 720,000 macroblocks/s respectively. A mixed 1080p50 and 720p50 pair is rejected before producing any combined track.
 
-The candidate workflow generates the small Main fixtures and independent reference hashes in the instrumentation assets directory. The A4 phone and TV runner requires both `AvcTemporalDecoderAndroidTest` cases. Each case uses one Android decoder, verifies per-lane YUV planes and timestamps, and releases all output buffers. No real-time playback or GPU presentation claim follows from these checks.
+The candidate workflow generates the small Main fixtures and independent reference hashes in the instrumentation assets directory. The A4 phone and TV runner requires three `AvcTemporalDecoderAndroidTest` cases. Each multiplex uses one Android decoder, verifies per-lane YUV planes and timestamps, and releases all output buffers. No real-time playback or GPU presentation claim follows from these checks.
 
-**Production boundary.** The experiment accepts only controlled equal-size, aligned, progressive I/P sources with one reference, known parameter sets and no weighted prediction. The provider log does not establish these properties. B pictures, multiple references, independent keyframe intervals, different resolutions, encryption and discontinuities need separate handling. Two 1080p50 inputs require 816,000 macroblocks/s and four require 1,632,000. A decoder admitting a single 1080p50 stream need not admit either aggregate. Android still needs a verified stream admission path and presentation of complete synchronized camera groups without dropped, stale or mixed frames. The current HEVC surface expects the entire layout in one picture. Do not send the temporal track to it. Keep the experiment out of the application APK and preserve ordinary fallback.
+**Production boundary.** The original I/P experiment accepts only controlled equal-size, aligned, progressive I/P sources with one reference, known parameter sets and no weighted prediction. The provider log does not establish these properties. B pictures, multiple references, independent keyframe intervals, different resolutions, encryption and discontinuities need separate handling. Two 1080p50 inputs require 816,000 macroblocks/s and four require 1,632,000. A decoder admitting a single 1080p50 stream need not admit either aggregate. Android still needs a verified stream admission path and presentation of complete synchronized camera groups without dropped, stale or mixed frames. The current HEVC surface expects the entire layout in one picture. Do not send the temporal track to it. Keep the experiment out of the application APK and preserve ordinary fallback.
 
 ### Rust AVC reorder experiment after build 39
 
 Run `python3 scripts/a4_avc_ipb.py` with rustc, x264 and FFmpeg. The Rust
-slice transform interleaves reference lists and picture order across two or
-four generated Main streams. The fixture harness supplies parameter sets
-and validates against independent source decodes. Rust handles byte escaping,
+slice transform interleaves reference lists and picture order across two, three
+or four generated Main streams. Rust parses the source parameter sets and
+writes the combined timing and reference limits. The host harness checks the
+output headers against an independent implementation and compares each
+decoded picture with its original camera. Rust handles byte escaping,
 camera order and output timestamps. A failed camera leaves the entire group
 unpublished and the decode index unchanged. Controls
 cover two references, one reordered picture, progressive closed 25-frame GOPs,
 and zero bottom order deltas. All four resolutions also exercise seven-bit input
 frame numbers. Compare all YUV hashes, including across the second IDR.
-The Android instrumentation uses these generated packets with explicit
-presentation timestamps. It requires a real execution on both emulator types.
+The 24 host combinations covered 128 × 96, 960 × 540, 1280 × 720 and
+1920 × 1080 at 50 fps per input. All 3,600 pictures matched. A three-camera
+stream uses 150 fps and rounds the timestamp of each sample individually
+to avoid accumulated drift. The Android tests now queue the native writer's
+presentation timestamps along with the corresponding small generated packets.
+These checks still require execution on the phone and TV emulators.
 
 **Imola 1000003917 remains on compatibility playback.** The recorded selection
 used 1080p, 540p and two 720p channels at 50 fps. All used two reference

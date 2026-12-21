@@ -69,7 +69,7 @@ pub fn splice(
     if !matches!(frame_bits, 4 | 7) {
         return None;
     }
-    if !matches!(lanes, 2 | 4) || lane >= lanes || index >= 25 || nal.len() > 8 * 1024 * 1024 {
+    if !matches!(lanes, 2..=4) || lane >= lanes || index >= 25 || nal.len() > 8 * 1024 * 1024 {
         return None;
     }
     let idr = index == 0;
@@ -278,6 +278,180 @@ fn escape(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Validated AVC Main configuration for the controlled temporal route.
+/// Device capacity and the per-picture reference contract are checked separately.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Configuration {
+    pub sps: Vec<u8>,
+    pub pps: Vec<u8>,
+    pub width: usize,
+    pub height: usize,
+    pub frame_rate: usize,
+    frame_bits: Vec<usize>,
+    bottom_order: Vec<bool>,
+}
+
+impl Configuration {
+    pub fn inspect(sets: &[(&[u8], &[u8])]) -> Option<Self> {
+        let lanes = sets.len();
+        if !matches!(lanes, 2..=4) {
+            return None;
+        }
+        let mut common = None;
+        let mut frames = Vec::with_capacity(lanes);
+        let mut bottom = Vec::with_capacity(lanes);
+        for &(sps, pps) in sets {
+            let (output, width, height, bits) = normalize_sps(sps, lanes)?;
+            // CABAC, one slice group, two forward references, one backward,
+            // no weighted prediction. Reject extensions and unknown PPS values.
+            bottom.push(match pps {
+                [0x68, 0xea, 0x83, 0xcb, 0x20] => false,
+                [0x68, 0xfa, 0x83, 0xcb, 0x20] => true,
+                _ => return None,
+            });
+            let next = (output, width, height);
+            if common.as_ref().is_some_and(|prior| prior != &next) {
+                return None;
+            }
+            common = Some(next);
+            frames.push(bits);
+        }
+        let (sps, width, height) = common?;
+        Some(Self {
+            sps,
+            pps: vec![0x68, 0xea, 0x83, 0xcb, 0x20],
+            width,
+            height,
+            frame_rate: 50 * lanes,
+            frame_bits: frames,
+            bottom_order: bottom,
+        })
+    }
+
+    pub fn camera<'a>(
+        &self,
+        lane: usize,
+        presentation_us: u64,
+        nal: &'a [u8],
+    ) -> Option<CameraSlice<'a>> {
+        Some(CameraSlice {
+            lane,
+            presentation_us,
+            nal,
+            frame_bits: *self.frame_bits.get(lane)?,
+            bottom_order: *self.bottom_order.get(lane)?,
+        })
+    }
+}
+
+// Parse individual fields instead of searching for a timing byte pattern.
+// Do not copy an input's decoder level or buffer limits to the faster output.
+fn normalize_sps(nal: &[u8], lanes: usize) -> Option<(Vec<u8>, usize, usize, usize)> {
+    if nal.len() > 4096 || !nal.starts_with(&[0x67, 77, 0x40]) {
+        return None;
+    }
+    let bytes = unescape(nal)?;
+    let mut r = Reader {
+        bytes: &bytes,
+        pos: 24,
+    };
+    let level = r.read(8)?;
+    if !(10..=52).contains(&level) || r.ue()? != 0 {
+        return None;
+    }
+    let frame_bits = r.ue()? + 4;
+    if !matches!(frame_bits, 4 | 7) || r.ue()? != 0 || r.ue()? != 0 || r.ue()? != 2 {
+        return None;
+    }
+    let geometry = r.pos;
+    if r.read(1)? != 0 {
+        return None;
+    }
+    let cols = r.ue()? + 1;
+    let rows = r.ue()? + 1;
+    if cols > 120 || rows > 68 || r.read(2)? != 3 {
+        return None;
+    }
+    let mut crop = 0;
+    if r.read(1)? != 0 {
+        if r.ue()? != 0 || r.ue()? != 0 || r.ue()? != 0 {
+            return None;
+        }
+        crop = r.ue()? * 2;
+    }
+    let width = cols * 16;
+    let height = (rows * 16).checked_sub(crop)?;
+    if !matches!(
+        (width, height),
+        (128, 96) | (960, 540) | (1280, 720) | (1920, 1080)
+    ) {
+        return None;
+    }
+    // VUI, square pixels, no overscan signalling.
+    if r.read(2)? != 3 || r.read(8)? != 1 || r.read(1)? != 0 {
+        return None;
+    }
+    if r.read(1)? != 0 {
+        if r.read(3)? != 5 || r.read(1)? != 0 {
+            return None;
+        }
+        if r.read(1)? != 0 {
+            r.read(24)?;
+        }
+    }
+    if r.read(2)? != 1 || r.read(32)? != 1 {
+        return None;
+    }
+    let rate = r.pos;
+    if r.read(32)? != 100 {
+        return None;
+    }
+    let rest = r.pos;
+    r.read(1)?;
+    // No HRD or alternate picture structures, required bitstream restrictions.
+    if r.read(5)? != 3 || r.ue()? != 0 || r.ue()? != 0 || r.ue()? > 11 || r.ue()? > 11 {
+        return None;
+    }
+    let limits = r.pos;
+    if r.ue()? != 1 || r.ue()? != 2 || r.read(1)? != 1 {
+        return None;
+    }
+    if r.bytes.len() * 8 - r.pos >= 8 || r.read(r.bytes.len() * 8 - r.pos)? != 0 {
+        return None;
+    }
+    let blocks = rows * cols;
+    let work = blocks * 50 * lanes;
+    let dpb = blocks * 2 * lanes;
+    let level = if work <= 522240 && dpb <= 34816 {
+        42
+    } else if work <= 983040 && dpb <= 110400 {
+        51
+    } else if work <= 2073600 && dpb <= 184320 {
+        52
+    } else {
+        return None;
+    };
+    let mut h = Header::default();
+    h.put(0x674d40, 24);
+    h.put(level, 8);
+    for v in [0, 3, 0, 4, 2 * lanes] {
+        h.ue(v);
+    }
+    r.pos = geometry;
+    while r.pos < rate {
+        h.put(r.read(1)?, 1);
+    }
+    h.put(100 * lanes, 32);
+    r.pos = rest;
+    while r.pos < limits {
+        h.put(r.read(1)?, 1);
+    }
+    h.ue(lanes);
+    h.ue(2 * lanes);
+    h.put(1, 1);
+    Some((escape(&h.bytes), width, height, frame_bits))
+}
+
 /// Treat a group as one transaction. A late, reordered or malformed lane
 /// cannot publish a partial picture group or advance the next decode index.
 /// SPS/PPS, authorization, device and epoch checks remain caller obligations.
@@ -289,7 +463,7 @@ pub struct GroupWriter {
 
 impl GroupWriter {
     pub fn new(lanes: usize, start_us: u64) -> Option<Self> {
-        if !matches!(lanes, 2 | 4) {
+        if !matches!(lanes, 2..=4) {
             return None;
         }
         start_us.checked_add(500_000)?;
@@ -328,7 +502,7 @@ impl GroupWriter {
                 camera.bottom_order,
             )?;
             output.push(OutputSlice {
-                presentation_us: pts + lane as u64 * (20_000 / self.lanes as u64),
+                presentation_us: pts + lane as u64 * 20_000 / self.lanes as u64,
                 nal: escape(&rewritten),
             });
         }
@@ -342,7 +516,7 @@ mod group_tests {
     use super::*;
     #[test]
     fn reject_partial_duplicate_and_skewed_inputs_without_consuming_the_cut() {
-        assert!(GroupWriter::new(3, 0).is_none());
+        assert!(GroupWriter::new(5, 0).is_none());
         assert!(GroupWriter::new(4, u64::MAX).is_none());
         let mut writer = GroupWriter::new(2, 100).unwrap();
         let lane = |lane, presentation_us| CameraSlice {
@@ -375,5 +549,47 @@ mod group_tests {
         for invalid in [&[0, 0, 3][..], &[0, 0, 3, 4], &[0, 0, 1]] {
             assert!(unescape(invalid).is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+    const HD: &[u8] = &[
+        0x67, 0x4d, 0x40, 0x20, 0xf6, 0x02, 0x80, 0x2d, 0xd8, 0x0b, 0x50, 0x20, 0x20, 0x14, 0x00,
+        0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03, 0x01, 0x90, 0x3c, 0x60, 0xc4, 0xe0,
+    ];
+    const FULL: &[u8] = &[
+        0x67, 0x4d, 0x40, 0x2a, 0xf6, 0x03, 0xc0, 0x11, 0x3f, 0x2e, 0x02, 0xd4, 0x08, 0x08, 0x05,
+        0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x03, 0x00, 0x64, 0x0f, 0x18, 0x31, 0x38,
+    ];
+    const PPS: &[u8] = &[0x68, 0xea, 0x83, 0xcb, 0x20];
+    #[test]
+    fn limits_follow_the_aggregate_not_the_source() {
+        for (source, width, height, two, four) in
+            [(HD, 1280, 720, 42, 51), (FULL, 1920, 1080, 51, 52)]
+        {
+            for (count, level) in [(2, two), (4, four)] {
+                let set = Configuration::inspect(&vec![(source, PPS); count]).unwrap();
+                assert_eq!(
+                    (set.width, set.height, set.frame_rate, set.sps[3]),
+                    (width, height, 50 * count, level)
+                );
+                assert!(set.camera(count, 0, &[]).is_none());
+            }
+        }
+    }
+    #[test]
+    fn no_silent_geometry_changes_or_partial_parameter_sets() {
+        assert!(Configuration::inspect(&[(FULL, PPS), (HD, PPS)]).is_none());
+        for end in 0..HD.len() {
+            assert!(Configuration::inspect(&[(&HD[..end], PPS); 2]).is_none());
+        }
+        for end in 0..PPS.len() {
+            assert!(Configuration::inspect(&[(HD, &PPS[..end]); 2]).is_none());
+        }
+        let mut corrupted = HD.to_vec();
+        corrupted.push(0);
+        assert!(Configuration::inspect(&[(corrupted.as_slice(), PPS); 2]).is_none());
     }
 }
