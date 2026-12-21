@@ -29,7 +29,10 @@ class Build1001RuntimeContract(unittest.TestCase):
         self.assertIn("MINIFIED_NATIVE_RUNTIME_OK",script)
     def test_emulator_capability_scope_is_explicit(self):
         s=(TEST/"tiled/ClearEmulatorCodecProof.kt").read_text()
-        self.assertIn("explicitlyAllowed && emulator && !codec.isHardwareAccelerated",s)
+        self.assertIn("return explicitlyAllowed && emulator",s)
+        self.assertIn("enabled() && !codec.isHardwareAccelerated",s)
+        self.assertIn("if (!enabled()) return null",s)
+        self.assertIn("info.isSoftwareOnly && !info.isHardwareAccelerated",s)
         for f in ("HevcSingleDecoderInstrumentationTest.kt","HevcComposedPlaybackInstrumentationTest.kt"):
             s=(TEST/"tiled"/f).read_text()
             self.assertIn("hardwareProof=",s)

@@ -8,6 +8,10 @@ import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
 import android.graphics.ImageFormat
 import android.graphics.PixelFormat
+import android.hardware.HardwareBuffer
+import android.opengl.EGL14
+import android.opengl.EGLExt
+import android.opengl.GLES20
 import android.media.ImageReader
 import android.os.Looper
 import androidx.media3.common.Player
@@ -324,7 +328,7 @@ class AvcTemporalDecoderAndroidTest {
             try {
                 AvcSequenceDecoder.play(sequenceOf(lanes), 640, 360, 32L * 1024 * 1024,
                     { SystemClock.elapsedRealtime() < deadline }, clock = clock, owners = owners, lanes = 2,
-                    onCodecGeneration = { producer = Thread.currentThread() }) { time, frames ->
+                    decoderName = ClearEmulatorCodecProof.avcDecoder(), onCodecGeneration = { producer = Thread.currentThread() }) { time, frames ->
                     assertEquals(0L, time)
                     assertEquals(listOf(0, 1), frames.map { it.stamp.camera })
                     assertNotSame(Thread.currentThread(), requireNotNull(producer))
@@ -408,7 +412,8 @@ class AvcTemporalDecoderAndroidTest {
             val groups = segments.groups(0, 3_000_000, select = ::plan)
             val swaps = mutableListOf<Pair<Long, List<Int>>>()
             val owners = AvcCodecOwners()
-            ImageReader.newInstance(320, 144, PixelFormat.RGBA_8888, 2).use { reader ->
+            ImageReader.newInstance(320, 144, PixelFormat.RGBA_8888, 3,
+                HardwareBuffer.USAGE_GPU_COLOR_OUTPUT or HardwareBuffer.USAGE_CPU_READ_OFTEN).use { reader ->
                 val deadline = SystemClock.elapsedRealtime() + 30_000L
                 var frames = 0
                 val active = { SystemClock.elapsedRealtime() < deadline }
@@ -417,26 +422,44 @@ class AvcTemporalDecoderAndroidTest {
                 primed = AvcSequenceDecoder.prime(iterator.next(), 2, 640, 360, budget, active)
                 segments.boundReads(readBudget, allowQualityOverlap = true)
                 segments.enableLookahead()
-                AvcSceneSink.play(iterator.asSequence(), listOf(0, 1), reader.surface, { scene }, clock,
-                    640, 360, budget, active,
-                    { error("Unexpected late row at $it") }, primed = primed, owners = owners, onSizeChange = { time, sizes ->
+                var presentationStamp = 0L
+                val stampScene = {
+                    val next = SystemClock.elapsedRealtimeNanos()
+                    presentationStamp = maxOf(next, presentationStamp + 1L)
+                    check(EGLExt.eglPresentationTimeANDROID(EGL14.eglGetCurrentDisplay(),
+                        EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW), presentationStamp))
+                    scene
+                }
+                AvcSceneSink.play(iterator.asSequence(), listOf(0, 1), reader.surface, stampScene, clock,
+                    640, 360, budget, active, { error("Unexpected late row at $it") },
+                    decoderName = ClearEmulatorCodecProof.avcDecoder(), primed = primed, owners = owners, onSizeChange = { time, sizes ->
                         swaps.add(time to sizes.map { it.second })
                     }) { time ->
                     assertEquals(position.get() * 1000, time)
+                    GLES20.glFinish()
+                    val imageDeadline = minOf(deadline, SystemClock.elapsedRealtime() + 3_000L)
                     var picture = reader.acquireNextImage()
-                    while (picture == null && SystemClock.elapsedRealtime() < deadline) {
+                    while ((picture == null || picture.timestamp < presentationStamp) &&
+                        SystemClock.elapsedRealtime() < imageDeadline) {
+                        picture?.close()
                         SystemClock.sleep(1)
                         picture = reader.acquireNextImage()
                     }
-                    requireNotNull(picture).use { image ->
-                        val plane = image.planes.first()
+                    requireNotNull(picture) { "No image for AVC replay time $time at stamp $presentationStamp" }.use { image ->
+                        assertEquals("Image matched to AVC replay time $time", presentationStamp, image.timestamp)
+                        val plane = image.planes.single()
+                        assertEquals(4, plane.pixelStride)
                         val data = plane.buffer
                         fun colors(left: Int) = (4 until 160 step 8).map { x ->
-                            data.getInt(plane.rowStride * 40 + (left + x) * plane.pixelStride)
+                            data.getInt(data.position() + plane.rowStride * 40 + (left + x) * plane.pixelStride)
                         }
                         val a = colors(0)
                         val b = colors(160)
-                        assertTrue(a.distinct().size > 2 && b.distinct().size > 2 && a != b)
+                        val distinctA = a.distinct().size
+                        val distinctB = b.distinct().size
+                        assertTrue("AVC time=$time stamp=${image.timestamp} colors=$distinctA/$distinctB " +
+                            "stride=${plane.rowStride} crop=${image.cropRect} a=$a b=$b",
+                            distinctA > 2 && distinctB > 2 && a != b)
                     }
                     frames++
                     position.addAndGet(40)
