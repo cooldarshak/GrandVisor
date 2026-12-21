@@ -295,7 +295,8 @@ internal class AvcHandoffEvidence {
         return root
     }
 
-    fun project(owner: Any, next: List<AvcCamera>, graceMs: Long, authorized: () -> Boolean): Boolean {
+    fun project(owner: Any, next: List<AvcCamera>, graceMs: Long,
+                canRetain: () -> Boolean, authorized: () -> Boolean): Boolean {
         if (token !== owner || phase != Phase.SINGLE_ACTIVE || next == visible ||
             visible.firstOrNull()?.feed !== surfaceRoot?.firstOrNull()?.feed ||
             canChangeAtBoundary(next, surfaceEpoch, surfaceSpeed) ||
@@ -307,7 +308,7 @@ internal class AvcHandoffEvidence {
         }
         revealDeadline = if (next.size == 1 && visible == installed && graceMs > 0)
             android.os.SystemClock.elapsedRealtime() + graceMs else 0L
-        canReveal = authorized
+        canReveal = { canRetain() && authorized() }
         visible = next
         projected = true
         resetMotion(next.map { it.channel }, System.nanoTime())

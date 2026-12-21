@@ -6620,7 +6620,10 @@ class AppState(
             scheduleCameraRetirement(host, projection, resume = true)
     }
 
-    private var retentionPressureUntilMs = 0L
+    @Volatile private var retentionPressureUntilMs = 0L
+    internal val avcRetentionUnderPressure: Boolean get() =
+        android.os.SystemClock.elapsedRealtime() < retentionPressureUntilMs ||
+            playbackThermalStatus >= android.os.PowerManager.THERMAL_STATUS_SEVERE
     internal fun onPlaybackMemoryPressure() {
         retentionPressureUntilMs = android.os.SystemClock.elapsedRealtime() + RetainedArchiveProjection.UNDO_MS
         cancelPickerWarmup()

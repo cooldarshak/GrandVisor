@@ -381,9 +381,9 @@ private class AvcOutputView(context: Context, private val app: AppState,
             if (!authorized() || !job.isActive) return false
             val grace = if (next.size == 1) RetainedArchiveProjection.dispatchGraceMs(0, 1,
                 programme.player.totalBufferedDuration, programme.recoveringProgramme, speed,
-                app.playbackThermalStatus >= android.os.PowerManager.THERMAL_STATUS_SEVERE) else 0L
+                app.avcRetentionUnderPressure || !programme.player.isPlaying) else 0L
             val prior = displayState
-            if (!installed || !app.avcHandoff.project(token, next, grace) {
+            if (!installed || !app.avcHandoff.project(token, next, grace, canRetain = { !app.avcRetentionUnderPressure }) {
                     authorized() && networkAtStart == DefaultNetworkEpoch.snapshot() && prior != null &&
                         prior.cameras.indices.all { app.avcQuality(prior.cameras[it]) == prior.qualities[it] }
                 }) return false
@@ -730,7 +730,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                         request.selectionEpoch == app.avcSelectionEpoch() && codecGeneration > 0L &&
                                         active() && installed && clock?.valid == true && app.playing && app.playbackSpeed == speed &&
                                         app.avcPlaybackEpoch == epoch && !programme.recoveringProgramme &&
-                                        app.playbackThermalStatus < android.os.PowerManager.THERMAL_STATUS_SEVERE &&
+                                        !app.avcRetentionUnderPressure &&
                                         AvcPlaybackAdmission.canWaitForLaterCut(sample, System.nanoTime(), last.get(),
                                             cutUs, parentEndUs, readNs, speed, MediaOriginRecovery.programmeReads.get())
                                 },
