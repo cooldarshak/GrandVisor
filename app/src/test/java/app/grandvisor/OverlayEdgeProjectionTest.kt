@@ -50,12 +50,41 @@ class OverlayEdgeProjectionTest {
             val expected = cars.map { it to geometry.progress(it.x, it.y) }.sortedBy { it.second }
             assertEquals(24, projection.updateForDraw(cars, geometry))
             for (i in expected.indices) {
-                assertSame(expected[i].first, projection.drawCar(i))
+                assertSame(expected[i].first, cars[projection.drawIndex(i)])
                 assertEquals(expected[i].second, projection.fraction(i), 0f)
             }
         }
         assertEquals(0, projection.updateForDraw(emptyList(), geometry))
         assertEquals(24, projection.updateForDraw(cars, geometry))
+    }
+
+    @Test fun reuseOnlyExactGeometryAndReadCurrentCarsOnEveryDraw() {
+        val projection = OverlayEdgeProjection()
+        val moving = OverlayDrawCar("44").apply { x = 90f }
+        val fixed = OverlayDrawCar("16").apply { x = 40f }
+        val cars = listOf(moving, fixed)
+        projection.updateForDraw(cars, geometry)
+        assertTrue(projection.matches(cars, geometry))
+        assertEquals(1, projection.drawIndex(0))
+        assertFalse(projection.matches(cars.reversed(), geometry))
+        assertFalse(projection.matches(cars, TrackGeometry(geometry.outline.copyOf())))
+        assertFalse(projection.matches(cars.take(1), geometry))
+
+        // A fresh live packet can change identity and status without motion.
+        val packet = listOf(Car("5", 90f, 0f, LapState.UNKNOWN), Car("1", 40f, 0f, LapState.PUSH))
+        assertTrue(projection.matches(packet, geometry))
+        projection.update(packet, geometry)
+        assertSame(packet[1], projection.car(0))
+        assertEquals(LapState.PUSH, projection.car(0).state)
+
+        // The draw sampler mutates in place, even on a paused correction.
+        moving.x = 10f
+        assertFalse(projection.matches(cars, geometry))
+        projection.updateForDraw(cars, geometry)
+        assertEquals(0, projection.drawIndex(0))
+        assertEquals(geometry.progress(10f, 0f), projection.fraction(0), 0f)
+        moving.y = 1f
+        assertFalse(projection.matches(cars, geometry))
     }
 
     @Test fun castPacketCarsAndLocalDrawCarsShareTheSameStableProjection() {
@@ -72,9 +101,9 @@ class OverlayEdgeProjectionTest {
             }
         }
         assertEquals(2, index.updateForDraw(immutable, geometry))
-        val orderedIds = (0 until 2).map { index.drawCar(it).number }
+        val orderedIds = (0 until 2).map { immutable[index.drawIndex(it)].number }
         assertEquals(2, index.updateForDraw(mutable, geometry))
-        assertEquals(orderedIds, (0 until 2).map { index.drawCar(it).number })
+        assertEquals(orderedIds, (0 until 2).map { mutable[index.drawIndex(it)].number })
         assertEquals("Cast packet state preserved", LapState.PUSH,
             mutable.first { it.number == "44" }.state)
     }

@@ -1595,7 +1595,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val flights = finiteReuse.metadataFlights() ?: throw java.io.IOException("Archive authorization ended")
         val cap = if (role != A4SwitchTiming.Role.INIT) MAX_MANIFEST_BYTES
             else if (speculativeMetadata) 64 * 1024 else MAX_INIT_BYTES
-        return flights.read(uri,network,role,range,metadataScope,actionTrace?.switchTiming,cap,load)
+        return flights.read(uri,network,role,range,metadataScope,actionTrace?.switchTiming,cap,load = load)
     }
 
     private fun parse(uri: Uri, master: HlsMultivariantPlaylist? = null,

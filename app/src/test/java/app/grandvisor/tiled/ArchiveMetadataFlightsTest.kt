@@ -85,4 +85,35 @@ class ArchiveMetadataFlightsTest {
         }
         owner.clear()
     }
+
+    @Test fun scopedFlightChargesOnlyItsPrivateDeliveryAndDeclinesAnObsoleteNetwork() {
+        val uri = Uri.parse("https://fixture.test/init.mp4")
+        val flights = ArchiveMetadataFlights()
+        assertThrows(java.io.IOException::class.java) {
+            flights.read(uri, "wifi", A4SwitchTiming.Role.INIT, null, { "mobile" }, null, 100) {
+                error("An obsolete network must not start a read")
+            }
+        }
+        val accounting = app.grandvisor.MediaMemoryAccounting.process
+        val kind = app.grandvisor.MediaMemoryAccounting.Kind.CLEAR_SOURCE
+        fun owned() = accounting.snapshot()[kind]?.owned ?: 0L
+        val before = owned()
+        val delivery = PickerMasterRead(trackDelivery = true)
+        val raw = byteArrayOf(12, 24)
+        assertTrue(delivery.begin(uri, "wifi"))
+        assertTrue(delivery.promoteActive())
+        delivery.finish(CmafHttpReader.Response(uri, raw, 0L, 25L, null, Long.MAX_VALUE,
+            ArchiveResponseFreshness.Outcome.FRESH), "wifi")
+        val joined = requireNotNull(delivery.join(uri, "wifi", 100L))
+        try {
+            assertEquals(before + raw.size, owned())
+            assertNotSame(raw, joined.bytes)
+            raw.fill(0)
+            assertArrayEquals(byteArrayOf(12, 24), joined.bytes)
+        } finally {
+            joined.bytes.fill(0)
+            joined.closeCharge()
+        }
+        assertEquals(before, owned())
+    }
 }

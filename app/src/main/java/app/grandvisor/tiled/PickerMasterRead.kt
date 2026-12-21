@@ -7,7 +7,7 @@ import java.util.concurrent.TimeUnit
 /** One picker receipt, one active manifest request, one foreground consumer.
  * Registration must precede completion. No completed response is offered for
  * a later lookup, even within the same playback session. */
-internal class PickerMasterRead {
+internal class PickerMasterRead(private val trackDelivery: Boolean = false) {
     private var url: String? = null
     private var network: Any? = null
     private var range: Pair<Long,Long>? = null
@@ -17,6 +17,7 @@ internal class PickerMasterRead {
     @Synchronized fun retire() {
         retired = true
         delivery?.bytes?.fill(0)
+        delivery?.closeCharge()
         delivery = null
         network = null
         url = null
@@ -50,9 +51,16 @@ internal class PickerMasterRead {
                 response.bytes.size in 1..512*1024 &&
                 (response.metadataFreshness == ArchiveResponseFreshness.Outcome.FRESH ||
                     response.metadataFreshness == ArchiveResponseFreshness.Outcome.MISSING_LIFETIME)) {
-                delivery = CmafHttpReader.Response(response.uri, response.bytes.copyOf(), 0L,
-                    response.metadataTtlMs, null, response.metadataExpiresAtMs, response.metadataFreshness,
-                    response.snapshotUntilMs)
+                val charge = if (trackDelivery) CmafHttpReader.ReadCharge() else null
+                try {
+                    charge?.add(response.bytes.size)
+                    delivery = CmafHttpReader.Response(response.uri, response.bytes.copyOf(), 0L,
+                        response.metadataTtlMs, charge, response.metadataExpiresAtMs, response.metadataFreshness,
+                        response.snapshotUntilMs)
+                } catch (failure: Throwable) {
+                    charge?.close()
+                    throw failure
+                }
             }
         } finally {
             if (delivery == null) retire() else done.countDown()

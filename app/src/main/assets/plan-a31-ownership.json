@@ -140,7 +140,7 @@
     {
       "ids": ["archive.avc.stitch"],
       "checkpoints": ["03", "07", "08"],
-      "owner": "Rust transforms clear AVC groups. Android queues accepted packets to MediaCodec",
+      "owner": "Rust validates timing and transforms clear AVC groups. Android queues accepted packets to MediaCodec",
       "entry": ["ArchiveAvcLayer.kt", "AvcSequenceDecoder.prime"],
       "consumer": ["tiled/AvcSequenceDecoder.kt", "archive.avc.stitch"],
       "binding": ["tiled/NativeAvcSequence.java", "packDirect"],

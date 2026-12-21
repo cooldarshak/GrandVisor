@@ -92,7 +92,11 @@ def exercise(tool, root, rate):
         for invalid in (wire[:-1], wire + b"!", wire[:12] + pack(">I", 10) + wire[16:]):
             failed = run(args, input=invalid, capture_output=True)
             assert failed.returncode == 2 and not failed.stdout
-        pos = 12
+        magic, needed, count, period, frames, end = unpack_from(">4sQIIIQ", result)
+        assert (magic, count, period, frames, end) == (
+            b"GVQ1", len(sizes) * rate, 1000000 // rate, rate, (group + 1) * 1000000)
+        assert needed == sum(w * h * 3 // 2 for w, h in sizes) * rate
+        pos = 32
         for _ in range(len(sizes)*rate):
             token, race, camera, w, h, n = unpack_from(">QQIIII", result, pos)
             assert expected[token][:4] == (camera, w, h, race)

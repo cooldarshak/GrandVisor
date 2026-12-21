@@ -73,6 +73,7 @@ jobs:
             --tests '*DeferredFeedPlayerTest' --tests '*HudCombinedPanelTest' --tests '*OverlayTowerSamplerTest' \
             --tests '*RibbonGeometryTest' --tests '*SceneReleaseStepsTest' \
             --tests '*AvcPickerProofTest' --tests '*AvcPickerFenceTest' --tests '*AvcSceneSinkTest' \
+            --tests '*AvcQueueReceiptTest' --tests '*OverlayEdgeProjectionTest' \
             --tests '*PickerFragmentTransferTest' --tests '*ArchiveDistantPressureTest' --tests '*PipHintTest' \
             --tests '*ViewerFeedbackFenceTest' --tests '*TowerRegionVisualKeysTest' --tests '*ViewerPainterProjectionTest' \
             --tests '*OverlayPerformanceProbeTest' --tests '*HevcFeedProfileProbeTest' --tests '*SceneGraphicsOwnersTest' \
@@ -125,6 +126,10 @@ jobs:
               "projectionBorrowsMatchingRowAndClearsSubsetReferencesEvenOnFailure",
               "warmWindowMustBelongToTheCurrentAvcDecoderAndPrecedeApply",
               "onlyOneUnsampledParentIsVisibleAcrossLookaheadTurns",
+              "scopedFlightChargesOnlyItsPrivateDeliveryAndDeclinesAnObsoleteNetwork",
+              "acceptsReorderedPacketsWithExactNextStart",
+              "rejectsInconsistentHeadersAndPacketOwners",
+              "reuseOnlyExactGeometryAndReadCurrentCarsOnEveryDraw",
               "timingAccessWaitsForReplacementCredentialsWithoutReplacingTheSession",
               "oldArchiveAbsenceEndsRecoveryWithoutClearingIndependentSpeedOwner",
               "jvmRowReuseStopsAtFirstAppearanceLapTyreAndBackwardSeek",

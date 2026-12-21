@@ -219,9 +219,15 @@ internal class AvcHlsSegments(
         val request = FiniteArchiveMetadataReuse.InitKey(uri.toString(), key.offset, key.length)
         val hit = cache?.initializationHit(request, networkScope = key.network, requireNetworkScope = true)
         val body = if (hit == null) {
-            reader.read(uri, limit.toInt(), key.offset, key.length, trackClearMemory = true,
-                cacheMetadata = cache != null, speculative = optionalRead, recoveryPriority = readPriority(),
+            val priority = readPriority()
+            fun open() = reader.read(uri, limit.toInt(), key.offset, key.length, trackClearMemory = true,
+                cacheMetadata = cache != null, speculative = optionalRead, recoveryPriority = priority,
                 switchRead = trace?.Read(A4SwitchTiming.Role.INIT, lane = key.camera))
+            if (!optionalRead && priority == OriginRecoveryPriority.PREPARATION && cache != null && key.network != null) {
+                val flights = cache.metadataFlights() ?: throw java.io.IOException("Archive authorization ended")
+                flights.read(uri, key.network, A4SwitchTiming.Role.INIT, key.offset to key.length,
+                    { networkScope().takeIf { active() && !closed } }, trace, limit.toInt(), trackJoinedCopies = true, load = ::open)
+            } else open()
         } else {
             // A cache hit owns a private copy with the same charge and wipe
             // lifetime as a download. It cannot originate another deadline.

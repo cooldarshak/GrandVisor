@@ -59,11 +59,13 @@ def exercise(binary, sizes, assets=None, wide=False, next_sizes=None, prefix="av
         rejected = run([binary, str(base), str(gop * 500000)], input=wrong, capture_output=True)
         if rejected.returncode != 2 or rejected.stdout:
             raise RuntimeError("Declared dimensions must match the actual SPS before decode")
-        needed, count = unpack_from(">QI", output)
+        magic, needed, count, period, frames, end = unpack_from(">4sQIIIQ", output)
+        if (magic, count, period, frames, end) != (b"GVQ1", 25 * len(group), 20000, 25, (gop + 1) * 500000):
+            raise RuntimeError("Queue timing disagrees with source GOP")
         if needed != sum(w*h*3//2 for w, h in group)*25:
             raise RuntimeError("Memory accounting disagrees with selected dimensions")
         minimum.append(needed)
-        pos = 12
+        pos = 32
         observed = set()
         for _ in range(count):
             pts, race, camera, w, h, n = unpack_from(">QQIIII", output, pos)

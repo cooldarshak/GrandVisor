@@ -200,12 +200,17 @@ fn serialize(base_us: u64, period: u64, cameras: &[Camera<'_>], budget: u64) -> 
             }
         }
     }
-    const PREFIX: usize = 12;
+    const PREFIX: usize = 32;
     const HEADER: usize = 32;
     let batch = Writer::default().write_with_headers(1, cameras, period, budget, [PREFIX, HEADER])?;
     let mut out = batch.data;
-    out[..8].copy_from_slice(&batch.minimum_yuv_bytes.to_be_bytes());
-    out[8..PREFIX].copy_from_slice(&(batch.packets.len() as u32).to_be_bytes());
+    // Both GVAS and the host fixture format return the same queue protocol.
+    out[..4].copy_from_slice(b"GVQ1");
+    out[4..12].copy_from_slice(&batch.minimum_yuv_bytes.to_be_bytes());
+    out[12..16].copy_from_slice(&(batch.packets.len() as u32).to_be_bytes());
+    out[16..20].copy_from_slice(&batch.period_us.to_be_bytes());
+    out[20..24].copy_from_slice(&batch.frames_per_lane.to_be_bytes());
+    out[24..PREFIX].copy_from_slice(&batch.next_race_us.to_be_bytes());
     for p in batch.packets {
         let s = p.stamp;
         let header = &mut out[p.bytes.start - HEADER..p.bytes.start];
@@ -262,7 +267,7 @@ mod tests {
         };
         let good = group(0x4f, 16); // first_mb_in_slice = 1
         let packed = pack(&good, 0, 0, 1536).unwrap();
-        assert_eq!(&packed[44..44 + sps.len()], &sps);
+        assert_eq!(&packed[64..64 + sps.len()], &sps);
         assert!(pack(&good, 0, 0, 1535).is_none());
         assert!(pack(&group(0x4f, 32), 0, 0, u64::MAX).is_none());
         // Duplicate zero or first address past the coded picture.
@@ -287,8 +292,12 @@ mod tests {
                 .into(),
         });
         let plain = Writer::default().write(1, &cameras, 20_000, 4608).unwrap();
-        let mut expected = 4608u64.to_be_bytes().to_vec();
+        let mut expected = b"GVQ1".to_vec();
+        expected.extend_from_slice(&4608u64.to_be_bytes());
         expected.extend_from_slice(&6u32.to_be_bytes());
+        expected.extend_from_slice(&20000u32.to_be_bytes());
+        expected.extend_from_slice(&3u32.to_be_bytes());
+        expected.extend_from_slice(&60100u64.to_be_bytes());
         for (packet, token) in plain.packets.iter().zip([10u64, 12, 11, 13, 15, 14]) {
             expected.extend_from_slice(&token.to_be_bytes());
             expected.extend_from_slice(&packet.stamp.race_us.to_be_bytes());

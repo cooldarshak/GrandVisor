@@ -22,14 +22,20 @@ internal class ArchiveMetadataFlights {
 
     fun read(uri: Uri, scope: Any, role: A4SwitchTiming.Role, range: Pair<Long, Long>?,
              currentScope: () -> Any?, timing: A4SwitchTiming?, maxBytes: Int,
+             trackJoinedCopies: Boolean = false,
              load: () -> CmafHttpReader.Response): CmafHttpReader.Response {
+        fun openCurrent(): CmafHttpReader.Response {
+            if (currentScope() != scope) throw java.io.IOException("Archive network changed")
+            return load()
+        }
+        if (currentScope() != scope) throw java.io.IOException("Archive network changed")
         val key = Key(uri, scope, role, range)
         var leader = false
         val waiter = synchronized(this) {
             val peers = pending[key]
             when {
                 retired -> throw java.io.IOException("Archive authorization ended")
-                peers != null && peers.size < 4 -> PickerMasterRead().also {
+                peers != null && peers.size < 4 -> PickerMasterRead(trackJoinedCopies).also {
                     check(it.begin(uri, scope, range) && it.promoteActive())
                     peers.add(it)
                 }
@@ -53,16 +59,17 @@ internal class ArchiveMetadataFlights {
                 return response
             }
             response?.bytes?.fill(0)
+            response?.closeCharge()
             if (!active) throw java.io.IOException("Archive authorization ended")
             // Failed, oversized, uncacheable or cancelled leader. This caller
             // still has its normal standalone authorized request.
-            return load()
+            return openCurrent()
         }
 
-        if (!leader) return load()
+        if (!leader) return openCurrent()
         var response: CmafHttpReader.Response? = null
         try {
-            return load().also { response = it }
+            return openCurrent().also { response = it }
         } finally {
             val network = currentScope()
             synchronized(this) {

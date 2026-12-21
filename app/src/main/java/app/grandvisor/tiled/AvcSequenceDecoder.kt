@@ -13,7 +13,7 @@ import java.nio.ByteBuffer
  * Decoder timestamps are output tokens. Only raceUs may drive the playback clock. */
 internal object AvcSequenceDecoder {
     data class Output(val raceUs: Long, val camera: Int, val width: Int, val height: Int)
-    private data class Packet(val token: Long, val output: Output, val data: ByteBuffer, val firstInGroup: Boolean)
+    internal data class Packet(val token: Long, val output: Output, val data: ByteBuffer, val firstInGroup: Boolean)
 
     class PrimedInput internal constructor(
         internal val start: Long, internal val wire: ByteBuffer
@@ -33,27 +33,56 @@ internal object AvcSequenceDecoder {
         val written = NativeAvcSequence.packDirect(wire, wire.remaining(), 0L, start, budget)
         require(written in 1..wire.capacity())
         wire.limit(written)
-        val packets = unpack(wire.duplicate(), 0L, budget)
-        require(packets.all { it.output.width in 1..maxWidth && it.output.height in 1..maxHeight })
+        unpack(wire.duplicate(), 0L, start, budget, maxWidth, maxHeight)
         return PrimedInput(start, wire)
     }
 
-    private fun unpack(input: ByteBuffer, base: Long, budget: Long): List<Packet> {
+    internal class Batch(val periodUs: Long, val framesPerLane: Int, val nextRaceUs: Long,
+                         val packets: List<Packet>)
+
+    // Check the receipt against each token as it is read. Decode order can
+    // differ from presentation order within a lane, except for the initial IDR.
+    internal fun unpack(input: ByteBuffer, base: Long, start: Long, budget: Long,
+                        maxWidth: Int, maxHeight: Int): Batch {
+        require(input.remaining() >= AvcArchiveSamples.QUEUE_HEADER_BYTES && input.int == 0x47565131) // GVQ1
         require(input.long in 1..budget)
         val count = input.int
-        require(count in 2..800)
+        val period = input.int.toLong()
+        val frames = input.int
+        val end = input.long
+        require(period == 20_000L || period == 40_000L)
+        require(frames in 2..100 && count % frames == 0 && count / frames in 2..8)
+        require(base in 0..Long.MAX_VALUE - count && start >= 0 && end >= start && end - start == period * frames)
+        val seen = BooleanArray(count)
+        val cameras = IntArray(count / frames)
+        var first: Output? = null
         val packets = List(count) { index ->
+            require(input.remaining() >= 32)
             val token = input.long
             require(token in base until base + count)
+            val slot = (token - base).toInt()
+            val lane = index / frames
+            require(!seen[slot] && slot / frames == lane)
+            seen[slot] = true
             val output = Output(input.long, input.int, input.int, input.int)
+            require(output.raceUs == start + (slot % frames) * period)
+            if (index % frames == 0) {
+                require(slot == index && output.width in 1..maxWidth && output.height in 1..maxHeight)
+                for (prior in 0 until lane) require(cameras[prior] != output.camera)
+                cameras[lane] = output.camera
+                first = output
+            } else {
+                val owner = requireNotNull(first)
+                require(output.camera == owner.camera && output.width == owner.width && output.height == owner.height)
+            }
             val length = input.int
             require(length in 1..input.remaining())
             val data = input.slice().apply { limit(length) }
             input.position(input.position() + length)
             Packet(token, output, data, index == 0)
         }
-        require(!input.hasRemaining() && packets.distinctBy { it.token }.size == count)
-        return packets
+        require(!input.hasRemaining())
+        return Batch(period, frames, end, packets)
     }
 
     /** An epoch owns exactly one decoder, including changes of resolution.
@@ -100,13 +129,11 @@ internal object AvcSequenceDecoder {
         if (primed == null) memory.record(charge, kind, scratch.capacity().toLong())
         try {
             decodeBuffers(groups.map { AvcArchiveSamples.read(it, active, scratch) }, maxWidth, maxHeight, budget, active,
-                { stamps ->
-                    val start = stamps.first().raceUs
-                    val step = stamps.minOf { if (it.raceUs > start) it.raceUs - start else Long.MAX_VALUE }
-                    check(step != Long.MAX_VALUE && (period == 0L || period == step))
-                    period = step
-                    maximumRows = stamps.count { it.camera == stamps.first().camera }
-                    queue.register(stamps)
+                { batch ->
+                    check(period == 0L || period == batch.periodUs)
+                    period = batch.periodUs
+                    maximumRows = batch.framesPerLane
+                    queue.register(batch.packets.map { it.output })
                 }, { eos ->
                     queue.drain(active, transfer = pipe != null) { time, frames ->
                         if (pipe == null) present(time, frames)
@@ -133,11 +160,12 @@ internal object AvcSequenceDecoder {
             scratch.put(data)
             scratch.flip()
             start to scratch
-        }, maxWidth, maxHeight, budget, active, register, afterRelease, decoderName, owners, null, consume = consume)
+        }, maxWidth, maxHeight, budget, active, { batch -> register(batch.packets.map { it.output }) },
+            afterRelease, decoderName, owners, null, consume = consume)
     }
 
     private fun decodeBuffers(groups: Sequence<Pair<Long, ByteBuffer>>, maxWidth: Int, maxHeight: Int,
-               budget: Long, active: () -> Boolean, register: (List<Output>) -> Unit,
+               budget: Long, active: () -> Boolean, register: (Batch) -> Unit,
                afterRelease: (Boolean) -> Unit, decoderName: String?, owners: AvcCodecOwners, codecRate: Int?,
                primed: PrimedInput? = null,
                recordNativeOwnership: Boolean = false,
@@ -160,23 +188,11 @@ internal object AvcSequenceDecoder {
                 require(written in 1..wire.capacity())
                 wire.limit(written)
             }
-            val group = unpack(wire, nextToken, budget)
-            require(group.all { it.output.width in 1..maxWidth && it.output.height in 1..maxHeight })
-            val stamps = group.map { it.output }
-            var hasStart = false
-            var next = Long.MAX_VALUE
-            var last = start
-            for (stamp in stamps) {
-                val time = stamp.raceUs
-                require(time >= start)
-                if (time == start) hasStart = true else next = minOf(next, time)
-                last = maxOf(last, time)
-            }
-            require(hasStart && next != Long.MAX_VALUE)
-            expectedStart = Math.addExact(last, next - start)
-            register(stamps)
-            nextToken += group.size
-            group.asSequence()
+            val group = unpack(wire, nextToken, start, budget, maxWidth, maxHeight)
+            expectedStart = group.nextRaceUs
+            register(group)
+            nextToken += group.packets.size
+            group.packets.asSequence()
         }.iterator()
         require(packets.hasNext())
         var packet: Packet? = packets.next()

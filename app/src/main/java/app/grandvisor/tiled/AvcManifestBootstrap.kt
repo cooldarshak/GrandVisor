@@ -335,7 +335,7 @@ internal object AvcManifestBootstrap {
         val response = if (!speculative && finiteReuse != null && network != null) {
             val flights = finiteReuse.metadataFlights() ?: throw java.io.IOException("Archive authorization ended")
             flights.read(url, network, role, null, { networkScope().takeIf { active() } },
-                timing, F1HlsFeedCapture.MAX_MANIFEST_BYTES, ::open)
+                timing, F1HlsFeedCapture.MAX_MANIFEST_BYTES, trackJoinedCopies = true, load = ::open)
         } else open()
         try {
             check(active())

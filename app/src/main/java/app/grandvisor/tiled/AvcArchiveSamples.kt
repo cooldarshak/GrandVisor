@@ -19,8 +19,9 @@ internal object AvcArchiveSamples {
     // Up to 800 packets with a 32-byte header and 64 normalized NAL start codes.
     // Reuse only once every packet of the previous group has entered MediaCodec.
     private const val LANE_OVERHEAD = 100 * (32 + 64 * 4) + 2 * 4104
-    const val STAGING_BYTES = 12 + 8 * (LANE_BYTES + LANE_OVERHEAD)
-    fun stagingBytes(lanes: Int) = inputBytes(lanes) + 12 + lanes * LANE_OVERHEAD
+    const val QUEUE_HEADER_BYTES = 32 // GVQ1
+    const val STAGING_BYTES = QUEUE_HEADER_BYTES + 8 * (LANE_BYTES + LANE_OVERHEAD)
+    fun stagingBytes(lanes: Int) = inputBytes(lanes) + QUEUE_HEADER_BYTES + lanes * LANE_OVERHEAD
 
     fun read(lanes: List<Lane>, active: () -> Boolean, wire: ByteBuffer): Pair<Long, ByteBuffer> {
         require(lanes.size in 2..8 && lanes.distinctBy { it.camera }.size == lanes.size)

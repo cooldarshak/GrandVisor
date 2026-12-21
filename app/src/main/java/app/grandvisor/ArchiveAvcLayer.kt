@@ -80,6 +80,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
         val projection = ids to scene
     }
     @Volatile private var displayState: Display? = null
+    private val projectionWake = java.lang.Object()
+
+    private fun wakeLookahead() = synchronized(projectionWake) { projectionWake.notifyAll() }
+
     fun update(next: List<AvcCamera>, scene: VideoScene) {
         val qualities = next.map(app::avcQuality)
         val previous = displayState
@@ -102,6 +106,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
             cameras = next
         }
         displayState = model
+        if (previous?.ids?.size == 1 && model.ids.size > 1) wakeLookahead()
     }
     private var session: Attempt? = null
     private var released = false
@@ -491,6 +496,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
         fun stop() {
             job.cancel()
             clock?.close()
+            wakeLookahead()
             // The worker owns decoder retirement. Its finally block restores
             // the programme after the codec is released, even on detach.
         }
@@ -746,7 +752,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 }
                                 // No hidden downloads during the one-camera grace.
                                 // Only buffered rows can supply an instant reveal.
-                                while (active() && displayState?.ids?.size == 1) Thread.sleep(5)
+                                synchronized(projectionWake) {
+                                    while (active() && displayState?.ids?.size == 1)
+                                        projectionWake.wait(100L)
+                                }
                                 check(active())
                                 val claimed = expansion?.takeIf { it.accepted }
                                 if (claimed != null && claimed.selectionEpoch != app.avcSelectionEpoch())

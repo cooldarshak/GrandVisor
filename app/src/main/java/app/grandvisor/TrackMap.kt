@@ -2004,10 +2004,10 @@ internal fun EdgeDrawingContent(timing: SessionTiming, width: Float, height: Flo
             val labelGap = 6.dp.toPx()
             val markGap = 4.dp.toPx()
             for (index in 0 until count) {
-                val number = if (movingCars == null) cars[index].first.number
-                    else movingProjection.drawCar(index).number
-                val state = if (movingCars == null) cars[index].first.state
-                    else movingProjection.drawCar(index).state
+                val car = if (movingCars == null) cars[index].first
+                    else movingCars[movingProjection.drawIndex(index)]
+                val number = car.number
+                val state = car.state
                 val f = if (movingCars == null) cars[index].second
                     else movingProjection.fraction(index)
                 val p = ribbon.pointWithNormal(f, markerNormal)

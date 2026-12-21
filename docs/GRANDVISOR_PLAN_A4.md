@@ -23,6 +23,8 @@ Picker receipts use the Apply handler's monotonic clock. When every incoming AVC
 
 Once an AVC decoder owns playback, picker warming follows its producer's next unsampled segment. The observation carries the exact media interval and matches the decoder, network, playback epoch and visible cameras. Once that producer samples the cut, retire the hint. A direct Media3 replay still picks from its own programme playlist.
 
+The existing Rust AVC packet response carries the validated cadence, frames per lane and next race time in its batch header. Android consumes those values and checks the packet mapping in the same pass that binds buffers to MediaCodec. This removes repeated timing scans without another JNI call. AVC startup also joins equivalent initialization reads within the same authorization, range and network. Programme demand retains independent admission.
+
 Keep protected-scene GL ingress attached to a live handler until terminal destruction finishes, and fence late callbacks by scene ownership. Edge-map labels and marker positions share the same ribbon projection. Android archive ownership summaries require a same-lane queued request before crediting a native grant and flag partial captures.
 
 AVC reuses bounded client vertex arrays across layout changes and keeps temporary row projections only through the synchronous draw. Decoded mappings are pooled by size. Recycling requires the exact frame that borrowed the mapping so a late return cannot re-enqueue a buffer already reused by a newer frame.

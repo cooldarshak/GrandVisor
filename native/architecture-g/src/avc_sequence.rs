@@ -39,6 +39,9 @@ pub struct Batch {
     pub data: Vec<u8>,
     pub packets: Vec<Packet>,
     pub minimum_yuv_bytes: u64,
+    pub period_us: u32,
+    pub frames_per_lane: u32,
+    pub next_race_us: u64,
     // Presentation slots sorted by synthetic decoder PTS, independent of B-frame order.
     pending: Vec<Option<Stamp>>,
     start: u64,
@@ -148,6 +151,9 @@ impl Writer {
             data,
             packets: Vec::with_capacity(total),
             minimum_yuv_bytes: 0,
+            period_us: period_us as u32,
+            frames_per_lane: count as u32,
+            next_race_us: end,
             pending: vec![None; total],
             start: self.next_decoder_us,
         };
