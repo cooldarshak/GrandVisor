@@ -74,22 +74,31 @@ def exercise(tool, root, rate):
     sizes = [(352, 288), (640, 360)]
     for group in range(2):
         wire = bytearray(b"GVAS" + pack(">I", len(sizes)))
+        transport_wire = wire.copy() if rate == 50 else None
         for index, (width, height) in enumerate(sizes):
             config, samples, raw = fixture(root/f"extract-{rate}-{group}-{index}.mp4",
                 f"{width}x{height}", ("testsrc2", "smptebars")[index], rate)
-            if rate == 50:
+            if transport_wire is not None:
                 source = root / f"extract-{rate}-{group}-{index}.mp4"
                 output = root / f"avc-transport-{group}-{index}.ts"
                 run(["ffmpeg", "-v", "error", "-y", "-i", str(source), "-c:v", "copy",
                      "-mpegts_copyts", "1", "-muxdelay", "0", "-output_ts_offset", str(group + 1),
                      "-avoid_negative_ts", "make_non_negative",
                      "-f", "mpegts", str(output)], check=True)
-                packets = json.loads(run(["ffprobe", "-v", "error", "-show_entries", "packet=pts_time,flags",
+                packets = json.loads(run(["ffprobe", "-v", "error", "-show_packets", "-show_data",
                     "-of", "json", str(output)], capture_output=True, check=True).stdout)["packets"]
                 times = [round(float(packet["pts_time"]) * 1_000_000) for packet in packets]
                 assert times[0] == (group + 1) * 1_000_000
                 assert [time - times[0] for time in times] == [time for time, _ in samples]
                 assert "K" in packets[0]["flags"]
+                transport_wire.extend(pack(">III", index, width, height) + field(config[0]) + field(config[1]))
+                transport_wire.extend(pack(">I", len(packets)))
+                for time, packet in zip(times, packets):
+                    rows = (line.split(": ", 1)[1].split("  ", 1)[0]
+                            for line in packet["data"].splitlines() if line)
+                    access_unit = bytes.fromhex(" ".join(rows))
+                    assert len(access_unit) == int(packet["size"])
+                    transport_wire.extend(pack(">Q", group * 1_000_000 + time - times[0]) + field(access_unit))
             if group == 0 and rate == 25:
                 run(["ffmpeg", "-v", "error", "-y", "-i", str(root/f"extract-{rate}-{group}-{index}.mp4"),
                      "-map", "0:v", "-c", "copy", "-hls_segment_type", "fmp4",
@@ -123,6 +132,9 @@ def exercise(tool, root, rate):
                 hashes.append(f"{index} {width} {height} {stamp} {digest}")
         args = [tool, str(group*len(sizes)*rate), str(group*1000000)]
         result = run(args, input=wire, check=True, capture_output=True).stdout
+        if transport_wire is not None:
+            transport_result = run(args, input=transport_wire, check=True, capture_output=True).stdout
+            assert transport_result == result, "Transport and MP4 inputs packed different AVC access units"
         for invalid in (wire[:-1], wire + b"!", wire[:12] + pack(">I", 10) + wire[16:]):
             failed = run(args, input=invalid, capture_output=True)
             assert failed.returncode == 2 and not failed.stdout
@@ -147,6 +159,8 @@ def exercise(tool, root, rate):
     assert pos == len(decoded)
     (root / f"extract-{rate}.sha256").write_text("\n".join(hashes)+"\n")
     print(f"{rate} fps: {len(expected)} MP4 pictures and timestamps matched after size change")
+    if rate == 50:
+        print(f"{len(expected)} original MPEG-TS pictures packed identically across consecutive windows")
 
 
 def switching_playlists(root):

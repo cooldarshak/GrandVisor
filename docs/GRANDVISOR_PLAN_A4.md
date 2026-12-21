@@ -340,6 +340,8 @@ Build 49 remains the device baseline. Its recorded HEVC layout work used one vid
 
 A mismatched AVC transport window can defer takeover to the next programme boundary if video is already buffered through the full candidate window and the following window also matches. Ordinary playback owns the video until the new window starts. If the mismatch persists, the transport path declines. Build 49’s logged Imola differences are between independent player-local clocks. They provide no exact per-camera phase on the programme timeline.
 
+Phone and TV emulator run 51 reached Rust packing for the map-less fixture. Both rejected MPEG-TS access units with SEI before the redundant SPS and PPS. The packer now removes only matching in-band parameter copies before the first slice and preserves the SEI. The host check repacks the original transport bytes and compares the complete result with the independently verified MP4 path.
+
 #### Build 33 · phone run 984523382
 
 Source ca61c6b. Only the 1.0.2538 summary is scored. The archive also contains an earlier 1.0.2536 log. The test measured moving layout submissions, not physical display latency.

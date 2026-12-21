@@ -64,22 +64,25 @@ fn picture_units<'a>(
     sps: &[u8],
     pps: &[u8],
 ) -> Option<Vec<&'a [u8]>> {
-    // Count every unit against the scanner limit before discarding the
-    // redundant prefix. Keep all later units for the writer to validate.
+    // Count every unit against the scanner limit. A TS muxer can put SEI
+    // between the access-unit delimiter and copies of the parameter sets.
+    // Preserve SEI and every unit from the first slice onwards. The writer
+    // still validates mismatched and unexpectedly placed parameter sets.
     let mut units = annex_units(sample)?;
-    let mut prefix = 0;
-    for &unit in &units {
-        match unit[0] & 31 {
-            7 if first && unit == sps => (),
-            8 if first && unit == pps => (),
-            9 => (),
-            _ => break,
+    let mut leading = true;
+    units.retain(|unit| {
+        let kind = unit[0] & 31;
+        if matches!(kind, 1 | 5) {
+            leading = false;
         }
-        prefix += 1;
-    }
-    if prefix != 0 {
-        units.drain(..prefix);
-    }
+        let removable = match kind {
+            7 => first && *unit == sps,
+            8 => first && *unit == pps,
+            9 => true,
+            _ => false,
+        };
+        !leading || !removable
+    });
     Some(units)
 }
 
@@ -253,17 +256,17 @@ mod tests {
         let sei = &[6, 0x80][..];
         let idr = &[0x65, 0xb8][..];
         let mut sample = Vec::new();
-        for unit in [aud, sps, pps, aud, sei, aud, sps, pps, idr] {
+        for unit in [aud, sps, pps, aud, sei, aud, sps, pps, idr, aud, sps] {
             sample.extend_from_slice(&[0, 0, 1]);
             sample.extend_from_slice(unit);
         }
-        let tail = [sei, aud, sps, pps, idr];
+        let tail = [sei, idr, aud, sps];
         assert_eq!(picture_units(&sample, true, sps, pps).unwrap(), tail);
-        let retained = [sps, pps, aud, sei, aud, sps, pps, idr];
+        let retained = [sps, pps, sei, sps, pps, idr, aud, sps];
         assert_eq!(picture_units(&sample, false, sps, pps).unwrap(), retained);
         assert_eq!(
             picture_units(&sample, true, &[0x67, 78], pps).unwrap(),
-            retained
+            [sps, sei, sps, idr, aud, sps]
         );
 
         let prefix = [0, 0, 1, 9, 0xf0];
