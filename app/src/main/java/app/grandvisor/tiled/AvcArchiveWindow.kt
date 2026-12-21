@@ -39,6 +39,23 @@ internal object AvcArchiveWindow {
         return observedUs in expectedUs - 1..expectedUs + 1
     }
 
+    /** A mismatched current transport parent can be followed by matching
+     * manifest intervals. Only consider the next programme
+     * boundary, and leave a further matching window for lookahead. */
+    internal fun nextCommonTransportWindow(playlists: List<HlsMediaPlaylist>, positionUs: Long,
+                                           bufferedUntilUs: Long): Result? {
+        val programme = playlists.firstOrNull() ?: return null
+        val at = programme.segments.binarySearchBy(positionUs) { it.relativeStartTimeUs }
+        val index = if (at >= 0) at + 1 else -at - 1
+        val nextStart = programme.segments.getOrNull(index)?.relativeStartTimeUs ?: return null
+        if (nextStart <= positionUs || nextStart >= bufferedUntilUs) return null
+        val next = locate(playlists, nextStart, allowTransportStream = true)
+        if (next.status != Status.ALIGNED || !next.transportStream || next.endUs > bufferedUntilUs) return null
+        val follow = locate(playlists, next.endUs, allowTransportStream = true)
+        if (follow.status != Status.ALIGNED || !follow.transportStream || follow.startUs != next.endUs) return null
+        return next
+    }
+
     fun locate(playlists: List<HlsMediaPlaylist?>, positionUs: Long,
                allowTransportStream: Boolean = false): Result {
         if (playlists.size !in 2..8 || playlists.any { it == null }) return Result(Status.MISSING)

@@ -22,7 +22,8 @@ class AvcArchiveWindowTest {
     }
 
     private fun media(second: Int = 2, number: Int = 1, tag: String = "",
-                      clock: Boolean = true, map: Boolean = true, end: Boolean = true): HlsMediaPlaylist {
+                      clock: Boolean = true, map: Boolean = true, end: Boolean = true,
+                      durations: List<String> = listOf("2", "2", "2")): HlsMediaPlaylist {
         val source = buildString {
             appendLine("#EXTM3U")
             appendLine("#EXT-X-VERSION:7")
@@ -31,11 +32,25 @@ class AvcArchiveWindowTest {
             if (map) appendLine("#EXT-X-MAP:URI=\"init.mp4\"")
             if (clock) appendLine("#EXT-X-PROGRAM-DATE-TIME:2025-01-01T00:00:0${second}Z")
             appendLine(tag)
-            repeat(3) { appendLine("#EXTINF:2,\n$it.m4s") }
+            durations.forEachIndexed { index, duration -> appendLine("#EXTINF:$duration,\n$index.m4s") }
             if (end) appendLine("#EXT-X-ENDLIST")
         }
         return HlsPlaylistParser().parse(Uri.parse("https://fixture.invalid/m.m3u8?token=secret"),
             source.byteInputStream()) as HlsMediaPlaylist
+    }
+
+    @Test fun retriesAtNextCommonTransportWindowOnlyWithRunwayAndCompatibleSuccessor() {
+        val programme = media(map = false)
+        val onboard = media(map = false, durations = listOf("0.5", "1.5", "2", "2"))
+        val lanes = listOf(programme, onboard)
+        assertEquals(Status.MISALIGNED, AvcArchiveWindow.locate(lanes, 1_000_000, true).status)
+        assertNull(AvcArchiveWindow.nextCommonTransportWindow(lanes, 1_000_000, 3_999_999))
+        val next = requireNotNull(AvcArchiveWindow.nextCommonTransportWindow(lanes, 1_000_000, 4_000_000))
+        assertEquals(2_000_000L, next.startUs)
+        assertEquals(4_000_000L, next.endUs)
+        val earlyFinalCut = media(map = false, durations = listOf("0.5", "1.5", "2", "1"))
+        assertNull(AvcArchiveWindow.nextCommonTransportWindow(listOf(programme, earlyFinalCut), 1_000_000, 4_000_000))
+        assertNull(AvcArchiveWindow.nextCommonTransportWindow(listOf(media(), media()), 1_000_000, 4_000_000))
     }
 
     @Test fun programmeTimeAlignsDifferentSequencesAndIndexes() {

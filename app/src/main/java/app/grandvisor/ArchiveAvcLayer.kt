@@ -636,9 +636,17 @@ private class AvcOutputView(context: Context, private val app: AppState,
             programmePlaylist = first
             val start = player.currentPosition * 1000
             val playlists = manifests.map { it.playlist }
-            val window = AvcArchiveWindow.locate(playlists, start, allowTransportStream = true)
+            val currentWindow = AvcArchiveWindow.locate(playlists, start, allowTransportStream = true)
+            val window = if (currentWindow.status == AvcArchiveWindow.Status.MISALIGNED) {
+                val bufferedMs = player.bufferedPosition
+                if (bufferedMs in 0L..Long.MAX_VALUE / 1000L)
+                    AvcArchiveWindow.nextCommonTransportWindow(playlists, start, bufferedMs * 1000L) ?: currentWindow
+                else currentWindow
+            } else currentWindow
             if (window.status != AvcArchiveWindow.Status.ALIGNED) return report("DECLINED", window.summary())
-            if (window.transportStream) report("PREFLIGHT", "MPEG_TS")
+            val groupsStartUs = maxOf(start, window.startUs)
+            if (window.transportStream)
+                report("PREFLIGHT", if (window.startUs > start) "MPEG_TS_NEXT_COMMON_WINDOW" else "MPEG_TS")
             val outputWidth = width
             val outputHeight = height
             val end = playlists.minOf {
@@ -747,7 +755,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             lateinit var lanes: List<AvcRenditions>
                             lateinit var limits: List<AvcRenditions.Size>
                             lateinit var reserved: AvcPlaybackAdmission.ExpansionBudget
-                            val groups = media.groups(start, end,
+                            val groups = media.groups(groupsStartUs, end,
                                 allowProgrammeDrop = ::permitsProgrammeDrop,
                                 laterRunway = later@{ cutUs, parentEndUs ->
                                     val sample = demandClock.get() ?: return@later false
@@ -816,7 +824,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                         laneLimits = nextLimits
                                     }
                                 }) select@{ cursor ->
-                                if (cursor == start) return@select manifests.mapIndexed { i, m ->
+                                if (cursor == groupsStartUs) return@select manifests.mapIndexed { i, m ->
                                     AvcHlsSegments.Choice(ids[i], m.playlist, m.size.width to m.size.height)
                                 }
                                 // No hidden downloads during the one-camera grace.
@@ -887,7 +895,20 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 reserved.cost.width, reserved.cost.height, reserved.cost.pictures, active, cpu = cpuCounters)
                             primed = firstInput
                             val audio = withContext(Dispatchers.Main.immediate) {
-                                while (current() && active() && !player.playWhenReady) delay(50)
+                                if (window.startUs > start) {
+                                    val waitMs = ((window.startUs - start) / (speed * 1000.0)).toLong()
+                                    val reached = withTimeoutOrNull(waitMs.coerceIn(1_000L, 5_000L) +
+                                        AvcPlaybackAdmission.CLOCK_SAMPLE_MS) {
+                                        while (current() && active() && (!player.playWhenReady ||
+                                                player.currentPosition * 1000L < window.startUs))
+                                            delay(AvcPlaybackAdmission.CLOCK_SAMPLE_MS)
+                                        current() && active()
+                                    }
+                                    if (reached != true) throw StalePreflight()
+                                } else {
+                                    while (current() && active() && !player.playWhenReady)
+                                        delay(AvcPlaybackAdmission.CLOCK_SAMPLE_MS)
+                                }
                                 check(current() && active() && cameras.all { it.feed.canTransferDirectAvc })
                                 if (player.currentPosition * 1000L >= window.endUs) {
                                     report("PREFLIGHT_STALE", "PROGRAMME_ADVANCED_PAST_WINDOW")

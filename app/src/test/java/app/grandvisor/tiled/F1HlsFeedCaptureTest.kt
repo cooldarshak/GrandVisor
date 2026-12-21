@@ -1662,11 +1662,6 @@ seg.m4s
                 val near = requireNotNull(root.nextSplice(expanded,1750,slots,readUs=1_800_000L))
                 assertTrue("Expected queued 2s parent, got $near",near.pinnedParent)
                 assertEquals(change.startUs,near.startUs)
-                root.rendererReadUs = 1_800_000L
-                assertEquals(near, root.preparedPickerSplice(expanded, near.group, 1750, 1f))
-                assertNull(root.preparedPickerSplice(expanded, near.group, 1750, 1.5f))
-                root.rendererReadUs = 1_950_000L
-                assertNull(root.preparedPickerSplice(expanded, near.group, 1750, 1f))
                 val snapshot=root.currentQueue()
                 val sampled=expanded.nextSplice(expanded,1750,slots,startupCuts=snapshot.cuts,
                     readUs=1_800_000L,startupParents=snapshot.parents)
@@ -1674,7 +1669,6 @@ seg.m4s
                 root.invalidateCameraQueue()
                 assertFalse(root.publishQueue(snapshot,snapshot.parents,snapshot.cuts))
                 assertTrue(root.queuedParentsUs.isEmpty() && root.queuedCutsUs.isEmpty())
-                assertNull(root.preparedPickerSplice(expanded, near.group, 1750, 1f))
                 assertFalse(requireNotNull(root.nextSplice(expanded,1750,slots,readUs=1_800_000L)).pinnedParent)
                 assertTrue(root.publishQueue(root.currentQueue(),snapshot.parents,snapshot.cuts))
                 assertFalse(requireNotNull(root.nextSplice(expanded,1750,slots,readUs=1_950_000L)).pinnedParent)
@@ -2005,6 +1999,35 @@ unsupported-video.m3u8
                 primary.reset()
                 added.reset()
             }
+        }
+    }
+
+    @Test fun preparedPickerRequiresAnIndexedPinnedGroupAndAnUnreadQueuedParent() = runBlocking<Unit> {
+        val network = Network(archiveSwitchInputs(groupCount = 3))
+        val primary = F1HlsFeedCapture(network.factory)
+        val addition = F1HlsFeedCapture(network.factory)
+        try {
+            primary.prepareVod(feeds(1), 0, "channel-0", commentary = "en").use { root ->
+                addition.prepareVod(feeds(2), 2_000, "channel-0", commentary = "en").use { next ->
+                    assertNull(root.adaptiveTimelineBlock(next, "channel-0"))
+                    root.rendererReadUs = 1_800_000L
+                    assertTrue(root.publishQueue(root.currentQueue(), listOf(2_000_000L), emptyList()))
+                    assertNull(root.preparedPickerSplice(next, 1, 1750, 1f))
+                    assertTrue(next.retainPreparedPickerGroup(1, 2_000))
+                    val cut = requireNotNull(root.preparedPickerSplice(next, 1, 1750, 1f))
+                    assertTrue(cut.pinnedParent)
+                    assertEquals(2_000_000L, cut.startUs)
+                    assertNull(root.preparedPickerSplice(next, 1, 1750, 1.5f))
+                    root.rendererReadUs = 1_950_000L
+                    assertNull(root.preparedPickerSplice(next, 1, 1750, 1f))
+                    root.invalidateCameraQueue()
+                    root.rendererReadUs = 1_800_000L
+                    assertNull(root.preparedPickerSplice(next, 1, 1750, 1f))
+                }
+            }
+        } finally {
+            addition.reset()
+            primary.reset()
         }
     }
 

@@ -338,6 +338,8 @@ Build 49 remains the device baseline. Its recorded HEVC layout work used one vid
 | Kotlin and Rust authority | Keep scalar decisions on their owning side and record which scheduling cases intentionally skip JNI. Pair native origin grants with observed body progress before crediting recovery. Retain authority and packaging audits. | Validate the missing runtime route receipts with their actual eligible inputs, including AVC and transport recovery. |
 | Automated acceptance | Score the revised timing criteria beside historical screening scores. Keep missing readiness, incomplete runs, actual failures and motion submissions visible. | Verify physical output and sound on phone and TV, then qualify p95 on sufficient comparable runs. |
 
+A mismatched AVC transport window can defer takeover to the next programme boundary if video is already buffered through the full candidate window and the following window also matches. Ordinary playback owns the video until the new window starts. If the mismatch persists, the transport path declines. Build 49’s logged Imola differences are between independent player-local clocks. They provide no exact per-camera phase on the programme timeline.
+
 #### Build 33 · phone run 984523382
 
 Source ca61c6b. Only the 1.0.2538 summary is scored. The archive also contains an earlier 1.0.2536 log. The test measured moving layout submissions, not physical display latency.
