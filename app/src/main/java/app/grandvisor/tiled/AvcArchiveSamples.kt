@@ -28,6 +28,9 @@ internal object AvcArchiveSamples {
         require(wire.isDirect && !wire.isReadOnly)
         wire.clear()
         wire.limit(inputBytes(lanes.size))
+        // MediaExtractor can change the buffer cursor. Keep one independent
+        // view per group so that cursor cannot change the packet writer.
+        val sampleBytes = wire.duplicate()
         fun field(bytes: ByteBuffer?) {
             val data = requireNotNull(bytes).duplicate()
             require(data.remaining() in 5..4100)
@@ -68,8 +71,8 @@ internal object AvcArchiveSamples {
                 val size = source.sampleSize
                 require(size in 1L..(wire.remaining() - 12).toLong())
                 wire.putLong(time).putInt(size.toInt())
-                val target = wire.duplicate().apply { clear() }
-                require(source.readSampleData(target, wire.position()).toLong() == size)
+                sampleBytes.clear()
+                require(source.readSampleData(sampleBytes, wire.position()).toLong() == size)
                 wire.position(wire.position() + size.toInt())
                 count++
                 if (!source.advance()) {

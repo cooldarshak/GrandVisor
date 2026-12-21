@@ -8,6 +8,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AvcSceneSinkTest {
+    @Test fun retiredFrameCannotPublishEvenWhenThePlatformSwapSucceeded() {
+        var current = true
+        var swaps = 0
+        var publications = 0
+        fun present(retireDuringSwap: Boolean, success: Boolean = true) {
+            swapCurrentAvcRow({ current }) {
+                swaps++
+                if (retireDuringSwap) current = false
+                success
+            }
+            publications++
+        }
+        present(false)
+        assertThrows(IllegalStateException::class.java) { present(false, success = false) }
+        assertThrows(IllegalStateException::class.java) { present(true) }
+        assertThrows(IllegalStateException::class.java) { present(false) }
+        assertEquals(3, swaps)
+        assertEquals(1, publications)
+    }
+
     @Test fun layoutChangesReuseDirectSlotsInPainterOrderWithOriginalClipping() {
         val geometry = AvcWindowGeometry(2)
         val slots = List(2) { geometry.vertices(it) }

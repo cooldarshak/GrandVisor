@@ -3,11 +3,15 @@ package app.grandvisor.tiled
 import android.media.MediaFormat
 import android.opengl.EGL14
 import android.opengl.GLES20.*
+import android.opengl.EGLConfig
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLSurface
 import android.view.Surface
-import androidx.media3.common.C
 import androidx.media3.common.util.GlProgram
 import androidx.media3.common.util.GlUtil
 import androidx.media3.common.util.UnstableApi
+import app.grandvisor.scene.SceneEglDisplays
 import app.grandvisor.scene.VideoScene
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -75,6 +79,16 @@ internal class AvcVisibleRow(private val capacity: Int) {
     }
 }
 
+// The swap may block while the surface, seek epoch or programme clock retires.
+// In that case the caller must not publish the returned frame as current.
+internal inline fun swapCurrentAvcRow(current: () -> Boolean, swap: () -> Boolean): Long {
+    check(current())
+    check(swap())
+    val returnedNs = System.nanoTime()
+    check(current())
+    return returnedNs
+}
+
 /** One worker, one EGL context and a single swap for all visible cameras.
  * For admitted SDR limited-range BT.709 only. The platform owns the Surface.
  * Camera ids stay in encoded source order even when the user moves windows. */
@@ -129,87 +143,122 @@ internal object AvcSceneSink {
         require(maxWidth in 2..1920 && maxHeight in 2..1080)
         require(maximumSizes == null || maximumSizes.size == cameras.size)
         val ids = cameras.toList()
-        val display = GlUtil.getDefaultEglDisplay()
-        try {
-            val context = GlUtil.createEglContext(display)
-            try {
-                val window = GlUtil.createEglSurface(display, surface, C.COLOR_TRANSFER_SDR, false)
-                try {
-                    GlUtil.focusEglSurface(display, context, window, 1, 1)
-                    val program = GlProgram(VERTEX, FRAGMENT)
-                    try {
-                        Renderer(program, maxCameras).use { renderer ->
-                            // Decoder order can advance ahead of visible rows. Gate a
-                            // change against the last encoded group, never the UI projection.
-                            var previous = ids
-                            val checked = groups.onEach { lanes ->
-                                val order = lanes.map { it.camera }
-                                require(order.size in 2..maxCameras && order.distinct().size == order.size)
-                                if (rowProjection == null) {
-                                    require(order == ids || projection != null && order.size < ids.size &&
-                                        ids.filter { it in order } == order)
-                                }
-                                if (order.first() != previous.first()) {
-                                    require(order.size < previous.size && previous.filter { it in order } == order &&
-                                        allowProgrammeDrop?.invoke(previous, order) == true)
-                                }
-                                previous = order
-                                for (lane in lanes) {
-                                    val index = ids.indexOf(lane.camera)
-                                    val format = lane.source.getTrackFormat(lane.track)
-                                    val width = format.getInteger(MediaFormat.KEY_WIDTH)
-                                    val height = format.getInteger(MediaFormat.KEY_HEIGHT)
-                                    require(width in 2..maxWidth && height in 2..maxHeight)
-                                    maximumSizes?.getOrNull(index)?.let { limit ->
-                                        require(width <= limit.first && height <= limit.second)
-                                    }
-                                    require(format.getInteger(MediaFormat.KEY_COLOR_RANGE, -1) == MediaFormat.COLOR_RANGE_LIMITED &&
-                                        format.getInteger(MediaFormat.KEY_COLOR_STANDARD, -1) == MediaFormat.COLOR_STANDARD_BT709 &&
-                                        format.getInteger(MediaFormat.KEY_COLOR_TRANSFER, -1) == MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
-                                }
-                            }
-                            var submittedIds = emptyList<Int>()
-                            var submittedSizes = emptyList<Pair<Int, Int>>()
-                            var rowIds = ids
-                            val projected = AvcVisibleRow(maxCameras)
-                            AvcSequenceDecoder.play(checked, maxWidth, maxHeight, budget, active, clock,
-                                decoderName, late, owners, codecRate, maxCameras, primed, onCodecGeneration, cpu) present@{ time, row ->
-                                check(surface.isValid && active())
-                                val view = if (rowProjection != null) {
-                                    // Queued rows can straddle a lane change. Never substitute the
-                                    // latest display or the previous scene for an unmatched row.
-                                    if (rowIds.size != row.size || row.indices.any { rowIds[it] != row[it].stamp.camera })
-                                        rowIds = row.map { it.stamp.camera }
-                                    rowProjection(time, rowIds) ?: return@present late(time)
-                                } else projection?.invoke()
-                                val visible = view?.first ?: ids
-                                val model = view?.second ?: scene()
-                                require(model.sources == visible.size)
-                                // Already queued rows may still contain retired cameras.
-                                // Map by authorized channel identity, never compacted row index.
-                                projected.present(row, visible) { drawn ->
-                                    cpu.measureCpu(AvcCpuCounters.RENDER) { renderer.draw(model, drawn) }
-                                    check(clock.valid && active() && surface.isValid)
-                                    check(cpu.measureCpu(AvcCpuCounters.SWAP) { EGL14.eglSwapBuffers(display, window) })
-                                    swapped?.invoke(model, time, System.nanoTime())
-                                    submitted(time)
-                                    if ((onSizeChange != null || onProjectedSize != null) &&
-                                        (visible != submittedIds || drawn.indices.any {
-                                            drawn[it].stamp.width != submittedSizes[it].first ||
-                                                drawn[it].stamp.height != submittedSizes[it].second
-                                        })) {
-                                        submittedIds = visible
-                                        submittedSizes = drawn.map { it.stamp.width to it.stamp.height }
-                                        onSizeChange?.invoke(time, submittedSizes)
-                                        onProjectedSize?.invoke(time, visible, submittedSizes)
-                                    }
-                                }
-                            }
+        withOutput(surface, active) { display, window, program ->
+            Renderer(program, maxCameras).use { renderer ->
+                // Decoder order can advance ahead of visible rows. Gate a
+                // change against the last encoded group, never the UI projection.
+                var previous = ids
+                val checked = groups.onEach { lanes ->
+                    val order = lanes.map { it.camera }
+                    require(order.size in 2..maxCameras && order.distinct().size == order.size)
+                    if (rowProjection == null) {
+                        require(order == ids || projection != null && order.size < ids.size &&
+                            ids.filter { it in order } == order)
+                    }
+                    if (order.first() != previous.first()) {
+                        require(order.size < previous.size && previous.filter { it in order } == order &&
+                            allowProgrammeDrop?.invoke(previous, order) == true)
+                    }
+                    previous = order
+                    for (lane in lanes) {
+                        val index = ids.indexOf(lane.camera)
+                        val format = lane.source.getTrackFormat(lane.track)
+                        val width = format.getInteger(MediaFormat.KEY_WIDTH)
+                        val height = format.getInteger(MediaFormat.KEY_HEIGHT)
+                        require(width in 2..maxWidth && height in 2..maxHeight)
+                        maximumSizes?.getOrNull(index)?.let { limit ->
+                            require(width <= limit.first && height <= limit.second)
                         }
-                    } finally { program.delete() }
-                } finally { GlUtil.destroyEglSurface(display, window) }
-            } finally { GlUtil.destroyEglContext(display, context) }
-        } finally { GlUtil.terminate(display) }
+                        require(format.getInteger(MediaFormat.KEY_COLOR_RANGE, -1) == MediaFormat.COLOR_RANGE_LIMITED &&
+                            format.getInteger(MediaFormat.KEY_COLOR_STANDARD, -1) == MediaFormat.COLOR_STANDARD_BT709 &&
+                            format.getInteger(MediaFormat.KEY_COLOR_TRANSFER, -1) == MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+                    }
+                }
+                var submittedIds = emptyList<Int>()
+                var submittedSizes = emptyList<Pair<Int, Int>>()
+                var rowIds = ids
+                val projected = AvcVisibleRow(maxCameras)
+                AvcSequenceDecoder.play(checked, maxWidth, maxHeight, budget, active, clock,
+                    decoderName, late, owners, codecRate, maxCameras, primed, onCodecGeneration, cpu) present@{ time, row ->
+                    check(surface.isValid && active())
+                    val view = if (rowProjection != null) {
+                        // Queued rows can straddle a lane change. Never substitute the
+                        // latest display or the previous scene for an unmatched row.
+                        if (rowIds.size != row.size || row.indices.any { rowIds[it] != row[it].stamp.camera })
+                            rowIds = row.map { it.stamp.camera }
+                        rowProjection(time, rowIds) ?: return@present late(time)
+                    } else projection?.invoke()
+                    val visible = view?.first ?: ids
+                    val model = view?.second ?: scene()
+                    require(model.sources == visible.size)
+                    // Already queued rows may still contain retired cameras.
+                    // Map by authorized channel identity, never compacted row index.
+                    projected.present(row, visible) { drawn ->
+                        cpu.measureCpu(AvcCpuCounters.RENDER) { renderer.draw(model, drawn) }
+                        val returnedNs = swapCurrentAvcRow({ clock.valid && active() && surface.isValid }) {
+                            cpu.measureCpu(AvcCpuCounters.SWAP) { EGL14.eglSwapBuffers(display, window) }
+                        }
+                        swapped?.invoke(model, time, returnedNs)
+                        submitted(time)
+                        if ((onSizeChange != null || onProjectedSize != null) &&
+                            (visible != submittedIds || drawn.indices.any {
+                                drawn[it].stamp.width != submittedSizes[it].first ||
+                                    drawn[it].stamp.height != submittedSizes[it].second
+                            })) {
+                            submittedIds = visible
+                            submittedSizes = drawn.map { it.stamp.width to it.stamp.height }
+                            onSizeChange?.invoke(time, submittedSizes)
+                            onProjectedSize?.invoke(time, visible, submittedSizes)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun withOutput(surface: Surface, active: () -> Boolean,
+                           draw: (EGLDisplay, EGLSurface, GlProgram) -> Unit) {
+        check(active() && surface.isValid && EGL14.eglGetCurrentContext() == EGL14.EGL_NO_CONTEXT)
+        val lease = SceneEglDisplays.acquire()
+        val display = lease.display
+        var context: EGLContext? = null
+        var window: EGLSurface? = null
+        var program: GlProgram? = null
+        var failure: Throwable? = null
+        try {
+            // GlUtil.createEglContext terminates the display on failure. Only
+            // the shared lease may terminate it, including during replacement.
+            val configs = arrayOfNulls<EGLConfig>(1)
+            val count = IntArray(1)
+            check(EGL14.eglChooseConfig(display, GlUtil.EGL_CONFIG_ATTRIBUTES_RGBA_8888,
+                0, configs, 0, 1, count, 0) && count[0] > 0)
+            val config = checkNotNull(configs[0])
+            context = checkNotNull(EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT,
+                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0))
+            check(context != EGL14.EGL_NO_CONTEXT)
+            check(active() && surface.isValid)
+            window = checkNotNull(EGL14.eglCreateWindowSurface(display, config, surface,
+                intArrayOf(EGL14.EGL_NONE), 0))
+            check(window != EGL14.EGL_NO_SURFACE)
+            GlUtil.focusEglSurface(display, context, window, 1, 1)
+            program = GlProgram(VERTEX, FRAGMENT)
+            draw(display, window, program)
+        } catch (error: Throwable) {
+            failure = error
+        } finally {
+            val cleanup = ArchiveRetirementSteps(failure)
+            cleanup.run { program?.delete() }
+            if (context != null && context != EGL14.EGL_NO_CONTEXT) {
+                cleanup.run { check(EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE,
+                    EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)) }
+                if (window != null && window != EGL14.EGL_NO_SURFACE)
+                    cleanup.run { check(EGL14.eglDestroySurface(display, window)) }
+                cleanup.run { check(EGL14.eglDestroyContext(display, context)) }
+            }
+            cleanup.run { check(EGL14.eglReleaseThread()) }
+            cleanup.run { lease.close() }
+            cleanup.finish()
+        }
     }
 
     private class Renderer(program: GlProgram, cameras: Int) : AutoCloseable {
