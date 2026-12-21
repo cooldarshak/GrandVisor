@@ -142,16 +142,13 @@ jobs:
           done
           echo "PITWALL_BUILT_AT=$(LC_ALL=C git show -s --date=format-local:'%b %-d, %H:%M' --format=%cd HEAD)" >> "$GITHUB_ENV"
           echo "PITWALL_G0_JNI_LIB_DIR=$RUNNER_TEMP/grandvisor-jni" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-ffmpeg
       - name: Verify login, updater and playback regressions
         run: |
           export GRANDVISOR_HEVC_FIXTURE_DIR="$GITHUB_WORKSPACE/tools/fixtures/a401"
           export GRANDVISOR_HEVC_TILE_FIXTURE_DIR="$GRANDVISOR_HEVC_FIXTURE_DIR"
           export GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR="$RUNNER_TEMP/a401-decoded"
           mkdir -p "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR"
-          if ! command -v ffmpeg >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends ffmpeg
-          fi
           ./gradlew --daemon :app:testDebugUnitTest \
             --tests '*AvcFragmentTimingTest' --tests '*AvcManifestBootstrapTest' --tests '*AvcArchiveSamplesTest' \
             --tests '*DeferredFeedPlayerTest' --tests '*HudCombinedPanelTest' --tests '*OverlayTowerSamplerTest' \
@@ -630,6 +627,7 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           cargo +1.91.1 ndk --platform 29 -t "${{ matrix.arch }}" -o "$RUNNER_TEMP/grandvisor-jni" build --locked --release --lib
           echo "PITWALL_G0_JNI_LIB_DIR=$RUNNER_TEMP/grandvisor-jni" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-ffmpeg
       - name: Assemble isolated debug and instrumentation APKs
         run: |
           set -euo pipefail
@@ -639,10 +637,6 @@ jobs:
           ./gradlew --daemon :app:testDebugUnitTest --tests '*HevcClearCmafGridComposerTest.composesTwoTimedClearCmafFeedsIntoOneGridTrack'
           export GRANDVISOR_HEVC_TILE_FIXTURE_DIR="$RUNNER_TEMP/media-assets"
           mkdir -p "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
-          if ! command -v ffmpeg >/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends ffmpeg
-          fi
           python3 scripts/a4_avc_sequence.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
           python3 scripts/a4_avc_extract.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
           python3 scripts/a4_avc_ipb.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
