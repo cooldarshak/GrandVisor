@@ -2668,6 +2668,11 @@ internal object PlanRProductionBenchmark {
             report.put("workload",mode.name).put("resourceWindows",evidence)
                 .put("orderSeed",orderSeed).put("order",JSONArray(windows))
                 .put("appVersion",BuildConfig.VERSION_NAME).put("thermalAdaptation",VideoThermalBudget.adaptationEnabled)
+            // The retirement fence records Rust authority, which normally
+            // stays enabled during playback. Sample actual transitions separately.
+            fun PlanA31Retirement.OwnerFence.resourceJson() = json()
+                .put("rustSelectionEnabled",selection)
+                .put("selection",!app.planA22SelectionSettled)
             suspend fun point():DeviceSample {
                 guard()
                 val device=sample(context,outputDisplayId=app.benchmarkPlaybackOwner?.planSOutputDisplayId())
@@ -2758,7 +2763,7 @@ internal object PlanRProductionBenchmark {
                         previous=removed
                     }
                     val owners=app.planA31OwnerFence()
-                    row.put("selectionTrace",previous).put("owners",owners.json())
+                    row.put("selectionTrace",previous).put("owners",owners.resourceJson())
                     if(i%5==0) {
                         row.put("device",point().json())
                         row.put("memoryOwners",withContext(Dispatchers.IO) { A4ResourceRun.cycleMemory() })
@@ -2830,7 +2835,7 @@ internal object PlanRProductionBenchmark {
                         app.actualSourceRendition(it.feed.sourceStream.profileLabel)?.second }!=sourceHeights) stable=false
                     if(last.thermal>=PowerManager.THERMAL_STATUS_SEVERE && severeAt==null)
                         severeAt=last.elapsed-start.elapsed
-                    samples.put(last.json().put("owners",owners.json()).put("frames",currentFrames)
+                    samples.put(last.json().put("owners",owners.resourceJson()).put("frames",currentFrames)
                         .put("audioUnderruns",owner.observedAudioUnderruns-underruns)
                         .put("dropped",if(counters==null || dropped==null)JSONObject.NULL else counters.droppedBufferCount-dropped))
                     priorTime=last.elapsed
@@ -3017,7 +3022,8 @@ internal object PlanRProductionBenchmark {
                         .put("renditionHeights",JSONObject().also { sizes ->
                             labels.forEach { sizes.put(it,app.actualSourceRendition(it)?.second ?: JSONObject.NULL) }
                         })
-                    row.put("pacingEnabled",CameraPacing.enabled).put("pacedRenders",CameraPacing.pacedRenders-paced)
+                    row.put("pacingMode","AUTOMATIC_NEAR_CUT")
+                        .put("pacingEnabled",CameraPacing.pacedRenders>paced).put("pacedRenders",CameraPacing.pacedRenders-paced)
                     if(programmeAtInput!=null && programmeAtInput===app.captionSourceFeed &&
                         lastAction?.optString("action")==name)programmeAtInput.a401AudioEvents.attach(row,lastAction)
                     val owner=app.benchmarkPlaybackOwner
@@ -3272,9 +3278,11 @@ internal object PlanRProductionBenchmark {
                 return
             }
             val original=CameraPacing.enabled
+            val previousComparison=CameraPacing.comparing
             val step=PlanA401.Step("ADD",listOf(0,1),600)
             val first=run%2L==0L
             try {
+                CameraPacing.comparing=true
                 // The first seek primes the second on this route. Prime once
                 // outside the pair. At most two alternating repeats
                 // may match the second arm. Keep every attempt in the export.
@@ -3331,6 +3339,7 @@ internal object PlanRProductionBenchmark {
                 }
             } finally {
                 CameraPacing.enabled=original
+                CameraPacing.comparing=previousComparison
                 report.put("pacingComparison",A401EditEvidence.pacingAttempts(probes))
             }
         }

@@ -23,19 +23,42 @@ class AvcTemporalDecoderAndroidTest {
     @Test fun fourCameras() = decode(4)
 
     private fun decode(lanes: Int) {
+        decode(lanes,false)
+        decode(lanes,true)
+    }
+
+    private fun decode(lanes:Int, reordered:Boolean) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val assets = instrumentation.context.assets
-        val path = "avc-temporal-$lanes"
+        val path = if (reordered) "avc-ipb-$lanes" else "avc-temporal-$lanes"
         val expected = assets.open("$path.sha256").bufferedReader().use { it.readLines() }
         assertEquals(50 * lanes, expected.size)
         val file = File.createTempFile(path, ".mp4", instrumentation.targetContext.cacheDir)
         val extractor = MediaExtractor()
         try {
-            assets.open("$path.mp4").use { input -> file.outputStream().use { input.copyTo(it) } }
-            extractor.setDataSource(file.path)
-            assertEquals(1, extractor.trackCount)
-            extractor.selectTrack(0)
-            val format = extractor.getTrackFormat(0)
+            val packets = ArrayList<ByteArray>()
+            val format = if (reordered) {
+                assets.open("$path.bin").use { stream ->
+                    val input=java.io.DataInputStream(stream)
+                    repeat(2+expected.size) {
+                        val length=input.readInt()
+                        require(length in 1..1_048_576)
+                        packets.add(ByteArray(length).also { input.readFully(it) })
+                    }
+                    assertEquals(-1,input.read())
+                }
+                MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC,128,96).apply {
+                    setByteBuffer("csd-0",java.nio.ByteBuffer.wrap(packets[0]))
+                    setByteBuffer("csd-1",java.nio.ByteBuffer.wrap(packets[1]))
+                }
+            } else {
+                assets.open("$path.mp4").use { input -> file.outputStream().use { input.copyTo(it) } }
+                extractor.setDataSource(file.path)
+                assertEquals(1, extractor.trackCount)
+                extractor.selectTrack(0)
+                extractor.getTrackFormat(0)
+            }
+            var sent=0
             assertEquals(MediaFormat.MIMETYPE_VIDEO_AVC, format.getString(MediaFormat.KEY_MIME))
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
             val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -52,10 +75,23 @@ class AvcTemporalDecoderAndroidTest {
                         val slot = decoder.dequeueInputBuffer(5000)
                         if (slot >= 0) {
                             val buffer = requireNotNull(decoder.getInputBuffer(slot))
-                            val size = extractor.readSampleData(buffer, 0)
+                            val size = if (reordered) {
+                                buffer.clear()
+                                packets.getOrNull(sent+2)?.also { buffer.put(it) }?.size ?: -1
+                            } else extractor.readSampleData(buffer, 0)
                             if (size < 0) {
                                 ended = true
                                 decoder.queueInputBuffer(slot, 0, 0, 1_000_000L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            } else if (reordered) {
+                                // Closed GOP decode order IDR, P2, B1 ... P24, B23.
+                                val index = (sent / lanes) % 25
+                                val display = when {
+                                    index == 0 -> sent
+                                    index % 2 == 1 -> sent + lanes
+                                    else -> sent - lanes
+                                }
+                                decoder.queueInputBuffer(slot,0,size,display*20_000L/lanes,0)
+                                sent++
                             } else {
                                 decoder.queueInputBuffer(slot, 0, size, extractor.sampleTime, 0)
                                 extractor.advance()

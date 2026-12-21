@@ -103,8 +103,14 @@ internal object PlaybackOffers {
                 uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.rawUserInfo == null
             }.getOrDefault(false)
         if (!eligible(primary) || primary !in offers) return null
-        val urls = offers.asSequence().filter { it.url != primary.url && eligible(it) }
-            .map { it.url }.distinct().take(2).toList()
+        // Preserve the original default for ordinary playback. Give explicitly
+        // advertised HEVC variants priority within the two-master probe budget.
+        // Never inspect signed URL text for a codec or relax init validation.
+        val urls = offers.filter { it.url != primary.url && eligible(it) }
+            .sortedByDescending { offer ->
+                offer.streamType.uppercase(Locale.ROOT).split('_','-','.', ' ', '/')
+                    .any { it in setOf("HEVC","H265","HEV1","HVC1") }
+            }.map { it.url }.distinct().take(2)
         return if (urls.isEmpty()) null else HlsAlternatives(primary.url, label, group, urls)
     }
 

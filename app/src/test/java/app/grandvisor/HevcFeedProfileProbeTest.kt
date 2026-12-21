@@ -21,6 +21,12 @@ class HevcFeedProfileProbeTest {
         fun report(f: Format) = HevcFeedProfileProbe.summarize(C.TRACK_TYPE_VIDEO, f)
         val result = report(base)
         assertTrue(result, result.startsWith("F1_AVC_PROFILE ") && "screen=samples_unverified" in result)
+        val hd = base.buildUpon().setWidth(1280).setHeight(720)
+            .setInitializationData(listOf(bytes("00000001674d4020da014016ec05a810100a000003000200000300c81e306540"),pps)).build()
+        assertTrue(report(hd),"screen=samples_unverified" in report(hd))
+        val ipb=base.buildUpon().setWidth(960).setHeight(540).setInitializationData(listOf(
+            bytes("00000001674d401ff607808bf780b502020140000003004000001903c60c4e"),bytes("00000168ea83cb20"))).build()
+        assertTrue(report(ipb),"screen=ipb_samples_unverified" in report(ipb))
         assertFalse("674d402a" in result || "F1_HEVC_PROFILE" in result)
         assertTrue("screen=size_mismatch" in report(base.buildUpon().setWidth(1920).build()))
         assertTrue("screen=cadence" in report(base.buildUpon().setFrameRate(25f).build()))

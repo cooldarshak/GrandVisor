@@ -47,9 +47,18 @@ internal class ArchiveCameraReadAhead {
     }
 }
 
-/** Off in normal playback. Only the matched benchmark arm opts in. */
+/** In production protect only a known upcoming splice during the edit.
+ * Both probe arms override the automatic policy to isolate their exposure. */
 internal object CameraPacing {
     @Volatile var enabled = false
+    @Volatile var comparing = false
+    fun nearCut(readUs:Long, cuts:List<Long>, parents:List<Long>):Boolean {
+        if(readUs<0)return false
+        // The queue can no longer be replaced inside its 60 ms safety margin.
+        // Stop early enough to retain that margin plus a scheduling turn.
+        return cuts.any { it-readUs in 60_001L..180_000L } ||
+            parents.any { it-readUs in 60_001L..180_000L }
+    }
     private val paced = java.util.concurrent.atomic.AtomicLong()
     val pacedRenders: Long get() = paced.get()
     fun recordDeferral() { paced.incrementAndGet() }

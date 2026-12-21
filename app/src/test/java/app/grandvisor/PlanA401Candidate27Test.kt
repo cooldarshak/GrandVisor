@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanA401Candidate27Test {
+    @Test fun protectOnlyKnownUnreadCutsBeforeTheyReachTheRendererFence() {
+        assertFalse(CameraPacing.nearCut(-1,listOf(100000),emptyList()))
+        assertFalse(CameraPacing.nearCut(100000,listOf(160000),listOf(281000)))
+        assertTrue(CameraPacing.nearCut(100000,listOf(180000),emptyList()))
+        assertTrue(CameraPacing.nearCut(100000,emptyList(),listOf(280000)))
+    }
+
+    @Test fun anotherHideCanShortenInstalledReuseWithoutSpendingProgrammeReserve() {
+        val result=RetainedArchiveProjection.adaptiveRetention(1000,8000,5500,1f,1,4,2,
+            listOf(4),emptyList(),outgoingCount=1)
+        assertEquals(2000L,result?.retireAtMs)
+    }
+
     @Test fun eightInstalledWindowsCanReturnTogetherWithoutRenewingTheirBudget() {
         val r = RetainedArchiveProjection
         val start = 1_000L

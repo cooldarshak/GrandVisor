@@ -128,6 +128,16 @@ class Resources(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare(a,b)
 
+    def test_steady_rejects_a_change_of_rust_authority(self):
+        report=fixture()
+        for row in report["resourceWindows"]:
+            for sample in row["samples"]:
+                sample["owners"]["rustSelectionEnabled"]=True
+        audit(report)
+        report["resourceWindows"][0]["samples"][3]["owners"]["rustSelectionEnabled"]=False
+        with self.assertRaises(ValueError):
+            audit(report)
+
     def test_steady_owner_and_counter_evidence(self):
         for key,value in (("hostGeneration",8),("audioTracks",2),("audioDecoders",2),
                           ("radio",True),("cast",True),("externalDisplay",True),
@@ -154,6 +164,13 @@ class Resources(unittest.TestCase):
                 row["memoryOwners"]=dict.fromkeys(OWNER_COUNTERS,0)
         report.update(workload="CYCLES",cycleEvidenceVersion=1,completedCycles=100,resourceWindows=rows)
         self.assertEqual("OBSERVED",audit(report)["cycleOwnership"])
+        owners["selection"]=True
+        self.assertEqual("REVIEW",audit(report)["cycleOwnership"])
+        owners["rustSelectionEnabled"]=True
+        with self.assertRaises(ValueError):
+            audit(report)
+        owners["selection"]=False
+        self.assertTrue(audit(report)["rustSelectionEnabled"])
         for row in rows[::5]:
             row["memoryOwners"]["allocatorUsedBytes"]=row["cycle"]*4096
         rows[-1]["memoryOwners"].update(graphicsPending=1,allocatorFailures=1)

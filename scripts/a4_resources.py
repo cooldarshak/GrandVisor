@@ -49,12 +49,14 @@ def telemetry(row):
                 pssDeltaKiB=samples[-1]["pssKiB"]-samples[0]["pssKiB"])
 
 
-def owner_generation(owners):
+def owner_generation(owners, *, legacy_route=False):
     for key in ("localPlayers", "videoDecoders", "audioDecoders", "audioTracks"):
         n = owners.get(key)
         allowed = (1,) if key in ("localPlayers", "videoDecoders") else (0, 1)
         check(type(n) is int and n in allowed, "Invalid playback owner count: " + key)
     for key in ("cast", "radio", "externalDisplay", "selection"):
+        if key == "selection" and legacy_route:
+            continue
         check(owners.get(key) is False, "Unsettled or missing route: " + key)
     generation = owners.get("hostGeneration")
     check(type(generation) is int and generation >= 0, "Missing owner generation")
@@ -132,11 +134,26 @@ def audit(report):
                   coolingPauses=len(report.get('thermalCheckpoints', [])))
     if mode == 'CYCLES':
         check(report['completedCycles'] == 100 and [r['cycle'] for r in rows] == list(range(101)), 'Missing cycle')
-        for row in rows:
-            owner_generation(row['owners'])
+        # The initial cycle exporter wrote the Rust route flag as selection.
+        # Preserve those counters for diagnosis only. Do not award acceptance
+        # or convert missing transition evidence to an observed settled state.
+        owners = [row['owners'] for row in rows]
+        legacy_route = (report.get('cycleEvidenceVersion') == 1 and
+                        all('rustSelectionEnabled' not in o and o.get('selection') is True for o in owners))
+        if legacy_route:
+            result['selectionEvidence'] = 'UNVERIFIED_LEGACY_ROUTE_FLAG'
+        elif any('rustSelectionEnabled' in o for o in owners):
+            route = owners[0].get('rustSelectionEnabled')
+            check(type(route) is bool and all(o.get('rustSelectionEnabled') is route for o in owners),
+                  'Missing or changing Rust route')
+            result['rustSelectionEnabled'] = route
+        for owner in owners:
+            owner_generation(owner, legacy_route=legacy_route)
         pss = [r['device']['pssKiB'] for r in rows[::5]]
         check(all(type(n) is int and n > 0 for n in pss), 'PSS unavailable')
         result.update(cycle_ownership(report, rows, pss))
+        if legacy_route:
+            result["cycleOwnership"] = "REVIEW"
         result.update(peakKiB=max(pss), medianSlopeKiBPerCycle=trend(pss)/5, settledDeltaKiB=statistics.median(pss[-3:])-statistics.median(pss[:3]),
                       baselineToFinalKiB=pss[-1]-pss[0])
         return result
@@ -153,6 +170,7 @@ def audit(report):
               'Incomplete replay span')
     conditions, heights, cpu, energy, limits = set(), {}, [], [], []
     dropped = []
+    routes = set()
     windows = []
     for row in rows:
         m, samples, n = row['metrics'], row['samples'], row['feeds']
@@ -161,6 +179,10 @@ def audit(report):
               and heights.setdefault(n,row['sourceHeights']) == row['sourceHeights'], 'Rendition changed')
         generation = owner_generation(samples[0]['owners'])
         for i, sample in enumerate(samples):
+            route = sample['owners'].get('rustSelectionEnabled')
+            check('rustSelectionEnabled' not in sample['owners'] or type(route) is bool, 'Invalid Rust route')
+            routes.add(route)
+            check(len(routes) == 1, 'Rust route changed during sampling')
             e = sample['deviceEvidence']
             check(e['networkValidated'] and e['networkTransports'] and e['displayRefreshHz'] > 0
                   and e['brightnessSetting'] >= 0 and e['batteryPlugged'] >= 0, 'Missing conditions')

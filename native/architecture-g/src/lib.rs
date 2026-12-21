@@ -20,6 +20,7 @@ mod media_http;
 mod media_delivery;
 mod bmff;
 pub mod clear_atlas;
+pub mod avc_interleave;
 pub mod cbcs_metadata;
 pub mod protected_header;
 #[cfg(any(target_os = "android", test))]

@@ -11,14 +11,22 @@ internal data class TowerRegionVisualKeys(
 ) {
     /** The first four groups replay in original painter order on the same
      * HWUI target: backdrop, identity, telemetry and lap/gap. No extra bitmap. */
-    fun commandGroups(): Array<Any> = arrayOf(
-        listOf(base.retired, base.selected, base.density),
-        listOf(base.name, base.position, base.positionChange, base.teamColor, base.density, base.fontScale),
-        listOf(base.gear, base.speed, base.density, base.fontScale),
-        listOf(base.lastLap, base.bestLap, base.interval, base.leader, base.lastPace, base.bestPace,
-            base.inPit, base.density, base.fontScale),
+    // Typed keys avoid temporary lists, vararg arrays and boxing every
+    // primitive in every timing row on each telemetry tick.
+    private data class Backdrop(val retired:Boolean,val selected:Boolean,val density:Float)
+    private data class Identity(val name:String,val position:String,val change:Int?,val color:Int?,
+        val density:Float,val fontScale:Float)
+    private data class Telemetry(val gear:String,val speed:String,val density:Float,val fontScale:Float)
+    private data class Times(val last:String,val best:String,val interval:String,val leader:String,
+        val lastPace:Pace?,val bestPace:Pace?,val pit:Boolean,val density:Float,val fontScale:Float)
+
+    fun commandGroups(): Array<Any> = with(base) { arrayOf(
+        Backdrop(retired, selected, density),
+        Identity(name, position, positionChange, teamColor, density, fontScale),
+        Telemetry(gear, speed, density, fontScale),
+        Times(lastLap, bestLap, interval, leader, lastPace, bestPace, inPit, density, fontScale),
         sectors, tyre,
-    )
+    ) }
 
     /** The retained row can skip reconstructing keys when its immutable text
      * snapshot is still current and the non-text painter inputs match. */

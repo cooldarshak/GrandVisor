@@ -475,7 +475,11 @@ class FeedPlayer(
             active.totalBufferedDuration < 4_000L || buffering || !hasRenderedFirstFrame) return
         val now = android.os.SystemClock.elapsedRealtime()
         archiveForwardBuffers.beginCameraEdit(now)
-        if (CameraPacing.enabled) graph.editReadAheadUntilMs = now + 2_500L
+        graph.editReadAheadUntilMs = when {
+            CameraPacing.enabled -> now + 2_500L
+            CameraPacing.comparing || active.totalBufferedDuration < 6000L -> 0L
+            else -> now + 1200L
+        }
     }
 
     internal val cameraReadAheadDeferrals get() = archiveRenderer.readAhead.deferredRenders

@@ -10,6 +10,14 @@ class TemporalMuxTest(unittest.TestCase):
         cls.main = generate("testsrc2", "main")
         cls.other = generate("testsrc", "baseline")
 
+    def test_ipb_rejects_mixed_geometry_before_interleave(self):
+        import a4_avc_ipb as ipb
+        onboard=ipb.source("testsrc2","960x540")
+        second=ipb.source("testsrc2","1280x720")
+        for wide in (True,False):
+            with self.subTest(wide=wide), self.assertRaisesRegex(ValueError,"mixed configuration"):
+                ipb.weave(None,[onboard,second],wide=wide)
+
     def test_no_silent_lane_loss(self):
         for streams in ([self.main], [self.main]*3, [self.main, self.main[:100]],
                         [self.main, self.other]):

@@ -92,6 +92,15 @@ internal object RetainedArchiveProjection {
             bufferedMs >= 0 && (speed != 1f || bufferedMs < 5_000L || thermal == 3 ||
                 (priorDeadline != null && priorDeadline in 0..nowMs &&
                     hiddenIds.isNotEmpty() && visibleAfter < sources-hiddenIds.size))) return Retention(nowMs)
+        // A further hide must not rebuild the graph just because playback
+        // consumed part of the original reserve. Shorten the existing lease.
+        if (priorDeadline != null && priorDeadline > nowMs && nowMs >= 0 &&
+            hiddenIds.isNotEmpty() && restoredIds.isEmpty() && outgoingCount > 0 &&
+            visibleAfter == sources - hiddenIds.size - outgoingCount &&
+            speed == 1f && thermal in 0..2 && bufferedMs >= 5000L) {
+            val affordable = undoDeadline(nowMs, null, bufferedMs, speed, thermal, sources) ?: return null
+            return Retention(minOf(priorDeadline,affordable))
+        }
         return undoDeadline(nowMs, priorDeadline, bufferedMs, speed, thermal, sources)?.let(::Retention)
     }
 

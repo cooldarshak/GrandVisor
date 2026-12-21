@@ -47,8 +47,12 @@ internal object AvcHeaderScreen {
             p.picParameterSetId != 0 || s.seqParameterSetId != 0 -> "parameter_ids"
             s.profileIdc != 66 && s.profileIdc != 77 -> "profile"
             s.width != format.width || s.height != format.height -> "size_mismatch"
-            !(s.width == 1920 && s.height == 1080 || s.width == 128 && s.height == 96) -> "geometry"
+            !(s.width == 1920 && s.height == 1080 || s.width == 1280 && s.height == 720 || s.width == 960 && s.height == 540 ||
+                s.width == 128 && s.height == 96) -> "geometry"
             !s.frameMbsOnlyFlag || p.bottomFieldPicOrderInFramePresentFlag -> "field_order"
+            s.profileIdc == 77 && s.maxNumRefFrames == 2 && s.maxNumReorderFrames == 1 &&
+                s.picOrderCountType == 0 && s.frameNumLength == 4 && format.frameRate == 50f ->
+                "ipb_samples_unverified"
             s.maxNumRefFrames != 1 -> "references"
             s.picOrderCountType != 2 || s.frameNumLength != 4 -> "picture_order"
             s.maxNumReorderFrames != 0 -> "reordering"
@@ -57,6 +61,7 @@ internal object AvcHeaderScreen {
         }
         return "screen=$result profile=${s.profileIdc} level=${s.levelIdc} refs=${s.maxNumRefFrames} " +
             "reorder=${s.maxNumReorderFrames} poc=${s.picOrderCountType} frameBits=${s.frameNumLength} " +
+            "pocBits=${s.picOrderCntLsbLength} bottomFieldOrder=${p.bottomFieldPicOrderInFramePresentFlag} " +
             "progressive=${s.frameMbsOnlyFlag} display=${s.width}x${s.height}"
     }
 

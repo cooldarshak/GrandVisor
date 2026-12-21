@@ -127,6 +127,35 @@ The A4-01 analyzer reports whether each verified action crossed 500 ms before or
 
 The resource audit requires a stable host generation throughout each window, checks player and audio ownership and excludes active radio, Cast, external display and unfinished selection. It checks the recorded verdict against measured CPU and peak PSS. A cycle may change generation between completed edits.
 
+### Build 39 follow-up
+
+The 20 scripted edits on replay 1000010453 yielded 13 submissions within budget.
+Five of nine queued edits advanced past the initial unread candidate. A queued
+candidate alone gives no guarantee the incoming camera was ready. All nine
+initial candidates lay more than 500 ms ahead. A buffer hit cannot manufacture
+an independent video frame. Keep the original deadlines.
+
+* **Playback.** During eligible 1× clear edits with at least six seconds buffered,
+  limit optional video read-ahead for at most 1.2 seconds per request, only near
+  a known queued cut or parent. Keep the safety margin, recent output check,
+  queued video reserve and audio recovery veto. No programme pause or seek.
+  A second hide can shorten an existing lease when buffer reserve falls.
+  An already absent camera still requires real media and a safe transition.
+* **Measurement.** Compare eligible pacing arms by increasing attempt distance.
+  In the original export arms 0 and 3 passed every comparison guard and chose
+  the same cut. Enabled minus disabled was −5.23 ms to moving submission and
+  +6.90 ms for the longest observed EGL gap. One matched observation cannot
+  establish a scheduling win. Benchmark arms override automatic cut protection.
+* **Resources.** The original owner flag described Rust selection authority.
+  Record transition activity separately. The legacy 100-cycle run remains under
+  review. Its settled PSS delta was +16,705 KiB. Archive cache and clear-source
+  bytes trended upward, with no retirement flags. These counts overlap and
+  cannot establish a leak. Keep the same cache budget. Require a plateau and
+  post-release evidence before closing memory or thermal work.
+* **Rendering.** Typed split-row drawing keys replace boxed field lists.
+  Validate frame deadlines and allocations on phone and TV. The earlier
+  365 missed deadlines among 1,818 sampled frames are the baseline.
+
 ## A4-01 · Release criteria for adding and removing feeds first
 
 Ship the first focused change against real picker, per-tile, map and TV actions before broad renderer or migration changes. Use one Media3 playback owner, video decoder and output surface on eligible routes. No hidden player, parallel preview decoder, frozen image counted as playback, forced quality reduction or clearing the incumbent to make a number smaller.
@@ -844,6 +873,32 @@ The 720p50 control uses Main level 3.2 per camera. Combined 100 and 200 fps requ
 The candidate workflow generates the small Main fixtures and independent reference hashes in the instrumentation assets directory. The A4 phone and TV runner requires both `AvcTemporalDecoderAndroidTest` cases. Each case uses one Android decoder, verifies per-lane YUV planes and timestamps, and releases all output buffers. No real-time playback or GPU presentation claim follows from these checks.
 
 **Production boundary.** The experiment accepts only controlled equal-size, aligned, progressive I/P sources with one reference, known parameter sets and no weighted prediction. The provider log does not establish these properties. B pictures, multiple references, independent keyframe intervals, different resolutions, encryption and discontinuities need separate handling. Two 1080p50 inputs require 816,000 macroblocks/s and four require 1,632,000. A decoder admitting a single 1080p50 stream need not admit either aggregate. Android still needs a verified stream admission path and presentation of complete synchronized camera groups without dropped, stale or mixed frames. The current HEVC surface expects the entire layout in one picture. Do not send the temporal track to it. Keep the experiment out of the application APK and preserve ordinary fallback.
+
+### Rust AVC reorder experiment after build 39
+
+Run `python3 scripts/a4_avc_ipb.py` with rustc, x264 and FFmpeg. The Rust
+slice transform interleaves reference lists and picture order across two or
+four generated Main streams. The fixture harness supplies parameter sets
+and validates against independent source decodes. Rust handles byte escaping,
+camera order and output timestamps. A failed camera leaves the entire group
+unpublished and the decode index unchanged. Controls
+cover two references, one reordered picture, progressive closed 25-frame GOPs,
+and zero bottom order deltas. All four resolutions also exercise seven-bit input
+frame numbers. Compare all YUV hashes, including across the second IDR.
+The Android instrumentation uses these generated packets with explicit
+presentation timestamps. It requires a real execution on both emulator types.
+
+**Imola 1000003917 remains on compatibility playback.** The recorded selection
+used 1080p, 540p and two 720p channels at 50 fps. All used two reference
+pictures, one reordered picture, POC type 0 and seven-bit frame numbers.
+Those headers cannot establish slice structure, GOP alignment, prediction
+weights or reference marking. An AVC sequence cannot freely change picture
+dimensions while retaining the independent prediction state of these cameras.
+The Rust experiment rejects mixed geometry. No production admission or
+presentation path exists for this configuration. Do not send alternating
+single-camera frames to the HEVC atlas renderer. Require a common authorized
+format, full sample validation, hardware throughput and synchronized per-camera
+presentation before switching routes.
 
 ## A4-05 · Finish the agreed Rust migration
 

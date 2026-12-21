@@ -8,6 +8,17 @@ class ArchiveCompositionSourcePolicyTest {
         PlayInfo("https://f1.test/${name}.${protocol}", "https://f1.test/license", "DASH_WV",
             profileLabel = name, profileGroup = group, authorizedHlsCandidateUrl = hls)
 
+    @Test fun explicitClearHevcSurvivesTheSiblingBudget() {
+        fun offer(id:String,type:String="HLS",license:String?=null)=
+            PlaybackOffer("https://test.com/$id.m3u8",type,license,"url")
+        val offers=listOf(offer("main"),offer("a"),offer("b"),offer("secure","HLS_HEVC","license"),offer("c","hls-hvc1"))
+        val primary=offers.first()
+        val source=PlayInfo(primary.url,null,"HLS",profileLabel="main",profileGroup="race",
+            hlsAlternatives=PlaybackOffers.alternatives(offers,primary,"main","race"))
+        assertEquals(listOf(offers.last().url,offers[1].url),
+            ArchiveCompositionSourcePolicy.select(listOf(source),localReplay=true).feeds.single().alternativeManifestUrls)
+    }
+
     @Test fun alternativesBelongToOneOrdinaryChannelAndOnlyLocalReplay() {
         val channel = org.json.JSONObject("""{"channelId":1,"url":"https://test.com/main.m3u8","variants":[
             {"channelId":2,"url":"https://test.com/other.m3u8"},

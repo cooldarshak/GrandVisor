@@ -7,6 +7,19 @@ import org.junit.Test
 
 class A401EditEvidenceTest {
 
+    @Test fun build39CanCompareTheOuterArmsWithoutRelaxingReserveOrEpochChecks() {
+        val rows=JSONArray()
+        listOf(49723,24766,30544,51663).forEachIndexed { index,reserve ->
+            rows.put(probe(index%2==0).put("bufferBeforeMs",reserve))
+        }
+        val pair=A401EditEvidence.pacingAttempts(rows)
+        assertEquals("MATCHED",pair.getString("status"))
+        assertEquals(0,pair.getInt("startIndex"))
+        assertEquals(3,pair.getInt("endIndex"))
+        rows.getJSONObject(3).put("networkEpochAfter",999)
+        assertNotEquals("MATCHED",A401EditEvidence.pacingAttempts(rows).getString("status"))
+    }
+
     @Test fun preserveFirstComparableAdjacentPairAcrossAlternatingRetries() {
         val rows=JSONArray().put(probe(true).put("pacedRenders",0))
             .put(probe(false).put("networkEpochAfter",4)).put(probe(true)).put(probe(false))

@@ -172,13 +172,22 @@ internal object A401EditEvidence {
     // Never choose the faster pair.
     fun pacingAttempts(rows:JSONArray):JSONObject {
         if(rows.length()<2)return comparePacing(rows)
-        fun pair(index:Int)=comparePacing(JSONArray().put(rows.getJSONObject(index)).put(rows.getJSONObject(index+1)))
-            .put("startIndex",index)
-        val first=pair(0)
+        // Prefer adjacent attempts. A seek can prime the next attempt very
+        // differently, so also check opposite arms across repeats. Order by
+        // distance, never by the measured latency or direction of the delta.
+        fun pair(i:Int,j:Int)=comparePacing(JSONArray().put(rows.getJSONObject(i)).put(rows.getJSONObject(j)))
+            .put("startIndex",i).put("endIndex",j)
+        val first=pair(0,1)
+        if(first.optString("status")=="MATCHED")return first
         var result=first
-        for(index in 1 until rows.length()-1) {
-            if(result.optString("status")=="MATCHED")break
-            result=pair(index).put("firstAttempt",first)
+        for(distance in 1 until rows.length()) {
+            for(i in 0 until rows.length()-distance) {
+                val j=i+distance
+                if(i==0 && j==1)continue
+                if(rows.getJSONObject(i).opt("pacingEnabled")==rows.getJSONObject(j).opt("pacingEnabled"))continue
+                result=pair(i,j).put("firstAttempt",first)
+                if(result.optString("status")=="MATCHED")return result
+            }
         }
         return result
     }

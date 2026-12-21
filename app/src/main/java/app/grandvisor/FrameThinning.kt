@@ -166,8 +166,12 @@ private class ThinningVideoRenderer(
     override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
         val graph = archive?.current?.invoke()
         archive?.readAhead?.begin(positionUs, elapsedRealtimeUs, graph?.editReadAheadUntilMs ?: 0L,
-            CameraPacing.enabled && graph != null && !archive.terminal && playbackSpeed == 1f &&
-                state == androidx.media3.exoplayer.Renderer.STATE_STARTED, readingPositionUs)
+            graph != null && graph.editReadAheadUntilMs > elapsedRealtimeUs / 1000L &&
+                !archive.terminal && playbackSpeed == 1f &&
+                state == androidx.media3.exoplayer.Renderer.STATE_STARTED &&
+                (CameraPacing.enabled || (!CameraPacing.comparing && graph.currentQueue().let {
+                    CameraPacing.nearCut(graph.rendererReadUs,it.cuts,it.parents)
+                })), readingPositionUs)
         super.render(positionUs, elapsedRealtimeUs)
         // BaseRenderer includes the stream offset in its high-water mark.
         // This is a veto only. ChunkSampleStream still owns the discard.
