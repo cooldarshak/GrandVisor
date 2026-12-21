@@ -101,6 +101,17 @@ class AvcManifestBootstrapTest {
         assertFalse(sources.toString().contains("hidden"))
     }
 
+    @Test fun reportsMissingInitializationBeforeRequestingAnyVideoSegments() {
+        val legacy = reader { _, text ->
+            text.lineSequence().filterNot { it.startsWith("#EXT-X-MAP:") }.joinToString("\n") + "\n"
+        }
+        assertThrows(AvcManifestBootstrap.MissingVideoInitialization::class.java) {
+            runBlocking { AvcManifestBootstrap.load(sources.take(2), legacy) { true } }
+        }
+        assertTrue(reads.all { it.lastPathSegment in setOf("master", "large", "small") })
+        assertEquals(0, outstanding.get())
+    }
+
     @Test fun reopeningSameFeedsReusesOnlyFreshNetworkAndAccountScopedPlaylists() {
         val reuse = FiniteArchiveMetadataReuse()
         val input = sources.take(2)

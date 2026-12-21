@@ -19,6 +19,8 @@ import kotlinx.coroutines.withContext
 /** Only the current PLAY owner's clear offers. Never synthesize a URL or request a key.
  * Manifest admission leaves actual track, cadence and sync proof to the fragment reader. */
 internal object AvcManifestBootstrap {
+    class MissingVideoInitialization : IllegalArgumentException("AVC playlist has no segment initialization map")
+
     data class Source(val camera: Int, val url: String, val quality: VideoQuality, val viewportWidth: Int = 0, val viewportHeight: Int = 0) {
         override fun toString() = "Source(camera=$camera, quality=$quality)"
     }
@@ -388,7 +390,7 @@ internal object AvcManifestBootstrap {
             clear(segment)
             // Separate HLS audio can be packed AAC without an EXT-X-MAP.
             val map = segment.initializationSegment
-            require(!requireMap || map != null)
+            if (requireMap && map == null) throw MissingVideoInitialization()
             if (map != null && map !== previous) clear(map)
             previous = map
         }

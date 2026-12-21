@@ -464,6 +464,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
 
         fun start() {
             job = scope.launch(start = CoroutineStart.LAZY) {
+                var missingInitialization = false
                 try {
                     val available = withTimeoutOrNull(5000) {
                         while (app.avcHandoff.phase != null) delay(16)
@@ -483,6 +484,9 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     }
                 } catch (cancel: CancellationException) {
                     throw cancel
+                } catch (_: AvcManifestBootstrap.MissingVideoInitialization) {
+                    missingInitialization = true
+                    report("DECLINED", "NO_MAP")
                 } catch (e: Exception) {
                     report("DECLINED", e.javaClass.simpleName)
                 } catch (e: LinkageError) {
@@ -500,7 +504,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             report("RETIRED", clockTermination)
                             app.avcHandoff.finish(token)
                         }
-                        if (fallback && current()) app.declineAvc(cameras)
+                        if (fallback && current()) app.declineAvc(cameras, missingInitialization)
                     }
                 }
             }

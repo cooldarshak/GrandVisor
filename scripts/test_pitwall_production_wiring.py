@@ -1851,7 +1851,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("observedActiveVideoDecoders",transfer)
         self.assertIn("feed.activeVideoDecoderCount",transfer)
 
-    def test_camera_selection_retains_submitted_geometry_and_requires_explicit_restart(self):
+    def test_camera_selection_retains_geometry_and_replaces_capacity_miss_safely(self):
         app=contents("app/src/main/java/app/grandvisor/AppState.kt")
         scene=app.split("internal fun videoScene(",1)[1].split("private fun logStitchingEngine",1)[0]
         self.assertIn("owner === atlas",scene)
@@ -1863,7 +1863,12 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("playbackWork.ownsCapture(it.ticket)",scene)
         finite=app.split("private fun startArchiveSingleDecoderComposition(",1)[1].split("private fun startRollingArchiveSingleDecoderComposition(",1)[0]
         release=finite.split("releaseSources = release@{",1)[1].split("replaceHost = { session ->",1)[0]
-        self.assertLess(release.index("if (preserveProgramme || reservedReplacement)"),release.index("clearHandoff.freezeClock()"))
+        self.assertIn("cameraBlock == CameraBlock.CAPACITY", release)
+        self.assertIn("host.feed.archiveSceneSession === previousScene && observedActiveVideoDecoders == 1", release)
+        self.assertLess(release.index("if ((preserveProgramme || reservedReplacement) && !replaceForCapacity)"),
+                        release.index("clearHandoff.freezeClock()"))
+        self.assertLess(release.index("session.tryRetainCachedHandoffAt(target)"),
+                        release.index("clearHandoff.beginDecoderRelease()"))
         retry=app.split("fun retrySingleDecoder()",1)[1].split("fun chooseDecoderMode",1)[0]
         self.assertIn("allowPersistentVideoSplice = false",retry)
 
