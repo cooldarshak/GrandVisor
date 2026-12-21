@@ -7619,3 +7619,7 @@ Preserve the verified programme and match each incoming camera to one available 
 ### AVC commentary fallback
 
 Confirm the incoming audio track and replay clock while the old programme still plays. Treat successful audio handoff and future in-place track changes as distinct routes in the evidence. Do not reenable the former programme's video during AVC retirement.
+
+### AVC commentary on the existing player
+
+Verify each separate clear audio playlist against the finite programme timeline. Attach eligible tracks before creating the AVC clock. Confirm the original selected track and at least one supported alternate before publishing the attachment. Record attachment and rollback separately. Track changes are scoped to the active decoder lease, replay epoch and exact feed owner. Measure startup delay, audible audio gaps and retained codec generation independently.

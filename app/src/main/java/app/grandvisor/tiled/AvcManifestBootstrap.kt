@@ -88,6 +88,65 @@ internal object AvcManifestBootstrap {
         media.startTimeUs == programme.startTimeUs && media.segments.size == programme.segments.size &&
             media.segments.indices.all { media.segments[it].durationUs == programme.segments[it].durationUs }
 
+    /** Optional, separate audio only. The video owner supplies the original
+     * programme-first lane order. An offer proves playlist alignment, never
+     * that Media3 has attached or selected a playable track. */
+    suspend fun programmeOffers(
+        ids: List<Int>, lanes: List<Lane>, commentary: String,
+        reader: CmafHttpReader, finiteReuse: FiniteArchiveMetadataReuse.Scope,
+        networkScope: () -> Any?, active: () -> Boolean
+    ): Map<Int, Uri> = withContext(Dispatchers.IO) {
+        require(ids.size in 1..8 && ids.size == lanes.size && ids.distinct().size == ids.size)
+        val network = networkScope() ?: return@withContext emptyMap()
+        val current = { active() && networkScope() == network }
+        val programme = lanes.first().playlist
+        val selected = ids.zip(lanes)
+        val offers = mapArchiveFeedsBounded(selected, concurrency = 2) { (camera, lane) ->
+            runInterruptible {
+                if (!current() || !programme.hasEndTag || !programme.hasProgramDateTime ||
+                    !lane.playlist.hasEndTag || !lane.playlist.hasProgramDateTime ||
+                    !alignedWith(lane.playlist, programme)) return@runInterruptible null
+                val url = separateAudio(lane, commentary) ?: return@runInterruptible null
+                if (selected.any { (_, source) -> source.playlist.baseUri == url.toString() ||
+                        source.master.baseUri == url.toString() }) return@runInterruptible null
+                try {
+                    read(reader, url, lane.master, current, null, A4SwitchTiming.Role.PROGRAMME,
+                        camera, finiteReuse, networkScope, speculative = true) { audio ->
+                        require(audio is HlsMediaPlaylist)
+                        validateSegments(audio, current, requireMap = false)
+                        require(ArchiveAudioSelectionPlan.sameTimeline(audio.startTimeUs,
+                            programme.startTimeUs, audio.durationUs, programme.durationUs))
+                    }
+                    if (current()) camera to url else null
+                } catch (failure: Exception) {
+                    if (Thread.currentThread().isInterrupted ||
+                        generateSequence<Throwable>(failure) { it.cause }.take(16).any {
+                            it is InterruptedException || it is java.util.concurrent.CancellationException ||
+                                it is java.io.InterruptedIOException && it !is java.net.SocketTimeoutException
+                        }) throw failure
+                    // One unavailable commentary must not stop the other
+                    // cameras or disturb the installed programme.
+                    null
+                }
+            }
+        }
+        if (current()) offers.filterNotNull().toMap() else emptyMap()
+    }
+
+    private fun separateAudio(lane: Lane, commentary: String): Uri? {
+        val master = lane.master
+        if (master.sessionKeyDrmInitData.isNotEmpty()) return null
+        val anchor = master.variants.singleOrNull { it.url.toString() == lane.playlist.baseUri } ?: return null
+        val group = anchor.audioGroupId?.takeIf { it.isNotBlank() } ?: return null
+        return master.audios.filter {
+            val url = it.url
+            it.groupId == group && url != null && secure(url) && it.format.drmInitData == null &&
+                master.variants.none { variant -> variant.url == url }
+        }.maxWithOrNull(compareBy<HlsMultivariantPlaylist.Rendition> {
+            commentary.isNotBlank() && it.format.language.equals(commentary, ignoreCase = true)
+        }.thenBy { it.format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0 })?.url
+    }
+
     suspend fun warm(
         source: Source,
         reader: CmafHttpReader,
@@ -164,7 +223,8 @@ internal object AvcManifestBootstrap {
     private fun read(
         reader: CmafHttpReader, url: Uri, master: HlsMultivariantPlaylist?, active: () -> Boolean,
         timing: A4SwitchTiming?, role: A4SwitchTiming.Role, camera: Int,
-        finiteReuse: FiniteArchiveMetadataReuse.Scope?, networkScope: () -> Any?, speculative: Boolean
+        finiteReuse: FiniteArchiveMetadataReuse.Scope?, networkScope: () -> Any?, speculative: Boolean,
+        validateOffer: ((HlsPlaylist) -> Unit)? = null
     ): HlsPlaylist {
         check(active() && !Thread.currentThread().isInterrupted)
         val network = networkScope()
@@ -174,6 +234,7 @@ internal object AvcManifestBootstrap {
                 includeRaw = false)
             if (hit != null && active() && networkScope() == network && hit.value.baseUri == url.toString()) {
                 checkClearTags(hit.value)
+                validateOffer?.invoke(hit.value)
                 timing?.metadataHit(role)
                 return hit.value
             }
@@ -191,6 +252,7 @@ internal object AvcManifestBootstrap {
             val parser = if (master == null) HlsPlaylistParser() else HlsPlaylistParser(master, null)
             val result = parser.parse(response.uri, response.bytes.inputStream())
             checkClearTags(result)
+            validateOffer?.invoke(result)
             if (resolved == url && network != null && networkScope() == network && active() &&
                 (result is HlsMultivariantPlaylist || result is HlsMediaPlaylist && result.hasEndTag)) {
                 finiteReuse?.rememberPlaylistUntil(key, result, response.metadataExpiresAtMs,
@@ -209,7 +271,10 @@ internal object AvcManifestBootstrap {
             it.startsWith("#EXT-X-KEY:") && it != "#EXT-X-KEY:METHOD=NONE" })
     }
 
-    fun validate(media: HlsMediaPlaylist, active: () -> Boolean) {
+    fun validate(media: HlsMediaPlaylist, active: () -> Boolean) =
+        validateSegments(media, active, requireMap = true)
+
+    private fun validateSegments(media: HlsMediaPlaylist, active: () -> Boolean, requireMap: Boolean) {
         require(media.hasEndTag && media.hasProgramDateTime && media.protectionSchemes == null &&
             media.segments.isNotEmpty() && media.trailingParts.isEmpty())
         fun clear(segment: HlsMediaPlaylist.Segment) {
@@ -225,8 +290,10 @@ internal object AvcManifestBootstrap {
                 segment.durationUs > 0)
             cursor = Math.addExact(cursor, segment.durationUs)
             clear(segment)
-            val map = requireNotNull(segment.initializationSegment)
-            if (map !== previous) clear(map)
+            // Separate HLS audio can be packed AAC without an EXT-X-MAP.
+            val map = segment.initializationSegment
+            require(!requireMap || map != null)
+            if (map != null && map !== previous) clear(map)
             previous = map
         }
         require(cursor == media.durationUs)

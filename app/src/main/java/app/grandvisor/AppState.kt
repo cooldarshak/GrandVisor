@@ -507,6 +507,7 @@ class AppState(
     /** One selected audio/programme feed supplies CC, never every onboard at once. */
     val captionSourceFeed: FeedPlayer?
         get() {
+            if (directAvcRoute()) attachedAvcCommentary()?.let { return it.feed }
             val audible = tiles.firstOrNull { it.audible }
             // Protected composed video replaces the host's original source. Its
             // text owner must follow the actual current audio feed, not a stale
@@ -596,7 +597,13 @@ class AppState(
         selectionTrace?.switchTiming?.projectionCommitted(generation, restored, count)
     }
 
-    private fun avcProgramme() = tiles.firstOrNull { it.audible } ?: tiles.first()
+    private fun attachedAvcCommentary() = avcHandoff.commentary(avcPlaybackEpoch, playbackSpeed)
+        ?.takeIf { attachment -> tiles.any { it.feed === attachment.feed } }
+
+    private fun avcProgramme(): Tile {
+        val host = attachedAvcCommentary()?.feed
+        return tiles.firstOrNull { it.feed === host } ?: tiles.firstOrNull { it.audible } ?: tiles.first()
+    }
 
     internal fun restartAvcExpansion(cameras: List<AvcCamera>) {
         if (avcArchiveSelection() != cameras) return
@@ -657,7 +664,8 @@ class AppState(
             avcHandoff.retainedProgramme(single.feed, avcPlaybackEpoch, playbackSpeed)
         if ((!hide && !directAvcRoute()) || archiveCompositionStarting ||
             !playbackSpeed.isFinite() || playbackSpeed <= 0f) return null
-        val selection = tiles.sortedByDescending { it.audible }.map { tile ->
+        val programme = avcProgramme()
+        val selection = tiles.sortedByDescending { it === programme }.map { tile ->
             if (tile.coolingOff || tile.heldForDecoder || tile.heldForSpeed ||
                 tile.protectedCompositionHidden) return null
             AvcCamera(tile, tile.feed, tile.channel.channelId ?: return null)
@@ -13780,9 +13788,18 @@ class AppState(
             return
         }
         if (byUser) mutedAll = false
-        if (directAvcRoute() && !tile.audible) {
-            prepareAvcCommentary(tile)
-            return
+        if (directAvcRoute()) {
+            val attachment = attachedAvcCommentary()
+            if (attachment != null) {
+                if (selectAttachedAvcCommentary(attachment, tile)) return
+                // A superseded override may have been dispatched before its
+                // selection was observed. Keep the committed commentary.
+                if (tiles.firstOrNull { it.audible }?.let(attachment::select) != true) attachment.selectOriginal()
+            }
+            if (!tile.audible) {
+                prepareAvcCommentary(tile)
+                return
+            }
         }
         tiles.forEach {
             it.audible = it === tile
@@ -13790,6 +13807,45 @@ class AppState(
         }
         if (directAvcRoute()) applyVideoBudget()
         applyCaptionPreference()
+    }
+
+    private fun selectAttachedAvcCommentary(attachment: AvcHandoffEvidence.Commentary, tile: Tile): Boolean {
+        val authorized = avcAuthorization(tile.contentId)
+        if (!authorized()) return false
+        if (!attachment.select(tile)) return false
+        val target = tile.feed
+        val prior = tiles.firstOrNull { it.audible }
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            val operation = coroutineContext[Job]
+            fun current() = archiveAudioSelectionJob === operation && authorized() && directAvcRoute() &&
+                attachedAvcCommentary() === attachment && tile in tiles && tile.feed === target
+            try {
+                val ready = kotlinx.coroutines.withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
+                    while (current() && !attachment.selected(tile)) kotlinx.coroutines.delay(16)
+                    current()
+                } == true
+                if (!current()) return@launch
+                if (ready) {
+                    tiles.forEach { it.audible = it === tile }
+                    applyVideoBudget()
+                } else {
+                    if (prior?.takeIf { it in tiles }?.let(attachment::select) != true) attachment.selectOriginal()
+                    message = "Selected commentary was unavailable."
+                }
+            } finally {
+                if (archiveAudioSelectionJob === operation) {
+                    if (authorized() && attachedAvcCommentary() === attachment && !current()) {
+                        if (prior?.takeIf { it in tiles }?.let(attachment::select) != true) attachment.selectOriginal()
+                    }
+                    archiveAudioSelectionJob = null
+                    pendingAvcCommentary = null
+                }
+            }
+        }
+        pendingAvcCommentary = tile to target
+        archiveAudioSelectionJob = job
+        job.start()
+        return true
     }
 
     private fun prepareAvcCommentary(tile: Tile) {

@@ -881,7 +881,15 @@ class FeedPlayer(
 
     internal val avcSyncWindows get() = outputCadence.avcWindow.recent
     private enum class AvcRole { PROGRAMME, PLAYING_SECONDARY, PAUSED_SECONDARY, DEFERRED }
-    private class AvcLease(val owner: Any, val role: AvcRole)
+    private class AvcLease(val owner: Any, val role: AvcRole) {
+        var commentary: AvcCommentary? = null
+    }
+    private class AvcCommentary(
+        val children: Map<Int, Int>,
+        val primary: TrackSelectionOverride,
+        val priorOverrides: List<TrackSelectionOverride>,
+    )
+    private lateinit var avcAudioSources: () -> HlsMediaSource.Factory
     private var avcLease: AvcLease? = null
     internal fun observeArchiveAvc(enabled: Boolean) { outputCadence.observeArchiveAvc = enabled }
 
@@ -943,10 +951,134 @@ class FeedPlayer(
         }
     }
 
+    internal val hasAttachedAvcCommentary get() = avcLease?.commentary != null
+
+    private fun avcProgrammeLease(owner: Any): AvcLease? = avcLease?.takeIf {
+        it.owner === owner && it.role == AvcRole.PROGRAMME && !memoryOwnerRetired &&
+            !videoOn && !parkedForArchive && archiveVodSession == null &&
+            protectedLiveDashSource == null && playerOrNull?.isReleased == false
+    }
+
+    /** The caller verifies each separate clear audio playlist against the
+     * programme timeline. Install before binding the AVC clock: replacing
+     * the source can send a position discontinuity even on the same player. */
+    internal fun installAvcCommentary(owner: Any, choices: Map<Int, Uri>, position: Long, play: Boolean): Boolean {
+        val lease = avcProgrammeLease(owner) ?: return false
+        if (lease.commentary != null || remotePlaybackSuspended || hasLoadedDrmKeys ||
+            sourceStream.licenseUrl != null || player.playerError != null || player.isCurrentMediaItemLive ||
+            choices.size !in 1..7 || choices.values.any {
+                it.scheme != "https" || it.host.isNullOrBlank() || it.userInfo != null || it.fragment != null
+            }) return false
+        val current = player.currentTracks.groups.singleOrNull {
+            it.type == C.TRACK_TYPE_AUDIO && it.isSelected
+        } ?: return false
+        val selected = (0 until current.length).filter { current.isTrackSelected(it) }
+        if (selected.isEmpty() || selected.any { !current.isTrackSupported(it) ||
+                current.getTrackFormat(it).drmInitData != null ||
+                current.getTrackFormat(it).cryptoType != C.CRYPTO_TYPE_NONE }) return false
+        // Preserve the exact commentary language and adaptive selection, even
+        // when an alternate also advertises itself as the default track.
+        val group = current.mediaTrackGroup
+        val primary = TrackSelectionOverride(group.copyWithId("0:" + group.id), selected)
+        val parameters = player.trackSelectionParameters
+        val uris = choices.values.distinct()
+        val attachment = AvcCommentary(choices.mapValues { uris.indexOf(it.value) + 1 }, primary,
+            parameters.overrides.values.filter { it.mediaTrackGroup.type == C.TRACK_TYPE_AUDIO })
+        val base = FilteringMediaSource(directSources().createMediaSource(originalMediaItem),
+            setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_TEXT))
+        val factory = avcAudioSources()
+        val alternates = uris.map { uri ->
+            val item = MediaItem.Builder().setUri(uri).setMimeType(MimeTypes.APPLICATION_M3U8).build()
+            sourceAllocations.source(FilteringMediaSource(factory.createMediaSource(item), setOf(C.TRACK_TYPE_AUDIO)),
+                Media3SourceAllocationLedger.Kind.PROGRAMME_AUDIO_SOURCE)
+        }
+        val merged = MergingMediaSource(true, false, base, *alternates.toTypedArray())
+        lease.commentary = attachment
+        try {
+            player.trackSelectionParameters = parameters.buildUpon().setOverrideForType(primary).build()
+            player.setMediaSource(merged, position.coerceAtLeast(0L))
+            player.playWhenReady = play
+            prepareOrdinarySource()
+            return true
+        } catch (failure: Exception) {
+            try { restoreAvcCommentary(owner, position, play) }
+            catch (rollback: Exception) { failure.addSuppressed(rollback) }
+            throw failure
+        }
+    }
+
+    private fun attachedAvcTrack(owner: Any, camera: Int?): TrackSelectionOverride? {
+        val attached = avcProgrammeLease(owner)?.commentary ?: return null
+        if (remotePlaybackSuspended || hasLoadedDrmKeys || sourceStream.licenseUrl != null ||
+            player.playerError != null || player.isCurrentMediaItemLive) return null
+        val groups = player.currentTracks.groups
+        // childIndex deliberately excludes child zero. Require the original
+        // programme group as well, so outgoing tracks cannot satisfy a request.
+        val primary = groups.singleOrNull {
+            it.type == C.TRACK_TYPE_AUDIO && it.mediaTrackGroup == attached.primary.mediaTrackGroup
+        } ?: return null
+        val child = if (camera == null) 0 else attached.children[camera] ?: return null
+        val group = if (child == 0) primary else groups.singleOrNull {
+            it.type == C.TRACK_TYPE_AUDIO && ArchiveAudioSelectionPlan.childIndex(it.mediaTrackGroup.id) == child
+        } ?: return null
+        fun supported(index: Int) = group.isTrackSupported(index) &&
+            group.getTrackFormat(index).drmInitData == null && group.getTrackFormat(index).cryptoType == C.CRYPTO_TYPE_NONE
+        if (child == 0) return attached.primary.takeIf { it.trackIndices.all(::supported) }
+        val index = (0 until group.length).singleOrNull(::supported) ?: return null
+        return TrackSelectionOverride(group.mediaTrackGroup, index)
+    }
+
+    internal fun supportedAvcCommentaryCameras(owner: Any): Set<Int> =
+        avcProgrammeLease(owner)?.commentary?.children?.keys?.filterTo(mutableSetOf()) {
+            canSelectAttachedAvcCommentary(owner, it)
+        }.orEmpty()
+
+    internal fun canSelectAttachedAvcCommentary(owner: Any, camera: Int?): Boolean =
+        attachedAvcTrack(owner, camera) != null
+
+    internal fun isAttachedAvcCommentarySelected(owner: Any, camera: Int?): Boolean {
+        val target = attachedAvcTrack(owner, camera) ?: return false
+        val selected = player.currentTracks.groups.singleOrNull {
+            it.type == C.TRACK_TYPE_AUDIO && it.isSelected
+        } ?: return false
+        return selected.mediaTrackGroup == target.mediaTrackGroup &&
+            (0 until selected.length).all { selected.isTrackSelected(it) == (it in target.trackIndices) }
+    }
+
+    internal fun selectAttachedAvcCommentary(owner: Any, camera: Int?): Boolean {
+        val target = attachedAvcTrack(owner, camera) ?: return false
+        val parameters = player.trackSelectionParameters
+        if (parameters.overrides[target.mediaTrackGroup] != target)
+            player.trackSelectionParameters = parameters.buildUpon().setOverrideForType(target).build()
+        return true
+    }
+
+    /** Restore the original item and audio overrides while retaining the
+     * programme lease. Only returnAvcVideo may enable its video track. */
+    internal fun restoreAvcCommentary(owner: Any, position: Long, play: Boolean): Boolean {
+        val lease = avcProgrammeLease(owner) ?: return false
+        val attached = lease.commentary ?: return false
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .apply { attached.priorOverrides.forEach { addOverride(it) } }
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+            .build()
+        player.setMediaItem(originalMediaItem, position.coerceAtLeast(0L))
+        player.playWhenReady = play && !remotePlaybackSuspended
+        prepareOrdinarySource()
+        lease.commentary = null
+        return true
+    }
+
     internal fun returnAvcVideo(owner: Any, positionMs: Long, play: Boolean, enableProgrammeVideo: Boolean = true) {
         val lease = avcLease ?: return
         if (lease.owner !== owner) return
-        avcLease = null
+        try {
+            if (lease.commentary != null && avcProgrammeLease(owner) != null)
+                restoreAvcCommentary(owner, positionMs, play)
+        } finally {
+            if (avcLease === lease) avcLease = null
+        }
         if (lease.role == AvcRole.DEFERRED || memoryOwnerRetired || playerOrNull?.isReleased != false) return
         val restart = parkedForArchive
         parkedForArchive = false
@@ -1296,6 +1428,11 @@ class FeedPlayer(
             Media3SourceAllocationLedger.Kind.SOURCE_MIXED)
         }
         val sources=directSources()
+        avcAudioSources = {
+            HlsMediaSource.Factory(MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent)))
+                .setDrmSessionManagerProvider { androidx.media3.exoplayer.drm.DrmSessionManager.DRM_UNSUPPORTED }
+                .setLoadErrorHandlingPolicy(BoundedMediaNetworkRetryPolicy(context.applicationContext))
+        }
         // Each newly installed archive owns its audio/caption transport; old
         // children retain their original factory during decoder handoff.
         val programmeDrm = ArchiveProgrammeDrm(drmManager)

@@ -61,6 +61,34 @@ internal class AvcHandoffEvidence {
     private var visible = emptyList<AvcCamera>()
     private var surfaceEpoch = 0L
     private var surfaceSpeed = 0f
+    private var commentary: Commentary? = null
+
+    class Commentary(private val owner: Any, private val cameras: Map<Int, FeedPlayer>, private val primary: Int) {
+        val feed: FeedPlayer get() = cameras.getValue(primary)
+
+        fun select(tile: Tile): Boolean {
+            val camera = tile.channel.channelId ?: return false
+            return cameras[camera] === tile.feed &&
+                feed.selectAttachedAvcCommentary(owner, camera.takeUnless { it == primary })
+        }
+
+        fun selected(tile: Tile): Boolean {
+            val camera = tile.channel.channelId ?: return false
+            return cameras[camera] === tile.feed &&
+                feed.isAttachedAvcCommentarySelected(owner, camera.takeUnless { it == primary })
+        }
+
+        fun selectOriginal() = feed.selectAttachedAvcCommentary(owner, null)
+    }
+
+    fun bindCommentary(owner: Any, cameras: List<AvcCamera>) {
+        if (token === owner && phase == Phase.SINGLE_ACTIVE && cameras == visible)
+            commentary = Commentary(owner, cameras.associate { it.channel to it.feed }, cameras.first().channel)
+    }
+
+    fun commentary(epoch: Long, speed: Float): Commentary? = commentary?.takeIf {
+        retainedProgramme(it.feed, epoch, speed) && it.feed.hasAttachedAvcCommentary
+    }
 
     fun bind(owner: Any, cameras: List<AvcCamera>, epoch: Long, speed: Float, capacity: Int = cameras.size, canReplace: Boolean = false) {
         if (token !== owner || phase != Phase.SINGLE_ACTIVE) return
@@ -223,6 +251,7 @@ internal class AvcHandoffEvidence {
             revealDeadline = 0L
             canReveal = { false }
             visible = emptyList()
+            commentary = null
             presentation = null
             offered = emptyMap()
             submitted = emptyMap()

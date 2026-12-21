@@ -1190,3 +1190,9 @@ A secondary camera can take a retired camera's reserved resolution and bitrate e
 ### AVC commentary selection guard
 
 Prepare the requested commentary's ordinary source with both video and playback disabled. Require a supported audio track and the same finite replay timeline before changing the selected audio owner. Leave the current programme active on failed or superseded preparation. This still uses a programme handoff after validation. Switching preattached commentary tracks on the same Media3 owner remains open.
+
+### Same-player AVC commentary
+
+The AVC engine can attach separate, authorized audio playlists that match the replay start and duration. Optional playlist discovery runs alongside the video preflight. A discovered track is eligible only after Media3 reports support. The initial attachment uses the existing programme player and can briefly rebuffer before the AVC clock starts. If attachment cannot be confirmed, restore the original source with its video still disabled.
+
+Once attached, track selection keeps the programme player, AVC decoder and camera order stable. The app marks the tile audible after Media3 selects the requested track. Captions continue to come from the original programme. Muxed audio and tracks without timeline proof continue through the validated programme handoff. Verify the one-time attachment delay, switch buffering, audible output, caption continuity and codec generation on hardware. Removing the programme host still requires a separate handoff.

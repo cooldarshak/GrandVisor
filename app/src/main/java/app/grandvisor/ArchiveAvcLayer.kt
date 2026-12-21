@@ -22,6 +22,7 @@ import app.grandvisor.tiled.AvcSceneSink
 import app.grandvisor.tiled.NativeStitchingDeviceBudget
 import kotlinx.coroutines.*
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 internal data class AvcCamera(val tile: Tile, val feed: FeedPlayer, val channel: Int)
 
@@ -350,7 +351,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
         private var observedAt = -1L
         private var leased = false
         private var installed = false
-        private var clock: AvcProgrammeClock? = null
+        @Volatile private var clock: AvcProgrammeClock? = null
         private var cadence = 0L
         lateinit var job: Job
 
@@ -516,17 +517,28 @@ private class AvcOutputView(context: Context, private val app: AppState,
             if (window.status != AvcArchiveWindow.Status.ALIGNED) return report("DECLINED", window.status.name)
             val outputWidth = width
             val outputHeight = height
-            val audio = AvcProgrammeClock(player)
-            clock = audio
             val end = first.durationUs
             coroutineScope {
+                val language = app.settings.commentary
+                val offers = AtomicReference<Map<Int, android.net.Uri>>(emptyMap())
+                val discoverCommentary = launch(Dispatchers.IO) {
+                    val discovery = currentCoroutineContext()
+                    val verified = withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
+                        AvcManifestBootstrap.programmeOffers(ids, manifests, language, reader, finiteReuse, networkScope) {
+                            discovery.isActive && parent.isActive
+                        }
+                    }.orEmpty()
+                    offers.set(verified.filter { (id, uri) ->
+                        id != ids.first() && uri != verified[ids.first()]
+                    })
+                }
                 val watch = launch {
                     var confirmed = false
                     var baseline = player.currentPosition
                     try {
                         while (isActive) {
                             delay(100)
-                            check(current() && audio.valid)
+                            check(current() && clock?.valid != false)
                             if (!player.isPlaying) continue
                             val now = player.currentPosition
                             val time = last.get()
@@ -545,6 +557,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                     app.avcHandoff.bind(token, cameras, epoch, speed,
                                         expansionBudget?.maxCameras ?: cameras.size,
                                         canReplace = expansionBudget?.canReplace == true)
+                                    if (programme.hasAttachedAvcCommentary)
+                                        app.avcHandoff.bindCommentary(token, cameras)
                                     app.confirmAvcProgramme(cameras.first().tile.contentId, programme)
                                     app.avcHandoff.observeDrops(token, late)
                                     visibleSwaps = AvcSwapPair(cameras.map { it.tile.id })
@@ -555,14 +569,14 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             } else check(!confirmed && now - baseline < 5000)
                         }
                     } catch (failure: IllegalStateException) {
-                        audio.close()
+                        clock?.close()
                         throw failure
                     }
                 }
                 try {
                     withContext(Dispatchers.IO) {
                         val worker = currentCoroutineContext()
-                        val active = { worker.isActive && audio.valid && output.isValid &&
+                        val active = { worker.isActive && clock?.valid != false && output.isValid &&
                             DefaultNetworkEpoch.snapshot() == network }
                         val duration = window.endUs - window.startUs
                         val allowance = AvcPlaybackAdmission.inputAllowance(manifests.map { it.size.rate }, duration)
@@ -660,7 +674,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 sizes.map { it.rate }, outputWidth, outputHeight, speed, memory, codec)
                             maximumGroupFrames = maxGroup
                             media.boundReads(reserved.cost.input)
-                            withContext(Dispatchers.Main.immediate) {
+                            val audio = withContext(Dispatchers.Main.immediate) {
                                 while (current() && active() && !player.playWhenReady) delay(50)
                                 check(current() && active() && cameras.all { it.feed.canTransferDirectAvc })
                                 if (player.currentPosition * 1000L >= window.endUs) {
@@ -678,7 +692,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 check(app.avcHandoff.move(token, AvcHandoffEvidence.Phase.HANDOFF))
                                 leased = true
                                 cameras.forEachIndexed { i, camera -> camera.feed.takeDirectAvcVideo(this@Attempt, i == 0) }
-                                check(withTimeoutOrNull(3000L) {
+                                suspend fun awaitProgramme(): Boolean = withTimeoutOrNull(3000L) {
                                     while (app.observedActiveVideoDecoders != 0 || cameras.indices.any {
                                             !cameras[it].feed.avcVideoRetired(this@Attempt, it == 0)
                                         }) {
@@ -686,12 +700,42 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                         delay(16)
                                     }
                                     true
-                                } == true)
+                                } == true
+                                check(awaitProgramme())
+                                discoverCommentary.cancel()
+                                val choices = offers.get()
+                                if (choices.isNotEmpty() && app.settings.commentary == language) {
+                                    val position = player.currentPosition
+                                    val origin = programme.windowStartMs()
+                                    val length = player.duration
+                                    if (origin != null && length > 0 &&
+                                        programme.installAvcCommentary(this@Attempt, choices, position, player.playWhenReady)) {
+                                        val available = withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
+                                            while (current() && active() && player.playerError == null) {
+                                                if (player.isPlaying && programme.windowStartMs() == origin &&
+                                                    player.duration == length && player.currentPosition >= position &&
+                                                    programme.isAttachedAvcCommentarySelected(this@Attempt, null) &&
+                                                    programme.supportedAvcCommentaryCameras(this@Attempt).isNotEmpty()) return@withTimeoutOrNull true
+                                                delay(16)
+                                            }
+                                            false
+                                        } == true
+                                        if (!available) {
+                                            check(current() && active())
+                                            check(programme.restoreAvcCommentary(this@Attempt, position, player.playWhenReady))
+                                            check(awaitProgramme())
+                                        }
+                                        report(if (available) "COMMENTARY_ATTACHED" else "COMMENTARY_ROLLED_BACK")
+                                    }
+                                }
+                                check(current() && active() && player.currentPosition * 1000L < window.endUs)
+                                AvcProgrammeClock(player).also { clock = it }
                             }
                             media.enableLookahead()
                             var lastPublishedScene: VideoScene? = null
                             AvcSceneSink.play(iterator.asSequence(), ids, output, { requireNotNull(displayState).scene },
-                                audio, reserved.cost.width, reserved.cost.height, reserved.cost.pictures, active, { late.incrementAndGet() }, codec,
+                                audio, reserved.cost.width, reserved.cost.height, reserved.cost.pictures,
+                                active, { late.incrementAndGet() }, codec,
                                 limits.map { it.width to it.height }, owners = app.avcCodecs,
                                 swapped = { model, time, ns ->
                                     visibleSwaps?.submitted(model, time, ns)
