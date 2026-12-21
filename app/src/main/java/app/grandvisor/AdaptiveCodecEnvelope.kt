@@ -6,6 +6,14 @@ import app.grandvisor.tiled.HevcArchiveAtlasPlan
  * the current coded picture and the hardware maximum within the atlas budget.
  * Probe only at configuration time. Each candidate must pass the rate check. */
 internal object AdaptiveCodecEnvelope {
+    // Media3 can omit the frame rate on a sideloaded DASH representation.
+    // The prepared archive knows it from the track timescale and sample duration.
+    fun playbackRate(streamRates: Sequence<Float>, archiveRate: Double?): Double? {
+        val declared = streamRates.filter { it.isFinite() && it > 0 }.maxOrNull()?.toDouble()
+        val measured = archiveRate?.takeIf { it.isFinite() && it > 0 }
+        return maxOf(declared ?: 0.0, measured ?: 0.0).takeIf { it > 0 }
+    }
+
     fun choose(width: Int, height: Int, maxWidth: Int, widthAlignment: Int, heightAlignment: Int,
                maxHeightAt: (Int) -> Int, supported: (Int, Int) -> Boolean): Pair<Int, Int>? {
         val limit = minOf(maxWidth, HevcArchiveAtlasPlan.MAX_CODED_WIDTH)

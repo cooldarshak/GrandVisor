@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DynamicPolicyTest {
+    @Test fun missingMedia3RateUsesPreparedArchiveForOnboardCapacity() {
+        val rate = requireNotNull(AdaptiveCodecEnvelope.playbackRate(sequenceOf(-1f), 50.0))
+        val size = AdaptiveCodecEnvelope.choose(1920, 1080, 4096, 16, 16,
+            { 2176 }, { w, h -> w * h * rate <= 3840 * 2176 * 50 })
+        assertEquals(3840 to 2176, size)
+        assertEquals(29.97, AdaptiveCodecEnvelope.playbackRate(sequenceOf(-1f), 29.97))
+        assertEquals(60.0, AdaptiveCodecEnvelope.playbackRate(sequenceOf(60f), 50.0))
+        assertNull(AdaptiveCodecEnvelope.playbackRate(sequenceOf(-1f, Float.NaN), 0.0))
+    }
+
     @Test fun envelopeRespectsVendorLimitsAlignmentAndThroughput() {
         assertEquals(3072 to 1536, AdaptiveCodecEnvelope.choose(1024, 768, 3081, 16, 16,
             { 1541 }, { w,h -> w % 16 == 0 && h % 16 == 0 }))

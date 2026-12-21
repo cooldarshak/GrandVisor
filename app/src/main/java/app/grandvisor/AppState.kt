@@ -7348,8 +7348,9 @@ class AppState(
             }
             return
         }
-        // Prefer an in-place edit. A local replay can still prepare a larger
-        // or smaller decoder picture while the current programme advances.
+        // A layout selection can keep a working programme when its requested
+        // cameras need a new decoder picture. The user can retry explicitly;
+        // a quality change and the benchmark control still measure a handoff.
         val runningOwner = runningClearProgramme(contentId)?.takeIf { owner -> selected.any { it.feed === owner } }
         val runningGraph = runningOwner?.archiveVideoGraph
         val preserveProgramme = preserveProgrammeOnSelection && allowPersistentVideoSplice &&
@@ -7383,14 +7384,7 @@ class AppState(
             recordPlaybackActionError("ARCHIVE_SELECTION_RESTART_REQUIRED",reason)
             message = "$reason. The current programme is still playing. Use Retry to apply the change."
         }
-        fun canReplaceForLayoutCapacity(): Boolean =
-            !controlledPlaybackExperiment && diagnosticAnchorMs == null && retirement == null &&
-                !bakedQualityReplacement && !castingActive && !castBusy && !castPlaybackHandedOff &&
-                !externalDisplayActive && !externalDisplayRequested && !replayClipRunning && !replayClipRequested &&
-                !browsing && !inPip && !arranging && !handPlaced && !laptopActive
-
-        if (preserveProgramme && !canReplaceForLayoutCapacity() &&
-            runningGraph?.reservedAtlasSlots?.let { selected.size > it } == true) {
+        if (preserveProgramme && runningGraph?.reservedAtlasSlots?.let { selected.size > it } == true) {
             leaveProgrammePlaying("This layout needs a larger decoder picture")
             return
         }
@@ -8168,10 +8162,7 @@ class AppState(
                                 if(videoSplicePreview===preview)videoSplicePreview=null
                             }
                         }
-                        val replaceForCapacity = cameraBlock == CameraBlock.CAPACITY &&
-                            canReplaceForLayoutCapacity() && previousScene != null &&
-                            host.feed.archiveSceneSession === previousScene && observedActiveVideoDecoders == 1
-                        if ((preserveProgramme || reservedReplacement) && !replaceForCapacity) {
+                        if (preserveProgramme || reservedReplacement) {
                             android.util.Log.w("GrandVisorSingleDecoder",
                                 "CAMERA_HANDOFF refused=$cameraBlock playing=$playing requested=${host.feed.player.playWhenReady} " +
                                     "advancing=${host.feed.player.isPlaying} state=${host.feed.player.playbackState} " +
@@ -8182,11 +8173,6 @@ class AppState(
                                     "binding=${previousBinding != null} spliceAllowed=$allowPersistentVideoSplice coded=${session.codedWidth}x${session.codedHeight} " +
                                     "display=${session.width}x${session.height} sources=${session.actualSourceDimensions.values}")
                             throw IOException(cameraBlock.detail)
-                        }
-                        if (replaceForCapacity) {
-                            session.startupStage("CAMERA_CAPACITY_REPLACEMENT_PREPARED")
-                            android.util.Log.i("GrandVisorSingleDecoder",
-                                "CAMERA_HANDOFF result=REPLACE_FOR_CAPACITY coded=${session.codedWidth}x${session.codedHeight}")
                         }
                         if (!castingActive && !castPlaybackHandedOff && !bakedQualityReplacement) {
                             val fixedStart = reservedStartupPositionMs ?: diagnosticAnchorMs

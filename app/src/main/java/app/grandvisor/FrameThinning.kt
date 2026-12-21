@@ -220,8 +220,10 @@ private class ThinningVideoRenderer(
             format.drmInitData != null || format.sampleMimeType != "video/hevc" ||
             isTv && codecInfo.name.startsWith("OMX.amlogic.hevc.", ignoreCase = true)) return initial
         val caps = codecInfo.capabilities?.videoCapabilities ?: return initial
-        val rate = (streamFormats.asSequence() + format).map { it.frameRate }
-            .filter { it.isFinite() && it > 0 }.maxOrNull()?.toDouble() ?: return initial
+        val session = archive?.current?.invoke()?.takeIf { it.codecFormatId == format.id }
+        val rate = AdaptiveCodecEnvelope.playbackRate(
+            (streamFormats.asSequence() + format).map { it.frameRate }, session?.frameRate
+        ) ?: return initial
         val size = runCatching {
             AdaptiveCodecEnvelope.choose(initial.width, initial.height, caps.supportedWidths.upper,
                 caps.widthAlignment, caps.heightAlignment,

@@ -506,7 +506,7 @@ jobs:
         with:
           name: grandvisor-signed-candidate
           path: ${{ runner.temp }}/candidate/
-          compression-level: 0
+          compression-level: 6
           if-no-files-found: error
 
   signed-smoke-pair:
