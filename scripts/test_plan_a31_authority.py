@@ -19,6 +19,59 @@ class OwnershipManifestTest(unittest.TestCase):
         self.assertEqual(evidence["status"], "UNVERIFIED")
         self.assertTrue(all(row["status"] == "UNEXERCISED" for row in evidence["operations"].values()))
 
+    def test_avc_consumption_has_one_identity_per_operation_even_with_new_sequence(self):
+        def event(seq, operation, route, generation=3, ticket=0):
+            return (f"A31_OWNER session=s owner=1 sequence={seq} operation=archive.avc.{operation} "
+                    f"generation={generation} ticket={ticket} invoked=true accepted=true consumed=true "
+                    f"reference=false route={route} reason=NONE")
+        records = [event(1, "timing", "AVC_GOP_PLAN", generation=0, ticket=1),
+                   event(2, "stitch", "AVC_VIDEO_QUEUE"),
+                   event(3, "planes", "AVC_I420_POOL")]
+        # A plane sample may arrive without adjoining queue events. The same
+        # token in another operation or codec generation is independent.
+        valid = records + [event(7, "planes", "AVC_I420_POOL", generation=4),
+                           event(9, "planes", "AVC_I420_POOL", ticket=100),
+                           records[2].replace("owner=1", "owner=2"),
+                           records[2].replace("session=s", "session=t")]
+        report = reconcile(self.manifest, reversed(valid))
+        self.assertEqual("OBSERVED_RECEIPTS_ONLY", report["status"])
+        self.assertEqual(5, report["operations"]["archive.avc.planes"]["consumed"])
+        for i, line in enumerate(records, 1):
+            duplicate = line.replace(f"sequence={i}", "sequence=11")
+            result = reconcile(self.manifest, [line, duplicate])
+            self.assertEqual("FAIL", result["status"])
+            self.assertIn("DUPLICATE_AVC_CONSUMPTION", result["findings"][0]["findings"])
+            op = result["findings"][0]["operation"]
+            self.assertEqual(1, result["operations"][op]["consumed"])
+            for bad in (line + " effect=FAILED", line + " effect=COMPLETED",
+                        line.replace("route=AVC_", "route=OTHER_"), line.replace("reason=NONE", "reason=STALE"),
+                        line.replace("reason=NONE", "reason=NATIVE_REFUSED"), line.replace("invoked=true", "invoked=false"),
+                        line.replace("consumed=true", "consumed=false"), line.replace("reference=false", "reference=true")):
+                with self.subTest(line=bad):
+                    rejected = reconcile(self.manifest, [bad])
+                    self.assertEqual("FAIL", rejected["status"])
+                    self.assertEqual({"status": "UNEXERCISED"}, rejected["operations"][op])
+        for bad in (records[0].replace("ticket=1", "ticket=0"), records[1].replace("generation=3", "generation=0"),
+                    records[2].replace("ticket=0", "ticket=00"), records[1].replace("ticket=0", f"ticket={2**63}")):
+            self.assertEqual("FAIL", reconcile(self.manifest, [bad])["status"])
+
+    def test_partial_idle_and_historical_avc_do_not_claim_native_coverage(self):
+        op = "archive.avc.stitch"
+        line = (f"A31_OWNER session=s owner=1 sequence=2 operation={op} generation=2 ticket=0 "
+                "invoked=true accepted=true consumed=true reference=false route=AVC_VIDEO_QUEUE reason=NONE")
+        old = dict(self.manifest, operations=[r for r in self.manifest["operations"] if op not in r["ids"]])
+        self.assertEqual("UNVERIFIED", reconcile(old, [line])["status"])
+        for partial in (line.replace(" reason=NONE", ""), line.replace(" route=AVC_VIDEO_QUEUE", ""),
+                        line.replace(" ticket=0", ""), line.replace(" consumed=true", ""),
+                        line.replace("true", "false").replace("generation=2", "generation=0"),
+                        line.replace("accepted=true consumed=true", "accepted=false consumed=false")):
+            result = reconcile(self.manifest, [partial])
+            self.assertEqual("UNVERIFIED", result["status"])
+            self.assertEqual({op: 1}, result["coverage"]["unverifiedAvcReceipts"])
+            self.assertIn(op+"/AVC_VIDEO_QUEUE", result["coverage"]["missingNativeRoutes"])
+            self.assertEqual({"status": "UNEXERCISED"}, result["operations"][op])
+            self.assertEqual("FAIL", reconcile(self.manifest, [partial + " effect=SKIPPED"])["status"])
+
     def test_metadata_membership_is_distinct_from_payload_and_reference_work(self):
         def lookup(seq, route, flags="invoked=true accepted=true consumed=true reference=false", reason="NONE"):
             return (f"A31_OWNER session=fixture operation=metadata.lookup owner=1 generation=3 ticket={seq} "

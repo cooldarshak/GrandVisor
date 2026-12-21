@@ -31,6 +31,25 @@ class PlaybackTimingWorkCoordinatorTest {
         assertEquals(ArchiveIssue.PARSE, issue(org.json.JSONException("fixture")))
     }
 
+    @Test fun malformedReplayTopicsStopWhileEmptyPublicationAndTransportHaveDifferentRetryBudgets() {
+        val now = java.time.Instant.parse("2026-07-01T14:00:00Z").toEpochMilli()
+        val old = SessionRef(2021, 1, 2, 3, "fixture", "Race")
+        val undated = old.copy(year = 2026)
+        val publishing = undated.copy(sessionStartUtcMs = now - 60_000L)
+        for (topic in TimingArchiveTopic.values()) {
+            val empty = topic.unindexed(hasRecords = false)
+            val malformed = topic.unindexed(hasRecords = true)
+            assertEquals(ArchiveIssue.PARSE, TimingWorkCoordinator.archiveIssue(malformed, old, now))
+            assertEquals(ArchiveIssue.PARSE, TimingWorkCoordinator.archiveIssue(malformed, publishing, now))
+            assertEquals(ArchiveIssue.ABSENT, TimingWorkCoordinator.archiveIssue(empty, old, now))
+            assertEquals(ArchiveIssue.TRANSIENT, TimingWorkCoordinator.archiveIssue(empty, publishing, now))
+            assertEquals(ArchiveIssue.TRANSIENT, TimingWorkCoordinator.archiveIssue(empty, undated, now, 2))
+            assertEquals(ArchiveIssue.ABSENT, TimingWorkCoordinator.archiveIssue(empty, undated, now, 3))
+        }
+        assertEquals(ArchiveIssue.TRANSIENT,
+            TimingWorkCoordinator.archiveIssue(java.net.SocketTimeoutException(), old, now, 3))
+    }
+
     @Test fun undatedPublicationRetriesStopBeforeTheMinuteLoop() {
         val now = java.time.Instant.parse("2026-07-01T14:00:00Z").toEpochMilli()
         val undated = SessionRef(2026, 1, 2, 3, "fixture", "Race")

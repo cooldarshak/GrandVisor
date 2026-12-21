@@ -13,6 +13,11 @@ from zipfile import ZipFile, is_zipfile
 ASSET = "assets/plan-a31-ownership.json"
 MANIFEST = Path("app/src/main") / ASSET
 ROOT = Path(__file__).resolve().parent.parent
+AVC_ROUTES = {
+    "archive.avc.timing": "AVC_GOP_PLAN",
+    "archive.avc.stitch": "AVC_VIDEO_QUEUE",
+    "archive.avc.planes": "AVC_I420_POOL",
+}
 
 
 def load_manifest(root=ROOT):
@@ -86,6 +91,38 @@ def ordered_receipts(lines):
     yield from admissions
 
 
+def avc_receipt(event):
+    """Validate what was actually emitted, without requiring adjacent frame samples."""
+    operation = event["operation"]
+    if "effect" in event:
+        return "INVALID_AVC_EFFECT"
+    if "route" in event and event["route"] != AVC_ROUTES[operation]:
+        return "INVALID_AVC_ROUTE"
+    # Timing tickets start at one, with zero allowed for an unknown network
+    # epoch. Codec tokens start at zero, but their generation starts at one.
+    for field in ("owner", "sequence", "generation", "ticket"):
+        if field not in event:
+            continue
+        value = event[field]
+        if (not re.fullmatch(r"0|[1-9][0-9]{0,18}", value) or int(value) >= 2**63
+                or value == "0" and field in ("owner", "sequence")):
+            return "INVALID_AVC_IDENTITY"
+    flags = [event.get(k) for k in ("invoked", "accepted", "consumed", "reference")]
+    invoked, accepted, consumed, reference = flags
+    if (any(v not in (None, "true", "false") for v in flags) or reference == "true"
+            or {accepted, consumed} == {"true", "false"}
+            or "true" in (accepted, consumed) and (invoked == "false" or event.get("reason", "NONE") != "NONE")):
+        return "INVALID_AVC_DECISION"
+    if "session" in event and not event["session"]:
+        return "INVALID_AVC_IDENTITY"
+    if (flags != ["true", "true", "true", "false"]
+            or any(k not in event for k in ("session", "owner", "sequence", "generation", "ticket", "route", "reason"))):
+        return "UNVERIFIED"
+    if event["ticket" if operation == "archive.avc.timing" else "generation"] == "0":
+        return "INVALID_AVC_IDENTITY"
+    return None
+
+
 def reconcile(manifest, lines):
     operations = {key: row for row in manifest["operations"] for key in row["ids"]}
     counts = defaultdict(Counter)
@@ -96,6 +133,8 @@ def reconcile(manifest, lines):
     reference_selection = set()
     seen_controls = set()
     metadata_lookups = set()
+    avc_consumed = set()
+    unverified_avc = Counter()
     archive_admissions = {}
     orphaned = set()
     unmatched_claims = 0
@@ -108,9 +147,23 @@ def reconcile(manifest, lines):
     for event in ordered_receipts(lines):
         operation = event.get("operation")
         reasons = []
+        key = tuple(event.get(field) for field in ("session", "owner", "sequence"))
+        if operation in AVC_ROUTES:
+            problem = avc_receipt(event)
+            if problem == "UNVERIFIED" or (problem is None and operation not in operations):
+                # Older inventories and partial or idle receipts cannot witness
+                # native work. A missing frame sample alone is not a failure.
+                unverified_avc[operation] += 1
+                continue
+            if problem:
+                reasons.append(problem)
+            else:
+                decision = (*key[:2], operation, event["generation"], event["ticket"])
+                if decision in avc_consumed:
+                    reasons.append("DUPLICATE_AVC_CONSUMPTION")
+                avc_consumed.add(decision)
         if operation not in operations:
             reasons.append("UNKNOWN_OPERATION")
-        key = tuple(event.get(field) for field in ("session", "owner", "sequence"))
         if (not key[0] or not all(re.fullmatch(r"[1-9][0-9]*", x or "") for x in key[1:])
                 or not all(re.fullmatch(r"[0-9]+", event.get(field, "")) for field in ("generation", "ticket"))):
             reasons.append("INVALID_IDENTITY")
@@ -263,8 +316,7 @@ def reconcile(manifest, lines):
         "tower.rank": ("SCREEN_RENDER_SAMPLE",), "hud.draw": ("SCREEN_RENDER_SAMPLE",),
         "archive.schedule": ("WARM_LIMIT","MEMORY_LIMIT"), "archive.stitch": ("CACHE_PUBLICATION",),
         "archive.admit": ("FOREGROUND_ENTER","FOREGROUND_TRY_CLAIM","PREFETCH_ENTER","PREFETCH_TRY_CLAIM"),
-        "archive.avc.stitch": ("AVC_VIDEO_QUEUE",), "archive.avc.planes": ("AVC_I420_POOL",),
-        "archive.avc.timing": ("AVC_GOP_PLAN",),
+        **{op: (route,) for op, route in AVC_ROUTES.items()},
         "metadata.lookup": ("PLAYLIST_HIT", "PLAYLIST_KNOWN_MISS", "PLAYLIST_COLD_MISS",
                             "INIT_HIT", "INIT_KNOWN_MISS", "INIT_COLD_MISS"),
         "metadata.mutate": ("BOUND_CACHE",), "origin.admit": ("PROGRAMME","PREPARATION"),
@@ -273,9 +325,10 @@ def reconcile(manifest, lines):
                      for route in required.get(op, ("UNCLASSIFIED",)) if route not in native_routes[op])
     paired = {op: sum("selection.begin" in group and op in group for group in ordinary.values())
               for op in ("selection.accept", "selection.cancel")}
-    return {"status": "FAIL" if findings else "UNVERIFIED" if unmatched_claims or not seen else "OBSERVED_RECEIPTS_ONLY",
+    return {"status": "FAIL" if findings else "UNVERIFIED" if unmatched_claims or unverified_avc or not seen else "OBSERVED_RECEIPTS_ONLY",
             "coverage": {"scope": "OBSERVATIONS_ONLY", "missingNativeRoutes": missing,
                          "unmatchedArchiveClaims": unmatched_claims,
+                         "unverifiedAvcReceipts": dict(unverified_avc),
                          "matchedOrdinarySelections": paired,
                          "fallbacks": [dict(operation=op,route=route,reason=reason,records=n)
                                        for (op,route,reason),n in sorted(fallbacks.items())]},

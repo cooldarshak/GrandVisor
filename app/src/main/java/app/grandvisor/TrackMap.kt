@@ -1590,7 +1590,9 @@ private val FlagRed = Color(0xFFFF3B30)
 private const val SAFETY_CAR_AHEAD = 0.015f
 
 /** One marshal sector's stretch of the lap, and where it starts (as a lap fraction). */
-private class SectorShape(val path: Path, val from: Float)
+private class SectorShape(val path: Path, val from: Float) {
+    val glyph = FlagGlyph()
+}
 
 /** One entry at most per known sector. A clear lap or whole-track flag
  * needs no sector paths. Each local yellow uses the next marshal post in
@@ -1659,22 +1661,41 @@ private fun DrawScope.drawFlags(flags: FlagPicture, whole: Path, sectors: Map<In
     }
 }
 
+/** One exact screen-space path per caption or sector. Publish a replacement
+ * on geometry changes so an in-flight recording never sees a mutated Path. */
+private class FlagGlyph {
+    val outline = Stroke(3f)
+    private class Cloth(val left: Float, val top: Float, val size: Float, val path: Path)
+    @Volatile private var last: Cloth? = null
+
+    fun cloth(left: Float, top: Float, size: Float): Path {
+        val prior = last
+        if (prior != null && prior.left.toRawBits() == left.toRawBits() &&
+            prior.top.toRawBits() == top.toRawBits() && prior.size.toRawBits() == size.toRawBits())
+            return prior.path
+        val w = size * 0.62f
+        val path = Path().apply {
+            moveTo(left, top)
+            cubicTo(left + w * 0.35f, top - size * 0.08f, left + w * 0.65f, top + size * 0.1f, left + w, top)
+            lineTo(left + w, top + size * 0.45f)
+            cubicTo(left + w * 0.65f, top + size * 0.55f, left + w * 0.35f, top + size * 0.37f, left, top + size * 0.45f)
+            close()
+        }
+        last = Cloth(left, top, size, path)
+        return path
+    }
+}
+
 /** A small flag on a pole, [size] tall, centred on [at]. */
-private fun DrawScope.drawFlagGlyph(at: Offset, size: Float, color: Color, alpha: Float = 1f) {
+private fun DrawScope.drawFlagGlyph(glyph: FlagGlyph, at: Offset, size: Float, color: Color, alpha: Float = 1f) {
     val w = size * 0.62f
     val left = at.x - w / 2
     val top = at.y - size / 2
-    val cloth = Path().apply {
-        moveTo(left, top)
-        cubicTo(left + w * 0.35f, top - size * 0.08f, left + w * 0.65f, top + size * 0.1f, left + w, top)
-        lineTo(left + w, top + size * 0.45f)
-        cubicTo(left + w * 0.65f, top + size * 0.55f, left + w * 0.35f, top + size * 0.37f, left, top + size * 0.45f)
-        close()
-    }
+    val cloth = glyph.cloth(left, top, size)
     val shade = Color.Black.copy(alpha = 0.7f * alpha)
     val pole = size * 0.11f
     drawLine(shade, Offset(left, top), Offset(left, top + size), strokeWidth = pole + 3f)
-    drawPath(cloth, shade, style = Stroke(3f))
+    drawPath(cloth, shade, style = glyph.outline)
     drawLine(color, Offset(left, top), Offset(left, top + size), strokeWidth = pole, alpha = alpha)
     drawPath(cloth, color, alpha = alpha)
 }
@@ -1682,14 +1703,14 @@ private fun DrawScope.drawFlagGlyph(at: Offset, size: Float, color: Color, alpha
 /** A yellow flag where each yellow sector starts; [place] puts a lap fraction's flag on screen. */
 private fun DrawScope.drawSectorGlyphs(flags: FlagPicture, sectors: Map<Int, SectorShape>, size: Float, modulation:Float=1f, place: (Float) -> Offset) {
     if (flags.track != TrackCondition.CLEAR) return
-    flags.yellow.keys.forEach { sector -> sectors[sector]?.let { drawFlagGlyph(place(it.from), size, FlagYellow,modulation) } }
+    flags.yellow.keys.forEach { sector -> sectors[sector]?.let { drawFlagGlyph(it.glyph, place(it.from), size, FlagYellow, modulation) } }
 }
 
 /**
  * The line at the foot of the map ("Red flag · Q3 resumes in 4:12"), centred on [x] with its foot
  * at [bottom], after a flag in the condition's colour. Pulses with the yellow when it's ending.
  */
-private fun DrawScope.drawCaption(flags: FlagPicture, caption: TextLayoutResult?, x: Float, bottom: Float, pulse: Float,modulation:Float=1f) {
+private fun DrawScope.drawCaption(flags: FlagPicture, caption: MapCaption?, x: Float, bottom: Float, pulse: Float,modulation:Float=1f) {
     caption ?: return
     val color = when (flags.track) {
         TrackCondition.RED -> FlagRed
@@ -1700,9 +1721,9 @@ private fun DrawScope.drawCaption(flags: FlagPicture, caption: TextLayoutResult?
     val glyph = if (flags.track != TrackCondition.CLEAR) caption.size.height * 0.9f else 0f
     val gap = if (glyph > 0f) 7.dp.toPx() else 0f
     val left = x - (glyph * 0.62f + gap + caption.size.width) / 2
-    if (glyph > 0f) drawFlagGlyph(Offset(left + glyph * 0.31f, bottom - caption.size.height / 2f), glyph, color, alpha)
+    if (glyph > 0f) drawFlagGlyph(caption.flag, Offset(left + glyph * 0.31f, bottom - caption.size.height / 2f), glyph, color, alpha)
     drawText(
-        caption,
+        caption.text,
         color = color,
         topLeft = Offset(left + glyph * 0.62f + gap, bottom - caption.size.height),
         alpha = alpha,
@@ -1736,11 +1757,16 @@ internal fun leaderAt(timing: SessionTiming, now: Long): String? {
     return first
 }
 
+private class MapCaption(val text: TextLayoutResult) {
+    val size get() = text.size
+    val flag = FlagGlyph()
+}
+
 /** The caption for [flags] at [now], measured once per change (the countdown ticks each second). */
 @Composable
-private fun rememberCaption(measurer: TextMeasurer, flags: FlagPicture, now: Long): TextLayoutResult? {
+private fun rememberCaption(measurer: TextMeasurer, flags: FlagPicture, now: Long): MapCaption? {
     val text = flags.caption(now)
-    return remember(text) { text?.let { measurer.label(it, 15.sp) } }
+    return remember(measurer, text) { text?.let { MapCaption(measurer.label(it, 15.sp)) } }
 }
 
 private fun outward(p: Offset, center: Offset): Offset {

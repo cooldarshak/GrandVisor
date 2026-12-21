@@ -43,7 +43,18 @@ internal class TimingArchiveHttpException(val status: Int, val topic: String) :
 internal class TimingSessionMappingException(val ambiguous: Boolean, val awaitingClock: Boolean = false) :
     IOException(if (ambiguous) "Ambiguous timing session" else "Timing session not found")
 
-internal class TimingArchiveFormatException(message: String) : IOException(message)
+internal class TimingArchiveFormatException(message: String, val topic: TimingArchiveTopic? = null) : IOException(message)
+internal class TimingArchiveEmptyException(val topic: TimingArchiveTopic) : IOException("Empty timing topic: $topic")
+
+internal enum class TimingArchiveTopic {
+    POSITIONS, TOWER;
+
+    // Called only after both parsers and independently usable indexes have
+    // had a chance to supply the panel. An empty response is not a bad row.
+    fun unindexed(hasRecords: Boolean): IOException =
+        if (hasRecords) TimingArchiveFormatException("No indexable timing records: $this", this)
+        else TimingArchiveEmptyException(this)
+}
 
 /** Prefer the video's exact clock, but never lose the catalog's session-start fallback. */
 internal fun archiveLookupTime(watchedUtc: Long?, sessionStartUtcMs: Long?): Long? =
@@ -1186,6 +1197,7 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
             // independent panel finish and publish before surfacing a refusal.
             var mapFailure: Exception? = null
             var towerFailure: Exception? = null
+            var primaryTowerRecords = false
             var positionsIndexed = false
             var partialTracks: Map<String, DriverTrack> = emptyMap()
             var partialOutline = FloatArray(0)
@@ -1539,7 +1551,10 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
                                 val lines = reader.lineSequence().map { line ->
                                     job.ensureActive()
                                     characters += line.length + 1L
-                                    if (characters > MAX_REPLAY_TIMING_CHARS) throw TimingArchiveFormatException("Timing archive exceeds 64 MiB")
+                                    if (characters > MAX_REPLAY_TIMING_CHARS)
+                                        throw TimingArchiveFormatException("Timing archive exceeds 64 MiB", TimingArchiveTopic.TOWER)
+                                    if (!primaryTowerRecords && line.removePrefix("\uFEFF").isNotBlank())
+                                        primaryTowerRecords = true
                                     val prefix = streamPrefixLength(line)
                                     if (prefix < line.length) {
                                         val time = streamOffsetMs(line, prefix)
@@ -1810,8 +1825,7 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
             val streamStart = cachedMap?.startUtc ?: positionReport?.streamStart
                 ?.takeIf { abs(it - initialStart) > STREAM_START_SLACK_MS } ?: initialStart
             withContext(Dispatchers.Main) {
-                positionsIndexed = cachedMap!=null || built.isNotEmpty() ||
-                    positionReport?.let{it.inputRecords>0&&it.decodedRecords==it.inputRecords&&it.malformedRecords==0}==true
+                positionsIndexed = cachedMap != null || built.isNotEmpty() || positionReport?.verifiedEmpty == true
                 if (positionsIndexed) {
                     partialMapClock = streamStart
                     partialTracks = built
@@ -1836,14 +1850,22 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
             // the cause for retry policy without clearing either covered panel.
             val complete=withContext(Dispatchers.Main.immediate){positionsIndexed&&towerIndexed}
             if (!complete) {
-                val failures = listOfNotNull(mapFailure.takeUnless { positionsIndexed },
-                    towerFailure.takeUnless { towerIndexed })
+                val failures = buildList<Exception> {
+                    if (!positionsIndexed) add(mapFailure ?: TimingArchiveTopic.POSITIONS.unindexed(
+                        (positionReport?.inputRecords ?: 0) > 0))
+                    if (!towerIndexed) add(towerFailure ?: TimingArchiveTopic.TOWER.unindexed(primaryTowerRecords))
+                }
                 failures.firstOrNull { it is TimingArchiveHttpException && it.status in setOf(401, 403) }
                     ?.let { throw it }
-                failures.firstOrNull { TimingWorkCoordinator.archiveIssue(it, ref) == TimingWorkCoordinator.ArchiveIssue.TRANSIENT }
-                    ?.let { throw it }
-                failures.firstOrNull()?.let { throw it }
-                throw IOException("Incomplete replay topics: map=${built.isNotEmpty()} tower=${initialHistory.laps.isNotEmpty()}")
+                // A publishing topic has its own bounded retry allowance.
+                // Never spend that allowance on the other panel's transport.
+                val transient = failures.filter {
+                    TimingWorkCoordinator.archiveIssue(it, ref) == TimingWorkCoordinator.ArchiveIssue.TRANSIENT
+                }
+                transient.firstOrNull { it !is TimingArchiveEmptyException &&
+                    (it as? TimingArchiveHttpException)?.status != 404 }?.let { throw it }
+                transient.firstOrNull()?.let { throw it }
+                throw failures.firstOrNull { it is TimingArchiveFormatException } ?: failures.first()
             }
             // Heartbeat anchors the stream clock. Some sessions have bad offsets; the cars' own
             // timestamps win when they disagree with it by more than a minute.
@@ -2609,7 +2631,10 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
         val malformedRecords: Int,
         val positionSamples: Int,
         val streamStart: Long? = null,
-    )
+    ) {
+        val verifiedEmpty get() = tracks.isEmpty() && inputRecords > 0 &&
+            decodedRecords == inputRecords && malformedRecords == 0
+    }
 
     /** Same bounded production JNI decoder for archive and live records.
      * A declined record is passed untouched to the platform JSON parser. */
@@ -2664,7 +2689,13 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
                 checkActive()
                 val line = raw.removePrefix("\uFEFF")
                 val prefix = streamPrefixLength(line)
-                if (line.length <= prefix) return@forEach
+                if (line.length <= prefix) {
+                    if (line.isNotBlank()) {
+                        inputRecords++
+                        malformedRecords++
+                    }
+                    return@forEach
+                }
                 inputRecords++
                 if (inputRecords == 1 || inputRecords % 1024 == 0) {
                     checkpoint?.invoke("records=$inputRecords decoded=$decodedRecords malformed=$malformedRecords samples=$positionSamples cars=${tracks.size}")

@@ -1,4 +1,4 @@
-"""Launch a signed candidate, or review two smoke-result.json receipts offline with --pair."""
+"""Open the signed-out token form without entering data, or review two receipts offline."""
 import argparse
 import hashlib
 import json
@@ -14,6 +14,8 @@ import xml.etree.ElementTree as ET
 PACKAGE = "app.grandvisor"
 PROFILES = {"phone31": ("x86_64", False, "LAUNCHER"),
             "tv31-lowram": ("x86", True, "LEANBACK_LAUNCHER")}
+FORM_LINK = "Use a token instead"
+MAX_DOWN = 5
 
 
 def adb(*args, timeout=20):
@@ -31,15 +33,117 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def ready():
+def hierarchy():
     # Never persist UI contents or logcat with the public receipt.
     path = "/data/local/tmp/grandvisor-smoke.xml"
     adb("shell", "rm", "-f", path)
-    adb("shell", "uiautomator", "dump", path)
-    tree = ET.fromstring(adb("exec-out", "cat", path))
-    return any(node.get("package") == PACKAGE and node.get("enabled") == "true"
-               and "Sign in" in (node.get("text"), node.get("content-desc"))
-               for node in tree.iter("node"))
+    try:
+        adb("shell", "uiautomator", "dump", path)
+        return ET.fromstring(adb("exec-out", "cat", path))
+    finally:
+        adb("shell", "rm", "-f", path)
+
+
+def labelled(tree, text):
+    return [node for node in tree.iter("node") if node.get("package") == PACKAGE
+            and text in (node.get("text"), node.get("content-desc"))]
+
+
+def action(tree, text):
+    # Compose can put the accessible label on a child of the clickable button.
+    parents = {child: node for node in tree.iter() for child in node}
+    buttons = set()
+    for node in labelled(tree, text):
+        while node is not None and node.get("package") == PACKAGE and node.get("enabled") == "true":
+            if node.get("clickable") == "true":
+                buttons.add(node)
+                break
+            node = parents.get(node)
+    return next(iter(buttons)) if len(buttons) == 1 else None
+
+
+def form_visible(tree):
+    return (not labelled(tree, FORM_LINK) and action(tree, "Use token") is not None
+            and any(node.get("package") == PACKAGE and node.get("password") == "true"
+                    and node.get("enabled") == "true" for node in tree.iter("node")))
+
+
+def has_focus(tree, label):
+    target = action(tree, label)
+    return target is not None and [n for n in tree.iter("node") if n.get("focused") == "true"] == [target]
+
+
+def wait_ui(predicate, message, timeout=30):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            tree = hierarchy()
+            if predicate(tree):
+                return tree
+        except (ET.ParseError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            pass  # A transitioning window can prevent a complete hierarchy dump.
+        time.sleep(.5)
+    raise RuntimeError(message)
+
+
+def check_activity(pid):
+    activities = adb("shell", "dumpsys", "activity", "activities")
+    require(re.search(r"(?:mResumedActivity|topResumedActivity)[:=].*app\.grandvisor/"
+                      r"(?:app\.grandvisor)?\.MainActivity\b", activities)
+            and adb("shell", "pidof", PACKAGE) == pid, "MainActivity did not stay resumed")
+
+
+def open_form(report, pid):
+    tv = report["leanback"]
+    tree = wait_ui(lambda t: action(t, "Sign in") is not None and
+                   (tv or action(t, FORM_LINK) is not None), "Missing signed-out controls", 60)
+    report["stage"] = "signed-out-input"
+    if tv:
+        # Only move focus until the exact local action owns it. Never activate
+        # Sign in or Receive from phone, even if the initial focus changes.
+        for steps in range(MAX_DOWN + 1):
+            if has_focus(tree, FORM_LINK):
+                if steps:
+                    break
+                # Even a restored focus needs an observed navigation step.
+                check_activity(pid)
+                adb("shell", "input", "keyevent", "KEYCODE_DPAD_UP")
+                wait_ui(lambda t: has_focus(t, "Sign in") or has_focus(t, "Receive from phone"),
+                        "D-pad did not leave the local form link")
+            require(steps < MAX_DOWN, "D-pad did not focus the local form link")
+            check_activity(pid)
+            adb("shell", "input", "keyevent", "KEYCODE_DPAD_DOWN")
+            tree = wait_ui(lambda t: bool(labelled(t, FORM_LINK) or labelled(t, "Sign in")),
+                           "Lost signed-out controls")
+        check_activity(pid)
+        adb("shell", "input", "keyevent", "KEYCODE_DPAD_CENTER")
+        report.update(inputMethod="DPAD_CENTER", downPresses=steps, linkFocused=True)
+    else:
+        target = action(tree, FORM_LINK)
+        bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", target.get("bounds", ""))
+        require(bounds, "Missing form link bounds")
+        left, top, right, bottom = map(int, bounds.groups())
+        require(left < right and top < bottom, "Empty form link bounds")
+        check_activity(pid)
+        adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
+        report.update(inputMethod="TAP")
+    report["stage"] = "signed-out-form"
+    wait_ui(form_visible, "Local password form did not open")
+    time.sleep(2)
+    check_activity(pid)
+    report.update(formObserved=True, resumedPid=int(pid))
+
+
+def check_input(row):
+    require(row.get("formObserved") is True and type(row.get("pid")) is int and row["pid"] > 0
+            and type(row.get("resumedPid")) is int and row["resumedPid"] == row["pid"],
+            "Missing form or process continuity")
+    if row["leanback"]:
+        require(row.get("inputMethod") == "DPAD_CENTER" and row.get("linkFocused") is True
+                and type(row.get("downPresses")) is int and 1 <= row["downPresses"] <= MAX_DOWN,
+                "Missing D-pad evidence")
+    else:
+        require(row.get("inputMethod") == "TAP", "Missing phone tap")
 
 
 def check_device(report):
@@ -68,12 +172,14 @@ def review_pair(paths):
                 "Incomplete launch")
         check_device(row)
         check_install(row)
+        check_input(row)
     identity = {}
     for key in ("commit", "run", "attempt", "artifactId", "expectedSha256", "versionName", "versionCode"):
         require(rows[0][key] and rows[0][key] == rows[1][key], "Different or missing " + key)
         identity[key] = rows[0][key]
-    return dict(identity, scope="SIGNED_OUT_EMULATOR_LAUNCH_ONLY",
-                devices={row["device"]: row["category"] for row in rows})
+    return dict(identity, scope="SIGNED_OUT_EMULATOR_FORM_ONLY",
+                devices={row["device"]: row["category"] for row in rows},
+                inputs={row["device"]: row["inputMethod"] for row in rows})
 
 
 def smoke(report, temp):
@@ -123,21 +229,8 @@ def smoke(report, temp):
     pid = adb("shell", "pidof", PACKAGE)
     require(pid.isdecimal(), "Missing application process")
     report.update(stage="signed-out-ui", pid=int(pid))
-    deadline = time.monotonic() + 60
-    while time.monotonic() < deadline:
-        try:
-            if ready():
-                break
-        except (ET.ParseError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            pass  # A transitioning window can prevent a complete hierarchy dump.
-        time.sleep(1)
-    else:
-        raise RuntimeError("Sign-in screen did not become ready")
-    time.sleep(2)
-    activities = adb("shell", "dumpsys", "activity", "activities")
-    require(re.search(r"(?:mResumedActivity|topResumedActivity)[:=].*app\.grandvisor/"
-                      r"(?:app\.grandvisor)?\.MainActivity\b", activities)
-            and adb("shell", "pidof", PACKAGE) == pid, "MainActivity did not stay resumed")
+    open_form(report, pid)
+    check_input(report)
     report.update(stage="complete", result="SIGNED_OUT_LAUNCH_OBSERVED")
 
 

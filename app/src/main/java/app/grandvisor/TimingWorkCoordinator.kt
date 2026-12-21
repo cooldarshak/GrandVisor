@@ -93,21 +93,29 @@ internal class TimingWorkCoordinator {
                             } catch (error: Exception) {
                                 if (!owns(owner)) return@launch
                                 val http = error as? TimingArchiveHttpException
+                                val topic = (error as? TimingArchiveEmptyException)?.topic
+                                    ?: (error as? TimingArchiveFormatException)?.topic
+                                val panel = when (topic) {
+                                    TimingArchiveTopic.POSITIONS -> "track positions"
+                                    TimingArchiveTopic.TOWER -> "timing tower data"
+                                    null -> null
+                                }
                                 val issue = archiveIssue(error, requireNotNull(reference),
                                     publicationRetries = publicationRetries)
                                 if (issue == ArchiveIssue.TRANSIENT &&
-                                    (http?.status == 404 || error is TimingSessionMappingException)) publicationRetries++
+                                    (http?.status == 404 || error is TimingSessionMappingException ||
+                                        error is TimingArchiveEmptyException)) publicationRetries++
                                 val status = when (issue) {
                                     ArchiveIssue.ACCESS -> "F1 declined access to the timing archive (HTTP ${http?.status})."
-                                    ArchiveIssue.ABSENT -> "F1 has no archived timing for this request."
+                                    ArchiveIssue.ABSENT -> "F1 has no archived ${panel ?: "timing"} for this request."
                                     ArchiveIssue.MAPPING -> "Couldn’t match this replay to a timing session."
-                                    ArchiveIssue.PARSE -> "Couldn’t read the archived timing data."
+                                    ArchiveIssue.PARSE -> "Couldn’t read the archived ${panel ?: "timing data"}."
                                     ArchiveIssue.REFUSED -> "F1 refused the timing request (HTTP ${http?.status})."
                                     ArchiveIssue.TRANSIENT -> "Archive timing unavailable. Retrying…"
                                     ArchiveIssue.OTHER -> "Couldn’t load archived timing."
                                 }
                                 report(status, "ARCHIVE ERROR: type=${error.javaClass.simpleName} " +
-                                    "topic=${http?.topic} status=${http?.status} issue=$issue")
+                                    "topic=${http?.topic ?: topic} status=${http?.status} issue=$issue")
                                 if (issue != ArchiveIssue.TRANSIENT) {
                                     // Keep this owner and its already published panels. No
                                     // further HTTP until corrected metadata or credentials
@@ -233,6 +241,7 @@ internal class TimingWorkCoordinator {
                     410 -> ArchiveIssue.ABSENT
                     else -> if (transientHttp(error.status)) ArchiveIssue.TRANSIENT else ArchiveIssue.REFUSED
                 }
+                is TimingArchiveEmptyException -> if (publishing) ArchiveIssue.TRANSIENT else ArchiveIssue.ABSENT
                 is TimingSessionMappingException -> if (!error.ambiguous && (error.awaitingClock && discovering || publishing))
                     ArchiveIssue.TRANSIENT else ArchiveIssue.MAPPING
                 is org.json.JSONException, is TimingArchiveFormatException, is java.util.zip.DataFormatException ->
