@@ -35,6 +35,10 @@ Resource runs record per-attempt AVC app-thread CPU for compressed extraction, R
 
 The route report now reconciles the AVC codec generation with the Android player inventory. Preparing, overlap, handoff and retiring report as transitions. The active route requires one running AVC generation and no additional video decoder at a sample. A matching pair of endpoints establishes sampled generation continuity only. The signed candidate workflow checks that the phone and TV smoke receipts came from the same APK, revision and workflow attempt.
 
+The AVC renderer uses the same EGL display lifetime as the other local renderers. Recheck the surface and replay epoch after each swap before reporting a frame. The compressed input reader reuses one buffer view per group, and Rust reuses the NAL list after removing redundant leading headers.
+
+A default quality change passes through the current playback owner once, then applies to all inheriting feeds together. Explicit per-feed settings keep their own quality. An AVC audio-only alternate cannot display the original programme's captions. With captions enabled, selecting it uses the existing exact-source fallback when text ownership cannot be preserved in the attached player.
+
 Keep protected-scene GL ingress attached to a live handler until terminal destruction finishes, and fence late callbacks by scene ownership. Edge-map labels and marker positions share the same ribbon projection. Android archive ownership summaries require a same-lane queued request before crediting a native grant and flag partial captures.
 
 AVC reuses bounded client vertex arrays across layout changes and keeps temporary row projections only through the synchronous draw. Decoded mappings are pooled by size. Recycling requires the exact frame that borrowed the mapping so a late return cannot re-enqueue a buffer already reused by a newer frame.

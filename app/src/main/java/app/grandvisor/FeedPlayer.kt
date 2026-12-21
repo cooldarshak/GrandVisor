@@ -124,6 +124,26 @@ internal fun queryVideoDecoderBudget(target: TvDecoderPool): Int {
     }
 }
 
+/** Only the original programme contributes text to the AVC merge.
+ * A pending override and the observed selection must agree before that
+ * programme's cues or language choices are made visible. */
+@OptIn(UnstableApi::class)
+internal object AvcCommentaryText {
+    fun selected(target: TrackSelectionOverride, tracks: androidx.media3.common.Tracks): Boolean {
+        val group = tracks.groups.singleOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+            ?: return false
+        return group.mediaTrackGroup == target.mediaTrackGroup &&
+            (0 until group.length).all { group.isTrackSelected(it) == (it in target.trackIndices) }
+    }
+
+    fun ownsText(primary: TrackSelectionOverride, requested: TrackSelectionOverride?,
+                 tracks: androidx.media3.common.Tracks) = requested == primary && selected(primary, tracks)
+
+    fun canSelect(captions: Boolean, primary: TrackSelectionOverride, target: TrackSelectionOverride,
+                  tracks: androidx.media3.common.Tracks, sameCamera: Boolean): Boolean =
+        !captions || target == primary || (sameCamera && selected(target, tracks))
+}
+
 internal fun isTclG09(): Boolean =
     A3DeviceQualification.requiresG09Workaround(android.os.Build.MANUFACTURER,
         android.os.Build.DEVICE, android.os.Build.VERSION.SDK_INT)
@@ -473,7 +493,9 @@ class FeedPlayer(
         } }
     }
     private var archiveCaptionSelected by mutableStateOf(false)
-    internal val captionOutputReady: Boolean get() = archiveVodSession == null || archiveCaptionSelected
+    private var avcProgrammeText by mutableStateOf(true)
+    internal val captionOutputReady: Boolean get() =
+        if (archiveVodSession == null) avcProgrammeText else archiveCaptionSelected
     private lateinit var directSources: () -> androidx.media3.exoplayer.source.MediaSource.Factory
     private var avcStandbyOrigin: MediaOriginRecovery.Factory? = null
 
@@ -663,14 +685,15 @@ class FeedPlayer(
     private var captionsSelected = subtitles
     private var selectedCaptionLanguage = CaptionPolicy.normalizeLanguage(captionLanguage)
     private var remoteTextWasDisabled = !subtitles
-    var availableCaptionTracks by mutableStateOf<List<CaptionTrackOption>>(emptyList())
-        private set
+    private var sourceCaptionTracks by mutableStateOf<List<CaptionTrackOption>>(emptyList())
+    val availableCaptionTracks: List<CaptionTrackOption>
+        get() = if (avcProgrammeText) sourceCaptionTracks else emptyList()
 
     /** Apply player CC changes immediately, without tearing down any codec or DRM session. */
     fun setCaptions(enabled: Boolean, language: String) {
         if (isDescriptorOnly) { captionsSelected = enabled; selectedCaptionLanguage = CaptionPolicy.normalizeLanguage(language); remoteTextWasDisabled = !enabled; return }
         val normalized = CaptionPolicy.normalizeLanguage(language)
-        val disabled = !enabled || remotePlaybackSuspended
+        val disabled = !enabled || remotePlaybackSuspended || !avcProgrammeText
         if (captionsSelected == enabled && selectedCaptionLanguage == normalized &&
             (archiveVodSession != null || (C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes) == disabled)) return
         captionsSelected = enabled
@@ -719,7 +742,7 @@ class FeedPlayer(
             videoOn = false // The visibility budget must explicitly re-enable the actual video track.
             if (archiveVodSession != null) applyArchiveCaptionTrack(player.currentTracks)
             else player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, remoteTextWasDisabled).build()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, remoteTextWasDisabled || !avcProgrammeText).build()
         }
         // AppState restores visibility/audio under the existing single/multiple decoder budget.
     }
@@ -897,7 +920,10 @@ class FeedPlayer(
         val children: Map<Int, Int>,
         val primary: TrackSelectionOverride,
         val priorOverrides: List<TrackSelectionOverride>,
-    )
+    ) {
+        // Multiple cameras can share the same audio URI and child.
+        var alternateCamera: Int? = null
+    }
     private lateinit var avcAudioSources: (PreparedArchivePlaylistStore) -> HlsMediaSource.Factory
     private var avcLease: AvcLease? = null
     internal fun observeArchiveAvc(enabled: Boolean) { outputCadence.observeArchiveAvc = enabled }
@@ -1038,28 +1064,50 @@ class FeedPlayer(
         return TrackSelectionOverride(group.mediaTrackGroup, index)
     }
 
+    // Discovery remains independent of CC toggles. An audio-only child
+    // can stay attached while the original programme owns the text.
     internal fun supportedAvcCommentaryCameras(owner: Any): Set<Int> =
         avcProgrammeLease(owner)?.commentary?.children?.keys?.filterTo(mutableSetOf()) {
-            canSelectAttachedAvcCommentary(owner, it)
+            attachedAvcTrack(owner, it) != null
         }.orEmpty()
 
+    private fun selectableAvcTrack(owner: Any, camera: Int?): TrackSelectionOverride? {
+        val target = attachedAvcTrack(owner, camera) ?: return null
+        val attached = avcProgrammeLease(owner)?.commentary ?: return null
+        // A different audio-only child needs the exact source handoff when
+        // CC is on. Preserve a rollback to an already selected alternate.
+        return target.takeIf {
+            AvcCommentaryText.canSelect(captionsSelected, attached.primary, it, player.currentTracks,
+                sameCamera = camera == attached.alternateCamera)
+        }
+    }
+
     internal fun canSelectAttachedAvcCommentary(owner: Any, camera: Int?): Boolean =
-        attachedAvcTrack(owner, camera) != null
+        selectableAvcTrack(owner, camera) != null
 
     internal fun isAttachedAvcCommentarySelected(owner: Any, camera: Int?): Boolean {
         val target = attachedAvcTrack(owner, camera) ?: return false
-        val selected = player.currentTracks.groups.singleOrNull {
-            it.type == C.TRACK_TYPE_AUDIO && it.isSelected
-        } ?: return false
-        return selected.mediaTrackGroup == target.mediaTrackGroup &&
-            (0 until selected.length).all { selected.isTrackSelected(it) == (it in target.trackIndices) }
+        return AvcCommentaryText.selected(target, player.currentTracks)
+    }
+
+    private fun updateAvcTextOwner(tracks: androidx.media3.common.Tracks) {
+        val primary = avcLease?.commentary?.primary
+        val available = primary == null || AvcCommentaryText.ownsText(primary,
+            player.trackSelectionParameters.overrides[primary.mediaTrackGroup], tracks)
+        if (available == avcProgrammeText) return
+        avcProgrammeText = available
+        if (!remotePlaybackSuspended) setCaptions(captionsSelected, selectedCaptionLanguage)
     }
 
     internal fun selectAttachedAvcCommentary(owner: Any, camera: Int?): Boolean {
-        val target = attachedAvcTrack(owner, camera) ?: return false
+        val target = selectableAvcTrack(owner, camera) ?: return false
         val parameters = player.trackSelectionParameters
         if (parameters.overrides[target.mediaTrackGroup] != target)
             player.trackSelectionParameters = parameters.buildUpon().setOverrideForType(target).build()
+        if (camera != null) avcProgrammeLease(owner)?.commentary?.alternateCamera = camera
+        // Invalidate immediately, including a CC toggle between dispatch
+        // and the asynchronous Media3 track-selection callback.
+        updateAvcTextOwner(player.currentTracks)
         return true
     }
 
@@ -1077,6 +1125,7 @@ class FeedPlayer(
         player.playWhenReady = play && !remotePlaybackSuspended
         prepareOrdinarySource()
         lease.commentary = null
+        updateAvcTextOwner(player.currentTracks)
         return true
     }
 
@@ -1556,6 +1605,7 @@ class FeedPlayer(
             "TCL_STABLE_RENDITION preferred=${videoQuality.name} cap=${qualityWidth(videoQuality)}x${qualityHeight(videoQuality)}")
         player.addListener(object : Player.Listener {
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                if (avcLease?.commentary != null) updateAvcTextOwner(tracks)
                 archiveSelectedAudioUri?.let { applyArchiveAudioTrack(it, tracks) }
                 // Never replace the original feed ladder with composed atlas dimensions,
                 // or erase it just because its source player is parked.
@@ -1597,7 +1647,7 @@ class FeedPlayer(
                         }
                     }
                 }
-                availableCaptionTracks = CaptionPolicy.tracks(offered)
+                sourceCaptionTracks = CaptionPolicy.tracks(offered)
                 playbackEvent("caption-tracks", "count=${availableCaptionTracks.size} languages=${availableCaptionTracks.joinToString { it.language }}")
             }
 
@@ -2756,7 +2806,7 @@ class FeedPlayer(
             archiveCaptionChildren = emptyMap()
             archiveProgrammeLabel = programme
             archiveCaptionSelected = false
-            availableCaptionTracks = emptyList()
+            sourceCaptionTracks = emptyList()
             archiveSelectedAudioUri = audioUri
             session.updateThermalStatus(VideoThermalBudget.archiveStatus(archivePower?.currentThermalStatus ?: -1))
             outputCadence.composedSingle = true
@@ -2882,7 +2932,7 @@ class FeedPlayer(
             (0 until group.length).filter { group.isTrackSupported(it) }.map { group to it }
         }
         val formats = candidates.map { (group, index) -> group.getTrackFormat(index) }
-        availableCaptionTracks = CaptionPolicy.tracks(formats.map { it.language to it.label })
+        sourceCaptionTracks = CaptionPolicy.tracks(formats.map { it.language to it.label })
         val preferred = if (captionsSelected && !remotePlaybackSuspended) CaptionPolicy.preferredIndex(
             selectedCaptionLanguage, captionCommentaryLanguage, formats.map { it.language },
             formats.map { it.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0 },

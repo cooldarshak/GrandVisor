@@ -58,6 +58,31 @@ fn parameter(data: &[u8]) -> Option<&[u8]> {
     (units.len() == 1).then(|| units[0])
 }
 
+fn picture_units<'a>(
+    sample: &'a [u8],
+    first: bool,
+    sps: &[u8],
+    pps: &[u8],
+) -> Option<Vec<&'a [u8]>> {
+    // Count every unit against the scanner limit before discarding the
+    // redundant prefix. Keep all later units for the writer to validate.
+    let mut units = annex_units(sample)?;
+    let mut prefix = 0;
+    for &unit in &units {
+        match unit[0] & 31 {
+            7 if first && unit == sps => (),
+            8 if first && unit == pps => (),
+            9 => (),
+            _ => break,
+        }
+        prefix += 1;
+    }
+    if prefix != 0 {
+        units.drain(..prefix);
+    }
+    Some(units)
+}
+
 // GVAS: one clear, independently seekable group per lane. All times have
 // already been projected onto the same replay timeline by the source.
 fn extracted<'a>(mut data: &'a [u8], race: u64) -> Option<(u64, Vec<Camera<'a>>)> {
@@ -90,15 +115,7 @@ fn extracted<'a>(mut data: &'a [u8], race: u64) -> Option<(u64, Vec<Camera<'a>>)
             } else {
                 step = step.min(delta);
             }
-            let mut nals = Vec::new();
-            for unit in annex_units(nal(&mut data)?)? {
-                match unit[0] & 31 {
-                    7 if i == 0 && unit == sps && nals.is_empty() => (),
-                    8 if i == 0 && unit == pps && nals.is_empty() => (),
-                    9 if nals.is_empty() => (),
-                    _ => nals.push(unit),
-                }
-            }
+            let nals = picture_units(nal(&mut data)?, i == 0, sps, pps)?;
             pictures.push(Picture { pts_us, nals });
         }
         if period
@@ -227,6 +244,36 @@ fn serialize(base_us: u64, period: u64, cameras: &[Camera<'_>], budget: u64) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_redundant_prefix_is_removed_after_bounded_scanning() {
+        let aud = &[9, 0xf0][..];
+        let sps = &[0x67, 77][..];
+        let pps = &[0x68, 0xea][..];
+        let sei = &[6, 0x80][..];
+        let idr = &[0x65, 0xb8][..];
+        let mut sample = Vec::new();
+        for unit in [aud, sps, pps, aud, sei, aud, sps, pps, idr] {
+            sample.extend_from_slice(&[0, 0, 1]);
+            sample.extend_from_slice(unit);
+        }
+        let tail = [sei, aud, sps, pps, idr];
+        assert_eq!(picture_units(&sample, true, sps, pps).unwrap(), tail);
+        let retained = [sps, pps, aud, sei, aud, sps, pps, idr];
+        assert_eq!(picture_units(&sample, false, sps, pps).unwrap(), retained);
+        assert_eq!(
+            picture_units(&sample, true, &[0x67, 78], pps).unwrap(),
+            retained
+        );
+
+        let prefix = [0, 0, 1, 9, 0xf0];
+        let mut many = prefix.repeat(63);
+        many.extend_from_slice(&[0, 0, 1, 0x65, 0xb8]);
+        assert_eq!(picture_units(&many, true, sps, pps).unwrap(), [idr]);
+        many.extend_from_slice(&prefix);
+        assert!(picture_units(&many, true, sps, pps).is_none());
+    }
+
     #[test]
     fn compressed_group_limit_includes_framing_at_each_lane_count() {
         for (lanes, mib) in [(2, 8), (3, 8), (4, 8), (5, 10), (6, 12), (7, 14), (8, 16)] {

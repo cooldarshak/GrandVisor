@@ -47,6 +47,23 @@ import app.grandvisor.tiled.ArchiveBufferPolicy
 
 private fun Channel.key() = channelId ?: -1
 
+/** The preference survives a route change. Only the current playback owner
+ * may apply a single default change to the batch of inheriting feeds. */
+internal fun <T> PlaybackControlRouter.chooseDefaultQuality(
+    settings: Settings, value: VideoQuality, feeds: List<T>, mixedQualityPinned: Boolean,
+    label: (T) -> String, applyBatch: (List<T>) -> Unit,
+) {
+    val previous = settings.videoQuality.ordinal
+    settings.updateVideoQuality(value)
+    if (mixedQualityPinned || feeds.isEmpty()) return
+    val inherited = feeds.filterNot { settings.hasQualityOverride(label(it)) }
+    if (inherited.isEmpty()) return
+    dispatch(1, previous, value.ordinal, flags = 0,
+        fallback = { PlaybackControlEffectPolicy.quality(previous, value.ordinal, failed = false) }) {
+        applyBatch(inherited)
+    }
+}
+
 internal class AvcPickerStored(val playbackEpoch: Long, val height: Int, val positionUs: Long,
                                val network: DefaultNetworkEpochReducer.Snapshot, val bytes: Int?,
                                val previouslyResident: Boolean,
@@ -15313,9 +15330,12 @@ class AppState(
     // Only installed while the automatic 1080 + 540 switch is executing.
     // Never alter the viewer's per-feed preferences or the ordinary Auto policy.
     internal var planA26MixedMain: Channel? = null
+    private fun activeMixedQualityMain(): Channel? =
+        planA26MixedMain?.takeIf { PlanRBenchmarkRequest.running && tiles.size <= 2 }
+
     private fun qualityFor(tile: Tile): VideoQuality {
-        val main = planA26MixedMain
-        if (PlanRBenchmarkRequest.running && main != null && tiles.size <= 2)
+        val main = activeMixedQualityMain()
+        if (main != null)
             return if (tile.channel == main) VideoQuality.P1080 else VideoQuality.P540
         return settings.videoQualityForFeed(tile.feed.sourceStream.profileLabel)
     }
@@ -15528,22 +15548,24 @@ class AppState(
     }
 
     fun chooseVideoQuality(value: VideoQuality) {
-        val before = tiles.associate { it.id to qualityFor(it) }
-        settings.updateVideoQuality(value)
-        val changed = tiles.filter { before[it.id] != qualityFor(it) }
+        controls.chooseDefaultQuality(settings, value, tiles, activeMixedQualityMain() != null,
+            { it.feed.sourceStream.profileLabel }, ::applyDefaultQuality)
+        qualitySheetOpen = false
+        showChrome()
+    }
+
+    private fun applyDefaultQuality(changed: List<Tile>) {
         changed.forEach {
             it.feed.setVideoQuality(qualityFor(it))
             requestDirectCastQuality(it)
         }
-        val contentId = changed.firstOrNull()?.contentId
-        if (contentId != null && avcDeclined.isNotEmpty() && tiles.size in 2..MAX_AVC_FEEDS && matchesOrdinaryAvcArchive())
+        val contentId = changed.first().contentId
+        if (avcDeclined.isNotEmpty() && tiles.size in 2..MAX_AVC_FEEDS && matchesOrdinaryAvcArchive())
             prepareAvcProgramme()
-        else if (contentId != null && !restartAvcForQuality(changed) &&
+        else if (!restartAvcForQuality(changed) &&
             !requestComposedCastQuality() && !directAvcRoute() && playbackDecoderPreference == DecoderMode.SINGLE &&
             tiles.size > 1 && tiles.all { it.contentId == contentId } && !castPlaybackHandedOff)
             scheduleQualityRestart(contentId)
-        qualitySheetOpen = false
-        showChrome()
     }
 
     private fun restartAvcForQuality(changed: List<Tile>): Boolean {
