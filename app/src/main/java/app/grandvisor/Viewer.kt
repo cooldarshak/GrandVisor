@@ -641,7 +641,12 @@ fun ViewerScreen(app: AppState) {
                         Text("Use this phone to control playback and arrange the TV video windows.", style = Type.subhead)
                     }
                 }
-            } else PlaybackVideoCanvas(app, width, height, window, viewerBounds, viewerOutput = output)
+            } else {
+                PlaybackVideoCanvas(app, width, height, window, viewerBounds, viewerOutput = output)
+                app.avcArchiveSelection()?.let { cameras ->
+                    ArchiveAvcLayer(app, cameras, width, height)
+                }
+            }
 
         }
 

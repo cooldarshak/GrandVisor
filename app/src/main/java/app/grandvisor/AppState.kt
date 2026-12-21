@@ -579,6 +579,23 @@ class AppState(
         } && ArchiveCompositionSourcePolicy.matchesOrdinaryAvcOffer(tiles.map { it.feed.sourceStream }, route.inspected)
     } == true
 
+    internal val avcHandoff = AvcHandoffEvidence()
+    internal fun avcArchiveSelection(): List<AvcCamera>? {
+        if (ordinaryAvcArchive == null || tiles.size !in 2..MAX_FEEDS ||
+            !matchesOrdinaryAvcArchive() || protectedCompositionHost != null ||
+            inPip || browsing || mutedAll || !tiles.first().audible ||
+            tiles.drop(1).any { it.audible } || archiveCompositionStarting ||
+            playbackSpeed != 1f || PlanRBenchmarkRequest.running) return null
+        return tiles.map { tile ->
+            if (!tile.hasLayoutSlot || tile.coolingOff || tile.heldForDecoder || tile.heldForSpeed ||
+                tile.protectedCompositionHidden) return null
+            AvcCamera(tile, tile.feed, tile.channel.channelId ?: return null, qualityFor(tile))
+        }
+    }
+
+    internal fun avcArchiveReader() = app.grandvisor.tiled.CmafHttpReader(
+        MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent)))
+
     internal val playbackDecoderPreference: DecoderMode
         get() = if (tiles.size in 1..MAX_FEEDS && matchesOrdinaryAvcArchive()) DecoderMode.MULTIPLE else settings.decoderMode
     private var archiveCompositionStarting by mutableStateOf(false)
@@ -14959,6 +14976,7 @@ class AppState(
         val format=owner?.playerOrNull?.videoFormat
         val route=when{
             castPlaybackHandedOff||castingActive->if(localChosen)"PITWALL_CAST" else "GOOGLE_CAST"
+            avcHandoff.phase != null -> "AVC_${avcHandoff.phase}"
             singleDecoderSceneActive->"CLEAR_FINITE"
             protectedRollingSceneActive->if(isLive)"PROTECTED_LIVE" else "PROTECTED_REPLAY"
             else->if(isLive)"DIRECT_LIVE" else "DIRECT_REPLAY"
@@ -14970,7 +14988,7 @@ class AppState(
         val fields = JSONObject().put("route",route).put("positionMs",castFramePositionMs)
         if (includeCacheEvidence) fields
             .put("mediaOwnerFence",planA31OwnerFence().json())
-            .put("archiveCompatibility",if(matchesOrdinaryAvcArchive())
+            .put("archiveCompatibility",avcHandoff.phase?.name ?: if(matchesOrdinaryAvcArchive())
                 "INDEPENDENT_AVC_TRACKS_MULTIPLE_DECODERS" else JSONObject.NULL)
             .put("routeOwners",planA31RouteOwners())
             .put("localPlaybackOwners",localPlaybackOwnerSamples())

@@ -2,6 +2,23 @@
 
 **Release decision — hold.** Build 40 met 13 of 20 internal edit deadlines. Only two of nine additions or replacements met the target. The four-to-eight transition took 9.569 seconds. Internal submission can precede display. No historical run qualifies changed code.
 
+### Conditional AVC archive handoff
+
+Ordinary local archive playback can now attempt a Rust sequence handoff. The previous Imola capture predates this path. Its codec headers alone cannot establish eligibility.
+
+1. Start ordinary Media3 playback. With Single selected, two to four local cameras, primary audio and 1× speed, look for matching sync intervals and finite, aligned clear HLS playlists. Require compatible fragmented MP4, progressive Main AVC at a supported cadence, limited-range BT.709 SDR, a stable network and adequate adaptive hardware. Decline unsafe or unknown inputs.
+2. Budget from measured dimensions, cadence, group size, advertised bitrates, actual output size and available memory. Keep at most one additional segment window. Check every lane against its own admitted dimensions. Use the Rust sample sequence and one Android AVC codec to reconstruct independent cameras. Synchronize rows to the programme player and draw through EGL.
+3. Keep ordinary playback during warmup. Require successive moving texture updates close to the audio clock before turning off the old video tracks. Stop secondary players and keep their objects available for rollback. Count a single active route only after observing the previous decoders retired. Overlap during preparation costs resources.
+4. Retire on loss of ownership, playback discontinuity or failure. A new surface cannot inherit a previous claim. Changes to quality or selection can return through ordinary playback and requalify. Seamless in-place changes on a service replay remain unverified.
+
+Review `AVC_OWNER` events in the timing report. Separate OVERLAP, HANDOFF, SINGLE_ACTIVE, DECLINED, ROLLBACK and RETIRED. Submitted rows and late drops measure renderer behavior. Neither proves screen presentation. The automated camera workload bypasses this ordinary archive route. Check real streams separately for admission, audio continuity, moving windows, camera changes, seeks, quality changes, retained memory and shutdown. No release claim follows from synthetic media.
+
+### AVC plane copy measurement
+
+The Android player owns MediaCodec, image lifetime, clock and GL calls. Rust validates and packs encoded camera groups and copies cropped decoder planes into bounded reusable direct I420 buffers. GL consumes those same buffers. Decoder-to-buffer copying and GPU uploads remain. HEVC draws from an external decoder texture instead.
+
+Run `python3 scripts/a4_avc_plane.py` with JDK 17+, Rust and the cached JNI dependency. It checks pixel equality and alternates a Java staging reference and the production JNI plane copy over 50 warmup and 200 measured sets. The four synthetic frames are 1080p, 540p and two 720p with padded rows and interleaved chroma. One host run measured median 2,798 µs and p95 4,433 µs with staging, median 565 µs and p95 1,157 µs with the direct path. Results vary with host load. This isolates a copy operation and excludes decoder throughput, rendering, synchronization and switching. Count no device deadline from these results.
+
 ### Where the four-to-eight edit spent time
 
 The recorded edit took 3,906 ms from handler entry to arming and another 5,664 ms to moving-frame submission, rounded separately. Within preparation, prerequisite reads occupied 2,233 ms and video reads occupied 1,098 ms. Their recorded intervals did not overlap. Count the union of intervals within each category so parallel requests do not inflate these numbers. The trace shows metadata concurrency dropping from two to one with 15,236 ms buffered and three competing reads. It does not report the device capacity at that instant.
@@ -29,11 +46,11 @@ Run `python3 scripts/a401_switch_timing.py report.json` to inspect the pairs. Re
 - Use measured recent reads, actual missing lanes and available workers. Cold defaults cover missing observations. Try an earlier queued boundary only when programme reserve and independent cut checks permit it.
 - Derive the adaptive allocation from advertised capabilities and stream rates. Preserve Media3's allocation on missing evidence. Keep the API 31 TV compatibility guard, atlas memory ceilings, 64 MiB cache ceiling, protocol fields and benchmark thresholds.
 - Run `python3 scripts/a4_literal_audit.py > /tmp/grandvisor-audit.json` for a file inventory and candidate line numbers. This static scan includes fixtures inside native files. It cannot determine the intent of every constant.
-- The clear AVC sequence experiment validates progressive Main-profile picture dimensions against the SPS and checks generated groups with a single decoder and mixed resolutions. It does not establish single-decoder playback of a real archived session. Ordinary AVC compatibility playback remains separate until source validation, memory-bounded presentation, synchronization and device verification are complete.
+- The clear AVC sequence experiment validates progressive Main-profile picture dimensions against the SPS and checks generated groups with a single decoder and mixed resolutions. It does not establish single-decoder playback of a real archived session. Ordinary playback now attempts the conditional handoff described above.
 
 ### What still has fixed values
 
-The repository inventory covered 1,988 files including 96 binary assets. Reviewing the 22 remaining ten-digit candidates in the runtime trees found time conversions, an animation duration, HEVC level limits and deterministic test generators. No candidate in that group was a replay identifier. The scan is heuristic and does not prove that no hardcoding remains.
+The repository inventory covered 1,998 files including 96 binary assets. Reviewing the 22 remaining ten-digit candidates in the runtime trees found time conversions, an animation duration, HEVC level limits and deterministic test generators. No candidate in that group was a replay identifier. The scan is heuristic and does not prove that no hardcoding remains.
 
 | Category | Current decision |
 | --- | --- |
@@ -878,7 +895,7 @@ Treat as part of the first playback milestone. Latest evidence has 564 zero-wait
 Goal is one Media3 player and one active video decoder even for Imola 2021. Reproduce content 1000003917, International 1025, Hamilton 1006 and the two recorded four-feed combinations. Preserve the guarded authorized fallback after ACN_1005 / ACN_1006. Check that the returned channel is exactly the requested one.
 
 * Inventory authorized common HEVC renditions first. Check dimensions, codec initialization, protection, independent frame cadence, clocks and adaptive device limits. Reuse the single-decoder path when eligible.
-* AppState currently chooses ARCHIVE_AVC_COMPATIBILITY for qualifying AVC-only offers. Investigate provider-composed output or a standards-compliant AVC composition feasibility test on clear fixtures. Require independent decode, pixel, timestamp, quality, power and hardware compatibility proof. Arbitrary independent AVC streams cannot simply be concatenated into one decodable picture.
+* AppState initially chooses ARCHIVE_AVC_COMPATIBILITY for qualifying AVC-only offers. Investigate provider-composed output or a standards-compliant AVC composition feasibility test on clear fixtures. Require independent decode, pixel, timestamp, quality, power and hardware compatibility proof. Arbitrary independent AVC streams cannot simply be concatenated into one decodable picture.
 * Measure actual simultaneous players and decoder instances through start, add, remove, seek and teardown, including hidden or software decoding. Test sustained two- and four-feed motion, synchronization, commentary, subtitles and quality. If no safe single-decoder path exists, retain working compatibility, disclose the exact reason and leave this goal open. No DRM bypass, silent feature loss or unmeasured transcoding.
 
 ### Legacy AVC evidence after 24f3199
@@ -935,7 +952,7 @@ to avoid accumulated drift. The Android tests now queue the native writer's
 presentation timestamps along with the corresponding small generated packets.
 These checks still require execution on the phone and TV emulators.
 
-**Imola 1000003917 remains on compatibility playback.** The recorded selection
+**Imola 1000003917 used compatibility playback in this capture.** The recorded selection
 used 1080p, 540p and two 720p channels at 50 fps. All used two reference
 pictures, one reordered picture, POC type 0 and seven-bit frame numbers.
 Those headers cannot establish slice structure, GOP alignment, prediction
@@ -947,9 +964,7 @@ dimensions, retaining the original samples. Android extraction and a bounded
 I420 queue pair outputs by camera and race timestamp. The generated 50 fps
 test includes the four reported dimensions and seven-bit picture order counters.
 This checks sample handling with generated content. It does not demonstrate
-sustained hardware throughput. A clock and rendering path now exists for
-admitted inputs in the test harness. The production HLS route still does
-not supply the aligned samples or transfer surface and audio ownership. Do not send alternating
+sustained hardware throughput. The conditional HLS route now supplies aligned samples to the same clock and rendering path. Do not send alternating
 single-camera frames to the HEVC atlas renderer. Require a common authorized
 format, full sample validation, hardware throughput and synchronized per-camera
 presentation before switching routes.
@@ -997,9 +1012,7 @@ clears the backing responses even when the consumer abandons the sequence.
 Both host HLS fixtures contained 25 pictures. The first presentation timestamp
 was 80 ms after decode time. Every relative presentation timestamp and decoded
 picture matched the corresponding source. This verifies the generated media.
-It does not validate a service response or a phone's decoder. The production
-reader still needs an owner that supplies authorized playlist snapshots and
-an audio-only programme across camera selection, seeking and teardown.
+It does not validate a service response or a phone's decoder. ArchiveAvcLayer owns the playlist snapshots and programme for one selection and playback epoch.
 Do not infer single-decoder operation from an aligned playlist receipt.
 
 ### Checking for a common AVC resolution

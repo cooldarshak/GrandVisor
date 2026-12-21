@@ -31,6 +31,20 @@ import org.junit.runner.RunWith
  * images and ordering only. Surface presentation and real-time speed are separate. */
 @RunWith(AndroidJUnit4::class)
 class AvcTemporalDecoderAndroidTest {
+    @Test fun directPlaneCropStrideAndOwnership() {
+        val input = java.nio.ByteBuffer.allocateDirect(24)
+        val output = java.nio.ByteBuffer.allocateDirect(6)
+        repeat(input.capacity()) { input.put(it, it.toByte()) }
+        input.position(2)
+        input.limit(23)
+        assertTrue(NativeAvcSequence.copyPlane(input.slice(), output, 1, 1, 2, 2, 8, 2, 1))
+        assertEquals(listOf(0,12,14,20,22,0), (0 until 6).map { output.get(it).toInt() })
+        assertFalse(NativeAvcSequence.copyPlane(input, input, 0, 0, 2, 2, 8, 1, 0))
+        assertFalse(NativeAvcSequence.copyPlane(input, output, 0, 0, 2, 2, 8, 1, 3))
+        assertFalse(NativeAvcSequence.copyPlane(input, output, 0, 0, 2, 2, 8, 1, -1))
+        assertEquals(listOf(0,12,14,20,22,0), (0 until 6).map { output.get(it).toInt() })
+    }
+
     @Test fun twoCameras() = decode(2)
     @Test fun threeReorderedCameras() = decode(3,true)
     @Test fun fourCameras() = decode(4)
@@ -84,7 +98,7 @@ class AvcTemporalDecoderAndroidTest {
                     assertEquals(rows++ * 1_000_000L / rate, time)
                     assertEquals(listOf(0, 1), frames.map { it.stamp.camera })
                     for (frame in frames) {
-                        val hash = MessageDigest.getInstance("SHA-256").digest(frame.i420)
+                        val hash = MessageDigest.getInstance("SHA-256").apply { update(frame.i420.duplicate()) }.digest()
                             .joinToString("") { "%02x".format(it) }
                         assertEquals(requireNotNull(expected.remove(frame.stamp)), hash)
                     }

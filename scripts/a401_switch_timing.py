@@ -279,7 +279,7 @@ def runtime_evidence(path):
                         "CAMERA_WINDOW ", "CAMERA_FEEDBACK ", "sending message to a Handler on a dead thread",
                         "CAMERA_STORE_DECLINED ", "CAMERA_SOURCE_STORE ", "VIEWER_FIRST_COMMIT ", "MAIN_THREAD_STALL ",
                         "SINGLE_DECODER_SCENE ", "PitwallFrames: role=player ", "CAMERA_GOP_INDEX ",
-                        "CAMERA_SOURCE_CUT_REJECT ", "SCENE_CODEC_RELEASE ", "event=avcTrackInventory ", "phase=REBUFFER ")):
+                        "CAMERA_SOURCE_CUT_REJECT ", "SCENE_CODEC_RELEASE ", "event=avcTrackInventory ", "AVC_OWNER ", "phase=REBUFFER ")):
                         part[line] += 1
             events |= part
     counts = Counter()
@@ -513,6 +513,16 @@ def runtime_evidence(path):
         elif "CAMERA_METADATA_RESIZE " in line:
             if "from" in fields and "to" in fields:
                 counts["metadataResize_" + fields["from"] + "_to_" + fields["to"]] += 1
+        elif "GrandVisorSingleDecoder: AVC_OWNER " in line:
+            state = fields.get("state", "UNKNOWN")
+            counts["avcOwner_" + state] += 1
+            if state == "RETIRED":
+                for field in ("submitted", "late"):
+                    value = fields.get(field, "")
+                    if value.isdecimal() and len(value) <= 19:
+                        counts["avcRows_" + field] += int(value)
+            elif state in ("ROLLBACK", "RESTORE_FAILED", "DECLINED"):
+                counts["avcFailure_" + fields.get("reason", "UNKNOWN")] += 1
         elif "PitwallPlayback: event=avcTrackInventory " in line:
             # Count observations, not sessions. Never use dimensions or keyframe
             # alignment alone as evidence of single-decoder presentation.

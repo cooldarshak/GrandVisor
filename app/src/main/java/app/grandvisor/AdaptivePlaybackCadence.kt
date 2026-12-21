@@ -46,6 +46,7 @@ internal class AdaptivePlaybackCadenceObserver(
         context.applicationContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
     private val power =
         context.applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager
+    @Volatile var observeArchiveAvc = false
     val avcWindow = AvcSampleWindow()
     data class AdaptiveLimits(val codec: String, val width: Int, val height: Int, val inputBytes: Int)
     @Volatile var archiveLimits: AdaptiveLimits? = null

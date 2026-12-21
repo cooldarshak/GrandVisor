@@ -1,0 +1,294 @@
+package app.grandvisor
+
+import android.content.Context
+import android.graphics.SurfaceTexture
+import android.view.Surface
+import android.view.TextureView
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
+import androidx.media3.common.MimeTypes
+import androidx.media3.exoplayer.hls.HlsManifest
+import app.grandvisor.scene.VideoScene
+import app.grandvisor.scene.VideoWindow
+import app.grandvisor.tiled.AvcArchiveWindow
+import app.grandvisor.tiled.AvcHlsSegments
+import app.grandvisor.tiled.AvcProgrammeClock
+import app.grandvisor.tiled.AvcSceneSink
+import app.grandvisor.tiled.NativeStitchingDeviceBudget
+import kotlinx.coroutines.*
+import java.util.concurrent.atomic.AtomicLong
+
+internal data class AvcCamera(val tile: Tile, val feed: FeedPlayer, val channel: Int, val quality: VideoQuality)
+
+@Composable
+internal fun ArchiveAvcLayer(app: AppState, cameras: List<AvcCamera>, width: Float, height: Float) {
+    if (width <= 0 || height <= 0) return
+    val scope = rememberCoroutineScope()
+    val epoch = app.hudClockEpoch
+    key(cameras, epoch) {
+        AndroidView(
+            factory = { context -> AvcOutputView(context, app, cameras, scope, epoch) },
+            modifier = Modifier.fillMaxSize(),
+            onRelease = { it.detach() },
+            update = { view ->
+                view.layoutModel = VideoScene(width, height, cameras.size, 1, cameras.size,
+                    cameras.mapIndexed { index, camera ->
+                        val t = camera.tile
+                        VideoWindow(t.id, index, t.x, t.y, t.w, t.h, t.z)
+                    })
+            }
+        )
+    }
+}
+
+// Created exclusively by the Compose factory with a live session. XML inflation is unsupported.
+@android.annotation.SuppressLint("ViewConstructor")
+private class AvcOutputView(context: Context, private val app: AppState,
+                            private val cameras: List<AvcCamera>, private val scope: CoroutineScope,
+                            private val epoch: Long) : TextureView(context), TextureView.SurfaceTextureListener {
+    @Volatile var layoutModel: VideoScene? = null
+    private var session: Attempt? = null
+    private var released = false
+
+    init {
+        isOpaque = false
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        alpha = 1f / 255f
+        surfaceTextureListener = this
+    }
+
+    override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+        if (released) return
+        alpha = 1f / 255f
+        val next = Attempt(texture)
+        session = next
+        next.start()
+    }
+
+    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = Unit
+    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
+        session?.takeIf { it.texture === texture }?.observed()
+    }
+    override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+        val prior = session?.takeIf { it.texture === texture } ?: return true
+        session = null
+        prior.stop()
+        // TextureView transfers ownership. Never release while EGL can still swap.
+        prior.job.invokeOnCompletion { texture.release() }
+        return false
+    }
+
+    fun detach() {
+        released = true
+        session?.stop()
+    }
+
+    private inner class Attempt(val texture: SurfaceTexture) {
+        private val programme = cameras.first().feed
+        private val sources = cameras.map { it.feed.sourceStream }
+        private val output = Surface(texture)
+        private val last = AtomicLong(-1L)
+        private val late = AtomicLong()
+        private val submitted = AtomicLong()
+        private val token = Any()
+        private var claimed = false
+        private var observedAt = -1L
+        private var installed = false
+        private var clock: AvcProgrammeClock? = null
+        private var cadence = 0L
+        lateinit var job: Job
+
+        fun current() = !released && session === this && epoch == app.hudClockEpoch &&
+            app.avcArchiveSelection() == cameras && cameras.indices.all {
+                cameras[it].feed.sourceStream === sources[it] && !cameras[it].feed.hasLoadedDrmKeys
+            }
+
+        fun start() {
+            job = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val available = withTimeoutOrNull(5000) {
+                        while (app.avcHandoff.phase != null) delay(50)
+                        true
+                    } == true
+                    claimed = available && current() && app.avcHandoff.begin(token)
+                    if (claimed) runPlayback()
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (e: Exception) {
+                    report("DECLINED", e.javaClass.simpleName)
+                } catch (e: LinkageError) {
+                    report("DECLINED", e.javaClass.simpleName)
+                } finally {
+                    try { restore() } finally {
+                        if (claimed) {
+                            report("RETIRED")
+                            app.avcHandoff.finish(token)
+                        }
+                    }
+                }
+            }
+            job.invokeOnCompletion { output.release() }
+            job.start()
+        }
+
+        fun stop() {
+            job.cancel()
+            restore()
+        }
+
+        fun observed() {
+            if (!job.isActive || installed || !current()) return
+            val time = last.get()
+            if (time < 0 || time <= observedAt) return
+            val position = programme.player.currentPosition * 1000
+            val moving = observedAt >= 0 && time - observedAt <= 2 * cadence
+            observedAt = time
+            if (!moving || position - time !in 0..(2 * cadence) || !programme.player.isPlaying) return
+            if (cameras.any { !it.feed.canTransferAvc }) return stop()
+            if (!app.avcHandoff.move(token, AvcHandoffEvidence.Phase.HANDOFF)) return stop()
+            installed = true
+            try {
+                cameras.forEachIndexed { i, camera -> camera.feed.takeAvcVideo(this, i == 0) }
+                alpha = 1f
+                report("HANDOFF")
+            } catch (e: Exception) {
+                report("ROLLBACK", e.javaClass.simpleName)
+                stop()
+            }
+        }
+
+        private fun restore() {
+            if (claimed) app.avcHandoff.move(token, AvcHandoffEvidence.Phase.RETIRING)
+            clock?.close()
+            clock = null
+            if (session === this || session == null) alpha = if (released) 0f else 1f / 255f
+            if (!installed) return
+            installed = false
+            val position = programme.playerOrNull?.takeUnless { it.isReleased }?.currentPosition ?: app.positionMs
+            cameras.forEach { camera ->
+                try {
+                    camera.feed.returnAvcVideo(this, position, app.playing)
+                } catch (e: Exception) {
+                    report("RESTORE_FAILED", e.javaClass.simpleName)
+                }
+            }
+        }
+
+        private fun report(state: String, reason: String = "NONE") {
+            android.util.Log.i("GrandVisorSingleDecoder",
+                "AVC_OWNER state=$state feeds=${cameras.size} reason=$reason submitted=${submitted.get()} late=${late.get()}")
+        }
+
+        private suspend fun runPlayback() {
+            cameras.forEach { it.feed.observeArchiveAvc(true) }
+            val spans = try {
+                withTimeoutOrNull(15_000L) {
+                    var result: List<AvcSampleWindow.Span>? = null
+                    while (result == null && current()) {
+                        val all = cameras.map { it.feed.avcSyncWindows }
+                        val common = all.first().asReversed().firstOrNull { sample ->
+                            all.all { lane -> lane.any { it.start == sample.start && it.end == sample.end } }
+                        }
+                        if (common != null && cameras.all { it.feed.canTransferAvc && it.feed.player.isPlaying })
+                            result = all.map { lane -> lane.first { it.start == common.start && it.end == common.end } }
+                        else delay(250)
+                    }
+                    result
+                }
+            } finally {
+                cameras.forEach { it.feed.observeArchiveAvc(false) }
+            } ?: return report("DECLINED", "NO_COMMON_SYNC")
+            val player = programme.player
+            if (player.audioFormat == null || player.isCurrentMediaItemLive) return report("DECLINED", "NO_REPLAY_AUDIO")
+            val choices = cameras.map { camera ->
+                val manifest = camera.feed.player.currentManifest as? HlsManifest ?: return report("DECLINED", "NO_HLS_PLAYLIST")
+                AvcHlsSegments.Choice(camera.channel, manifest.mediaPlaylist)
+            }
+            val formats = cameras.mapIndexed { i, camera ->
+                val format = camera.feed.player.videoFormat ?: return report("DECLINED", "NO_FORMAT")
+                if (format.sampleMimeType != MimeTypes.VIDEO_H264 || format.drmInitData != null ||
+                    format.cryptoType != C.CRYPTO_TYPE_NONE || format.width != spans[i].width ||
+                    format.height != spans[i].height || format.height > camera.quality.maxHeight ||
+                    format.width > camera.quality.maxWidth) return report("DECLINED", "INCOMPATIBLE_FORMAT")
+                format
+            }
+            val start = player.currentPosition * 1000
+            val window = AvcArchiveWindow.locate(choices.map { it.playlist }, start)
+            if (window.status != AvcArchiveWindow.Status.ALIGNED) return report("DECLINED", window.status.name)
+            val cost = AvcPlaybackAdmission.cost(spans, window.endUs - window.startUs,
+                formats.map { maxOf(it.peakBitrate, it.averageBitrate) }, width, height) ?: return report("DECLINED", "BUDGET")
+            cadence = requireNotNull(spans.first().cadenceUs)
+            val codec = withContext(Dispatchers.Default) {
+                val memory = NativeStitchingDeviceBudget.sample(context)
+                if (memory != null && AvcPlaybackAdmission.fits(cost, memory)) AvcPlaybackAdmission.hardware(cost)
+                else null
+            } ?: return report("DECLINED", "CAPACITY")
+            if (!current() || cameras.indices.any { cameras[it].feed.player.videoFormat != formats[it] }) return report("DECLINED", "STALE_SELECTION")
+            val audio = AvcProgrammeClock(player)
+            clock = audio
+            val reader = app.avcArchiveReader()
+            val end = choices.first().playlist.durationUs
+            val ids = cameras.map { it.channel }
+            val network = DefaultNetworkEpoch.snapshot()
+            if (!network.known) return report("DECLINED", "NO_NETWORK_OWNER")
+            check(app.avcHandoff.move(token, AvcHandoffEvidence.Phase.OVERLAP))
+            // A zero-alpha TextureView can be skipped by HWUI, preventing the
+            // first latch notification. Use one 8-bit color step while warming.
+            alpha = 1f / 255f
+            report("OVERLAP")
+            coroutineScope {
+                val watch = launch {
+                    var confirmed = false
+                    var baseline = player.currentPosition
+                    try {
+                        while (isActive) {
+                            delay(100)
+                            check(current() && audio.valid)
+                            if (!player.isPlaying) continue
+                            val now = player.currentPosition
+                            val time = last.get()
+                            if (!installed) {
+                                check(now - baseline < 5000)
+                                continue
+                            }
+                            check(time >= 0 && now - time / 1000 <= 250)
+                            if (cameras.indices.all { cameras[it].feed.avcVideoRetired(this@Attempt, it == 0) }) {
+                                if (!confirmed) {
+                                    check(app.avcHandoff.move(token, AvcHandoffEvidence.Phase.SINGLE_ACTIVE))
+                                    report("SINGLE_ACTIVE")
+                                }
+                                confirmed = true
+                                baseline = now
+                            } else check(!confirmed && now - baseline < 5000)
+                        }
+                    } catch (failure: IllegalStateException) {
+                        // Release the UI immediately even if a segment read has not returned.
+                        restore()
+                        throw failure
+                    }
+                }
+                try {
+                    withContext(Dispatchers.IO) {
+                        val worker = currentCoroutineContext()
+                        val active = { worker.isActive && audio.valid && output.isValid &&
+                            DefaultNetworkEpoch.snapshot() == network }
+                        AvcHlsSegments(reader, cost.input, ahead = true, active = active).use { media ->
+                            val groups = media.groups(start, end) { choices }
+                            AvcSceneSink.play(groups, ids, output, { requireNotNull(layoutModel) },
+                                audio, cost.width, cost.height, cost.pictures, active, { late.incrementAndGet() }, codec,
+                                formats.map { it.width to it.height }) {
+                                submitted.incrementAndGet()
+                                last.set(it)
+                            }
+                        }
+                    }
+                } finally { watch.cancel() }
+            }
+        }
+    }
+}

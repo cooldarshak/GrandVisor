@@ -37,7 +37,7 @@ internal object AvcSequenceDecoder {
      * The sink gets complete views after the last codec slot has been returned. */
     fun play(groups: Sequence<List<AvcArchiveSamples.Lane>>, maxWidth: Int, maxHeight: Int,
              budget: Long, active: () -> Boolean,
-             clock: AvcProgrammeClock? = null, late: (Long) -> Unit = {}, present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
+             clock: AvcProgrammeClock? = null, decoderName: String? = null, late: (Long) -> Unit = {}, present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
         val queue = AvcFrameQueue(budget)
         var period = 0L
         decode(groups.map { AvcArchiveSamples.read(it, active) }, maxWidth, maxHeight, budget, active,
@@ -52,7 +52,7 @@ internal object AvcSequenceDecoder {
                     if (clock == null || clock.awaitFrame(time, period, active)) present(time, frames)
                     else late(time)
                 }
-            }) { stamp, image ->
+            }, decoderName) { stamp, image ->
             queue.receive(stamp) { AvcFrameQueue.copyImage(image, it) }
         }
         check(queue.empty)
@@ -63,7 +63,7 @@ internal object AvcSequenceDecoder {
     fun decode(groups: Sequence<Pair<Long, ByteArray>>, maxWidth: Int, maxHeight: Int,
                budget: Long, active: () -> Boolean,
                register: (List<Output>) -> Unit = {}, afterRelease: () -> Unit = {},
-               consume: (Output, Image) -> Unit) {
+               decoderName: String? = null, consume: (Output, Image) -> Unit) {
         check(Looper.myLooper() != Looper.getMainLooper())
         require(maxWidth in 1..1920 && maxHeight in 1..1080 && budget > 0)
         var nextToken = 0L
@@ -90,7 +90,8 @@ internal object AvcSequenceDecoder {
             setInteger(MediaFormat.KEY_MAX_HEIGHT, maxHeight)
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
         }
-        val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val codec = decoderName?.let { MediaCodec.createByCodecName(it) }
+            ?: MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         try {
             codec.configure(format, null, null, 0)
             codec.start()

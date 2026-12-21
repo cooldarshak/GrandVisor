@@ -13,10 +13,10 @@ class AvcFrameQueueTest {
         val c = frame(1, 1, 2)
         val d = frame(1, 2)
         q.register(listOf(a, c, b, d))
-        listOf(c, d, b).forEach { f -> q.receive(f) { it.fill(f.camera.toByte()) } }
+        listOf(c, d, b).forEach { f -> q.receive(f) { it.put(0, f.camera.toByte()) } }
         q.drain({ true }) { _, _ -> fail() }
         assertThrows(IllegalArgumentException::class.java) { q.receive(d) {} }
-        q.receive(a) { it.fill(1) }
+        q.receive(a) { it.put(0, 1.toByte()) }
         val times = mutableListOf<Long>()
         q.drain({ true }) { time, row ->
             times.add(time)
@@ -26,6 +26,27 @@ class AvcFrameQueueTest {
         assertEquals(listOf(0L, 1L), times)
         assertTrue(q.empty)
         assertThrows(IllegalArgumentException::class.java) { q.register(listOf(a, b)) }
+    }
+
+    @Test fun directPlaneStorageIsReusedWithoutLeakingThePreviousViewport() {
+        val queue = AvcFrameQueue(24)
+        val owners = java.util.IdentityHashMap<java.nio.ByteBuffer, Boolean>()
+        repeat(10) { tick ->
+            val pair = listOf(frame(tick.toLong(), 1), frame(tick.toLong(), 2))
+            queue.register(pair)
+            pair.forEach { stamp ->
+                queue.receive(stamp) { buffer ->
+                    assertTrue(buffer.isDirect)
+                    assertEquals(0, buffer.position())
+                    assertEquals(12, buffer.remaining())
+                    owners[buffer] = true
+                }
+            }
+            queue.drain({ true }) { _, row ->
+                row.forEach { it.i420.limit(6).position(3) }
+            }
+        }
+        assertEquals(2, owners.size)
     }
 
     @Test fun ownershipAndBudgetFenceCameraPresentation() {

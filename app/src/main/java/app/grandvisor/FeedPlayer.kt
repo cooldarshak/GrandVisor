@@ -857,6 +857,48 @@ class FeedPlayer(
     }
 
     internal val avcSyncWindows get() = outputCadence.avcWindow.recent
+    private var avcOwner: Any? = null
+    internal fun observeArchiveAvc(enabled: Boolean) { outputCadence.observeArchiveAvc = enabled }
+
+    internal val canTransferAvc get() = !memoryOwnerRetired && !remotePlaybackSuspended &&
+        !deferredClearOrdinarySource && !parkedForArchive && !videoSuppressedByProtectedComposition &&
+        !hasLoadedDrmKeys && sourceStream.licenseUrl == null && playerOrNull?.isReleased == false &&
+        videoOn && avcOwner == null
+
+    /** Preserve the original timeline and user overrides. Stop the secondary
+     * loaders after handoff, leaving just the programme player running. */
+    internal fun takeAvcVideo(owner: Any, programme: Boolean) {
+        check(canTransferAvc)
+        avcOwner = owner
+        setProtectedCompositionVideoRole(false, viewW, viewH)
+        if (!programme) {
+            parkedForArchive = true
+            player.stop()
+        }
+    }
+
+    internal fun returnAvcVideo(owner: Any, positionMs: Long, play: Boolean) {
+        if (avcOwner !== owner) return
+        avcOwner = null
+        if (memoryOwnerRetired || playerOrNull?.isReleased != false) return
+        val restart = parkedForArchive
+        parkedForArchive = false
+        setProtectedCompositionVideoRole(true, viewW, viewH)
+        if (restart && player.mediaItemCount > 0 && player.playbackState == Player.STATE_IDLE) {
+            player.seekTo(positionMs.coerceAtLeast(0))
+            player.playWhenReady = play && !remotePlaybackSuspended
+            player.prepare()
+        }
+    }
+    internal fun avcVideoRetired(owner: Any, programme: Boolean): Boolean =
+        avcOwner === owner && !memoryOwnerRetired && !remotePlaybackSuspended &&
+            !showingVideo && activeVideoDecoderCount == 0 &&
+            player.videoDecoderCounters?.let {
+                it.ensureUpdated()
+                it.decoderReleaseCount >= it.decoderInitCount
+            } != false &&
+            (if (programme) player.audioFormat != null && player.isPlaying
+             else parkedForArchive && activeAudioDecoders == 0 && player.playbackState == Player.STATE_IDLE)
 
     internal fun logPlaybackSample() {
         val player=playerOrNull

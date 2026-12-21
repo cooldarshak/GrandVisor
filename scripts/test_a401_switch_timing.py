@@ -10,6 +10,22 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_avc_overlap_does_not_count_as_steady_playback(self):
+        prefix = "12-21 10:24:48.630 1 1 I GrandVisorSingleDecoder: AVC_OWNER state="
+        entries = [prefix+"OVERLAP submitted=0 late=0", prefix+"HANDOFF submitted=4 late=2",
+                   prefix+"ROLLBACK reason=IllegalStateException submitted=4 late=2",
+                   prefix+"RETIRED submitted=6 late=3"]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"report.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                for name in ("one.log.txt", "two.log.txt"):
+                    archive.writestr(name, "\n".join(entries))
+            counts, _ = runtime_evidence(path)
+        self.assertEqual(0, counts["avcOwner_SINGLE_ACTIVE"])
+        self.assertEqual(1, counts["avcFailure_IllegalStateException"])
+        self.assertEqual(6, counts["avcRows_submitted"])
+        self.assertEqual(3, counts["avcRows_late"])
+
     def test_inventory_separates_geometry_from_measured_windows(self):
         prefix = "12-21 10:24:48.630 1 1 I PitwallPlayback: event=avcTrackInventory result=GEOMETRY_ONLY"
         entries = [prefix, prefix+" sync=TIMESTAMPS_ONLY durationUs=500000 framesPerLane=25 groupYuvBytes=160000 avcHls=ALIGNED",

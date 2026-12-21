@@ -40,9 +40,11 @@ internal object AvcSceneSink {
 
     fun play(groups: Sequence<List<AvcArchiveSamples.Lane>>, cameras: List<Int>, surface: Surface,
              scene: () -> VideoScene, clock: AvcProgrammeClock, maxWidth: Int, maxHeight: Int,
-             budget: Long, active: () -> Boolean, late: (Long) -> Unit, submitted: (Long) -> Unit) {
+             budget: Long, active: () -> Boolean, late: (Long) -> Unit, decoderName: String? = null,
+             maximumSizes: List<Pair<Int, Int>>? = null, submitted: (Long) -> Unit) {
         require(cameras.size in 2..8 && cameras.distinct().size == cameras.size)
         require(maxWidth in 2..1920 && maxHeight in 2..1080)
+        require(maximumSizes == null || maximumSizes.size == cameras.size)
         val ids = cameras.toList()
         val display = GlUtil.getDefaultEglDisplay()
         try {
@@ -53,17 +55,21 @@ internal object AvcSceneSink {
                     GlUtil.focusEglSurface(display, context, window, 1, 1)
                     val program = GlProgram(VERTEX, FRAGMENT)
                     try {
-                        val renderer = Renderer(program, maxWidth * maxHeight, ids.size)
+                        val renderer = Renderer(program, ids.size)
                         val checked = groups.onEach { lanes ->
                             require(lanes.map { it.camera } == ids)
-                            for (lane in lanes) {
+                            for ((index, lane) in lanes.withIndex()) {
                                 val format = lane.source.getTrackFormat(lane.track)
+                                maximumSizes?.get(index)?.let { (width, height) ->
+                                    require(format.getInteger(MediaFormat.KEY_WIDTH) in 2..width &&
+                                        format.getInteger(MediaFormat.KEY_HEIGHT) in 2..height)
+                                }
                                 require(format.getInteger(MediaFormat.KEY_COLOR_RANGE, -1) == MediaFormat.COLOR_RANGE_LIMITED &&
                                     format.getInteger(MediaFormat.KEY_COLOR_STANDARD, -1) == MediaFormat.COLOR_STANDARD_BT709 &&
                                     format.getInteger(MediaFormat.KEY_COLOR_TRANSFER, -1) == MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
                             }
                         }
-                        AvcSequenceDecoder.play(checked, maxWidth, maxHeight, budget, active, clock, late) { time, row ->
+                        AvcSequenceDecoder.play(checked, maxWidth, maxHeight, budget, active, clock, decoderName, late) { time, row ->
                             check(row.size == ids.size && ids.indices.all { row[it].stamp.camera == ids[it] })
                             check(surface.isValid && active())
                             renderer.draw(scene(), row)
@@ -76,8 +82,7 @@ internal object AvcSceneSink {
         } finally { GlUtil.terminate(display) }
     }
 
-    private class Renderer(program: GlProgram, pixels: Int, cameras: Int) {
-        private val scratch = ByteBuffer.allocateDirect(pixels)
+    private class Renderer(program: GlProgram, cameras: Int) {
         private val textures = IntArray(3 * cameras)
         private val position = program.getAttributeArrayLocationAndEnable("position")
         private var model: VideoScene? = null
@@ -119,22 +124,24 @@ internal object AvcSceneSink {
                     val w = frame.stamp.width shr minOf(i, 1)
                     val h = frame.stamp.height shr minOf(i, 1)
                     val size = (w.toLong() shl 32) or h.toLong()
-                    scratch.clear()
-                    scratch.put(frame.i420, offset, w*h)
-                    scratch.flip()
+                    // The queue owns this direct buffer through the synchronous draw.
+                    val pixels = frame.i420
+                    pixels.limit(offset + w * h)
+                    pixels.position(offset)
                     offset += w*h
                     glActiveTexture(GL_TEXTURE0 + i)
                     if (sizes[plane] != size) {
                         GlUtil.bindTexture(GL_TEXTURE_2D, textures[plane], GL_LINEAR)
                         glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, w, h, 0,
-                            GL_LUMINANCE, GL_UNSIGNED_BYTE, scratch)
+                            GL_LUMINANCE, GL_UNSIGNED_BYTE, pixels)
                         sizes[plane] = size
                     } else {
                         glBindTexture(GL_TEXTURE_2D, textures[plane])
                         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h,
-                            GL_LUMINANCE, GL_UNSIGNED_BYTE, scratch)
+                            GL_LUMINANCE, GL_UNSIGNED_BYTE, pixels)
                     }
                 }
+                frame.i420.clear()
                 glVertexAttribPointer(position, 2, GL_FLOAT, false, 0, vertices)
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
             }

@@ -22,6 +22,8 @@ mod bmff;
 pub mod clear_atlas;
 pub mod avc_interleave;
 pub mod avc_sequence;
+#[cfg(any(target_os = "android", test))]
+mod avc_plane;
 pub mod avc_wire;
 pub mod cbcs_metadata;
 pub mod protected_header;

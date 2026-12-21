@@ -14,6 +14,7 @@ import app.grandvisor.cast.readJoinedAudio
 internal class AvcHlsSegments(
     private val reader: CmafHttpReader,
     private val byteBudget: Long,
+    private val ahead: Boolean = false,
     private val active: () -> Boolean
 ) : AutoCloseable {
     class Choice(val camera: Int, val playlist: HlsMediaPlaylist)
@@ -25,9 +26,21 @@ internal class AvcHlsSegments(
     private val maps = mutableMapOf<Int, Init>()
     private val media = mutableListOf<CmafHttpReader.Response>()
     private val sources = mutableListOf<MediaExtractor>()
+    private class Ticket(val start: Long, val choices: List<Choice>) {
+        override fun equals(other: Any?) = other is Ticket && other.start == start &&
+            choices.size == other.choices.size && choices.indices.all {
+                choices[it].camera == other.choices[it].camera &&
+                    choices[it].playlist === other.choices[it].playlist
+            }
+        override fun hashCode() = start.hashCode()
+    }
+    private val executor = if (ahead) java.util.concurrent.Executors.newSingleThreadExecutor() else null
+    private val next = executor?.let { pool ->
+        AvcNextSegment<Ticket, List<CmafHttpReader.Response>>(pool) { it.forEach(::wipe) }
+    }
     private var held = 0L
     private var used = false
-    private var closed = false
+    @Volatile private var closed = false
 
     private fun read(uri: Uri, segment: HlsMediaPlaylist.Segment, cap: Int): CmafHttpReader.Response {
         check(!closed && active())
@@ -40,13 +53,17 @@ internal class AvcHlsSegments(
         return body
     }
 
-    private fun retire(body: CmafHttpReader.Response) {
+    private fun wipe(body: CmafHttpReader.Response) {
         body.bytes.fill(0)
-        held -= body.bytes.size
         body.closeCharge()
     }
 
-    private fun open(camera: Int, lane: AvcArchiveWindow.Lane, startUs: Long, durationUs: Long): AvcArchiveSamples.Lane {
+    private fun retire(body: CmafHttpReader.Response) {
+        held -= body.bytes.size
+        wipe(body)
+    }
+
+    private fun open(camera: Int, lane: AvcArchiveWindow.Lane, startUs: Long, durationUs: Long, prepared: CmafHttpReader.Response?): AvcArchiveSamples.Lane {
         val segment = lane.segment
         val map = requireNotNull(segment.initializationSegment)
         val key = MapKey(lane.playlist, camera, UriUtil.resolveToUri(lane.playlist.baseUri, map.url),
@@ -67,9 +84,8 @@ internal class AvcHlsSegments(
                 throw e
             }
         }
-        val body = read(UriUtil.resolveToUri(lane.playlist.baseUri, segment.url), segment,
-            F1HlsFeedCapture.MAX_MEDIA_BYTES)
-        media.add(body)
+        val body = prepared ?: read(UriUtil.resolveToUri(lane.playlist.baseUri, segment.url), segment,
+            F1HlsFeedCapture.MAX_MEDIA_BYTES).also { media.add(it) }
         check(active())
         val report = CmafBoxInspector.inspect(body.bytes, init.report)
         val pts = firstPtsUs(report, init.report.tracks.single(), durationUs)
@@ -89,6 +105,33 @@ internal class AvcHlsSegments(
         val origin = source.sampleTime
         check(origin == pts || origin == 0L)
         return AvcArchiveSamples.Lane(camera, source, 0, Math.subtractExact(startUs, origin))
+    }
+
+    private fun prepareNext(selected: List<Choice>, start: Long) {
+        val pending = next ?: return
+        val forecast = AvcArchiveWindow.locate(selected.map { it.playlist }, start)
+        if (forecast.status != AvcArchiveWindow.Status.ALIGNED || forecast.startUs != start) return
+        val allowance = byteBudget - maps.values.sumOf { it.bytes.bytes.size.toLong() }
+        pending.schedule(Ticket(start, selected.toList())) {
+            val bodies = ArrayList<CmafHttpReader.Response>()
+            var remaining = allowance
+            try {
+                for (lane in forecast.lanes) {
+                    check(active() && !closed && remaining > 0)
+                    val segment = lane.segment
+                    val uri = UriUtil.resolveToUri(lane.playlist.baseUri, segment.url)
+                    require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null)
+                    val result = reader.read(uri, minOf(remaining, F1HlsFeedCapture.MAX_MEDIA_BYTES.toLong()).toInt(),
+                        segment.byteRangeOffset, segment.byteRangeLength, trackClearMemory = true)
+                    bodies.add(result)
+                    remaining -= result.bytes.size
+                }
+                bodies
+            } catch (e: Throwable) {
+                bodies.forEach(::wipe)
+                throw e
+            }
+        }
     }
 
     /** A new rendition may be selected at each shared segment boundary.
@@ -114,9 +157,16 @@ internal class AvcHlsSegments(
             ids = cameras
             origin = programme
             try {
-                val inputs = window.lanes.mapIndexed { i, lane ->
-                    open(cameras[i], lane, window.startUs, window.endUs - window.startUs)
+                val prepared = next?.take(Ticket(cursor, selected), active)
+                if (prepared != null) {
+                    media.addAll(prepared)
+                    held += prepared.sumOf { it.bytes.size.toLong() }
+                    check(held <= byteBudget)
                 }
+                val inputs = window.lanes.mapIndexed { i, lane ->
+                    open(cameras[i], lane, window.startUs, window.endUs - window.startUs, prepared?.get(i))
+                }
+                if (window.endUs < stopUs) prepareNext(selected, window.endUs)
                 do {
                     check(active() && !closed)
                     val before = inputs.first().source.sampleTime
@@ -150,6 +200,8 @@ internal class AvcHlsSegments(
     override fun close() {
         if (closed) return
         closed = true
+        next?.close()
+        executor?.shutdownNow()
         try { releaseSegment() } finally {
             maps.values.forEach { retire(it.bytes) }
             maps.clear()

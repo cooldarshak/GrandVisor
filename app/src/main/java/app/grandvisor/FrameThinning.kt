@@ -186,7 +186,7 @@ private class ThinningVideoRenderer(
     override fun onQueueInputBuffer(buffer: androidx.media3.decoder.DecoderInputBuffer) {
         super.onQueueInputBuffer(buffer)
         val format = codecInputFormat
-        if (format?.sampleMimeType == MimeTypes.VIDEO_H264 && DiagnosticLogs.recording &&
+        if (format?.sampleMimeType == MimeTypes.VIDEO_H264 && (DiagnosticLogs.recording || outputCadence.observeArchiveAvc) &&
             format.drmInitData == null && format.cryptoType == C.CRYPTO_TYPE_NONE &&
             !buffer.isEncrypted && !buffer.isEndOfStream &&
             outputStreamOffsetUs != C.TIME_UNSET) {

@@ -1,0 +1,35 @@
+package app.grandvisor
+
+import app.grandvisor.tiled.NativeStitchingDeviceBudget.Headroom
+import org.junit.Assert.*
+import org.junit.Test
+
+class AvcPlaybackAdmissionTest {
+    private fun span(w: Int, h: Int) = AvcSampleWindow.Span(0, 500000, 25, w, h, 20000, true)
+    private val mixed = listOf(span(1920,1080), span(1280,720), span(960,540), span(1280,720))
+    private val rates = listOf(8000000, 4000000, 2000000, 4000000)
+    @Test fun mixedSourcesChargeBothSegmentsAndRequireAggregateCapacity() {
+        val plan = requireNotNull(AvcPlaybackAdmission.cost(mixed, 2000000, rates, 1920, 1080))
+        val large = requireNotNull(AvcPlaybackAdmission.cost(mixed, 2000000, rates, 3840, 2160))
+        assertEquals(12L * (3840 * 2160 - 1920 * 1080), large.total - plan.total)
+        assertNull(AvcPlaybackAdmission.cost(mixed, 2000000, rates, 0, 0))
+        assertEquals(200, plan.fps)
+        assertEquals(172972800L, plan.pictures)
+        assertTrue(plan.heap > plan.pictures + 2 * plan.input)
+        val m = Headroom(false, false, plan.total * 2 + 1024, 1024, plan.heap * 2)
+        assertTrue(AvcPlaybackAdmission.fits(plan, m))
+        assertFalse(AvcPlaybackAdmission.fits(plan, m.copy(lowMemory=true)))
+        assertFalse(AvcPlaybackAdmission.fits(plan, m.copy(available=m.available-1)))
+        assertFalse(AvcPlaybackAdmission.fits(plan, m.copy(jvmHeadroom=m.jvmHeadroom-1)))
+        val low = requireNotNull(AvcPlaybackAdmission.cost(List(4) { mixed[2] }, 1000000, rates, 1920, 1080))
+        assertTrue(low.pictures < plan.pictures && low.input < plan.input)
+    }
+    @Test fun missingCadenceOrTimebaseNeverTriggersHandoff() {
+        val sample = mixed.first()
+        for (bad in listOf(sample.copy(cadenceUs=null), sample.copy(end=1), sample.copy(count=0),
+            sample.copy(start=100), sample.copy(width=0), sample.copy(height=1079))) {
+            assertNull(AvcPlaybackAdmission.cost(mixed.drop(1)+bad, 2000000, rates, 1920, 1080))
+        }
+        assertNull(AvcPlaybackAdmission.cost(mixed, 2000000, rates.drop(1)+(-1), 1920, 1080))
+    }
+}
