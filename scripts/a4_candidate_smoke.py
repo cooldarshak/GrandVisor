@@ -182,6 +182,20 @@ def review_pair(paths):
                 inputs={row["device"]: row["inputMethod"] for row in rows})
 
 
+def launch_activity(report):
+    # Launcher filters need not declare DEFAULT. Resolve with the device's
+    # launcher category, then start that verified component like the launcher.
+    activity = report["component"]
+    category = report["category"]
+    output = adb("shell", "am", "start", "-W", "-a", "android.intent.action.MAIN",
+                 "-c", "android.intent.category." + category, "-n", activity, timeout=60)
+    lines = [line.strip() for line in output.splitlines()]
+    require("Status: ok" in lines, "Launcher failed: " + " | ".join(lines)[:600])
+    pid = adb("shell", "pidof", PACKAGE)
+    require(pid.isdecimal(), "Missing application process")
+    return pid
+
+
 def smoke(report, temp):
     report["stage"] = "download"
     folder = temp / "signed-candidate"
@@ -224,10 +238,7 @@ def smoke(report, temp):
     check_install(report)
 
     report["stage"] = "launch"
-    launch = adb("shell", "am", "start", "-W", *intent, timeout=60)
-    require("Status: ok" in launch.splitlines(), "Launcher failed")
-    pid = adb("shell", "pidof", PACKAGE)
-    require(pid.isdecimal(), "Missing application process")
+    pid = launch_activity(report)
     report.update(stage="signed-out-ui", pid=int(pid))
     open_form(report, pid)
     check_input(report)

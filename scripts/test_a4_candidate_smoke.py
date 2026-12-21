@@ -66,6 +66,22 @@ class CandidateInput(unittest.TestCase):
                 activity.assert_called_with("42")
             return adb.call_args_list
 
+    def test_launch_starts_the_resolved_profile_component_explicitly(self):
+        for _, _, category in smoke.PROFILES.values():
+            report = dict(component=smoke.PACKAGE + "/.MainActivity", category=category)
+            with self.subTest(category=category), patch.object(smoke, "adb", side_effect=[
+                    "Starting: localized launcher intent\n  Status: ok  \nComplete", "42"]) as adb:
+                self.assertEqual("42", smoke.launch_activity(report))
+                self.assertEqual([
+                    call("shell", "am", "start", "-W", "-a", "android.intent.action.MAIN",
+                         "-c", "android.intent.category." + category, "-n", report["component"], timeout=60),
+                    call("shell", "pidof", smoke.PACKAGE),
+                ], adb.call_args_list)
+        with patch.object(smoke, "adb", return_value="Error: Activity not started") as adb:
+            with self.assertRaisesRegex(RuntimeError, "Activity not started"):
+                smoke.launch_activity(report)
+            self.assertEqual(1, adb.call_count)
+
     def test_phone_taps_once_at_local_link_center(self):
         self.assertEqual(self.exercise(False, [ET.ParseError(), screen(), screen(expanded=True)]),
                          [call("shell", "input", "tap", "40", "50")])
