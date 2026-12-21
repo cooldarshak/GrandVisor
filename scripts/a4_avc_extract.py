@@ -111,6 +111,47 @@ def exercise(tool, root, rate):
     print(f"{rate} fps: {len(expected)} MP4 pictures and timestamps matched after size change")
 
 
+def switching_playlists(root):
+    """Two independent camera masters. Each offers both sizes across three real intervals."""
+    for camera, pattern in enumerate(("testsrc2", "smptebars")):
+        master = ["#EXTM3U", "#EXT-X-VERSION:7"]
+        for w,h in ((320,180),(640,360)):
+            name = f"switch-{camera}-{h}"
+            playlist = root / f"{name}.m3u8"
+            init = root / f"{name}-init.mp4"
+            run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                 f"{pattern}=size={w}x{h}:rate=25", "-frames:v", "75", "-pix_fmt", "yuv420p",
+                 "-c:v", "libx264", "-profile:v", "main", "-threads", "1",
+                 "-x264-params", "keyint=25:scenecut=0:bframes=2:b-adapt=0:open-gop=0",
+                 "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                 "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0",
+                 "-color_range", "tv", "-hls_segment_type", "fmp4", "-hls_time", "1",
+                 "-hls_fmp4_init_filename", init.name, "-hls_playlist_type", "vod",
+                 "-f", "hls", str(playlist)], check=True)
+            text = playlist.read_text()
+            names = [line for line in text.splitlines() if line and not line.startswith("#")]
+            if len(names) != 3:
+                raise ValueError("Missing AVC segment")
+            playlist.write_text(text.replace("#EXTINF:", "#EXT-X-PROGRAM-DATE-TIME:2024-01-01T00:00:00Z\n#EXTINF:", 1))
+            header = init.read_bytes()
+            config = header.index(b"avcC") + 5
+            codec = header[config:config+3].hex()
+            peak = 0
+            for segment, filename in enumerate(names):
+                body = (root / filename).read_bytes()
+                peak = max(peak, len(body)*8)
+                result = run(["ffprobe","-v","error","-show_entries","packet=pts_time,flags",
+                              "-of","json","-"], input=header+body, capture_output=True, check=True)
+                packets = json.loads(result.stdout)["packets"]
+                times = sorted(round(float(p["pts_time"])*1000000) for p in packets)
+                if "K" not in packets[0]["flags"] or times != [segment*1000000+80000+i*40000 for i in range(25)]:
+                    raise ValueError("Unaligned or non-independent AVC fragment")
+            master.extend([f'#EXT-X-STREAM-INF:BANDWIDTH={peak},RESOLUTION={w}x{h},FRAME-RATE=25,CODECS="avc1.{codec}"',
+                           playlist.name])
+        (root / f"switch-{camera}.m3u8").write_text("\n".join(master)+"\n")
+    print("Verified 300 timestamped AVC samples across 12 switch fragments")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--android-assets", type=Path)
@@ -121,5 +162,6 @@ if __name__ == "__main__":
         tool = folder/"extract"
         run(["rustc", "--edition=2021", "-O", Path(__file__).with_name("a4_avc_sequence.rs"),
              "-o", tool], check=True)
+        switching_playlists(assets)
         for fps in (25, 50):
             exercise(tool, assets, fps)

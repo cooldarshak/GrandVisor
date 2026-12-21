@@ -9,9 +9,19 @@ Ordinary local archive playback can now attempt a Rust sequence handoff. The pre
 1. Start ordinary Media3 playback. With Single selected, two to four local cameras, primary audio and 1× speed, look for matching sync intervals and finite, aligned clear HLS playlists. Require compatible fragmented MP4, progressive Main AVC at a supported cadence, limited-range BT.709 SDR, a stable network and adequate adaptive hardware. Decline unsafe or unknown inputs.
 2. Budget from measured dimensions, cadence, group size, advertised bitrates, actual output size and available memory. Keep at most one additional segment window. Check every lane against its own admitted dimensions. Use the Rust sample sequence and one Android AVC codec to reconstruct independent cameras. Synchronize rows to the programme player and draw through EGL.
 3. Keep ordinary playback during warmup. Require successive moving texture updates close to the audio clock before turning off the old video tracks. Stop secondary players and keep their objects available for rollback. Count a single active route only after observing the previous decoders retired. Overlap during preparation costs resources.
-4. Retire on loss of ownership, playback discontinuity or failure. A new surface cannot inherit a previous claim. Changes to quality or selection can return through ordinary playback and requalify. Seamless in-place changes on a service replay remain unverified.
+4. Retire on loss of ownership, playback discontinuity or failure. A new surface cannot inherit a previous claim. Camera changes can return through ordinary playback. A compatible quality change uses the next uncommitted segment in the same decoder. Unsupported changes restore ordinary playback.
 
 Review `AVC_OWNER` events in the timing report. Separate OVERLAP, HANDOFF, SINGLE_ACTIVE, DECLINED, ROLLBACK and RETIRED. Submitted rows and late drops measure renderer behavior. Neither proves screen presentation. The automated camera workload bypasses this ordinary archive route. Check real streams separately for admission, audio continuity, moving windows, camera changes, seeks, quality changes, retained memory and shutdown. No release claim follows from synthetic media.
+
+### Mid-replay AVC quality changes
+
+A camera owns a stable surface across quality changes. Each lane reads its own authorized master. The initial active media playlist fixes the programme timeline. A switch requires an offered Main-profile AVC variant, the same video and audio groups and pathway, compatible cadence, supported dimensions and capacity, an aligned finite clear playlist and verified sample geometry. The first accepted device budget sets the operating range, from the largest supported ladder down to the original streams. A phone unable to reserve for an upgrade may still accept the starting selection.
+
+Selection takes a snapshot when reading the next window. A previously committed interval may finish first. Reusing the same camera and quality reuses the playlist within this owner. Every replacement rechecks media timing and format. `AVC_WINDOW` records the selected heights. `AVC_SWAP` records changes to submitted image sizes after EGL accepts a swap. These are separate from compositor confirmation. The report does not count preparation as output.
+
+* `scripts/a4_avc_sequence.py` verifies pixel hashes for two equal 720p lanes changing to 1080p, four mixed lanes and eight small synthetic lanes. Seven hundred pictures matched.
+* `scripts/a4_avc_extract.py` also checks 300 samples across twelve fragmented HLS inputs. The Android instrumentation test uses two synthetic masters, a stepped clock and three successive mixed, equal and mixed windows. It requires 75 draws with the expected sizes and two distinct camera images. Compiling that test does not establish a hardware result.
+* Keep real service and thermal acceptance separate. Production ordinary archive admission remains limited to two through four local feeds. The Rust fixture count does not change the local camera limit.
 
 ### AVC plane copy measurement
 

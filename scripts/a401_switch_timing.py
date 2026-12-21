@@ -279,7 +279,7 @@ def runtime_evidence(path):
                         "CAMERA_WINDOW ", "CAMERA_FEEDBACK ", "sending message to a Handler on a dead thread",
                         "CAMERA_STORE_DECLINED ", "CAMERA_SOURCE_STORE ", "VIEWER_FIRST_COMMIT ", "MAIN_THREAD_STALL ",
                         "SINGLE_DECODER_SCENE ", "PitwallFrames: role=player ", "CAMERA_GOP_INDEX ",
-                        "CAMERA_SOURCE_CUT_REJECT ", "SCENE_CODEC_RELEASE ", "event=avcTrackInventory ", "AVC_OWNER ", "phase=REBUFFER ")):
+                        "CAMERA_SOURCE_CUT_REJECT ", "SCENE_CODEC_RELEASE ", "event=avcTrackInventory ", "AVC_OWNER ", "AVC_WINDOW ", "AVC_SWAP ", "phase=REBUFFER ")):
                         part[line] += 1
             events |= part
     counts = Counter()
@@ -513,6 +513,17 @@ def runtime_evidence(path):
         elif "CAMERA_METADATA_RESIZE " in line:
             if "from" in fields and "to" in fields:
                 counts["metadataResize_" + fields["from"] + "_to_" + fields["to"]] += 1
+        elif "GrandVisorSingleDecoder: AVC_WINDOW " in line or "GrandVisorSingleDecoder: AVC_SWAP " in line:
+            # Selection runs a segment ahead. Never attribute a requested size
+            # to the decoder until the corresponding output row reaches EGL.
+            swap = "GrandVisorSingleDecoder: AVC_SWAP " in line
+            key = "heights" if swap else "selected"
+            match = re.search(rf" {key}=([0-9]{{1,4}}(?:,[0-9]{{1,4}}){{1,7}})(?:\s|$)", line)
+            prefix = "avcSwap" if swap else "avcWindow"
+            if match and all(0 < int(v) <= 1080 for v in match[1].split(",")):
+                counts[prefix + "Heights_" + match[1]] += 1
+            else:
+                counts[prefix + "Invalid"] += 1
         elif "GrandVisorSingleDecoder: AVC_OWNER " in line:
             state = fields.get("state", "UNKNOWN")
             counts["avcOwner_" + state] += 1

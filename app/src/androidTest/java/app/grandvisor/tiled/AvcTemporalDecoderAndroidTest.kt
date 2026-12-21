@@ -1,6 +1,8 @@
 package app.grandvisor.tiled
 
 import android.net.Uri
+import app.grandvisor.VideoQuality
+import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
@@ -137,22 +139,35 @@ class AvcTemporalDecoderAndroidTest {
         val readerSource = CmafHttpReader {
             ByteArrayDataSource { uri -> assets.open(requireNotNull(uri.lastPathSegment)).use { it.readBytes() } }
         }
-        val segments = AvcHlsSegments(readerSource, 8L * 1024 * 1024) { clock.valid }
+        val segments = AvcHlsSegments(readerSource, 8L * 1024 * 1024, ahead = true) { clock.valid }
         try {
-            val choices = (0..1).map { camera ->
-                val name = "camera-$camera.m3u8"
-                val playlist = assets.open(name).use {
-                    HlsPlaylistParser().parse(Uri.parse("https://fixture.invalid/$name"), it) as HlsMediaPlaylist
+            val lanes = (0..1).map { camera ->
+                fun parse(name: String) = assets.open(name).use {
+                    HlsPlaylistParser().parse(Uri.parse("https://fixture.invalid/$name"), it)
                 }
-                AvcHlsSegments.Choice(camera, playlist)
+                val master = parse("switch-$camera.m3u8") as HlsMultivariantPlaylist
+                val playlist = parse("switch-$camera-180.m3u8") as HlsMediaPlaylist
+                val format = master.variants.single { it.format.height == 180 }.format
+                AvcRenditions(camera, master, playlist, AvcRenditions.Size(format.width,format.height,
+                    format.peakBitrate), VideoQuality.P270, 40000)
             }
-            val groups = segments.groups(0, choices.first().playlist.durationUs) { choices }
+            val limits = AvcRenditions.envelopes(lanes).first()
+            val groups = segments.groups(0, 3_000_000) { cursor ->
+                lanes.mapIndexed { i, lane ->
+                    val high = if (i == 0) cursor < 2_000_000 else cursor >= 1_000_000
+                    lane.resolve(if (high) VideoQuality.P360 else VideoQuality.P270,
+                        limits[i], readerSource) { clock.valid }
+                }
+            }
+            val swaps = mutableListOf<Pair<Long, List<Int>>>()
             ImageReader.newInstance(320, 144, PixelFormat.RGBA_8888, 2).use { reader ->
                 val deadline = SystemClock.elapsedRealtime() + 30_000L
                 var frames = 0
                 AvcSceneSink.play(groups, listOf(0, 1), reader.surface, { scene }, clock,
                     640, 360, 32L * 1024 * 1024, { SystemClock.elapsedRealtime() < deadline },
-                    { error("Unexpected late row at $it") }) { time ->
+                    { error("Unexpected late row at $it") }, onSizeChange = { time, sizes ->
+                        swaps.add(time to sizes.map { it.second })
+                    }) { time ->
                     assertEquals(position.get() * 1000, time)
                     var picture = reader.acquireNextImage()
                     while (picture == null && SystemClock.elapsedRealtime() < deadline) {
@@ -172,7 +187,9 @@ class AvcTemporalDecoderAndroidTest {
                     frames++
                     position.addAndGet(40)
                 }
-                assertEquals(25, frames)
+                assertEquals(75, frames)
+                assertEquals(listOf(0L to listOf(360,180), 1_000_000L to listOf(360,360),
+                    2_000_000L to listOf(180,360)), swaps)
             }
         } finally {
             clock.close()

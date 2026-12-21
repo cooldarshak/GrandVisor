@@ -41,7 +41,9 @@ internal object AvcSceneSink {
     fun play(groups: Sequence<List<AvcArchiveSamples.Lane>>, cameras: List<Int>, surface: Surface,
              scene: () -> VideoScene, clock: AvcProgrammeClock, maxWidth: Int, maxHeight: Int,
              budget: Long, active: () -> Boolean, late: (Long) -> Unit, decoderName: String? = null,
-             maximumSizes: List<Pair<Int, Int>>? = null, submitted: (Long) -> Unit) {
+             maximumSizes: List<Pair<Int, Int>>? = null,
+             onSizeChange: ((Long, List<Pair<Int, Int>>) -> Unit)? = null,
+             submitted: (Long) -> Unit) {
         require(cameras.size in 2..8 && cameras.distinct().size == cameras.size)
         require(maxWidth in 2..1920 && maxHeight in 2..1080)
         require(maximumSizes == null || maximumSizes.size == cameras.size)
@@ -69,12 +71,20 @@ internal object AvcSceneSink {
                                     format.getInteger(MediaFormat.KEY_COLOR_TRANSFER, -1) == MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
                             }
                         }
+                        var submittedSizes = emptyList<Pair<Int, Int>>()
                         AvcSequenceDecoder.play(checked, maxWidth, maxHeight, budget, active, clock, decoderName, late) { time, row ->
                             check(row.size == ids.size && ids.indices.all { row[it].stamp.camera == ids[it] })
                             check(surface.isValid && active())
                             renderer.draw(scene(), row)
                             check(clock.valid && active() && surface.isValid && EGL14.eglSwapBuffers(display, window))
                             submitted(time)
+                            if (onSizeChange != null && (submittedSizes.isEmpty() || row.indices.any {
+                                    row[it].stamp.width != submittedSizes[it].first ||
+                                        row[it].stamp.height != submittedSizes[it].second
+                                })) {
+                                submittedSizes = row.map { it.stamp.width to it.stamp.height }
+                                onSizeChange(time, submittedSizes)
+                            }
                         }
                     } finally { program.delete() }
                 } finally { GlUtil.destroyEglSurface(display, window) }

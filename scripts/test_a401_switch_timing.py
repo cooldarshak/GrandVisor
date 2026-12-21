@@ -10,6 +10,23 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_avc_quality_evidence_separates_prepared_and_swapped_rows(self):
+        prefix = "12-21 10:24:48.630 1 1 I GrandVisorSingleDecoder: "
+        entries = [prefix+"AVC_WINDOW positionUs=0 requested=P1080,P540 selected=1080,540",
+                   prefix+"AVC_WINDOW positionUs=2000000 requested=P1080,P1080 selected=1080,1080",
+                   prefix+"AVC_SWAP positionUs=40000 heights=1080,540",
+                   prefix+"AVC_SWAP positionUs=80000 heights=1080,0"]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"report.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                for name in ("one.log.txt", "two.log.txt"):
+                    archive.writestr(name, "\n".join(entries))
+            counts, _ = runtime_evidence(path)
+        self.assertEqual(1, counts["avcWindowHeights_1080,1080"])
+        self.assertEqual(0, counts["avcSwapHeights_1080,1080"])
+        self.assertEqual(1, counts["avcSwapHeights_1080,540"])
+        self.assertEqual(1, counts["avcSwapInvalid"])
+
     def test_avc_overlap_does_not_count_as_steady_playback(self):
         prefix = "12-21 10:24:48.630 1 1 I GrandVisorSingleDecoder: AVC_OWNER state="
         entries = [prefix+"OVERLAP submitted=0 late=0", prefix+"HANDOFF submitted=4 late=2",

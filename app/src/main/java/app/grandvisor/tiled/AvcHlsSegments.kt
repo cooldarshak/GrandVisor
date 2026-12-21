@@ -17,7 +17,7 @@ internal class AvcHlsSegments(
     private val ahead: Boolean = false,
     private val active: () -> Boolean
 ) : AutoCloseable {
-    class Choice(val camera: Int, val playlist: HlsMediaPlaylist)
+    class Choice(val camera: Int, val playlist: HlsMediaPlaylist, val size: Pair<Int, Int>? = null)
     private class MapKey(val owner: HlsMediaPlaylist, val camera: Int, val uri: Uri, val offset: Long, val length: Long) {
         fun matches(other: MapKey) = owner === other.owner && camera == other.camera && uri == other.uri &&
             offset == other.offset && length == other.length
@@ -26,17 +26,10 @@ internal class AvcHlsSegments(
     private val maps = mutableMapOf<Int, Init>()
     private val media = mutableListOf<CmafHttpReader.Response>()
     private val sources = mutableListOf<MediaExtractor>()
-    private class Ticket(val start: Long, val choices: List<Choice>) {
-        override fun equals(other: Any?) = other is Ticket && other.start == start &&
-            choices.size == other.choices.size && choices.indices.all {
-                choices[it].camera == other.choices[it].camera &&
-                    choices[it].playlist === other.choices[it].playlist
-            }
-        override fun hashCode() = start.hashCode()
-    }
+    private class Prepared(val choices: List<Choice>, val bodies: List<CmafHttpReader.Response>)
     private val executor = if (ahead) java.util.concurrent.Executors.newSingleThreadExecutor() else null
     private val next = executor?.let { pool ->
-        AvcNextSegment<Ticket, List<CmafHttpReader.Response>>(pool) { it.forEach(::wipe) }
+        AvcNextSegment<Long, Prepared>(pool) { it.bodies.forEach(::wipe) }
     }
     private var held = 0L
     private var used = false
@@ -107,12 +100,16 @@ internal class AvcHlsSegments(
         return AvcArchiveSamples.Lane(camera, source, 0, Math.subtractExact(startUs, origin))
     }
 
-    private fun prepareNext(selected: List<Choice>, start: Long) {
+    private fun prepareNext(start: Long, select: (Long) -> List<Choice>) {
         val pending = next ?: return
-        val forecast = AvcArchiveWindow.locate(selected.map { it.playlist }, start)
-        if (forecast.status != AvcArchiveWindow.Status.ALIGNED || forecast.startUs != start) return
         val allowance = byteBudget - maps.values.sumOf { it.bytes.bytes.size.toLong() }
-        pending.schedule(Ticket(start, selected.toList())) {
+        pending.schedule(start) {
+            // The next interval owns one immutable quality snapshot. Selection
+            // runs on the producer while the decoder presents the current interval.
+            check(active() && !closed)
+            val selected = select(start).toList()
+            val forecast = AvcArchiveWindow.locate(selected.map { it.playlist }, start)
+            require(forecast.status == AvcArchiveWindow.Status.ALIGNED && forecast.startUs == start)
             val bodies = ArrayList<CmafHttpReader.Response>()
             var remaining = allowance
             try {
@@ -126,7 +123,7 @@ internal class AvcHlsSegments(
                     bodies.add(result)
                     remaining -= result.bytes.size
                 }
-                bodies
+                Prepared(selected, bodies)
             } catch (e: Throwable) {
                 bodies.forEach(::wipe)
                 throw e
@@ -145,28 +142,34 @@ internal class AvcHlsSegments(
         var origin: Long? = null
         while (cursor < stopUs) {
             check(active() && !closed)
-            val selected = select(cursor)
-            val cameras = selected.map { it.camera }
-            require(cameras.size in 2..8 && cameras.distinct().size == cameras.size)
-            require(ids == null || cameras == ids)
-            val programme = selected.first().playlist.startTimeUs
-            require(origin == null || programme == origin)
-            val window = AvcArchiveWindow.locate(selected.map { it.playlist }, cursor)
-            require(window.status == AvcArchiveWindow.Status.ALIGNED &&
-                (ids == null || cursor == window.startUs))
-            ids = cameras
-            origin = programme
             try {
-                val prepared = next?.take(Ticket(cursor, selected), active)
+                val prepared = next?.take(cursor, active)
                 if (prepared != null) {
-                    media.addAll(prepared)
-                    held += prepared.sumOf { it.bytes.size.toLong() }
+                    media.addAll(prepared.bodies)
+                    held += prepared.bodies.sumOf { it.bytes.size.toLong() }
                     check(held <= byteBudget)
                 }
+                val selected = prepared?.choices ?: select(cursor)
+                val cameras = selected.map { it.camera }
+                require(cameras.size in 2..8 && cameras.distinct().size == cameras.size)
+                require(ids == null || cameras == ids)
+                val programme = selected.first().playlist.startTimeUs
+                require(origin == null || programme == origin)
+                val window = AvcArchiveWindow.locate(selected.map { it.playlist }, cursor)
+                require(window.status == AvcArchiveWindow.Status.ALIGNED &&
+                    (ids == null || cursor == window.startUs))
+                ids = cameras
+                origin = programme
                 val inputs = window.lanes.mapIndexed { i, lane ->
-                    open(cameras[i], lane, window.startUs, window.endUs - window.startUs, prepared?.get(i))
+                    open(cameras[i], lane, window.startUs, window.endUs - window.startUs, prepared?.bodies?.get(i)).also { input ->
+                        selected[i].size?.let { (w, h) ->
+                            val format = input.source.getTrackFormat(input.track)
+                            require(format.getInteger(MediaFormat.KEY_WIDTH) == w &&
+                                format.getInteger(MediaFormat.KEY_HEIGHT) == h)
+                        }
+                    }
                 }
-                if (window.endUs < stopUs) prepareNext(selected, window.endUs)
+                if (window.endUs < stopUs) prepareNext(window.endUs, select)
                 do {
                     check(active() && !closed)
                     val before = inputs.first().source.sampleTime
@@ -174,10 +177,10 @@ internal class AvcHlsSegments(
                     check(inputs.first().source.sampleTime != before)
                 } while (inputs.all { it.source.sampleTrackIndex >= 0 })
                 check(inputs.all { it.source.sampleTrackIndex == -1 })
+                cursor = window.endUs
             } finally {
                 releaseSegment()
             }
-            cursor = window.endUs
         }
     }.constrainOnce()
 

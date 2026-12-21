@@ -18,12 +18,13 @@ import app.grandvisor.scene.VideoWindow
 import app.grandvisor.tiled.AvcArchiveWindow
 import app.grandvisor.tiled.AvcHlsSegments
 import app.grandvisor.tiled.AvcProgrammeClock
+import app.grandvisor.tiled.AvcRenditions
 import app.grandvisor.tiled.AvcSceneSink
 import app.grandvisor.tiled.NativeStitchingDeviceBudget
 import kotlinx.coroutines.*
 import java.util.concurrent.atomic.AtomicLong
 
-internal data class AvcCamera(val tile: Tile, val feed: FeedPlayer, val channel: Int, val quality: VideoQuality)
+internal data class AvcCamera(val tile: Tile, val feed: FeedPlayer, val channel: Int)
 
 @Composable
 internal fun ArchiveAvcLayer(app: AppState, cameras: List<AvcCamera>, width: Float, height: Float) {
@@ -36,6 +37,7 @@ internal fun ArchiveAvcLayer(app: AppState, cameras: List<AvcCamera>, width: Flo
             modifier = Modifier.fillMaxSize(),
             onRelease = { it.detach() },
             update = { view ->
+                view.requested = cameras.map(app::avcQuality)
                 view.layoutModel = VideoScene(width, height, cameras.size, 1, cameras.size,
                     cameras.mapIndexed { index, camera ->
                         val t = camera.tile
@@ -51,6 +53,7 @@ internal fun ArchiveAvcLayer(app: AppState, cameras: List<AvcCamera>, width: Flo
 private class AvcOutputView(context: Context, private val app: AppState,
                             private val cameras: List<AvcCamera>, private val scope: CoroutineScope,
                             private val epoch: Long) : TextureView(context), TextureView.SurfaceTextureListener {
+    @Volatile var requested = cameras.map(app::avcQuality)
     @Volatile var layoutModel: VideoScene? = null
     private var session: Attempt? = null
     private var released = false
@@ -205,34 +208,46 @@ private class AvcOutputView(context: Context, private val app: AppState,
             } ?: return report("DECLINED", "NO_COMMON_SYNC")
             val player = programme.player
             if (player.audioFormat == null || player.isCurrentMediaItemLive) return report("DECLINED", "NO_REPLAY_AUDIO")
-            val choices = cameras.map { camera ->
-                val manifest = camera.feed.player.currentManifest as? HlsManifest ?: return report("DECLINED", "NO_HLS_PLAYLIST")
-                AvcHlsSegments.Choice(camera.channel, manifest.mediaPlaylist)
+            val initial = requested
+            val manifests = cameras.map { camera ->
+                camera.feed.player.currentManifest as? HlsManifest ?: return report("DECLINED", "NO_HLS_PLAYLIST")
             }
             val formats = cameras.mapIndexed { i, camera ->
                 val format = camera.feed.player.videoFormat ?: return report("DECLINED", "NO_FORMAT")
                 if (format.sampleMimeType != MimeTypes.VIDEO_H264 || format.drmInitData != null ||
                     format.cryptoType != C.CRYPTO_TYPE_NONE || format.width != spans[i].width ||
-                    format.height != spans[i].height || format.height > camera.quality.maxHeight ||
-                    format.width > camera.quality.maxWidth) return report("DECLINED", "INCOMPATIBLE_FORMAT")
+                    format.height != spans[i].height || format.height > initial[i].maxHeight ||
+                    format.width > initial[i].maxWidth) return report("DECLINED", "INCOMPATIBLE_FORMAT")
                 format
             }
             val start = player.currentPosition * 1000
-            val window = AvcArchiveWindow.locate(choices.map { it.playlist }, start)
+            val window = AvcArchiveWindow.locate(manifests.map { it.mediaPlaylist }, start)
             if (window.status != AvcArchiveWindow.Status.ALIGNED) return report("DECLINED", window.status.name)
-            val cost = AvcPlaybackAdmission.cost(spans, window.endUs - window.startUs,
-                formats.map { maxOf(it.peakBitrate, it.averageBitrate) }, width, height) ?: return report("DECLINED", "BUDGET")
-            cadence = requireNotNull(spans.first().cadenceUs)
-            val codec = withContext(Dispatchers.Default) {
-                val memory = NativeStitchingDeviceBudget.sample(context)
-                if (memory != null && AvcPlaybackAdmission.fits(cost, memory)) AvcPlaybackAdmission.hardware(cost)
-                else null
+            cadence = spans.first().cadenceUs ?: return report("DECLINED", "CADENCE")
+            val outputWidth = width
+            val outputHeight = height
+            val lanes = manifests.mapIndexed { i, m ->
+                val f = formats[i]
+                AvcRenditions(cameras[i].channel, m.multivariantPlaylist, m.mediaPlaylist,
+                    AvcRenditions.Size(f.width, f.height, maxOf(f.peakBitrate, f.averageBitrate)), initial[i], cadence)
+            }
+            val (cost, codec, limits) = withContext(Dispatchers.Default) {
+                val memory = NativeStitchingDeviceBudget.sample(context) ?: return@withContext null
+                AvcRenditions.envelopes(lanes).firstNotNullOfOrNull { sizes ->
+                    val maximum = spans.mapIndexed { i, span ->
+                        span.copy(width = sizes[i].width, height = sizes[i].height)
+                    }
+                    val budget = AvcPlaybackAdmission.cost(maximum, window.endUs - window.startUs,
+                        sizes.map { it.rate }, outputWidth, outputHeight) ?: return@firstNotNullOfOrNull null
+                    if (!AvcPlaybackAdmission.fits(budget, memory)) return@firstNotNullOfOrNull null
+                    AvcPlaybackAdmission.hardware(budget)?.let { Triple(budget, it, sizes) }
+                }
             } ?: return report("DECLINED", "CAPACITY")
             if (!current() || cameras.indices.any { cameras[it].feed.player.videoFormat != formats[it] }) return report("DECLINED", "STALE_SELECTION")
             val audio = AvcProgrammeClock(player)
             clock = audio
             val reader = app.avcArchiveReader()
-            val end = choices.first().playlist.durationUs
+            val end = manifests.first().mediaPlaylist.durationUs
             val ids = cameras.map { it.channel }
             val network = DefaultNetworkEpoch.snapshot()
             if (!network.known) return report("DECLINED", "NO_NETWORK_OWNER")
@@ -278,10 +293,23 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         val active = { worker.isActive && audio.valid && output.isValid &&
                             DefaultNetworkEpoch.snapshot() == network }
                         AvcHlsSegments(reader, cost.input, ahead = true, active = active).use { media ->
-                            val groups = media.groups(start, end) { choices }
+                            val groups = media.groups(start, end) { cursor ->
+                                val snapshot = requested
+                                val choices = lanes.mapIndexed { i, lane ->
+                                    lane.resolve(snapshot[i], limits[i], reader, active)
+                                }
+                                check(choices.first().playlist.startTimeUs == manifests.first().mediaPlaylist.startTimeUs)
+                                if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                                    "AVC_WINDOW positionUs=$cursor requested=${snapshot.joinToString(",") { it.name }} " +
+                                        "selected=${choices.joinToString(",") { it.size?.second.toString() }}")
+                                choices
+                            }
                             AvcSceneSink.play(groups, ids, output, { requireNotNull(layoutModel) },
                                 audio, cost.width, cost.height, cost.pictures, active, { late.incrementAndGet() }, codec,
-                                formats.map { it.width to it.height }) {
+                                limits.map { it.width to it.height }, onSizeChange = { time, sizes ->
+                                    if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                                        "AVC_SWAP positionUs=$time heights=${sizes.joinToString(",") { it.second.toString() }}")
+                                }) {
                                 submitted.incrementAndGet()
                                 last.set(it)
                             }

@@ -589,9 +589,11 @@ class AppState(
         return tiles.map { tile ->
             if (!tile.hasLayoutSlot || tile.coolingOff || tile.heldForDecoder || tile.heldForSpeed ||
                 tile.protectedCompositionHidden) return null
-            AvcCamera(tile, tile.feed, tile.channel.channelId ?: return null, qualityFor(tile))
+            AvcCamera(tile, tile.feed, tile.channel.channelId ?: return null)
         }
     }
+
+    internal fun avcQuality(camera: AvcCamera) = qualityFor(camera.tile)
 
     internal fun avcArchiveReader() = app.grandvisor.tiled.CmafHttpReader(
         MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent)))
