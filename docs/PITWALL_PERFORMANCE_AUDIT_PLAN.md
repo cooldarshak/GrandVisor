@@ -7641,3 +7641,7 @@ If the removed camera owns the selected commentary, wait for a verified attached
 ### AVC slot accounting and overlay sampling
 
 Compare terminal slot receipts within each codec generation and separate release acknowledgement from successful completion. Compare raw texture and submitted media timestamps within each surface attempt and retain the observation counts. Physical scanout and Android compositor slot ownership require separate evidence. Validate CPU and allocation deltas from the idle-map metadata gate and paused-tower wait on matched phone and TV runs.
+
+### AVC fragments in the shared replay cache
+
+Require fresh, scoped entries with known initialization bytes and a matching rendition and replay window. Read in parallel with other preparation when the cache has no initialization proof. Charge private copies before use. Abandoned or rejected inputs produce neither useful-byte credit nor a cache write. Attribute a validated initial or incoming fragment to the applicable switch trace and preserve the existing latency limits. Distinguish provider responses that prevent retention from an actual zero-hit replay window.

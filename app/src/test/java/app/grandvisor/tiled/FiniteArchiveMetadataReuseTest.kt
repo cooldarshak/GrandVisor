@@ -4,6 +4,38 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FiniteArchiveMetadataReuseTest{
+    @Test fun strictVideoCopyRequiresScopedFreshExactBytesWithinWorkerReservation() {
+        var now = 100L
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots = true) { now }
+        val scope = cache.scope("ua", "token", "entitlement")
+        val ticket = scope.fragmentTicket()!!
+        val key = FiniteArchiveMetadataReuse.FragmentKey("https://fixture/video?q=1", 3, 2, "avc1:init:720", 0, 1000, 0)
+        val bytes = byteArrayOf(1, 2)
+        fun hit(request: FiniteArchiveMetadataReuse.FragmentKey = key, network: String? = "wifi", limit: Int = 2) =
+            scope.fragmentHit(request, 8, network, requireNetworkScope = true, maxCopyBytes = limit)
+        assertTrue(scope.rememberFragment(key, bytes, 500, 8, ticket))
+        assertNull(hit())
+        assertNotNull(scope.fragment(key, 8, "wifi"))
+        assertTrue(scope.rememberReplayFragment(key, bytes, 500, 8, ticket, "wifi", false, expiresAtMs = 150))
+        val snapshot = cache.lookupSnapshot()
+        assertNull(hit(network = null))
+        assertNull(hit(network = "mobile"))
+        assertNull(hit(limit = 1))
+        assertNull(hit(key.copy(uri = "https://fixture/video?q=2")))
+        assertNull(hit(key.copy(offset = 4)))
+        assertNull(hit(key.copy(length = 1)))
+        assertNull(hit(key.copy(initDigest = "avc1:init:1080")))
+        assertEquals(0L, cache.lookupTotals(snapshot)["FRAGMENT_COPY_OUT_BYTES"])
+        hit()!!.bytes.fill(0)
+        assertArrayEquals(bytes, hit()!!.bytes)
+        now = 150
+        assertNull(hit())
+        assertFalse(scope.rememberReplayFragment(key, bytes, 500, 8, ticket, "wifi", false, expiresAtMs = 150))
+        assertTrue(scope.rememberReplayFragment(key, bytes, 500, 8, ticket, "wifi", false, expiresAtMs = 200))
+        cache.clear()
+        assertNull(hit())
+    }
+
     @Test fun strictInitializationRequiresExactNetworkRangeAndFreshOwner() {
         for (snapshots in listOf(false, true)) {
             var now = 100L
@@ -14,9 +46,12 @@ class FiniteArchiveMetadataReuseTest{
             fun hit(request: FiniteArchiveMetadataReuse.InitKey = key, network: String? = "wifi") =
                 scope.initializationHit(request, networkScope = network, requireNetworkScope = true)
             assertTrue(scope.rememberInitUntil(key,bytes,200L))
+            assertNull(scope.scopedInitDigest(key, "wifi"))
             assertNull(hit())
             assertNull(hit(network = null))
             assertTrue(scope.rememberInitUntil(key,bytes,200L,networkScope = "wifi"))
+            assertEquals(if (snapshots) ClearMediaDigest.digest(bytes) else null, scope.scopedInitDigest(key, "wifi"))
+            assertNull(scope.scopedInitDigest(key, "mobile"))
             assertNull(hit(network = null))
             assertNull(hit(network = "mobile"))
             assertNull(hit(key.copy(offset = 5)))
@@ -25,6 +60,7 @@ class FiniteArchiveMetadataReuseTest{
             hit()!!.bytes.fill(0)
             assertArrayEquals(bytes, hit()!!.bytes)
             now = 200L
+            assertNull(scope.scopedInitDigest(key, "wifi"))
             assertNull(hit())
             assertTrue(scope.rememberInitUntil(key,bytes,300L,networkScope = "wifi"))
             cache.clear()

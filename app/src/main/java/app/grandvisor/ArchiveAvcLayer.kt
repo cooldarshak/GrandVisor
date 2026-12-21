@@ -23,6 +23,7 @@ import app.grandvisor.tiled.AvcSequenceDecoder
 import app.grandvisor.tiled.NativeStitchingDeviceBudget
 import app.grandvisor.tiled.PreparedArchivePlaylistStore
 import kotlinx.coroutines.*
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -246,7 +247,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 lane.size, next.qualities[request.newIndices[i]], cadence)
                         }.toMap()
                         request.incoming = newLanes.mapIndexed { i, lane ->
-                            AvcHlsSegments.Choice(cameras[i].channel, lane.playlist, lane.size.width to lane.size.height)
+                            AvcHlsSegments.Choice(cameras[i].channel, lane.playlist, lane.size.width to lane.size.height,
+                                switchTrace = trace)
                         }
                         while (current() && expansion === request) delay(50)
                         expansion !== request
@@ -451,7 +453,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 if (!recordedMotion && proof != null && app.avcHandoff.phase == AvcHandoffEvidence.Phase.SINGLE_ACTIVE &&
                     app.avcHandoff.moving(channelIds, Long.MIN_VALUE, now) &&
                     current() && sourceLabels.size == cameras.size && app.planRScenarioLayoutReady) {
-                    recordedMotion = app.recordAvcMotion(cameras.first().tile.contentId, sourceLabels, proof)
+                    recordedMotion = app.recordAvcMotion(cameras.first().tile.contentId, sourceLabels, proof, programme)
                 }
                 return
             }
@@ -510,6 +512,15 @@ private class AvcOutputView(context: Context, private val app: AppState,
             val parent = currentCoroutineContext()
             val finiteReuse = app.avcMetadataScope()
             val networkScope = { DefaultNetworkEpoch.snapshot().takeIf { it == network } }
+            val cacheMayExpand = AtomicBoolean(app.avcArchiveMayExpandCache)
+            fun fragmentBudget(): Long {
+                if (!PlanRProduction.reuse || networkScope() == null) return 0L
+                val memory = runCatching { NativeStitchingDeviceBudget.sample(context) }.getOrNull() ?: return 0L
+                if (memory.lowRam || memory.lowMemory || NativeStitchingDeviceBudget.observePressure(memory)) return 0L
+                val count = displayState?.ids?.size ?: ids.size
+                return finiteReuse.sourceBudget(memory.available - memory.threshold, memory.jvmHeadroom,
+                    cacheMayExpand.get(), count >= 5)
+            }
             val switchTiming = app.avcSwitchTiming(cameras.first().tile.contentId)
             val requests = sources.mapIndexed { i, source ->
                 val tile = cameras[i].tile
@@ -564,6 +575,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         while (isActive) {
                             delay(100)
                             check(current() && clock?.valid != false)
+                            cacheMayExpand.set(app.avcArchiveMayExpandCache)
                             if (!player.isPlaying) continue
                             val now = player.currentPosition
                             val time = last.get()
@@ -621,7 +633,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             maxGroup = maxOf(maxGroup, count)
                         }
                         AvcHlsSegments(reader, allowance, ahead = true, timing = timing, switchTiming = switchTiming,
-                            finiteReuse = finiteReuse, networkScope = networkScope, active = active).use { media ->
+                            finiteReuse = finiteReuse, networkScope = networkScope, fragmentBudget = ::fragmentBudget,
+                            active = active).use { media ->
                             lateinit var lanes: List<AvcRenditions>
                             lateinit var limits: List<AvcRenditions.Size>
                             lateinit var reserved: AvcPlaybackAdmission.ExpansionBudget

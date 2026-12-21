@@ -3029,6 +3029,8 @@ internal object PlanRProductionBenchmark {
                 val name="A4_${if(tileRemoval) "TILE" else step.operation}_$index"
                 val retireBeforeEight=chosen.size==1 && steps.getOrNull(index+1)?.slots?.size==8
                 val programmeAtInput=app.captionSourceFeed
+                val avcGenerationAtInput=app.avcCodecs.activeGeneration()
+                val avcProgrammeAtInput=if (avcGenerationAtInput != null) programmeAtInput?.planA31Endpoint()?.id else null
                 val paced=CameraPacing.pacedRenders
                 val position=app.castFramePositionMs
                 val before=app.tiles.map { it.channel }
@@ -3134,9 +3136,16 @@ internal object PlanRProductionBenchmark {
                             .put("localPlayers", app.planA31OwnerFence().localPlayers)
                     }
                     if (row.optJSONObject("avcMotion") != null) measuredTrace?.optJSONObject("avcAtMotion")?.let { atMotion ->
+                        val generationAtMotion = atMotion.optLong("avcGeneration", -1)
+                        val programmeAtMotion = atMotion.optLong("avcProgrammeOwnerId", -1)
                         row.put("avcOwnershipSample","MATCHED_TEXTURE_UPDATE")
                             .put("avcPhaseAfterAction",row.opt("avcPhase"))
                             .put("avcOwnershipAfterAction",row.opt("avcCodecOwnership"))
+                            .put("avcGenerationAtInput", avcGenerationAtInput ?: JSONObject.NULL)
+                            .put("avcDecoderRetainedAtMotion", if (avcGenerationAtInput != null && generationAtMotion > 0)
+                                avcGenerationAtInput == generationAtMotion else JSONObject.NULL)
+                            .put("avcProgrammeRetainedAtMotion", if (avcProgrammeAtInput != null && programmeAtMotion > 0)
+                                avcProgrammeAtInput == programmeAtMotion else JSONObject.NULL)
                         for (key in atMotion.keys()) row.put(key, atMotion.get(key))
                     }
                     row.put("pacingMode","AUTOMATIC_NEAR_CUT")

@@ -174,7 +174,7 @@ internal class FiniteArchiveMetadataReuse(
     private data class InitEntry(val bytes:MetadataPayload,val expires:Long,var unusedWarmup:Boolean=false,
                                  var directProof:DirectInitProof?=null,
                                  val receipt:WarmReceipt?=null,val networkScope:Any?=null,
-                                 var receiptReported:Boolean=false)
+                                 val scopedDigest:String?, var receiptReported:Boolean=false)
     class InitHit internal constructor(val bytes:ByteArray,private val confirm:((Any?)->Unit)?) {
         fun confirmValidated(currentNetworkScope:Any?) { confirm?.invoke(currentNetworkScope) }
     }
@@ -785,6 +785,14 @@ internal class FiniteArchiveMetadataReuse(
             owner.verifiedParse(epoch,key,bytes,network)
         fun rememberParse(key:PlaylistKey, value:HlsPlaylist, bytes:ByteArray, network:Any):Boolean =
             owner.rememberPlaylist(epoch,key,value,MAX_TTL,false,bytes,network,null,null,parseOnly=true)
+        // A non-promoting hint for parallel media lookup. This cannot replace
+        // the normal init read and full byte validation on the playback worker.
+        fun scopedInitDigest(key:InitKey,network:Any):String? = synchronized(owner) {
+            if (epoch != owner.generation || !owner.mediaAllowed || !snapshotsEnabled()) null
+            else owner.currentInitEntry(key)?.takeIf {
+                it.networkScope == network && it.expires > owner.nowMs()
+            }?.scopedDigest
+        }
         fun initialization(key:InitKey,speculative:Boolean=false):ByteArray?=
             owner.initialization(epoch,key,speculative)
         fun initializationHit(key:InitKey,speculative:Boolean=false,networkScope:Any?=null,requireNetworkScope:Boolean=false):InitHit?=
@@ -883,14 +891,17 @@ internal class FiniteArchiveMetadataReuse(
         fun fragment(key:FragmentKey,budget:Long=2*BASE_FRAGMENT_BYTES,networkScope:Any?=null):ByteArray?=
             fragmentHit(key,budget,networkScope)?.bytes
         fun fragmentHit(key:FragmentKey,budget:Long,networkScope:Any?,optional:Boolean=false,
-                        rewindFromUs:Long?=null):FragmentHit?=
-            owner.fragment(epoch,key,budget,expectedReceipt,networkScope,optional,rewindFromUs)
+                        rewindFromUs:Long?=null,requireNetworkScope:Boolean=false,
+                        maxCopyBytes:Int=Int.MAX_VALUE):FragmentHit?=
+            owner.fragment(epoch,key,budget,expectedReceipt,networkScope,optional,rewindFromUs,
+                requireNetworkScope,maxCopyBytes)
         fun rememberFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?=fragmentTicket())=
             owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket)
         fun rememberReplayFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long,
-                                   network:Any,optional:Boolean,positionUs:Long?=null,programme:Boolean=false):Boolean =
+                                   network:Any,optional:Boolean,positionUs:Long?=null,programme:Boolean=false,
+                                   expiresAtMs:Long=Long.MAX_VALUE):Boolean =
             snapshotsEnabled() && owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket,
-                networkScope=network,optional=optional,positionUs=positionUs,programme=programme)
+                networkScope=network,optional=optional,positionUs=positionUs,programme=programme,expiresAtMs=expiresAtMs)
         fun rememberPickerFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?,networkScope:Any):Boolean =
             warmReceipt?.let { owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket,it,networkScope) } == true
         fun trimFragments()=owner.trimFragments(epoch)
@@ -1119,7 +1130,8 @@ internal class FiniteArchiveMetadataReuse(
         return lanes
     }
 
-    @Synchronized private fun fragment(epoch:Long,key:FragmentKey,budget:Long,expected:WarmReceipt?,networkScope:Any?,optional:Boolean,rewindFromUs:Long?):FragmentHit?{
+    @Synchronized private fun fragment(epoch:Long,key:FragmentKey,budget:Long,expected:WarmReceipt?,networkScope:Any?,optional:Boolean,rewindFromUs:Long?,
+                                        requireNetworkScope:Boolean,maxCopyBytes:Int):FragmentHit?{
         if (epoch != generation) {
             count(Lookup.STALE_SCOPE)
             return null
@@ -1145,8 +1157,11 @@ internal class FiniteArchiveMetadataReuse(
             accountFragments()
         }
         val resident = fragments[key]
+        // Never allocate a private copy larger than the worker reservation.
         val eligible = resident?.takeIf {
-            (it.networkScope == null || it.networkScope == networkScope) &&
+            it.bytes.size <= maxCopyBytes &&
+                (!requireNetworkScope || it.networkScope != null) &&
+                (it.networkScope == null || it.networkScope == networkScope) &&
                 (it.warmReceipt == null || it.warmReceipt === expected)
         }
         // Pruning, trimming and making the private copy can outlast a
@@ -1279,7 +1294,7 @@ internal class FiniteArchiveMetadataReuse(
                                                 warmReceipt:WarmReceipt?=null,networkScope:Any?=null,optional:Boolean=false,
                                                 positionUs:Long?=null,programme:Boolean=false,
                                                 // Default arguments run before this synchronized method acquires the lock.
-                                                receivedAt:Long=nowMs()):Boolean{
+                                                receivedAt:Long=nowMs(),expiresAtMs:Long=Long.MAX_VALUE):Boolean{
         fun reject(reason:String):Boolean {
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                 "CAMERA_STORE_DECLINED reason=$reason optional=$optional entries=${fragments.size} bytes=$fragmentBytes budget=$budget")
@@ -1293,7 +1308,7 @@ internal class FiniteArchiveMetadataReuse(
             replaySnapshots && networkScope != null -> PLAYBACK_WINDOW_MS
             else -> MAX_TTL
         })
-        val expires=receivedAt.coerceAtMost(Long.MAX_VALUE-lifetime)+lifetime
+        val expires=minOf(expiresAtMs,receivedAt.coerceAtMost(Long.MAX_VALUE-lifetime)+lifetime)
         if(nowMs()>=expires)return reject("EXPIRED_WAITING")
         val cap=budget.coerceIn(0L,MAX_FRAGMENT_BYTES)
         val slots=entryLimit(cap)
@@ -1608,13 +1623,14 @@ internal class FiniteArchiveMetadataReuse(
         val now=nowMs()
         val expires = metadataExpiry(now, ttl, expiresAtMs)
         if(expires<=now)return false
+        val digest = if (replaySnapshots && networkScope != null) ClearMediaDigest.digest(bytes) else null
         val payload=storePayload(bytes)
         if (nowMs() >= expires) {
             payload.retire()
             return false
         }
         inits.put(key,InitEntry(payload,expires,warmup,proof,
-            receipt.takeIf{warmup},networkScope))?.let(::retireInit)
+            receipt.takeIf{warmup},networkScope,digest))?.let(::retireInit)
         initBytes+=payload.size
         chargePayload(payload,1)
         nextMetadataExpiry=minOf(nextMetadataExpiry,expires)

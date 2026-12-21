@@ -3366,6 +3366,8 @@ class AppState(
     var thermal by mutableIntStateOf(power?.currentThermalStatus ?: android.os.PowerManager.THERMAL_STATUS_NONE)
         private set
     private val archiveWorkThermalStatus: Int get() = VideoThermalBudget.archiveStatus(thermal, settings.thermalPlaybackAdaptation)
+    internal val avcArchiveMayExpandCache: Boolean get() =
+        archiveWorkThermalStatus in android.os.PowerManager.THERMAL_STATUS_NONE..android.os.PowerManager.THERMAL_STATUS_SEVERE
     val playbackThermalStatus: Int get() = VideoThermalBudget.effectiveStatus(thermal, settings.thermalPlaybackAdaptation)
 
     private val archiveTemperatureLane = kotlinx.coroutines.Dispatchers.IO.limitedParallelism(1)
@@ -5754,7 +5756,8 @@ class AppState(
     }
     // Poll only the completion bit. Serializing the whole trace every 50 ms
     // takes the same monitor the GL thread needs to record new frames.
-    internal fun recordAvcMotion(content: Long, labels: Set<String>, proof: AvcSwapPair.PairProof): Boolean {
+    internal fun recordAvcMotion(content: Long, labels: Set<String>, proof: AvcSwapPair.PairProof,
+                                 programme: FeedPlayer): Boolean {
         val trace = selectionTrace?.takeIf { it.contentId == content } ?: return true
         val generation = avcCodecs.activeGeneration() ?: return false
         if (observedActiveVideoDecoders != 1 || !avcHandoff.recordMotion(trace, generation, labels, proof)) return false
@@ -5766,6 +5769,8 @@ class AppState(
             .put("avcPhase", avcHandoff.phase?.name)
             .put("avcCodecOwnership", avcCodecs.report())
             .put("avcGeneration", generation)
+            .put("avcProgrammeOwnerId", programme.planA31Endpoint().id)
+            .put("avcProgrammePictureRemoved", detachedAvcProgramme?.attachment?.feed === programme)
             .put("observedVideoDecoders", observedActiveVideoDecoders)
             .put("parkedAvcPlayers", standbys.size - descriptors)
             .put("avcDescriptors", descriptors)
