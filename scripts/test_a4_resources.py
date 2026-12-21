@@ -23,6 +23,99 @@ def fixture():
 
 
 class Resources(unittest.TestCase):
+    def test_thermal_adaptation_requires_matching_boolean_samples_and_header(self):
+        control, candidate = fixture(), fixture()
+        for report in (control, candidate):
+            report.update(tv=False, layout="MAIN", mapMode="TRACK", tower=True,
+                          inputChannels=list(range(8)), replayDurationMs=7200000)
+            for row in report["resourceWindows"]:
+                row["positionMs"] = 1000
+        self.assertEqual("UNVERIFIED_LEGACY", audit(control)["thermalAdaptationEvidence"])
+        with self.assertRaisesRegex(ValueError, "Unverified thermal adaptation"):
+            compare(control, candidate, "repeat")
+        control["thermalAdaptation"] = candidate["thermalAdaptation"] = False
+        self.assertEqual("VERIFIED", audit(control)["thermalAdaptationEvidence"])
+        for invalid in (0, 1, None, "false"):
+            with self.subTest(header=invalid), self.assertRaisesRegex(ValueError, "thermal adaptation header"):
+                audit(dict(control, thermalAdaptation=invalid))
+        sample = candidate["resourceWindows"][-1]["samples"][-1]
+        for invalid in (0, 1, None, "false"):
+            sample["thermalPlaybackAdaptation"] = invalid
+            with self.subTest(sample=invalid), self.assertRaisesRegex(ValueError, "thermal adaptation sample"):
+                audit(candidate)
+        del sample["thermalPlaybackAdaptation"]
+        with self.assertRaisesRegex(ValueError, "thermal adaptation sample"):
+            audit(candidate)
+        # Matching headers and individually stable runs can mask a policy change.
+        for row in candidate["resourceWindows"]:
+            for sample in row["samples"]:
+                sample["thermalPlaybackAdaptation"] = True
+        with self.assertRaisesRegex(ValueError, "differs from declared policy"):
+            compare(control, candidate, "repeat")
+        candidate["thermalAdaptation"] = True
+        self.assertEqual("VERIFIED", audit(candidate)["thermalAdaptationEvidence"])
+        with self.assertRaisesRegex(ValueError, "Changed thermalAdaptation"):
+            compare(control, candidate, "repeat")
+
+    def test_recompute_media_advance_from_post_inventory_clock(self):
+        report = fixture()
+        self.assertEqual("UNVERIFIED_LEGACY", audit(report)["clockEvidence"])
+        report.update(playbackSpeed=1.5, replayDurationMs=200000)
+        for row in report["resourceWindows"]:
+            row["samples"][-1].update(elapsedMs=60001, processCpuMs=60001)
+            row["metrics"]["wallMs"] = 60001
+            row.update(matchedAnchorMs=10000, positionMs=10000, measuredPositionMs=10500,
+                       endPositionMs=100001, remainingMs=99999, expectedAdvanceMs=90001,
+                       mediaAdvanceMs=89501, clockVerified=True)
+        result = audit(report)
+        self.assertEqual("VERIFIED", result["clockEvidence"])
+        self.assertEqual(-500, result["windowTelemetry"][0]["clockDriftMs"])
+        row = report["resourceWindows"][0]
+        for change in (dict(clockVerified=1), dict(clockVerified=False), dict(expectedAdvanceMs=90002),
+                       dict(mediaAdvanceMs=89500), dict(remainingMs=100000),
+                       dict(endPositionMs=100000, remainingMs=100000, mediaAdvanceMs=89500),
+                       dict(measuredPositionMs=10501, endPositionMs=100002, remainingMs=99998)):
+            report["resourceWindows"][0] = dict(row, **change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                audit(report)
+        report["resourceWindows"][0] = fixture()["resourceWindows"][0]
+        with self.assertRaisesRegex(ValueError, "replay clock"):
+            audit(report)
+
+    def test_race_clock_checks_actual_replay_remaining(self):
+        report = fixture()
+        row = report["resourceWindows"][1]
+        report.update(workload="RACE", order=[4], resourceWindows=[row],
+                      initialPositionMs=0, replayDurationMs=66000)
+        row.update(positionMs=1000, measuredPositionMs=1000, endPositionMs=60500,
+                   remainingMs=5500, expectedAdvanceMs=60000, mediaAdvanceMs=59500, clockVerified=True)
+        self.assertEqual("VERIFIED", audit(report)["clockEvidence"])
+        report["replayDurationMs"] += 1
+        row["remainingMs"] += 1
+        with self.assertRaisesRegex(ValueError, "ended early"):
+            audit(report)
+
+    def test_pair_checks_measured_start_after_inventory(self):
+        from copy import deepcopy
+        control = fixture()
+        row = control["resourceWindows"][1]
+        control.update(workload="RACE", order=[4], resourceWindows=[row], initialPositionMs=0,
+                       replayDurationMs=66000, inputChannels=list(range(4)), tv=False,
+                       layout="MAIN", mapMode="TRACK", tower=True, thermalAdaptation=False)
+        row.update(positionMs=1000)
+        candidate = deepcopy(control)
+        row.update(measuredPositionMs=1000, endPositionMs=61000, remainingMs=5000,
+                   expectedAdvanceMs=60000, mediaAdvanceMs=60000, clockVerified=True)
+        with self.assertRaisesRegex(ValueError, "clock evidence differs"):
+            compare(control, candidate, "repeat")
+        other = candidate["resourceWindows"][0]
+        other.update(measuredPositionMs=2000, endPositionMs=62000, remainingMs=4000,
+                     expectedAdvanceMs=60000, mediaAdvanceMs=60000, clockVerified=True)
+        self.assertEqual("VERIFIED", compare(control, candidate, "repeat")["clockEvidence"])
+        other.update(measuredPositionMs=2001, endPositionMs=62001, remainingMs=3999)
+        with self.assertRaisesRegex(ValueError, "Measured replay starts"):
+            compare(control, candidate, "repeat")
+
     def test_matched_pairs_preserve_order_and_reject_confounds(self):
         a,b=fixture(),fixture()
         for report in (a,b):
@@ -163,6 +256,7 @@ class Resources(unittest.TestCase):
         result = audit(report)["windowTelemetry"]
         self.assertEqual("MEDIA3_OUTPUT", result[0]["frameSource"])
         self.assertEqual("AVC_MOVING_TEXTURE", result[1]["frameSource"])
+        self.assertEqual("UNVERIFIED_LEGACY", result[1]["avcProgrammeEvidence"])
         self.assertEqual(1, result[1]["avcDescriptors"])
         self.assertEqual(5, result[2]["avcDescriptors"])
         self.assertEqual(2, result[2]["parkedAvcPlayers"])
@@ -180,6 +274,63 @@ class Resources(unittest.TestCase):
         for point in row["samples"]:
             point["avcDescriptors"] = 4
         with self.assertRaises(ValueError):
+            audit(report)
+
+    def test_detached_avc_programme_requires_a_stable_owner_and_all_visible_standbys(self):
+        from copy import deepcopy
+        report = fixture()
+        report.update(tv=False, layout="MAIN", mapMode="TRACK", tower=True, thermalAdaptation=False,
+                      inputChannels=list(range(8)), replayDurationMs=7200000)
+        for row in report["resourceWindows"]:
+            row["positionMs"] = 1000
+            if row["feeds"] == 1:
+                continue
+            row.update(frameSource="AVC_MOVING_TEXTURE", avcGeneration=12)
+            detached = row["feeds"] == 8
+            for sample in row["samples"]:
+                sample.update(parkedAvcPlayers=2, avcDescriptors=6 if detached else 1, avcGaps=0, dropped=0,
+                              avcProgrammeOwnerId=51, detachedAvcProgramme=detached, avcProgrammeVisible=not detached)
+                sample["owners"]["localPlayers"] = 3
+        windows = audit(report)["windowTelemetry"]
+        self.assertTrue(windows[1]["avcProgrammeVisible"])
+        self.assertTrue(windows[2]["detachedAvcProgramme"])
+        self.assertEqual(51, windows[2]["avcProgrammeOwnerId"])
+        other = deepcopy(report)
+        for window in other["resourceWindows"]:
+            if window["feeds"] == 8:
+                for point in window["samples"]:
+                    point.update(detachedAvcProgramme=False, avcProgrammeVisible=True, avcDescriptors=5)
+        with self.assertRaisesRegex(ValueError, "Changed AVC programme route"):
+            compare(report, other, "repeat")
+        row = report["resourceWindows"][2]
+        sample = row["samples"][1]
+        for target, key, invalid in ((sample, "avcProgrammeOwnerId", 52), (sample, "avcProgrammeVisible", True),
+                                     (sample, "detachedAvcProgramme", 1), (sample["owners"], "localPlayers", 4),
+                                     (sample["owners"], "audioTracks", 0), (sample["owners"], "audioDecoders", 0),
+                                     (sample["owners"], "videoDecoders", 2)):
+            old = target[key]
+            target[key] = invalid
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                audit(report)
+            target[key] = old
+        for key in ("avcProgrammeOwnerId", "detachedAvcProgramme", "avcProgrammeVisible"):
+            old = sample.pop(key)
+            with self.subTest(missing=key), self.assertRaises(ValueError):
+                audit(report)
+            sample[key] = old
+        omitted = deepcopy(report)
+        for point in omitted["resourceWindows"][2]["samples"]:
+            for key in ("avcProgrammeOwnerId", "detachedAvcProgramme", "avcProgrammeVisible"):
+                del point[key]
+        with self.assertRaisesRegex(ValueError, "Unaccounted AVC standby"):
+            audit(omitted)
+        for point in row["samples"]:
+            point["avcDescriptors"] = 5
+        with self.assertRaisesRegex(ValueError, "Unaccounted AVC standby"):
+            audit(report)
+        for point in row["samples"]:
+            point.update(detachedAvcProgramme=False, avcProgrammeVisible=True)
+        with self.assertRaisesRegex(ValueError, "programme route changed"):
             audit(report)
 
     def test_cycle_measurements_match_distinct_edits_and_isolate_growth(self):

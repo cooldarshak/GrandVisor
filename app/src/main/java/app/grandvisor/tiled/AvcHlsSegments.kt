@@ -8,7 +8,11 @@ import androidx.media3.common.util.UriUtil
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
 import app.grandvisor.A4SwitchTiming
 import app.grandvisor.cast.readJoinedAudio
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Worker-owned clear, video-only fMP4 inputs. The owner supplies the current
@@ -58,7 +62,7 @@ internal class AvcHlsSegments(
     private class Prepared(val choices: List<Choice>, val bodies: List<Video>,
                            val expansion: Expansion?)
     private val executor = if (ahead) Executors.newSingleThreadExecutor() else null
-    private val downloads = Executors.newFixedThreadPool(2)
+    private val downloads = ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(2))
     private val next = executor?.let { pool ->
         AvcNextSegment<Long, Prepared>(pool) {
             it.bodies.forEach(::wipe)
@@ -561,6 +565,52 @@ internal class AvcHlsSegments(
         return fragmentBudget().coerceIn(0L, FiniteArchiveMetadataReuse.MAX_FRAGMENT_BYTES)
     }
 
+    /** Optional preparation of a single authorized camera before Apply.
+     * This stores compressed bytes only. The decoder worker still verifies
+     * the exact initialization, common GOP schedule and admission. */
+    fun warmPickerFragment(choice: Choice, programme: HlsMediaPlaylist, startUs: Long,
+                           durationUs: Long): FiniteArchiveMetadataReuse.FragmentKey? {
+        require(optionalRead && !ahead && !used && !closed)
+        used = true
+        val cache = finiteReuse ?: return null
+        val budget = cacheBudget()
+        if (!active() || budget <= 0 || choice.size == null) return null
+        val network = networkScope() ?: return null
+        val ticket = cache.fragmentTicket() ?: return null
+        val window = AvcArchiveWindow.locate(listOf(programme, choice.playlist), startUs)
+        if (window.status != AvcArchiveWindow.Status.ALIGNED || window.startUs != startUs ||
+            window.endUs - window.startUs != durationUs) return null
+        val lane = window.lanes[1]
+        val init = ensureInit(mapKey(choice.camera, lane))
+        val key = fragmentKey(choice, lane, init.key, init.identity) ?: return null
+        if (!active() || network != networkScope() || ticket != cache.fragmentTicket()) return null
+        if (cache.hasFragments(listOf(key), budget, network)) return key
+        val cap = minOf(byteBudget - held, app.grandvisor.PickerWarmSelectionPolicy.videoLimit(choice.size.second).toLong())
+        val segment = lane.segment
+        val length = segment.byteRangeLength
+        if (cap <= 0 || (length > 0 && length > cap) || !cache.canWarmDistant(if (length > 0) length else cap))
+            return null
+        val uri = UriUtil.resolveToUri(lane.playlist.baseUri, segment.url)
+        require(AvcManifestBootstrap.secure(uri))
+        val response = reader.read(uri, cap.toInt(), segment.byteRangeOffset, length, trackClearMemory = true,
+            speculative = true, cacheMetadata = true)
+        val body = Video(response, Request(key, network, ticket))
+        adopt(listOf(body))
+        val deadline = response.metadataExpiresAtMs
+        if (response.uri != uri || deadline <= android.os.SystemClock.elapsedRealtime()) return null
+        val inputs = openBatch(listOf(choice), listOf(lane), startUs, window.endUs, listOf(body))
+        validateColor(inputs)
+        val extractor = inputs.single().source
+        require(extractor.sampleFlags == MediaExtractor.SAMPLE_FLAG_SYNC)
+        if (!active() || network != networkScope() || ticket != cache.fragmentTicket()) return null
+        init.validated?.invoke()
+        init.validated = null
+        return key.takeIf {
+            cache.rememberReplayFragment(key, response.bytes, deadline - android.os.SystemClock.elapsedRealtime(),
+                budget, ticket, network, optional = true, expiresAtMs = deadline)
+        }
+    }
+
     private fun cached(request: Request, budget: Long, cap: Int, uri: Uri): Video? {
         val cache = finiteReuse ?: return null
         if (request.network != networkScope() || request.ticket != cache.fragmentTicket()) return null
@@ -608,7 +658,8 @@ internal class AvcHlsSegments(
             val deadline = video.body.metadataExpiresAtMs
             if (budget <= 0L || deadline <= 0L || video.body.uri.toString() != key.uri) continue
             cache.rememberReplayFragment(key, video.bytes, deadline - android.os.SystemClock.elapsedRealtime(),
-                budget, request.ticket, request.network, optional = false, expiresAtMs = deadline)
+                budget, request.ticket, request.network, optional = false,
+                positionUs = cache.previousPlaybackPositionUs(), programme = index == 0, expiresAtMs = deadline)
         }
         cache.consumedSources(receipts)
     }
@@ -648,12 +699,13 @@ internal class AvcHlsSegments(
                     plans.add(index++ to reserved.toInt())
                     free -= reserved
                 }
-                val submitted = ArrayList<java.util.concurrent.CompletableFuture<Void>>(plans.size)
+                val batch = ArchiveFetchBatch<Unit>(downloads, plans.size)
                 try {
-                    for ((i, cap) in plans) {
+                    for ((slot, plan) in plans.withIndex()) {
+                        val (i, cap) = plan
                         val trace = if (optionalRead) choices[i].switchTrace else switchTiming?.takeIf { tracedCameras != null }
                         val queued = if (trace != null) System.nanoTime() else 0L
-                        submitted.add(java.util.concurrent.CompletableFuture.runAsync({
+                        batch.submit(slot) {
                             check(active() && !closed)
                             val started = if (trace != null) System.nanoTime() else 0L
                             val lane = lanes[i]
@@ -675,19 +727,32 @@ internal class AvcHlsSegments(
                                     trackClearMemory = true, speculative = optionalRead, cacheMetadata = request != null,
                                     switchRead = trace?.Read(A4SwitchTiming.Role.VIDEO, group = 0, lane = choices[i].camera)),
                                 request)
-                        }, downloads))
+                        }
                     }
-                } finally {
-                    // Join even on interrupt or rejected submission. No writer
-                    // may outlive the group that wipes its response.
-                    java.util.concurrent.CompletableFuture.allOf(*submitted.toTypedArray()).join()
+                    // Completion order lets either lane cancel its sibling.
+                    // The reader retains its existing transport deadlines.
+                    batch.awaitAll { Long.MAX_VALUE }
+                } catch (error: Throwable) {
+                    val cause = if (error is ExecutionException) error.cause ?: error else error
+                    val retirement = ArchiveRetirementSteps(cause)
+                    retirement.run { batch.cancel() }
+                    // A cancelled future can still be inside read() or assigning
+                    // completed[i]. Drain the actual producers before wiping,
+                    // preserving interruptions that arrive during cleanup.
+                    var interrupted = error is InterruptedException
+                    while (!batch.awaitWorkerExit(Long.MAX_VALUE)) {
+                        if (Thread.interrupted()) interrupted = true
+                    }
+                    if (interrupted) Thread.currentThread().interrupt()
+                    throw cause
                 }
                 for ((i, _) in plans) remaining -= checkNotNull(completed[i]).bytes.size
             }
             check(active() && !closed)
             return completed.requireNoNulls().asList()
         } catch (failure: Throwable) {
-            completed.forEach { it?.let(::wipe) }
+            val retirement = ArchiveRetirementSteps(failure)
+            completed.forEach { video -> if (video != null) retirement.run { wipe(video) } }
             throw failure
         }
     }

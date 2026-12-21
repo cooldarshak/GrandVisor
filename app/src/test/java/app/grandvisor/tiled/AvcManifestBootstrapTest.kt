@@ -62,7 +62,7 @@ class AvcManifestBootstrapTest {
                     reads.add(address)
                     val text = when (address.lastPathSegment) {
                         "master" -> master()
-                        "large", "small" -> media
+                        "large", "small", "small25" -> media
                         else -> error("Unexpected request")
                     }
                     bytes = change(requireNotNull(address.path), text).encodeToByteArray()
@@ -172,6 +172,21 @@ class AvcManifestBootstrapTest {
         assertThrows(IllegalArgumentException::class.java) {
             runBlocking { AvcManifestBootstrap.load(input, conflict) { true } }
         }
+    }
+
+    @Test fun resolvesConflictingLaddersAtTheProgrammeRateWithinEachQualityLimit() {
+        val input = sources.take(2)
+        val matching = reader { path, text -> when (path) {
+            "/8/master" -> master(",FRAME-RATE=25")
+            "/7/master" -> master() + "\n" +
+                "#EXT-X-STREAM-INF:BANDWIDTH=1600000,RESOLUTION=854x480,FRAME-RATE=25,CODECS=\"avc1.4d401f\"\nsmall25"
+            else -> text
+        } }
+        val lanes = runBlocking { AvcManifestBootstrap.load(input, matching) { true } }
+        assertEquals(listOf(40_000L, 40_000L), lanes.map { it.cadenceUs })
+        assertEquals(listOf(1080, 480), lanes.map { it.size.height })
+        assertEquals(1, reads.count { it.path == "/7/small25" })
+        assertEquals(0, outstanding.get())
     }
 
     @Test fun rejectsUnsafeOrIncompleteReplayEvenIfFirstSegmentMatches() {

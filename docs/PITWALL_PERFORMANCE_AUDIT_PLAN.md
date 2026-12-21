@@ -1,5 +1,12 @@
 # PITWALL TV: SINGLE CONSOLIDATED RELEASE AND ACCEPTANCE PLAN
 
+## A4 checkpoint · AVC readiness and candidate provenance
+
+- Preserve exact rendition, network, authorization, programme time and cache freshness for pre-Apply AVC reads. One stored fragment earns no decoder or moving-frame credit. Drain cancelled sibling reads before reclaiming their buffers.
+- Match resource samples to the player that owns the replay clock and match codec release receipts to the attempt that created the codec. Retain only the permitted idle backing when native fragment readers finish.
+- Keep the main race audio clock through a bounded last-onboard projection only when the selected survivor has an ordinary source ready to resume. Release the composed codec before enabling that source's decoder.
+- Smoke checks use the exact signed artifact on Android 12 phone and TV emulators. Qualification still needs authenticated production playback and physically observed performance.
+
 ## Combined Samsung test build, December 8
 
 Use the manual `plan-t-phone-apk` phase with the run ID of a successful full release on this branch. The job builds the current Android application, executes focused JVM checks and four Android cases on the same API 31 Pixel 2 emulator profile as the release checks for picture edges, one-decoder recovery and clear Cast parity, verifies the installable upgrade and publishes one APK with its source and checksum. It preserves the four Rust ABIs, the Swappy frame-pacing backend and its C++ runtime, compares the complete packaged native inventory against the baseline, and reuses an HEVC metadata fixture from verified release artifacts. Changes to native sources, dependencies or native build steps require a full build. The phone build targets twenty minutes from dispatch to artifact availability. The complete release and emulator matrix remains available through `plan-j-release`.

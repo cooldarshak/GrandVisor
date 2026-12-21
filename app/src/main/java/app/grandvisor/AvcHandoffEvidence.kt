@@ -65,6 +65,7 @@ internal class AvcHandoffEvidence {
     private var visible = emptyList<AvcCamera>()
     private var surfaceEpoch = 0L
     private var surfaceSpeed = 0f
+    private var surfaceCadenceUs = 0L
     private var commentary: Commentary? = null
     private var programmeRemoval: List<AvcCamera>? = null
 
@@ -116,7 +117,7 @@ internal class AvcHandoffEvidence {
      * camera's exact commentary track is already selected on that player. */
     fun armProgrammeRemoval(attachment: Commentary, next: List<AvcCamera>, epoch: Long, speed: Float): Boolean {
         if (commentary(epoch, speed) !== attachment || programmeRemoval != null ||
-            visible.firstOrNull()?.feed !== attachment.feed || next.size !in 2 until visible.size ||
+            visible.firstOrNull()?.feed !== attachment.feed || next.isEmpty() || next.size >= visible.size ||
             next.any { it.feed === attachment.feed } || visible.filter { it in next } != next ||
             !selectedSurvivor(attachment, next)) return false
         programmeRemoval = next.toList()
@@ -143,7 +144,8 @@ internal class AvcHandoffEvidence {
         if (commentary === attachment) programmeRemoval = null
     }
 
-    fun bind(owner: Any, cameras: List<AvcCamera>, epoch: Long, speed: Float, capacity: Int = cameras.size, canReplace: Boolean = false) {
+    fun bind(owner: Any, cameras: List<AvcCamera>, epoch: Long, speed: Float, cadenceUs: Long,
+             capacity: Int = cameras.size, canReplace: Boolean = false) {
         if (token !== owner || phase != Phase.SINGLE_ACTIVE || surfaceRoot != null || cameras.isEmpty()) return
         surfaceRoot = cameras
         expansionCapacity = capacity
@@ -152,7 +154,11 @@ internal class AvcHandoffEvidence {
         visible = cameras
         surfaceEpoch = epoch
         surfaceSpeed = speed
+        surfaceCadenceUs = cadenceUs
     }
+
+    fun verifiedCadenceUs(epoch: Long, speed: Float): Long =
+        if (phase == Phase.SINGLE_ACTIVE && epoch == surfaceEpoch && speed == surfaceSpeed) surfaceCadenceUs else 0L
 
     fun canChangeAtBoundary(next: List<AvcCamera>, epoch: Long, speed: Float): Boolean {
         if (phase != Phase.SINGLE_ACTIVE || epoch != surfaceEpoch || speed != surfaceSpeed ||
@@ -324,6 +330,7 @@ internal class AvcHandoffEvidence {
             lateRows = null
             installed = null
             surfaceRoot = null
+            surfaceCadenceUs = 0L
             expansionCapacity = 0
             replacementReserved = false
             projected = false

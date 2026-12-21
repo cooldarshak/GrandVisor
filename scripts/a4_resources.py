@@ -25,6 +25,30 @@ def trend(values):
                              for j,b in enumerate(values) if j > i)
 
 
+CLOCK_FIELDS = ("measuredPositionMs", "endPositionMs", "remainingMs", "expectedAdvanceMs", "mediaAdvanceMs")
+
+
+def verify_clock(report, row, wall):
+    """Recompute the post-inventory playback interval independently of the exporter verdict."""
+    check(row.get("clockVerified") is True and all(type(row.get(k)) is int for k in CLOCK_FIELDS),
+          "Missing or unverified replay clock")
+    start, end = row["measuredPositionMs"], row["endPositionMs"]
+    duration = report.get("replayDurationMs")
+    check(type(duration) is int and 0 <= start < end <= duration and row["remainingMs"] == duration - end,
+          "Inconsistent replay positions")
+    # Match the player's truncation to whole milliseconds at 1.5x.
+    expected = int(wall * report["playbackSpeed"])
+    advanced = end - start
+    check(row["expectedAdvanceMs"] == expected and row["mediaAdvanceMs"] == advanced
+          and abs(advanced - expected) <= 500, "Replay clock drift")
+    if report["workload"] == "STEADY":
+        anchor = row.get("matchedAnchorMs")
+        check(type(anchor) is int and 0 <= start - anchor <= 500, "Measured start missed steady anchor")
+    if report["workload"] == "RACE":
+        check(row["remainingMs"] <= 5500, "Race observation ended early")
+    return advanced - expected
+
+
 def telemetry(row):
     samples = row["samples"]
     thermal = [s.get("thermalStatus") for s in samples]
@@ -63,13 +87,37 @@ def owner_generation(owners, *, legacy_route=False, parked=0):
     return generation
 
 
+AVC_PROGRAMME_FIELDS = ("detachedAvcProgramme", "avcProgrammeVisible", "avcProgrammeOwnerId")
+
+
+def avc_programme(samples):
+    # Older exports only support the original visible programme. Absence
+    # cannot establish a detached clock owner or a stable player identity.
+    if not any(k in s for s in samples for k in AVC_PROGRAMME_FIELDS):
+        return dict(avcProgrammeEvidence="UNVERIFIED_LEGACY")
+    detached = samples[0].get("detachedAvcProgramme")
+    owner = samples[0].get("avcProgrammeOwnerId")
+    check(type(detached) is bool and type(owner) is int and owner > 0, "Missing AVC programme owner")
+    for s in samples:
+        check(s.get("detachedAvcProgramme") is detached and s.get("avcProgrammeVisible") is (not detached)
+              and type(s.get("avcProgrammeOwnerId")) is int and s["avcProgrammeOwnerId"] == owner,
+              "Missing or changed AVC programme evidence")
+        if detached:
+            check(s["owners"].get("audioDecoders") == 1 and s["owners"].get("audioTracks") == 1,
+                  "Detached AVC programme missing audio owner")
+    return dict(avcProgrammeEvidence="OBSERVED", detachedAvcProgramme=detached,
+                avcProgrammeVisible=not detached, avcProgrammeOwnerId=owner)
+
+
 def frame_ownership(row):
     """Keep Media3 output counts separate from advancing AVC texture updates."""
     source = row.get("frameSource", "MEDIA3_OUTPUT")
     samples = row["samples"]
     if source == "MEDIA3_OUTPUT":
         check(row.get("avcGeneration") is None and all(
-            s.get("avcGaps") is None and all(type(s.get(k, 0)) is int and s.get(k, 0) == 0
+            s.get("avcGaps") is None and s.get("avcProgrammeOwnerId") is None
+            and all(s.get(k) is None or s[k] is False for k in ("detachedAvcProgramme", "avcProgrammeVisible"))
+            and all(type(s.get(k, 0)) is int and s.get(k, 0) == 0
             for k in ("parkedAvcPlayers", "avcDescriptors")) for s in samples),
             "Unexpected AVC ownership on Media3 output")
         return dict(frameSource=source)
@@ -84,9 +132,11 @@ def frame_ownership(row):
               "Missing or changed AVC standbys or motion gaps")
         check(type(sample.get("dropped")) is int and sample["dropped"] == 0, "AVC row loss")
     parked, descriptors, gaps = initial
-    check(parked + descriptors == row["feeds"] - 1, "Unaccounted AVC standby")
+    programme = avc_programme(samples)
+    visible = 0 if programme.get("detachedAvcProgramme") else 1
+    check(parked + descriptors + visible == row["feeds"], "Unaccounted AVC standby")
     return dict(frameSource=source, avcGeneration=generation, parkedAvcPlayers=parked,
-                avcDescriptors=descriptors, avcGapsAtStart=gaps)
+                avcDescriptors=descriptors, avcGapsAtStart=gaps, **programme)
 
 
 MEDIA_KINDS = ("ARCHIVE_CACHE", "SHARED_FRAGMENT", "RELAY_EXCLUSIVE", "DASH_EXCLUSIVE",
@@ -158,7 +208,7 @@ def audit(report):
     check(report['kind'] == 'A4_RESOURCES' and report['result'] == 'Resource sampling completed'
           and report['restoredOriginalSelectionAndVisualMode'] is True, 'Incomplete or unrestored')
     check(all(report.get(k) for k in ('device', 'contentId', 'sourceSha', 'apkSha256')), 'Missing identity')
-    check(report['playbackSpeed'] in (1, 1.5), 'Unknown speed')
+    check(type(report['playbackSpeed']) in (int, float) and report['playbackSpeed'] in (1, 1.5), 'Unknown speed')
     rows = report['resourceWindows']
     mode = report['workload']
     check(report.get('resourceSchema') == 1, 'Unknown resource schema')
@@ -202,6 +252,15 @@ def audit(report):
               abs(duration - rows[0]['positionMs'] - rows[0]['requestedMs'] * report['playbackSpeed'] - 5000) <= 2000,
               'Incomplete replay span')
     conditions, heights, cpu, energy, limits = set(), {}, [], [], []
+    # Only an absent header is legacy. JSON numbers compare equal to Python
+    # booleans, so validate both sides before accepting a policy match.
+    declared = report.get("thermalAdaptation")
+    check("thermalAdaptation" not in report or type(declared) is bool, "Invalid thermal adaptation header")
+    result["thermalAdaptationEvidence"] = "UNVERIFIED_LEGACY" if declared is None else "VERIFIED"
+    # Legacy reports lack the post-inventory position. Never downgrade a
+    # partially populated modern export to the legacy interpretation.
+    measured = any(any(k in row for k in (*CLOCK_FIELDS, "clockVerified")) for row in rows)
+    result["clockEvidence"] = "VERIFIED" if measured else "UNVERIFIED_LEGACY"
     frame_sources = {}
     dropped = []
     routes = set()
@@ -212,8 +271,8 @@ def audit(report):
         check(len(row['sourceHeights']) == n and all(x > 0 for x in row['sourceHeights'])
               and heights.setdefault(n,row['sourceHeights']) == row['sourceHeights'], 'Rendition changed')
         ownership = frame_ownership(row)
-        check(frame_sources.setdefault(n, ownership["frameSource"]) == ownership["frameSource"],
-              "Frame source changed between repeats")
+        source = ownership["frameSource"], ownership.get("detachedAvcProgramme", False)
+        check(frame_sources.setdefault(n, source) == source, "Frame source or programme route changed between repeats")
         parked = ownership.get("parkedAvcPlayers", 0)
         generation = owner_generation(samples[0]['owners'], parked=parked)
         for i, sample in enumerate(samples):
@@ -224,8 +283,11 @@ def audit(report):
             e = sample['deviceEvidence']
             check(e['networkValidated'] and e['networkTransports'] and e['displayRefreshHz'] > 0
                   and e['brightnessSetting'] >= 0 and e['batteryPlugged'] >= 0, 'Missing conditions')
+            observed = sample.get("thermalPlaybackAdaptation")
+            check(type(observed) is bool, "Missing or invalid thermal adaptation sample")
+            check(declared is None or observed is declared, "Thermal adaptation differs from declared policy")
             conditions.add((tuple(e['networkTransports']), e['displayRefreshHz'], e['brightnessSetting'],
-                            e['brightnessMode'], e['batteryPlugged'], sample['thermalPlaybackAdaptation']))
+                            e['brightnessMode'], e['batteryPlugged'], observed))
             check(owner_generation(sample['owners'], parked=parked) == generation and sample['audioUnderruns'] == 0
                   and sample['pssKiB'] > 0, 'Playback or memory invalid')
             if i:
@@ -253,6 +315,8 @@ def audit(report):
         else:
             check(m.get('batteryNwhPerMinute') is None, 'Energy metrics disagree')
         details = telemetry(row)
+        if measured:
+            details["clockDriftMs"] = verify_clock(report, row, wall)
         details.update(ownership)
         windows.append(details)
         dropped.append(details["dropped"])
@@ -281,6 +345,9 @@ def compare(control, candidate, experiment="build"):
     baseline, trial = audit(control), audit(candidate)
     mode = baseline["workload"]
     check(mode == trial["workload"] and mode in ("STEADY", "ENDURANCE", "RACE"), "Unmatched workload")
+    check(baseline["thermalAdaptationEvidence"] == trial["thermalAdaptationEvidence"] == "VERIFIED",
+          "Unverified thermal adaptation policy")
+    check(baseline["clockEvidence"] == trial["clockEvidence"], "Replay clock evidence differs")
     check(experiment in ("build", "repeat", "overlays"), "Unknown experiment")
     visual = () if experiment == "overlays" else ("mapMode", "tower")
     for key in ("device", "tv", "contentId", "inputChannels", "playbackSpeed", "layout",
@@ -299,12 +366,17 @@ def compare(control, candidate, experiment="build"):
         check(run["bothOverlays"] is (run["mapMode"] != "OFF" and run["tower"] is True), "Overlay mismatch")
     power = baseline["energyAvailable"] and trial["energyAvailable"]
     deltas = []
-    for a, b in zip(control["resourceWindows"], candidate["resourceWindows"]):
+    for i, (a, b) in enumerate(zip(control["resourceWindows"], candidate["resourceWindows"])):
         check(a.get("frameSource", "MEDIA3_OUTPUT") == b.get("frameSource", "MEDIA3_OUTPUT"),
               "Changed frame source")
+        check(baseline["windowTelemetry"][i].get("detachedAvcProgramme", False) ==
+              trial["windowTelemetry"][i].get("detachedAvcProgramme", False), "Changed AVC programme route")
         check(0 <= a["startingThermal"] == b["startingThermal"] <= 6 and a["sourceHeights"] == b["sourceHeights"]
               and a["requestedMs"] == b["requestedMs"], "Thermal or rendition mismatch")
         check(abs(a["positionMs"] - b["positionMs"]) <= 1000, "Replay positions differ by over 1 s")
+        if baseline["clockEvidence"] == "VERIFIED":
+            check(abs(a["measuredPositionMs"] - b["measuredPositionMs"]) <= 1000,
+                  "Measured replay starts differ by over 1 s")
         for key in ("networkTransports", "displayRefreshHz", "brightnessSetting", "brightnessMode", "batteryPlugged"):
             check(a["samples"][0]["deviceEvidence"][key] == b["samples"][0]["deviceEvidence"][key],
                   "Changed " + key)
@@ -325,10 +397,12 @@ def compare(control, candidate, experiment="build"):
         for key in ("batteryRiseC", "firstSevereMs", "dropped", "pssDeltaKiB"):
             deltas[0][key] = None if None in (left[key], right[key]) else right[key]-left[key]
         return dict(experiment=experiment, workload=mode, physicalAcceptance="UNVERIFIED",
+                    clockEvidence=baseline["clockEvidence"],
                     controlApk=control["apkSha256"], candidateApk=candidate["apkSha256"],
                     controlTelemetry=left, candidateTelemetry=right, pairedEnergyAvailable=power,
                     candidateMinusControl=deltas)
-    return dict(experiment=experiment, physicalAcceptance="UNVERIFIED", controlApk=control["apkSha256"],
+    return dict(experiment=experiment, physicalAcceptance="UNVERIFIED", clockEvidence=baseline["clockEvidence"],
+                controlApk=control["apkSha256"],
                 candidateApk=candidate["apkSha256"], pairedEnergyAvailable=power,
                 candidateMinusControl=[dict(position=i+1, feeds=control["order"][i],
                     **{k: interval([row[k] for row in deltas[i::6]]) for k in deltas[0]}) for i in range(6)])

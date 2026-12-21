@@ -45,19 +45,41 @@ internal object AvcManifestBootstrap {
         val selected = sources.toList()
         require(selected.distinctBy { it.camera }.size == selected.size &&
             selected.distinctBy { it.url }.size == selected.size && selected.all { secure(Uri.parse(it.url)) })
-        val lanes = mapArchiveFeedsBounded(selected, concurrency = 4) { source ->
+        val initial = mapArchiveFeedsBounded(selected, concurrency = 4) { source ->
             runInterruptible {
                 loadLane(source, reader, timing, finiteReuse, networkScope, speculative = false, active = active)
             }
         }
         check(active())
-        require(lanes.distinctBy { it.playlist.baseUri }.size == lanes.size)
-        require(lanes.map { it.cadenceUs }.filter { it != 0L }.distinct().size <= 1)
-        // Compare programme times, not camera-specific HLS sequence numbers.
-        val reference = lanes.first().playlist
-        for (lane in lanes.drop(1)) {
-            require(alignedWith(lane.playlist, reference))
+        require(initial.distinctBy { it.playlist.baseUri }.size == initial.size)
+        // Keep the ordinary master + media pipeline parallel. Only an explicit
+        // cadence conflict warrants another read. Choose a complete plan before
+        // issuing any of those requests, preferring the programme's cadence.
+        val rates = initial.map { it.cadenceUs }.filter { it != 0L }.distinct()
+        check(active())
+        if (rates.size <= 1) {
+            require(initial.all { alignedWith(it.playlist, initial.first().playlist) })
+            return@withContext initial
         }
+        val plan = requireNotNull(rates.firstNotNullOfOrNull { rate ->
+            val variants = initial.mapIndexed { i, lane ->
+                val anchor = lane.master.variants.singleOrNull { it.url.toString() == lane.playlist.baseUri }
+                    ?: return@firstNotNullOfOrNull null
+                if (lane.cadenceUs == rate) anchor else
+                    atCadence(selected[i], lane.master, anchor, rate) ?: return@firstNotNullOfOrNull null
+            }
+            variants.takeIf { it.distinctBy { variant -> variant.url }.size == it.size }
+        })
+        val lanes = mapArchiveFeedsBounded(initial.indices.toList(), concurrency = 4) { i ->
+            val lane = initial[i]
+            if (plan[i].url.toString() == lane.playlist.baseUri) lane else runInterruptible {
+                readVariant(selected[i], lane.master, plan[i], reader, timing, finiteReuse, networkScope,
+                    speculative = false, active = active)
+            }
+        }
+        val common = lanes.first().cadenceUs
+        val reference = lanes.first().playlist
+        require(common > 0L && lanes.all { it.cadenceUs == common && alignedWith(it.playlist, reference) })
         check(active())
         lanes
     }
@@ -69,24 +91,30 @@ internal object AvcManifestBootstrap {
         timing: A4SwitchTiming?,
         finiteReuse: FiniteArchiveMetadataReuse.Scope,
         networkScope: () -> Any?,
+        cadenceUs: Long = 0L,
         active: () -> Boolean
     ): List<Lane> = withContext(Dispatchers.IO) {
         require(sources.size in 1..6 && sources.distinctBy { it.camera }.size == sources.size &&
             sources.distinctBy { it.url }.size == sources.size && sources.all { secure(Uri.parse(it.url)) })
         val lanes = mapArchiveFeedsBounded(sources, concurrency = 2) { source ->
             runInterruptible {
-                loadLane(source, reader, timing, finiteReuse, networkScope, speculative = false, active = active)
+                loadLane(source, reader, timing, finiteReuse, networkScope, speculative = false,
+                    active = active, cadenceUs = cadenceUs)
             }
         }
         check(active())
         require(lanes.distinctBy { it.playlist.baseUri }.size == lanes.size)
-        require(lanes.all { alignedWith(it.playlist, programme) })
+        require(lanes.all { alignedWith(it.playlist, programme) } &&
+            lanes.map { it.cadenceUs }.filter { it != 0L }.distinct().size <= 1)
         lanes
     }
 
     private fun alignedWith(media: HlsMediaPlaylist, programme: HlsMediaPlaylist): Boolean =
-        media.startTimeUs == programme.startTimeUs && media.segments.size == programme.segments.size &&
-            media.segments.indices.all { media.segments[it].durationUs == programme.segments[it].durationUs }
+        media.startTimeUs == programme.startTimeUs && media.durationUs == programme.durationUs &&
+            media.segments.size == programme.segments.size && media.segments.indices.all {
+                media.segments[it].relativeStartTimeUs == programme.segments[it].relativeStartTimeUs &&
+                    media.segments[it].durationUs == programme.segments[it].durationUs
+            }
 
     /** Optional, separate audio only. The video owner supplies the original
      * programme-first lane order. An offer proves playlist alignment, never
@@ -152,15 +180,24 @@ internal object AvcManifestBootstrap {
         reader: CmafHttpReader,
         finiteReuse: FiniteArchiveMetadataReuse.Scope,
         networkScope: () -> Any?,
+        programme: HlsMediaPlaylist? = null,
+        cadenceUs: Long = 0L,
         active: () -> Boolean
-    ) = runInterruptible(Dispatchers.IO) {
+    ): Lane? = runInterruptible(Dispatchers.IO) {
         require(secure(Uri.parse(source.url)))
         // AUTO depends on the final layout, which may change on Apply.
-        if (source.quality == VideoQuality.AUTO)
+        if (source.quality == VideoQuality.AUTO) {
             readMaster(source, reader, null, finiteReuse, networkScope, speculative = true, active = active)
-        else
-            loadLane(source, reader, null, finiteReuse, networkScope, speculative = true, active = active)
-        Unit
+            return@runInterruptible null
+        }
+        if (programme != null) {
+            checkClearTags(programme)
+            validate(programme, active)
+        }
+        val lane = loadLane(source, reader, null, finiteReuse, networkScope, speculative = true,
+            active = active, cadenceUs = cadenceUs)
+        check(active() && !Thread.currentThread().isInterrupted)
+        lane.takeIf { programme == null || alignedWith(it.playlist, programme) }
     }
 
     private fun readMaster(
@@ -178,30 +215,57 @@ internal object AvcManifestBootstrap {
     private fun loadLane(
         source: Source, reader: CmafHttpReader, timing: A4SwitchTiming?,
         finiteReuse: FiniteArchiveMetadataReuse.Scope?, networkScope: () -> Any?,
-        speculative: Boolean, active: () -> Boolean
+        speculative: Boolean, active: () -> Boolean, cadenceUs: Long = 0L
     ): Lane {
+        require(cadenceUs == 0L || cadenceUs == 20_000L || cadenceUs == 40_000L)
         val master = readMaster(source, reader, timing, finiteReuse, networkScope, speculative, active)
-        val offers = master.variants.filter { eligible(it.format, source.quality) && secure(it.url) }
+        val anchor = preferred(source, master.variants) ?: error("No compatible AVC rendition")
+        val step = period(anchor.format)
+        // A missing rate still needs measured fragment proof. Never replace
+        // an explicitly conflicting rate with an unknown one.
+        val variant = if (cadenceUs == 0L || step == cadenceUs) anchor
+            else atCadence(source, master, anchor, cadenceUs) ?: requireNotNull(anchor.takeIf { step == 0L })
+        return readVariant(source, master, variant, reader, timing, finiteReuse, networkScope, speculative, active)
+    }
+
+    private fun atCadence(source: Source, master: HlsMultivariantPlaylist,
+                          anchor: HlsMultivariantPlaylist.Variant, rate: Long): HlsMultivariantPlaylist.Variant? =
+        preferred(source, master.variants.filter {
+            it.videoGroupId == anchor.videoGroupId && it.audioGroupId == anchor.audioGroupId &&
+                it.subtitleGroupId == anchor.subtitleGroupId && it.pathwayId == anchor.pathwayId &&
+                it.url != anchor.url && period(it.format) == rate
+        })
+
+    private fun preferred(source: Source, variants: List<HlsMultivariantPlaylist.Variant>): HlsMultivariantPlaylist.Variant? {
+        val offers = variants.filter { eligible(it.format, source.quality) && secure(it.url) }
         val order = compareBy<HlsMultivariantPlaylist.Variant> { it.format.height }
             .thenBy { it.format.width }.thenBy { bitrate(it.format) }
         // AUTO follows the rendered tile, so a small onboard doesn't
         // reserve a full-screen GOP. Explicit caps retain the best match.
-        val variant = (if (source.quality == VideoQuality.AUTO &&
+        return (if (source.quality == VideoQuality.AUTO &&
             source.viewportWidth > 0 && source.viewportHeight > 0)
             offers.filter { it.format.width >= source.viewportWidth ||
                 it.format.height >= source.viewportHeight }.minWithOrNull(order) else null)
-            ?: offers.maxWithOrNull(order) ?: error("No compatible AVC rendition")
+            ?: offers.maxWithOrNull(order)
+    }
+
+    private fun period(format: Format) = when (format.frameRate) {
+        50f -> 20_000L
+        25f -> 40_000L
+        else -> 0L
+    }
+
+    private fun readVariant(
+        source: Source, master: HlsMultivariantPlaylist, variant: HlsMultivariantPlaylist.Variant,
+        reader: CmafHttpReader, timing: A4SwitchTiming?, finiteReuse: FiniteArchiveMetadataReuse.Scope?,
+        networkScope: () -> Any?, speculative: Boolean, active: () -> Boolean
+    ): Lane {
         val media = read(reader, variant.url, master, active, timing,
             A4SwitchTiming.Role.VIDEO_PLAYLIST, source.camera, finiteReuse, networkScope, speculative) as? HlsMediaPlaylist
             ?: error("Expected a video playlist")
         validate(media, active)
         val format = variant.format
-        val step = when (format.frameRate) {
-            50f -> 20_000L
-            25f -> 40_000L
-            else -> 0L
-        }
-        return Lane(master, media, AvcRenditions.Size(format.width, format.height, bitrate(format)), step)
+        return Lane(master, media, AvcRenditions.Size(format.width, format.height, bitrate(format)), period(format))
     }
 
     fun secure(uri: Uri) = uri.scheme == "https" && !uri.host.isNullOrBlank() &&

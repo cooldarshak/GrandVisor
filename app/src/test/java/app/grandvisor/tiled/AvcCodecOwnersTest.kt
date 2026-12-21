@@ -45,5 +45,7 @@ class AvcCodecOwnersTest {
         assertTrue(report.contains("terminalGeneration=$latest inputAcquired=17 inputQueued=16"))
         assertTrue(report.contains("outputAcquired=12 outputReturned=12"))
         assertTrue(report.contains("terminalInterruptedOrFailed=true terminalReleased=true"))
+        assertTrue(owners.report(old).contains("terminalGeneration=$old inputAcquired=0 inputQueued=0"))
+        assertFalse(owners.report(0L).contains("terminalGeneration="))
     }
 }

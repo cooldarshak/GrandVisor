@@ -74,9 +74,6 @@ fn extracted<'a>(mut data: &'a [u8], race: u64) -> Option<(u64, Vec<Camera<'a>>)
         let height = number(&mut data)?;
         let sps = parameter(nal(&mut data)?)?;
         let pps = parameter(nal(&mut data)?)?;
-        if crate::avc_interleave::sequence_dimensions(sps)? != (width, height) {
-            return None;
-        }
         let count = number(&mut data)?;
         if !(2..=100).contains(&count) {
             return None;
@@ -148,9 +145,6 @@ pub fn pack(mut data: &[u8], base_us: u64, race_us: u64, budget: u64) -> Option<
         let width = number(&mut data)?;
         let height = number(&mut data)?;
         let sps = nal(&mut data)?;
-        if crate::avc_interleave::sequence_dimensions(sps)? != (width, height) {
-            return None;
-        }
         let pps = nal(&mut data)?;
         let mut pictures = Vec::new();
         for _ in 0..count {
@@ -186,13 +180,19 @@ pub fn pack(mut data: &[u8], base_us: u64, race_us: u64, budget: u64) -> Option<
 
 fn serialize(base_us: u64, period: u64, cameras: &[Camera<'_>], budget: u64) -> Option<Vec<u8>> {
     for lane in cameras {
+        let (visible, macroblocks) = crate::avc_interleave::sequence_geometry(lane.sps)?;
+        if visible != (lane.width, lane.height) {
+            return None;
+        }
         let id = crate::avc_interleave::sequence_parameter_id(lane.sps, lane.pps)?;
         for picture in &lane.pictures {
             let mut previous = None;
             for nal in &picture.nals {
                 if matches!(nal.first()? & 31, 1 | 5) {
                     let address = crate::avc_interleave::sequence_slice(nal, id)?;
-                    if previous.map_or(address != 0, |last| address <= last) {
+                    if address >= macroblocks
+                        || previous.map_or(address != 0, |last| address <= last)
+                    {
                         return None;
                     }
                     previous = Some(address);
@@ -235,12 +235,49 @@ mod tests {
     }
 
     #[test]
+    fn extracted_slices_use_coded_bounds_and_retain_display_crop() {
+        // Two coded macroblocks, with the right one cropped out for display.
+        let sps = [0, 0, 0, 1, 0x67, 77, 64, 32, 0xf4, 0x5f, 0x13, 0xa0];
+        let group = |second_slice: u8, width: u32| {
+            let mut data = b"GVAS".to_vec();
+            data.extend_from_slice(&2u32.to_be_bytes());
+            for id in [11, 22] {
+                for value in [id, width, 16] {
+                    data.extend_from_slice(&value.to_be_bytes());
+                }
+                for field in [&sps[..], &[0, 0, 0, 1, 0x68, 0xea][..]] {
+                    data.extend_from_slice(&(field.len() as u32).to_be_bytes());
+                    data.extend_from_slice(field);
+                }
+                data.extend_from_slice(&2u32.to_be_bytes());
+                let idr = [0, 0, 1, 0x65, 0xb8, 0, 0, 1, 0x65, second_slice];
+                let p = [0, 0, 1, 0x41, 0xe0];
+                for (time, sample) in [(0u64, &idr[..]), (20000, &p[..])] {
+                    data.extend_from_slice(&time.to_be_bytes());
+                    data.extend_from_slice(&(sample.len() as u32).to_be_bytes());
+                    data.extend_from_slice(sample);
+                }
+            }
+            data
+        };
+        let good = group(0x4f, 16); // first_mb_in_slice = 1
+        let packed = pack(&good, 0, 0, 1536).unwrap();
+        assert_eq!(&packed[44..44 + sps.len()], &sps);
+        assert!(pack(&good, 0, 0, 1535).is_none());
+        assert!(pack(&group(0x4f, 32), 0, 0, u64::MAX).is_none());
+        // Duplicate zero or first address past the coded picture.
+        for invalid in [0xb8, 0x6f] {
+            assert!(pack(&group(invalid, 16), 0, 0, u64::MAX).is_none());
+        }
+    }
+
+    #[test]
     fn packed_headers_preserve_payload_and_reordered_tokens() {
         let cameras = [11, 22].map(|id| Camera {
             id,
             width: 32,
             height: 16,
-            sps: &[0x67, 77, 64, 32, 0x80],
+            sps: &[0x67, 77, 64, 32, 0xf4, 0x5c, 0x80],
             pps: &[0x68, 0xea],
             pictures: [0, 2, 1]
                 .map(|i| Picture {

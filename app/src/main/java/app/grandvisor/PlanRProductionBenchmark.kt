@@ -2662,7 +2662,13 @@ internal object PlanRProductionBenchmark {
         }
         // Only the programme has an active Media3 player. A verified standby
         // may be an idle player or a descriptor with no player at all.
-        private data class AvcStandbys(val parked: Int, val descriptors: Int)
+        private data class AvcStandbys(val parked: Int, val descriptors: Int, val ownerId: Long?,
+                                       val programmeVisible: Boolean, val programmeDetached: Boolean) {
+            fun annotate(sample: JSONObject) = sample.put("parkedAvcPlayers", parked).put("avcDescriptors", descriptors)
+                .put("avcProgrammeOwnerId", ownerId ?: JSONObject.NULL)
+                .put("avcProgrammeVisible", programmeVisible)
+                .put("detachedAvcProgramme", programmeDetached)
+        }
 
         private fun avcStandbys(): AvcStandbys {
             var parked = 0
@@ -2674,7 +2680,9 @@ internal object PlanRProductionBenchmark {
                 if (feed.isDescriptorOnly) descriptors++
                 else if (feed.playerOrNull != null) parked++
             }
-            return AvcStandbys(parked, descriptors)
+            return AvcStandbys(parked, descriptors, programme?.planA31Endpoint()?.id,
+                programme != null && app.tiles.any { it.feed === programme },
+                programme != null && app.ownsDetachedAvcClock(programme))
         }
 
         // After AVC retirement the programme has new decoder counters.
@@ -2892,10 +2900,13 @@ internal object PlanRProductionBenchmark {
                     val observed = if (avc == null) null else avcStandbys()
                     val parked = observed?.parked ?: 0
                     val descriptors = observed?.descriptors ?: 0
+                    val programmeDetached = observed?.programmeDetached == true
                     val routeValid = if (avc != null) {
                         generation == app.avcCodecs.activeGeneration() && current?.feeds == count &&
                             current.gaps == avc.gaps && current.dropped == avc.dropped &&
-                            count in 2..8 && observed == standbys && parked + descriptors == count - 1 &&
+                            count in 2..8 && observed != null && observed == standbys &&
+                            observed.programmeVisible != observed.programmeDetached &&
+                            parked + descriptors == count - (if (programmeDetached) 0 else 1) &&
                             app.benchmarkPlaybackOwner === owner && owner.playerOrNull?.isPlaying == true &&
                             app.pickerAvcMoving(Long.MIN_VALUE)
                     } else app.installedAtlasFor(owner)===installed && (count==1 || installed?.encodedSlots==count)
@@ -2909,7 +2920,7 @@ internal object PlanRProductionBenchmark {
                         app.actualSourceRendition(it.feed.sourceStream.profileLabel)?.second }!=sourceHeights) stable=false
                     if(last.thermal>=PowerManager.THERMAL_STATUS_SEVERE && severeAt==null)
                         severeAt=last.elapsed-start.elapsed
-                    samples.put(last.json().put("owners",owners.resourceJson()).put("frames",currentFrames)
+                    val sample = last.json().put("owners",owners.resourceJson()).put("frames",currentFrames)
                         .put("audioUnderruns",owner.observedAudioUnderruns-underruns)
                         .put("parkedAvcPlayers",parked).put("avcDescriptors",descriptors)
                         .put("avcGaps",current?.gaps)
@@ -2917,7 +2928,8 @@ internal object PlanRProductionBenchmark {
                             avc != null -> current?.let { it.dropped-avc.dropped } ?: JSONObject.NULL
                             counters==null || dropped==null -> JSONObject.NULL
                             else -> counters.droppedBufferCount-dropped
-                        }))
+                        })
+                    samples.put(observed?.annotate(sample) ?: sample)
                     priorTime=last.elapsed
                     priorFrames=currentFrames
                     peak=maxOf(peak,last.pss)
@@ -2972,7 +2984,13 @@ internal object PlanRProductionBenchmark {
         private suspend fun runA401(allChannels:List<Channel>, anchor:Long) {
             val catalog=PlanA401.eligible(allChannels)
             val capacity=minOf(catalog.size,app.feedSelectionLimit)
+            val boot = runCatching { android.provider.Settings.Global.getInt(context.contentResolver,
+                android.provider.Settings.Global.BOOT_COUNT) }.getOrNull()?.takeIf { it >= 0 }
+            val qualityOverrides = app.settings.planA22QualitySignature()
+            val thermalAdaptation = VideoThermalBudget.adaptationEnabled
             report.put("appVersion",BuildConfig.VERSION_NAME).put("appVersionCode",BuildConfig.VERSION_CODE)
+                .put("testSchemaVersion", 1).put("bootCount", boot ?: JSONObject.NULL)
+                .put("qualityOverrides", qualityOverrides).put("thermalAdaptation", thermalAdaptation)
                 .put("feedPolicy","F1_LIVE_AND_DRIVER_ONBOARDS_ONLY")
                 .put("driverCount",(catalog.size-1).coerceAtLeast(0))
                 .put("selectionLimit",app.feedSelectionLimit)
@@ -3000,6 +3018,14 @@ internal object PlanRProductionBenchmark {
                 if(app.playbackActionErrorRevision!=baselineRevision)throw StageTimeout("Initial camera retirement failed")
                 app.a401SingleReady()
             }
+            val initialOwner = app.benchmarkPlaybackOwner
+            val initialMime = initialOwner?.playerOrNull?.videoFormat?.sampleMimeType
+            val initialRoute = when {
+                initialOwner?.archiveSceneSession != null -> "FINITE_ARCHIVE"
+                initialMime != null -> "DIRECT:$initialMime"
+                else -> "UNKNOWN"
+            }
+            report.put("route", initialRoute).put("videoProtection", app.benchmarkVideoProtection)
             if(capturedStart!=null)seek(capturedStart,"CAPTURED_REPLAY_POSITION")
             else if(anchor<originalPosition)seek(anchor,"A4_REPLAY_RUNWAY")
             var firstFailure:StageTimeout?=null
@@ -3009,6 +3035,9 @@ internal object PlanRProductionBenchmark {
             var previousOwner:FeedPlayer?=null
             for((index,step) in steps.withIndex()){
                 guard()
+                if (app.settings.planA22QualitySignature() != qualityOverrides ||
+                    VideoThermalBudget.adaptationEnabled != thermalAdaptation)
+                    throw Stopped("Settings changed during the camera switch benchmark")
                 if(index<resumeAt){
                     skipped.put(index)
                     continue
@@ -3130,9 +3159,7 @@ internal object PlanRProductionBenchmark {
                         .put("observedVideoDecoders", app.observedActiveVideoDecoders)
                     if (app.avcHandoff.phase != null) {
                         val standbys = avcStandbys()
-                        row.put("avcMotionCounters", app.avcHandoff.motionReport())
-                            .put("parkedAvcPlayers", standbys.parked)
-                            .put("avcDescriptors", standbys.descriptors)
+                        standbys.annotate(row).put("avcMotionCounters", app.avcHandoff.motionReport())
                             .put("localPlayers", app.planA31OwnerFence().localPlayers)
                     }
                     if (row.optJSONObject("avcMotion") != null) measuredTrace?.optJSONObject("avcAtMotion")?.let { atMotion ->

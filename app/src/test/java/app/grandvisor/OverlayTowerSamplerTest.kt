@@ -40,6 +40,25 @@ class OverlayTowerSamplerTest {
         ))
     }
 
+    @Test fun jvmRowReuseStopsAtFirstAppearanceLapTyreAndBackwardSeek() {
+        val sampler = OverlayTowerSampler(timing())
+        assertTrue(sampler.sample(500L).rows.isEmpty())
+        assertTrue(sampler.sample(999L).rows.isEmpty())
+        assertEquals(1L, sampler.retainedRowIntervalHits)
+        val first = sampler.sample(1_000L)
+        assertEquals(2, first.rows.single().second.position)
+        val faster = sampler.sample(1_600L)
+        assertSame(first.rows, faster.rows)
+        assertEquals(270, faster.speeds.getValue("44").first)
+        assertEquals(2L, sampler.retainedRowIntervalHits)
+        assertEquals(1, sampler.sample(2_000L).rows.single().second.position)
+        assertEquals("SOFT", sampler.sample(2_999L).tyres["44"]?.compound)
+        assertEquals("MEDIUM", sampler.sample(3_000L).tyres["44"]?.compound)
+        assertEquals(3L, sampler.retainedRowIntervalHits)
+        assertEquals(first.rows, sampler.sample(1_000L).rows)
+        assertEquals(3L, sampler.retainedRowIntervalHits)
+    }
+
     @Test fun unchangedIntervalsShareSnapshotAndAllRowsByIdentity() {
         val sampler = OverlayTowerSampler(timing())
         val first = sampler.sample(1_100L)

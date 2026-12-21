@@ -28,7 +28,8 @@ A4_ROUTES = (
     "search", "navigation", "saved-state", "camera-picker", "layout-editor", "map", "tower",
     "onboard-cards", "commentary", "quality", "playback-speed", "single-6", "process-recreation",
     "rotation-during-edit", "surface-loss", "sleep-wake", "invalid-stream", "seek-during-edit",
-    "legacy-avc-2", "legacy-avc-4", "clear-multiview", "protected-multiview",
+    "legacy-avc-2", "legacy-avc-4", "legacy-avc-8", "legacy-avc-mixed-1080-quality-change",
+    "legacy-avc-programme-removal", "clear-multiview", "protected-multiview",
 )
 
 

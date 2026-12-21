@@ -312,6 +312,11 @@ def runtime_evidence(path):
                                 outcome = edit.get("outcome")
                                 if outcome in ("SUPERSEDED","OUTPUT_CHANGED","LOGGING_STOPPED","TIMEOUT"):
                                     details += f" outcome={outcome}"
+                                candidate = avc_picker_candidate(edit)
+                                if candidate:
+                                    details += " avcPicker=" + candidate["status"]
+                                    if candidate.get("bytes"):
+                                        details += f" avcCandidateBytes={candidate['bytes']}"
                                 part[f"MANUAL source={source} tap={tap} ms={ms if measured else -1}{details}"] = 1
                         continue
                     if len(raw) > 4096:
@@ -371,6 +376,12 @@ def runtime_evidence(path):
                     transfer_ms.setdefault(lane+"_window_"+key[:-2], []).append(int(fields[key])/1e6)
             if "outcome" in fields:
                 counts[lane+"_"+fields["outcome"]] += 1
+            if "avcPicker" in fields:
+                counts[lane+"_avcPickerBeforeApply_"+fields["avcPicker"]] += 1
+                if "avcCandidateBytes" in fields:
+                    counts[lane+"_avcCandidateBytesObserved"] += int(fields["avcCandidateBytes"])
+                elif fields["avcPicker"] == "STORED":
+                    counts[lane+"_avcCandidateSizeUnknown"] += 1
             if float(fields["ms"])>=0:
                 transfer_ms.setdefault(lane,[]).append(float(fields["ms"]))
             else:
@@ -895,6 +906,38 @@ def boundary_progress(row):
                 crossedAtArm=later >= first)
 
 
+def avc_picker_candidate(row):
+    """A stored candidate can be an existing cache entry. Never infer transfer or reuse."""
+    timing = row.get("switchTiming")
+    if not isinstance(timing, dict) or "avcPickerStoredBeforeApply" not in timing:
+        return None
+    receipt = timing["avcPickerStoredBeforeApply"]
+    if isinstance(receipt, dict):
+        height, start = receipt.get("height"), receipt.get("startUs")
+        size = receipt.get("bytes")
+        if (type(height) is int and 2 <= height <= 1080 and height % 2 == 0
+                and type(start) is int and 0 <= start < 2**63
+                and ("bytes" not in receipt or type(size) is int and 0 < size < 2**63)):
+            return dict(status="STORED", height=height, startUs=start, bytes=size)
+    return dict(status="INVALID")
+
+
+READY_FLAGS = ("pickerAllReadyBeforeApply", "pickerPromoted", "pickerFragmentBeforeApply")
+
+
+def submission_route(row):
+    """Only identify an observed route. A direct codec callback is not motion."""
+    if matched_submission(row):
+        return "AVC" if row.get("avcMotion") is not None else "ATLAS"
+    callback = row.get("handlerToDirectCodecCallbackMs")
+    if (type(row.get("targetFeeds")) is int and row["targetFeeds"] == 1
+            and type(callback) in (int, float) and math.isfinite(callback) and callback >= 0
+            and row.get("avcMotion") is None and row.get("frameEvidenceScope") != "AVC_MATCHED_EGL_SWAPS"
+            and row.get("eglMotionEvidence") != "MATCHED_ATLAS_MOTION"):
+        return "DIRECT"
+    return "UNKNOWN"
+
+
 def intent_class(row):
     """Only observations available at activation. A resident fragment does
     not prove that every lane has a usable keyframe, even for a single add."""
@@ -903,12 +946,20 @@ def intent_class(row):
     timing = row.get("switchTiming") or {}
     intent = timing.get("atIntent") or {}
     count, installed = intent.get("incomingCount"), intent.get("incomingAlreadyInstalled")
-    if type(count) is not int or type(installed) is not int or not 0 <= installed <= count or count == 0:
-        return "UNKNOWN"
-    if installed == count and intent.get("requestedMissingFromAtlas") == 0:
+    known = type(count) is int and type(installed) is int and 0 <= installed <= count and count > 0
+    if (known and installed == count and intent.get("requestedMissingFromAtlas") == 0
+            or row.get("activationEvidence") in ("INSTALLED", "INSTALL_NOT_VERIFIED")
+            or row.get("preparedAtActivation") == "ALREADY_INSTALLED"):
         return "INSTALLED_AT_INTENT"
-    if installed:
+    if row.get("operation") == "ADD" and all(timing.get(key) is True for key in READY_FLAGS):
+        return "ALL_READY"
+    if known and installed:
         return "PARTLY_INSTALLED"
+    candidate = avc_picker_candidate(row)
+    if candidate:
+        return "AVC_CANDIDATE_STORED" if candidate["status"] == "STORED" else "UNKNOWN"
+    if not known:
+        return "UNKNOWN"
     if timing.get("pickerFragmentBeforeApply") is True:
         return "RESIDENT_VIDEO"
     if timing.get("pickerFragmentBeforeApply") is False:
@@ -928,7 +979,7 @@ def activation_budget(row):
         return "PROJECTION"
     if row.get("failureReason") or row.get("reason") == "ACTION_FAILED":
         return "FAILED"
-    if (row.get("allRequestedFramesVerified") is not True or
+    if (row.get("allRequestedFramesVerified") is not True or not matched_submission(row) or
             row.get("verdict") not in ("WITHIN_INTERNAL_LIMIT", "SLOW")):
         return "UNKNOWN"
     parts = edit_breakdown(row)
@@ -943,20 +994,41 @@ def activation_budget(row):
     return "OVER_AFTER_ARM"
 
 
+def addition_readiness(rows):
+    """Readiness at Apply is independent of subsequent failure or missing motion."""
+    groups = {}
+    for row in rows:
+        if row.get("operation") != "ADD":
+            continue
+        state = intent_class(row)
+        timing = row.get("switchTiming") or {}
+        for route in ("ALL", submission_route(row)):
+            group = groups.setdefault(route, dict(attempts=0, ready=0, unknown=0))
+            group["attempts"] += 1
+            if state == "ALL_READY":
+                group["ready"] += 1
+            elif state != "INSTALLED_AT_INTENT" and (
+                    avc_picker_candidate(row) or not all(type(timing.get(k)) is bool for k in READY_FLAGS)):
+                group["unknown"] += 1
+    return groups
+
+
 def intent_cohorts(rows):
     groups = {}
     for row in rows:
         previous = row.get("priorChannelIds")
         direction = f"{len(previous) if isinstance(previous,list) else '?'}->{row.get('targetFeeds','?')}"
         classification = intent_class(row)
-        key = (row.get("inputKind") or "UNKNOWN", row.get("operation") or "UNKNOWN", direction, classification)
+        route = submission_route(row)
+        key = (row.get("inputKind") or "UNKNOWN", row.get("operation") or "UNKNOWN", direction, route, classification)
         group = groups.setdefault(key, dict(attempts=0, failures=0, unverified=0, within=0, over=0, times=[]))
         group["attempts"] += 1
         elapsed = row.get("handlerToMovingLayoutSubmissionMs")
         if row.get("failureReason") or row.get("reason") == "ACTION_FAILED":
             group["failures"] += 1
             continue
-        if (row.get("allRequestedFramesVerified") is not True or type(elapsed) not in (int,float)
+        if (route not in ("ATLAS", "AVC") or row.get("allRequestedFramesVerified") is not True
+                or type(elapsed) not in (int,float)
                 or not math.isfinite(elapsed) or elapsed < 0
                 or row.get("verdict") not in ("WITHIN_INTERNAL_LIMIT","SLOW")):
             group["unverified"] += 1
@@ -989,9 +1061,11 @@ def verified_internal_hits(report):
         limit = row.get("internalLimitMs")
         if elapsed is None or type(limit) not in (int, float) or not math.isfinite(limit) or limit <= 0:
             continue
-        if (intent_class(row) in ("REMOVAL", "INSTALLED_AT_INTENT")
-                or row.get("activationEvidence") in ("INSTALLED", "INSTALL_NOT_VERIFIED")):
+        state = intent_class(row)
+        if state in ("REMOVAL", "INSTALLED_AT_INTENT"):
             hits += elapsed <= min(100, limit)
+        elif state == "ALL_READY":
+            hits += elapsed <= min(500, limit)
         elif row.get("operation") in ("ADD", "READD", "REPLACE"):
             prior = row.get("priorChannelIds")
             if isinstance(prior, list) and prior and row.get("targetFeeds") == len(prior) + 1:
@@ -1100,7 +1174,9 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     # Never pool different versions, playback rates or devices into one estimate.
     if len({(d["sourceSha"], d["device"], d["playbackSpeed"]) for d in unique.values()}) > 1:
         raise ValueError("Analyze each build, device and speed separately")
-    for field in ("contentId", "layout", "tv", "thermalAdaptation", "appVersion", "appVersionCode"):
+    for field in ("contentId", "layout", "mapMode", "tower", "tv", "thermalAdaptation",
+                  "testSchemaVersion", "bootCount", "videoProtection", "route", "qualityOverrides",
+                  "matchedConfiguration", "clearSurfaceRequested", "appVersion", "appVersionCode"):
         if len({d.get(field) for d in unique.values()}) > 1:
             raise ValueError("Separate reports with different " + field)
     hashes = {d.get("apkSha256") or "unknown" for d in unique.values()}
@@ -1115,6 +1191,10 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
         for row in report["switches"]:
             if row.get("switchTiming"):
                 print("Edit breakdown", report["run"], edit_breakdown(row))
+                candidate = avc_picker_candidate(row)
+                if candidate:
+                    print("AVC picker candidate before Apply", report["run"], "trace", row.get("traceId"),
+                          candidate, "reuse and readiness unverified")
         if report.get("dependentStepsSkipped"):
             print("Run", report["run"], "skipped dependent steps", report["dependentStepsSkipped"])
         # Keep each rejection attached to its actual predecessor in the same
@@ -1144,6 +1224,9 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
             if row.get("avcMotion") is not None else "ATLAS"
             for row in rows if matched_submission(row))))
     print("Exploratory pooled timings. No physical presentation or release verdict.")
+    for route, group in sorted(addition_readiness(rows).items()):
+        print("Fully prepared additions at Apply", route, f"{group['ready']}/{group['attempts']}",
+              "attempted, readiness unknown", group["unknown"])
     for key, group in sorted(intent_cohorts(rows).items()):
         target = 100 if key[-1] in ("REMOVAL", "INSTALLED_AT_INTENT") else 500
         print("At activation", *key, f"within {target}ms={group['within']}/{group['attempts']}",
@@ -1389,27 +1472,41 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
               "could fit before display overhead,", stats(wait for wait,_ in waits))
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("reports",type=Path,nargs="+")
-    parser.add_argument("--cadence-ms",type=int,help="Optional hypothetical uniform IDR spacing at 1x")
-    parser.add_argument("--lead-ms",type=int,default=350)
-    args = parser.parse_args()
+def analyze_exports(paths, cadence_ms=None, lead_ms=350):
     reports = []
     identities = {}
-    for path in args.reports:
+    for path in paths:
         for d in summaries(path):
             reports.append(d)
             if d.get("apkSha256"):
                 identities.setdefault(d["apkSha256"],set()).add(path)
     if any(len(paths)>1 for paths in identities.values()):
         print("Same APK across exports. These are repeat measurements of one binary.")
-    analyze(reports,args.cadence_ms,args.lead_ms)
+    scripted = any(d.get("kind") == "A4_01_SWITCHING" for d in reports)
+    if scripted or cadence_ms is not None:
+        analyze(reports, cadence_ms, lead_ms)
 
-    for path in args.reports:
+    manual = False
+    for path in paths:
         if path.suffix.lower() == ".zip":
             counts, times = runtime_evidence(path)
+            manual |= any(key.startswith("manual_") for key in (*counts, *times))
+            if counts or times:
+                print("Device export", path.name)
             if counts:
                 print("Device log events (entire export)", dict(sorted(counts.items())))
             for lane, values in sorted(times.items()):
                 print("Device timing", lane, stats(values))
+    if not scripted:
+        if not manual:
+            raise ValueError("No A4-01 summary or manual edit traces")
+        print("Manual observations only. No A4-01 summary or qualification verdict.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reports",type=Path,nargs="+")
+    parser.add_argument("--cadence-ms",type=int,help="Optional hypothetical uniform IDR spacing at 1x")
+    parser.add_argument("--lead-ms",type=int,default=350)
+    args = parser.parse_args()
+    analyze_exports(args.reports, args.cadence_ms, args.lead_ms)

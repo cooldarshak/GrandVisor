@@ -1,5 +1,16 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
+### AVC preparation, retirement and signed artifact checks
+
+| Milestone | Source change | Evidence to collect |
+| --- | --- | --- |
+| 01, 03 | A deliberate picker selection can store one explicitly requested AVC rendition at an exact programme window. It spends only spare archive capacity, observes HTTP freshness, and does not download video for an unresolved Auto viewport. Cancel a failed fetch group's other workers and wait for response ownership to return before wiping bytes. | Report bytes stored before Apply, an exact foreground cache hit, decoder readiness and moving picture independently. Confirm the old programme keeps advancing during reads and cancellation. |
+| 02 | Keep terminal codec receipts per attempt and read back the generation opened by that attempt. Release generic free native buffers when the final reader returns its atlas, unless the atlas itself still has a reusable permit. | Reconcile callback and buffer accounting against individual generations. Compare native backing before and after retirement. |
+| 04 | Resolve common advertised 25 or 50 fps when ladders disagree. Admit bounded right and bottom coded padding for AVC sequence frames. Allow a last onboard to keep the attached clock during the short single-picture projection. If the last onboard is a descriptor, prepare its authorized ordinary timeline with track selection disabled before accepting the change. Release the composed decoder before enabling the survivor's video. | Verify mixed renditions, mid-play quality, crop and audio on phone and TV. A cold descriptor may still need to wait for its timeline. |
+| 06 | Make paused local map sampling responsive to player and timing events. Reuse unchanged timing-tower rows between lap and tyre boundaries. | Compare frame work with the same timing session, moving and paused. |
+| 05 | Record validated playlist and initialization membership lookups separately from Kotlin payload use. A lookup that cannot resolve its payload fails verification. | Compare actual runtime routes and match lookup and consumption to the same generation and request. |
+| 07, 08 | Track the actual Media3 clock owner and its progress per sample. Reconcile declared thermal settings with observed samples. Install the downloaded signed APK on separate Android 12 phone and TV emulator profiles and compare its digest with the signing job. | Device playback, qualification and sustained resource measurements remain separate from the signed-out launch check. |
+
 **Release decision — hold.** Build 40 met 13 of 20 internal edit deadlines. Only two of nine additions or replacements met the target. The four-to-eight transition took 9.569 seconds. Internal submission can precede display. No historical run qualifies changed code.
 
 ### Conditional AVC archive handoff

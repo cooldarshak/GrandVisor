@@ -19,6 +19,31 @@ class OwnershipManifestTest(unittest.TestCase):
         self.assertEqual(evidence["status"], "UNVERIFIED")
         self.assertTrue(all(row["status"] == "UNEXERCISED" for row in evidence["operations"].values()))
 
+    def test_metadata_membership_is_distinct_from_payload_and_reference_work(self):
+        def lookup(seq, route, flags="invoked=true accepted=true consumed=true reference=false", reason="NONE"):
+            return (f"A31_OWNER session=fixture operation=metadata.lookup owner=1 generation=3 ticket={seq} "
+                    f"sequence={seq} {flags} route={route} reason={reason}")
+        cold = lookup(1, "INIT_COLD_MISS")
+        known = lookup(2, "INIT_KNOWN_MISS")
+        hit = lookup(3, "PLAYLIST_HIT")
+        fallback = lookup(4, "PLAYLIST_REFERENCE", "invoked=true accepted=false consumed=false reference=true",
+                          "NATIVE_REFUSED")
+        result = reconcile(self.manifest, [cold, known, hit, fallback])
+        self.assertEqual("OBSERVED_RECEIPTS_ONLY", result["status"])
+        counts = result["operations"]["metadata.lookup"]
+        self.assertEqual((3, 1, 1, 1), (counts["consumed"], counts["reference"], counts["INIT_KNOWN_MISS"],
+                                        counts["INIT_COLD_MISS"]))
+        self.assertIn("metadata.lookup/INIT_HIT", result["coverage"]["missingNativeRoutes"])
+        self.assertNotIn("metadata.lookup/PLAYLIST_HIT", result["coverage"]["missingNativeRoutes"])
+        mismatch = lookup(5, "INIT_PAYLOAD_MISMATCH", "invoked=true accepted=false consumed=false reference=false",
+                          "PAYLOAD_MISMATCH")
+        rejected = reconcile(self.manifest, [mismatch])
+        self.assertIn("METADATA_PAYLOAD_MISMATCH", rejected["findings"][0]["findings"])
+        self.assertEqual("FAIL", rejected["status"])
+        for bad in (hit.replace("consumed=true", "consumed=false"), known.replace("ticket=2", "ticket=1"),
+                    fallback.replace("NATIVE_REFUSED", "NATIVE_UNAVAILABLE"), known.replace("KNOWN_MISS", "UNKNOWN")):
+            self.assertEqual("FAIL", reconcile(self.manifest, [cold, bad])["status"])
+
     def test_platform_callbacks_never_certify_native_consumption(self):
         record = ("A31_OWNER session=fixture operation=platform.media owner=1 generation=3 ticket=3 "
                   "sequence=1 invoked=false accepted=false consumed=false reference=false "

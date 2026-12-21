@@ -254,8 +254,7 @@ internal fun rememberMapTime(app: AppState): Long = rememberMapTimeState(app).va
  * independent Compose text and accessibility updates across the next frame. */
 @Composable
 internal fun rememberMapTimeState(app: AppState): State<Long> =
-    LocalHudMediaClock.current?.metadata ?: if (app.isTv) rememberTvMapTimeState { app.mapTimeMs() ?: 0L }
-    else rememberMapRenderTimeState(app)
+    rememberMapRenderTimeState(app, rememberMapClock(app, motionRequired = false))
 
 internal fun shouldShareOnboardBadgeClock(inPip: Boolean, timingAvailable: Boolean,
     visibleDriverCount: Int): Boolean = !inPip && timingAvailable && visibleDriverCount > 0
@@ -280,33 +279,27 @@ internal fun isOverlaySampleDue(frameMs: Long, lastFrameMs: Long): Boolean =
  * at display-vsync cadence, independently of Compose. That separation is
  * required for an Android TV video decoder alongside map and tower.
  */
-internal const val TV_MAP_FRAME_INTERVAL_NS = 100_000_000L
+internal const val TV_MAP_FRAME_INTERVAL_NS = MAP_RENDER_INTERVAL_MS * 1_000_000L
 
+/** Legacy maps can mount outside the viewer's shared clock. For paused local
+ * replays let one Media3 listener wake both marker and hit-target sampling on
+ * seeks, clock changes and timeline updates. Keep independent active clocks
+ * when the position may advance without a local player event. */
 @Composable
-internal fun rememberTvMapTime(read: () -> Long): Long = rememberTvMapTimeState(read).value
-
-@Composable
-private fun rememberTvMapTimeState(read: () -> Long): State<Long> {
-    val clock by rememberUpdatedState(read)
-    val now = remember { mutableLongStateOf(clock()) }
-    LaunchedEffect(Unit) {
-        // Static flags/targets need only 10Hz. Stop invoking TV's main
-        // Choreographer at every 60/120Hz vsync just to discard most frames.
-        // Driver markers keep their separate 60Hz Canvas draw-only clock.
-        while (true) {
-            now.longValue = clock()
-            delay(TV_MAP_FRAME_INTERVAL_NS / 1_000_000L)
-        }
-    }
-    return now
+private fun rememberMapClock(app: AppState, motionRequired: Boolean): HudMediaClock? {
+    LocalHudMediaClock.current?.let { return it }
+    if (app.playing || app.isLive || app.castingActive || app.castPlaybackHandedOff) return null
+    val player = app.hudLocalClockPlayer ?: return null
+    if (runCatching { player.playWhenReady }.getOrDefault(true)) return null
+    return rememberHudMediaClock(app, coordinated = true, motionRequired = motionRequired)
 }
 
 @Composable
-internal fun rememberMapRenderTime(app: AppState): Long = rememberMapRenderTimeState(app).value
+internal fun rememberMapRenderTime(app: AppState): Long = rememberMapTimeState(app).value
 
 @Composable
-private fun rememberMapRenderTimeState(app: AppState): State<Long> {
-    LocalHudMediaClock.current?.metadata?.let { return it }
+private fun rememberMapRenderTimeState(app: AppState, clock: HudMediaClock?): State<Long> {
+    if (clock != null) return clock.metadata
     val now = remember(app) { mutableLongStateOf(app.mapTimeMs() ?: 0L) }
     LaunchedEffect(app) {
         var lastPublishedAtMs = Long.MIN_VALUE
@@ -916,7 +909,8 @@ private fun rememberTvMapHitCars(app:AppState,timing:SessionTiming,now:Long,owne
 /** Circuit outline, start and finish, turn numbers and the cars, fitted into a w x h box. */
 @Composable
 private fun TrackDrawing(app: AppState, timing: SessionTiming, width: Float, height: Float, turn: Float) {
-    val metadata = rememberMapRenderTimeState(app)
+    val sharedMotionClock = rememberMapClock(app, motionRequired = true)
+    val metadata = rememberMapRenderTimeState(app, sharedMotionClock)
     val now = rememberMapEventTime(app, timing, metadata)
     val flags = timing.flags.at(now, app.settings.nativeRustStitching)
     // Hit targets and 60 Hz drawing use separate chronological cursors.
@@ -947,7 +941,6 @@ private fun TrackDrawing(app: AppState, timing: SessionTiming, width: Float, hei
     // Keep the clock mounted; the per-snapshot sampler above still sees new data.
     val motionOwner = timingOverlayKey(app.timingOverlayOwner, timing, timing.radioBase,
         timing.live, timing.startUtcMs)
-    val sharedMotionClock = LocalHudMediaClock.current
     val drawClock = sharedMotionClock?.motion ?: rememberOverlayDrawClock(motionOwner, { app.mapTimeMs() ?: 0L },
         "phone-map-motion-clock", television = app.isTv)
     // Only a gesture needs a phone hit snapshot. Read the independent marker clock on demand
@@ -988,7 +981,7 @@ private fun TrackDrawing(app: AppState, timing: SessionTiming, width: Float, hei
         },
         targets = if (app.isTv && app.settings.mapDriverSelection) {
             { targets -> CarTargets(app, targets) }
-        } else null, motion = motion, nativeRequested = app.settings.nativeRustStitching,
+        } else null, motion = motion, sharedClock = sharedMotionClock, nativeRequested = app.settings.nativeRustStitching,
         nativePoseRequested = app.rustMapPoseEnabled || retainedReplayPose, rendererMode = rawMode,
         foregroundMode=if(vector?.map==PlanJProfileRegistry.MapBackend.RETAINED_COMPOSE ||
             (app.isTv && vector==null && rawMode==OverlayRendererMode.COMPOSE &&
@@ -1009,6 +1002,7 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
     nativePoseRequested: Boolean = false,
     rendererMode: OverlayRendererMode = OverlayRendererMode.COMPOSE,
     foregroundMode: TrackForegroundMode = TrackForegroundMode.FULL,
+    sharedClock: HudMediaClock? = LocalHudMediaClock.current,
     touchTargets: (@Composable ((List<Car>) -> List<Pair<String, Offset>>) -> Unit)? = null,
     targets: (@Composable (List<Pair<String, Offset>>) -> Unit)? = null,
 ) {
@@ -1066,7 +1060,6 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
         }
     } }
     val labelPaint = remember { DriverLabelPaintBuffer() }
-    val sharedClock=LocalHudMediaClock.current
     val dotMotion = remember(fit, timing.radioBase, timing.startUtcMs) { MapDotMotion() }
     val rustPose = remember(fit,timing.radioBase,timing.startUtcMs,timing.drivers.keys,nativePoseRequested) {
         if(nativePoseRequested)NativeMapPoseCandidate(fit.nativeProjection(),timing.drivers.keys) else null
@@ -1818,7 +1811,8 @@ fun EdgeMap(app: AppState, timing: SessionTiming, width: Float, height: Float, i
 }
 @Composable
 private fun EdgeMapContents(app:AppState,timing:SessionTiming,width:Float,height:Float,inset:Float,screenCornerRadius:Float){
-    val metadata = rememberMapRenderTimeState(app)
+    val sharedMotionClock = rememberMapClock(app, motionRequired = true)
+    val metadata = rememberMapRenderTimeState(app, sharedMotionClock)
     val now = rememberMapEventTime(app, timing, metadata)
     val flags = timing.flags.at(now, app.settings.nativeRustStitching)
     val drawSampler = remember(timing, app.settings.nativeRustStitching) {
@@ -1845,7 +1839,6 @@ private fun EdgeMapContents(app:AppState,timing:SessionTiming,width:Float,height
     // Keep the clock mounted; the per-snapshot sampler above still sees new data.
     val motionOwner = timingOverlayKey(app.timingOverlayOwner, timing, timing.radioBase,
         timing.live, timing.startUtcMs)
-    val sharedMotionClock = LocalHudMediaClock.current
     val drawClock = sharedMotionClock?.motion ?: rememberOverlayDrawClock(motionOwner, { app.mapTimeMs() ?: 0L },
         "phone-map-motion-clock", television = app.isTv)
     // Only a gesture needs a phone hit snapshot. Read the independent marker clock on demand
@@ -1881,7 +1874,7 @@ private fun EdgeMapContents(app:AppState,timing:SessionTiming,width:Float,height
             },
             targets = if (app.isTv && app.settings.mapDriverSelection) {
                 { targets -> CarTargets(app, targets) }
-            } else null, motion = motion, nativeRequested = app.settings.nativeRustStitching,
+            } else null, motion = motion, sharedClock = sharedMotionClock, nativeRequested = app.settings.nativeRustStitching,
             rendererMode = rawMode)
     }
     CompositionLocalProvider(LocalPlanJRawReason provides if(vector?.rawFor("map")==true)null else "RAW_NOT_REQUESTED"){
@@ -1899,6 +1892,7 @@ internal fun EdgeDrawingContent(timing: SessionTiming, width: Float, height: Flo
     motion: OverlayMotionSource? = null,
     nativeRequested: Boolean = false,
     rendererMode: OverlayRendererMode = OverlayRendererMode.COMPOSE,
+    sharedClock: HudMediaClock? = LocalHudMediaClock.current,
     touchTargets: (@Composable ((List<Car>) -> List<Pair<String, Offset>>) -> Unit)? = null,
     targets: (@Composable (List<Pair<String, Offset>>) -> Unit)? = null,
 ) {
@@ -2109,7 +2103,7 @@ internal fun EdgeDrawingContent(timing: SessionTiming, width: Float, height: Flo
     val completeRaw=!bakedOwned&&fullRawRequested&&markerScene!=null&&rawFits
     var rawPresented by remember(completeRaw,rawMarkers,LocalHudCombinedRaw.current){mutableStateOf(false)}
     val fullVisible=completeRaw&&rawPresented
-    HudDrawSubscription(LocalHudMediaClock.current?.takeIf { motion?.positionMs === it.motion },
+    HudDrawSubscription(sharedClock?.takeIf { motion?.positionMs === it.motion },
         markerScene == null || edgeNodes != null || bakedOwned || LocalHudCombinedRaw.current != null ||
             (completeRaw || rawMarkers) && !rawPresented)
     if(bakedOwned&&markerScene==null)BakedUnknownLayer()
@@ -2119,7 +2113,6 @@ internal fun EdgeDrawingContent(timing: SessionTiming, width: Float, height: Flo
             drawCaption(flags,caption,width/2,height-inset/2-56.dp.toPx(),alpha,opacity)
         }
     }else null
-    val sharedClock=LocalHudMediaClock.current
     Box(Modifier.fillMaxSize()) {
         val layer = Modifier.fillMaxSize().graphicsLayer {
             alpha = opacity

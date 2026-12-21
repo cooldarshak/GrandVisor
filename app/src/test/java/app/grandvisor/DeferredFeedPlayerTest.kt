@@ -31,7 +31,10 @@ class DeferredFeedPlayerTest {
             assertTrue(evidence.begin(owner, cameras.map { it.channel }))
             for (phase in listOf(AvcHandoffEvidence.Phase.OVERLAP, AvcHandoffEvidence.Phase.HANDOFF,
                 AvcHandoffEvidence.Phase.SINGLE_ACTIVE)) assertTrue(evidence.move(owner, phase))
-            evidence.bind(owner, cameras, 1, 1f)
+            evidence.bind(owner, cameras, 1, 1f, cadenceUs = 20_000)
+            assertEquals(20_000L, evidence.verifiedCadenceUs(1, 1f))
+            assertEquals(0L, evidence.verifiedCadenceUs(2, 1f))
+            assertEquals(0L, evidence.verifiedCadenceUs(1, 1.5f))
             val subset = listOf(cameras.first(), cameras.last())
             assertSame(cameras, key(subset))
             assertSame(subset, evidence.surfaceKey(subset, 2, 1f))
@@ -65,7 +68,7 @@ class DeferredFeedPlayerTest {
             assertTrue(evidence.begin(owner))
             for (phase in listOf(AvcHandoffEvidence.Phase.OVERLAP, AvcHandoffEvidence.Phase.HANDOFF,
                 AvcHandoffEvidence.Phase.SINGLE_ACTIVE)) assertTrue(evidence.move(owner, phase))
-            evidence.bind(owner, root, 1, 1f, capacity = 3)
+            evidence.bind(owner, root, 1, 1f, cadenceUs = 20_000, capacity = 3)
             assertSame(root, evidence.surfaceKey(expanded, 1, 1f))
             assertSame(root, evidence.whilePreparingLayout(expanded, 1, 1f))
             assertSame(cameras, evidence.surfaceKey(cameras, 1, 1f))
@@ -92,7 +95,7 @@ class DeferredFeedPlayerTest {
             assertTrue(evidence.begin(owner))
             for (phase in listOf(AvcHandoffEvidence.Phase.OVERLAP, AvcHandoffEvidence.Phase.HANDOFF,
                 AvcHandoffEvidence.Phase.SINGLE_ACTIVE)) assertTrue(evidence.move(owner, phase))
-            evidence.bind(owner, root, 1, 1f, canReplace = true)
+            evidence.bind(owner, root, 1, 1f, cadenceUs = 20_000, canReplace = true)
             assertSame(root, evidence.surfaceKey(replacement, 1, 1f))
             assertFalse(evidence.canChangeAtBoundary(replacement.reversed(), 1, 1f))
             assertFalse(evidence.canChangeAtBoundary(replacement, 2, 1f))

@@ -2,6 +2,23 @@ import unittest
 from analyze_pitwall_queue_ownership import analyze
 
 class QueueOwnershipTest(unittest.TestCase):
+    def test_classified_repeats_count_only_events_after_first_raw_line(self):
+        queue = ("12-20 08:01:22.250 123 9 E BufferQueueProducer: [SurfaceTexture](id:a,api:3,p:1,c:2) "
+                 "dequeueBuffer: waitForFreeSlotThenRelock: timeout. dequeuedCount: 2, acquiredCount: 1, ")
+        poll = queue + "mDequeueTimeout: 0"
+        timed = queue + "mDequeueTimeout=1000000"
+        report = analyze([
+            poll, "BUFFER_QUEUE_TIMEOUT repeats=4 kind=NONBLOCKING_REFUSAL physicalPresentation=NOT_MEASURED last=" + poll,
+            timed, "BUFFER_QUEUE_TIMEOUT repeats=2 kind=TIMED_DEQUEUE physicalPresentation=NOT_MEASURED last=" + timed,
+        ], active_seconds=10)
+        row, = report["queues"]
+        self.assertEqual(123, row["pid"])
+        self.assertEqual(8, row["events"])
+        self.assertEqual(5, row["nonblocking"])
+        self.assertEqual(3, row["configured_wait_events"])
+        self.assertEqual(0.8, row["events_per_active_second"])
+        self.assertEqual(0.5, row["nonblocking_per_active_second"])
+
     def test_pid_and_producer_boundaries(self):
         def line(pid, text):
             return f"12-20 08:01:22.250 {pid} 9 I {text}"

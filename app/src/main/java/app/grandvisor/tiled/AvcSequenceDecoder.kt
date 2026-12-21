@@ -62,16 +62,19 @@ internal object AvcSequenceDecoder {
              budget: Long, active: () -> Boolean,
              clock: AvcProgrammeClock? = null, decoderName: String? = null, late: (Long) -> Unit = {},
              owners: AvcCodecOwners = AvcCodecOwners(), codecRate: Int? = null,
-             lanes: Int = 8, primed: PrimedInput? = null, present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
+             lanes: Int = 8, primed: PrimedInput? = null, onCodecGeneration: (Long) -> Unit = {},
+             present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
         val queue = AvcFrameQueue.mapped(budget, app.grandvisor.MediaMemoryAccounting.process)
         try {
             if (clock == null) {
-                decodeRows(groups, maxWidth, maxHeight, budget, active, decoderName, null, queue, owners, codecRate, lanes, primed, present)
+                decodeRows(groups, maxWidth, maxHeight, budget, active, decoderName, null, queue,
+                    owners, codecRate, lanes, primed, onCodecGeneration, present)
                 return
             }
             val pipe = AvcPresentationPipe<ReadyRow>(active)
             pipe.run({
-                decodeRows(groups, maxWidth, maxHeight, budget, pipe::running, decoderName, pipe, queue, owners, codecRate, lanes, primed, present)
+                decodeRows(groups, maxWidth, maxHeight, budget, pipe::running, decoderName, pipe, queue,
+                    owners, codecRate, lanes, primed, onCodecGeneration, present)
             }) { row ->
                 if (clock.awaitFrame(row.time, row.period, active)) present(row.time, row.frames)
                 else late(row.time)
@@ -85,6 +88,7 @@ internal object AvcSequenceDecoder {
                            budget: Long, active: () -> Boolean, decoderName: String?,
                            pipe: AvcPresentationPipe<ReadyRow>?, queue: AvcFrameQueue, owners: AvcCodecOwners,
                            codecRate: Int?, lanes: Int, primed: PrimedInput?,
+                           onCodecGeneration: (Long) -> Unit,
                            present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
         var period = 0L
         var maximumRows = 1
@@ -109,7 +113,8 @@ internal object AvcSequenceDecoder {
                         else pipe.submit(ReadyRow(time, period, frames))
                     }
                     pipe?.reclaim(if (eos) 1 else maximumRows, { queue.needsSpace(largestImage) }) { queue.recycle(it.frames) }
-                }, decoderName, owners, codecRate, primed, recordNativeOwnership = pipe != null) { stamp, image ->
+                }, decoderName, owners, codecRate, primed, recordNativeOwnership = pipe != null,
+                onCodecGeneration = onCodecGeneration) { stamp, image ->
                 queue.receive(stamp) { AvcFrameQueue.copyImage(image, it) }
             }
             check(queue.empty)
@@ -128,7 +133,7 @@ internal object AvcSequenceDecoder {
             scratch.put(data)
             scratch.flip()
             start to scratch
-        }, maxWidth, maxHeight, budget, active, register, afterRelease, decoderName, owners, null, consume)
+        }, maxWidth, maxHeight, budget, active, register, afterRelease, decoderName, owners, null, consume = consume)
     }
 
     private fun decodeBuffers(groups: Sequence<Pair<Long, ByteBuffer>>, maxWidth: Int, maxHeight: Int,
@@ -136,6 +141,7 @@ internal object AvcSequenceDecoder {
                afterRelease: (Boolean) -> Unit, decoderName: String?, owners: AvcCodecOwners, codecRate: Int?,
                primed: PrimedInput? = null,
                recordNativeOwnership: Boolean = false,
+               onCodecGeneration: (Long) -> Unit = {},
                consume: (Output, Image) -> Unit) {
         check(Looper.myLooper() != Looper.getMainLooper())
         require(maxWidth in 1..1920 && maxHeight in 1..1080 && budget > 0)
@@ -188,6 +194,7 @@ internal object AvcSequenceDecoder {
         val slots = AvcCodecOwners.Slots()
         var completed = false
         try {
+            onCodecGeneration(generation)
             check(active())
             codec.configure(format, null, null, 0)
             check(active())

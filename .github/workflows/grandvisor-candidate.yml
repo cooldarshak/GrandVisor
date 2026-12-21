@@ -12,6 +12,9 @@ jobs:
     if: github.ref == 'refs/heads/rustnativev2'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    outputs:
+      apk-sha256: ${{ steps.identity.outputs.apk-sha256 }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     env:
       PITWALL_CAST_RECEIVER_ID: ${{ vars.PITWALL_CAST_RECEIVER_ID }}
       PITWALL_ENABLE_HUD_SWAPPY: '1'
@@ -66,6 +69,7 @@ jobs:
             sudo apt-get install -y --no-install-recommends ffmpeg
           fi
           ./gradlew --no-daemon :app:testDebugUnitTest \
+            --tests '*AvcFragmentTimingTest' --tests '*AvcManifestBootstrapTest' --tests '*AvcArchiveSamplesTest' \
             --tests '*PickerFragmentTransferTest' --tests '*ArchiveDistantPressureTest' --tests '*PipHintTest' \
             --tests '*ViewerFeedbackFenceTest' --tests '*TowerRegionVisualKeysTest' --tests '*ViewerPainterProjectionTest' \
             --tests '*OverlayPerformanceProbeTest' --tests '*HevcFeedProfileProbeTest' --tests '*SceneGraphicsOwnersTest' \
@@ -89,6 +93,20 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "measuresReorderedFramesAndIncludesLastGroup",
+              "missingFlagsRequireSpaceForTheEntireFragment",
+              "rejectsUnsupportedGroupsAndPresentationTimes",
+              "rejectsInconsistentOrInexactCadence",
+              "eightCamerasKeepOrderAndIndependentQualityWithoutAnyMediaRequests",
+              "reopeningSameFeedsReusesOnlyFreshNetworkAndAccountScopedPlaylists",
+              "pickerWarmsExplicitRenditionButLeavesAutoForTheFinalViewport",
+              "noStorePlaylistsAreReadAgain",
+              "autoFollowsRenderedTileWithoutLimitingManualQuality",
+              "undeclaredRateStaysUnknownAndConflictingRatesDecline",
+              "resolvesConflictingLaddersAtTheProgrammeRateWithinEachQualityLimit",
+              "rejectsUnsafeOrIncompleteReplayEvenIfFirstSegmentMatches",
+              "invalidOwnersOrStaleSelectionSendNoRequests",
+              "stagingCoversCompressedGroupAndWorstCasePacketHeaders",
               "build39CanCompareTheOuterArmsWithoutRelaxingReserveOrEpochChecks",
               "explicitClearHevcSurvivesTheSiblingBudget",
               "anotherHideCanShortenInstalledReuseWithoutSpendingProgrammeReserve",
@@ -329,6 +347,7 @@ jobs:
           cp LICENSE THIRD_PARTY_NOTICES LICENSES/F1-TV-Tizen-MIT.txt app/src/main/assets/licenses/
           ./gradlew --no-daemon :app:assembleDebug
       - name: Verify the installed app identity, signer and version
+        id: identity
         shell: bash
         env:
           BASELINE_SIGNER_SHA256: ${{ vars.GRANDVISOR_BASELINE_SIGNER_SHA256 || 'c516e293e32336bb001975263e3f69665acf62b9fc674eb588fcd7e821089359' }}
@@ -367,8 +386,10 @@ jobs:
           cp "$apk" "$RUNNER_TEMP/candidate/grandvisor-tv-$version.apk"
           cd "$RUNNER_TEMP/candidate"
           sha256sum "grandvisor-tv-$version.apk" > SHA256SUMS
+          echo "apk-sha256=$(cut -d' ' -f1 SHA256SUMS)" >> "$GITHUB_OUTPUT"
           printf 'APK %s, Android version code %s, signer %s\n' "$version" "$code" "$actual" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
+        id: upload
         with:
           name: grandvisor-signed-candidate
           path: ${{ runner.temp }}/candidate/
@@ -456,3 +477,66 @@ jobs:
           emulator-boot-timeout: 900
           emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -no-metrics
           script: bash scripts/run_rendernode_instrumentation.sh a4
+
+  signed-smoke:
+    needs: [candidate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {device: phone31, arch: x86_64, target: default, profile: pixel_4}
+          - {device: tv31-lowram, arch: x86, target: android-tv, profile: tv_1080p}
+    env:
+      CANDIDATE_SHA256: ${{ needs.candidate.outputs.apk-sha256 }}
+      CANDIDATE_ARTIFACT_ID: ${{ needs.candidate.outputs.artifact-id }}
+      SMOKE_DEVICE: ${{ matrix.device }}
+      SMOKE_ABI: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: grandvisor-signed-candidate
+          path: ${{ runner.temp }}/signed-candidate
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Enable emulator acceleration
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+      - name: Verify installed candidate and signed-out launch on ${{ matrix.device }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 31
+          arch: ${{ matrix.arch }}
+          target: ${{ matrix.target }}
+          profile: ${{ matrix.profile }}
+          cores: 2
+          ram-size: 2048M
+          heap-size: 256M
+          disable-animations: true
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -no-metrics
+          script: python3 scripts/a4_candidate_smoke.py
+      - name: Record smoke job outcome including infrastructure failures
+        if: always()
+        run: |
+          printf '%s\n' "status=${{ job.status }}" "device=$SMOKE_DEVICE" "commit=$GITHUB_SHA" \
+            "run=$GITHUB_RUN_ID" "attempt=$GITHUB_RUN_ATTEMPT" "artifact=$CANDIDATE_ARTIFACT_ID" \
+            "apkSha256=$CANDIDATE_SHA256" > "$RUNNER_TEMP/smoke-status.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: signed-smoke-${{ matrix.device }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/smoke-status.txt
+            ${{ runner.temp }}/smoke-result.json
+          if-no-files-found: error

@@ -21,7 +21,7 @@ internal class AvcCodecOwners {
     private val running = mutableSetOf<Long>()
     private var failures = 0L
     private var releaseFailures = 0L
-    private var terminal: Terminal? = null
+    private val terminals = ArrayDeque<Terminal>()
     @Volatile var count = 0
         private set
 
@@ -42,21 +42,29 @@ internal class AvcCodecOwners {
         if (!completed) failures++
         if (!released) releaseFailures++
         count = live.size + releaseFailures.toInt()
-        if (slots != null && (terminal?.id ?: 0L) < id) {
-            terminal = Terminal(id, slots.inputAcquired, slots.inputQueued, slots.outputAcquired,
-                slots.outputReturned, slots.unmatchedOutput, !completed, released)
+        if (slots != null) {
+            if (terminals.size == RECENT_TERMINALS) terminals.removeFirst()
+            terminals.addLast(Terminal(id, slots.inputAcquired, slots.inputQueued, slots.outputAcquired,
+                slots.outputReturned, slots.unmatchedOutput, !completed, released))
         }
     }
 
     @Synchronized fun singleRunning() = running.size == 1 && count == 1
     @Synchronized fun activeGeneration(): Long? = running.singleOrNull()?.takeIf { count == 1 }
-    @Synchronized fun report() = buildString {
+    @Synchronized fun report(attemptGeneration: Long? = null) = buildString {
         append("generation=$generation owned=$count running=${running.size} ")
         append("interruptedOrFailed=$failures releaseFailures=$releaseFailures")
+        if (attemptGeneration != null && attemptGeneration > 0) append(" attemptGeneration=$attemptGeneration")
+        val terminal = if (attemptGeneration == null) terminals.maxByOrNull { it.id }
+            else terminals.firstOrNull { it.id == attemptGeneration }
         terminal?.let {
             append(" terminalGeneration=${it.id} inputAcquired=${it.inputAcquired} inputQueued=${it.inputQueued}")
             append(" outputAcquired=${it.outputAcquired} outputReturned=${it.outputReturned}")
             append(" unmatchedOutput=${it.unmatchedOutput} terminalInterruptedOrFailed=${it.cancelledOrFailed} terminalReleased=${it.released}")
         }
+    }
+
+    private companion object {
+        const val RECENT_TERMINALS = 8
     }
 }

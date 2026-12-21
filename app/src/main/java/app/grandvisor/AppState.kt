@@ -582,7 +582,9 @@ class AppState(
     private var avcDeclined by mutableStateOf<List<java.lang.ref.WeakReference<FeedPlayer>>>(emptyList())
 
     private fun directAvcRoute(): Boolean = ordinaryAvcArchive != null &&
-        tiles.size in 2..MAX_AVC_FEEDS && matchesOrdinaryAvcArchive() &&
+        (tiles.size in 2..MAX_AVC_FEEDS ||
+            tiles.size == 1 && detachedAvcProgramme?.attachment?.let { it === attachedAvcCommentary() } == true) &&
+        matchesOrdinaryAvcArchive() &&
         (tiles.size != avcDeclined.size || tiles.indices.any { tiles[it].feed !== avcDeclined[it].get() }) && protectedCompositionHost == null &&
         !inPip && !browsing && tiles.count { it.audible } == 1
 
@@ -600,7 +602,15 @@ class AppState(
         selectionTrace?.switchTiming?.projectionCommitted(generation, restored, count)
     }
 
-    private class DetachedAvcProgramme(val tile: Tile, val attachment: AvcHandoffEvidence.Commentary) {
+    private class AvcStandby(val tile: Tile, val original: FeedPlayer, val prepared: FeedPlayer,
+                             val authorized: () -> Boolean) {
+        fun matches(tile: Tile) = tile === this.tile && tile.feed === original &&
+            authorized() && prepared.sourceStream == original.sourceStream &&
+            prepared.playerOrNull?.let { !it.isReleased && it.playerError == null } == true
+    }
+
+    private class DetachedAvcProgramme(val tile: Tile, val attachment: AvcHandoffEvidence.Commentary,
+                                       var standby: AvcStandby?) {
         var resumePositionMs: Long? = null
     }
 
@@ -620,13 +630,30 @@ class AppState(
     internal fun avcRetirementPosition(feed: FeedPlayer, position: Long): Long =
         detachedAvcProgramme?.takeIf { it.tile.feed === feed }?.resumePositionMs ?: position
 
+    internal fun ownsDetachedAvcClock(feed: FeedPlayer): Boolean =
+        detachedAvcProgramme?.attachment?.let { it.feed === feed && it === attachedAvcCommentary() } == true
+
     internal fun releaseDetachedAvcProgramme(feed: FeedPlayer): Boolean {
-        if (detachedAvcProgramme?.tile?.feed !== feed) return false
+        val detached = detachedAvcProgramme?.takeIf { it.tile.feed === feed } ?: return false
         detachedAvcProgramme = null
-        retirePlaybackOwners(listOf(feed), { it.release() }) { error ->
+        retirePlaybackOwners(listOfNotNull(feed, detached.standby?.prepared), { it.release() }) { error ->
             android.util.Log.w("GrandVisorSingleDecoder", "AVC_PROGRAMME_RELEASE_FAILED type=${error.javaClass.simpleName}")
         }
         return true
+    }
+
+    /** Called only after the sequence codec has retired. */
+    internal fun installDetachedAvcStandby(feed: FeedPlayer, position: Long) {
+        val detached = detachedAvcProgramme?.takeIf { it.tile.feed === feed } ?: return
+        val standby = detached.standby ?: return
+        if (castingActive || castPlaybackHandedOff || externalDisplayActive || standby.tile !in tiles ||
+            !standby.tile.audible || !standby.matches(standby.tile)) return
+        standby.prepared.seekFromControls(position.coerceAtLeast(0L))
+        standby.tile.feed = standby.prepared
+        detached.standby = null
+        retirePlaybackOwners(listOf(standby.original), { it.release() }) { error ->
+            android.util.Log.w("GrandVisorSingleDecoder", "AVC_STANDBY_RELEASE_FAILED type=${error.javaClass.simpleName}")
+        }
     }
 
     private fun canResumeAfterAvcDetach(feed: FeedPlayer): Boolean =
@@ -638,6 +665,7 @@ class AppState(
         survivor.feed.setAudible(true)
         if (mutedAll) survivor.feed.player.volume = 0f
         survivor.feed.player.playWhenReady = playing
+        applyCaptionPreference()
     }
 
     internal fun restartAvcExpansion(cameras: List<AvcCamera>) {
@@ -3657,6 +3685,9 @@ class AppState(
     private var pickerWarmupJob: Job? = null
     private var pickerWarmupCandidate: Channel? = null
     private var pickerWarmupAttempts = 0
+    private data class AvcPickerStored(val contentId: Long, val channel: Channel, val epoch: Long, val height: Int,
+                                       val positionUs: Long, val network: DefaultNetworkEpochReducer.Snapshot)
+    private val avcPickerStored = java.util.concurrent.atomic.AtomicReference<AvcPickerStored?>(null)
     private enum class PickerWarmOutcome { PENDING, STORED, DECLINED, TIMEOUT, FAILED, CANCELLED }
     private data class PickerMetadataWarm(
         val contentId:Long,val channel:Channel,val label:String,val uri:String,
@@ -5059,6 +5090,7 @@ class AppState(
         focusWarmChannel = null
         if(!keepPromoted)retirePromotedPickerWarm()
         pickerWarmupEpoch.incrementAndGet()
+        avcPickerStored.set(null)
         pickerMetadataWarm?.receipt?.retireReads()
         pickerMetadataWarm=null
         pickerWarmupJob?.cancel()
@@ -5306,13 +5338,15 @@ class AppState(
         }
     }
 
-    private fun warmAvcPickerOffer(sheet: FeedPicker, candidate: Channel, allowDiagnosticWarm: Boolean) {
+    private fun warmAvcPickerOffer(sheet: FeedPicker, candidate: Channel, allowDiagnosticWarm: Boolean,
+                                   deliberate: Boolean) {
         if (picker !== sheet || isPlaying(sheet.contentId, candidate) || !PlanRProduction.prefetch ||
             (controlledPlaybackExperiment && !allowDiagnosticWarm) ||
             !playing || planRPreparationActive || benchmarkSeekPending || pickerWarmupAttempts >= 8 ||
             (pickerWarmupCandidate == candidate && pickerWarmupJob?.isActive == true)) return
         val owner = benchmarkPlaybackOwner ?: return
-        if (owner.recoveringProgramme || owner.buffering || owner.player.totalBufferedDuration < 6_000L) return
+        val player = owner.playerOrNull ?: return
+        if (owner.recoveringProgramme || owner.buffering || player.totalBufferedDuration < 6_000L) return
         if (MediaOriginRecovery.programmeReads.get() > 0 || archiveWorkThermalStatus > 2) return
         val offer = sessions[sheet.contentId] ?: return
         val stream = runCatching { offer.channelStream(candidate, sheet.contentId) }.getOrNull() ?: return
@@ -5326,6 +5360,32 @@ class AppState(
         val reader = avcArchiveReader()
         val requested = app.grandvisor.tiled.AvcManifestBootstrap.Source(camera, stream.url,
             settings.videoQualityForFeed(stream.profileLabel))
+        val activePlaybackEpoch = avcPlaybackEpoch
+        val cadenceUs = avcHandoff.verifiedCadenceUs(activePlaybackEpoch, playbackSpeed).takeIf { it > 0L }
+            ?: when (player.videoFormat?.frameRate) {
+                25f -> 40_000L
+                50f -> 20_000L
+                else -> 0L
+            }
+        val mayExpandCache = avcArchiveMayExpandCache
+        val wide = pickedCount(sheet) >= 5
+        fun programmeWindow(): Pair<androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist,
+                app.grandvisor.tiled.F1HlsFeedCapture.PickerMediaWindow>? {
+            val speed = player.playbackParameters.speed
+            if (!player.isPlaying || player.isCurrentMediaItemLive || owner.buffering || owner.recoveringProgramme ||
+                !PickerWarmSelectionPolicy.directVideoAllowed(player.totalBufferedDuration, speed,
+                    MediaOriginRecovery.programmeReads.get())) return null
+            val programme = (player.currentManifest as? androidx.media3.exoplayer.hls.HlsManifest)?.mediaPlaylist ?: return null
+            val target = PickerWarmSelectionPolicy.directWindow(programme, owner.windowStartMs(), player.currentPosition, speed)
+                ?: return null
+            return programme to target
+        }
+        val initialWindow = if (deliberate && PlanRProduction.reuse && cache.snapshotsEnabled() &&
+            requested.quality != VideoQuality.AUTO) programmeWindow() else null
+        val videoLimit = initialWindow?.let {
+            PickerWarmSelectionPolicy.videoLimit(requested.quality.maxHeight).toLong() +
+                app.grandvisor.tiled.F1HlsFeedCapture.MAX_INIT_BYTES
+        } ?: 0L
         cancelPickerWarmup()
         val epoch = pickerWarmupEpoch.get()
         pickerWarmupCandidate = candidate
@@ -5339,7 +5399,7 @@ class AppState(
                     app.grandvisor.tiled.NativeStitchingDeviceBudget.observePressure(memory))
                     return@withLock
                 val reservation = app.grandvisor.tiled.SpeculativeMemoryAdmission.process.tryReserve(
-                    4L * app.grandvisor.tiled.F1HlsFeedCapture.MAX_MANIFEST_BYTES,
+                    4L * app.grandvisor.tiled.F1HlsFeedCapture.MAX_MANIFEST_BYTES + 2L * videoLimit,
                     app.grandvisor.tiled.SpeculativeMemoryAdmission.limit(memory)) ?: return@withLock
                 reservation.use {
                     fun current() = pickerWarmupEpoch.get() == epoch && DefaultNetworkEpoch.snapshot() == network &&
@@ -5347,8 +5407,41 @@ class AppState(
                         archiveWorkThermalStatus <= 2
                     try {
                         kotlinx.coroutines.withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
-                            app.grandvisor.tiled.AvcManifestBootstrap.warm(requested, reader, cache,
+                            val lane = app.grandvisor.tiled.AvcManifestBootstrap.warm(requested, reader, cache,
+                                programme = initialWindow?.first, cadenceUs = cadenceUs,
                                 networkScope = { network.takeIf { current() } }, active = ::current)
+                            if (lane == null || initialWindow == null) return@withTimeoutOrNull
+                            val window = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                                if (picker !== sheet || avcPlaybackEpoch != activePlaybackEpoch ||
+                                    owner !== benchmarkPlaybackOwner || !authorized() || !current() ||
+                                    player.isReleased || settings.videoQualityForFeed(stream.profileLabel) != requested.quality)
+                                    return@withContext null
+                                programmeWindow()?.takeIf { (programme, target) ->
+                                    programme.startTimeUs == initialWindow.first.startTimeUs &&
+                                        target.durationUs == initialWindow.second.durationUs &&
+                                        (target.programmeStartUs == initialWindow.second.programmeStartUs ||
+                                            PickerWarmSelectionPolicy.advanceWindow(initialWindow.second.programmeStartUs,
+                                                initialWindow.second.durationUs, target.programmeStartUs))
+                                }
+                            } ?: return@withTimeoutOrNull
+                            val (programme, target) = window
+                            val positionUs = Math.subtractExact(target.programmeStartUs, programme.startTimeUs)
+                            val budget = cache.sourceBudget(memory.available - memory.threshold, memory.jvmHeadroom, mayExpandCache, wide)
+                            if (budget <= 0 || !current()) return@withTimeoutOrNull
+                            kotlinx.coroutines.runInterruptible {
+                                app.grandvisor.tiled.AvcHlsSegments(reader, videoLimit,
+                                    timing = { _, period, _ ->
+                                        require((cadenceUs == 0L || cadenceUs == period) &&
+                                            (lane.cadenceUs == 0L || lane.cadenceUs == period))
+                                    },
+                                    finiteReuse = cache, networkScope = { network.takeIf { current() } },
+                                    fragmentBudget = { budget }, optionalRead = true, active = ::current).use { segments ->
+                                    val choice = app.grandvisor.tiled.AvcHlsSegments.Choice(camera, lane.playlist,
+                                        lane.size.width to lane.size.height)
+                                    if (segments.warmPickerFragment(choice, programme, positionUs, target.durationUs) != null && current())
+                                        avcPickerStored.set(AvcPickerStored(sheet.contentId, candidate, epoch, lane.size.height, positionUs, network))
+                                }
+                            }
                         }
                     } catch (cancel: kotlinx.coroutines.CancellationException) {
                         throw cancel
@@ -5374,7 +5467,7 @@ class AppState(
             return
         }
         if (matchesOrdinaryAvcArchive() && candidate != null && !sheet.live) {
-            warmAvcPickerOffer(sheet, candidate, allowDiagnosticWarm)
+            warmAvcPickerOffer(sheet, candidate, allowDiagnosticWarm, pending != null || candidate in sheet.selected)
             return
         }
         val existing = pickerMetadataWarm
@@ -6029,6 +6122,10 @@ class AppState(
         }
         if (directCandidate != null) directPickerPreload = null
         val warmEpoch = pickerWarmupEpoch.get()
+        val avcStoredBeforeApply = avcPickerStored.get()?.takeIf {
+            it.epoch == warmEpoch && it.contentId == sheet.contentId && it.channel in sheet.selected &&
+                it.network == DefaultNetworkEpoch.snapshot()
+        }
         val readyBeforeApply = inputReceipt != null && !fromStart && pickerAllReady(sheet, handler)
         val parentsBeforeApply = pickerMetadataWarm?.let { it.receipt.residentMetadata(it.network) }
         val preparedBeforeApply = pickerMetadataWarm?.let { warm ->
@@ -6044,6 +6141,8 @@ class AppState(
             "PICKER_APPLY warmEpoch=$warmEpoch", inputReceipt)
         actionTrace?.switchTiming?.pickerPrepared(promoted && preparedBeforeApply > 0, if (promoted) preparedBeforeApply else 0, promoted,
             parentsBeforeApply?.takeIf { promoted }, promoted && readyBeforeApply)
+        if (actionTrace != null && avcStoredBeforeApply != null)
+            actionTrace.switchTiming.avcPickerStored(avcStoredBeforeApply.height, avcStoredBeforeApply.positionUs)
         // One offer owner and one final composition. launchOffer deliberately
         // cancels its previous job, so launching switchFeed for each selected
         // replacement silently discarded all but the last operation.
@@ -13881,6 +13980,7 @@ class AppState(
 
     private fun selectAttachedAvcCommentary(attachment: AvcHandoffEvidence.Commentary, tile: Tile,
                                             requestCurrent: () -> Boolean = { true },
+                                            onSettled: () -> Unit = {},
                                             onComplete: ((Boolean) -> Unit)? = null): Boolean {
         if (detachedAvcProgramme != null && !canResumeAfterAvcDetach(tile.feed)) return false
         val authorized = avcAuthorization(tile.contentId)
@@ -13929,6 +14029,7 @@ class AppState(
                     archiveAudioSelectionJob = null
                     pendingAvcCommentary = null
                 }
+                onSettled()
             }
         }
         pendingAvcCommentary = tile to target
@@ -14459,25 +14560,113 @@ class AppState(
         if (programme !in freed || programme.contentId != contentId || !programme.audible ||
             !attachment.ownsSelection(programme) || !attachment.selected(programme)) return false
         val survivors = selected.filter { it.tile !in freed }
-        if (survivors.size < 2) return false
-        val successor = survivors.first().tile
-        if (!canResumeAfterAvcDetach(successor.feed) || !attachment.canSelect(successor)) return false
+        if (survivors.isEmpty()) return false
+        val successor = survivors.firstOrNull { canResumeAfterAvcDetach(it.feed) && attachment.canSelect(it.tile) }
+            ?: survivors.singleOrNull()?.takeIf {
+                it.feed.isDescriptorOnly && ownsDeferredSource(it.tile) && attachment.canSelect(it.tile)
+            }
+            ?: return false
         val epoch = avcPlaybackEpoch
         val request = selectionTrace
         val selectionEpoch = selectionTransitions.authority().epoch
         val ownerSnapshot = tiles.map { it.id to it.feed }
         fun stillRequested() = avcPlaybackEpoch == epoch && selectionTrace === request &&
             selectionTransitions.authority().epoch == selectionEpoch && selectionTransitions.pending == null
-        return selectAttachedAvcCommentary(attachment, successor, requestCurrent = ::stillRequested) { ready ->
-            if (!stillRequested() || tiles.map { it.id to it.feed } != ownerSnapshot) return@selectAttachedAvcCommentary
-            if (!ready || !removeAvcProgrammePicture(contentId, freed, actionTrace)) fallback()
+        fun current() = stillRequested() && tiles.map { it.id to it.feed } == ownerSnapshot
+        fun select(standby: AvcStandby? = null): Boolean {
+            var committed = false
+            return selectAttachedAvcCommentary(attachment, successor.tile, requestCurrent = ::current,
+                onSettled = { if (!committed) standby?.let(::releaseAvcStandby) }) { ready ->
+                if (!current()) return@selectAttachedAvcCommentary
+                committed = ready && removeAvcProgrammePicture(contentId, freed, actionTrace, standby)
+                if (!committed) fallback()
+            }
         }
+        if (canResumeAfterAvcDetach(successor.feed)) return select()
+        return stageAvcProgrammeStandby(attachment, successor, ::current) { standby ->
+            if (!current()) return@stageAvcProgrammeStandby false
+            if (standby != null && select(standby)) true else {
+                fallback()
+                false
+            }
+        }
+    }
+
+    private fun releaseAvcStandby(standby: AvcStandby) {
+        retirePlaybackOwners(listOf(standby.prepared), { it.release() }) { error ->
+            android.util.Log.w("GrandVisorSingleDecoder", "AVC_STANDBY_RELEASE_FAILED type=${error.javaClass.simpleName}")
+        }
+    }
+
+    private fun stageAvcProgrammeStandby(attachment: AvcHandoffEvidence.Commentary, camera: AvcCamera,
+                                         requested: () -> Boolean, complete: (AvcStandby?) -> Boolean): Boolean {
+        val host = attachment.feed
+        val player = host.playerOrNull ?: return false
+        val origin = host.windowStartMs() ?: return false
+        val duration = player.duration
+        val authorize = avcAuthorization(camera.tile.contentId)
+        val network = DefaultNetworkEpoch.snapshot()
+        fun authorized() = authorize() && network == DefaultNetworkEpoch.snapshot()
+        if (duration <= 0L || !network.known || !authorized() || host.recoveringProgramme ||
+            player.totalBufferedDuration < 6_000L) return false
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            val operation = coroutineContext[Job]
+            fun current() = archiveAudioSelectionJob === operation && requested() && authorized() &&
+                attachedAvcCommentary() === attachment && ownsDeferredSource(camera.tile)
+            var standby: AvcStandby? = null
+            var ready = false
+            var transferred = false
+            try {
+                if (!current()) return@launch
+                val position = player.currentPosition
+                val prepared = newFeed(camera.feed.sourceStream, position, startWithVideo = false,
+                    deferClearOrdinaryPrepare = true, concreteOwner = true)
+                standby = AvcStandby(camera.tile, camera.feed, prepared, ::authorized)
+                prepared.setAudible(false)
+                prepared.setBaseSpeed(playbackSpeed)
+                prepared.stopProtectedComposedPlayback(position, playWhenReady = false, enableVideo = false)
+                ready = kotlinx.coroutines.withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
+                    while (current() && prepared.player.playerError == null && player.isPlaying) {
+                        val tracks = prepared.player.currentTracks.groups
+                        val video = tracks.any { group ->
+                            group.type == C.TRACK_TYPE_VIDEO && (0 until group.length).any { i ->
+                                group.isTrackSupported(i) && group.getTrackFormat(i).sampleMimeType == "video/avc" &&
+                                    group.getTrackFormat(i).drmInitData == null
+                            }
+                        }
+                        val audio = tracks.any { group ->
+                            group.type == C.TRACK_TYPE_AUDIO && (0 until group.length).any(group::isTrackSupported)
+                        }
+                        if (video && audio && !prepared.player.isCurrentMediaItemLive &&
+                            prepared.windowStartMs() == origin && prepared.player.duration == duration)
+                            return@withTimeoutOrNull true
+                        kotlinx.coroutines.delay(40)
+                    }
+                    false
+                } == true
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                android.util.Log.i("GrandVisorSingleDecoder", "AVC_STANDBY_DECLINED type=${error.javaClass.simpleName}")
+            } finally {
+                val notify = current() && coroutineContext[Job]?.isActive == true
+                if (archiveAudioSelectionJob === operation) archiveAudioSelectionJob = null
+                try {
+                    if (notify) transferred = complete(standby.takeIf { ready })
+                } finally {
+                    if (!transferred) standby?.let(::releaseAvcStandby)
+                }
+            }
+        }
+        archiveAudioSelectionJob = job
+        job.start()
+        return true
     }
 
     /** Drop the original video lane when this player already supplies a
      * surviving camera's commentary. Its decoder attempt still owns the clock. */
     private fun removeAvcProgrammePicture(contentId: Long, freed: List<Tile>,
-                                          actionTrace: SelectionPresentationTrace?): Boolean {
+                                          actionTrace: SelectionPresentationTrace?, standby: AvcStandby? = null): Boolean {
         if (detachedAvcProgramme != null || freed.isEmpty() || freed.distinct().size != freed.size ||
             !playing || busy || selectionTransitions.pending != null || cameraPublication != null ||
             archiveAudioSelectionJob?.isActive == true || benchmarkSeekPending ||
@@ -14490,7 +14679,8 @@ class AppState(
         val audible = tiles.singleOrNull { it.audible } ?: return false
         // The selected survivor must already have a player that can take
         // over if a seek or a surface change ends the retained AVC attempt.
-        if (programme !in freed || programme.feed !== attachment.feed || !canResumeAfterAvcDetach(audible.feed) ||
+        if (programme !in freed || programme.feed !== attachment.feed ||
+            !(canResumeAfterAvcDetach(audible.feed) || standby?.matches(audible) == true) ||
             !attachment.ownsSelection(audible) || !attachment.selected(audible) ||
             programme.feed.playerOrNull?.isPlaying != true || observedActiveVideoDecoders != 1) return false
         val survivors = selected.filter { it.tile !in freed }
@@ -14501,7 +14691,7 @@ class AppState(
             selectionTransitions.cancel(transition)
             return false
         }
-        detachedAvcProgramme = DetachedAvcProgramme(programme, attachment)
+        detachedAvcProgramme = DetachedAvcProgramme(programme, attachment, standby)
         rememberAvcRouteSource(route, audible.feed)
         endArrange()
         freed.forEach { tile ->

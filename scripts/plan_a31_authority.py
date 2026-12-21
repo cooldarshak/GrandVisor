@@ -81,6 +81,7 @@ def reconcile(manifest, lines):
     applied_selection = set()
     reference_selection = set()
     seen_controls = set()
+    metadata_lookups = set()
     archive_admissions = set()
     archive_grants = set()
     # Only credit a matched ordinary selection in the same process, owner,
@@ -122,6 +123,27 @@ def reconcile(manifest, lines):
         if operation in ("archive.stitch", "archive.schedule", "archive.avc.stitch", "archive.avc.planes",
                          "hud.draw") and accepted != consumed:
             reasons.append("UNUSED_ARCHIVE_OR_DRAW_DECISION")
+        if operation == "metadata.lookup" and "INVALID_IDENTITY" not in reasons:
+            lookup = (*key[:2], event["generation"], event["ticket"])
+            kind, _, outcome = route.partition("_")
+            if lookup in metadata_lookups:
+                reasons.append("DUPLICATE_METADATA_LOOKUP")
+            metadata_lookups.add(lookup)
+            reason = event.get("reason")
+            if outcome == "PAYLOAD_MISMATCH":
+                reasons.append("METADATA_PAYLOAD_MISMATCH")
+            elif outcome in ("KNOWN_MISS", "COLD_MISS", "HIT"):
+                if (invoked, accepted, consumed, reference, reason) != ("true", "true", "true", "false", "NONE"):
+                    reasons.append("INVALID_METADATA_DECISION")
+            elif outcome == "REFERENCE":
+                if ((accepted, consumed, reference) != ("false", "false", "true")
+                        or reason in ("NATIVE_UNAVAILABLE", "PLATFORM_ROUTE") and invoked != "false"
+                        or reason == "NATIVE_REFUSED" and invoked != "true"):
+                    reasons.append("INVALID_METADATA_REFERENCE")
+            else:
+                reasons.append("UNKNOWN_METADATA_OUTCOME")
+            if kind not in ("PLAYLIST", "INIT") or int(event["ticket"]) <= 0 or effect is not None:
+                reasons.append("INVALID_METADATA_LOOKUP")
         if operation == "archive.admit" and "INVALID_IDENTITY" not in reasons:
             enter = route in ("FOREGROUND_ENTER", "PREFETCH_ENTER")
             claim = route in ("FOREGROUND_TRY_CLAIM", "PREFETCH_TRY_CLAIM")
@@ -187,6 +209,8 @@ def reconcile(manifest, lines):
                                  ("consumed", consumed), ("reference", reference)):
                 scope[label] += value == "true"
                 group[label] += value == "true"
+            if operation == "metadata.lookup":
+                scope[route] += 1
             if operation == "platform.media":
                 scope["platformFrameCallbacks"] += 1
             if operation == "session.control":
@@ -204,8 +228,10 @@ def reconcile(manifest, lines):
         "session.seek": ("BOUND_SESSION",), "map.pose": ("SCREEN_RENDER_SAMPLE",),
         "tower.rank": ("SCREEN_RENDER_SAMPLE",), "hud.draw": ("SCREEN_RENDER_SAMPLE",),
         "archive.schedule": ("WARM_LIMIT","MEMORY_LIMIT"), "archive.stitch": ("CACHE_PUBLICATION",),
-        "archive.admit": ("FOREGROUND_ENTER","PREFETCH_ENTER"),
+        "archive.admit": ("FOREGROUND_ENTER","FOREGROUND_TRY_CLAIM","PREFETCH_ENTER","PREFETCH_TRY_CLAIM"),
         "archive.avc.stitch": ("AVC_VIDEO_QUEUE",), "archive.avc.planes": ("AVC_I420_POOL",),
+        "metadata.lookup": ("PLAYLIST_HIT", "PLAYLIST_KNOWN_MISS", "PLAYLIST_COLD_MISS",
+                            "INIT_HIT", "INIT_KNOWN_MISS", "INIT_COLD_MISS"),
         "metadata.mutate": ("BOUND_CACHE",), "origin.admit": ("PROGRAMME","PREPARATION"),
     }
     missing = sorted(f"{op}/{route}" for op in operations if op != "platform.media"

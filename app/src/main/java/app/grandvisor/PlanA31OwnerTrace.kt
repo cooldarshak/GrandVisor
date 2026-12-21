@@ -36,6 +36,8 @@ internal object PlanA31OwnerTrace {
         private val consumedSelections = mutableSetOf<Key>()
         private val referenceSelections = mutableSetOf<Key>()
         private val controlOutcomes = mutableSetOf<Key>()
+        private val metadataLookups = mutableSetOf<Key>()
+        private var metadataPayloadMismatches = 0
         private val archiveAdmissions = mutableSetOf<Key>()
         private val archiveGrants = mutableSetOf<Key>()
         private val nativeArchiveGrantsByRoute = mutableMapOf<String, Int>()
@@ -70,6 +72,21 @@ internal object PlanA31OwnerTrace {
                     consumed -> !consumedSelections.add(key) || key in referenceSelections
                     reference -> { referenceSelections.add(key); key in consumedSelections }
                     else -> false
+                }
+                "metadata.lookup" -> {
+                    if (route == "PLAYLIST_PAYLOAD_MISMATCH" || route == "INIT_PAYLOAD_MISMATCH") metadataPayloadMismatches++
+                    val valid = effect == null && (route.startsWith("PLAYLIST_") || route.startsWith("INIT_")) &&
+                        when (route.substringAfter('_')) {
+                            "HIT", "KNOWN_MISS", "COLD_MISS" -> invoked && accepted && consumed && !reference && reason == "NONE"
+                            "REFERENCE" -> reference && !accepted && !consumed && when (reason) {
+                                "SHADOW" -> true
+                                "NATIVE_REFUSED" -> invoked
+                                "NATIVE_UNAVAILABLE", "PLATFORM_ROUTE" -> !invoked
+                                else -> false
+                            }
+                            else -> false // Payload mismatches fail closed and invalidate qualification.
+                        }
+                    !valid || ticket <= 0 || !metadataLookups.add(key)
                 }
                 "session.control" -> !controlOutcomes.add(key)
                 else -> false
@@ -119,6 +136,7 @@ internal object PlanA31OwnerTrace {
             return JSONObject().put("scope", "SAMPLED_CALLER_RECEIPTS")
                 .put("recorded", recorded).put("discarded", discarded).put("findings", findings)
                 .put("fallbackAndUnusedByRoute",JSONObject(reasons))
+                .put("metadataPayloadMismatches", metadataPayloadMismatches)
                 .put("unfinishedNativeSelections",startedSelections.size)
                 .put("completedSelectionsByRoute", JSONObject(completedSelections))
                 .put("nativeArchiveGrantsByRoute", JSONObject(nativeArchiveGrantsByRoute))
@@ -183,6 +201,13 @@ internal object PlanA31OwnerTrace {
             if (generation < 0 || renderTimeMs < 0) return
             decision("platform.media",generation,renderTimeMs,false,false,false,false,
                 if (composed) "MEDIA3_COMPOSED_FRAME" else "MEDIA3_DIRECT_FRAME", effect=Effect.COMPLETED)
+        }
+
+        fun metadataLookup(generation: Long, ticket: Long, kind: Int, outcome: String, invoked: Boolean,
+                           accepted: Boolean, reference: Boolean, reason: String) {
+            if (!DiagnosticLogs.recording && activeOperations.get() == null) return
+            val route = if (kind == 1) "PLAYLIST_$outcome" else "INIT_$outcome"
+            decision("metadata.lookup", generation, ticket, invoked, accepted, accepted, reference, route, reason)
         }
 
         fun schedule(generation:Long, group:Long, operation:Int, invoked:Boolean, accepted:Boolean) {

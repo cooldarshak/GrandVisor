@@ -11,7 +11,7 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 class A401SwitchTimingTest(unittest.TestCase):
     def test_avc_credit_requires_one_matching_owner_and_consistent_clocks(self):
-        from scripts.a401_switch_timing import verified_internal_hits
+        from scripts.a401_switch_timing import verified_internal_hits, submission_route
         proof = dict(scope="AVC_MATCHED_EGL_SWAPS", generation=7, latestProgrammeUs=8000,
                      sources=["channel-1", "channel-2"], firstMs=95, confirmedMs=115, textureMs=120)
         owner = "generation=7 owned=1 running=1 interruptedOrFailed=0 releaseFailures=0"
@@ -23,6 +23,8 @@ class A401SwitchTimingTest(unittest.TestCase):
         def hits(**changes):
             return verified_internal_hits(dict(plannedSwitches=1, switches=[dict(row, **changes)]))
         self.assertEqual(1, hits())
+        self.assertEqual("AVC", submission_route(row))
+        self.assertEqual("UNKNOWN", submission_route(dict(row, avcCodecOwnership=None)))
         for count in range(1, 10):
             channels = list(range(1, count + 1))
             candidate = dict(proof, sources=[f"channel-{i}" for i in channels])
@@ -185,24 +187,37 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertEqual(0, hits(dict(row, switchTiming=dict(atIntent=dict(
             incomingCount=1, incomingAlreadyInstalled=1, requestedMissingFromAtlas=0)))))
         self.assertEqual(0, hits(dict(reveal, handlerToMovingLayoutSubmissionMs=101)))
+        flags = dict(pickerPromoted=True, pickerAllReadyBeforeApply=True, pickerFragmentBeforeApply=True)
+        prepared = dict(row, switchTiming=flags, internalLimitMs=500, handlerToMovingLayoutSubmissionMs=500)
+        self.assertEqual(1, hits(prepared))
+        for key in flags:
+            self.assertEqual(0, hits(dict(prepared, switchTiming=dict(flags, **{key: 1}))))
+        self.assertEqual(0, hits(dict(prepared, operation="REPLACE")))
+        self.assertEqual(0, hits(dict(prepared, activationEvidence="INSTALLED")))
+        self.assertEqual(0, hits(dict(prepared, internalLimitMs=1500, handlerToMovingLayoutSubmissionMs=501)))
+        self.assertEqual(0, hits(dict(prepared, switchTiming=dict(
+            avcPickerStoredBeforeApply=dict(height=720, startUs=0)))))
         with self.assertRaises(ValueError):
             hits(row, row, row)
 
     def test_activation_budget_requires_motion_and_ordered_timestamps(self):
         from scripts.a401_switch_timing import activation_budget
         row = dict(operation="ADD", verdict="WITHIN_INTERNAL_LIMIT", allRequestedFramesVerified=True,
+                   eglMotionEvidence="MATCHED_ATLAS_MOTION",
                    handlerToMovingLayoutSubmissionMs=700, handlerToArmMs=500)
         self.assertEqual("OVER_AFTER_ARM", activation_budget(row))
         for arm, result in [(501,"OVER_BEFORE_ARM"), (701,"MISSING_ARM"), (False,"MISSING_ARM")]:
             self.assertEqual(result, activation_budget(dict(row, handlerToArmMs=arm)))
         self.assertEqual("FAILED", activation_budget(dict(row, failureReason="TIMEOUT")))
         self.assertEqual("UNKNOWN", activation_budget(dict(row, allRequestedFramesVerified=False)))
+        self.assertEqual("UNKNOWN", activation_budget(dict(row, eglMotionEvidence=None)))
         self.assertEqual("WITHIN_500", activation_budget(dict(row, handlerToMovingLayoutSubmissionMs=500)))
 
     def test_picker_opportunity_is_independent_of_eventual_consumption(self):
         from scripts.a401_switch_timing import intent_cohorts, intent_class
         row = dict(operation="ADD", priorChannelIds=[1],targetFeeds=2, verdict="WITHIN_INTERNAL_LIMIT",
                    handlerToMovingLayoutSubmissionMs=500, allRequestedFramesVerified=True,
+                   eglMotionEvidence="MATCHED_ATLAS_MOTION",
                    switchTiming=dict(pickerFragmentBeforeApply=True,
                                      atIntent=dict(incomingCount=1,incomingAlreadyInstalled=0)))
         group, = intent_cohorts([row, dict(row,handlerToMovingLayoutSubmissionMs=501),
@@ -213,6 +228,81 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertEqual(intent_class(dict(row,videoReadPath="CACHE")), "METADATA_ONLY")
         row["switchTiming"]["atIntent"].update(incomingAlreadyInstalled=1,requestedMissingFromAtlas=0)
         self.assertEqual(intent_class(row), "INSTALLED_AT_INTENT")
+
+    def test_readiness_uses_all_attempted_additions_and_explicit_routes(self):
+        from scripts.a401_switch_timing import addition_readiness, intent_class, intent_cohorts
+        flags = dict(pickerPromoted=True, pickerAllReadyBeforeApply=True, pickerFragmentBeforeApply=True)
+        ready = dict(operation="ADD", targetFeeds=2, switchTiming=flags, eglMotionEvidence="MATCHED_ATLAS_MOTION")
+        self.assertEqual("ALL_READY", intent_class(ready))
+        self.assertEqual("INSTALLED_AT_INTENT", intent_class(dict(ready, activationEvidence="INSTALLED")))
+        missing = dict(operation="ADD", preparedAtActivation="ALL_READY", reason="ACTION_FAILED")
+        self.assertEqual("UNKNOWN", intent_class(missing))
+        candidate = dict(operation="ADD", switchTiming=dict(pickerPromoted=False,
+            pickerAllReadyBeforeApply=False, pickerFragmentBeforeApply=False,
+            avcPickerStoredBeforeApply=dict(height=540, startUs=0)))
+        direct = dict(operation="REMOVE", targetFeeds=1, handlerToDirectCodecCallbackMs=75,
+                      verdict="WITHIN_INTERNAL_LIMIT", allRequestedFramesVerified=True,
+                      handlerToMovingLayoutSubmissionMs=75)
+        rows = [ready, missing, candidate, direct, dict(ready, operation="REPLACE"),
+                dict(ready, switchTiming=dict(flags, pickerFragmentBeforeApply=False))]
+        self.assertEqual(dict(ALL=dict(ready=1, attempts=4, unknown=2),
+                              UNKNOWN=dict(ready=0, attempts=2, unknown=2),
+                              ATLAS=dict(ready=1, attempts=2, unknown=0)), addition_readiness(rows))
+        groups = intent_cohorts(rows)
+        self.assertEqual(1, groups[("UNKNOWN","REMOVE","?->1","DIRECT","REMOVAL")]["unverified"])
+        self.assertIn(("UNKNOWN","ADD","?->2","ATLAS","ALL_READY"), groups)
+
+    def test_avc_picker_candidate_does_not_imply_promotion_or_reuse(self):
+        from scripts.a401_switch_timing import avc_picker_candidate, intent_class
+        timing = self.report["switches"][0]["switchTiming"]
+        receipt = dict(height=720, startUs=0)
+        timing.update(avcPickerStoredBeforeApply=receipt, pickerFragmentBeforeApply=False)
+        row = self.report["switches"][0]
+        self.assertEqual("AVC_CANDIDATE_STORED", intent_class(row))
+        self.assertEqual(dict(receipt, status="STORED", bytes=None), avc_picker_candidate(row))
+        receipt.update(bytes=131072)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            analyze([self.report])
+        self.assertIn("AVC picker candidate before Apply", out.getvalue())
+        self.assertIn("'bytes': 131072", out.getvalue())
+        self.assertIn("reuse and readiness unverified", out.getvalue())
+        self.assertIn("Fully prepared additions at Apply ALL 0/1 attempted, readiness unknown 1", out.getvalue())
+        timing.update(atIntent=dict(incomingCount=1, incomingAlreadyInstalled=0))
+        for invalid in (None, False, {}, dict(receipt, height=721), dict(receipt, startUs=-1),
+                        dict(receipt, startUs=False), dict(receipt, bytes=True), dict(receipt, bytes=0)):
+            timing["avcPickerStoredBeforeApply"] = invalid
+            self.assertEqual(dict(status="INVALID"), avc_picker_candidate(row))
+            self.assertEqual("UNKNOWN", intent_class(row))
+        del timing["avcPickerStoredBeforeApply"]
+        self.assertIsNone(avc_picker_candidate(row))
+        self.assertEqual("NO_PICKER_VIDEO", intent_class(dict(row, videoReadPath="CACHE")))
+
+    def test_manual_picker_receipt_survives_missing_motion_and_overlapping_logs(self):
+        from scripts.a401_switch_timing import analyze_exports
+        edit = dict(input=dict(source="TILE_HANDLER"), tapMonotonicNs=42, outcome="TIMEOUT",
+                    switchTiming=dict(avcPickerStoredBeforeApply=dict(height=540, startUs=500000)))
+        sized = dict(edit, tapMonotonicNs=47,
+                     switchTiming=dict(avcPickerStoredBeforeApply=dict(height=540, startUs=500000, bytes=4096)))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"picker.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                for name in ("first.log.txt", "second.log.txt"):
+                    archive.writestr(name, "\n".join("SELECTION_RESULT " + json.dumps(e) for e in (edit, sized)))
+            counts, times = runtime_evidence(path)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                analyze_exports([path])
+            self.assertIn("Manual observations only", out.getvalue())
+            with self.assertRaises(ValueError):
+                analyze_exports([path], cadence_ms=500)
+            with self.assertRaises(ValueError):
+                analyze_exports([])
+        self.assertEqual(2, counts["manual_TILE_HANDLER_avcPickerBeforeApply_STORED"])
+        self.assertEqual(1, counts["manual_TILE_HANDLER_avcCandidateSizeUnknown"])
+        self.assertEqual(4096, counts["manual_TILE_HANDLER_avcCandidateBytesObserved"])
+        self.assertEqual(2, counts["manual_TILE_HANDLER_unverified"])
+        self.assertNotIn("manual_TILE_HANDLER", times)
 
     def test_sparse_observations_cannot_qualify_a_percentile(self):
         from scripts.a401_switch_timing import stats
@@ -757,7 +847,11 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertIn("Source example version 1.0.2504 APK SHA-256 a",out.getvalue())
 
     def test_incompatible_evidence_is_not_combined(self):
-        for field,value in (("playbackSpeed",2),("device","other"),("sourceSha","different")):
+        for field,value in (("playbackSpeed",2),("device","other"),("sourceSha","different"),
+                            ("mapMode","TRACK"), ("tower",False), ("matchedConfiguration","other"),
+                            ("testSchemaVersion",1), ("bootCount",3), ("videoProtection","clear"),
+                            ("route","local"), ("qualityOverrides","[]"),
+                            ("clearSurfaceRequested",True)):
             with self.assertRaises(ValueError):
                 analyze([self.report,dict(self.report,run=2,**{field:value})])
         with self.assertRaises(ValueError):

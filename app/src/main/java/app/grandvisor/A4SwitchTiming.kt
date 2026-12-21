@@ -57,12 +57,16 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     private var preparedFragments:Int?=null
     private var promotedWarm:Boolean?=null
     private var pickerParents:Pair<Int,Int>?=null
+    private var avcPickerSnapshot: JSONObject? = null
     @Synchronized fun pickerPrepared(value:Boolean, count:Int?=null, promoted:Boolean=value, resident:Pair<Int,Int>?=null, allReady:Boolean=false) {
         allReadyBeforeApply=allReady && value && promoted
         pickerParents=resident
         promotedWarm=promoted
         preparedBeforeApply=value
         preparedFragments=count
+    }
+    @Synchronized fun avcPickerStored(height: Int, startUs: Long) {
+        avcPickerSnapshot = JSONObject().put("height", height).put("startUs", startUs)
     }
     private var atIntent: JSONObject? = null
     private var retention: JSONObject? = null
@@ -213,6 +217,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         .put("pickerPromoted",promotedWarm).put("pickerFragmentsStoredBeforeApply",preparedFragments)
         .put("pickerAllReadyBeforeApply",allReadyBeforeApply)
         .put("pickerFragmentBeforeApply",preparedBeforeApply).put("atIntent",atIntent).put("retention",retention)
+        .put("avcPickerStoredBeforeApply",avcPickerSnapshot)
         .put("reads",JSONArray(reads)).put("groups",JSONArray(groups)).put("arms",JSONArray(arms))
         .put("dropped",dropped)
 }

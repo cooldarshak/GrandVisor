@@ -48,6 +48,10 @@ internal class OverlayTowerSampler(
     private var lastMs = Long.MIN_VALUE
     private var lastSpeedSource: Map<String, SpeedLog>? = null
     private var nativeSpeedsValidThrough=Long.MIN_VALUE
+    private var jvmRowsUntil = Long.MIN_VALUE
+
+    private fun TimingTimestamps.nextAfterFloor(index: Int): Long =
+        if (index + 1 < size) this[index + 1] else Long.MAX_VALUE
 
     override fun close() { nativeLookup?.close() }
 
@@ -59,6 +63,7 @@ internal class OverlayTowerSampler(
             timing = next
             lastMs = Long.MIN_VALUE
             nativeSpeedsValidThrough = Long.MIN_VALUE
+            jvmRowsUntil = Long.MIN_VALUE
         }
         return true
     }
@@ -79,15 +84,25 @@ internal class OverlayTowerSampler(
         // state. Gear, speed and header floor changes have separate lifetimes.
         // A stable batch permutation is equally reusable when the retained
         // native order owner is disabled. Never reuse an unaccepted rank.
-        val reuseRows = nativeIndices && nativeLookup!!.reusedRowIndices && last != null &&
-            (if (nativeTowerOrderCandidate) retainedRankAccepted else priorNativeOrder)
+        // On the JVM every driver's lap and tyre history is immutable for
+        // this sampler. The earliest next entry ends the shared row interval.
+        // A backward seek or a failed native lookup must resolve fresh floors.
+        val reuseRows = last != null && if (nativeLookup == null) {
+            now >= lastMs && now < jvmRowsUntil
+        } else {
+            nativeIndices && nativeLookup.reusedRowIndices &&
+                (if (nativeTowerOrderCandidate) retainedRankAccepted else priorNativeOrder)
+        }
+        var nextRowChange = Long.MAX_VALUE
         if(reuseRows){
             retainedRowIntervalHits++
-            PlanA2ActivationEvidence.record(PlanA2ActivationEvidence.Metric.TOWER_ROW_INTERVAL_REUSE)
+            if (nativeIndices) PlanA2ActivationEvidence.record(PlanA2ActivationEvidence.Metric.TOWER_ROW_INTERVAL_REUSE)
         }else {
             scratchRows.clear()
             lapEntries.forEachIndexed { slot, (number, source) ->
                 val index = if (nativeIndices) nativeLookup!!.lapIndex(slot) else source.snapshotTimeline.floorIndex(now)
+                // Include drivers not yet on the board (floor -1).
+                if (nativeLookup == null) nextRowChange = minOf(nextRowChange, source.snapshotTimeline.nextAfterFloor(index))
                 if (index < 0) {
                     rowCache.remove(number)
                     return@forEachIndexed
@@ -152,7 +167,9 @@ internal class OverlayTowerSampler(
         val tyres = scratchTyres
         // Fixed session keys: update existing nodes rather than recreate every poll.
         if(!reuseRows)tyreEntries.forEachIndexed { slot, (number, log) ->
-            val tyre = if (nativeIndices) log.atSnapshot(nativeLookup!!.tyreIndex(slot)) else log.at(now)
+            val index = if (nativeIndices) nativeLookup!!.tyreIndex(slot) else log.timeline.floorIndex(now)
+            if (nativeLookup == null) nextRowChange = minOf(nextRowChange, log.timeline.nextAfterFloor(index))
+            val tyre = log.atSnapshot(index)
             val old = last?.tyres?.get(number)
             tyres[number] = if (old != null && tyre != null &&
                 old.compound == tyre.compound && old.laps == tyre.laps) old else tyre
@@ -208,6 +225,7 @@ internal class OverlayTowerSampler(
         } ?: HashMap(tyres)
         val publishedSpeeds = if(reuseSpeeds)requireNotNull(previousSample).speeds else previousSample?.speeds?.takeIf { it == speeds } ?: HashMap(speeds)
         val publishedSectors = if(reuseRows)requireNotNull(previousSample).normalizedSectors else previousSample?.normalizedSectors?.takeIf { it == scratchSectors } ?: HashMap(scratchSectors)
+        if (nativeLookup == null && !reuseRows) jvmRowsUntil = nextRowChange
         // All components are the previous immutable values: no candidate
         // allocation or second deep comparison on an unchanged poll.
         if (previousSample != null && publishedRows === previousSample.rows &&

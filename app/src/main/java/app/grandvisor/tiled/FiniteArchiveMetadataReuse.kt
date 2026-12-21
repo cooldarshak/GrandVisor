@@ -369,6 +369,7 @@ internal class FiniteArchiveMetadataReuse(
     }
     private val metadataAuthorityTrace = app.grandvisor.PlanA31OwnerTrace.Owner()
     private var mutationTicket = 0L
+    private var lookupTicket = 0L
 
     /** Native mutation authority; Kotlin keeps only actual validated payload
      * ownership and checks exact retired payload identity and hard caps. */
@@ -913,26 +914,42 @@ internal class FiniteArchiveMetadataReuse(
     private fun <T:Any> selectIndexed(kind:Int,key:Any,networkScope:Any?,required:Boolean,
                                     speculative:Boolean,prunedAt:Long,lookup:()->T?):T? {
         val mode=indexMode()
+        val ticket = ++lookupTicket
+        // Receipts describe membership only. A validated entry can still
+        // expire before delivery, or be used solely for a speculative touch.
+        fun receipt(outcome: String, invoked: Boolean, accepted: Boolean, reference: Boolean, reason: String = "NONE") {
+            metadataAuthorityTrace.metadataLookup(generation, ticket, kind, outcome, invoked, accepted, reference, reason)
+        }
         fun referenceLookup(): T? {
             app.grandvisor.PlanA2ActivationEvidence.record(app.grandvisor.PlanA2ActivationEvidence.Metric.INDEX_REFERENCE_LOOKUP)
             return lookup()
         }
-        if(mode==IndexMode.OFF)return referenceLookup()
+        if(mode==IndexMode.OFF)return referenceLookup().also {
+            receipt("REFERENCE", false, false, true, "PLATFORM_ROUTE")
+        }
         val index=indexObserver(mode)
         if(mode==IndexMode.CANDIDATE){
             if(index==null){
                 count(Lookup.INDEX_NO_OWNER)
                 count(Lookup.INDEX_CANDIDATE_FALLBACK)
-                return referenceLookup()
+                return referenceLookup().also { receipt("REFERENCE", false, false, true, "NATIVE_UNAVAILABLE") }
             }
             val decision=index.lookup(kind,key,networkScope,required,speculative,false,
                 playlists.keys,inits.keys,candidate=true,prunedAt=prunedAt)
             if(decision==null){
                 count(Lookup.INDEX_COMMAND_FAILED)
                 count(Lookup.INDEX_CANDIDATE_FALLBACK)
-                return referenceLookup()
+                val invoked = index.lastProbe != MetadataIndexShadow.Probe.NONE
+                return referenceLookup().also {
+                    receipt("REFERENCE", invoked, false, true, if (invoked) "NATIVE_REFUSED" else "NATIVE_UNAVAILABLE")
+                }
             }
-            if(!decision){count(Lookup.INDEX_CANDIDATE_MISS);return null}
+            if(!decision){
+                count(Lookup.INDEX_CANDIDATE_MISS)
+                receipt(if (index.lastProbe == MetadataIndexShadow.Probe.KNOWN) "KNOWN_MISS" else "COLD_MISS",
+                    true, true, false)
+                return null
+            }
             val entry=lookup()
             if(entry==null){
                 // The index admitted a hit without a matching Kotlin payload;
@@ -940,14 +957,18 @@ internal class FiniteArchiveMetadataReuse(
                 index.close();if(indexShadow===index)indexShadow=null
                 count(Lookup.INDEX_PAYLOAD_MISMATCH)
                 count(Lookup.INDEX_CANDIDATE_FALLBACK)
+                receipt("PAYLOAD_MISMATCH", true, false, false, "PAYLOAD_MISMATCH")
                 return null
             }
             count(Lookup.INDEX_CANDIDATE_HIT)
+            receipt("HIT", true, true, false)
             return entry
         }
         val validated=referenceLookup()
         index?.lookup(kind,key,networkScope,required,speculative,
             validated!=null,playlists.keys,inits.keys,candidate=false,prunedAt=prunedAt)
+        receipt("REFERENCE", index != null && index.lastProbe != MetadataIndexShadow.Probe.NONE,
+            false, true, "SHADOW")
         return validated
     }
     // An evicted master orphans every variant keyed by its exact parse.

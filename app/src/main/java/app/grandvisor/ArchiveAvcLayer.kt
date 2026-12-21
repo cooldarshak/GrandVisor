@@ -176,6 +176,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
         private var originalLimits: Map<Int, AvcRenditions.Size> = emptyMap()
         @Volatile private var addedLanes: Map<Int, AvcRenditions> = emptyMap()
         @Volatile private var maximumGroupFrames = 0
+        @Volatile private var codecGeneration = 0L
         @Volatile private var programmeDrop: ProgrammeDrop? = null
 
         private fun permitsProgrammeDrop(previous: List<Int>, next: List<Int>): Boolean {
@@ -225,8 +226,9 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 try {
                     val incoming = withTimeoutOrNull(deadlineMs) {
                         val worker = currentCoroutineContext()
+                        withContext(Dispatchers.IO) { metadata.noteCameraEdit() }
                         val newLanes = AvcManifestBootstrap.loadIncoming(requested, programmeTimeline, reader, trace,
-                            metadata, networkScope) {
+                            metadata, networkScope, cadenceUs = cadence) {
                             worker.isActive && expansion === request && networkScope() != null
                         }
                         ensureActive()
@@ -333,7 +335,9 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     authorized() && networkAtStart == DefaultNetworkEpoch.snapshot() && prior != null &&
                         prior.cameras.indices.all { app.avcQuality(prior.cameras[it]) == prior.qualities[it] }
                 }) return false
-            if (prior != null && prior.ids.first() != next.first().channel) {
+            // A single survivor can use the buffered picture during retirement.
+            // The multi-lane decoder must not receive a one-lane splice.
+            if (next.size > 1 && prior != null && prior.ids.first() != next.first().channel) {
                 programmeDrop = ProgrammeDrop(prior.ids, next.map { it.channel })
             }
             retire?.cancel()
@@ -351,7 +355,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
             sourceLabels = next.map { it.feed.sourceStream.profileLabel }.toSet()
             recordedMotion = false
             visibleSwaps = AvcSwapPair(next.map { it.tile.id }, lastSwapNs)
-            report(if (programmeDrop != null) "PROGRAMME_VIDEO_REMOVED" else "PROJECTED")
+            report(if (prior?.ids?.firstOrNull() != next.first().channel) "PROGRAMME_VIDEO_REMOVED" else "PROJECTED")
             return true
         }
         private val programme = cameras.first().feed
@@ -481,6 +485,11 @@ private class AvcOutputView(context: Context, private val app: AppState,
             installed = false
             val currentPosition = programme.playerOrNull?.takeUnless { it.isReleased }?.currentPosition ?: app.positionMs
             val position = app.avcRetirementPosition(programme, currentPosition)
+            try {
+                app.installDetachedAvcStandby(programme, position)
+            } catch (e: Exception) {
+                report("STANDBY_RESTORE_FAILED", e.javaClass.simpleName)
+            }
             val retiredDetachedProgramme = app.releaseDetachedAvcProgramme(programme)
             val selectedProgramme = app.tiles.firstOrNull { it.audible }?.feed
             (cameras.map { it.feed } + original.map { it.feed } + addedLeases.keys).distinct().forEach { feed ->
@@ -498,7 +507,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
 
         private fun report(state: String, reason: String = "NONE") {
             android.util.Log.i("GrandVisorSingleDecoder",
-                "AVC_OWNER state=$state feeds=${cameras.size} reason=$reason submitted=${submitted.get()} late=${late.get()} ${app.avcCodecs.report()} ${app.avcHandoff.motionReport()}")
+                "AVC_OWNER state=$state feeds=${cameras.size} reason=$reason submitted=${submitted.get()} late=${late.get()} ${app.avcCodecs.report(codecGeneration)} ${app.avcHandoff.motionReport()}")
         }
 
         private suspend fun runPlayback() {
@@ -572,6 +581,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 val watch = launch {
                     var confirmed = false
                     var baseline = player.currentPosition
+                    var cachePosition = -1L
                     try {
                         while (isActive) {
                             delay(100)
@@ -579,6 +589,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             cacheMayExpand.set(app.avcArchiveMayExpandCache)
                             if (!player.isPlaying) continue
                             val now = player.currentPosition
+                            if (now >= 0L && now != cachePosition) {
+                                finiteReuse.playbackPosition(Math.multiplyExact(now, 1000L))
+                                cachePosition = now
+                            }
                             val time = last.get()
                             if (!installed) {
                                 if (leased) check(now - baseline < 5000) else baseline = now
@@ -592,7 +606,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 }) {
                                 if (!confirmed) {
                                     check(app.avcHandoff.move(token, AvcHandoffEvidence.Phase.SINGLE_ACTIVE))
-                                    app.avcHandoff.bind(token, cameras, epoch, speed,
+                                    app.avcHandoff.bind(token, cameras, epoch, speed, cadence,
                                         expansionBudget?.maxCameras ?: cameras.size,
                                         canReplace = expansionBudget?.canReplace == true)
                                     if (programme.hasAttachedAvcCommentary)
@@ -831,6 +845,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                         "AVC_SWAP positionUs=$time heights=${sizes.joinToString(",") { it.second.toString() }}")
                                 }, codecRate = reserved.cost.codecRate, maxCameras = reserved.maxCameras, primed = firstInput,
                                 allowProgrammeDrop = ::permitsProgrammeDrop,
+                                onCodecGeneration = { codecGeneration = it },
                                 rowProjection = { _, rowIds ->
                                     val request = expansion
                                     val oldDisplay = requireNotNull(displayState)

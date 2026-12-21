@@ -94,6 +94,17 @@
       "pending": "Qualify foreground and prefetch receipts and observe actual queue claims"
     },
     {
+      "ids": ["metadata.lookup"],
+      "checkpoints": ["02", "08"],
+      "owner": "Rust decides bound index membership. Kotlin verifies matching payload, network, authorization and freshness",
+      "entry": ["tiled/MetadataIndexShadow.kt", "nativeMetadataIndexCommand"],
+      "consumer": ["tiled/FiniteArchiveMetadataReuse.kt", "metadataAuthorityTrace.metadataLookup"],
+      "binding": ["NativeSessionShadow.java", "nativeMetadataIndexCommand"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_NativeSessionShadow_nativeMetadataIndexCommand"],
+      "fallback": ["NATIVE_REFUSED", "NATIVE_UNAVAILABLE", "PLATFORM_ROUTE", "SHADOW"],
+      "pending": "Observe playlist and init membership separately from actual payload delivery and playback"
+    },
+    {
       "ids": ["metadata.mutate"],
       "checkpoints": ["02", "08"],
       "owner": "Rust mutation for a bound eligible index",

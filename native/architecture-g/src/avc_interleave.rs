@@ -348,22 +348,30 @@ impl Configuration {
 // Do not copy an input's decoder level or buffer limits to the faster output.
 // Progressive 4:2:0. Crop units are two luma samples. Keep coded and
 // visible extents distinct for the DPB and pixel budget, respectively.
-fn picture_geometry(r: &mut Reader<'_>) -> Option<(usize, usize, usize, usize)> {
+fn picture_geometry(
+    r: &mut Reader<'_>,
+    allow_right_crop: bool,
+) -> Option<(usize, usize, usize, usize)> {
     let cols = r.ue()? + 1;
     let rows = r.ue()? + 1;
     if cols > 120 || rows > 68 || r.read(2)? != 3 {
         return None;
     }
-    let mut crop = 0;
+    let mut right = 0;
+    let mut bottom = 0;
     if r.read(1)? != 0 {
-        if r.ue()? != 0 || r.ue()? != 0 || r.ue()? != 0 {
+        if r.ue()? != 0 {
             return None;
         }
-        crop = r.ue()? * 2;
+        right = r.ue()? * 2;
+        if (!allow_right_crop && right != 0) || r.ue()? != 0 {
+            return None;
+        }
+        bottom = r.ue()? * 2;
     }
-    let width = cols * 16;
-    let height = (rows * 16).checked_sub(crop)?;
-    if height == 0 || height > 1080 {
+    let width = (cols * 16).checked_sub(right)?;
+    let height = (rows * 16).checked_sub(bottom)?;
+    if width == 0 || height == 0 || height > 1080 {
         return None;
     }
     Some((width, height, cols, rows))
@@ -431,6 +439,12 @@ pub fn sequence_slice(nal: &[u8], expected_id: usize) -> Option<usize> {
 /// Verify the clear sequence transport's dimensions before budgeting the
 /// decoded pictures. No SPS rewriting here. Reject unrecognized syntax.
 pub fn sequence_dimensions(nal: &[u8]) -> Option<(u32, u32)> {
+    Some(sequence_geometry(nal)?.0)
+}
+
+/// Display crop controls the I420 allocation. Slice addresses still refer
+/// to the complete coded picture, including cropped macroblocks.
+pub(crate) fn sequence_geometry(nal: &[u8]) -> Option<((u32, u32), usize)> {
     if nal.len() > 4096 || nal.first() != Some(&0x67) || !matches!(*nal.get(1)?, 66 | 77 | 100) {
         return None;
     }
@@ -484,8 +498,8 @@ pub fn sequence_dimensions(nal: &[u8]) -> Option<(u32, u32)> {
         return None;
     }
     r.read(1)?;
-    let (width, height, _, _) = picture_geometry(&mut r)?;
-    Some((width as u32, height as u32))
+    let (width, height, cols, rows) = picture_geometry(&mut r, true)?;
+    Some(((width as u32, height as u32), cols * rows))
 }
 
 fn normalize_sps(nal: &[u8], lanes: usize) -> Option<(Vec<u8>, usize, usize, usize)> {
@@ -509,7 +523,7 @@ fn normalize_sps(nal: &[u8], lanes: usize) -> Option<(Vec<u8>, usize, usize, usi
     if r.read(1)? != 0 {
         return None;
     }
-    let (width, height, cols, rows) = picture_geometry(&mut r)?;
+    let (width, height, cols, rows) = picture_geometry(&mut r, false)?;
     // VUI, square pixels, no overscan signalling.
     if r.read(2)? != 3 || r.read(8)? != 1 || r.read(1)? != 0 {
         return None;
@@ -687,6 +701,48 @@ mod config_tests {
         0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x03, 0x00, 0x64, 0x0f, 0x18, 0x31, 0x38,
     ];
     const PPS: &[u8] = &[0x68, 0xea, 0x83, 0xcb, 0x20];
+    #[test]
+    fn sequence_accepts_right_and_bottom_padding_only() {
+        let sps = |cols: usize, rows: usize, crop: [usize; 4]| {
+            let mut h = Header::default();
+            for byte in [0x67, 77, 64, 32, 0xf4] {
+                h.put(byte, 8);
+            }
+            h.ue(cols - 1);
+            h.ue(rows - 1);
+            h.put(7, 3); // progressive, direct 8x8 inference, crop present
+            for offset in crop {
+                h.ue(offset);
+            }
+            h.put(1, 2); // no VUI, trailing stop bit
+            escape(&h.bytes)
+        };
+        let sd = sps(54, 30, [0, 5, 0, 0]);
+        assert_eq!(sequence_geometry(&sd), Some(((854, 480), 54 * 30)));
+        let mut strict = Reader {
+            bytes: &sd,
+            pos: 40,
+        };
+        assert!(picture_geometry(&mut strict, false).is_none());
+        assert_eq!(
+            sequence_dimensions(&sps(27, 16, [0, 3, 0, 8])),
+            Some((426, 240))
+        );
+        for crop in [
+            [1, 0, 0, 0],
+            [0, 0, 1, 0],
+            [0, 432, 0, 0],
+            [0, 433, 0, 0],
+            [0, 0, 0, 240],
+            [0, 0, 0, 241],
+        ] {
+            assert!(sequence_geometry(&sps(54, 30, crop)).is_none());
+        }
+        for (cols, rows, right, bottom) in [(121, 68, 8, 4), (120, 69, 0, 12), (120, 68, 0, 3)] {
+            assert!(sequence_geometry(&sps(cols, rows, [0, right, 0, bottom])).is_none());
+        }
+    }
+
     #[test]
     fn sequence_requires_local_parameter_sets() {
         assert_eq!(sequence_parameter_id(FULL, PPS), Some(0));

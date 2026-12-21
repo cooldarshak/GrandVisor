@@ -6,8 +6,11 @@ import math
 import re
 from pathlib import Path
 
-QUEUE = re.compile(r"\[([^\]]+)\]\(id:([^,]+),[^)]*\).*?dequeuedCount:\s*(\d+),\s*acquiredCount:\s*(\d+),\s*mDequeueTimeout:\s*(-?\d+)")
-REPEAT = re.compile(r"^BUFFER_QUEUE_TIMEOUT repeats=(\d+) last=")
+QUEUE = re.compile(r"\[([^\]]+)\]\(id:([^,]+),[^)]*\).*?dequeuedCount:\s*(\d+),\s*acquiredCount:\s*(\d+),\s*mDequeueTimeout[:=]\s*(-?\d+)")
+REPEAT = re.compile(
+    r"^BUFFER_QUEUE_TIMEOUT repeats=(\d+) "
+    r"(?:kind=(?:NONBLOCKING_REFUSAL|TIMED_DEQUEUE) physicalPresentation=NOT_MEASURED )?last="
+)
 THREADTIME = re.compile(r"(?:^|last=)\s*(?:\d{4}-)?\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+(\d+)\s+\d+\s+")
 ENDPOINTS = re.compile(r"\bp:\s*(-?\d+),\s*c:\s*(-?\d+)")
 FIELDS = re.compile(r"(\w+)=([^\s]+)")

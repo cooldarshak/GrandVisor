@@ -86,11 +86,18 @@ internal class MetadataIndexShadow(private val backend:Backend=JniBackend):AutoC
         return Mutation(mapped,survivors.toInt(),expires)
     }
 
+    // Read immediately by the cache under its monitor. No URI, scope or
+    // opaque ID leaves this owner. A closed handle never sends a command.
+    enum class Probe { NONE, COLD, KNOWN }
+    var lastProbe = Probe.NONE
+        private set
+
     /** The native membership index owns candidate hit/miss decisions. Kotlin
      * still owns payload bytes and verifies network/auth scope before use.
      * Null means the index is unavailable or unqualified; use the Kotlin map. */
     fun lookup(kind:Int,key:Any,scope:Any?,required:Boolean,speculative:Boolean,hit:Boolean,
                playlists:Set<*>,inits:Set<*>,candidate:Boolean=false,prunedAt:Long=0):Boolean? {
+        lastProbe = Probe.NONE
         if(handle<=0)return null
         val result=command(if(candidate)6 else 2,kind,keys[key]?:0L,scopeId(scope),
             if(candidate)prunedAt else 0,0,(if(required)1 else 0) or (if(speculative)2 else 0),
@@ -112,6 +119,7 @@ internal class MetadataIndexShadow(private val backend:Backend=JniBackend):AutoC
         // no membership copy is necessary for a read-only lookup.
         val actual=if(op==6)null else (playlists+inits).filterNotNull().toSet()
         val ids=actual?.map{keys[it]?:0L}?.toLongArray() ?: noMembership
+        if (op == 2 || op == 6) lastProbe = if (key == 0L) Probe.COLD else Probe.KNOWN
         val result=try{backend.command(handle,op,kind,key,scope,at,weight,flags,ids)}
             catch(_:Exception){0}catch(_:LinkageError){0}
         val qualified=if(expected==null)result==2||result==3 else result==expected
