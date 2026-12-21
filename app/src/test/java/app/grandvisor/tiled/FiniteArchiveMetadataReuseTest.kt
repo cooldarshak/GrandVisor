@@ -579,6 +579,33 @@ class FiniteArchiveMetadataReuseTest{
         assertNull(changed.fragment(key))
         cache.clear()
     }
+    @Test fun smallerOptionalLookupCannotEvictProgrammeOrRewindBeforeDemandShrinks() {
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots = true) { 100L }
+        val scope = cache.scope("ua", "auth", "entitlement")
+        val ticket = scope.fragmentTicket()!!
+        val current = FiniteArchiveMetadataReuse.FragmentKey("current", 0, 4, "init", 1000, 1000, 0)
+        val rewind = current.copy(uri = "rewind", startUs = 0)
+        val bytes = byteArrayOf(1, 2, 3, 4)
+        for (key in listOf(rewind, current)) {
+            assertTrue(scope.rememberReplayFragment(key, bytes, 1000, 8, ticket, "wifi", false, programme = true))
+        }
+        assertArrayEquals(bytes, scope.fragment(current, 8, "wifi"))
+        val before = cache.lookupSnapshot()
+        assertNull(scope.fragmentHit(current, 4, "other", optional = true))
+        assertNull(scope.fragmentHit(rewind, 2, "wifi", optional = true))
+        assertNull(scope.fragmentHit(current.copy(uri = "absent"), 0, "wifi", optional = true))
+        val delta = cache.lookupTotals(before)
+        assertEquals(3L, delta["FRAGMENT_MISS"])
+        assertEquals(0L, delta["FRAGMENT_COPY_OUT_BYTES"])
+        assertEquals(8L, scope.pickerBudget())
+        assertArrayEquals(bytes, scope.fragmentHit(current, 4, "wifi", optional = true)?.bytes)
+        assertArrayEquals(bytes, scope.fragment(rewind, 8, "wifi"))
+        assertArrayEquals(bytes, scope.fragment(current, 4, "wifi"))
+        assertEquals(4L, scope.pickerBudget())
+        assertNull(scope.fragment(rewind, 8, "wifi"))
+        cache.clear()
+    }
+
     @Test fun pressureInvalidatesInFlightPublicationAndShrinksReadBudget(){
         val cache=FiniteArchiveMetadataReuse{100L}
         val scope=cache.scope("ua","auth","entitlement")

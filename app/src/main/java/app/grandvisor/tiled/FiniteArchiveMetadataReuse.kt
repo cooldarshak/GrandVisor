@@ -1229,7 +1229,9 @@ internal class FiniteArchiveMetadataReuse(
         prune()
         val cap=budget.coerceIn(0L,MAX_FRAGMENT_BYTES)
         if (expected == null && !optional) lastDemandBudget=cap
-        if(fragmentBytes>cap){
+        // An optional reader's cap limits its private copy. Only demand can
+        // resize the shared foreground cache by selecting a smaller tier.
+        if(!optional && fragmentBytes>cap){
             // Demand often asks for the oldest prefetched group first. Protect
             // the authorized hit in access order before enforcing a lower cap.
             val candidate = fragments.entries.firstOrNull { it.key == key }?.value
@@ -1245,7 +1247,7 @@ internal class FiniteArchiveMetadataReuse(
         val resident = fragments[key]
         // Never allocate a private copy larger than the worker reservation.
         val eligible = resident?.takeIf {
-            it.bytes.size <= maxCopyBytes &&
+            it.bytes.size <= maxCopyBytes && it.bytes.size <= cap &&
                 (!requireNetworkScope || it.networkScope != null) &&
                 (it.networkScope == null || it.networkScope == networkScope) &&
                 (it.warmReceipt == null || it.warmReceipt === expected)
@@ -1270,6 +1272,7 @@ internal class FiniteArchiveMetadataReuse(
                 eligible!=null -> "EXPIRED"
                 resident==null -> trace.reason ?: "NOT_RESIDENT"
                 resident.networkScope!=null && resident.networkScope!=networkScope -> "NETWORK"
+                resident.bytes.size > maxCopyBytes || resident.bytes.size > cap -> "COPY_BUDGET"
                 else -> "PICKER_RECEIPT"
             }
             android.util.Log.i("GrandVisorSingleDecoder",

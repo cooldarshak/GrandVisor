@@ -6,7 +6,11 @@ package app.grandvisor
  * Typeface, size and text are all part of the key; no cached width survives a style change.
  */
 internal class TowerTextWidthCache(private val capacity: Int = 96) {
-    internal data class Key(val text: String, val size: Float, val bold: Boolean)
+    private data class Key(var text: String, var size: Float, var bold: Boolean)
+
+    // Confined to the row or sprite painter alongside its Paint. The GL
+    // worker receives immutable rasters. Never insert this probe into the LRU.
+    private val probe = Key("", 0f, false)
 
     init { require(capacity > 0) }
 
@@ -38,17 +42,31 @@ internal class TowerTextWidthCache(private val capacity: Int = 96) {
         return value
     }
 
+    private fun lookup(text: String, size: Float, bold: Boolean): Float? {
+        probe.text = text
+        probe.size = size
+        probe.bold = bold
+        val cached = widths[probe]
+        probe.text = ""
+        return cached
+    }
+
+    private fun store(text: String, size: Float, bold: Boolean, value: Float) {
+        // Measurement may perform another lookup. Store the original inputs.
+        widths[Key(text, size, bold)] = value
+    }
+
     inline fun width(text: String, size: Float, bold: Boolean, measure: () -> Float): Float {
-        val key=Key(text,size,bold)
-        widths[key]?.let {
+        val cached = lookup(text, size, bold)
+        if (cached != null) {
             PlanA2ActivationEvidence.record(PlanA2ActivationEvidence.Metric.TOWER_WIDTH_HIT)
-            return it
+            return cached
         }
         PlanA2ActivationEvidence.record(PlanA2ActivationEvidence.Metric.TOWER_WIDTH_MEASURE)
         val start = PlanA2ActivationEvidence.boundaryStart()
         val value = measure()
         if (start != 0L) PlanA2ActivationEvidence.record(PlanA2ActivationEvidence.Metric.TOWER_TEXT_MEASURE_NS, System.nanoTime()-start)
-        widths[key] = value
+        store(text, size, bold, value)
         return value
     }
 
