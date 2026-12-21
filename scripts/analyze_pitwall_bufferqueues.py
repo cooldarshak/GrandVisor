@@ -23,6 +23,8 @@ ACQUIRED = re.compile(r"\bacquiredCount:\s*(\d+)")
 OWNERSHIP = ("SCENE_CODEC_INPUT_ATTACH", "SCENE_CODEC_INPUT_DETACH", "SCENE_CODEC_INPUT_RELEASE")
 ISSUES = ("dequeueBuffer: waitForFreeSlotThenRelock: timeout",
           "detachBuffer: slot", "cancelBuffer: slot")
+CLIENT_CODEC = re.compile(r"\bCODEC_OWNER_(STARTED|RELEASING|RETIRED|CALLBACK_DRAIN|INVALID_RETURN)\b")
+FIELD = re.compile(r"\b(\w+)=([^\s]+)")
 
 
 def at_ms(line):
@@ -39,6 +41,7 @@ def at_ms(line):
 def analyze(text, pid=None, start_ms=None, end_ms=None):
     owners = []
     events = []
+    client_codecs = defaultdict(dict)
     codec_delays = defaultdict(set)
     drm_unbind = 0
     for line in text.splitlines():
@@ -61,6 +64,19 @@ def analyze(text, pid=None, start_ms=None, end_ms=None):
             if marker in line:
                 owners.append((moment, event_pid, marker))
                 break
+        client_codec = CLIENT_CODEC.search(line)
+        if client_codec:
+            fields = dict(FIELD.findall(line[client_codec.end():]))
+            generation = fields.get("generation", "")
+            role = fields.get("role", "")
+            if event_pid is not None and generation.isdecimal() and role in ("audio", "video"):
+                identity = (event_pid, role, int(generation))
+                receipts = client_codecs[identity]
+                kind = client_codec.group(1)
+                if kind == "INVALID_RETURN":
+                    receipts[kind] = receipts.get(kind, 0) + 1
+                else:
+                    receipts[kind] = (moment, fields)
         if "BufferQueueProducer:" not in line or not any(issue in line for issue in ISSUES):
             continue
         match = QUEUE.search(line)
@@ -88,6 +104,7 @@ def analyze(text, pid=None, start_ms=None, end_ms=None):
         "blocking_or_unknown_dequeue_timeout": 0,
         "detach_not_owned": 0, "cancel_not_owned": 0,
         "near_app_detach_or_release": 0,
+        "inside_observed_client_release": 0,
         "observed_dequeued_counts": set(),
         "observed_acquired_counts": set(),
     })
@@ -95,6 +112,27 @@ def analyze(text, pid=None, start_ms=None, end_ms=None):
     for moment, event_pid, kind in owners:
         if moment is not None and kind != "SCENE_CODEC_INPUT_ATTACH":
             release_stamps[event_pid].append(moment)
+    client_releases = defaultdict(list)
+    codec_receipts = []
+    for (event_pid, role, generation), receipts in sorted(client_codecs.items()):
+        release_start = receipts.get("RELEASING", (None, {}))[0]
+        release_end, released_fields = receipts.get("RETIRED", (None, {}))
+        drain_fields = receipts.get("CALLBACK_DRAIN", (None, {}))[1]
+        if release_start is not None and release_end is not None and release_start <= release_end:
+            client_releases[event_pid].append((release_start, release_end))
+        codec_receipts.append({
+            "pid": event_pid, "role": role, "generation": generation,
+            "started": "STARTED" in receipts,
+            "released": (released_fields["released"] == "true") if "released" in released_fields else None,
+            "invalid_output_returns": receipts.get("INVALID_RETURN", 0),
+            "lease_violations": int(released_fields["leaseViolations"])
+                if released_fields.get("leaseViolations", "").isdecimal() else None,
+            "callback_window_ran": (drain_fields["windowRan"] == "true") if "windowRan" in drain_fields else None,
+            "buffer_callbacks_after_release": int(drain_fields["bufferCallbacksAfterRelease"])
+                if drain_fields.get("bufferCallbacksAfterRelease", "").isdecimal() else None,
+            "frame_callbacks_after_release": int(drain_fields["frameCallbacksAfterRelease"])
+                if drain_fields.get("frameCallbacksAfterRelease", "").isdecimal() else None,
+        })
     for moment, event_pid, name, identity, issue, count, nonblocking, dequeued, acquired in events:
         # Name and queue id are essential. Never group unrelated 'SurfaceTexture'
         # producers into one assumed codec output.
@@ -108,6 +146,12 @@ def analyze(text, pid=None, start_ms=None, end_ms=None):
                 else "blocking_or_unknown_dequeue_timeout"] += count
         if moment is not None and any(abs(moment - stamp) <= 3000 for stamp in release_stamps[event_pid]):
             row["near_app_detach_or_release"] += count
+        # Native slots and their queues do not report the wrapper generation.
+        # A time match gives context, even when several decoders are releasing.
+        # Aggregated timeout repeats have only their last timestamp.
+        if count == 1 and moment is not None and any(
+                start <= moment <= end for start, end in client_releases[event_pid]):
+            row["inside_observed_client_release"] += 1
     reported = {k: {name: sorted(value) if isinstance(value, set) else value
                     for name, value in row.items()} for k, row in sorted(rows.items())}
     codec_delay_values = {name: sorted(values) for name, values in sorted(codec_delays.items())}
@@ -126,6 +170,8 @@ def analyze(text, pid=None, start_ms=None, end_ms=None):
         "app_detach_events": sum(kind == "SCENE_CODEC_INPUT_DETACH" for _, _, kind in owners),
         "app_release_events": sum(kind == "SCENE_CODEC_INPUT_RELEASE" for _, _, kind in owners),
         "queue_by_identity": reported,
+        "client_codec_receipts": codec_receipts,
+        "client_release_window_is_correlation_not_slot_ownership": True,
         "codec_max_output_delay_by_name": codec_delay_values,
         "codec_output_delay_near_occupied_slots": possible_pool_match,
         "codec_output_delay_match_does_not_prove_causation": True,

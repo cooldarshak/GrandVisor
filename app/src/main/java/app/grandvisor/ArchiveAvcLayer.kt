@@ -21,6 +21,7 @@ import app.grandvisor.tiled.AvcProgrammeClock
 import app.grandvisor.tiled.AvcRenditions
 import app.grandvisor.tiled.AvcSceneSink
 import app.grandvisor.tiled.AvcSequenceDecoder
+import app.grandvisor.tiled.AvcTransportInput
 import app.grandvisor.tiled.NativeStitchingDeviceBudget
 import app.grandvisor.tiled.PreparedArchivePlaylistStore
 import kotlinx.coroutines.*
@@ -251,7 +252,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
             val budget = expansionBudget
             val prior = displayState
             val programmeTimeline = programmePlaylist
-            if (budget == null || prior == null || programmeTimeline == null || !installed || !job.isActive || !authorized() ||
+            if (budget == null || prior == null || programmeTimeline == null ||
+                AvcManifestBootstrap.usesTransportStream(programmeTimeline) || !installed || !job.isActive || !authorized() ||
                 next.cameras.size > budget.maxCameras || prior.ids.size < 2) {
                 app.restartAvcExpansion(next.cameras)
                 return
@@ -487,6 +489,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 } catch (_: AvcManifestBootstrap.MissingVideoInitialization) {
                     missingInitialization = true
                     report("DECLINED", "NO_MAP")
+                } catch (_: AvcTransportInput.Unsupported) {
+                    report("DECLINED", "MPEG_TS_SAMPLE_PROOF")
                 } catch (e: Exception) {
                     report("DECLINED", e.javaClass.simpleName)
                 } catch (e: LinkageError) {
@@ -609,7 +613,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 AvcManifestBootstrap.Source(ids[i], source.url, initial[i], tile.w.toInt(), tile.h.toInt())
             }
             val manifests = withContext(Dispatchers.IO) {
-                AvcManifestBootstrap.load(requests, reader, switchTiming, finiteReuse, networkScope) {
+                AvcManifestBootstrap.load(requests, reader, switchTiming, finiteReuse, networkScope,
+                    allowTransportStream = true) {
                     parent.isActive && DefaultNetworkEpoch.snapshot() == network
                 }
             }
@@ -630,8 +635,9 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 return report("DECLINED", "PROGRAMME_CLOCK")
             programmePlaylist = first
             val start = player.currentPosition * 1000
-            val window = AvcArchiveWindow.locate(manifests.map { it.playlist }, start)
+            val window = AvcArchiveWindow.locate(manifests.map { it.playlist }, start, allowTransportStream = true)
             if (window.status != AvcArchiveWindow.Status.ALIGNED) return report("DECLINED", window.status.name)
+            if (window.transportStream) report("PREFLIGHT", "MPEG_TS")
             val outputWidth = width
             val outputHeight = height
             val end = first.durationUs
@@ -732,7 +738,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         }
                         AvcHlsSegments(reader, allowance, ahead = true, timing = timing, switchTiming = switchTiming,
                             finiteReuse = finiteReuse, networkScope = networkScope, fragmentBudget = ::fragmentBudget,
-                            ownsProgrammeVideo = { installed }, pickerFence = pickerFence, active = active).use { media ->
+                            ownsProgrammeVideo = { installed }, pickerFence = pickerFence,
+                            allowTransportStream = window.transportStream, active = active).use { media ->
                             lateinit var lanes: List<AvcRenditions>
                             lateinit var limits: List<AvcRenditions.Size>
                             lateinit var reserved: AvcPlaybackAdmission.ExpansionBudget
@@ -866,7 +873,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 chooseCodec(budget)?.let { Triple(budget, it, envelope) }
                             } ?: error("AVC capacity")
                             limits = sizes
-                            reserved = AvcPlaybackAdmission.reserveExpansion(cost, ids.size, maxGroup, period, duration,
+                            reserved = if (window.transportStream) AvcPlaybackAdmission.ExpansionBudget(cost, ids.size, 0)
+                            else AvcPlaybackAdmission.reserveExpansion(cost, ids.size, maxGroup, period, duration,
                                 sizes.map { it.rate }, outputWidth, outputHeight, speed, memory, codec, existingSizes = sizes)
                             maximumGroupFrames = maxGroup
                             media.boundReads(reserved.cost.input, allowQualityOverlap = reserved.canReplace)

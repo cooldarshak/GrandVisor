@@ -41,6 +41,7 @@ internal object AvcManifestBootstrap {
         timing: A4SwitchTiming? = null,
         finiteReuse: FiniteArchiveMetadataReuse.Scope? = null,
         networkScope: () -> Any? = { null },
+        allowTransportStream: Boolean = false,
         active: () -> Boolean
     ): List<Lane> = withContext(Dispatchers.IO) {
         require(sources.size in 2..8)
@@ -49,7 +50,8 @@ internal object AvcManifestBootstrap {
             selected.distinctBy { it.url }.size == selected.size && selected.all { secure(Uri.parse(it.url)) })
         val initial = mapArchiveFeedsBounded(selected, concurrency = 4) { source ->
             runInterruptible {
-                loadLane(source, reader, timing, finiteReuse, networkScope, speculative = false, active = active)
+                loadLane(source, reader, timing, finiteReuse, networkScope, speculative = false,
+                    allowTransportStream = allowTransportStream, active = active)
             }
         }
         check(active())
@@ -60,7 +62,8 @@ internal object AvcManifestBootstrap {
         val rates = initial.map { it.cadenceUs }.filter { it != 0L }.distinct()
         check(active())
         if (rates.size <= 1) {
-            require(initial.all { alignedWith(it.playlist, initial.first().playlist) })
+            require(initial.all { alignedWith(it.playlist, initial.first().playlist) &&
+                usesTransportStream(it.playlist) == usesTransportStream(initial.first().playlist) })
             return@withContext initial
         }
         val plan = requireNotNull(rates.firstNotNullOfOrNull { rate ->
@@ -76,12 +79,13 @@ internal object AvcManifestBootstrap {
             val lane = initial[i]
             if (plan[i].url.toString() == lane.playlist.baseUri) lane else runInterruptible {
                 readVariant(selected[i], lane.master, plan[i], reader, timing, finiteReuse, networkScope,
-                    speculative = false, active = active)
+                    speculative = false, active = active, allowTransportStream = allowTransportStream)
             }
         }
         val common = lanes.first().cadenceUs
         val reference = lanes.first().playlist
-        require(common > 0L && lanes.all { it.cadenceUs == common && alignedWith(it.playlist, reference) })
+        require(common > 0L && lanes.all { it.cadenceUs == common && alignedWith(it.playlist, reference) &&
+            usesTransportStream(it.playlist) == usesTransportStream(reference) })
         check(active())
         lanes
     }
@@ -117,6 +121,10 @@ internal object AvcManifestBootstrap {
                 media.segments[it].relativeStartTimeUs == programme.segments[it].relativeStartTimeUs &&
                     media.segments[it].durationUs == programme.segments[it].durationUs
             }
+
+    // validate() checks that a lane cannot change containers mid-replay.
+    fun usesTransportStream(media: HlsMediaPlaylist): Boolean =
+        media.segments.firstOrNull()?.initializationSegment == null
 
     /** Optional, separate audio only. The video owner supplies the original
      * programme-first lane order. An offer proves playlist alignment, never
@@ -223,7 +231,8 @@ internal object AvcManifestBootstrap {
     private fun loadLane(
         source: Source, reader: CmafHttpReader, timing: A4SwitchTiming?,
         finiteReuse: FiniteArchiveMetadataReuse.Scope?, networkScope: () -> Any?,
-        speculative: Boolean, active: () -> Boolean, cadenceUs: Long = 0L
+        speculative: Boolean, active: () -> Boolean, cadenceUs: Long = 0L,
+        allowTransportStream: Boolean = false
     ): Lane {
         require(cadenceUs == 0L || cadenceUs == 20_000L || cadenceUs == 40_000L)
         val master = readMaster(source, reader, timing, finiteReuse, networkScope, speculative, active)
@@ -233,7 +242,8 @@ internal object AvcManifestBootstrap {
         // an explicitly conflicting rate with an unknown one.
         val variant = if (cadenceUs == 0L || step == cadenceUs) anchor
             else atCadence(source, master, anchor, cadenceUs) ?: requireNotNull(anchor.takeIf { step == 0L })
-        return readVariant(source, master, variant, reader, timing, finiteReuse, networkScope, speculative, active)
+        return readVariant(source, master, variant, reader, timing, finiteReuse, networkScope, speculative, active,
+            allowTransportStream)
     }
 
     private fun atCadence(source: Source, master: HlsMultivariantPlaylist,
@@ -268,12 +278,13 @@ internal object AvcManifestBootstrap {
     private fun readVariant(
         source: Source, master: HlsMultivariantPlaylist, variant: HlsMultivariantPlaylist.Variant,
         reader: CmafHttpReader, timing: A4SwitchTiming?, finiteReuse: FiniteArchiveMetadataReuse.Scope?,
-        networkScope: () -> Any?, speculative: Boolean, active: () -> Boolean
+        networkScope: () -> Any?, speculative: Boolean, active: () -> Boolean,
+        allowTransportStream: Boolean = false
     ): Lane {
         val media = read(reader, variant.url, master, active, timing,
             A4SwitchTiming.Role.VIDEO_PLAYLIST, source.camera, finiteReuse, networkScope, speculative) as? HlsMediaPlaylist
             ?: error("Expected a video playlist")
-        validate(media, active)
+        validate(media, active, allowTransportStream)
         val format = variant.format
         return Lane(master, media, AvcRenditions.Size(format.width, format.height, bitrate(format)), period(format))
     }
@@ -369,8 +380,11 @@ internal object AvcManifestBootstrap {
             it.startsWith("#EXT-X-KEY:") && it != "#EXT-X-KEY:METHOD=NONE" })
     }
 
-    fun validate(media: HlsMediaPlaylist, active: () -> Boolean) =
-        validateSegments(media, active, requireMap = true)
+    fun validate(media: HlsMediaPlaylist, active: () -> Boolean, allowTransportStream: Boolean = false) {
+        val withoutMap = usesTransportStream(media)
+        validateSegments(media, active, requireMap = !allowTransportStream || !withoutMap)
+        require(!withoutMap || media.segments.none { it.initializationSegment != null })
+    }
 
     private fun validateSegments(media: HlsMediaPlaylist, active: () -> Boolean, requireMap: Boolean) {
         require(media.hasEndTag && media.hasProgramDateTime && media.protectionSchemes == null &&

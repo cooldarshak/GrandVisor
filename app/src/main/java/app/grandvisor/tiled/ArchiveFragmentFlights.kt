@@ -18,6 +18,8 @@ internal class ArchiveFragmentFlights {
     }
 
     private val active = mutableMapOf<Key, Publisher>()
+    private val receivers = mutableSetOf<Receiver>()
+    private var retired = false
 
     inner class Publisher internal constructor(private val key: Key) : AutoCloseable {
         internal var receiver: Receiver? = null
@@ -27,8 +29,9 @@ internal class ArchiveFragmentFlights {
                 active.remove(key)
                 val eligible = network == key.network && (freshness == ArchiveResponseFreshness.Outcome.FRESH ||
                     freshness == ArchiveResponseFreshness.Outcome.MISSING_LIFETIME)
-                receiver?.deliver(if (eligible) bytes else null)
+                val waiting = receiver
                 receiver = null
+                waiting?.deliver(if (eligible) bytes else null)
             }
         }
         override fun close() = finish(null, ArchiveResponseFreshness.Outcome.NOT_REQUESTED, null)
@@ -44,6 +47,12 @@ internal class ArchiveFragmentFlights {
             } finally { ready.countDown() }
         }
 
+        internal fun retire() {
+            pending?.fill(0)
+            pending = null
+            ready.countDown()
+        }
+
         fun take(timeoutMs: Long): ByteArray? {
             try {
                 if (!ready.await(timeoutMs, TimeUnit.MILLISECONDS)) return null
@@ -53,25 +62,38 @@ internal class ArchiveFragmentFlights {
             } finally {
                 synchronized(this@ArchiveFragmentFlights) {
                     if (source.receiver === this) source.receiver = null
-                    pending?.fill(0)
-                    pending = null
+                    receivers.remove(this)
+                    retire()
                 }
             }
         }
     }
 
     @Synchronized fun publish(key: Key): Publisher? {
-        if (active.size >= 16 || key in active) return null
+        if (retired || active.size >= MAX_FLIGHTS || key in active) return null
         return Publisher(key).also { active[key] = it }
     }
 
     @Synchronized fun join(key: Key, limit: Long): Receiver? {
         val source = active[key] ?: return null
-        if (source.receiver != null || limit <= 0L) return null
-        return Receiver(source, limit).also { source.receiver = it }
+        if (source.receiver != null || receivers.size >= MAX_FLIGHTS || limit <= 0L) return null
+        return Receiver(source, limit).also {
+            source.receiver = it
+            receivers += it
+        }
     }
 
     @Synchronized fun clear() {
-        active.values.toList().forEach { it.close() }
+        // Also retire copies delivered before this epoch ended but still
+        // waiting for their subscriber. They are no longer active publishers.
+        retired = true
+        active.values.forEach { it.receiver = null }
+        active.clear()
+        receivers.forEach { it.retire() }
+        receivers.clear()
+    }
+
+    private companion object {
+        const val MAX_FLIGHTS = 16
     }
 }

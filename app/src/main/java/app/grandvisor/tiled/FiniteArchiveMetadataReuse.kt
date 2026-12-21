@@ -165,7 +165,9 @@ internal class FiniteArchiveMetadataReuse(
     // with the result, never the authority, URL or payload in diagnostics.
     // Detached usage token, no backing bytes, URI, or authority. A canceled
     // group cannot count as useful, and rereads count only once in usefulBytes.
-    class FragmentUsage internal constructor(internal val ticket:Long,internal val size:Int) {
+    class FragmentUsage internal constructor(
+        internal val ticket: Long, internal val size: Int, internal val prefetched: Boolean,
+    ) {
         internal var used = false
     }
     data class FragmentHit(val bytes:ByteArray,val pickerId:Long?,val cacheEpoch:Long,
@@ -239,6 +241,7 @@ internal class FiniteArchiveMetadataReuse(
                                      val warmReceipt:WarmReceipt? = null,val networkScope:Any? = null, var optional:Boolean=false,
                                      var undoUntil:Long = 0L, val programme:Boolean = false,
                                      val usage: FragmentUsage, var cameraUntil:Long = 0L) {
+        val storedAtNs = if (app.grandvisor.DiagnosticLogs.recording) System.nanoTime() else Long.MAX_VALUE
         fun reserved(now:Long) = undoUntil>now || cameraUntil>now || warmReceipt!=null
     }
     private val fragments=LinkedHashMap<FragmentKey,FragmentEntry>(8,.75f,true)
@@ -586,6 +589,8 @@ internal class FiniteArchiveMetadataReuse(
     private var storedBytes = 0L
     private var usefulBytes = 0L
     private var reusedBytes = 0L
+    private var prefetchedStoredBytes = 0L
+    private var prefetchedInspectedBytes = 0L
     private var distantBypassBytes = 0L
     private var deferredForecastBytes = 0L
     private var deferredByClock = 0L
@@ -609,6 +614,8 @@ internal class FiniteArchiveMetadataReuse(
         storedBytes=0L
         usefulBytes=0L
         reusedBytes=0L
+        prefetchedStoredBytes=0L
+        prefetchedInspectedBytes=0L
         distantBypassBytes=0L
         deferredForecastBytes=0L
         deferredByClock=0L
@@ -794,6 +801,7 @@ internal class FiniteArchiveMetadataReuse(
                     reusedBytes+=usage.size
                     if (!usage.used) {
                         usefulBytes+=usage.size
+                        if (usage.prefetched) prefetchedInspectedBytes+=usage.size
                         usage.used=true
                     }
                 }
@@ -871,6 +879,9 @@ internal class FiniteArchiveMetadataReuse(
             owner.rememberInit(epoch,key,bytes,ttl,false,proof)
         fun hasFragments(keys:List<FragmentKey>,budget:Long,network:Any?):Boolean =
             owner.hasFragments(epoch,keys,budget,expectedReceipt,network)
+        internal fun hadFragments(keys: List<FragmentKey>, budget: Long, network: Any, beforeNs: Long): Boolean =
+            keys.isNotEmpty() && owner.cameraLanes(epoch, keys, budget, expectedReceipt, network,
+                prioritize = false, beforeNs = beforeNs).size == keys.size
         // Touch the whole requested group before the first worker can
         // shrink the LRU. This changes eviction order only. No bytes,
         // expiry extension, counters or consumption receipts are produced.
@@ -890,6 +901,7 @@ internal class FiniteArchiveMetadataReuse(
                     "undoHits=$undoHits reclaimedPlayedBytes=$playedReclaimed fullDeferrals=$fullDeferrals " +
                     "distantReclaimedBytes=$distantReclaimed rewindProtected=$rewindKept rewindHits=$rewindHits " +
                     "storedBytes=$storedBytes usefulBytes=$usefulBytes reusedBytes=$reusedBytes " +
+                    "prefetchedStoredBytes=$prefetchedStoredBytes prefetchedInspectedBytes=$prefetchedInspectedBytes " +
                     "distantBypassBytes=$distantBypassBytes clockDeferrals=$deferredByClock " +
                     "deferredForecastBytes=$deferredForecastBytes usageScope=INSPECTED_INPUTS"
             }
@@ -1230,14 +1242,14 @@ internal class FiniteArchiveMetadataReuse(
         keys.isNotEmpty() && cameraLanes(epoch,keys,budget,expected,network,false).size==keys.size
 
     @Synchronized private fun cameraLanes(epoch:Long, keys:List<FragmentKey>, budget:Long,
-            expected:WarmReceipt?, network:Any?, prioritize:Boolean):Set<Int> {
+            expected:WarmReceipt?, network:Any?, prioritize:Boolean, beforeNs:Long? = null):Set<Int> {
         if (epoch!=generation || !mediaAllowed || keys.isEmpty() || budget<=0) return emptySet()
         val now=nowMs()
         val lanes=mutableSetOf<Int>()
         var room=budget.coerceAtMost(MAX_FRAGMENT_BYTES)
         for ((i,key) in keys.withIndex()) {
             val entry=fragments.entries.firstOrNull { it.key==key }?.value ?: continue
-            if (entry.expires<=now || entry.bytes.size>room ||
+            if (entry.expires<=now || entry.bytes.size>room || beforeNs != null && entry.storedAtNs > beforeNs ||
                 entry.networkScope!=null && entry.networkScope!=network ||
                 entry.warmReceipt!=null && (entry.warmReceipt!==expected || entry.networkScope!=network)) continue
             room-=entry.bytes.size
@@ -1609,9 +1621,11 @@ internal class FiniteArchiveMetadataReuse(
             return reject("EXPIRED_COPY")
         }
         lookups.addAndGet(Lookup.FRAGMENT_STORE_BYTES.ordinal,stored.size.toLong())
+        val prefetched = optional || warmReceipt != null
         fragments[key]=FragmentEntry(stored,expires,warmReceipt,networkScope,optional,programme=programme || replaced?.programme == true,
-            usage=FragmentUsage(mediaEpoch,bytes.size))
+            usage=FragmentUsage(mediaEpoch,stored.size,prefetched))
         storedBytes+=bytes.size
+        if (prefetched) prefetchedStoredBytes+=stored.size
         if (app.grandvisor.DiagnosticLogs.recording) {
             val trace=cacheTrace(key)
             trace.reason=null

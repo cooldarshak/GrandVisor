@@ -1236,6 +1236,19 @@ def submission_route(row):
 
 
 def intent_class(row):
+    revised = row.get("releaseTiming") or {}
+    if revised.get("policy") == "A4_01_READINESS_V1":
+        return {
+            "REMOVAL": "REMOVAL",
+            "INSTALLED": "INSTALLED_AT_INTENT",
+            "PREPARED": "ALL_READY",
+            "CACHED": "ALL_INPUTS_RESIDENT",
+            "COLD_OR_PARTIAL": "MISSING_INPUTS",
+        }.get(revised.get("readiness"), "UNKNOWN")
+    return legacy_intent_class(row)
+
+
+def legacy_intent_class(row):
     """Only observations available at activation. A resident fragment does
     not prove that every lane has a usable keyframe, even for a single add."""
     if row.get("operation") == "REMOVE":
@@ -1304,7 +1317,10 @@ def addition_readiness(rows):
             group["attempts"] += 1
             if state == "ALL_READY":
                 group["ready"] += 1
-            elif state != "INSTALLED_AT_INTENT" and (
+            elif ((row.get("releaseTiming") or {}).get("policy") == "A4_01_READINESS_V1"
+                  and state == "UNKNOWN"):
+                group["unknown"] += 1
+            elif state != "INSTALLED_AT_INTENT" and not row.get("releaseTiming") and (
                     avc_picker_candidate(row) or not all(type(timing.get(k)) is bool for k in READY_FLAGS)):
                 group["unknown"] += 1
     return groups
@@ -1358,7 +1374,7 @@ def verified_internal_hits(report):
         limit = row.get("internalLimitMs")
         if elapsed is None or type(limit) not in (int, float) or not math.isfinite(limit) or limit <= 0:
             continue
-        state = intent_class(row)
+        state = legacy_intent_class(row)
         if state in ("REMOVAL", "INSTALLED_AT_INTENT"):
             hits += elapsed <= min(100, limit)
         elif state == "ALL_READY":
@@ -1369,6 +1385,53 @@ def verified_internal_hits(report):
                 limit = min(1500, limit)
             hits += elapsed < limit
     return hits
+
+
+def revised_submission_counts(report):
+    """Check the versioned release screen without changing legacy scores."""
+    summary = report.get("releaseTiming")
+    if summary is None:
+        return None
+    policy = "A4_01_READINESS_V1"
+    scope = "EGL_SUBMISSION_NOT_PRESENTATION"
+    rows = report["switches"]
+    planned = report["plannedSwitches"]
+    if (summary.get("policy") != policy or summary.get("scope") != scope
+            or summary.get("physicalAcceptance") != "UNVERIFIED"
+            or type(planned) is not int or planned < len(rows)
+            or summary.get("notRun") != planned - len(rows)
+            or summary.get("planned") != planned or summary.get("attempted") != len(rows)):
+        raise ValueError("Invalid revised A4-01 timing summary")
+    counts = Counter()
+    ids = Counter(row.get("traceId") for row in rows if type(row.get("traceId")) is int)
+    for row in rows:
+        timing = row.get("releaseTiming") or {}
+        state, outcome = timing.get("readiness"), timing.get("outcome")
+        if (timing.get("policy") != policy or timing.get("scope") != scope
+                or state not in {"REMOVAL", "INSTALLED", "PREPARED", "CACHED", "COLD_OR_PARTIAL", "UNVERIFIED"}
+                or outcome not in {"WITHIN_SUBMISSION_LIMIT", "OVER_LIMIT", "FAILED",
+                                   "UNVERIFIED", "READINESS_UNVERIFIED"}):
+            raise ValueError("Invalid revised A4-01 timing row")
+        if outcome in {"WITHIN_SUBMISSION_LIMIT", "OVER_LIMIT", "READINESS_UNVERIFIED"}:
+            elapsed, limit = timing.get("submissionMs"), timing.get("limitMs")
+            if (type(elapsed) not in (float, int) or not math.isfinite(elapsed) or elapsed < 0
+                    or elapsed != row.get("handlerToMovingLayoutSubmissionMs")
+                    or type(limit) is not int or limit <= 0 or row.get("allRequestedFramesVerified") is not True
+                    or type(row.get("observedVideoDecoders")) is not int or row["observedVideoDecoders"] != 1):
+                raise ValueError("Revised timing row lacks a matching submission")
+            expected = ("OVER_LIMIT" if elapsed > limit else "READINESS_UNVERIFIED"
+                        if state == "UNVERIFIED" else "WITHIN_SUBMISSION_LIMIT")
+            if expected != outcome:
+                raise ValueError("Revised A4-01 outcome differs from its evidence")
+        counts[outcome] += 1
+    if dict(counts) != summary.get("outcomes"):
+        raise ValueError("Revised A4-01 outcomes differ from their total")
+    # A repeated trace cannot earn independent timing credit.
+    verified = sum(row.get("releaseTiming", {}).get("outcome") == "WITHIN_SUBMISSION_LIMIT"
+                   and type(row.get("traceId")) is int and row["traceId"] > 0 and ids[row["traceId"]] == 1
+                   and matched_submission(row)
+                   for row in rows)
+    return dict(outcomes=dict(counts), verified=verified, planned=planned)
 
 
 def measured_edit_budget(row):
@@ -1424,7 +1487,7 @@ def measured_edit_budget(row):
 
     meta, video = intervals["prerequisite"], intervals["video"]
     both = union(meta + video)
-    inclusive = intent_class(row) in ("ALL_READY", "INSTALLED_AT_INTENT")
+    inclusive = legacy_intent_class(row) in ("ALL_READY", "INSTALLED_AT_INTENT")
     def missed(value):
         return value > limit if inclusive else value >= limit
     phase = "BEFORE_ARM" if missed(tap_arm) else "AFTER_ARM" if missed(motion) else "WITHIN"
@@ -1530,6 +1593,12 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     verified = sum(verified_internal_hits(report) for report in unique.values())
     if planned:
         print(f"Unique matched submissions within corrected limits {verified}/{planned} ({verified/planned:.1%})")
+    for report in unique.values():
+        revised = revised_submission_counts(report)
+        if revised is not None:
+            print("Revised A4-01 submission screen", report["run"],
+                  f"{revised['verified']}/{revised['planned']} unique submissions within limits",
+                  revised["outcomes"], "physical presentation unverified")
     if any(row.get("avcMotion") is not None for row in rows):
         print("Matched submission types", dict(Counter(
             ("AVC_RETAINED_PROJECTION" if row["avcMotion"].get("retainedProjection") else "AVC_MOVING_TEXTURE")

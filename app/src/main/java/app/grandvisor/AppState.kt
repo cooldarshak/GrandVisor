@@ -6115,25 +6115,38 @@ class AppState(
         warmPickedMetadata(sheet)
     }
 
-    private fun pickerAllReady(sheet: FeedPicker, handlerNs: Long): Boolean {
-        val warm = pickerMetadataWarm ?: return false
-        val owner = benchmarkPlaybackOwner ?: return false
-        val graph = owner.archiveVideoGraph ?: return false
-        val player = owner.playerOrNull ?: return false
+    private data class PickerReadiness(val cachedInputsAtActivation: Boolean, val candidateWaitMs: Double)
+
+    private fun pickerReadiness(sheet: FeedPicker, handlerNs: Long): PickerReadiness? {
+        val warm = pickerMetadataWarm ?: return null
+        val owner = benchmarkPlaybackOwner ?: return null
+        val graph = owner.archiveVideoGraph ?: return null
+        val player = owner.playerOrNull ?: return null
         if (!graph.adaptiveVideoEligible || !player.isPlaying || owner.recoveringProgramme ||
-            warm.network != DefaultNetworkEpoch.snapshot() || sheet.selected.isEmpty()) return false
-        val target = graph.nextPickerMediaWindow(player.currentPosition, player.playbackParameters.speed) ?: return false
-        // An internal cut still needs independent sync proof on every lane.
-        // Only a verified parent start can qualify without that proof.
-        if (target.queueBoundaryMs != target.positionMs || target.positionMs <= player.currentPosition) return false
-        val offer = sessions[sheet.contentId] ?: return false
+            warm.network != DefaultNetworkEpoch.snapshot() || sheet.selected.isEmpty()) return null
+        val dataScope = PlanRMediaTransport.metadataCacheScope() ?: return null
+        val positionMs = player.currentPosition
+        val speed = player.playbackParameters.speed
+        val target = graph.nextPickerMediaWindow(positionMs, speed) ?: return null
+        if (target.queueBoundaryMs != target.positionMs || target.positionMs <= positionMs) return null
+        val offer = sessions[sheet.contentId] ?: return null
         val requests = sheet.selected.associate { channel ->
-            val stream = runCatching { offer.channelStream(channel, sheet.contentId) }.getOrNull() ?: return false
+            val stream = runCatching { offer.channelStream(channel, sheet.contentId) }.getOrNull() ?: return null
             stream.profileLabel to ((stream.authorizedHlsCandidateUrl ?: stream.url) to
                 pickerMetadataHeight(sheet, stream.profileLabel))
         }
-        return requests.size == sheet.selected.size && warm.receipt.readyBefore(warm.network, handlerNs,
-            target.programmeStartUs, target.durationUs, requests)
+        if (requests.size != sheet.selected.size || !warm.receipt.readyBefore(dataScope, handlerNs,
+                target.programmeStartUs, target.durationUs, requests)) return null
+        val installed = installedAtlasFor(owner)?.takeIf { isInstalledClearSceneOwner(owner, it) }
+        val retained = tiles.filter { it.contentId == sheet.contentId && it.channel !in sheet.removing }
+            .associate { tile ->
+                val label = tile.feed.sourceStream.profileLabel
+                label to pickerMetadataHeight(sheet, label)
+            }
+        // This attests bytes for the chosen parent, not an armed joint cut.
+        val cached = installed != null && retained.keys.all { it in installed.sourceLabels } &&
+            graph.residentPickerIncumbents(target, retained, dataScope, handlerNs)
+        return PickerReadiness(cached, (target.queueBoundaryMs - positionMs) / speed.toDouble())
     }
 
     private class AvcPickerPrepared(val incoming: app.grandvisor.tiled.AvcHlsSegments.PickerGroup?,
@@ -6275,11 +6288,13 @@ class AppState(
         }
         val avcPrepared = if (DiagnosticLogs.recording && !fromStart && avcStoredBeforeApply.isNotEmpty())
             avcPickerPrepared(sheet, avcStoredBeforeApply, avcNetwork, handler) else null
-        val readyBeforeApply = inputReceipt != null && !fromStart && pickerAllReady(sheet, handler)
-        val parentsBeforeApply = pickerMetadataWarm?.let { it.receipt.residentMetadata(it.network) }
-        val preparedBeforeApply = pickerMetadataWarm?.let { warm ->
-            if (warm.receipt.hasPreparedFragment) warm.receipt.residentFragments(warm.network) else 0
-        } ?: 0
+        val activationReadiness = if (inputReceipt != null && !fromStart) pickerReadiness(sheet, handler) else null
+        val warmBeforeApply = pickerMetadataWarm
+        val dataScope = if (warmBeforeApply != null) PlanRMediaTransport.metadataCacheScope() else null
+        val parentsBeforeApply = if (warmBeforeApply != null && dataScope != null)
+            warmBeforeApply.receipt.residentMetadata(dataScope) else null
+        val preparedBeforeApply = if (warmBeforeApply != null && dataScope != null && warmBeforeApply.receipt.hasPreparedFragment)
+            warmBeforeApply.receipt.residentFragments(dataScope) else 0
         val promoted = directCandidate==null && promotePickerMetadata(sheet)
         cancelPickerWarmup(keepPromoted=promoted)
         // Silent tiles are swapped first, so the audio stays on the main broadcast.
@@ -6289,7 +6304,9 @@ class AppState(
         val actionTrace = traceSelection(sheet.contentId, tiles.filter { it !in freed && it.contentId == sheet.contentId }.map { it.channel } + adds,
             "PICKER_APPLY warmEpoch=$warmEpoch", inputReceipt)
         actionTrace?.switchTiming?.pickerPrepared(promoted && preparedBeforeApply > 0, if (promoted) preparedBeforeApply else 0, promoted,
-            parentsBeforeApply?.takeIf { promoted }, promoted && readyBeforeApply)
+            parentsBeforeApply?.takeIf { promoted }, promoted && activationReadiness != null)
+        if (promoted && activationReadiness != null) actionTrace?.switchTiming?.pickerCacheAtActivation(
+            activationReadiness.cachedInputsAtActivation, activationReadiness.candidateWaitMs)
         if (actionTrace != null && avcStoredBeforeApply.isNotEmpty()) {
             actionTrace.switchTiming.avcPickerStored(avcStoredBeforeApply, handler, avcPrepared?.incoming)
             avcPrepared?.parent?.let {
@@ -6330,6 +6347,7 @@ class AppState(
         val ticket: PlaybackWorkCoordinator.CaptureTicket,
         val binding: InstalledSceneBinding,
         val mask: ArchiveExpansion<FeedPlayer>,
+        val retiring: Boolean,
         val authorityCurrent: () -> Boolean,
     )
     private var expandingSelection: ExpandingSelection? = null
@@ -6352,6 +6370,8 @@ class AppState(
             remove.isEmpty() || remove.any { it !in tiles || it.audible || it.pinned || it===host ||
                 it.id==bigTileId || it.feed.activeVideoDecoderCount!=0 || it.contentId!=contentId ||
                 binding.tiles.source(it.id,it.feed.sourceStream.profileLabel)==null }) return false
+        val retiringProjection = if (pending.retiring)
+            activeClearProjection(binding.atlas) ?: return false else null
         val ids=remove.map { it.id }
         val token=beginCameraSelection(binding,BatchSelectionIntent(ids,emptyList()))
         if (!selectionTransitions.isPending(token)) return false
@@ -6373,6 +6393,14 @@ class AppState(
             tileMenu=null
             tiles.removeAll(remove)
             nativeArchiveTiles=nativeArchiveTiles.filterNot { it in remove }
+            if (retiringProjection != null) {
+                // If this splice rolls back, the old atlas still needs to
+                // hide and retire the additional removed cameras.
+                clearProjection = ClearProjection(binding.atlas.generation, tiles.map { it.id }.toSet(),
+                    System.nanoTime(), retiringProjection.removed + remove.map {
+                        RemovedAtlasFeed(it.id, it.channel, it.feed.sourceStream)
+                    }, undoDeadlineMs = android.os.SystemClock.elapsedRealtime())
+            }
             selectionTransitions.accept(token)
             requestFeedSelectionLayout(removedFeeds=true)
             if (canvasW>0f && canvasH>0f) layoutIfRequested(canvasW,canvasH)
@@ -7494,14 +7522,23 @@ class AppState(
         })
         val sourceIdentity = selected.map { it.id to it.feed }
         val expansion = clearSceneBinding?.takeIf { binding ->
-            preserveProgramme && retirement==null && !bakedQualityReplacement && attempt==0 &&
+            val captureContainsIncumbent = if (retirement == null) {
+                binding.atlas.sourceLabels.size in 2 until selected.size &&
+                    binding.atlas.sourceLabels.all { label ->
+                        selected.any { it.feed.sourceStream.profileLabel == label && binding.tiles.source(it.id, label) != null }
+                    }
+            } else {
+                val projection = activeClearProjection(binding.atlas)
+                projection != null && projection.retirement === retirement && projection.removed.isNotEmpty() &&
+                    selected.size < binding.atlas.sourceLabels.size && selected.all {
+                        binding.tiles.source(it.id, it.feed.sourceStream.profileLabel) != null
+                    }
+            }
+            preserveProgramme && !bakedQualityReplacement && attempt==0 &&
                 diagnosticAnchorMs==null && !controlledPlaybackExperiment && !settings.compactClearAtlasTrial &&
                 !isTclG09() && host.audible && runningGraph?.adaptiveVideoEligible==true &&
-                binding.atlas.sourceLabels.size in 2 until selected.size && selected.size<=8 &&
-                sourcePlan.mayContainClearArchive && !knownRolling && !protectedRollingSceneActive &&
-                binding.atlas.sourceLabels.all { label ->
-                    selected.any { it.feed.sourceStream.profileLabel==label && binding.tiles.source(it.id,label)!=null }
-                }
+                selected.size in 2..8 && captureContainsIncumbent &&
+                sourcePlan.mayContainClearArchive && !knownRolling && !protectedRollingSceneActive
         }?.let { binding ->
             val prior=selected.filter { binding.tiles.source(it.id,it.feed.sourceStream.profileLabel)!=null }
             val principal=api
@@ -7510,7 +7547,9 @@ class AppState(
             val offer=sessions[contentId]
             val network=DefaultNetworkEpoch.snapshot()
             val original=selected.map { it.feed.sourceStream }
-            ExpandingSelection(captureTicket,binding,ArchiveExpansion(sourceIdentity,prior.mapTo(mutableSetOf()){it.id},host.id)) {
+            val retiring = retirement != null
+            val mask = ArchiveExpansion(sourceIdentity, prior.mapTo(mutableSetOf()) { it.id }, host.id, retiring)
+            ExpandingSelection(captureTicket, binding, mask, retiring) {
                 network.known && DefaultNetworkEpoch.snapshot()==network &&
                     auth==AuthState.SIGNED_IN && api===principal && entitlement!=null && api.entitlement==entitlement &&
                     token!=null && api.ascendon==token && offer!=null && sessions[contentId]===offer &&
@@ -7857,7 +7896,8 @@ class AppState(
                         validateSelection()
                         val capturePosition = warmConsumption?.upcoming?.takeIf { window ->
                             val player = host.feed.player
-                            previousVideoGraph?.nextPickerMediaWindow(player.currentPosition, player.playbackParameters.speed) == window
+                            PickerWarmSelectionPolicy.sameParent(window,
+                                previousVideoGraph?.nextPickerMediaWindow(player.currentPosition, player.playbackParameters.speed))
                         }?.positionMs ?: probePositionMs
                         // The previous selection is immutable for this capture. The
                         // deadline watcher reads it every 50ms on the main thread.
@@ -8728,6 +8768,13 @@ class AppState(
                 if (compactTrialPreparationOwner === capture) compactTrialPreparationOwner = null
                 if (playbackWork.capture === capture) {
                     archiveCompositionStarting = false
+                    if (expansion?.retiring == true && expansion.mask.changed &&
+                        host.feed.installedArchiveAtlas === expansion.binding.atlas &&
+                        host.feed.archiveSceneSession === previousScene && protectedCompositionHost === host) {
+                        activeClearProjection(expansion.binding.atlas)?.let { projection ->
+                            scheduleCameraRetirement(host, projection, resume = true)
+                        }
+                    }
                     // Protected/rolling fallback must get its normal source ownership.
                     if (deferredColdFallback && !transferred && useExistingBackend) resumeNativeFallback()
                     if (!transferred && !useExistingBackend && settings.decoderMode == DecoderMode.MULTIPLE)

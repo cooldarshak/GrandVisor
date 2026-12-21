@@ -86,6 +86,14 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     private var promotedWarm:Boolean?=null
     private var pickerParents:Pair<Int,Int>?=null
     private var avcPickerSnapshot: JSONObject? = null
+    private var verifiedReadinessAtActivation: JSONObject? = null
+
+    @Synchronized fun pickerCacheAtActivation(allInputsResident: Boolean, candidateWaitMs: Double) {
+        if (!candidateWaitMs.isFinite() || candidateWaitMs <= 0) return
+        verifiedReadinessAtActivation = JSONObject()
+            .put("state", if (allInputsResident) "ALL_INPUTS_RESIDENT" else "INCOMING_INPUTS_RESIDENT")
+            .put("candidateWaitMs", candidateWaitMs)
+    }
     @Synchronized fun pickerPrepared(value:Boolean, count:Int?=null, promoted:Boolean=value, resident:Pair<Int,Int>?=null, allReady:Boolean=false) {
         allReadyBeforeApply=allReady && value && promoted
         pickerParents=resident
@@ -273,6 +281,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         .put("pickerPlaylistsBeforeApply",pickerParents?.first).put("pickerInitsBeforeApply",pickerParents?.second)
         .put("pickerPromoted",promotedWarm).put("pickerFragmentsStoredBeforeApply",preparedFragments)
         .put("pickerAllReadyBeforeApply",allReadyBeforeApply)
+        .put("verifiedReadinessAtActivation", verifiedReadinessAtActivation)
         .put("pickerFragmentBeforeApply",preparedBeforeApply).put("atIntent",atIntent).put("retention",retention)
         .put("avcPickerStoredBeforeApply",avcPickerSnapshot)
         .put("avcPickerCandidatesBeforeApply",avcPickerSnapshots)

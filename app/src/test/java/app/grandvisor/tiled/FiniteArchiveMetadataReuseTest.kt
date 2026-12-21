@@ -311,6 +311,11 @@ class FiniteArchiveMetadataReuseTest{
         assertTrue(scope.sourceStats().contains("promotions=0"))
         repeat(2){assertNotNull(scope.fragment(key,cap,"n"))}
         assertTrue(scope.sourceStats().contains("promotedBytes=2 promotions=1 deferredGroups=1"))
+        assertTrue(scope.sourceStats().contains("prefetchedStoredBytes=2 prefetchedInspectedBytes=0"))
+        val first = checkNotNull(scope.fragmentHit(key, cap, "n")).usage
+        val reread = checkNotNull(scope.fragmentHit(key, cap, "n")).usage
+        scope.consumedSources(arrayOf(first, reread))
+        assertTrue(scope.sourceStats().contains("prefetchedStoredBytes=2 prefetchedInspectedBytes=2"))
         val picker=scope.withWarmReceipt().first
         assertFalse(picker.canPreparePicker(key,100L))
         assertTrue(picker.canPreparePicker(key.copy(uri="new",length=-1L),100L))

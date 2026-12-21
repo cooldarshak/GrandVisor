@@ -402,7 +402,10 @@ class LiveOverlayWiringTest(unittest.TestCase):
 
     def test_gc_expanded_native_flag_audio_and_prediction_paths(self):
         self.assertIn("NativeHotPath.flags", source("LiveTiming.kt"))
-        self.assertIn("timing.flags.at(now, app.settings.nativeRustStitching)", source("TrackMap.kt"))
+        track_map = source("TrackMap.kt")
+        self.assertIn("MapEventSample(at, timing.flags.at(at, native)", track_map)
+        self.assertIn("val native = app.settings.nativeRustStitching", track_map)
+        self.assertEqual(2, track_map.count("val flags = sample.flags"))
         self.assertIn("NativeCastPrediction", source("cast/CastTimingPublisher.kt"))
         prediction = source("cast/NativeCastPrediction.kt")
         self.assertIn("owner.samplePrediction(", prediction)

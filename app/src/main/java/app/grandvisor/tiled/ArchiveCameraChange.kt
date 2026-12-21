@@ -327,6 +327,17 @@ internal object ArchiveCameraChange {
         hasInternalCut && indexedCutsAllowed(speed) && recentMs in 1L until availableMs &&
             reserveMs / maxOf(1.0, speed.toDouble()) - availableMs >= 4_000.0
 
+    // A transfer from another graph can overestimate a mostly cached
+    // candidate by one dispatch or cache lookup. Use one foreground probe
+    // when missing lanes fit a single wave and the programme has reserve.
+    fun canProbePartlyCachedCut(availableMs: Long, forecastMs: Long, reserveMs: Long, speed: Float,
+                              feeds: Int, hits: Int, workers: Int, programmeReads: Int): Boolean {
+        val missing = feeds - hits
+        return speed == 1f && reserveMs >= 12_000L && programmeReads in 0..1 &&
+            feeds in 2..8 && hits >= (feeds + 1) / 2 && missing in 1..minOf(workers, 2) &&
+            availableMs in 550L..6_000L && forecastMs - availableMs in 1L..(availableMs / 3)
+    }
+
     // Startup lookahead is optional. An edit should not open another
     // group of speculative requests over an incumbent programme transfer.
     fun canWarmDuringProof(clock: ArchiveStartupClock, elapsedMs: Long, competing: Int): Boolean =
@@ -476,6 +487,8 @@ internal object ArchiveCameraChange {
             recentReadMs.coerceAtMost(6_000L)
     }
 
+    enum class ProbeForecast { DEFAULT, TRY_CURRENT, TRY_LATER }
+
     /** The first group can finish after the admissible point has passed.
      * Never repeat a failed group or transfer a stale lease to the renderer. */
     suspend fun <T : Any> prepare(
@@ -490,7 +503,7 @@ internal object ArchiveCameraChange {
         inputsReady: (Int) -> Boolean = { false },
         shortPairProbe: Boolean = false,
         probeMs: Long = if (shortPairProbe) 1500L else MIN_ADAPTIVE_PREPARATION_MS,
-        predictedMiss: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
+        initialForecast: (ArchiveVideoSplice.Spec<T>) -> ProbeForecast = { ProbeForecast.DEFAULT },
         coldCutTooClose: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         laterCutQueued: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         lastQueuedCutUs: (ArchiveVideoSplice.Spec<T>) -> Long? = { null },
@@ -530,15 +543,20 @@ internal object ArchiveCameraChange {
         var lookedAhead = false
         // Startup needs a complete independent group. The final handoff may
         // use an already cached group, so it still tries the nearest boundary.
-        if (startupMediaPreparation && target.adaptive && positionMs != null &&
-            (predictedMiss(target) || if (target.internalCut) coldCutTooClose(target) else
-                timeToBoundaryMs(target, positionMs(), speed) - QUEUE_LEAD_MS <
-                    startupRunwayMs(target, speed, probeMs) &&
-                    !laterCutQueued(target)) && !inputsReady(target.group)) {
-            laterBoundary(target)?.let { later ->
-                target = later
-                minimum = later.group
-                lookedAhead = true
+        if (startupMediaPreparation && target.adaptive && positionMs != null) {
+            val skipCandidate = when (initialForecast(target)) {
+                ProbeForecast.TRY_CURRENT -> false
+                ProbeForecast.TRY_LATER -> true
+                ProbeForecast.DEFAULT -> if (target.internalCut) coldCutTooClose(target)
+                else timeToBoundaryMs(target, positionMs(), speed) - QUEUE_LEAD_MS <
+                    startupRunwayMs(target, speed, probeMs) && !laterCutQueued(target)
+            }
+            if (skipCandidate && !inputsReady(target.group)) {
+                laterBoundary(target)?.let { later ->
+                    target = later
+                    minimum = later.group
+                    lookedAhead = true
+                }
             }
         }
         // A live clock can advance past the retry while the candidate is still

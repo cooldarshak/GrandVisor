@@ -17,7 +17,17 @@ internal class CodecOutputOwnership {
     // changes on registration only, never on the per-frame path.
     @Volatile private var frameListener: Any? = null
     private val staleFrames = AtomicInteger()
+    private val retiredFrames = AtomicInteger()
+    private val retiredBuffers = AtomicInteger()
     val rejectedFrameCallbacks get() = staleFrames.get()
+    val retiredFrameCallbacks get() = retiredFrames.get()
+    val retiredBufferCallbacks get() = retiredBuffers.get()
+
+    fun acceptsBufferCallback(): Boolean {
+        if (acceptsCallbacks) return true
+        retiredBuffers.incrementAndGet()
+        return false
+    }
 
     fun replaceFrameListener(): Any {
         check(acceptsCallbacks)
@@ -25,7 +35,9 @@ internal class CodecOutputOwnership {
     }
 
     fun acceptsFrameListener(token: Any): Boolean {
-        if (frameListener === token && acceptsCallbacks) return true
+        val active = acceptsCallbacks
+        if (frameListener === token && active) return true
+        if (!active) retiredFrames.incrementAndGet()
         staleFrames.incrementAndGet()
         return false
     }

@@ -165,13 +165,24 @@ private class ThinningVideoRenderer(
 
     override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
         val graph = archive?.current?.invoke()
-        archive?.readAhead?.begin(positionUs, elapsedRealtimeUs, graph?.editReadAheadUntilMs ?: 0L,
-            graph != null && graph.editReadAheadUntilMs > elapsedRealtimeUs / 1000L &&
+        if (archive != null) {
+            val untilMs = graph?.editReadAheadUntilMs ?: 0L
+            val active = graph != null && untilMs > elapsedRealtimeUs / 1000L &&
                 !archive.terminal && playbackSpeed == 1f &&
-                state == androidx.media3.exoplayer.Renderer.STATE_STARTED &&
-                (CameraPacing.enabled || (!CameraPacing.comparing && graph.currentQueue().let {
-                    CameraPacing.nearCut(graph.rendererReadUs,it.cuts,it.parents)
-                })), readingPositionUs)
+                state == androidx.media3.exoplayer.Renderer.STATE_STARTED
+            // A single render can queue several inputs. Carry the known cut in
+            // renderer time so each dequeue sees the advancing input watermark.
+            val probe = active && CameraPacing.enabled
+            val offset = streamOffsetUs
+            val cutUs = if (active && !probe && !CameraPacing.comparing &&
+                offset != androidx.media3.common.C.TIME_UNSET && offset >= 0 && graph != null) {
+                val queue = graph.currentQueue()
+                CameraPacing.earliestUnreadCut(graph.rendererReadUs, queue.cuts, queue.parents)
+                    ?.takeIf { it < Long.MAX_VALUE - offset }?.plus(offset)
+            } else null
+            archive.readAhead.begin(positionUs, elapsedRealtimeUs, untilMs, probe || cutUs != null,
+                readingPositionUs, cutUs)
+        }
         super.render(positionUs, elapsedRealtimeUs)
         // BaseRenderer includes the stream offset in its high-water mark.
         // This is a veto only. ChunkSampleStream still owns the discard.

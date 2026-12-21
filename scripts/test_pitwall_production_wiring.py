@@ -662,9 +662,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("ComposedCodecBufferFactory(", renderer)
         self.assertIn("OwnedCodecAdapterFactory(context, DefaultMediaCodecAdapterFactory(context), audio = false", renderer)
         self.assertIn("outputCadence, archive?.readAhead",renderer)
-        self.assertIn("graph != null && graph.editReadAheadUntilMs > elapsedRealtimeUs / 1000L",renderer)
-        self.assertIn("CameraPacing.enabled || (!CameraPacing.comparing && graph.currentQueue()",renderer)
-        self.assertIn("CameraPacing.nearCut(graph.rendererReadUs,it.cuts,it.parents)",renderer)
+        self.assertIn("graph != null && untilMs > elapsedRealtimeUs / 1000L",renderer)
+        self.assertIn("active && !probe && !CameraPacing.comparing",renderer)
+        self.assertIn("CameraPacing.earliestUnreadCut(graph.rendererReadUs, queue.cuts, queue.parents)",renderer)
+        self.assertIn("CameraPacing.nearUnreadCut(guardedCutUs, queuedUs)",contents(base+"ArchiveCameraReadAhead.kt"))
         self.assertIn("CameraPacing.comparing || active.totalBufferedDuration < 6000L -> 0L",player)
         self.assertIn("graph.editReadAheadUntilMs = 0L",player)
         self.assertIn("@Volatile var enabled = false", contents(base+"ArchiveCameraReadAhead.kt"))
@@ -1814,7 +1815,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("streams.any { it === audio.feed.sourceStream }",app)
         self.assertIn("val programmeClockFeed = programmeClockTile.feed",finite)
         self.assertIn("capture.prepareVod(sourcePlan.feeds, capturePosition, programmeClockFeed.sourceStream.profileLabel",finite)
-        self.assertIn("previousVideoGraph?.nextPickerMediaWindow(player.currentPosition, player.playbackParameters.speed) == window",finite)
+        self.assertIn("PickerWarmSelectionPolicy.sameParent(window,", finite)
+        self.assertIn("previousVideoGraph?.nextPickerMediaWindow(player.currentPosition, player.playbackParameters.speed)", finite)
         self.assertIn("warmConsumption?.upcoming?.takeIf",finite)
         self.assertIn("previousVideoGraph.adaptiveVideoEligible",finite)
         self.assertIn("}?.positionMs ?: probePositionMs",finite)
@@ -1874,6 +1876,16 @@ class ProductionWiringTests(unittest.TestCase):
                         release.index("clearHandoff.beginDecoderRelease()"))
         retry=app.split("fun retrySingleDecoder()",1)[1].split("fun chooseDecoderMode",1)[0]
         self.assertIn("allowPersistentVideoSplice = false",retry)
+
+    def test_picker_activation_queries_the_authorized_cache_scope(self):
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        picker = app.split("private fun pickerReadiness(", 1)[1].split("private class AvcPickerPrepared", 1)[0]
+        self.assertIn("val dataScope = PlanRMediaTransport.metadataCacheScope()", picker)
+        self.assertIn("warm.receipt.readyBefore(dataScope, handlerNs,", picker)
+        self.assertIn("graph.residentPickerIncumbents(target, retained, dataScope, handlerNs)", picker)
+        apply = app.split("val warmBeforeApply = pickerMetadataWarm", 1)[1].split("if (actionTrace != null", 1)[0]
+        self.assertIn("residentMetadata(dataScope)", apply)
+        self.assertIn("residentFragments(dataScope)", apply)
 
     def test_plan_r_progressive_aligned_picture_plans_require_full_proof(self):
         prefix="app/src/main/java/app/grandvisor/tiled/"

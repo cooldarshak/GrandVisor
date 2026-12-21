@@ -745,6 +745,19 @@ internal object ArchiveBufferPolicy {
                         cacheBytes:Long=0L,forecastBytes:Long?=null,
                         trace:app.grandvisor.PlanA31OwnerTrace.Owner?=null,
                         generation:Long=0L,group:Int=0):Int {
+        // These states cannot change the upstream budget. Avoid calling
+        // either scheduler when there is no decision to make.
+        val skip = when {
+            limit == 0 -> "NO_OPTIONAL_CAPACITY"
+            op == 1 && limit == 1 -> "ONE_GROUP_LIMIT"
+            !localOnly -> "NONLOCAL_ROUTE"
+            demand == null -> "CLOCK_UNAVAILABLE"
+            else -> null
+        }
+        if (skip != null) {
+            trace?.schedule(generation,group.toLong(),op,false,false,skip)
+            return limit
+        }
         if(ArchiveLaneCandidate.enabled&&demand!=null){
             val start=app.grandvisor.PlanA2ActivationEvidence.boundaryStart()
             val actual=try{app.grandvisor.NativeSessionShadow.nativeArchiveWarmLimit(app.grandvisor.NativeSessionShadow.VERSION,

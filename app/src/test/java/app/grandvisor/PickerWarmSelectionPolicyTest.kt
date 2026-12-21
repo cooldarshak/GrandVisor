@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PickerWarmSelectionPolicyTest {
+    @Test fun preparedBodyRemainsEligibleForALaterCutInTheSameParent() {
+        val window = app.grandvisor.tiled.F1HlsFeedCapture.PickerMediaWindow(240, 12_000_000, 5_760_000, 2_160)
+        assertTrue(PickerWarmSelectionPolicy.sameParent(window, window.copy(queueBoundaryMs = 4_080)))
+        assertFalse(PickerWarmSelectionPolicy.sameParent(window, window.copy(programmeStartUs = 17_760_000)))
+        assertFalse(PickerWarmSelectionPolicy.sameParent(window, window.copy(positionMs = 6_000)))
+        assertFalse(PickerWarmSelectionPolicy.sameParent(window, null))
+    }
+
     @Test fun rollingStandbyNeverFollowsAnUnrelatedSeekOrWaitsForApply() {
         assertTrue(PickerWarmSelectionPolicy.advanceWindow(5000,5760,10760))
         for (target in listOf(4999L,5000L,10761L,16520L))

@@ -7,6 +7,7 @@ import android.content.ContextWrapper
 import android.content.pm.ProviderInfo
 import android.database.Cursor
 import app.grandvisor.PlanA31OwnerTrace.Effect
+import app.grandvisor.tiled.ArchiveBufferPolicy
 import android.net.Uri
 import org.robolectric.Shadows.shadowOf
 import android.os.SystemClock
@@ -101,6 +102,13 @@ class PlanA31PublicationTest {
             owner.schedule(3, 7, 1, true, true)
             owner.schedule(3, 8, 2, true, false)
             owner.schedule(3, 9, 2, false, false)
+            val demand = ArchiveBufferPolicy.NativeDemand(3000, 30_000, 1f, true, 3000)
+            assertEquals(0, ArchiveBufferPolicy.demandWarmLimit(2, 0,
+                demand, 3000, true, trace = owner, generation = 3, group = 10))
+            assertEquals(1, ArchiveBufferPolicy.demandWarmLimit(1, 1,
+                demand, 3000, true, trace = owner, generation = 3, group = 11))
+            assertEquals(2, ArchiveBufferPolicy.demandWarmLimit(2, 2,
+                null, 3000, true, trace = owner, generation = 3, group = 12))
             owner.render("hud.draw",0,1)
             capture.finish()
         } finally { capture.finish() }
@@ -115,6 +123,11 @@ class PlanA31PublicationTest {
         val limits = operations.getJSONObject("archive.schedule")
         assertEquals(1,limits.getJSONObject("WARM_LIMIT").getInt("consumed"))
         assertEquals(2,limits.getJSONObject("MEMORY_LIMIT").getInt("reference"))
+        assertEquals(1, limits.getJSONObject("MEMORY_LIMIT").getInt("invoked"))
+        val skips = report.getJSONObject("archiveScheduleSkipsByRoute")
+        assertEquals(1, skips.getInt("MEMORY_LIMIT/NO_OPTIONAL_CAPACITY"))
+        assertEquals(1, skips.getInt("WARM_LIMIT/ONE_GROUP_LIMIT"))
+        assertEquals(1, skips.getInt("MEMORY_LIMIT/CLOCK_UNAVAILABLE"))
         assertEquals(1,operations.getJSONObject("hud.draw").getJSONObject("SCREEN_RENDER_SAMPLE").getInt("consumed"))
     }
 

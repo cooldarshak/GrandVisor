@@ -58,4 +58,18 @@ class AvcArchiveWindowTest {
             assertTrue(result.lanes.isEmpty())
         }
     }
+
+    @Test fun transportWindowRequiresOptInAndExactProgrammeAlignment() {
+        val first = media(map = false)
+        val sameProgramme = media(0, 10, map = false)
+        assertEquals(Status.NO_MAP, AvcArchiveWindow.locate(listOf(first, sameProgramme), 0).status)
+        val aligned = AvcArchiveWindow.locate(listOf(first, sameProgramme), 0, allowTransportStream = true)
+        assertEquals(Status.ALIGNED, aligned.status)
+        assertTrue(aligned.transportStream)
+        assertEquals(listOf("0.m4s", "1.m4s"), aligned.lanes.map { it.segment.url })
+        assertEquals(Status.MISALIGNED,
+            AvcArchiveWindow.locate(listOf(first, media(1, map = false)), 0, allowTransportStream = true).status)
+        assertEquals(Status.MISALIGNED,
+            AvcArchiveWindow.locate(listOf(first, media()), 0, allowTransportStream = true).status)
+    }
 }

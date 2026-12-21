@@ -343,19 +343,23 @@ internal fun needsMapMetadataTicks(tv: Boolean, driverSelection: Boolean, pitPre
     baked: Boolean): Boolean = (tv && driverSelection) || pitPrediction || baked
 
 @Composable
-private fun rememberMapEventTime(app: AppState, timing: SessionTiming, metadata: State<Long>): Long {
+private fun rememberMapEventSample(app: AppState, timing: SessionTiming, metadata: State<Long>): MapEventSample {
     // TV only builds moving focus targets with driver selection enabled. Without
     // them the same event policy as touch mode leaves motion on the draw clock.
-    if (needsMapMetadataTicks(app.isTv, app.settings.mapDriverSelection, app.pitDriver != null,
-            LocalBakedViewerRevisions.current != null))
-        return metadata.value
     val native = app.settings.nativeRustStitching
+    if (needsMapMetadataTicks(app.isTv, app.settings.mapDriverSelection, app.pitDriver != null,
+            LocalBakedViewerRevisions.current != null)) {
+        val at = metadata.value
+        return remember(timing, native, at) {
+            MapEventSample(at, timing.flags.at(at, native), noPositionsLine(timing, at))
+        }
+    }
     return remember(metadata, timing, native) {
         derivedStateOf(MapEventPolicy) {
             val at = metadata.value
             MapEventSample(at, timing.flags.at(at, native), noPositionsLine(timing, at))
         }
-    }.value.time
+    }.value
 }
 
 /** Every car on track at [now]; one out of the race (retired, or stopped) is left off every map. */
@@ -936,8 +940,9 @@ private fun rememberTvMapHitCars(app:AppState,timing:SessionTiming,now:Long,owne
 private fun TrackDrawing(app: AppState, timing: SessionTiming, width: Float, height: Float, turn: Float) {
     val sharedMotionClock = rememberMapClock(app, motionRequired = true)
     val metadata = rememberMapRenderTimeState(app, sharedMotionClock)
-    val now = rememberMapEventTime(app, timing, metadata)
-    val flags = timing.flags.at(now, app.settings.nativeRustStitching)
+    val sample = rememberMapEventSample(app, timing, metadata)
+    val now = sample.time
+    val flags = sample.flags
     // Hit targets and 60 Hz drawing use separate chronological cursors.
     // Alternating their clocks in one cursor caused unnecessary seek resets.
     val drawSampler = remember(timing, app.settings.nativeRustStitching) {
@@ -1001,7 +1006,7 @@ private fun TrackDrawing(app: AppState, timing: SessionTiming, width: Float, hei
             shouldShowMapControls(app.isTv||app.layoutMode==LayoutMode.TV,app.arranging,
                 app.combinedOverlaysFloating,app.combinedOverlaysDocked&&!app.trackLogoAnchored))
     TrackDrawingContent(timing, width, height, turn, app.mapOpacity, app.mapDotSizeDp, app.mapLabelSizeSp,
-        now, cars, stop, flags, touchTargets = if (touchCars == null) null else { project ->
+        now, cars, stop, flags, positionNotice = sample.positionNotice, touchTargets = if (touchCars == null) null else { project ->
             CarTargets(app, emptyList(), touchPositions = { project(touchCars()) })
         },
         targets = if (app.isTv && app.settings.mapDriverSelection) {
@@ -1028,6 +1033,7 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
     rendererMode: OverlayRendererMode = OverlayRendererMode.COMPOSE,
     foregroundMode: TrackForegroundMode = TrackForegroundMode.FULL,
     sharedClock: HudMediaClock? = LocalHudMediaClock.current,
+    positionNotice: String? = noPositionsLine(timing, now),
     touchTargets: (@Composable ((List<Car>) -> List<Pair<String, Offset>>) -> Unit)? = null,
     targets: (@Composable (List<Pair<String, Offset>>) -> Unit)? = null,
 ) {
@@ -1131,7 +1137,7 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
     // metadata snapshot only for its fallback or explicit hit targets.
     val cars by remember(fit, currentCars) { lazyProjectedSnapshot(currentCars) { it to fit.map(it.x, it.y) } }
     val pitLabel = remember(measurer) { measurer.label("PIT", 8.sp) }
-    val stopLine = stop?.let { pitStopLine(timing, it) } ?: noPositionsLine(timing, now)
+    val stopLine = stop?.let { pitStopLine(timing, it) } ?: positionNotice
     val stopText = remember(stopLine, measurer) { stopLine?.let { measurer.label(it, 13.sp) } }
     val pulse = rememberOverlayFlagPulse(flags.track.ending)
     val caption = rememberCaption(measurer, flags, now)
@@ -1880,8 +1886,9 @@ fun EdgeMap(app: AppState, timing: SessionTiming, width: Float, height: Float, i
 private fun EdgeMapContents(app:AppState,timing:SessionTiming,width:Float,height:Float,inset:Float,screenCornerRadius:Float){
     val sharedMotionClock = rememberMapClock(app, motionRequired = true)
     val metadata = rememberMapRenderTimeState(app, sharedMotionClock)
-    val now = rememberMapEventTime(app, timing, metadata)
-    val flags = timing.flags.at(now, app.settings.nativeRustStitching)
+    val sample = rememberMapEventSample(app, timing, metadata)
+    val now = sample.time
+    val flags = sample.flags
     val drawSampler = remember(timing, app.settings.nativeRustStitching) {
         OverlayPositionSampler(timing, OverlayPerformanceProbe("phone-edge-draw-position"), app.settings.nativeRustStitching)
     }
@@ -1936,6 +1943,7 @@ private fun EdgeMapContents(app:AppState,timing:SessionTiming,width:Float,height
     val content:@Composable ()->Unit={
         EdgeDrawingContent(timing, width, height, inset, screenCornerRadius, app.mapOpacity, now,
             cars, stop, flags, dotSizeDp = app.mapDotSizeDp, labelSizeSp = app.mapLabelSizeSp,
+            positionNotice = sample.positionNotice,
             touchTargets = if (touchCars == null) null else { project ->
                 CarTargets(app, emptyList(), touchPositions = { project(touchCars()) })
             },
@@ -1960,6 +1968,7 @@ internal fun EdgeDrawingContent(timing: SessionTiming, width: Float, height: Flo
     nativeRequested: Boolean = false,
     rendererMode: OverlayRendererMode = OverlayRendererMode.COMPOSE,
     sharedClock: HudMediaClock? = LocalHudMediaClock.current,
+    positionNotice: String? = noPositionsLine(timing, now),
     touchTargets: (@Composable ((List<Car>) -> List<Pair<String, Offset>>) -> Unit)? = null,
     targets: (@Composable (List<Pair<String, Offset>>) -> Unit)? = null,
 ) {
@@ -2013,7 +2022,7 @@ internal fun EdgeDrawingContent(timing: SessionTiming, width: Float, height: Flo
         ?.let { leader -> cars.firstOrNull { it.first.number == leader }?.second }
         ?.let { it + SAFETY_CAR_AHEAD }
     val pitLabel = remember(measurer) { measurer.label("PIT", 7.sp) }
-    val stopLine = stop?.let { pitStopLine(timing, it) } ?: noPositionsLine(timing, now)
+    val stopLine = stop?.let { pitStopLine(timing, it) } ?: positionNotice
     val stopText = remember(stopLine, measurer) { stopLine?.let { measurer.label(it, 13.sp) } }
     val eventKey = remember(ribbon, nativeGeometry, measurer, sectors, flags.track, flags.yellow,
         flags.resumption?.announcedUtc, flags.resumption?.atUtc, flags.resumption?.what,

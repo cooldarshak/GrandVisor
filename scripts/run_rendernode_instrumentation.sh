@@ -141,6 +141,7 @@ required = {
     "app.grandvisor.tiled.AvcTemporalDecoderAndroidTest": {
         "moves1080pBetweenCamerasInMixedWideHeaderGroupsOnOneDecoder",
         "cancelledPresentationJoinsCodecProducerBeforeExtractorTeardown",
+        "maplessTransportPlaylistsFeedOneDecoderAcrossSegmentBoundaries",
     },
     "app.grandvisor.CampaignButtonsAndroidTest": {"fiveStartsAndTwoResumesExplainRefusalsWithoutPlayback"},
 }[name]
@@ -414,7 +415,7 @@ if [[ "$mode" == a4 ]]; then
     run_required_instrumentation "app.grandvisor.$name" "$expected" "$RUNNER_TEMP/$name.txt" || failed_gates+=("$name")
   done
   run_extra_integration_gate app.grandvisor.CampaignButtonsAndroidTest 'OK (1 test)'
-  run_extra_integration_gate app.grandvisor.tiled.AvcTemporalDecoderAndroidTest 'OK (12 tests)'
+  run_extra_integration_gate app.grandvisor.tiled.AvcTemporalDecoderAndroidTest 'OK (13 tests)'
   run_extra_integration_gate app.grandvisor.tiled.ArchiveSegmentDeliveryAndroidTest 'OK (2 tests)'
   run_extra_integration_gate app.grandvisor.tiled.HevcComposedPlaybackInstrumentationTest 'OK (1 test)'
   run_extra_integration_gate app.grandvisor.tiled.ArchiveStartupPlaybackAndroidTest 'OK (4 tests)'

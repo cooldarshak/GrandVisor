@@ -84,6 +84,38 @@ class SceneCodecTimestampCorrelationTest {
         assertFalse(correlation.recordPresentation(owner,identity,6L,2_200_000L))
     }
 
+    @Test fun reorderedCallbacksStillRevealBackwardPtsInLatchOrder() {
+        val correlation = SceneCodecTimestampCorrelation { 0L }
+        val owner = Any()
+        correlation.attach(owner)
+        correlation.onTextureLatched(owner, 1_000_000L, 2_000_000L)
+        correlation.onCodecFrame(900L, 2_999_900L, 2_999_800L)
+        correlation.onTextureLatched(owner, 900_000L, 3_000_000L)
+        correlation.onCodecFrame(1000L, 1_999_900L, 3_100_000L)
+        val observed = correlation.snapshotAndReset()
+        assertEquals(1L, observed.reorderedMatches)
+        assertEquals(1L, observed.backwardsPts)
+    }
+
+    @Test fun backwardPtsCannotQualifyPresentationInsideAnEpoch() {
+        var now = 0L
+        val correlation = SceneCodecTimestampCorrelation { now }
+        val owner = Any()
+        correlation.attach(owner)
+        fun present(ptsUs: Long, latchNs: Long): Boolean {
+            correlation.onCodecFrame(ptsUs, latchNs - 100L, latchNs - 200L)
+            correlation.onTextureLatched(owner, ptsUs * 1000L, latchNs)
+            return correlation.recordPresentation(owner,
+                requireNotNull(correlation.frameIdentity(owner, latchNs)), 1L, latchNs + 100L)
+        }
+        assertTrue(present(1000L, 2_000_000L))
+        assertFalse(present(900L, 3_000_000L))
+        assertEquals(1000L, correlation.latestPresentation()?.identity?.ptsUs)
+        now = 3_500_000L
+        correlation.reset(owner)
+        assertTrue(present(900L, 4_000_000L))
+    }
+
     @Test fun frameIdentityRetainsCodecFormatAcrossReorderedCallbacks() {
         val owner = Any()
         val timing = SceneCodecTimestampCorrelation { 0L }

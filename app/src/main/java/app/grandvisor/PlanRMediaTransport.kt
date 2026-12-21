@@ -78,7 +78,13 @@ internal object PlanRMediaTransport {
     @Volatile private var context:Context?=null
     fun configure(value:Context?){if(value!=null){context=value.applicationContext;DefaultNetworkEpoch.configure(value)}}
     fun context()=context
-    private class Marker(val connections:PlanSConnectionEvents?=null, val sample:PlanVTransportAttempt.Request?=null, val recoveryRequestId:Long?=null){
+    private class Marker(
+        val connections: PlanSConnectionEvents? = null,
+        val sample: PlanVTransportAttempt.Request? = null,
+        val recoveryRequestId: Long? = null,
+        val role: PlanVRequestRole = PlanVRequestRole.UNCLASSIFIED,
+        val optionalReceipt: OptionalGroupReceipt? = null,
+    ) {
         @Volatile var protocol="unknown"
         @Volatile var provider="UNCONFIRMED"
         @Volatile var fallback=false
@@ -398,10 +404,13 @@ internal object PlanRMediaTransport {
             lastResponseCode = -1
             trial=session.trial()
             val comparison=trial?.comparison
+            val role = MediaRequestRole.current()
+            val receipt = MediaRequestRole.receipt()
             val request=comparison?.issueIfCurrent(session.epoch,SystemClock.elapsedRealtimeNanos(),dataSpec.uri.toString(), dataSpec.uri.lastPathSegment,
-                dataSpec.httpMethodString, dataSpec.position, dataSpec.length, MediaRequestRole.current(), MediaRequestRole.receipt())
+                dataSpec.httpMethodString, dataSpec.position, dataSpec.length, role, receipt)
             if(comparison!=null && request==null)trial=null
-            marker=Marker(if(trial!=null)PlanSConnectionEvents() else null,request,MediaRequestRole.requestId());started=SystemClock.elapsedRealtime();first=-1;expected=-1;bytes=0;eof=false;failed=false;failureKind="UNCLASSIFIED";responseRecorded=false
+            marker=Marker(if(trial!=null)PlanSConnectionEvents() else null,request,MediaRequestRole.requestId(),role,receipt)
+            started=SystemClock.elapsedRealtime();first=-1;expected=-1;bytes=0;eof=false;failed=false;failureKind="UNCLASSIFIED";responseRecorded=false
             val profile=trial?.transportProfile?:PlanRProductionProfile.STANDARD
             marker.requestedH3 = profile == PlanRProductionProfile.RUST_HTTP3 || profile == PlanRProductionProfile.HTTP3
             val eligible=dataSpec.uri.scheme=="https"&&dataSpec.httpBody==null&&
@@ -592,31 +601,41 @@ internal object PlanRMediaTransport {
                 // when the data source does not rethrow it to its caller.
                 marker.callFailure?.let(::recordFailure)
                 val duration=SystemClock.elapsedRealtime()-started
-                val complete=!failed && (eof||expected>=0&&bytes==expected)
+                val bodyComplete = eof || expected >= 0 && bytes == expected
                 if (retired && !responseRecorded) {
-                responseRecorded=true
-                val reason = if (marker.callCancelled || PickerReadCancellation.cancelled()) "CANCELLED_CALL" else failureKind
-                marker.sample?.let { request ->
+                    responseRecorded = true
+                    val cancellationObserved = marker.callCancelled ||
+                        marker.role == PlanVRequestRole.SPECULATIVE && PickerReadCancellation.cancelled()
+                    // A body fully delivered before cancellation remains
+                    // complete. A concrete provider error remains a failure.
+                    val cancelled = cancellationObserved && if (failed) {
+                        failureKind == "OTHER" || OptionalGroupReceipt.cancellationOutcome(failureKind)
+                    } else !bodyComplete
+                    val requestFailed = failed || cancelled
+                    val complete = !requestFailed && bodyComplete
+                    val reason = if (cancelled) "CANCELLED_CALL" else failureKind
+                    marker.sample?.let { request ->
                         observed?.comparison?.finish(request,marker.protocol,bytes,lastResponseCode,
-                            if(failed)reason else if(marker.callCancelled)"CANCELLED_CALL" else if(complete)"COMPLETE" else "PARTIAL",expected,SystemClock.elapsedRealtimeNanos())
+                            if(requestFailed)reason else if(complete)"COMPLETE" else "PARTIAL",expected,SystemClock.elapsedRealtimeNanos())
                     }
-                    observed?.record(marker.protocol,bytes,duration,first,complete,failed,marker.fallback,reason)
-                if(marker.connectionEventsObserved)marker.connections?.snapshot()?.let { observed?.recordConnectionEvents(it) }
-                marker.recoveryRequestId?.let { id ->
-                    if(DiagnosticLogs.recording)android.util.Log.i("PitwallPlayback",
-                        "A2_PROVIDER_REQUEST id=$id provider=${marker.provider} protocol=${PlanVTransportSchedule.actual(marker.protocol.lowercase())} wire=${when { marker.responseHeadersSeen -> "RESPONSE_OBSERVED"; marker.requestHeadersSent -> "REQUEST_HEADERS_SENT"; failureKind=="NATIVE_ADMISSION"&&!marker.fallback -> "NOT_OPENED"; else -> "UNKNOWN" }} requestHeadersSent=${if(marker.okHttpEventsObserved)marker.requestHeadersSent else "UNKNOWN"} responseHeaders=${marker.responseHeadersSeen} requestHeadersElapsedNs=${marker.requestHeadersNs} responseObservedElapsedNs=${marker.responseObservedNs} responseEvidence=${marker.responseEvidence} callFailed=${if(marker.okHttpEventsObserved)marker.callFailed else "UNKNOWN"} cancelled=${marker.callCancelled}")
-                }
-                if (DiagnosticLogs.recording && (failed || bytes > 0L)) {
-                    val sequence=diagnosticSequence.incrementAndGet()
-                    if (failed || sequence <= 16L || sequence % 16L == 0L) {
-                        val outcome=TransportProtocolDiagnostics.classify(marker.protocol,marker.h3Advertised,
-                            marker.responseHeadersSeen,marker.requestedH3,if(failed)reason else null)
-                        android.util.Log.i("PitwallPlanS", "S_NETWORK_RESPONSE protocol=${marker.protocol} " +
-                            "h3Outcome=$outcome h3Advertised=${marker.h3Advertised} responseHeadersSeen=${marker.responseHeadersSeen} " +
-                            "bytes=$bytes elapsedMs=$duration firstByteMs=$first complete=$complete failed=$failed failureKind=${if(failed) reason else "NONE"} fallbackRoute=${marker.fallback} " +
-                            "sample=ONE_IN_SIXTEEN_AFTER_INITIAL")
+                    observed?.record(marker.protocol,bytes,duration,first,complete,requestFailed,marker.fallback,reason,
+                        marker.role,marker.optionalReceipt)
+                    if(marker.connectionEventsObserved)marker.connections?.snapshot()?.let { observed?.recordConnectionEvents(it) }
+                    marker.recoveryRequestId?.let { id ->
+                        if(DiagnosticLogs.recording)android.util.Log.i("PitwallPlayback",
+                            "A2_PROVIDER_REQUEST id=$id provider=${marker.provider} protocol=${PlanVTransportSchedule.actual(marker.protocol.lowercase())} wire=${when { marker.responseHeadersSeen -> "RESPONSE_OBSERVED"; marker.requestHeadersSent -> "REQUEST_HEADERS_SENT"; failureKind=="NATIVE_ADMISSION"&&!marker.fallback -> "NOT_OPENED"; else -> "UNKNOWN" }} requestHeadersSent=${if(marker.okHttpEventsObserved)marker.requestHeadersSent else "UNKNOWN"} responseHeaders=${marker.responseHeadersSeen} requestHeadersElapsedNs=${marker.requestHeadersNs} responseObservedElapsedNs=${marker.responseObservedNs} responseEvidence=${marker.responseEvidence} callFailed=${if(marker.okHttpEventsObserved)marker.callFailed else "UNKNOWN"} cancelled=${marker.callCancelled}")
                     }
-                }
+                    if (DiagnosticLogs.recording && (requestFailed || bytes > 0L)) {
+                        val sequence=diagnosticSequence.incrementAndGet()
+                        if (requestFailed || sequence <= 16L || sequence % 16L == 0L) {
+                            val outcome=TransportProtocolDiagnostics.classify(marker.protocol,marker.h3Advertised,
+                                marker.responseHeadersSeen,marker.requestedH3,if(requestFailed)reason else null)
+                            android.util.Log.i("PitwallPlanS", "S_NETWORK_RESPONSE protocol=${marker.protocol} " +
+                                "h3Outcome=$outcome h3Advertised=${marker.h3Advertised} responseHeadersSeen=${marker.responseHeadersSeen} " +
+                                "bytes=$bytes elapsedMs=$duration firstByteMs=$first complete=$complete failed=$requestFailed failureKind=${if(requestFailed) reason else "NONE"} fallbackRoute=${marker.fallback} " +
+                                "roleAtOpen=${marker.role} sample=ONE_IN_SIXTEEN_AFTER_INITIAL")
+                        }
+                    }
                 }
             }
         }

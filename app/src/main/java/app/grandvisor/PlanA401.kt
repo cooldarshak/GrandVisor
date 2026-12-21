@@ -6,6 +6,122 @@ import org.json.JSONObject
 /** Scripted picker input. EGL submission is an internal bound, never a scanout verdict. */
 internal object PlanA401 {
     data class Step(val operation:String, val slots:List<Int>, val dwellMs:Long=0)
+    internal const val RELEASE_TIMING_POLICY = "A4_01_READINESS_V1"
+    private const val projectionLimitMs = 100
+    private const val preparedLimitMs = 500
+    private const val cachedLimitMs = 2500
+    private const val singleOrSmallBulkLimitMs = 3500
+    private const val largeBulkLimitMs = 4500
+    private const val singleSourceLimitMs = 2500
+
+    /** Use the original selection receipt, not a later cache lookup or the
+     * speed of the result. An upper limit can demonstrate a miss even when
+     * the exact readiness class, and therefore its tighter target, is unknown. */
+    fun releaseTiming(row: JSONObject): JSONObject {
+        val timing = row.optJSONObject("switchTiming")
+        val intent = timing?.optJSONObject("atIntent")
+        val incoming = intent?.optInt("incomingCount", -1) ?: -1
+        val installed = intent?.optInt("incomingAlreadyInstalled", -1) ?: -1
+        val missing = intent?.optInt("requestedMissingFromAtlas", -1) ?: -1
+        val removal = row.optString("operation") == "REMOVE"
+        val projected = incoming > 0 && incoming == installed && missing == 0 &&
+            row.optBoolean("installedProjectionVerified")
+        val activeEvidence = timing?.optJSONObject("verifiedReadinessAtActivation")
+        val readiness = when {
+            removal -> "REMOVAL"
+            projected -> "INSTALLED"
+            activeEvidence?.optString("state") == "VERIFIED_CUT" &&
+                activeEvidence.optDouble("cutWaitMs").let { it.isFinite() && it in 0.0..500.0 } -> "PREPARED"
+            activeEvidence?.optString("state") == "ALL_INPUTS_RESIDENT" -> "CACHED"
+            activeEvidence?.optString("state") == "MISSING_INPUTS" -> "COLD_OR_PARTIAL"
+            else -> "UNVERIFIED"
+        }
+        val knownCounts = incoming >= 0 && installed in 0..incoming && missing >= incoming - installed
+        // Previously selected, still-pending cameras also need the cut.
+        val largeBulk = row.optInt("targetFeeds") > 4 && (!knownCounts || missing >= 2)
+        val replacementLimit = if (largeBulk) largeBulkLimitMs else singleOrSmallBulkLimitMs
+        val limit = when (readiness) {
+            "REMOVAL", "INSTALLED" -> projectionLimitMs
+            "PREPARED" -> preparedLimitMs
+            "CACHED" -> if (knownCounts && missing == 1) cachedLimitMs else replacementLimit
+            else -> replacementLimit
+        }
+        val elapsed = row.optDouble("handlerToMovingLayoutSubmissionMs", Double.NaN)
+        val hasMatchedMotion = row.optInt("observedVideoDecoders", -1) == 1 &&
+            row.optBoolean("allRequestedFramesVerified") &&
+            row.optString("verdict") in setOf("WITHIN_INTERNAL_LIMIT", "SLOW") && elapsed.isFinite() && elapsed >= 0
+        val outcome = when {
+            !row.isNull("failureReason") || row.optString("reason") == "ACTION_FAILED" -> "FAILED"
+            !hasMatchedMotion -> "UNVERIFIED"
+            elapsed > limit -> "OVER_LIMIT"
+            readiness == "UNVERIFIED" -> "READINESS_UNVERIFIED"
+            else -> "WITHIN_SUBMISSION_LIMIT"
+        }
+        return JSONObject().put("policy", RELEASE_TIMING_POLICY)
+            .put("scope", "EGL_SUBMISSION_NOT_PRESENTATION")
+            .put("readiness", readiness)
+            .put("limitMs", limit)
+            .put("limitScope", if (readiness == "UNVERIFIED") "UPPER_BOUND" else "READINESS")
+            .put("submissionMs", if (hasMatchedMotion && outcome != "FAILED") elapsed else JSONObject.NULL)
+            .put("outcome", outcome)
+    }
+
+    fun releaseTimingSummary(rows: JSONArray, planned: Int): JSONObject {
+        val report = JSONObject().put("policy", RELEASE_TIMING_POLICY)
+            .put("scope", "EGL_SUBMISSION_NOT_PRESENTATION")
+            .put("physicalAcceptance", "UNVERIFIED")
+            .put("planned", planned).put("attempted", rows.length())
+            .put("notRun", (planned - rows.length()).coerceAtLeast(0))
+        val outcomes = linkedMapOf<String, Int>()
+        val groups = linkedMapOf<List<String>, MutableList<JSONObject>>()
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index)
+            val result = row?.let(::releaseTiming)
+            if (row != null && result != null) {
+                row.put("releaseTiming", result)
+                val direction = (row.optJSONArray("priorChannelIds")?.length() ?: -1).toString() +
+                    "->" + row.optInt("targetFeeds", -1)
+                val route = when {
+                    row.optJSONObject("avcMotion") != null -> "AVC"
+                    row.optString("eglMotionEvidence") == "MATCHED_ATLAS_MOTION" -> "ATLAS"
+                    else -> "UNVERIFIED"
+                }
+                val key = listOf(row.optString("operation", "UNKNOWN"), direction,
+                    row.optString("inputKind", "UNKNOWN"), result.getString("readiness"), route)
+                groups.getOrPut(key) { mutableListOf() }.add(result)
+            }
+            val outcome = result?.getString("outcome") ?: "UNVERIFIED"
+            outcomes[outcome] = (outcomes[outcome] ?: 0) + 1
+        }
+        val cohorts = JSONArray()
+        for ((key, group) in groups) {
+            val times = group.map { it.optDouble("submissionMs", Double.NaN) }.filter { it.isFinite() }.sorted()
+            val cohort = JSONObject().put("operation", key[0]).put("direction", key[1])
+                .put("inputKind", key[2]).put("readiness", key[3]).put("route", key[4])
+                .put("attempts", group.size).put("timed", times.size)
+                .put("outcomes", JSONObject(group.groupingBy { it.getString("outcome") }.eachCount()))
+            if (times.isNotEmpty()) {
+                val middle = (times[(times.size - 1) / 2] + times[times.size / 2]) / 2
+                val p95 = times[kotlin.math.ceil(times.size * 0.95).toInt() - 1]
+                cohort.put("submissionP50Ms", middle).put("submissionP95Ms", p95)
+                    .put("submissionWorstMs", times.last())
+                    .put("p95Scope", if (times.size < 20) "EXPLORATORY" else "INTERNAL_OBSERVATIONS")
+            }
+            cohorts.put(cohort)
+        }
+        return report.put("outcomes", JSONObject(outcomes)).put("cohorts", cohorts)
+    }
+
+    fun releaseTimingText(summary: JSONObject): String {
+        val outcomes = summary.getJSONObject("outcomes")
+        val planned = summary.getInt("planned")
+        val within = outcomes.optInt("WITHIN_SUBMISSION_LIMIT")
+        val slow = outcomes.optInt("OVER_LIMIT")
+        val failed = outcomes.optInt("FAILED")
+        val unknown = outcomes.optInt("UNVERIFIED") + outcomes.optInt("READINESS_UNVERIFIED")
+        return "$within/$planned met revised submission limits · $slow slow · $failed failed · " +
+            "$unknown unverified · ${summary.getInt("notRun")} not run"
+    }
 
     fun isMain(channel:Channel?) = channel != null && channel.racingNumber == null &&
         channel.title.trim().equals("F1 LIVE",ignoreCase=true)
@@ -367,7 +483,7 @@ internal object PlanA401 {
     // Internal observations are upper bounds or proxies. Keep absent evidence
     // separate from violations and never turn a codec callback into scanout.
     fun audit(rows:JSONArray, planned:Int, actions:JSONArray, restored:Boolean, rapid:String, edits:JSONArray?,
-              supplemental:JSONObject?=null):JSONObject {
+              supplemental:JSONObject?=null, revisedTiming:Boolean=false):JSONObject {
         val missed=JSONArray()
         val unknown=JSONArray()
         fun gate(name:String, value:Boolean?) {
@@ -404,7 +520,10 @@ internal object PlanA401 {
             else for (index in 0 until edits.length()) {
                 val event=edits.optJSONObject(index)
                 when (event?.optString("motionEvidence")) {
-                    "MATCHED_MOTION" -> limit(event,"motionMs",if(index==0)2500 else 100,"rapid.$index",index==0)
+                    "MATCHED_MOTION" -> limit(event,"motionMs",
+                        if (index == 0) {
+                            if (revisedTiming) largeBulkLimitMs else 2500
+                        } else projectionLimitMs, "rapid.$index", !revisedTiming && index == 0)
                     "SUPERSEDED","CANCELLED" -> missed.put("rapid.$index")
                     else -> unknown.put("rapid.$index")
                 }
@@ -418,19 +537,32 @@ internal object PlanA401 {
         for (index in 0 until rows.length()) {
             val row=rows.optJSONObject(index) ?: run { unknown.put("switch.$index"); null } ?: continue
             val timing=row.optJSONObject("switchTiming")
+            val releaseTiming = row.optJSONObject("releaseTiming")
             if (timing?.optBoolean("pickerPromoted")==true) {
                 promotions++
-                if (timing.optBoolean("pickerFragmentBeforeApply")) prepared++
+                val preparedAtApply = if (revisedTiming) releaseTiming?.optString("readiness") == "PREPARED"
+                    else timing.optBoolean("pickerFragmentBeforeApply")
+                if (preparedAtApply) prepared++
                 val warm=row.optJSONObject("warmedMetadataConsumption")
                 if (warm!=null && warm.optString("scope")=="EXACT_PROMOTED_PICKER_RECEIPT") {
                     if (warm.optInt("fragments")>0) used++
                     if (warm.optInt("joinedReads")>0) joined++
                 }
             }
-            gate("$index.motion",when(row.optString("verdict")) {
+            gate("$index.motion", if (revisedTiming) {
+                when (releaseTiming?.optString("outcome")) {
+                    "WITHIN_SUBMISSION_LIMIT" -> true
+                    "OVER_LIMIT", "FAILED" -> false
+                    else -> null
+                }
+            } else when(row.optString("verdict")) {
                 "WITHIN_INTERNAL_LIMIT" -> true; "SLOW" -> false; else -> null
             })
             gate("$index.allFeeds",row.opt("allRequestedFramesVerified") as? Boolean)
+            if (revisedTiming) {
+                val decoderCount = row.optInt("observedVideoDecoders", -1)
+                gate("$index.singleDecoder", decoderCount.takeIf { it >= 0 }?.let { it == 1 })
+            }
             limit(row,"handlerToFeedbackSubmissionMs",100,"$index.feedback")
             limit(row,"longestObservedEglGapWithinInteractionMs",100,"$index.eglGap")
             if (row.optString("operation")=="REMOVE" || row.optString("activationEvidence")=="INSTALLED" ||
@@ -438,7 +570,8 @@ internal object PlanA401 {
                 limit(row,"handlerToMatchingLayoutMs",100,"$index.layout")
             if (row.optString("retirementCheck")=="SETTLE") {
                 settlements++
-                limit(row,"handlerToSingleObservationUpperBoundMs",650,"$index.singleObservation",true)
+                limit(row, "handlerToSingleObservationUpperBoundMs",
+                    if (revisedTiming) singleSourceLimitMs else 650, "$index.singleObservation", !revisedTiming)
             }
         }
         if(settlements==0) unknown.put("singleObservation")
@@ -482,7 +615,8 @@ internal object PlanA401 {
                     else -> true
                 })
                 if(name=="A4_BURST_RETURN" || name=="A4_INSTALLED_RETURN")
-                    limit(action,"handlerToSingleObservationUpperBoundMs",650,"$name.singleObservation",true)
+                    limit(action, "handlerToSingleObservationUpperBoundMs",
+                        if (revisedTiming) singleSourceLimitMs else 650, "$name.singleObservation", !revisedTiming)
             }
             gate("$name.audio",when(action.optJSONObject("programmeAudioContinuity")?.optString("result")) {
                 "NO_AUDIO_DISRUPTION_EVENT_OBSERVED" -> true
@@ -499,7 +633,8 @@ internal object PlanA401 {
         if(seeks==0) unknown.put("seekObservation")
         if(audio==0) unknown.put("audio")
         if (promotions>0) {
-            gate("picker.preparedBeforeApply",prepared>0)
+            gate("picker.preparedBeforeApply",
+                if (revisedTiming && prepared == 0) null else prepared > 0)
             gate("picker.consumedVideo",used>0)
         }
         return JSONObject().put("pickerPromotions",promotions).put("pickerPrepared",prepared)

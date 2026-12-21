@@ -4,6 +4,39 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanRProductionProfileTest {
+    @Test fun transportSeparatesVerifiedOptionalRetirementFromForegroundFailure() {
+        val trial = PlanRProduction.Trial(1, PlanRProductionProfile.STANDARD)
+        val optional = OptionalGroupReceipt().apply { retire() }
+        val promoted = OptionalGroupReceipt().apply { promote(); retire(); seal() }
+        val retiredTooLate = OptionalGroupReceipt()
+        fun failed(role: PlanVRequestRole, receipt: OptionalGroupReceipt?, bytes: Long) {
+            trial.opened()
+            trial.record("h2", bytes, 10, 2, false, true, failureKind = "INTERRUPTED_IO",
+                role = role, optionalReceipt = receipt)
+        }
+        failed(PlanVRequestRole.SPECULATIVE, optional, 32)
+        failed(PlanVRequestRole.SPECULATIVE, promoted, 64)
+        failed(PlanVRequestRole.SPECULATIVE, retiredTooLate, 96)
+        failed(PlanVRequestRole.MANDATORY, optional, 128)
+        retiredTooLate.retire()
+        retiredTooLate.seal()
+        fun verified() = trial.snapshot().getJSONObject("requestTraffic").getJSONObject("verifiedRetiredOptional")
+        assertEquals(0L, verified().getLong("requests"))
+        optional.seal()
+        assertEquals(1L, verified().getLong("requests"))
+        assertEquals(32L, verified().getLong("bodyBytes"))
+        val result = trial.snapshot()
+        assertEquals(4L, result.getLong("failed"))
+        assertEquals(0L, result.getLong("inFlight"))
+        val byRole = result.getJSONObject("requestTraffic").getJSONObject("byRoleAtOpen")
+        val mandatory = byRole.getJSONObject("MANDATORY").getJSONObject("cancellationsOrInterrupts")
+        val speculative = byRole.getJSONObject("SPECULATIVE").getJSONObject("cancellationsOrInterrupts")
+        assertEquals(1L, mandatory.getLong("requests"))
+        assertEquals(128L, mandatory.getLong("bodyBytes"))
+        assertEquals(3L, speculative.getLong("requests"))
+        assertEquals(192L, speculative.getLong("bodyBytes"))
+    }
+
     @Test fun allSeventeenProfilesRemainExplicitAndProgressiveIsNotFiniteOnly(){
         assertEquals(17,PlanRProductionProfile.entries.size)
         assertEquals(setOf(PlanRProductionProfile.NO_PREFETCH,PlanRProductionProfile.NO_REUSE,

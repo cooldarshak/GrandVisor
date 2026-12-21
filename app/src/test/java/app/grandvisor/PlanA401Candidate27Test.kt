@@ -5,10 +5,23 @@ import org.junit.Test
 
 class PlanA401Candidate27Test {
     @Test fun protectOnlyKnownUnreadCutsBeforeTheyReachTheRendererFence() {
-        assertFalse(CameraPacing.nearCut(-1,listOf(100000),emptyList()))
-        assertFalse(CameraPacing.nearCut(100000,listOf(160000),listOf(281000)))
-        assertTrue(CameraPacing.nearCut(100000,listOf(180000),emptyList()))
-        assertTrue(CameraPacing.nearCut(100000,emptyList(),listOf(280000)))
+        assertNull(CameraPacing.earliestUnreadCut(-1, listOf(100_000), emptyList()))
+        assertEquals(281_000L, CameraPacing.earliestUnreadCut(100_000, listOf(160_000), listOf(281_000)))
+        assertEquals(180_000L, CameraPacing.earliestUnreadCut(100_000, listOf(410_000, 180_000), listOf(280_000)))
+        assertFalse(CameraPacing.nearUnreadCut(281_000, 100_000))
+        assertTrue(CameraPacing.nearUnreadCut(280_000, 100_000))
+    }
+
+    @Test fun aCutCanEnterTheGuardDuringOneRenderWithoutPacingAStaleCodec() {
+        val readAhead = ArchiveCameraReadAhead()
+        readAhead.begin(1_000_000, 1_000_000, 2_200, true, 1_480_000, 1_700_000)
+        readAhead.output(1_000_000)
+        readAhead.begin(1_020_000, 1_020_000, 2_200, true, 1_500_000, 1_700_000)
+        assertFalse(readAhead.deferInput())
+        readAhead.queued(1_540_000)
+        assertTrue(readAhead.deferInput())
+        readAhead.begin(1_040_000, 1_100_000, 2_200, true, 1_540_000, 1_700_000)
+        assertFalse(readAhead.deferInput())
     }
 
     @Test fun anotherHideCanShortenInstalledReuseWithoutSpendingProgrammeReserve() {

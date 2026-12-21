@@ -11,9 +11,13 @@ class CodecOutputOwnershipTest {
         val next = owner.replaceFrameListener()
         assertFalse(owner.acceptsFrameListener(first))
         assertTrue(owner.acceptsFrameListener(next))
+        assertTrue(owner.acceptsBufferCallback())
         owner.beginRelease()
         assertFalse(owner.acceptsFrameListener(next))
+        assertFalse(owner.acceptsBufferCallback())
         assertEquals(2, owner.rejectedFrameCallbacks)
+        assertEquals(1, owner.retiredFrameCallbacks)
+        assertEquals(1, owner.retiredBufferCallbacks)
         assertFalse(CodecOutputOwnership().acceptsFrameListener(next))
         assertEquals(0, owner.violations)
     }

@@ -321,6 +321,23 @@ For every late switch, report the source's first common independent picture, whe
 
 ### A4-01 implementation and S22 Ultra regression · open
 
+#### Engineering follow-up to build 49
+
+Build 49 remains the device baseline. Its recorded HEVC layout work used one video decoder and had no audio-underrun callbacks during the 20 scripted edits. This follow-up changes the causes of late edits and the evidence used to score them. It needs a fresh device result for presentation, latency and continuity.
+
+| Audit item | Engineering follow-up | Evidence still required |
+|---|---|---|
+| HEVC continuity and cut selection | Retain the single-decoder handoff. Observe the earliest unread cut on every codec input dequeue during the permitted pacing window. A short, partly cached preparation may try the nearer cut when the programme has reserve. | Same-replay pacing comparison and physical audio/video during additions, replacement and seek. |
+| Picker readiness | Reuse a checked picker parent when a revised cut stays inside it. Use entitlement- and trial-scoped cache identity and record evidence bounded by the Apply timestamp. | A pre-Apply proof that every requested lane can use the same safe cut, with matching on-screen motion. |
+| Installed reuse and return to a single source | Reuse an installed projection during a fenced retirement so another silent camera can disappear immediately. Measure retirement independently of visibility and retain ownership on rollback. | Manual return to one surviving feed and prompt release of hidden sources. |
+| Imola and map-less HLS | Add a clear MPEG-TS path that reuses Android extraction and the Rust AVC timing and packing path. Require matching programme-time windows, complete video samples and matching independent groups before transferring the programme. Reject shifted or missing timing evidence. | Real Imola playlist and sample alignment, and two- and four-feed motion and sound with one active player and video decoder. Build 49 logged mismatched sample windows on this replay, so aligned transport fixtures alone leave A4-04 open. |
+| Legacy PES warnings | All 112 prefixes had the shape of PES timestamp bytes. In 109 cases the same loader closed its request within 3 ms. Media3 1.11.1 can read reused timestamp scratch as a header while finishing a segment. | Attribute the remaining warnings with packet or extractor evidence. Generic vendor warnings remain separate from verified bad packets and audible or visible disruption. |
+| BufferQueue and timestamps | Measure fenced callbacks after codec release separately from vendor slot warnings. Reject same-epoch backward presentation timestamps and detect reordering that would mask a reversal. | App-owned release violations, timed stalls and rollback behaviour on physical devices. |
+| Map, timing, CPU and memory | Reuse sampled flag and positional status for both map forms. Bound outstanding cache receivers and wipe delivered copies when their owner is retired. | Controlled one-, four- and eight-feed measurements with matching map and tower combinations, and sustained resource and thermal checks against A4-06 and A4-07. |
+| Downloads and prefetch | Count cancellation bytes by the role at request open. A sealed, retired optional owner without a promotion identifies expected optional retirement. Count which optional entries reach foreground inspection. | Repeat on the same replay to measure avoided transfers and usefulness through presentation, including archive recovery failures. |
+| Kotlin and Rust authority | Keep scalar decisions on their owning side and record which scheduling cases intentionally skip JNI. Retain authority and packaging audits. | Validate the missing runtime route receipts with their actual eligible inputs, including AVC and transport recovery. |
+| Automated acceptance | Score the revised timing criteria beside historical screening scores. Keep missing readiness, incomplete runs, actual failures and motion submissions visible. | Verify physical output and sound on phone and TV, then qualify p95 on sufficient comparable runs. |
+
 #### Build 33 · phone run 984523382
 
 Source ca61c6b. Only the 1.0.2538 summary is scored. The archive also contains an earlier 1.0.2536 log. The test measured moving layout submissions, not physical display latency.

@@ -73,6 +73,27 @@ BUFFER_QUEUE_TIMEOUT repeats=11 last=11-24 10:02:59.500 E BufferQueueProducer: [
         self.assertEqual(0, steady["app_detach_events"])
         self.assertEqual(["codec#a"], list(steady["queue_by_identity"]))
 
+    def test_reporting_codec_release_and_callback_receipts_does_not_attribute_vendor_slots(self):
+        log = """11-26 16:45:31.000 100 111 I PitwallPlayback: CODEC_OWNER_STARTED generation=7 role=video
+11-26 16:45:32.200 100 111 I PitwallPlayback: CODEC_OWNER_RELEASING generation=7 role=video
+11-26 16:45:32.300 100 119 W BufferQueueProducer: [MediaCodec.release](id:a) detachBuffer: slot 1 is not owned by the producer
+11-26 16:45:32.350 100 111 I PitwallPlayback: CODEC_OWNER_RETIRED generation=7 role=video leaseViolations=0 released=true
+11-26 16:45:32.360 100 119 W BufferQueueProducer: [MediaCodec.release](id:a) detachBuffer: slot 2 is not owned by the producer
+11-26 16:45:32.400 200 219 W BufferQueueProducer: [OtherProducer](id:b) detachBuffer: slot 1 is not owned by the producer
+11-26 16:45:32.450 100 113 I PitwallPlayback: CODEC_OWNER_CALLBACK_DRAIN generation=7 role=video windowRan=true bufferCallbacksAfterRelease=2 frameCallbacksAfterRelease=1
+11-26 16:45:33.000 100 111 I PitwallPlayback: CODEC_OWNER_STARTED generation=8 role=video
+"""
+        report = analyze(log)
+        self.assertTrue(report["client_release_window_is_correlation_not_slot_ownership"])
+        self.assertEqual(1, report["queue_by_identity"]["MediaCodec.release#a"]["inside_observed_client_release"])
+        self.assertEqual(0, report["queue_by_identity"]["OtherProducer#b"]["inside_observed_client_release"])
+        retired, active = report["client_codec_receipts"]
+        self.assertEqual(7, retired["generation"])
+        self.assertEqual(0, retired["lease_violations"])
+        self.assertEqual(2, retired["buffer_callbacks_after_release"])
+        self.assertEqual(1, retired["frame_callbacks_after_release"])
+        self.assertIsNone(active["released"])
+
 
 if __name__ == "__main__":
     unittest.main()

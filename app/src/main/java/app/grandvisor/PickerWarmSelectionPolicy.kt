@@ -82,6 +82,12 @@ internal object PickerWarmSelectionPolicy {
         startUs>=0L && durationUs>0L && startUs<=Long.MAX_VALUE-durationUs &&
             nextUs == startUs+durationUs
 
+    // The same downloaded parent can supply a later independent cut. Keep
+    // the stored media identity and let the live queue prove the actual cut.
+    fun sameParent(prepared: PickerMediaWindow, current: PickerMediaWindow?): Boolean =
+        current != null && prepared.positionMs == current.positionMs &&
+            prepared.programmeStartUs == current.programmeStartUs && prepared.durationUs == current.durationUs
+
     fun wakeMs(boundaryMs:Long,forecastPositionMs:Long,speed:Float):Long {
         if (forecastPositionMs < 0 || boundaryMs < 0 || !speed.isFinite() || speed <= 0f) return 2500L
         // A forecast already at the cut needs a prompt recheck, not a stale-window sleep.

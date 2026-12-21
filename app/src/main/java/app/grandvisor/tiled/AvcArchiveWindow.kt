@@ -13,7 +13,7 @@ internal object AvcArchiveWindow {
 
     class Lane(val playlist: HlsMediaPlaylist, val segment: HlsMediaPlaylist.Segment)
     class Result(val status: Status, val startUs: Long = -1, val endUs: Long = -1,
-                 val lanes: List<Lane> = emptyList()) {
+                 val lanes: List<Lane> = emptyList(), val transportStream: Boolean = false) {
         fun summary() = "avcHls=$status" +
             if (status == Status.ALIGNED) " segmentStartUs=$startUs segmentEndUs=$endUs" else ""
     }
@@ -22,13 +22,15 @@ internal object AvcArchiveWindow {
         segment.drmInitData != null || segment.fullSegmentEncryptionKeyUri != null ||
             segment.encryptionIV != null
 
-    fun locate(playlists: List<HlsMediaPlaylist?>, positionUs: Long): Result {
+    fun locate(playlists: List<HlsMediaPlaylist?>, positionUs: Long,
+               allowTransportStream: Boolean = false): Result {
         if (playlists.size !in 2..8 || playlists.any { it == null }) return Result(Status.MISSING)
         if (positionUs < 0) return Result(Status.OUTSIDE)
         val origin = requireNotNull(playlists.first()).startTimeUs
         val lanes = ArrayList<Lane>(playlists.size)
         var start = -1L
         var end = -1L
+        var transportStream = false
         try {
             val target = Math.addExact(origin, positionUs)
             for (candidate in playlists) {
@@ -46,8 +48,11 @@ internal object AvcArchiveWindow {
                 if (at !in local until stop) return Result(Status.OUTSIDE)
                 if (segment.hasGapTag) return Result(Status.GAP)
                 if (protected(segment)) return Result(Status.PROTECTED)
-                val map = segment.initializationSegment ?: return Result(Status.NO_MAP)
-                if (protected(map)) return Result(Status.PROTECTED)
+                val map = segment.initializationSegment
+                if (map == null && !allowTransportStream) return Result(Status.NO_MAP)
+                if (map != null && protected(map)) return Result(Status.PROTECTED)
+                if (lanes.isNotEmpty() && transportStream != (map == null)) return Result(Status.MISALIGNED)
+                transportStream = map == null
                 if (segment.relativeDiscontinuitySequence != 0) return Result(Status.DISCONTINUITY)
                 val from = Math.subtractExact(Math.addExact(p.startTimeUs, local), origin)
                 val to = Math.addExact(from, segment.durationUs)
@@ -59,6 +64,6 @@ internal object AvcArchiveWindow {
         } catch (_: ArithmeticException) {
             return Result(Status.INVALID)
         }
-        return Result(Status.ALIGNED, start, end, lanes)
+        return Result(Status.ALIGNED, start, end, lanes, transportStream)
     }
 }

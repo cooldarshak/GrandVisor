@@ -48,4 +48,18 @@ class PlanA401ExpansionTest {
         assertEquals(0L,grace(0,speed=2f))
         assertEquals(0L,grace(0,pressure=true))
     }
+
+    @Test fun startupRetirementCanHideLastSilentCameraWhileTheSameSpliceIsArmed() {
+        val pair = original.take(2)
+        val retirement = ArchiveExpansion(pair, pair.map { it.first }.toSet(), 1033, retiring = true)
+        val owner = Any()
+        var staged = emptySet<Int>()
+        retirement.staged(owner) { ids -> staged = ids; true }
+        assertFalse(retirement.hide(pair, listOf(1009), Any()))
+        assertFalse(retirement.hide(pair, listOf(1033), owner))
+        assertTrue(retirement.hide(pair, listOf(1009), owner))
+        assertEquals(setOf(1009), staged)
+        assertTrue(retirement.matches(pair.take(1)))
+        assertFalse(retirement.matches(pair))
+    }
 }

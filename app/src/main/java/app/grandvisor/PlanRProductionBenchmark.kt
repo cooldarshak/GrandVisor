@@ -2306,14 +2306,21 @@ internal object PlanRProductionBenchmark {
                 report.put("physicalAcceptance","UNVERIFIED")
                 if(result=="COMPLETE") result=if(restored) "Resource sampling completed" else "PARTIAL: restoration incomplete"
             } else if(a401){
-                val gates=PlanA401.audit(switches,plannedSwitches,actions,restored,report.optString("rapidCameraStatus"),report.optJSONArray("rapidCameraEdits"),report)
+                val rapidStatus=report.optString("rapidCameraStatus")
+                val rapidEdits=report.optJSONArray("rapidCameraEdits")
+                val releaseTiming=PlanA401.releaseTimingSummary(switches,plannedSwitches)
+                val gates=PlanA401.audit(switches,plannedSwitches,actions,restored,rapidStatus,rapidEdits,report,
+                    revisedTiming=true)
+                report.put("releaseTiming",releaseTiming)
+                report.put("legacySwitchAudit",PlanA401.audit(switches,plannedSwitches,actions,restored,rapidStatus,rapidEdits,report))
                 report.put("switchAudit",gates)
                 val breakdown=A401EditEvidence.operationSummary(switches)
                 report.put("operationSummary",breakdown)
-                val summary=breakdown+" · "+PlanA401.summary(switches,plannedSwitches)+" · checks "+gates.getString("status")
+                val summary=PlanA401.releaseTimingText(releaseTiming)+" · checks "+gates.getString("status")
                 report.put("switches",switches).put("plannedSwitches",plannedSwitches)
                     .put("attemptedSwitches",switches.length()).put("unattemptedSwitches",plannedSwitches-switches.length())
                     .put("timingSummary",summary).put("physicalAcceptance","UNVERIFIED")
+                    .put("legacyTimingSummary",breakdown+" · "+PlanA401.summary(switches,plannedSwitches))
                 if(result=="COMPLETE"){
                     val skipped=report.optJSONArray("skippedFeedCounts")
                     val scope=if(skipped!=null && skipped.length()>0) " · skipped feed counts $skipped" else ""

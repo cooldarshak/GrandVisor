@@ -21,7 +21,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Worker-owned clear, video-only fMP4 inputs. The owner supplies the current
+/** Worker-owned clear AVC inputs. The owner supplies the current
  * authorized reader, playlist snapshots and epoch predicate. No disk staging.
  * Release the worker in a finally block even when the sequence is abandoned. */
 internal class AvcHlsSegments(
@@ -37,6 +37,7 @@ internal class AvcHlsSegments(
     private val ownsProgrammeVideo: () -> Boolean = { false },
     private val pickerFence: PickerFence? = null,
     private val expansionOwner: AvcHlsSegments? = null,
+    private val allowTransportStream: Boolean = false,
     private val active: () -> Boolean
 ) : AutoCloseable {
     private var byteBudget = byteBudget
@@ -461,6 +462,15 @@ internal class AvcHlsSegments(
 
     private fun open(choice: Choice, lane: AvcArchiveWindow.Lane, startUs: Long, durationUs: Long, prepared: Video): AvcArchiveSamples.Lane {
         val camera = choice.camera
+        if (lane.segment.initializationSegment == null) {
+            check(allowTransportStream && prepared.request == null && active())
+            require(prepared.body.uri == UriUtil.resolveToUri(lane.playlist.baseUri, lane.segment.url))
+            val opened = AvcTransportInput.open(prepared.bytes, durationUs, active)
+            sources.add(opened.source)
+            timing?.invoke(camera, opened.plan.cadenceUs, opened.plan.largestGroup)
+            fragments += PlannedFragment(opened.source.sampleSize, opened.plan)
+            return AvcArchiveSamples.Lane(camera, opened.source, opened.track, startUs)
+        }
         val init = ensureInit(mapKey(camera, lane))
         val request = prepared.request
         val bound = request?.takeIf { it.network == init.key.network && it.ticket == finiteReuse?.fragmentTicket() }
@@ -623,9 +633,10 @@ internal class AvcHlsSegments(
         pending.schedule(start) {
             check(active() && !closed)
             val selected = select(start).toList()
-            val forecast = AvcArchiveWindow.locate(selected.map { it.playlist }, start)
+            val forecast = AvcArchiveWindow.locate(selected.map { it.playlist }, start, allowTransportStream)
             require(forecast.status == AvcArchiveWindow.Status.ALIGNED && forecast.startUs == start)
-            val observable = turn != null && allowOptional && !preparing.get() && selected.first().camera == firstCamera
+            val observable = !forecast.transportStream && turn != null && allowOptional &&
+                !preparing.get() && selected.first().camera == firstCamera
             val parent = if (observable && fence != null && turn != null)
                 unread(selected, forecast, start, stopUs)?.also { fence.fetching(turn, it) } else null
             val bodies = try {
@@ -1197,6 +1208,7 @@ internal class AvcHlsSegments(
         // captured immutable digests only. A fresh resident hint can nominate
         // bytes, but open() must rebind the key against the actual init.
         val requests = if (ticket == null) null else lanes.mapIndexed { i, lane ->
+            if (lane.segment.initializationSegment == null) return@mapIndexed null
             val choice = choices[i]
             val map = mapKey(choice.camera, lane)
             val network = map.network ?: return@mapIndexed null
@@ -1347,7 +1359,7 @@ internal class AvcHlsSegments(
                     durationUs = first.durationUs
                 }
                 require(first.startTimeUs == originUs)
-                val window = AvcArchiveWindow.locate(selected.map { it.playlist }, cursor)
+                val window = AvcArchiveWindow.locate(selected.map { it.playlist }, cursor, allowTransportStream)
                 require(window.status == AvcArchiveWindow.Status.ALIGNED &&
                     (previous == null || cursor == window.startUs))
                 val droppingFirst = previous != null && cameras.first() != previous.first()
@@ -1366,7 +1378,7 @@ internal class AvcHlsSegments(
                 // A camera request can become ready after lookahead sampled
                 // this parent. Allow one cache-only attempt before opening
                 // the incumbent, with exactly the same no-wait deadline.
-                val resample = if (prepared?.canResample == true && previous == cameras &&
+                val resample = if (!window.transportStream && prepared?.canResample == true && previous == cameras &&
                     timing != null && finiteReuse != null && qualityOverlap && !preparing.get())
                     transition?.invoke(window.startUs, window.endUs, selected, null, true)
                 else null
@@ -1387,8 +1399,8 @@ internal class AvcHlsSegments(
                 val preflight = (!initialWindowOpened || droppingFirst) && timing != null
                 compareGroups = expansion != null || preflight
                 var inputs = openBatch(selected, window.lanes, window.startUs, window.endUs, bodies)
-                if (preflight) {
-                    validateColor(inputs)
+                if (preflight || window.transportStream) {
+                    if (!window.transportStream) validateColor(inputs)
                     validateGroups(inputs, fragments)
                 }
                 val attempt = expansion
@@ -1422,11 +1434,13 @@ internal class AvcHlsSegments(
                 }
                 // Publish only after every lane passed fragment, extractor
                 // and selected dimension checks for this exact playlist owner.
-                for (choice in selected) {
-                    val init = maps.getValue(choice.camera)
-                    check(init.key.owner === choice.playlist)
-                    init.validated?.invoke()
-                    init.validated = null
+                if (!window.transportStream) {
+                    for (choice in selected) {
+                        val init = maps.getValue(choice.camera)
+                        check(init.key.owner === choice.playlist)
+                        init.validated?.invoke()
+                        init.validated = null
+                    }
                 }
                 // Only switch reads have a trace. Lookahead, abandoned
                 // proposals and replaced lanes cannot witness a warm handoff.

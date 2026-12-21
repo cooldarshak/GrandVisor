@@ -10,6 +10,30 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_revised_screen_counts_separate_from_legacy_and_physical_results(self):
+        from scripts.a401_switch_timing import intent_class, legacy_intent_class, revised_submission_counts
+        policy = "A4_01_READINESS_V1"
+        scope = "EGL_SUBMISSION_NOT_PRESENTATION"
+        timing = dict(policy=policy, scope=scope, readiness="CACHED", limitMs=2500,
+                      submissionMs=1830, outcome="WITHIN_SUBMISSION_LIMIT")
+        row = dict(traceId=1, operation="ADD", verdict="SLOW", handlerToMovingLayoutSubmissionMs=1830,
+                   releaseTiming=timing, allRequestedFramesVerified=True, observedVideoDecoders=1,
+                   eglMotionEvidence="MATCHED_ATLAS_MOTION",
+                   switchTiming=dict(pickerAllReadyBeforeApply=True, pickerPromoted=True, pickerFragmentBeforeApply=True))
+        report = dict(plannedSwitches=2, switches=[row])
+        self.assertIsNone(revised_submission_counts(report))
+        report["releaseTiming"] = dict(policy=policy, scope=scope, planned=2, attempted=1, notRun=1,
+                                      outcomes={"WITHIN_SUBMISSION_LIMIT": 1}, physicalAcceptance="UNVERIFIED")
+        self.assertEqual(1, revised_submission_counts(report)["verified"])
+        self.assertEqual("ALL_INPUTS_RESIDENT", intent_class(row))
+        self.assertEqual("ALL_READY", legacy_intent_class(row))
+        row["eglMotionEvidence"] = "UNVERIFIED"
+        self.assertEqual(0, revised_submission_counts(report)["verified"])
+        timing["readiness"] = "UNVERIFIED"
+        self.assertEqual("UNKNOWN", intent_class(row))
+        with self.assertRaises(ValueError):
+            revised_submission_counts(report)
+
     def test_avc_credit_requires_one_matching_owner_and_consistent_clocks(self):
         from scripts.a401_switch_timing import verified_internal_hits, submission_route
         proof = dict(scope="AVC_MATCHED_EGL_SWAPS", generation=7, latestProgrammeUs=8000,

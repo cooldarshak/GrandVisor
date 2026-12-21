@@ -10,9 +10,37 @@ internal object AvcFragmentTiming {
 
     data class Group(val startUs: Long, val frames: Int, val sampleWireBytes: Long)
     data class Plan(val cadenceUs: Long, val largestGroup: Int, val groups: List<Group>)
+    internal data class TransportSample(val ptsUs: Long, val size: Long, val sync: Boolean)
 
     fun plan(fragment: CmafBoxInspector.FragmentMetadata): Plan =
         readReceipt(requireNotNull(NativeAvcSequence.planFragment(inputTable(fragment))))
+
+    // MediaExtractor supplies decode order and presentation time for TS.
+    // Give the common planner an exact nominal decode grid so it can check
+    // completeness, all presentation slots and sync boundaries as for CMAF.
+    internal fun transportTable(durationUs: Long, samples: List<TransportSample>): LongArray {
+        require(samples.size in 2..MAX_SAMPLES && durationUs > 0 &&
+            durationUs % samples.size == 0L && samples.first().ptsUs == 0L && samples.first().sync)
+        val cadence = durationUs / samples.size
+        require(cadence == 20_000L || cadence == 40_000L)
+        return LongArray(INPUT_HEADER + INPUT_FIELDS * samples.size).apply {
+            this[0] = 1_000_000L
+            this[1] = 0L
+            this[2] = durationUs
+            this[3] = samples.size.toLong()
+            samples.forEachIndexed { index, sample ->
+                require(sample.ptsUs in 0 until durationUs && sample.size > 0)
+                val at = INPUT_HEADER + INPUT_FIELDS * index
+                val decodeUs = index * cadence
+                this[at] = decodeUs
+                this[at + 1] = sample.ptsUs
+                this[at + 2] = cadence
+                this[at + 3] = sample.ptsUs - decodeUs
+                this[at + 4] = if (sample.sync) 0L else 0x10000L
+                this[at + 5] = sample.size
+            }
+        }
+    }
 
     internal fun inputTable(fragment: CmafBoxInspector.FragmentMetadata): LongArray {
         val samples = fragment.sampleTimings

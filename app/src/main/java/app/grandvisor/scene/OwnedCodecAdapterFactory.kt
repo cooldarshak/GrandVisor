@@ -30,6 +30,7 @@ internal class OwnedCodecAdapterFactory(
 ) : MediaCodecAdapter.Factory {
     private companion object {
         val serial = AtomicLong()
+        const val CALLBACK_DRAIN_MS = 100L
     }
 
     private class CallbackThread(name: String, priority: Int) : HandlerThread(name, priority) {
@@ -48,9 +49,19 @@ internal class OwnedCodecAdapterFactory(
         // Codec2 can still post from its native release worker after release()
         // returns (#40 AVC posted 4 ms later). Ownership has already been
         // revoked. Keep only the callback looper, never the codec or Surface.
-        fun drain() {
-            val activeLooper = looper ?: return
-            if (!Handler(activeLooper).postDelayed({ finishDrain() }, 100L)) finishDrain()
+        fun drain(onQuitRequested: ((Boolean) -> Unit)?) {
+            val activeLooper = looper
+            if (activeLooper == null) {
+                onQuitRequested?.invoke(false)
+                return
+            }
+            if (!Handler(activeLooper).postDelayed({
+                    finishDrain()
+                    onQuitRequested?.invoke(true)
+                }, CALLBACK_DRAIN_MS)) {
+                finishDrain()
+                onQuitRequested?.invoke(false)
+            }
         }
     }
 
@@ -65,8 +76,8 @@ internal class OwnedCodecAdapterFactory(
         val factory = DefaultMediaCodecAdapterFactory(context, { callback }, { queue })
         val ownership = CodecOutputOwnership()
         val surfaceId = configuration.surface?.let(System::identityHashCode) ?: -1
-        fun drain() {
-            if (callback.isAlive) callback.drain()
+        fun drain(onQuitRequested: ((Boolean) -> Unit)? = null) {
+            if (callback.isAlive) callback.drain(onQuitRequested) else onQuitRequested?.invoke(false)
             // Media3 normally stops its input worker on its own. Cover
             // partially initialized adapters too.
             if (queue.isAlive) queue.quitSafely()
@@ -96,10 +107,10 @@ internal class OwnedCodecAdapterFactory(
             override fun registerOnBufferAvailableListener(listener: MediaCodecAdapter.OnBufferAvailableListener): Boolean =
                 super.registerOnBufferAvailableListener(object : MediaCodecAdapter.OnBufferAvailableListener {
                     override fun onInputBufferAvailable() {
-                        if (ownership.acceptsCallbacks) listener.onInputBufferAvailable()
+                        if (ownership.acceptsBufferCallback()) listener.onInputBufferAvailable()
                     }
                     override fun onOutputBufferAvailable() {
-                        if (ownership.acceptsCallbacks) listener.onOutputBufferAvailable()
+                        if (ownership.acceptsBufferCallback()) listener.onOutputBufferAvailable()
                     }
                 })
 
@@ -165,7 +176,20 @@ internal class OwnedCodecAdapterFactory(
                         released = true
                     }
                 } finally {
-                    drain()
+                    if (DiagnosticLogs.recording) {
+                        val finishedNs = System.nanoTime()
+                        val buffersAtRelease = ownership.retiredBufferCallbacks
+                        val framesAtRelease = ownership.retiredFrameCallbacks
+                        drain { windowRan ->
+                            // This measures only adapter callbacks seen by the
+                            // fence, including those arriving after release.
+                            // Vendor BufferQueue slots belong to another ledger.
+                            Log.i("PitwallPlayback", "CODEC_OWNER_CALLBACK_DRAIN generation=$generation role=$role " +
+                                "windowRan=$windowRan elapsedUs=${(System.nanoTime() - finishedNs) / 1000L} " +
+                                "bufferCallbacksAfterRelease=${ownership.retiredBufferCallbacks - buffersAtRelease} " +
+                                "frameCallbacksAfterRelease=${ownership.retiredFrameCallbacks - framesAtRelease} nativeSlots=UNOBSERVED")
+                        }
+                    } else drain()
                     if (DiagnosticLogs.recording || ownership.violations != 0 || !released) Log.i("PitwallPlayback",
                         "CODEC_OWNER_RETIRED generation=$generation role=$role surfaceId=$surfaceId " +
                             "flushes=${ownership.flushes} reclaimedByCodec=${ownership.outstanding} " +

@@ -1006,6 +1006,28 @@ internal class HevcArchiveVodSession(
         return reuse.hasFragments(keys, budget, fragmentNetworkScope())
     }
 
+    // Diagnostic snapshot only. Use the last admitted budget to avoid a
+    // system-memory query or an allocation on the Apply thread.
+    internal fun residentPickerIncumbents(window: F1HlsFeedCapture.PickerMediaWindow,
+                                          retainedHeights: Map<String, Int>, network: Any, handlerNs: Long): Boolean {
+        val reuse = finiteReuse ?: return false
+        val budget = lastReportedBudget
+        if (closed || budget <= 0 || retainedHeights.isEmpty() || fragmentNetworkScope() != network) return false
+        val clock = sourceInputs.singleOrNull { it.label == clockLabel }?.playlist ?: return false
+        if (!clock.hasProgramDateTime || window.programmeStartUs < clock.startTimeUs) return false
+        val startUs = window.programmeStartUs - clock.startTimeUs
+        val number = segmentAt(startUs)
+        val group = groups.getOrNull(number) ?: return false
+        if (group.partIndex != null || group.startUs != startUs || group.durationUs != window.durationUs) return false
+        val keys = cameraKeys(number) ?: return false
+        val retainedKeys = retainedHeights.map { (label, height) ->
+            val lane = sourceLabels.indexOf(label)
+            if (lane < 0 || sourceInputs[lane].format?.height != height) return false
+            keys[lane]
+        }
+        return reuse.hadFragments(retainedKeys, budget, network, handlerNs)
+    }
+
     private fun cameraKeys(number:Int):List<FiniteArchiveMetadataReuse.FragmentKey>? {
         return sourceInputs.mapIndexed { i, input ->
             val segment = sourceUnit(number, i)
@@ -1063,26 +1085,35 @@ internal class HevcArchiveVodSession(
             positionMs = { currentClock.positionMs },
             startupMediaPreparation = true,
             inputsReady = ::localCameraInputs,
-            predictedMiss = { spec ->
+            initialForecast = { spec ->
                 val keys = cameraKeys(spec.group)
                 val hits = keys?.let { finiteReuse?.prioritizeCamera(it, reuseBudget(), fragmentNetworkScope())?.size }
+                val programmeReads = app.grandvisor.MediaOriginRecovery.programmeReads.get()
                 val workers = ArchiveCameraChange.cameraReadLimit(
                     ArchiveNetworkParallelism.measured(nativeBudgetContext,sourceInputs.size), currentClock, 0,
-                    app.grandvisor.MediaOriginRecovery.programmeReads.get(),sourceInputs.size)
+                    programmeReads,sourceInputs.size)
                 val estimate = ArchiveCameraChange.forecastMs(sourceInputs.size, hits ?: 0, workers, currentClock.recentReadMs)
                 val last = ArchiveCameraChange.lastUsableCut(spec, currentClock.queuedCutsUs,
                     currentClock.rendererReadUs) ?: spec.startUs
                 val available = ((last / 1000.0 - currentClock.positionMs) / clock.speed).toLong() -
                     ArchiveCameraChange.QUEUE_LEAD_MS
-                val probe = estimate > available && ArchiveCameraChange.canMeasureEarlierGroup(
-                    available, currentClock.recentReadMs, currentClock.programmeBufferMs ?: -1L, clock.speed,
+                val reserve = currentClock.programmeBufferMs ?: -1L
+                val predictedMiss = estimate > 0 && estimate > available && currentClock.advancing &&
+                    ArchiveCameraChange.indexedCutsAllowed(clock.speed)
+                val probe = predictedMiss && (ArchiveCameraChange.canMeasureEarlierGroup(
+                    available, currentClock.recentReadMs, reserve, clock.speed,
                     last > spec.startUs && ArchiveCameraChange.hasFutureCut(spec, currentClock.positionMs,
-                        clock.speed, currentClock.queuedCutsUs, currentClock.rendererReadUs))
-                val skip = estimate > 0 && estimate > available && currentClock.advancing &&
-                    ArchiveCameraChange.indexedCutsAllowed(clock.speed) && !probe
+                        clock.speed, currentClock.queuedCutsUs, currentClock.rendererReadUs)) ||
+                    ArchiveCameraChange.canProbePartlyCachedCut(available, estimate, reserve, clock.speed,
+                        sourceInputs.size, hits ?: 0, workers, programmeReads))
+                val skip = predictedMiss && !probe
                 actionTrace?.switchTiming?.forecast(spec.group,hits,sourceInputs.size,workers,estimate,available,skip,
                     currentClock.recentReadMs,probe)
-                skip
+                when {
+                    probe -> ArchiveCameraChange.ProbeForecast.TRY_CURRENT
+                    skip -> ArchiveCameraChange.ProbeForecast.TRY_LATER
+                    else -> ArchiveCameraChange.ProbeForecast.DEFAULT
+                }
             },
             coldCutTooClose = { spec -> ArchiveCameraChange.coldInternalCutTooClose(
                 spec, currentClock.positionMs, clock.speed, currentClock.queuedCutsUs, currentClock.recentReadMs) },

@@ -114,4 +114,16 @@ class ArchiveFragmentFlightsTest {
         assertNull(waiting.take(100))
         cache.clear()
     }
+
+    @Test fun retiringCacheWipesDeliveredCopiesBeforeTheyCanLeaveTheOldEpoch() {
+        val source = flights.publish(key())!!
+        val subscriber = flights.join(key(), 4)!!
+        source.finish(bytes, missing, "wifi")
+        flights.clear()
+
+        assertNull(subscriber.take(100))
+        assertNull(flights.publish(key()))
+        assertNull(flights.join(key(), 4))
+        assertArrayEquals(byteArrayOf(1, 2, 3, 4), bytes)
+    }
 }

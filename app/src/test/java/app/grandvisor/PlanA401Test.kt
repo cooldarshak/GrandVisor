@@ -6,6 +6,50 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanA401Test {
+    @Test fun releaseScreenKeepsLateCacheUseOutOfActivationReadiness() {
+        val timing = JSONObject()
+            .put("atIntent", JSONObject().put("incomingCount", 1).put("incomingAlreadyInstalled", 0)
+                .put("requestedMissingFromAtlas", 1))
+            .put("pickerPromoted", true).put("pickerAllReadyBeforeApply", true)
+            .put("pickerFragmentBeforeApply", true)
+        val row = JSONObject().put("operation", "ADD").put("targetFeeds", 2)
+            .put("switchTiming", timing).put("videoReadPath", "CACHE")
+            .put("allRequestedFramesVerified", true).put("verdict", "SLOW").put("observedVideoDecoders", 1)
+        fun screen(ms: Double) = PlanA401.releaseTiming(row.put("handlerToMovingLayoutSubmissionMs", ms))
+        val unverified = screen(2000.0)
+        assertEquals("READINESS_UNVERIFIED", unverified.getString("outcome"))
+        assertEquals("UPPER_BOUND", unverified.getString("limitScope"))
+        assertEquals("OVER_LIMIT", screen(3500.01).getString("outcome"))
+        timing.put("verifiedReadinessAtActivation", JSONObject().put("state", "ALL_INPUTS_RESIDENT"))
+        assertEquals("WITHIN_SUBMISSION_LIMIT", screen(2500.0).getString("outcome"))
+        assertEquals("OVER_LIMIT", screen(2500.01).getString("outcome"))
+        timing.put("verifiedReadinessAtActivation", JSONObject().put("state", "VERIFIED_CUT").put("cutWaitMs", 400.0))
+        assertEquals("OVER_LIMIT", screen(502.0).getString("outcome"))
+        assertEquals("WITHIN_SUBMISSION_LIMIT", screen(500.0).getString("outcome"))
+        row.put("allRequestedFramesVerified", false)
+        assertEquals("UNVERIFIED", screen(12.0).getString("outcome"))
+        row.put("failureReason", "TIMED_OUT")
+        assertEquals("FAILED", screen(12.0).getString("outcome"))
+    }
+
+    @Test fun releaseScreenMeasuresIncomingUninstalledCamerasAndKeepsMissingAttempts() {
+        val oneIncoming = JSONObject().put("incomingCount", 2).put("incomingAlreadyInstalled", 1)
+            .put("requestedMissingFromAtlas", 1)
+        val timing = JSONObject().put("atIntent", oneIncoming)
+            .put("verifiedReadinessAtActivation", JSONObject().put("state", "MISSING_INPUTS"))
+        val row = JSONObject().put("operation", "ADD").put("targetFeeds", 8).put("switchTiming", timing)
+            .put("allRequestedFramesVerified", true).put("verdict", "SLOW").put("observedVideoDecoders", 1)
+            .put("handlerToMovingLayoutSubmissionMs", 4000.0)
+        assertEquals(3500, PlanA401.releaseTiming(row).getInt("limitMs"))
+        assertEquals("OVER_LIMIT", PlanA401.releaseTiming(row).getString("outcome"))
+        oneIncoming.put("requestedMissingFromAtlas", 2)
+        val report = PlanA401.releaseTimingSummary(JSONArray().put(row).put(JSONObject()), 3)
+        assertEquals(4500, row.getJSONObject("releaseTiming").getInt("limitMs"))
+        assertEquals("UNVERIFIED", report.getString("physicalAcceptance"))
+        assertEquals(1, report.getInt("notRun"))
+        assertEquals(1, report.getJSONObject("outcomes").getInt("WITHIN_SUBMISSION_LIMIT"))
+        assertEquals(1, report.getJSONObject("outcomes").getInt("UNVERIFIED"))
+    }
     @Test fun controlledReadPreparationAndCallbackDelaysAreIndependentlyVisible() {
         fun result(network:Int=300,prepare:Int=100,claim:Int=20,sync:Int=700,decoder:Int=10,
                    missing:Boolean=false):JSONObject? {

@@ -1,19 +1,20 @@
 package app.grandvisor
 
 /**
- * A running clear composition may already be preparing every picture in a newer,
- * smaller selection. Retiring silent, previously installed slots in this case must
- * not discard the incoming streams. The ordered capture is immutable. Only the
- * visible subset changes. All calls are confined to the playback control looper.
+ * The ordered camera capture stays immutable while the visible subset changes.
+ * This covers silent removals during an expansion and during a background
+ * retirement that still contains every visible feed. Playback looper only.
  */
 internal class ArchiveExpansion<T:Any>(
     private val ordered:List<Pair<Int,T>>,
     private val incumbent:Set<Int>,
-    private val programme:Int
+    private val programme:Int,
+    retiring: Boolean = false,
 ) {
     private val hidden = mutableSetOf<Int>()
     val changed get() = hidden.isNotEmpty()
-    private val eligible = ordered.size in 3..8 && incumbent.size in 2 until ordered.size &&
+    private val eligible = ordered.size in 2..8 &&
+        (if (retiring) incumbent.size == ordered.size else incumbent.size in 2 until ordered.size) &&
         programme in incumbent && ordered.map { it.first }.toSet().let { it.size==ordered.size && it.containsAll(incumbent) }
 
     fun matches(current:List<Pair<Int,T>>):Boolean {

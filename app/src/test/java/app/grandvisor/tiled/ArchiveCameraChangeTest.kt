@@ -117,7 +117,7 @@ class ArchiveCameraChangeTest {
         val prepared = ArchiveCameraChange.prepare(
             next = { if (it <= parent.group) parent else fallback },
             speed = 1f, current = {}, positionMs = { position },
-            startupMediaPreparation = true, predictedMiss = { true },
+            startupMediaPreparation = true, initialForecast = { ArchiveCameraChange.ProbeForecast.TRY_LATER },
             load = { it == fallback },
         ) { _, _, _ -> }
         assertEquals(fallback, prepared)
@@ -179,13 +179,46 @@ class ArchiveCameraChangeTest {
                 next = { minimum -> group(maxOf(id,minimum)) },
                 speed = 1f, current = {}, positionMs = { position },
                 startupMediaPreparation = true, laterCutQueued = { true },
-                predictedMiss = { ArchiveCameraChange.forecastMs(4,3,4,1500) > 850 },
+                initialForecast = {
+                    if (ArchiveCameraChange.forecastMs(4, 3, 4, 1500) > 850) ArchiveCameraChange.ProbeForecast.TRY_LATER
+                    else ArchiveCameraChange.ProbeForecast.DEFAULT
+                },
                 inputsReady = { cached },
                 load = { loaded += it.group; true }
             ) { _,_,_ -> }
             assertEquals(listOf(if (cached) id else id+1), loaded)
             assertEquals(loaded.single(),output?.group)
         }
+    }
+
+    @Test fun build49ProbeTriesPartlyCachedCutWithinOneWave() = runBlocking<Unit> {
+        fun allowed(reserve: Long = 15_000, forecastMs: Long = 972, hits: Int = 3,
+                    workers: Int = 4, programmeReads: Int = 0) =
+            ArchiveCameraChange.canProbePartlyCachedCut(759, forecastMs, reserve, 1f, 5, hits, workers, programmeReads)
+        assertTrue(allowed())
+        assertFalse(allowed(reserve = 11_999))
+        assertFalse(allowed(forecastMs = 1_100))
+        assertFalse(allowed(hits = 2))
+        assertFalse(allowed(workers = 1))
+        assertFalse(allowed(programmeReads = 2))
+
+        val early = group(540).let { it.copy(startUs = it.endUs - 1_920_000, internalCut = true) }
+        val later = group(541)
+        val loaded = mutableListOf<Int>()
+        var position = early.startUs / 1000 - 1_109L
+        val result = ArchiveCameraChange.prepare(
+            next = { minimum -> if (minimum <= early.group && position < early.startUs / 1000 - 350) early else later },
+            speed = 1f, current = {}, positionMs = { position }, startupMediaPreparation = true,
+            initialForecast = { ArchiveCameraChange.ProbeForecast.TRY_CURRENT },
+            coldCutTooClose = { true },
+            load = {
+                loaded += it.group
+                position += 700
+                true
+            }
+        ) { _, _, _ -> }
+        assertEquals(listOf(540), loaded)
+        assertEquals(early, result)
     }
 
     @Test fun longQueueKeepsGroup438FirstInternalIdrEvenWithFiftySecondsBuffered() {

@@ -6,6 +6,33 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class AvcFragmentTimingTest {
+    @Test fun transportSamplesKeepReorderedPresentationTimeAndRejectShiftedOrigin() {
+        val samples = listOf(0L, 40_000L, 20_000L, 60_000L).mapIndexed { index, time ->
+            AvcFragmentTiming.TransportSample(time, 10L + index, index == 0)
+        }
+        assertArrayEquals(longArrayOf(1_000_000L, 0, 80_000, 4,
+            0, 0, 20_000, 0, 0, 10,
+            20_000, 40_000, 20_000, 20_000, 0x10000, 11,
+            40_000, 20_000, 20_000, -20_000, 0x10000, 12,
+            60_000, 60_000, 20_000, 0, 0x10000, 13),
+            AvcFragmentTiming.transportTable(80_000, samples))
+        for (bad in listOf(samples.dropLast(1), samples.map { it.copy(ptsUs = it.ptsUs + 1) },
+            samples.map { it.copy(sync = false) })) {
+            assertThrows(IllegalArgumentException::class.java) { AvcFragmentTiming.transportTable(80_000, bad) }
+        }
+    }
+
+    @Test fun transportPacketsRejectScramblingAndTruncationBeforeExtraction() {
+        val packet = ByteArray(188).apply { this[0] = 0x47; this[3] = 0x10 }
+        val body = packet + packet + packet
+        AvcTransportInput.validatePackets(body) { true }
+        val scrambled = body.copyOf().apply { this[191] = 0x90.toByte() }
+        assertThrows(IllegalArgumentException::class.java) { AvcTransportInput.validatePackets(scrambled) { true } }
+        assertThrows(IllegalArgumentException::class.java) {
+            AvcTransportInput.validatePackets(body.copyOf(body.size - 1)) { true }
+        }
+    }
+
     private fun fragment(
         count: Int = 6,
         duration: Long = 1_800L,

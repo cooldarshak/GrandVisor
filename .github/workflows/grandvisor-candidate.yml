@@ -2,13 +2,18 @@ name: GrandVisor signed candidate
 
 on:
   workflow_dispatch:
+    inputs:
+      emulator_proof_only:
+        description: Run the A4 phone and TV fixtures without signing or uploading an APK
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   candidate-native:
-    if: github.ref == 'refs/heads/rustnativev2'
+    if: github.ref == 'refs/heads/rustnativev2' && !inputs.emulator_proof_only
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -94,7 +99,7 @@ jobs:
 
   candidate:
     needs: [candidate-native]
-    if: github.ref == 'refs/heads/rustnativev2'
+    if: github.ref == 'refs/heads/rustnativev2' && !inputs.emulator_proof_only
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
@@ -172,6 +177,7 @@ jobs:
             --tests '*ArchiveFragmentFlightsTest' --tests '*PickerWarmSelectionPolicyTest' \
             --tests '*MetadataIndexCandidateTest' --tests '*FiniteArchiveMetadataReuseTest' --tests '*PlanA4*' \
             --tests '*OriginRecoveryGateTest' --tests '*OriginRecoveryDataSourceTest' \
+            --tests '*PlanRProductionProfileTest' \
             --tests '*SelectionPresentationTraceTest' --tests '*PlanA22ContinuityEvidenceTest' \
             --tests '*DiagnosticAppendQueueTest' --tests '*SceneCodecTimestampCorrelationTest' \
             --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
@@ -245,6 +251,15 @@ jobs:
               "anotherHideCanShortenInstalledReuseWithoutSpendingProgrammeReserve",
               "protectOnlyKnownUnreadCutsBeforeTheyReachTheRendererFence",
               "mediaEffectsNeverReceiveNativeCreditAndSchedulingKeepsFallbackIdentity",
+              "transportSeparatesVerifiedOptionalRetirementFromForegroundFailure",
+              "onlyFirstDemandPromotesAnOptionalEntryAndDistantWorkHonorsCapacity",
+              "retiringCacheWipesDeliveredCopiesBeforeTheyCanLeaveTheOldEpoch",
+              "transportOptInAllowsUniformClearPlaylistsAndRejectsMixedContainers",
+              "transportSamplesKeepReorderedPresentationTimeAndRejectShiftedOrigin",
+              "transportPacketsRejectScramblingAndTruncationBeforeExtraction",
+              "transportWindowRequiresOptInAndExactProgrammeAlignment",
+              "releaseScreenKeepsLateCacheUseOutOfActivationReadiness",
+              "releaseScreenMeasuresIncomingUninstalledCamerasAndKeepsMissingAttempts",
               "directReplayUsesOnlyACorroboratedProgramClockForWarmVideo",
               "directVideoLeavesAPlaybackFloorAndDefersToProgrammeReads",
               "directCompanionRequiresIdenticalWindowAndSpareProgrammeCapacity",

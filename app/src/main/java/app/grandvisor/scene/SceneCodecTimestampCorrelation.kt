@@ -219,7 +219,8 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
     @Synchronized fun recordPresentation(owner:Any?,identity:FrameIdentity,surfaceRevision:Long,presentNs:Long):Boolean{
         if(owner==null||owner!==surfaceOwner||!active||identity.generation!=presentationGeneration||
             identity.latchNs<epochStartedNs||presentNs<identity.latchNs||presentNs<identity.callbackNs||
-            presented?.let{presentNs<=it.presentNs||identity.latchNs<=it.identity.latchNs}==true)return false
+            presented?.let{presentNs<=it.presentNs||identity.latchNs<=it.identity.latchNs||
+                identity.ptsUs<it.identity.ptsUs}==true)return false
         if(frameIdentity(owner,identity.latchNs)!=identity)return false
         presented=Presented(identity,surfaceRevision,++presentationSequence,presentNs)
         return true
@@ -243,7 +244,22 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
             if (ptsNs < newestMatchedPts) backwardsPts++
             newestMatchedLatch=latchNs
             newestMatchedPts=ptsNs
-        } else reorderedMatches++
+        } else {
+            reorderedMatches++
+            // Arrival order can hide a reversal when the earlier latch is
+            // matched late. Compare its immediate successor in latch order.
+            // This only scans the ring for a reordered metadata callback.
+            var successorLatch = Long.MAX_VALUE
+            var successorPtsUs = 0L
+            for (slot in matchedLatchNs.indices) {
+                val observedLatch = matchedLatchNs[slot]
+                if (observedLatch > latchNs && observedLatch < successorLatch) {
+                    successorLatch = observedLatch
+                    successorPtsUs = matchedPtsUs[slot]
+                }
+            }
+            if (successorLatch != Long.MAX_VALUE && ptsNs / 1000L > successorPtsUs) backwardsPts++
+        }
         matched++
         val slot=(matchSequence%CAPACITY).toInt()
         matchedLatchNs[slot]=latchNs

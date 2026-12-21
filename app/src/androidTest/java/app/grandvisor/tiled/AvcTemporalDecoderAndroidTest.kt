@@ -70,6 +70,57 @@ class AvcTemporalDecoderAndroidTest {
     @Test fun threeReorderedCameras() = decode(3,true)
     @Test fun fourCameras() = decode(4)
 
+    @Test fun maplessTransportPlaylistsFeedOneDecoderAcrossSegmentBoundaries() {
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        val choices = List(2) { camera ->
+            val playlist = """
+                #EXTM3U
+                #EXT-X-TARGETDURATION:1
+                #EXT-X-PROGRAM-DATE-TIME:2024-01-01T00:00:00Z
+                #EXTINF:1.0,
+                avc-transport-0-$camera.ts
+                #EXTINF:1.0,
+                avc-transport-1-$camera.ts
+                #EXT-X-ENDLIST
+            """.trimIndent()
+            val parsed = HlsPlaylistParser().parse(Uri.parse("https://fixture.invalid/$camera.m3u8"),
+                playlist.byteInputStream()) as HlsMediaPlaylist
+            AvcManifestBootstrap.validate(parsed, { true }, allowTransportStream = true)
+            val size = if (camera == 0) 352 to 288 else 640 to 360
+            AvcHlsSegments.Choice(camera, parsed, size)
+        }
+        val reader = CmafHttpReader {
+            ByteArrayDataSource { uri -> assets.open(requireNotNull(uri.lastPathSegment)).use { it.readBytes() } }
+        }
+        val expected = assets.open("extract-50.sha256").bufferedReader().use { it.readLines() }
+            .associate { line ->
+                val (camera, width, height, time, hash) = line.split(' ')
+                AvcSequenceDecoder.Output(time.toLong(), camera.toInt(), width.toInt(), height.toInt()) to hash
+            }.toMutableMap()
+        val decoder = ClearEmulatorCodecProof.avcDecoder()
+        val owners = AvcCodecOwners()
+        var rows = 0
+        AvcHlsSegments(reader, 8L * 1024 * 1024, ahead = true, allowTransportStream = true, active = { true }).use { media ->
+            val groups = media.groups(0, 2_000_000L) { choices }
+            AvcSequenceDecoder.play(groups, 640, 360, 32L * 1024 * 1024, { true },
+                decoderName = decoder, owners = owners, lanes = choices.size) { time, frames ->
+                assertEquals(rows * 20_000L, time)
+                assertEquals(1L, requireNotNull(owners.activeGeneration()))
+                assertEquals(listOf(0, 1), frames.map { it.stamp.camera })
+                for (frame in frames) {
+                    val hash = MessageDigest.getInstance("SHA-256").apply { update(frame.i420.duplicate()) }
+                        .digest().joinToString("") { "%02x".format(it) }
+                    assertEquals(requireNotNull(expected.remove(frame.stamp)), hash)
+                }
+                rows++
+            }
+        }
+        assertEquals(100, rows)
+        assertTrue(expected.isEmpty())
+        assertEquals(0, owners.count)
+        assertReleased(owners, interrupted = false)
+    }
+
     @Test fun eightMixedCamerasChangeResolutionOnOneDecoder() = verifyMixedGroups(0..7, 0..7)
 
     @Test fun expandsFromTwoToEightMixedCamerasOnSameDecoderAtIdr() = verifyMixedGroups(0..1, 0..7)

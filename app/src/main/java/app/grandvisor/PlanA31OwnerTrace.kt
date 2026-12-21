@@ -34,6 +34,7 @@ internal object PlanA31OwnerTrace {
         private val routes = mutableMapOf<String, MutableMap<String, Counts>>()
         private val terminalSelections = mutableSetOf<Key>()
         private val reasons = mutableMapOf<String,Int>()
+        private val scheduleSkips = mutableMapOf<String,Int>()
         private val consumedSelections = mutableSetOf<Key>()
         private val referenceSelections = mutableSetOf<Key>()
         private val publications = mutableSetOf<Key>()
@@ -194,6 +195,10 @@ internal object PlanA31OwnerTrace {
                 val reasonKey="$operation/$route/$reason"
                 reasons[reasonKey]=(reasons[reasonKey] ?: 0)+1
             }
+            if (operation == "archive.schedule" && !invoked && !reference) {
+                val reasonKey = "$route/$reason"
+                scheduleSkips[reasonKey] = (scheduleSkips[reasonKey] ?: 0) + 1
+            }
             if (consumed) when (operation) {
                 "archive.admit" -> if (effect == Effect.ACTIVE)
                     nativeArchiveGrantsByRoute[route] = (nativeArchiveGrantsByRoute[route] ?: 0) + 1
@@ -227,6 +232,7 @@ internal object PlanA31OwnerTrace {
             return JSONObject().put("scope", "SAMPLED_CALLER_RECEIPTS")
                 .put("recorded", recorded).put("discarded", discarded).put("findings", findings)
                 .put("fallbackAndUnusedByRoute",JSONObject(reasons))
+                .put("archiveScheduleSkipsByRoute",JSONObject(scheduleSkips))
                 .put("metadataPayloadMismatches", metadataPayloadMismatches)
                 .put("unfinishedNativeSelections",startedSelections.size)
                 .put("completedSelectionsByRoute", JSONObject(completedSelections))
@@ -303,10 +309,10 @@ internal object PlanA31OwnerTrace {
             decision("metadata.lookup", generation, ticket, invoked, accepted, accepted, reference, route, reason)
         }
 
-        fun schedule(generation:Long, group:Long, operation:Int, invoked:Boolean, accepted:Boolean) {
-            decision("archive.schedule", generation, group, invoked, accepted, accepted, !accepted,
+        fun schedule(generation:Long, group:Long, operation:Int, invoked:Boolean, accepted:Boolean, skip:String?=null) {
+            decision("archive.schedule", generation, group, invoked, accepted, accepted, !accepted && skip == null,
                 if (operation == 1) "WARM_LIMIT" else "MEMORY_LIMIT",
-                if (accepted) "NONE" else if (invoked) "NATIVE_REFUSED" else "PLATFORM_ROUTE")
+                skip ?: if (accepted) "NONE" else if (invoked) "NATIVE_REFUSED" else "PLATFORM_ROUTE")
         }
 
         fun decision(operation:String,generation:Long,ticket:Long,invoked:Boolean,accepted:Boolean,

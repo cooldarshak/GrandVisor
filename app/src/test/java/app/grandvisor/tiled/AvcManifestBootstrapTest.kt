@@ -112,6 +112,23 @@ class AvcManifestBootstrapTest {
         assertEquals(0, outstanding.get())
     }
 
+    @Test fun transportOptInAllowsUniformClearPlaylistsAndRejectsMixedContainers() {
+        val removeMap = { source: String ->
+            source.lineSequence().filterNot { it.startsWith("#EXT-X-MAP:") }.joinToString("\n") + "\n"
+        }
+        val legacy = reader { _, text -> removeMap(text) }
+        val lanes = runBlocking {
+            AvcManifestBootstrap.load(sources.take(2), legacy, allowTransportStream = true) { true }
+        }
+        assertTrue(lanes.all { AvcManifestBootstrap.usesTransportStream(it.playlist) })
+        val mixed = reader { path, text -> if (path.startsWith("/8/")) removeMap(text) else text }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { AvcManifestBootstrap.load(sources.take(2), mixed, allowTransportStream = true) { true } }
+        }
+        assertTrue(reads.all { it.lastPathSegment in setOf("master", "large", "small") })
+        assertEquals(0, outstanding.get())
+    }
+
     @Test fun reopeningSameFeedsReusesOnlyFreshNetworkAndAccountScopedPlaylists() {
         val reuse = FiniteArchiveMetadataReuse()
         val input = sources.take(2)

@@ -135,11 +135,20 @@ class OwnershipManifestTest(unittest.TestCase):
                     f"route={route} reason=NONE")
         cases = [record(1, "selection.begin", 3), record(2, "selection.accept", 4),
                  record(3, "session.control", 8), record(4, "archive.schedule", 5, "WARM_LIMIT")]
+        skipped = (record(7, "archive.schedule", 6, "MEMORY_LIMIT")
+                   .replace("invoked=true accepted=true consumed=true", "invoked=false accepted=false consumed=false")
+                   .replace("reason=NONE", "reason=NO_OPTIONAL_CAPACITY"))
+        cases.append(skipped)
         coverage = reconcile(self.manifest, cases)["coverage"]
         self.assertEqual(0, coverage["matchedOrdinarySelections"]["selection.accept"])
         self.assertIn("session.control/ORDINARY", coverage["missingNativeRoutes"])
         self.assertIn("archive.schedule/MEMORY_LIMIT", coverage["missingNativeRoutes"])
         self.assertNotIn("archive.schedule/WARM_LIMIT", coverage["missingNativeRoutes"])
+        self.assertEqual([{"route": "MEMORY_LIMIT", "reason": "NO_OPTIONAL_CAPACITY", "records": 1}],
+                         coverage["archiveScheduleSkips"])
+        self.assertEqual([], coverage["fallbacks"])
+        malformed = reconcile(self.manifest, [skipped.replace("invoked=false", "invoked=true")])
+        self.assertIn("INVALID_ARCHIVE_SCHEDULE_SKIP", malformed["findings"][0]["findings"])
         cases += [record(5, "selection.begin", 4), record(6, "session.control", 9)+" effect=COMPLETED"]
         coverage = reconcile(self.manifest, reversed(cases))["coverage"]
         self.assertEqual(1, coverage["matchedOrdinarySelections"]["selection.accept"])

@@ -150,6 +150,7 @@ def reconcile(manifest, lines):
     ordinary = defaultdict(set)
     native_routes = defaultdict(set)
     fallbacks = Counter()
+    schedule_skips = Counter()
     findings = []
     for event in ordered_receipts(lines):
         operation = event.get("operation")
@@ -242,6 +243,14 @@ def reconcile(manifest, lines):
                          "archive.avc.timing",
                          "hud.draw") and accepted != consumed:
             reasons.append("UNUSED_ARCHIVE_OR_DRAW_DECISION")
+        schedule_skip = operation == "archive.schedule" and event.get("reason") in (
+            "NO_OPTIONAL_CAPACITY", "ONE_GROUP_LIMIT", "NONLOCAL_ROUTE", "CLOCK_UNAVAILABLE"
+        )
+        if schedule_skip and (
+            (invoked, accepted, consumed, reference) != ("false", "false", "false", "false")
+            or effect is not None
+        ):
+            reasons.append("INVALID_ARCHIVE_SCHEDULE_SKIP")
         if operation == "selection.publish" and "INVALID_IDENTITY" not in reasons:
             publication = (*key[:2], event["generation"], event["ticket"])
             if publication in publications:
@@ -357,6 +366,8 @@ def reconcile(manifest, lines):
                     ends[identity] = int(key[2])
             if reference == "true":
                 fallbacks[(operation, route, event["reason"])] += 1
+            if schedule_skip:
+                schedule_skips[(route, event["reason"])] += 1
             if (consumed == "true" and (operation != "session.control" or effect == "COMPLETED")
                     and (operation != "archive.admit" or effect in ("ACTIVE", "QUEUED"))):
                 native_routes[operation].add(route)
@@ -411,6 +422,8 @@ def reconcile(manifest, lines):
                          "unmatchedPermissions": unmatched_permissions,
                          "unverifiedAvcReceipts": dict(unverified_avc),
                          "matchedOrdinarySelections": paired,
+                         "archiveScheduleSkips": [dict(route=route, reason=reason, records=n)
+                                                  for (route, reason), n in sorted(schedule_skips.items())],
                          "fallbacks": [dict(operation=op,route=route,reason=reason,records=n)
                                        for (op,route,reason),n in sorted(fallbacks.items())]},
             "generations": [dict(session=session, owner=owner, generation=generation,
