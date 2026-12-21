@@ -10,6 +10,15 @@ internal object AvcPlaybackAdmission {
     data class Cost(val width: Int, val height: Int, val fps: Int, val pictures: Long,
                     val input: Long, val heap: Long, val total: Long)
 
+    fun inputAllowance(bitrates: List<Int>, secondsUs: Long): Long {
+        require(bitrates.size in 2..8 && bitrates.all { it > 0 } && secondsUs > 0)
+        return bitrates.sumOf {
+            val estimate = (it * (secondsUs / 8_000_000.0) * 2).toLong()
+            minOf(estimate, app.grandvisor.tiled.F1HlsFeedCapture.MAX_MEDIA_BYTES.toLong()) +
+                app.grandvisor.tiled.F1HlsFeedCapture.MAX_INIT_BYTES
+        }
+    }
+
     fun cost(spans: List<AvcSampleWindow.Span>, secondsUs: Long, bitrates: List<Int>,
              outputWidth: Int, outputHeight: Int, speed: Float = 1f): Cost? {
         if (!speed.isFinite() || speed <= 0f) return null
@@ -30,11 +39,7 @@ internal object AvcPlaybackAdmission {
         val pictures = textures * (first.count + 1)
         // The observed media rate sizes a bounded transfer allowance. A burst
         // above this allocation declines the attempt instead of growing the heap.
-        val input = bitrates.sumOf {
-            val estimate = (it * (secondsUs / 8_000_000.0) * 2).toLong()
-            minOf(estimate, app.grandvisor.tiled.F1HlsFeedCapture.MAX_MEDIA_BYTES.toLong()) +
-                app.grandvisor.tiled.F1HlsFeedCapture.MAX_INIT_BYTES
-        }
+        val input = inputAllowance(bitrates, secondsUs)
         // Java owns the staging area and both input windows. The Rust packet
         // builder and serialized output are native allocations in the OS budget.
         val staging = app.grandvisor.tiled.AvcArchiveSamples.STAGING_BYTES.toLong()

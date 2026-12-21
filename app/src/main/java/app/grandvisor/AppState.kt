@@ -574,20 +574,52 @@ class AppState(
         !externalDisplayRequested && !replayClipRunning && !replayClipRequested &&
         !controlledPlaybackExperiment && !PlanJBenchmarkRequest.running && !planA23ReplayProbePreparing
 
+    private var avcDeclined by mutableStateOf<List<java.lang.ref.WeakReference<FeedPlayer>>>(emptyList())
+
+    private fun directAvcRoute(): Boolean = ordinaryAvcArchive != null &&
+        tiles.size in 2..MAX_AVC_FEEDS && matchesOrdinaryAvcArchive() &&
+        (tiles.size != avcDeclined.size || tiles.indices.any { tiles[it].feed !== avcDeclined[it].get() }) && protectedCompositionHost == null &&
+        !inPip && !browsing && tiles.count { it.audible } == 1
+
+    private fun avcProgramme() = tiles.firstOrNull { it.audible } ?: tiles.first()
+
+    internal fun declineAvc(cameras: List<AvcCamera>) {
+        if (avcArchiveSelection() != cameras) return
+        avcDeclined = tiles.map { java.lang.ref.WeakReference(it.feed) }
+        if (tiles.size <= MAX_FEEDS && tiles.none { it.feed.deferredClearOrdinarySource }) {
+            val position = avcProgramme().feed.player.currentPosition
+            tiles.filterNot { it.audible }.forEach { it.feed.seekFromControls(position) }
+            finishMultipleDecoderMode()
+            message = "Using multiple decoders for this replay’s AVC feeds."
+        } else {
+            resumeLocalSingleFallback(tiles.toList(), avcProgramme())
+            singleDecoderFailure = "The selected AVC feeds exceed this replay or device’s capabilities. Try fewer feeds or a lower quality."
+            message = singleDecoderFailure
+        }
+    }
+
+    private fun prepareAvcProgramme() {
+        rememberDirectPreviewGeometry(null)
+        decoderMode = DecoderMode.SINGLE
+        singleDecoderFailure = null
+        avcDeclined = emptyList()
+        singleDecoderFallbackTileId = avcProgramme().id
+        applyVideoBudget()
+        layoutRequest++
+    }
+
     private fun matchesOrdinaryAvcArchive(): Boolean = ordinaryAvcArchive?.let { route ->
         localAvcArchiveEligible(route.contentId) && tiles.all {
-            it.contentId == route.contentId && it.feed.playerOrNull != null && !it.feed.deferredClearOrdinarySource
+            it.contentId == route.contentId && (if (it.feed.isDescriptorOnly)
+                !it.audible && ownsDeferredSource(it) else it.feed.playerOrNull != null)
         } && ArchiveCompositionSourcePolicy.matchesOrdinaryAvcOffer(tiles.map { it.feed.sourceStream }, route.inspected)
     } == true
 
     internal val avcHandoff = AvcHandoffEvidence()
     internal fun avcArchiveSelection(): List<AvcCamera>? {
-        if (ordinaryAvcArchive == null || tiles.size !in 2..MAX_FEEDS ||
-            !matchesOrdinaryAvcArchive() || protectedCompositionHost != null ||
-            inPip || browsing || mutedAll || !tiles.first().audible ||
-            tiles.drop(1).any { it.audible } || archiveCompositionStarting ||
-            !playbackSpeed.isFinite() || playbackSpeed <= 0f || controlledPlaybackExperiment) return null
-        return tiles.map { tile ->
+        if (!directAvcRoute() || archiveCompositionStarting ||
+            !playbackSpeed.isFinite() || playbackSpeed <= 0f) return null
+        return tiles.sortedByDescending { it.audible }.map { tile ->
             if (!tile.hasLayoutSlot || tile.coolingOff || tile.heldForDecoder || tile.heldForSpeed ||
                 tile.protectedCompositionHidden) return null
             AvcCamera(tile, tile.feed, tile.channel.channelId ?: return null)
@@ -600,7 +632,7 @@ class AppState(
         MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent)))
 
     internal val playbackDecoderPreference: DecoderMode
-        get() = if (tiles.size in 1..MAX_FEEDS && matchesOrdinaryAvcArchive()) DecoderMode.MULTIPLE else settings.decoderMode
+        get() = if (tiles.size in 2..MAX_FEEDS && matchesOrdinaryAvcArchive() && !directAvcRoute()) DecoderMode.MULTIPLE else settings.decoderMode
     private var archiveCompositionStarting by mutableStateOf(false)
     private var compactTrialPreparationOwner: Any? = null
     private val compactTrialPreparing: Boolean get() =
@@ -629,7 +661,7 @@ class AppState(
         get() = archiveCompositionStarting && settings.decoderMode == DecoderMode.SINGLE &&
             !castingActive && !castPlaybackHandedOff && !externalDisplayActive && !externalDisplayRequested
     internal val awaitingLocalMultiview: Boolean
-        get() = playbackDecoderPreference == DecoderMode.SINGLE && tiles.size > 1 &&
+        get() = avcHandoff.phase != AvcHandoffEvidence.Phase.SINGLE_ACTIVE && playbackDecoderPreference == DecoderMode.SINGLE && tiles.size > 1 &&
             protectedCompositionHost == null && !castingActive && !castPlaybackHandedOff &&
             !externalDisplayActive && !externalDisplayRequested
     // Preserve the exact ordinary output geometry while its sole rendered
@@ -3360,6 +3392,24 @@ class AppState(
             tiles.forEach{it.feed.setProtectedCompositionVideoRole(false,it.w.toInt().coerceAtLeast(1),it.h.toInt().coerceAtLeast(1))}
             return
         }
+        if (directAvcRoute()) {
+            val programme = avcProgramme()
+            singleDecoderFallbackTileId = programme.id
+            val transferring = avcHandoff.phase == AvcHandoffEvidence.Phase.HANDOFF ||
+                avcHandoff.phase == AvcHandoffEvidence.Phase.SINGLE_ACTIVE
+            tiles.forEach { tile ->
+                tile.coolingOff = false
+                tile.heldForDecoder = false
+                tile.heldForSpeed = false
+                val primary = tile === programme
+                tile.feed.setProtectedCompositionVideoRole(primary && !transferring,
+                    tile.w.toInt().coerceAtLeast(1), tile.h.toInt().coerceAtLeast(1))
+                tile.feed.setAudible(primary)
+                if (primary && mutedAll) tile.feed.playerOrNull?.volume = 0f
+                tile.feed.playerOrNull?.playWhenReady = primary && playing
+            }
+            return
+        }
         val localPreference = playbackDecoderPreference
         if (singleDecoderSceneActive || singleDecoderVideoRole(localPreference, tiles.size, false, browsing) != null) {
             // A failed/slow archive preflight must not turn a working source into a black
@@ -3372,13 +3422,6 @@ class AppState(
                 tile.feed.setProtectedCompositionVideoRole(enabled,
                     canvasW.toInt().coerceAtLeast(1), canvasH.toInt().coerceAtLeast(1))
             }
-            return
-        }
-        if (localPreference != settings.decoderMode && avcHandoff.phase in
-            listOf(AvcHandoffEvidence.Phase.HANDOFF, AvcHandoffEvidence.Phase.SINGLE_ACTIVE) &&
-            avcArchiveSelection() != null) {
-            // No additional decoder slots are needed for windows of a single
-            // running AVC output. Keep the audio owner's video track disabled.
             return
         }
         if (localPreference != settings.decoderMode) tiles.forEach { it.feed.clearProtectedCompositionVideoRole() }
@@ -3927,6 +3970,7 @@ class AppState(
         playOfferEpoch.invalidate()
         manualCameraOrder.clear()
         sharedArchiveMiss.clear()
+        avcDeclined = emptyList()
         ordinaryAvcArchive = null
         sessions.clear()
         singleSessionOnly.clear()
@@ -6819,12 +6863,16 @@ class AppState(
         if (selected.isNotEmpty() && selected.size == tiles.size &&
             !bakedQualityReplacement && diagnosticAnchorMs == null && !singleDecoderSceneActive &&
             protectedCompositionHost == null && compositionReleaseGateOwner == null && matchesOrdinaryAvcArchive()) {
-            if (selected.size <= MAX_FEEDS) {
-                rememberDirectPreviewGeometry(null)
-                finishMultipleDecoderMode()
-            } else {
+            if (selected.size in 2..MAX_AVC_FEEDS) prepareAvcProgramme()
+            else if (selected.size == 1) {
+                decoderMode = DecoderMode.SINGLE
+                selected.first().feed.clearProtectedCompositionVideoRole()
+                selected.first().feed.playerOrNull?.playWhenReady = playing
+                applyVideoBudget()
+            }
+            else {
                 resumeLocalSingleFallback(selected)
-                singleDecoderFailure = "This replay uses AVC. Remove feeds until four remain to play them together."
+                singleDecoderFailure = "Select up to $MAX_AVC_FEEDS AVC cameras."
                 message = singleDecoderFailure
             }
             return
@@ -8126,18 +8174,14 @@ class AppState(
                     ArchiveCompositionSourcePolicy.matchesOrdinaryAvcOffer(selected.map { it.feed.sourceStream }, avcOffer.source)) {
                     validateSelection()
                     ordinaryAvcArchive = OrdinaryAvcArchive(contentId, avcOffer.source)
-                    phase = "ORDINARY_AVC_COMPATIBILITY"
+                    phase = "AVC_MANIFEST_ADMISSION"
                     diagnostic()
                     android.util.Log.i("GrandVisorSingleDecoder",
-                        "ARCHIVE_AVC_COMPATIBILITY content=$contentId selected=${selected.size} limit=$MAX_FEEDS")
+                        "ARCHIVE_AVC_COMPATIBILITY content=$contentId selected=${selected.size} limit=$MAX_AVC_FEEDS")
                     if (reserveAtStartup) restore()
-                    else if (selected.size <= MAX_FEEDS) {
-                        rememberDirectPreviewGeometry(null)
-                        finishMultipleDecoderMode()
-                        message = "Using multiple decoders for this replay’s AVC feeds."
-                    } else {
+                    else if (selected.size in 2..MAX_AVC_FEEDS) prepareAvcProgramme() else {
                         resumeNativeFallback()
-                        singleDecoderFailure = "This replay uses AVC. Remove feeds until four remain to play them together."
+                        singleDecoderFailure = "Select up to $MAX_AVC_FEEDS AVC cameras."
                         message = singleDecoderFailure
                     }
                     return@launchCapture
@@ -9940,7 +9984,7 @@ class AppState(
         if (settings.decoderMode != DecoderMode.SINGLE) return MAX_FEEDS
         val replay = ordinaryAvcArchive?.contentId ?: return MAX_SINGLE_DECODER_FEEDS
         return if (tiles.isNotEmpty() && tiles.all { it.contentId == replay } &&
-            localAvcArchiveEligible(replay)) MAX_FEEDS else MAX_SINGLE_DECODER_FEEDS
+            localAvcArchiveEligible(replay)) MAX_AVC_FEEDS else MAX_SINGLE_DECODER_FEEDS
     }
     private fun feedLimitNote(limit: Int) = "Up to $limit feeds can be selected in this mode. Unpick one to make room."
     val roomForFeeds get() = (feedSelectionLimit - tiles.size).coerceAtLeast(0)
@@ -10346,6 +10390,10 @@ class AppState(
         onTerminalRelease = { owner -> deferredSourceScopes.remove(owner); playbackOwners.remove(owner) },
         deferClearOrdinaryPrepare = deferClearOrdinaryPrepare,
         descriptorOnly = descriptorOnly,
+        deferAvcLoad = !startWithVideo && !deferClearOrdinaryPrepare && !directPreloadOnly &&
+            !localFixture && !concreteOwner && matchesOrdinaryAvcArchive() && tiles.isNotEmpty() &&
+            stream.profileGroup == tiles.first().feed.sourceStream.profileGroup &&
+            stream.licenseUrl == null && ManifestProtocol.fromUrl(stream.url) == ManifestProtocol.HLS,
     ).also {
         playbackOwners.add(it)
         configureNewPlaybackOwner(it, { owner->owner.release() }) { owner ->
@@ -11333,7 +11381,7 @@ class AppState(
             // A rolling atlas host uses a window-relative timeline, while
             // parked source players may be stale. All composed replacements
             // must use the authoritative programme clock, not either of those.
-            val clock = if (singleDecoderSceneActive || protectedRollingSceneActive)
+            val clock = if (singleDecoderSceneActive || protectedRollingSceneActive || directAvcRoute())
                 leaderTile()?.feed?.player ?: old.player else old.player
             val start = if (castPlaybackHandedOff) {
                 if (isLive) C.TIME_UNSET else castFramePositionMs.coerceAtLeast(0L)
@@ -13608,10 +13656,15 @@ class AppState(
             return
         }
         if (byUser) mutedAll = false
+        if (directAvcRoute() && !tile.audible) {
+            val position = avcProgramme().feed.player.currentPosition
+            tile.feed.playerOrNull?.seekTo(position)
+        }
         tiles.forEach {
             it.audible = it === tile
             it.feed.setAudible(it.audible && !mutedAll && !castingActive)
         }
+        if (directAvcRoute()) applyVideoBudget()
         applyCaptionPreference()
     }
 
@@ -13666,7 +13719,8 @@ class AppState(
             if (localChosen) localConnection?.send(app.grandvisor.cast.local.FcastProtocol.SET_VOLUME, JSONObject().put("volume", if (mutedAll) 0 else 1))
             else ownedGoogleRemoteClient()?.setStreamMute(mutedAll)
         }
-        if (bakedCastSession != null) singleDecoderScenePlayer?.player?.volume =
+        if (directAvcRoute()) avcProgramme().feed.player.volume = if (mutedAll) 0f else 1f
+        else if (bakedCastSession != null) singleDecoderScenePlayer?.player?.volume =
             0f
         else if (nativeArchiveTiles.isNotEmpty()) protectedCompositionHost?.feed?.setAudible(!mutedAll && !castingActive)
         else tiles.forEach { it.feed.setAudible(it.audible && !mutedAll && !castingActive) }
@@ -14151,6 +14205,7 @@ class AppState(
         }
         rollingRouteHint.clear()
         previousAvcInventory = null
+        avcDeclined = emptyList()
         ordinaryAvcArchive = null
         finishSelectionTrace("PLAYBACK_STOPPED")
         lastCompositionFailure = null
@@ -14289,7 +14344,7 @@ class AppState(
     // Shared playback. The first tile leads; the others follow it.
 
     private fun leaderTile() = if (nativeArchiveTiles.isNotEmpty()) protectedCompositionHost
-        else protectedCompositionAudioMaster ?: tiles.firstOrNull()
+        else if (directAvcRoute()) avcProgramme() else protectedCompositionAudioMaster ?: tiles.firstOrNull()
 
     fun togglePlay() {
         if (bakedRecoveryPending) releaseCastRelay()
@@ -14310,6 +14365,11 @@ class AppState(
                 if (!googleLoading) ownedGoogleRemoteClient()?.let { applyGoogleOwnedPlaybackSettings(it) }
             } else ownedGoogleRemoteClient()?.let { remote -> if (playing) remote.play() else remote.pause() }
             if (castPlaybackHandedOff) { showChrome(); return }
+        }
+        if (directAvcRoute()) {
+            avcProgramme().feed.player.playWhenReady = playing
+            showChrome()
+            return
         }
         if (archiveCompositionStarting) {
             val armed = armedPlayback
@@ -14434,6 +14494,7 @@ class AppState(
             castRelay?.session?.offeredSourceDimensions?.get(label)?.let { return it }
             if (nativeComposedCast != null) return tile.feed.capturedSourceVideoSizes.orEmpty()
         }
+        if (directAvcRoute()) avcHandoff.available(label)?.let { return it }
         singleDecoderScenePlayer?.archiveSceneSession?.offeredSourceDimensions?.get(label)?.let { return it }
         if (playbackDecoderPreference == DecoderMode.SINGLE && tiles.size > 1)
             tile.feed.capturedSourceVideoSizes?.let { return it }
@@ -14706,12 +14767,14 @@ class AppState(
 
     private fun applyQualityChoice(tile:Tile,label:String) {
         val selected = tiles.filter { it.contentId == tile.contentId }
-        val composed = selected.size > 1 && playbackDecoderPreference == DecoderMode.SINGLE
+        val composed = selected.size > 1 && playbackDecoderPreference == DecoderMode.SINGLE && !directAvcRoute()
         singleDecoderFailure = null
         tiles.filter { it.feed.sourceStream.profileLabel == label }.forEach {
             it.feed.setVideoQuality(qualityFor(it))
         }
-        if (!requestDirectCastQuality(tile) && !requestComposedCastQuality() && composed && !castPlaybackHandedOff)
+        if (avcDeclined.isNotEmpty() && tiles.size in 2..MAX_AVC_FEEDS && matchesOrdinaryAvcArchive())
+            prepareAvcProgramme()
+        else if (!requestDirectCastQuality(tile) && !requestComposedCastQuality() && composed && !castPlaybackHandedOff)
             scheduleQualityRestart(tile.contentId)
         showChrome()
     }
@@ -14725,7 +14788,9 @@ class AppState(
             requestDirectCastQuality(it)
         }
         val contentId = changed.firstOrNull()?.contentId
-        if (contentId != null && !requestComposedCastQuality() && playbackDecoderPreference == DecoderMode.SINGLE &&
+        if (contentId != null && avcDeclined.isNotEmpty() && tiles.size in 2..MAX_AVC_FEEDS && matchesOrdinaryAvcArchive())
+            prepareAvcProgramme()
+        else if (contentId != null && !requestComposedCastQuality() && !directAvcRoute() && playbackDecoderPreference == DecoderMode.SINGLE &&
             tiles.size > 1 && tiles.all { it.contentId == contentId } && !castPlaybackHandedOff)
             scheduleQualityRestart(contentId)
         qualitySheetOpen = false
@@ -15055,8 +15120,13 @@ class AppState(
         if (includeCacheEvidence) fields
             .put("mediaOwnerFence",planA31OwnerFence().json())
             .put("avcCodecOwnership",avcCodecs.report())
-            .put("archiveCompatibility",avcHandoff.phase?.name ?: if(matchesOrdinaryAvcArchive())
-                "INDEPENDENT_AVC_TRACKS_MULTIPLE_DECODERS" else JSONObject.NULL)
+            .put("archiveCompatibility",avcHandoff.phase?.name ?: when {
+                directAvcRoute() -> "AVC_AWAITING_ADMISSION"
+                !matchesOrdinaryAvcArchive() -> JSONObject.NULL
+                tiles.size == 1 -> "AVC_SINGLE_SOURCE"
+                playbackDecoderPreference == DecoderMode.MULTIPLE -> "INDEPENDENT_AVC_TRACKS_MULTIPLE_DECODERS"
+                else -> "AVC_PROGRAMME_ONLY"
+            })
             .put("routeOwners",planA31RouteOwners())
             .put("localPlaybackOwners",localPlaybackOwnerSamples())
             .put("latestFeedSelection",selectionTrace?.report("IN_PROGRESS")?.also {
@@ -15172,7 +15242,7 @@ class AppState(
     internal fun pickerAvcMoving(afterNs: Long): Boolean {
         if (!PlanRProductionBenchmark.runningPickerReplay || !avcCodecs.singleRunning() ||
             observedActiveVideoDecoders != 1 || !matchesOrdinaryAvcArchive()) return false
-        val ids = tiles.map { it.channel.channelId ?: return false }
+        val ids = avcArchiveSelection()?.map { it.channel } ?: return false
         return avcHandoff.moving(ids, afterNs, System.nanoTime())
     }
 
@@ -15891,7 +15961,7 @@ class AppState(
         // rebuild; every authorized source must seek to the exact programme
         // target before capture. Ordinary live offsets still use their
         // established timeline-relative synchronization.
-        tiles.filter { nativeArchiveTiles.isEmpty() || it === protectedCompositionHost }.forEach {
+        tiles.filter { if (directAvcRoute()) it === leader else nativeArchiveTiles.isEmpty() || it === protectedCompositionHost }.forEach {
             val position=if(!isLive&&(restartRollingComposition||restartPreflightComposition))target
                 else (it.feed.player.currentPosition+shift).coerceAtLeast(0L)
             it.feed.seekFromControls(position)
@@ -16038,6 +16108,7 @@ class AppState(
                     playing && pressurePausedFeed !== host && !composedArchiveFillingBuffer)
             }
         }
+        if (directAvcRoute()) return
         val followers = tiles.filter { it !== leaderTile && it !== protectedCompositionHost && it !in nativeArchiveTiles }
         if (followers.isEmpty()) return
         val leaderClock = leader.wallClockMs()
@@ -16110,6 +16181,7 @@ class AppState(
 
     companion object {
         private const val SINGLE_DECODER_AUTO_RETRIES = 2
+        const val MAX_AVC_FEEDS = 8
         const val MAX_FEEDS = 4
         const val MAX_SINGLE_DECODER_FEEDS = 24
         private const val MAX_RECENTS = 4

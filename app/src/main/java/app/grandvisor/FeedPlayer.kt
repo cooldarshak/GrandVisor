@@ -163,6 +163,7 @@ class FeedPlayer(
     private val onTerminalRelease: ((FeedPlayer) -> Unit)? = null,
     deferClearOrdinaryPrepare: Boolean = false,
     descriptorOnly: Boolean = false,
+    private val deferAvcLoad: Boolean = false,
 ) {
     /** Authorized per-channel F1 offer used by the DASH segment-only capture path. */
     @Volatile internal var sourceStream: PlayInfo = stream
@@ -212,6 +213,16 @@ class FeedPlayer(
     val player: ExoPlayer get() = checkNotNull(ownedPlayer) { "Feed player has not been materialized" }
     private var initializePlayer: (() -> Unit)? = null
     private var descriptorDesiredAudible = false
+    // An AVC standby can own an authorized item without starting another
+    // playlist loader. Only an ordinary playback role may wake that item.
+    private var avcLoadPending = false
+    private fun wakeAvcStandby() {
+        if (!avcLoadPending || avcLease != null || memoryOwnerRetired || remotePlaybackSuspended) return
+        val local = playerOrNull ?: return
+        if (local.isReleased || local.mediaItemCount != 1) return
+        avcLoadPending = false
+        if (local.playbackState == Player.STATE_IDLE) prepareOrdinarySource()
+    }
     private var directSourcePreload: DirectSourcePreload? = null
     internal val directPreloadReady get() = directSourcePreload?.ready == true
 
@@ -869,51 +880,102 @@ class FeedPlayer(
     }
 
     internal val avcSyncWindows get() = outputCadence.avcWindow.recent
-    private var avcOwner: Any? = null
+    private enum class AvcRole { PROGRAMME, PLAYING_SECONDARY, PAUSED_SECONDARY, DEFERRED }
+    private class AvcLease(val owner: Any, val role: AvcRole)
+    private var avcLease: AvcLease? = null
     internal fun observeArchiveAvc(enabled: Boolean) { outputCadence.observeArchiveAvc = enabled }
 
     internal val canTransferAvc get() = !memoryOwnerRetired && !remotePlaybackSuspended &&
         !deferredClearOrdinarySource && !parkedForArchive && !videoSuppressedByProtectedComposition &&
         !hasLoadedDrmKeys && sourceStream.licenseUrl == null && playerOrNull?.isReleased == false &&
-        videoOn && avcOwner == null
+        videoOn && avcLease == null
+
+    private fun dormantAvcSource(): Boolean {
+        if (!deferredClearOrdinarySource || !parkedForArchive || videoOn ||
+            activeVideoDecoderCount != 0 || activeAudioDecoders != 0) return false
+        val local = playerOrNull ?: return isDescriptorOnly && initializePlayer != null
+        return !local.isReleased && local.mediaItemCount == 0 &&
+            local.playbackState == Player.STATE_IDLE && !local.playWhenReady
+    }
+
+    private fun directAvcRole(): AvcRole? {
+        if (avcLease != null || memoryOwnerRetired || remotePlaybackSuspended ||
+            sourceStream.licenseUrl != null || hasLoadedDrmKeys ||
+            archiveVodSession != null || protectedLiveDashSource != null) return null
+        if (dormantAvcSource()) return AvcRole.DEFERRED
+        val local = playerOrNull ?: return null
+        if (deferredClearOrdinarySource || parkedForArchive || local.isReleased ||
+            local.playerError != null || local.mediaItemCount != 1 || local.isCurrentMediaItemLive) return null
+        if (!videoOn && videoSuppressedByProtectedComposition && !local.playWhenReady &&
+            activeVideoDecoderCount == 0 && activeAudioDecoders == 0 && !audioTrackEnabled)
+            return AvcRole.PAUSED_SECONDARY
+        val format = local.videoFormat ?: return null
+        return if (videoOn && !videoSuppressedByProtectedComposition && local.isPlaying &&
+            local.audioFormat != null && activeVideoDecoderCount == 1 &&
+            format.sampleMimeType == MimeTypes.VIDEO_H264 && format.drmInitData == null &&
+            format.cryptoType == C.CRYPTO_TYPE_NONE) AvcRole.PROGRAMME else null
+    }
+
+    internal val canTransferDirectAvc get() = directAvcRole() != null
+
+    /** Only the programme contributes a running clock. Never construct or
+     * prepare a deferred player to claim a secondary camera. */
+    internal fun takeDirectAvcVideo(owner: Any, programme: Boolean) {
+        val role = checkNotNull(directAvcRole())
+        check(programme == (role == AvcRole.PROGRAMME))
+        claimAvcVideo(owner, role)
+    }
 
     /** Preserve the original timeline and user overrides. Stop the secondary
      * loaders after handoff, leaving just the programme player running. */
     internal fun takeAvcVideo(owner: Any, programme: Boolean) {
         check(canTransferAvc)
-        avcOwner = owner
+        claimAvcVideo(owner, if (programme) AvcRole.PROGRAMME else AvcRole.PLAYING_SECONDARY)
+    }
+
+    private fun claimAvcVideo(owner: Any, role: AvcRole) {
+        avcLease = AvcLease(owner, role)
+        if (role == AvcRole.DEFERRED) return
         setProtectedCompositionVideoRole(false, viewW, viewH)
-        if (!programme) {
+        if (role != AvcRole.PROGRAMME) {
             parkedForArchive = true
             player.stop()
         }
     }
 
     internal fun returnAvcVideo(owner: Any, positionMs: Long, play: Boolean) {
-        if (avcOwner !== owner) return
-        avcOwner = null
-        if (memoryOwnerRetired || playerOrNull?.isReleased != false) return
+        val lease = avcLease ?: return
+        if (lease.owner !== owner) return
+        avcLease = null
+        if (lease.role == AvcRole.DEFERRED || memoryOwnerRetired || playerOrNull?.isReleased != false) return
         val restart = parkedForArchive
         parkedForArchive = false
-        setProtectedCompositionVideoRole(true, viewW, viewH)
+        val paused = lease.role == AvcRole.PAUSED_SECONDARY
+        setProtectedCompositionVideoRole(!paused, viewW, viewH)
         if (restart && player.mediaItemCount > 0 && player.playbackState == Player.STATE_IDLE) {
             player.seekTo(positionMs.coerceAtLeast(0))
-            player.playWhenReady = play && !remotePlaybackSuspended
-            player.prepare()
+            player.playWhenReady = !paused && play && !remotePlaybackSuspended
+            if (paused) avcLoadPending = true else player.prepare()
+            if (paused && audioTrackEnabled) wakeAvcStandby()
         }
     }
-    internal val parkedAvcStandby get() = avcOwner != null && parkedForArchive &&
-        playerOrNull?.isReleased == false && avcVideoRetired(requireNotNull(avcOwner), false)
+    internal val parkedAvcStandby get() = avcLease?.let { avcVideoRetired(it.owner, false) } == true
 
-    internal fun avcVideoRetired(owner: Any, programme: Boolean): Boolean =
-        avcOwner === owner && !memoryOwnerRetired && !remotePlaybackSuspended &&
-            !showingVideo && activeVideoDecoderCount == 0 &&
-            player.videoDecoderCounters?.let {
-                it.ensureUpdated()
-                it.decoderReleaseCount >= it.decoderInitCount
-            } != false &&
-            (if (programme) player.audioFormat != null && player.isPlaying
-             else parkedForArchive && activeAudioDecoders == 0 && player.playbackState == Player.STATE_IDLE)
+    internal fun avcVideoRetired(owner: Any, programme: Boolean): Boolean {
+        val lease = avcLease ?: return false
+        if (lease.owner !== owner || programme != (lease.role == AvcRole.PROGRAMME) ||
+            memoryOwnerRetired || remotePlaybackSuspended || hasLoadedDrmKeys ||
+            sourceStream.licenseUrl != null || showingVideo || activeVideoDecoderCount != 0) return false
+        if (lease.role == AvcRole.DEFERRED) return dormantAvcSource()
+        val local = playerOrNull ?: return false
+        if (local.isReleased) return false
+        local.videoDecoderCounters?.let {
+            it.ensureUpdated()
+            if (it.decoderReleaseCount < it.decoderInitCount) return false
+        }
+        return if (programme) local.audioFormat != null && local.isPlaying
+            else parkedForArchive && activeAudioDecoders == 0 && local.playbackState == Player.STATE_IDLE
+    }
 
     internal fun logPlaybackSample() {
         val player=playerOrNull
@@ -957,6 +1019,7 @@ class FeedPlayer(
     private var directPrepareDispatchNs:Long?=null
     private var directPrepareReturnNs:Long?=null
     private fun prepareOrdinarySource(){
+        avcLoadPending = false
         directPrepareDispatchNs=if(DiagnosticLogs.recording)System.nanoTime()else null
         directPrepareReturnNs=null
         player.prepare()
@@ -1964,8 +2027,9 @@ class FeedPlayer(
             firstDirectPrepareMs = android.os.SystemClock.elapsedRealtime()
             playbackEvent("startup-created","createdMs=$createdAt prepareAtMs=$firstDirectPrepareMs")
             if (startMs == C.TIME_UNSET) player.setMediaItem(item) else player.setMediaItem(item, startMs)
-            player.playWhenReady = true
-            prepareOrdinarySource()
+            avcLoadPending = deferAvcLoad && !startWithVideo && stream.licenseUrl == null
+            player.playWhenReady = !avcLoadPending
+            if (avcLoadPending) buffering = false else prepareOrdinarySource()
         } else {
             // Clear UI fixture only: no item, decoder, license or network request.
             buffering = false
@@ -2079,7 +2143,8 @@ class FeedPlayer(
         fit.setSize(w, h)
         // A layout refresh may clear the ordinary composition suppression.
         // Only the exact AVC handoff owner may give this track back.
-        val enabled = on && avcOwner == null && !videoSuppressedByProtectedComposition && !remotePlaybackSuspended
+        val enabled = on && avcLease == null && !videoSuppressedByProtectedComposition && !remotePlaybackSuspended
+        if (enabled) wakeAvcStandby()
         if (enabled == videoOn) return
         videoOn = enabled
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -3124,6 +3189,7 @@ class FeedPlayer(
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, !audible)
                 .build()
         }
+        if (audible) wakeAvcStandby()
         player.volume = if (audible) 1f else 0f
     }
 
@@ -3240,7 +3306,7 @@ class FeedPlayer(
             check(playerReleaseConfirmed){"Previous player release was not confirmed"}
             return
         }
-        avcOwner = null
+        avcLease = null
         if (isDescriptorOnly) {
             initializePlayer = null
             deferredClearOrdinarySource = false

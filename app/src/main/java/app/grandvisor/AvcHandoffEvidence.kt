@@ -13,6 +13,15 @@ internal class AvcHandoffEvidence {
     var phase by mutableStateOf<Phase?>(null)
         private set
 
+    private var offered by mutableStateOf<Map<String, List<Pair<Int,Int>>>>(emptyMap())
+
+    fun offers(owner: Any, labels: List<String>, sizes: List<List<Pair<Int,Int>>>) {
+        if (owner === token && phase == Phase.OVERLAP && labels.size == sizes.size)
+            offered = labels.zip(sizes).toMap()
+    }
+
+    fun available(label: String) = offered[label]
+
     fun rendition(label: String): Pair<Int,Int>? =
         if (phase == Phase.HANDOFF || phase == Phase.SINGLE_ACTIVE) submitted[label] else null
 
@@ -138,6 +147,7 @@ internal class AvcHandoffEvidence {
             lateRows = null
             installed = null
             visible = emptyList()
+            offered = emptyMap()
             submitted = emptyMap()
             token = null
             phase = null

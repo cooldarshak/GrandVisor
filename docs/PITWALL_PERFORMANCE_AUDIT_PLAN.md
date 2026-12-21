@@ -7583,3 +7583,7 @@ The fresh native `76a1c246` root passed all 171 host tests and strict Clippy, li
 ### GrandVisor A4 follow-up review
 
 Frame sampling must cover both playback phases. Include samples discarded at the collector limit in the missed report count. Exclude unavailable durations from valid frame totals. Retained playback ownership follows the original player when its display tile changes. Reject conflicting run identifiers even if one matches. The A4 plan records the remaining AVC startup and camera parity constraints. These are source changes pending validation.
+
+### AVC admission and evidence
+
+The first media group now supplies measured cadence and group length. Require retired source decoders before the AVC worker starts. Count standby player objects separately. Record fresh return-to-one output and distinguish a decoder rebuild from retained 8→1→8 evidence. Validation is pending.

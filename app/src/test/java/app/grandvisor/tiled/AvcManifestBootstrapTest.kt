@@ -1,0 +1,160 @@
+package app.grandvisor.tiled
+
+import android.net.Uri
+import androidx.media3.common.C
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
+import app.grandvisor.VideoQuality
+import app.grandvisor.tiled.AvcManifestBootstrap.Source
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class AvcManifestBootstrapTest {
+    private val sources = (8 downTo 1).map { id ->
+        Source(id, "https://fixture.invalid/$id/master?token=hidden",
+            if (id % 2 == 0) VideoQuality.P1080 else VideoQuality.P540)
+    }
+
+    private fun master(rate: String = ",FRAME-RATE=50") = """
+        #EXTM3U
+        #EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=960x540$rate,CODECS="avc1.4d401f"
+        small
+        #EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080$rate,CODECS="avc1.64002A,mp4a.40.2"
+        large
+        #EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=1920x1080$rate,CODECS="hvc1.1.6.L93.B0"
+        hevc
+    """.trimIndent()
+
+    private val media = """
+        #EXTM3U
+        #EXT-X-VERSION:7
+        #EXT-X-TARGETDURATION:3
+        #EXT-X-MAP:URI="init.mp4"
+        #EXT-X-PROGRAM-DATE-TIME:2025-01-01T00:00:00Z
+        #EXTINF:2,
+        0.m4s
+        #EXTINF:2.0,
+        1.m4s
+        #EXT-X-ENDLIST
+    """.trimIndent()
+
+    private val reads = ConcurrentLinkedQueue<Uri>()
+    private val outstanding = AtomicInteger()
+    private val peak = AtomicInteger()
+
+    private fun reader(change: (String, String) -> String = { _, text -> text }) =
+        CmafHttpReader(DataSource.Factory {
+            object : DataSource {
+                lateinit var address: Uri
+                lateinit var bytes: ByteArray
+                var cursor = 0
+                override fun open(dataSpec: DataSpec): Long {
+                    address = dataSpec.uri
+                    reads.add(address)
+                    val text = when (address.lastPathSegment) {
+                        "master" -> master()
+                        "large", "small" -> media
+                        else -> error("Unexpected request")
+                    }
+                    bytes = change(requireNotNull(address.path), text).encodeToByteArray()
+                    val count = outstanding.incrementAndGet()
+                    peak.updateAndGet { maxOf(it, count) }
+                    return bytes.size.toLong()
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (cursor == bytes.size) return C.RESULT_END_OF_INPUT
+                    val n = minOf(length, bytes.size - cursor)
+                    bytes.copyInto(buffer, offset, cursor, cursor + n)
+                    cursor += n
+                    return n
+                }
+                override fun getUri() = address
+                override fun addTransferListener(transferListener: TransferListener) = Unit
+                override fun close() { outstanding.decrementAndGet() }
+            }
+        })
+
+    @Test fun eightCamerasKeepOrderAndIndependentQualityWithoutAnyMediaRequests() {
+        val lanes = runBlocking { AvcManifestBootstrap.load(sources, reader()) { true } }
+        assertEquals(16, reads.size)
+        assertTrue(peak.get() in 1..4)
+        assertEquals(0, outstanding.get())
+        lanes.forEachIndexed { i, lane ->
+            val camera = sources[i].camera
+            val large = camera % 2 == 0
+            assertEquals(if (large) 1080 else 540, lane.size.height)
+            assertEquals(if (large) 8000000 else 2000000, lane.size.rate)
+            assertEquals(20000L, lane.cadenceUs)
+            assertEquals("/$camera/" + if (large) "large" else "small", Uri.parse(lane.playlist.baseUri).path)
+        }
+        assertFalse(sources.toString().contains("hidden"))
+    }
+
+    @Test fun autoFollowsRenderedTileWithoutLimitingManualQuality() {
+        val input = listOf(
+            sources[0].copy(quality = VideoQuality.AUTO, viewportWidth = 400, viewportHeight = 225),
+            sources[1].copy(quality = VideoQuality.AUTO, viewportWidth = 1500, viewportHeight = 900),
+            sources[2].copy(quality = VideoQuality.P1080, viewportWidth = 400, viewportHeight = 225))
+        val lanes = runBlocking { AvcManifestBootstrap.load(input, reader()) { true } }
+        assertEquals(listOf(540, 1080, 1080), lanes.map { it.size.height })
+    }
+
+    @Test fun undeclaredRateStaysUnknownAndConflictingRatesDecline() {
+        val input = sources.take(2)
+        val mixed = reader { path, text -> when (path) {
+            "/8/master" -> master(",FRAME-RATE=25")
+            "/7/master" -> master("")
+            else -> text
+        } }
+        val lanes = runBlocking { AvcManifestBootstrap.load(input, mixed) { true } }
+        assertEquals(listOf(40000L, 0L), lanes.map { it.cadenceUs })
+        val conflict = reader { path, text -> if (path == "/8/master") master(",FRAME-RATE=25") else text }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { AvcManifestBootstrap.load(input, conflict) { true } }
+        }
+    }
+
+    @Test fun rejectsUnsafeOrIncompleteReplayEvenIfFirstSegmentMatches() {
+        val bad = listOf(
+            media.replace("#EXT-X-ENDLIST", ""),
+            media.replace("00:00:00Z", "00:00:01Z"),
+            media.replace("2.0,", "1.5,"),
+            media.replace("1.m4s", "http://fixture.invalid/1.m4s"),
+            media.replace("1.m4s", "#EXT-X-GAP\n1.m4s"),
+            media.replace("#EXTINF:2.0", "#EXT-X-DISCONTINUITY\n#EXTINF:2.0"),
+            media.replace("#EXTINF:2.0", "#EXT-X-KEY:METHOD=AES-128,URI=\"secret\"\n#EXTINF:2.0")
+        )
+        for (candidate in bad) {
+            val input = reader { path, text -> if (path == "/7/small") candidate else text }
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { AvcManifestBootstrap.load(sources.take(2), input) { true } }
+            }
+            assertEquals(0, outstanding.get())
+        }
+    }
+
+    @Test fun invalidOwnersOrStaleSelectionSendNoRequests() {
+        val first = sources.first()
+        for (invalid in listOf(listOf(first), sources + first, listOf(first, first.copy(camera = 0)),
+            listOf(first, sources[1].copy(camera = first.camera)),
+            listOf(first, sources[1].copy(url = "https://token@fixture.invalid/master")),
+            listOf(first, sources[1].copy(url = "http://fixture.invalid/master")))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { AvcManifestBootstrap.load(invalid, reader()) { true } }
+            }
+        }
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { AvcManifestBootstrap.load(sources, reader()) { false } }
+        }
+        assertTrue(reads.isEmpty())
+    }
+}

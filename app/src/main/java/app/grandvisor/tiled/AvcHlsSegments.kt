@@ -13,10 +13,19 @@ import app.grandvisor.cast.readJoinedAudio
  * Release the worker in a finally block even when the sequence is abandoned. */
 internal class AvcHlsSegments(
     private val reader: CmafHttpReader,
-    private val byteBudget: Long,
+    byteBudget: Long,
     private val ahead: Boolean = false,
+    private val timing: ((Int, Long, Int) -> Unit)? = null,
     private val active: () -> Boolean
 ) : AutoCloseable {
+    private var byteBudget = byteBudget
+    // Set on the media worker before the first lookahead. Only an admitted
+    // rendition envelope can raise the original transfer allowance.
+    fun boundReads(bytes: Long) {
+        require(bytes >= held)
+        byteBudget = bytes
+    }
+
     class Choice(val camera: Int, val playlist: HlsMediaPlaylist, val size: Pair<Int, Int>? = null)
     private class MapKey(val owner: HlsMediaPlaylist, val camera: Int, val uri: Uri, val offset: Long, val length: Long) {
         fun matches(other: MapKey) = owner === other.owner && camera == other.camera && uri == other.uri &&
@@ -31,6 +40,11 @@ internal class AvcHlsSegments(
     private val downloads = java.util.concurrent.Executors.newFixedThreadPool(2)
     private val next = executor?.let { pool ->
         AvcNextSegment<Long, Prepared>(pool) { it.bodies.forEach(::wipe) }
+    }
+    private var postponed: (() -> Unit)? = null
+    fun enableLookahead() {
+        postponed?.invoke()
+        postponed = null
     }
     private var held = 0L
     private var used = false
@@ -82,6 +96,10 @@ internal class AvcHlsSegments(
         check(active())
         val report = CmafBoxInspector.inspect(body.bytes, init.report)
         val pts = firstPtsUs(report, init.report.tracks.single(), durationUs)
+        timing?.let { observe ->
+            val (cadence, count) = AvcFragmentTiming.measure(report.fragments.single())
+            observe(camera, cadence, count)
+        }
         val source = MediaExtractor()
         sources.add(source)
         source.setDataSource(object : MediaDataSource() {
@@ -209,7 +227,10 @@ internal class AvcHlsSegments(
                         }
                     }
                 }
-                if (window.endUs < stopUs) prepareNext(window.endUs, select)
+                if (window.endUs < stopUs) {
+                    if (timing != null && cursor == positionUs) postponed = { prepareNext(window.endUs, select) }
+                    else prepareNext(window.endUs, select)
+                }
                 do {
                     check(active() && !closed)
                     val before = inputs.first().source.sampleTime

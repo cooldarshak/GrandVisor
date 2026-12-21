@@ -1144,3 +1144,9 @@ The original tree inventory predates the AVC archive implementation. The follow-
 * A4-07 and 08. Check measured media advance after inventory, count missing frame reports, include AVC memory, and keep the raw critical thermal limit independent of optional adaptation. The energy conversion correction invalidates direct comparisons with older derived values.
 
 Full validation and signed build remain deferred. No acceptance thresholds have been relaxed.
+
+### Clear AVC archive admission update
+
+This supersedes the four-camera direct route limitation in the preceding review. The multiple-decoder fallback remains capped at four. For two through eight clear, finite AVC HLS cameras, the viewer now examines authorized manifests and the first media interval without waiting for secondary pictures. Automatic selection uses tile dimensions. Manual quality stays capped by the offered rendition, up to 1080p. The actual fragment timing and maximum sync group size determine the allocation estimate. Missing frame-rate declarations do not imply 50 fps.
+
+The programme supplies the clock. The worker keeps the inspected first interval for decoding, fences release of ordinary video and then starts the shared decoder. Idle secondary player objects can remain allocated. Resource reporting distinguishes them from a running player and from descriptors. A lower-capacity device can decline the request. This route does not establish encrypted AVC support, complete retained expansion, physical continuity or device speed.

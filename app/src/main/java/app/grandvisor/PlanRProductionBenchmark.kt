@@ -140,7 +140,7 @@ internal object PlanRProductionBenchmark {
             !app.settings.diagnosticLogging||!DiagnosticLogs.recording->"Enable diagnostic logging first"
             PlanJBenchmarkRequest.running||DiagnosticLogs.planJWindowBusy||ShizukuDiagnostics.operationActive->"Finish existing benchmark or trace first"
             app.tiles.isEmpty()||!app.playing->"Start the replay and select feeds first"
-            app.isLive||app.tiles.any{it.feed.player.isCurrentMediaItemLive}->"Automatic matched startup requires a recorded replay"
+            app.isLive||app.tiles.any{it.feed.playerOrNull?.isCurrentMediaItemLive == true}->"Automatic matched startup requires a recorded replay"
             app.tiles.map{it.contentId}.distinct().size!=1->"Choose feeds from the same replay"
             app.durationMs<120_000L->"Choose a replay at least two minutes long"
             app.decoderMode.name!="SINGLE"||app.playbackSpeed!=1f||!app.settings.nativeRustStitching->"Select one decoder, Rust and 1x"
@@ -1712,6 +1712,8 @@ internal object PlanRProductionBenchmark {
                 val priorOwner=app.benchmarkPlaybackOwner
                 val priorSerial=priorOwner?.planRFirstFrameSerial?:-1L
                 val priorFrames=priorOwner?.renderedVideoFrames?:-1
+                val returningAvc = if (a401 && channels.size == 1 && app.avcHandoff.phase != null)
+                    DirectMotion() else null
                 val priorGeneration=app.planRHostGeneration
                 val failureRevision=app.playbackActionErrorRevision
                 val started=SystemClock.elapsedRealtime()
@@ -1795,7 +1797,8 @@ internal object PlanRProductionBenchmark {
                                     else null
                                 rapidEvidence.observeFrame(sample)
                             } else selectionReady && owner != null &&
-                                (if(channels.size==1) (owner.planRFirstFrameAtMs>=started&&
+                                (if(returningAvc != null) returningAvc.advancing()
+                                 else if(channels.size==1) (owner.planRFirstFrameAtMs>=started&&
                                     (owner!==priorOwner||owner.planRFirstFrameSerial>priorSerial)) ||
                                     (owner===priorOwner&&owner.renderedVideoFrames>priorFrames)
                                  else (owner.planRFirstFrameAtMs>=started&&app.planRHostGeneration>priorGeneration) ||
@@ -2657,6 +2660,45 @@ internal object PlanRProductionBenchmark {
             }
             return true
         }
+        // Only the programme has an active Media3 player. A verified standby
+        // may be an idle player or a descriptor with no player at all.
+        private data class AvcStandbys(val parked: Int, val descriptors: Int)
+
+        private fun avcStandbys(): AvcStandbys {
+            var parked = 0
+            var descriptors = 0
+            val programme = app.benchmarkPlaybackOwner
+            for (tile in app.tiles) {
+                val feed = tile.feed
+                if (feed === programme || !feed.parkedAvcStandby) continue
+                if (feed.isDescriptorOnly) descriptors++
+                else if (feed.playerOrNull != null) parked++
+            }
+            return AvcStandbys(parked, descriptors)
+        }
+
+        // After AVC retirement the programme has new decoder counters.
+        // Compare two outputs on that same counter, never across restarts.
+        private inner class DirectMotion {
+            private var counters: Any? = null
+            private var first = 0
+
+            fun advancing(): Boolean {
+                val feed = app.tiles.singleOrNull()?.feed
+                val current = feed?.playerOrNull?.videoDecoderCounters
+                if (feed == null || current == null || app.avcCodecs.count != 0 ||
+                    feed.activeVideoDecoderCount != 1 || !app.a401SingleReady()) {
+                    counters = null
+                    return false
+                }
+                if (counters !== current) {
+                    counters = current
+                    first = feed.renderedVideoFrames
+                }
+                return feed.renderedVideoFrames - first >= 2
+            }
+        }
+
         private suspend fun runResources(mode:A4ResourceRun, allChannels:List<Channel>) {
             val eligible=PlanA401.eligible(allChannels).take(app.feedSelectionLimit)
             val orderSeed=if(mode==A4ResourceRun.STEADY) contentId.toString().hashCode().toLong() else run
@@ -2743,8 +2785,7 @@ internal object PlanRProductionBenchmark {
                     if(!app.planVScenarioPickerSelect(checkNotNull(contentId),target,0,false) ||
                         app.latestSelectionId<=previous)throw StageTimeout("Resource picker refused")
                     val id=app.latestSelectionId
-                    var directCounters: Any? = null
-                    var firstDirect = 0
+                    val direct = DirectMotion()
                     await("Resource motion unverified",20_000L) {
                         if(app.playbackActionErrorRevision!=revision || app.latestSelectionId!=id)
                             throw StageTimeout("Resource change interrupted")
@@ -2752,17 +2793,7 @@ internal object PlanRProductionBenchmark {
                         if (app.observedSelectionMotion(id)) return@await true
                         // Direct video has no atlas. Require two further outputs on
                         // the same active counter, only for resource stabilization.
-                        if (count != 1 || !app.a401SingleReady()) {
-                            directCounters = null
-                            return@await false
-                        }
-                        val direct = app.tiles.single().feed
-                        val current = direct.playerOrNull?.videoDecoderCounters ?: return@await false
-                        if (directCounters !== current) {
-                            firstDirect = direct.renderedVideoFrames
-                            directCounters = current
-                        }
-                        direct.renderedVideoFrames - firstDirect >= 2
+                        count == 1 && direct.advancing()
                     }
                     expected=checkNotNull(alternateSelection)
                     alternateSelection=null
@@ -2838,6 +2869,7 @@ internal object PlanRProductionBenchmark {
                 val cacheStart=app.archiveResourceSnapshot()
                 val avc = app.avcHandoff.resourceWindow()?.takeIf { count > 1 && app.pickerAvcMoving(Long.MIN_VALUE) }
                 val generation = if (avc == null) null else app.avcCodecs.activeGeneration()
+                val standbys = if (avc == null) null else avcStandbys()
                 row.put("frameSource", if (avc == null) "MEDIA3_OUTPUT" else "AVC_MOVING_TEXTURE")
                     .put("avcGeneration",generation)
                 val frames=avc?.updates ?: owner.renderedVideoFrames.toLong()
@@ -2857,11 +2889,15 @@ internal object PlanRProductionBenchmark {
                 fun record() {
                     val owners=app.planA31OwnerFence()
                     val current = if (avc == null) null else app.avcHandoff.resourceWindow()
-                    val parked = if (avc == null) 0 else app.tiles.count { it.feed.parkedAvcStandby }
+                    val observed = if (avc == null) null else avcStandbys()
+                    val parked = observed?.parked ?: 0
+                    val descriptors = observed?.descriptors ?: 0
                     val routeValid = if (avc != null) {
                         generation == app.avcCodecs.activeGeneration() && current?.feeds == count &&
                             current.gaps == avc.gaps && current.dropped == avc.dropped &&
-                            parked == count - 1 && app.pickerAvcMoving(Long.MIN_VALUE)
+                            count in 2..8 && observed == standbys && parked + descriptors == count - 1 &&
+                            app.benchmarkPlaybackOwner === owner && owner.playerOrNull?.isPlaying == true &&
+                            app.pickerAvcMoving(Long.MIN_VALUE)
                     } else app.installedAtlasFor(owner)===installed && (count==1 || installed?.encodedSlots==count)
                     if(app.benchmarkPlaybackOwner!==owner || owners.videoDecoders!=1 || owners.localPlayers!=1+parked ||
                         !routeValid ||
@@ -2875,7 +2911,8 @@ internal object PlanRProductionBenchmark {
                         severeAt=last.elapsed-start.elapsed
                     samples.put(last.json().put("owners",owners.resourceJson()).put("frames",currentFrames)
                         .put("audioUnderruns",owner.observedAudioUnderruns-underruns)
-                        .put("parkedAvcPlayers",parked).put("avcGaps",current?.gaps)
+                        .put("parkedAvcPlayers",parked).put("avcDescriptors",descriptors)
+                        .put("avcGaps",current?.gaps)
                         .put("dropped",when {
                             avc != null -> current?.let { it.dropped-avc.dropped } ?: JSONObject.NULL
                             counters==null || dropped==null -> JSONObject.NULL
@@ -2995,14 +3032,20 @@ internal object PlanRProductionBenchmark {
                 val paced=CameraPacing.pacedRenders
                 val position=app.castFramePositionMs
                 val before=app.tiles.map { it.channel }
+                val directBaseline = if (chosen.size == 8 && before.size == 1 && app.a401SingleReady() &&
+                    app.avcCodecs.count == 0 && app.planA31OwnerFence().localPlayers == 1)
+                    app.benchmarkPlaybackOwner?.takeIf { it.archiveVideoGraph == null && it.activeVideoDecoderCount == 1 }
+                    else null
                 val bufferBefore=app.benchmarkPlaybackOwner?.playerOrNull?.totalBufferedDuration
                 val heatBefore=app.thermal
                 val started=SystemClock.elapsedRealtime()
                 var failed:StageTimeout?=null
                 var ready=false
                 var firstSingleNs:Long?=null
+                val returningAvc = chosen.size == 1 && app.avcHandoff.phase != null
+                val direct = if (tileRemoval && returningAvc) DirectMotion() else null
                 fun observeSingle():Boolean {
-                    if (!app.a401SingleReady()) return false
+                    if (!app.a401SingleReady() || direct?.advancing() == false) return false
                     if (firstSingleNs==null) firstSingleNs=System.nanoTime()
                     return true
                 }
@@ -3045,7 +3088,9 @@ internal object PlanRProductionBenchmark {
                     }
                     ready=true
                     val until=SystemClock.elapsedRealtime()+4000
-                    while((!tileRemoval || step.dwellMs==0L) && SystemClock.elapsedRealtime()<until){
+                    // A confirmed return to the programme cannot later add an
+                    // atlas swap to this trace. Preserve the missing EGL receipt.
+                    while(!returningAvc && (!tileRemoval || step.dwellMs==0L) && SystemClock.elapsedRealtime()<until){
                         guard()
                         if(app.selectionMeasurementDone(previous))break
                         delay(50)
@@ -3080,7 +3125,13 @@ internal object PlanRProductionBenchmark {
                     row.put("avcPhase", app.avcHandoff.phase?.name ?: JSONObject.NULL)
                         .put("avcCodecOwnership", app.avcCodecs.report())
                         .put("observedVideoDecoders", app.observedActiveVideoDecoders)
-                    if (app.avcHandoff.phase != null) row.put("avcMotionCounters", app.avcHandoff.motionReport())
+                    if (app.avcHandoff.phase != null) {
+                        val standbys = avcStandbys()
+                        row.put("avcMotionCounters", app.avcHandoff.motionReport())
+                            .put("parkedAvcPlayers", standbys.parked)
+                            .put("avcDescriptors", standbys.descriptors)
+                            .put("localPlayers", app.planA31OwnerFence().localPlayers)
+                    }
                     row.put("pacingMode","AUTOMATIC_NEAR_CUT")
                         .put("pacingEnabled",CameraPacing.pacedRenders>paced).put("pacedRenders",CameraPacing.pacedRenders-paced)
                     if(programmeAtInput!=null && programmeAtInput===app.captionSourceFeed &&
@@ -3092,11 +3143,15 @@ internal object PlanRProductionBenchmark {
                     if(chosen.size==8 && before.size==1) {
                         val prior=switches.optJSONObject(switches.length()-1)
                         val installed=row.optJSONObject("switchTiming")?.optJSONObject("atIntent")
+                        val directReturn = directBaseline != null && directBaseline === owner &&
+                            app.pickerAvcMoving(Long.MIN_VALUE)
+                        row.put("directProgrammeBaseline",directReturn)
                         row.put("afterSingleRetirement",prior?.optBoolean("singleSourceObserved")==true &&
-                            installed?.optInt("installedCount")==1 && installed.optInt("incomingAlreadyInstalled")==0)
+                            (directReturn || installed?.optInt("installedCount")==1 && installed.optInt("incomingAlreadyInstalled")==0))
                     }
                     if(chosen.size==1 && row.has("handlerNs")){
                         val single=ready && observeSingle()
+                        if (returningAvc && single) row.put("singleMotionSource","DIRECT_PROGRAMME_COUNTERS")
                         // Trace collection can wait four seconds after retirement.
                         // Retain the first confirmed observation, never the end of logging.
                         val elapsed=((firstSingleNs ?: System.nanoTime())-row.getLong("handlerNs"))/1e6
@@ -3169,7 +3224,14 @@ internal object PlanRProductionBenchmark {
         private suspend fun observeRestoredPlayback(name:String) {
             val revision=app.playbackActionErrorRevision
             val owner=app.benchmarkPlaybackOwner
-            val frames=owner?.renderedVideoFrames ?: -1
+            val avcGeneration = if (expected.size > 1) app.avcCodecs.activeGeneration() else null
+            fun outputFrames(): Long {
+                if (avcGeneration == null) return owner?.renderedVideoFrames?.toLong() ?: -1L
+                if (avcGeneration != app.avcCodecs.activeGeneration())
+                    throw StageTimeout("Restored AVC decoder changed")
+                return app.avcHandoff.resourceWindow()?.takeIf { it.feeds == expected.size }?.updates ?: -1L
+            }
+            val frames=outputFrames()
             val position=app.castFramePositionMs
             action(name) {
                 val until=SystemClock.elapsedRealtime()+2_000L
@@ -3180,7 +3242,7 @@ internal object PlanRProductionBenchmark {
                     delay(50L)
                 } while(SystemClock.elapsedRealtime()<until)
                 if(!app.planRScenarioPlaybackReady(expected.size) || app.castFramePositionMs<=position ||
-                    frames<0 || (owner?.renderedVideoFrames ?: -1)<=frames)
+                    frames<0 || outputFrames()<=frames)
                 {
                     if (name != "A4_RESTORED_EIGHT_HOLD")
                         throw StageTimeout("Restored playback did not keep advancing")
@@ -3200,7 +3262,7 @@ internal object PlanRProductionBenchmark {
                         throw StageTimeout("Restored playback owner changed")
                     evidence.advancing(SystemClock.elapsedRealtime()-started,
                         app.planRScenarioPlaybackReady(expected.size),owner.player.currentPosition,
-                        owner.renderedVideoFrames.toLong())
+                        outputFrames())
                 }
                 recovery.put("status","ADVANCING_AFTER_FAILED_HOLD")
                     .put("elapsedMs",SystemClock.elapsedRealtime()-started)
@@ -3224,6 +3286,7 @@ internal object PlanRProductionBenchmark {
             try { select(eight,"A4_INSTALLED_SETUP") } finally { pickerAction=null }
             val one=eight.take(1)
             val originalOwner=app.benchmarkPlaybackOwner
+            val avcBeforeHide=app.avcCodecs.activeGeneration()
             val baseline=app.latestSelectionId
             val revision=app.playbackActionErrorRevision
             val initialLabels=app.tiles.associate { it.channel to it.feed.sourceStream.profileLabel }
@@ -3240,13 +3303,14 @@ internal object PlanRProductionBenchmark {
                     app.latestSelectionId<=previous)throw StageTimeout("Installed probe picker refused")
                 return app.latestSelectionId
             }
-            suspend fun advancing(id:Long) {
+            suspend fun advancing(id:Long, direct:DirectMotion?=null) {
                 val deadline=SystemClock.elapsedRealtime()+15_000L
                 while(true) {
                     guard()
                     if(revision!=app.playbackActionErrorRevision || app.latestSelectionId!=id)
                         throw StageTimeout("Installed probe selection interrupted")
-                    if(app.observedSelectionMotion(id) && app.tiles.map { it.channel }.toSet()==alternateSelection) {
+                    if(app.tiles.map { it.channel }.toSet()==alternateSelection &&
+                        (direct?.advancing() ?: app.observedSelectionMotion(id))) {
                         expected=checkNotNull(alternateSelection)
                         alternateSelection=null
                         return
@@ -3258,7 +3322,9 @@ internal object PlanRProductionBenchmark {
             action("A4_INSTALLED_HIDE_REVEAL") {
                 val hideId=request(one)
                 val hideReceipt=app.selectionFeedbackTrace?.takeIf { it.id==hideId }
-                advancing(hideId)
+                // AVC retires at one feed. Confirm programme motion so the
+                // reveal can proceed, without crediting it as retained EGL.
+                advancing(hideId, if (avcBeforeHide != null) DirectMotion() else null)
                 val revealId=request(eight)
                 val revealReceipt=app.selectionFeedbackTrace?.takeIf { it.id==revealId }
                 // Retrieve the finalized hide trace after issuing the next
@@ -3281,8 +3347,15 @@ internal object PlanRProductionBenchmark {
                 A401InstalledProbe.captureLateFeedback(revealed,revealReceipt)
                 A401InstalledProbe.receipts(reportRow,hidden,revealed)
                 val same=originalOwner!=null && originalOwner===app.benchmarkPlaybackOwner
-                reportRow.put("samePlayer",same)
-                    .put("status",if(same) A401InstalledProbe.classify(hidden,revealed) else "PLAYER_CHANGED")
+                if (avcBeforeHide != null) reportRow
+                    .put("hideMotionSource","DIRECT_PROGRAMME_COUNTERS")
+                    .put("avcGenerationBeforeHide",avcBeforeHide)
+                    .put("avcGenerationAfterReveal",app.avcCodecs.activeGeneration() ?: JSONObject.NULL)
+                reportRow.put("samePlayer",same).put("status",when {
+                    !same -> "PLAYER_CHANGED"
+                    avcBeforeHide != null -> "UNVERIFIED_AVC_NO_RETAINED_ATLAS"
+                    else -> A401InstalledProbe.classify(hidden,revealed)
+                })
             }
             observeRestoredPlayback("A4_RESTORED_EIGHT_HOLD")
             retireSingle(one,"A4_INSTALLED_RETURN")

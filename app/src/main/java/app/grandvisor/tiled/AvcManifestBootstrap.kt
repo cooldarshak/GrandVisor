@@ -1,0 +1,143 @@
+package app.grandvisor.tiled
+
+import android.net.Uri
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UriUtil
+import androidx.media3.datasource.DataSpec
+import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylist
+import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
+import app.grandvisor.VideoQuality
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
+
+/** Only the current PLAY owner's clear offers. Never synthesize a URL or request a key.
+ * Manifest admission leaves actual track, cadence and sync proof to the fragment reader. */
+internal object AvcManifestBootstrap {
+    data class Source(val camera: Int, val url: String, val quality: VideoQuality, val viewportWidth: Int = 0, val viewportHeight: Int = 0) {
+        override fun toString() = "Source(camera=$camera, quality=$quality)"
+    }
+
+    class Lane(
+        val master: HlsMultivariantPlaylist,
+        val playlist: HlsMediaPlaylist,
+        val size: AvcRenditions.Size,
+        /** Zero when the master omitted FRAME-RATE. Never infer rate from EXTINF. */
+        val cadenceUs: Long
+    )
+
+    private val profile = Regex("avc[13]\\.(?:42|4d|64)[0-9a-f]{4}", RegexOption.IGNORE_CASE)
+
+    suspend fun load(sources: List<Source>, reader: CmafHttpReader, active: () -> Boolean): List<Lane> = withContext(Dispatchers.IO) {
+        require(sources.size in 2..8)
+        val selected = sources.toList()
+        require(selected.distinctBy { it.camera }.size == selected.size &&
+            selected.distinctBy { it.url }.size == selected.size && selected.all { secure(Uri.parse(it.url)) })
+        val lanes = mapArchiveFeedsBounded(selected, concurrency = 4) { source ->
+            runInterruptible {
+                val master = read(reader, Uri.parse(source.url), null, active) as? HlsMultivariantPlaylist
+                    ?: error("Expected an AVC master playlist")
+                require(master.sessionKeyDrmInitData.isEmpty())
+                val offers = master.variants.filter { eligible(it.format, source.quality) && secure(it.url) }
+                val order = compareBy<HlsMultivariantPlaylist.Variant> { it.format.height }
+                    .thenBy { it.format.width }.thenBy { bitrate(it.format) }
+                // AUTO follows the rendered tile, so a small onboard doesn't
+                // reserve a full-screen GOP. Explicit caps retain the best match.
+                val variant = (if (source.quality == VideoQuality.AUTO &&
+                    source.viewportWidth > 0 && source.viewportHeight > 0)
+                    offers.filter { it.format.width >= source.viewportWidth ||
+                        it.format.height >= source.viewportHeight }.minWithOrNull(order) else null)
+                    ?: offers.maxWithOrNull(order) ?: error("No compatible AVC rendition")
+                val media = read(reader, variant.url, master, active) as? HlsMediaPlaylist
+                    ?: error("Expected a video playlist")
+                validate(media, active)
+                val format = variant.format
+                val step = when (format.frameRate) {
+                    50f -> 20_000L
+                    25f -> 40_000L
+                    else -> 0L
+                }
+                Lane(master, media, AvcRenditions.Size(format.width, format.height, bitrate(format)), step)
+            }
+        }
+        check(active())
+        require(lanes.distinctBy { it.playlist.baseUri }.size == lanes.size)
+        require(lanes.map { it.cadenceUs }.filter { it != 0L }.distinct().size <= 1)
+        // Compare programme times, not camera-specific HLS sequence numbers.
+        val reference = lanes.first().playlist
+        for (lane in lanes.drop(1)) {
+            val media = lane.playlist
+            require(media.startTimeUs == reference.startTimeUs && media.segments.size == reference.segments.size &&
+                media.segments.indices.all { media.segments[it].durationUs == reference.segments[it].durationUs })
+        }
+        check(active())
+        lanes
+    }
+
+    private fun secure(uri: Uri) = uri.scheme == "https" && !uri.host.isNullOrBlank() &&
+        uri.userInfo == null && uri.fragment == null && '\\' !in uri.toString()
+
+    private fun bitrate(format: Format) = maxOf(format.peakBitrate, format.averageBitrate)
+
+    private fun eligible(f: Format, quality: VideoQuality): Boolean {
+        if (f.drmInitData != null || f.roleFlags and C.ROLE_FLAG_TRICK_PLAY != 0 ||
+            f.width !in 2..minOf(1920, quality.maxWidth) || f.width % 2 != 0 ||
+            f.height !in 2..minOf(1080, quality.maxHeight) || f.height % 2 != 0 ||
+            bitrate(f) <= 0 || (f.frameRate != Format.NO_VALUE.toFloat() && f.frameRate != 25f && f.frameRate != 50f))
+            return false
+        val video = f.codecs?.split(',')?.map { it.trim() }
+            ?.singleOrNull { MimeTypes.isVideo(MimeTypes.getMediaMimeType(it)) } ?: return false
+        return profile.matches(video)
+    }
+
+    private fun read(reader: CmafHttpReader, url: Uri, master: HlsMultivariantPlaylist?,
+                     active: () -> Boolean): HlsPlaylist {
+        check(active() && !Thread.currentThread().isInterrupted)
+        val response = reader.read(DataSpec(url), F1HlsFeedCapture.MAX_MANIFEST_BYTES,
+            verifyEnd = true, trackClearMemory = true, cacheMetadata = true)
+        try {
+            check(active())
+            // The rendition anchor used for later switches is the exact variant URL.
+            val resolved = response.uri
+            require(secure(resolved) && resolved.host.equals(url.host, ignoreCase = true) &&
+                resolved.port == url.port && (master == null || resolved == url))
+            val parser = if (master == null) HlsPlaylistParser() else HlsPlaylistParser(master, null)
+            val result = parser.parse(response.uri, response.bytes.inputStream())
+            // Android may ignore an unknown key format. Reject the declaration itself.
+            require(result.tags.none { it.startsWith("#EXT-X-SESSION-KEY:") ||
+                it.startsWith("#EXT-X-KEY:") && it != "#EXT-X-KEY:METHOD=NONE" })
+            return result
+        } finally {
+            response.bytes.fill(0)
+            response.closeCharge()
+        }
+    }
+
+    private fun validate(media: HlsMediaPlaylist, active: () -> Boolean) {
+        require(media.hasEndTag && media.hasProgramDateTime && media.protectionSchemes == null &&
+            media.segments.isNotEmpty() && media.trailingParts.isEmpty())
+        fun clear(segment: HlsMediaPlaylist.Segment) {
+            require(!segment.hasGapTag && segment.drmInitData == null && segment.encryptionIV == null &&
+                segment.fullSegmentEncryptionKeyUri == null && segment.url.isNotBlank() &&
+                secure(UriUtil.resolveToUri(media.baseUri, segment.url)))
+        }
+        var cursor = 0L
+        var previous: HlsMediaPlaylist.Segment? = null
+        for ((index, segment) in media.segments.withIndex()) {
+            if (index % 64 == 0) check(active() && !Thread.currentThread().isInterrupted)
+            require(segment.relativeDiscontinuitySequence == 0 && segment.relativeStartTimeUs == cursor &&
+                segment.durationUs > 0)
+            cursor = Math.addExact(cursor, segment.durationUs)
+            clear(segment)
+            val map = requireNotNull(segment.initializationSegment)
+            if (map !== previous) clear(map)
+            previous = map
+        }
+        require(cursor == media.durationUs)
+        Math.addExact(media.startTimeUs, cursor)
+    }
+}
