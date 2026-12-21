@@ -7625,3 +7625,7 @@ Confirm the incoming audio track and replay clock while the old programme still 
 Verify each separate clear audio playlist against the finite programme timeline. Attach eligible tracks before creating the AVC clock. Confirm the original selected track and at least one supported alternate before publishing the attachment. Record attachment and rollback separately. Track changes are scoped to the active decoder lease, replay epoch and exact feed owner. Measure startup delay, audible audio gaps and retained codec generation independently.
 
 The optional discovery path stages only fresh verified manifests for the exact network and attempt. Report manifest loader hits separately from parsed metadata hits and ordinary media reads. Close the attempt's store on retirement.
+
+### AVC rendition handoff
+
+Keep current rendition media eligible while validating the replacement on the bounded optional worker. Camera edits take priority at a shared boundary. Report accepted, rejected, stale, late and unavailable overlap budget separately. When an AVC attempt starts, validate and pack the initial group before relinquishing the ordinary decoder, using the same prepared packets for playback. Keep MediaCodec acceptance, actual frame presentation, latency and device limits as separate evidence.

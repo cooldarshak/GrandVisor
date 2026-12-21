@@ -117,7 +117,7 @@ internal object AvcManifestBootstrap {
                         require(ArchiveAudioSelectionPlan.sameTimeline(audio.startTimeUs,
                             programme.startTimeUs, audio.durationUs, programme.durationUs))
                     }
-                    if (current()) camera to url else null
+                    if (current() && prepared.isStaged(url)) camera to url else null
                 } catch (failure: Exception) {
                     if (Thread.currentThread().isInterrupted ||
                         generateSequence<Throwable>(failure) { it.cause }.take(16).any {
@@ -234,7 +234,8 @@ internal object AvcManifestBootstrap {
             val hit = finiteReuse?.playlistHit(key, speculative = speculative, networkScope = network,
                 requireNetworkScope = true, includeRaw = prepared != null)
             try {
-                if (hit != null && active() && networkScope() == network && hit.value.baseUri == url.toString()) {
+                if (hit != null && active() && networkScope() == network && hit.value.baseUri == url.toString() &&
+                    (prepared == null || hit.raw != null || prepared.isStaged(url))) {
                     checkClearTags(hit.value)
                     validateOffer?.invoke(hit.value)
                     hit.raw?.let { prepared?.remember(url, it, hit.expiresAtMs, network) }

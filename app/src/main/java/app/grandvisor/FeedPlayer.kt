@@ -1431,7 +1431,7 @@ class FeedPlayer(
         val sources=directSources()
         avcAudioSources = { prepared ->
             val origin = MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent))
-            val manifests = prepared.factory(origin)
+            val manifests = prepared.factory(origin, verifiedOnly = true)
             val dataSources = HlsDataSourceFactory { type ->
                 if (type == C.DATA_TYPE_MANIFEST) manifests.createDataSource() else origin.createDataSource()
             }

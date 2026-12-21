@@ -72,6 +72,13 @@ internal class PreparedArchivePlaylistStore(
         }
     }
     @Synchronized fun forget(uri: Uri) { discard(uri) }
+    fun isStaged(uri: Uri): Boolean {
+        if (!app.grandvisor.PlanRProduction.reuse) return false
+        val scope = currentScope() ?: return false
+        return synchronized(this) {
+            !closed && entries[uri]?.let { it.scope == scope && nowMs() < it.expires } == true
+        }
+    }
     private fun discard(uri: Uri) {
         entries.remove(uri)?.let { used -= it.bytes.size; it.bytes.fill(0) }
     }
@@ -109,7 +116,7 @@ internal class PreparedArchivePlaylistStore(
             return Lookup(result)
         }
     }
-    fun factory(network: DataSource.Factory): DataSource.Factory = DataSource.Factory {
+    fun factory(network: DataSource.Factory, verifiedOnly: Boolean = false): DataSource.Factory = DataSource.Factory {
         object : DataSource {
             private val listeners = mutableListOf<TransferListener>()
             private var owner: DataSource? = null
@@ -127,6 +134,7 @@ internal class PreparedArchivePlaylistStore(
                         "installation=${identity.installation} child=${identity.child} role=${identity.role} " +
                         "result=${lookup.result} stage=LOADER_OPEN")
                 val bytes = lookup.bytes
+                if (verifiedOnly && bytes == null) throw java.io.IOException("Verified archive manifest unavailable")
                 cached = bytes
                 val source = if (bytes == null) network.createDataSource() else ByteArrayDataSource(bytes)
                 owner = source

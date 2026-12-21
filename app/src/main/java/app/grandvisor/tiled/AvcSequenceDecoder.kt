@@ -14,6 +14,29 @@ internal object AvcSequenceDecoder {
     data class Output(val raceUs: Long, val camera: Int, val width: Int, val height: Int)
     private data class Packet(val token: Long, val output: Output, val data: ByteBuffer)
 
+    class PrimedInput internal constructor(
+        internal val start: Long, internal val wire: ByteBuffer
+    ) : AutoCloseable {
+        private val memory = app.grandvisor.MediaMemoryAccounting.process
+        private val kind = app.grandvisor.MediaMemoryAccounting.Kind.AVC_DIRECT
+        init { memory.record(this, kind, wire.capacity().toLong()) }
+        override fun close() { memory.record(this, kind, 0L) }
+    }
+
+    /** Pack the first actual GOP before the existing video decoder is retired.
+     * The playback worker consumes this result and reuses its scratch allocation. */
+    fun prime(input: List<AvcArchiveSamples.Lane>, laneCapacity: Int, maxWidth: Int,
+              maxHeight: Int, budget: Long, active: () -> Boolean): PrimedInput {
+        val scratch = ByteBuffer.allocateDirect(AvcArchiveSamples.stagingBytes(laneCapacity))
+        val (start, wire) = AvcArchiveSamples.read(input, active, scratch)
+        val written = NativeAvcSequence.packDirect(wire, wire.remaining(), 0L, start, budget)
+        require(written in 1..wire.capacity())
+        wire.limit(written)
+        val packets = unpack(wire.duplicate(), 0L, budget)
+        require(packets.all { it.output.width in 1..maxWidth && it.output.height in 1..maxHeight })
+        return PrimedInput(start, wire)
+    }
+
     private fun unpack(input: ByteBuffer, base: Long, budget: Long): List<Packet> {
         require(input.long in 1..budget)
         val count = input.int
@@ -38,16 +61,16 @@ internal object AvcSequenceDecoder {
              budget: Long, active: () -> Boolean,
              clock: AvcProgrammeClock? = null, decoderName: String? = null, late: (Long) -> Unit = {},
              owners: AvcCodecOwners = AvcCodecOwners(), codecRate: Int? = null,
-             lanes: Int = 8, present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
+             lanes: Int = 8, primed: PrimedInput? = null, present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
         val queue = AvcFrameQueue.mapped(budget, app.grandvisor.MediaMemoryAccounting.process)
         try {
             if (clock == null) {
-                decodeRows(groups, maxWidth, maxHeight, budget, active, decoderName, null, queue, owners, codecRate, lanes, present)
+                decodeRows(groups, maxWidth, maxHeight, budget, active, decoderName, null, queue, owners, codecRate, lanes, primed, present)
                 return
             }
             val pipe = AvcPresentationPipe<ReadyRow>(active)
             pipe.run({
-                decodeRows(groups, maxWidth, maxHeight, budget, pipe::running, decoderName, pipe, queue, owners, codecRate, lanes, present)
+                decodeRows(groups, maxWidth, maxHeight, budget, pipe::running, decoderName, pipe, queue, owners, codecRate, lanes, primed, present)
             }) { row ->
                 if (clock.awaitFrame(row.time, row.period, active)) present(row.time, row.frames)
                 else late(row.time)
@@ -60,16 +83,16 @@ internal object AvcSequenceDecoder {
     private fun decodeRows(groups: Sequence<List<AvcArchiveSamples.Lane>>, maxWidth: Int, maxHeight: Int,
                            budget: Long, active: () -> Boolean, decoderName: String?,
                            pipe: AvcPresentationPipe<ReadyRow>?, queue: AvcFrameQueue, owners: AvcCodecOwners,
-                           codecRate: Int?, lanes: Int,
+                           codecRate: Int?, lanes: Int, primed: PrimedInput?,
                            present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
         var period = 0L
         var maximumRows = 1
         val largestImage = maxWidth.toLong() * maxHeight * 3 / 2
-        val scratch = ByteBuffer.allocateDirect(AvcArchiveSamples.stagingBytes(lanes))
+        val scratch = primed?.wire ?: ByteBuffer.allocateDirect(AvcArchiveSamples.stagingBytes(lanes))
         val charge = Any()
         val memory = app.grandvisor.MediaMemoryAccounting.process
         val kind = app.grandvisor.MediaMemoryAccounting.Kind.AVC_DIRECT
-        memory.record(charge, kind, scratch.capacity().toLong())
+        if (primed == null) memory.record(charge, kind, scratch.capacity().toLong())
         try {
             decodeBuffers(groups.map { AvcArchiveSamples.read(it, active, scratch) }, maxWidth, maxHeight, budget, active,
                 { stamps ->
@@ -85,11 +108,11 @@ internal object AvcSequenceDecoder {
                         else pipe.submit(ReadyRow(time, period, frames))
                     }
                     pipe?.reclaim(if (eos) 1 else maximumRows, { queue.needsSpace(largestImage) }) { queue.recycle(it.frames) }
-                }, decoderName, owners, codecRate) { stamp, image ->
+                }, decoderName, owners, codecRate, primed) { stamp, image ->
                 queue.receive(stamp) { AvcFrameQueue.copyImage(image, it) }
             }
             check(queue.empty)
-        } finally { memory.record(charge, kind, 0L) }
+        } finally { if (primed == null) memory.record(charge, kind, 0L) }
     }
 
     /** Sink consumes each image before returning. Never keep an Android codec slot
@@ -110,18 +133,25 @@ internal object AvcSequenceDecoder {
     private fun decodeBuffers(groups: Sequence<Pair<Long, ByteBuffer>>, maxWidth: Int, maxHeight: Int,
                budget: Long, active: () -> Boolean, register: (List<Output>) -> Unit,
                afterRelease: (Boolean) -> Unit, decoderName: String?, owners: AvcCodecOwners, codecRate: Int?,
+               primed: PrimedInput? = null,
                consume: (Output, Image) -> Unit) {
         check(Looper.myLooper() != Looper.getMainLooper())
         require(maxWidth in 1..1920 && maxHeight in 1..1080 && budget > 0)
         var nextToken = 0L
         var expectedStart: Long? = null
         val pending = HashMap<Long, Output>()
-        val packets = groups.flatMap { (start, wire) ->
+        val input = sequence {
+            if (primed != null) yield(primed.start to primed.wire)
+            yieldAll(groups)
+        }
+        val packets = input.flatMap { (start, wire) ->
             check(active() && (expectedStart == null || start == expectedStart))
             check(wire.position() == 0 && wire.isDirect && !wire.isReadOnly)
-            val written = NativeAvcSequence.packDirect(wire, wire.remaining(), nextToken, start, budget)
-            require(written in 1..wire.capacity())
-            wire.limit(written)
+            if (primed == null || nextToken != 0L) {
+                val written = NativeAvcSequence.packDirect(wire, wire.remaining(), nextToken, start, budget)
+                require(written in 1..wire.capacity())
+                wire.limit(written)
+            }
             val group = unpack(wire, nextToken, budget)
             require(group.all { it.output.width in 1..maxWidth && it.output.height in 1..maxHeight })
             val stamps = group.map { it.output }

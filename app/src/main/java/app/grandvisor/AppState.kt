@@ -636,9 +636,11 @@ class AppState(
     }
 
     private fun matchesOrdinaryAvcArchive(): Boolean = ordinaryAvcArchive?.let { route ->
+        val commentary = attachedAvcCommentary()
         localAvcArchiveEligible(route.contentId) && tiles.all {
             it.contentId == route.contentId && (if (it.feed.isDescriptorOnly)
-                !it.audible && ownsDeferredSource(it) else it.feed.playerOrNull != null)
+                (!it.audible || commentary?.ownsSelection(it) == true) && ownsDeferredSource(it)
+            else it.feed.playerOrNull != null)
         } && ArchiveCompositionSourcePolicy.matchesOrdinaryAvcOffer(tiles.map { it.feed.sourceStream }, route.inspected)
     } == true
 
@@ -13826,6 +13828,7 @@ class AppState(
                 } == true
                 if (!current()) return@launch
                 if (ready) {
+                    attachment.commit(tile)
                     tiles.forEach { it.audible = it === tile }
                     applyVideoBudget()
                 } else {
@@ -14776,6 +14779,11 @@ class AppState(
         tiles.firstOrNull { it.feed.sourceStream.profileLabel == label }?.let {
             val requested=settings.videoQualityForFeed(label)
             val actual=actualSourceRendition(label)
+            val avcCap = if (directAvcRoute()) avcHandoff.admittedHeight(label) else null
+            if (avcCap != null && requested.targetHeight > avcCap && actual != null &&
+                sourceQualityOffers(it).any { size -> size.second >= requested.targetHeight }) {
+                return@let "One-decoder playback uses ${actual.second}p for this feed. Your ${requested.label} preference is saved."
+            }
             if(!sourceQualityPreparing && !composedSourceAwaitingFrame && actual!=null && requested.targetHeight>actual.second &&
                 singleDecoderSceneActive && !castingActive && !castPlaybackHandedOff)
                 "One-decoder composition uses ${actual.second}p for the current feeds (requested ${requested.label}; preference unchanged)."

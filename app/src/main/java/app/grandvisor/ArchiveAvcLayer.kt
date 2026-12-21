@@ -19,6 +19,7 @@ import app.grandvisor.tiled.AvcHlsSegments
 import app.grandvisor.tiled.AvcProgrammeClock
 import app.grandvisor.tiled.AvcRenditions
 import app.grandvisor.tiled.AvcSceneSink
+import app.grandvisor.tiled.AvcSequenceDecoder
 import app.grandvisor.tiled.NativeStitchingDeviceBudget
 import app.grandvisor.tiled.PreparedArchivePlaylistStore
 import kotlinx.coroutines.*
@@ -480,6 +481,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
         }
 
         private suspend fun runPlayback() {
+            maximumGroupFrames = 0
             val player = programme.player
             val initial = requireNotNull(displayState).qualities
             val ids = cameras.map { it.channel }
@@ -578,6 +580,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         throw failure
                     }
                 }
+                var primed: AvcSequenceDecoder.PrimedInput? = null
                 try {
                     withContext(Dispatchers.IO) {
                         val worker = currentCoroutineContext()
@@ -592,7 +595,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         val timing = { id: Int, period: Long, count: Int ->
                             val advertised = manifests.getOrNull(ids.indexOf(id))?.cadenceUs ?: 0L
                             require((advertised == 0L || advertised == period) && (measured == 0L || measured == period))
-                            if (id !in ids) require(count <= maximumGroupFrames)
+                            if (maximumGroupFrames > 0) require(count <= maximumGroupFrames)
                             measured = period
                             maxGroup = maxOf(maxGroup, count)
                         }
@@ -645,10 +648,13 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 val snapshot = display.qualities
                                 val choices = display.ids.mapIndexed { index, id ->
                                     val i = ids.indexOf(id)
-                                    val introduced = addedLanes[id]
-                                    if (introduced != null) introduced.resolve(snapshot[index],
-                                        laneLimits.getValue(id), reader, active)
-                                    else lanes[i].resolve(snapshot[index], limits[i], reader, active)
+                                    val lane = addedLanes[id] ?: lanes[i]
+                                    val limit = laneLimits.getValue(id)
+                                    lane.plan(snapshot[index], limit, reader, active) {
+                                        val current = displayState
+                                        active() && expansion == null && current?.ids == display.ids &&
+                                            current.qualities == snapshot
+                                    }
                                 }
                                 check(choices.first().playlist.startTimeUs == first.startTimeUs)
                                 if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
@@ -678,7 +684,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             reserved = AvcPlaybackAdmission.reserveExpansion(cost, ids.size, maxGroup, period, duration,
                                 sizes.map { it.rate }, outputWidth, outputHeight, speed, memory, codec)
                             maximumGroupFrames = maxGroup
-                            media.boundReads(reserved.cost.input)
+                            media.boundReads(reserved.cost.input, allowQualityOverlap = reserved.canReplace)
+                            val firstInput = AvcSequenceDecoder.prime(iterator.next(), reserved.maxCameras,
+                                reserved.cost.width, reserved.cost.height, reserved.cost.pictures, active)
+                            primed = firstInput
                             val audio = withContext(Dispatchers.Main.immediate) {
                                 while (current() && active() && !player.playWhenReady) delay(50)
                                 check(current() && active() && cameras.all { it.feed.canTransferDirectAvc })
@@ -689,7 +698,9 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 check(app.avcHandoff.move(token, AvcHandoffEvidence.Phase.OVERLAP))
                                 // HWUI can skip a fully transparent warm surface.
                                 alpha = 1f / 255f
-                                app.avcHandoff.offers(token, labels, lanes.map { it.sizes().map { size -> size.width to size.height }.distinct() })
+                                app.avcHandoff.offers(token, labels, lanes.map { lane ->
+                                    lane.sizes().map { it.width to it.height }.distinct()
+                                }, lanes.zip(sizes).map { (lane, limit) -> lane.sizes().filter { it.fits(limit) }.maxOf { it.height } })
                                 cadence = period
                                 expansionBudget = reserved
                                 originalLimits = ids.zip(limits).toMap()
@@ -728,13 +739,17 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                         } == true
                                         if (!available) {
                                             check(current() && active())
-                                            check(programme.restoreAvcCommentary(this@Attempt, position, player.playWhenReady))
+                                            val resumeAt = if (programme.windowStartMs() == origin && player.duration == length)
+                                                player.currentPosition.coerceIn(position, length) else position
+                                            check(programme.restoreAvcCommentary(this@Attempt, resumeAt, player.playWhenReady))
                                             check(awaitProgramme())
                                         }
                                         report(if (available) "COMMENTARY_ATTACHED" else "COMMENTARY_ROLLED_BACK")
                                     }
                                 }
-                                check(current() && active() && player.currentPosition * 1000L < window.endUs)
+                                // Audio may resume on the next group while the loader
+                                // publishes READY. The clock drops already elapsed rows.
+                                check(current() && active() && player.currentPosition * 1000L < end)
                                 AvcProgrammeClock(player).also { clock = it }
                             }
                             media.enableLookahead()
@@ -774,7 +789,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                     }
                                     if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                                         "AVC_SWAP positionUs=$time heights=${sizes.joinToString(",") { it.second.toString() }}")
-                                }, codecRate = reserved.cost.codecRate, maxCameras = reserved.maxCameras,
+                                }, codecRate = reserved.cost.codecRate, maxCameras = reserved.maxCameras, primed = firstInput,
                                 rowProjection = { _, rowIds ->
                                     val request = expansion
                                     val oldDisplay = requireNotNull(displayState)
@@ -789,7 +804,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             }
                         }
                     }
-                } finally { watch.cancel() }
+                } finally {
+                    primed?.close()
+                    watch.cancel()
+                }
             }
         }
     }

@@ -174,6 +174,7 @@ class AvcTemporalDecoderAndroidTest {
             ByteArrayDataSource { uri -> assets.open(requireNotNull(uri.lastPathSegment)).use { it.readBytes() } }
         }
         val segments = AvcHlsSegments(readerSource, 8L * 1024 * 1024, ahead = true) { clock.valid }
+        var primed: AvcSequenceDecoder.PrimedInput? = null
         try {
             val lanes = (0..1).map { camera ->
                 fun parse(name: String) = assets.open(name).use {
@@ -197,9 +198,13 @@ class AvcTemporalDecoderAndroidTest {
             ImageReader.newInstance(320, 144, PixelFormat.RGBA_8888, 2).use { reader ->
                 val deadline = SystemClock.elapsedRealtime() + 30_000L
                 var frames = 0
-                AvcSceneSink.play(groups, listOf(0, 1), reader.surface, { scene }, clock,
-                    640, 360, 32L * 1024 * 1024, { SystemClock.elapsedRealtime() < deadline },
-                    { error("Unexpected late row at $it") }, onSizeChange = { time, sizes ->
+                val active = { SystemClock.elapsedRealtime() < deadline }
+                val budget = 32L * 1024 * 1024
+                val iterator = groups.iterator()
+                primed = AvcSequenceDecoder.prime(iterator.next(), 2, 640, 360, budget, active)
+                AvcSceneSink.play(iterator.asSequence(), listOf(0, 1), reader.surface, { scene }, clock,
+                    640, 360, budget, active,
+                    { error("Unexpected late row at $it") }, primed = primed, onSizeChange = { time, sizes ->
                         swaps.add(time to sizes.map { it.second })
                     }) { time ->
                     assertEquals(position.get() * 1000, time)
@@ -226,6 +231,7 @@ class AvcTemporalDecoderAndroidTest {
                     2_000_000L to listOf(180,360)), swaps)
             }
         } finally {
+            primed?.close()
             clock.close()
             segments.close()
         }

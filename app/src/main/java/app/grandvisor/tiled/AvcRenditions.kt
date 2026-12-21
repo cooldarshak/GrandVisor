@@ -36,7 +36,10 @@ internal class AvcRenditions(
     private class Cached(val offer: Offer, val choice: AvcHlsSegments.Choice, val expires: Long)
     private var usingCached = false
     private var cached: Cached? = null
-    private var failed: Offer? = null
+    // The installed finite playlist belongs to the running camera epoch.
+    // Re-selecting a different owner still requires an unexpired HTTP entry.
+    private var installed = initialChoice
+    private var failedUrl: String? = null
     private var retryAt = 0L
 
     fun sizes() = offers.map { it.size } + original
@@ -51,72 +54,119 @@ internal class AvcRenditions(
         return initialChoice
     }
 
-    private fun restoreInitial(): AvcHlsSegments.Choice {
-        failed = null
-        usingCached = false
-        return initialChoice
+    // Plan on the ordinary lookahead producer. Only the boundary consumer
+    // may publish a candidate or a failure. A late optional worker owns no
+    // mutable rendition state, even after the next request has been planned.
+    class Change(
+        val current: () -> Boolean,
+        val prepare: (() -> Boolean) -> AvcHlsSegments.Choice,
+        val commit: () -> Unit,
+        val reject: (Exception) -> Unit
+    )
+
+    private fun propose(request: VideoQuality, limit: Size, active: () -> Boolean, current: () -> Boolean,
+                        freshness: () -> Long, load: (Uri) -> HlsMediaPlaylist, playback: Boolean): AvcHlsSegments.Choice {
+        check(active() && !Thread.currentThread().isInterrupted)
+        val base = if (playback) installed else incumbent(limit)
+        val target = if (request == initialRequest) null else (offers.firstOrNull {
+            it.size.fits(limit) && it.size.width <= request.maxWidth && it.size.height <= request.maxHeight
+        } ?: return base)
+        val url = target?.url?.toString() ?: initial.baseUri
+        val originalRequested = url == initial.baseUri
+        if (url == base.playlist.baseUri || (url == failedUrl && now() < retryAt)) return base
+        val prior = cached?.takeIf { it.offer == target && now() < it.expires }
+        if (prior?.choice === base) return base
+        var candidate: Cached? = null
+        val change = Change(
+            current = {
+                val deadline = candidate?.expires ?: 0L
+                active() && current() && (deadline <= 0L || now() < deadline)
+            },
+            prepare = { valid ->
+                check(valid() && current() && !Thread.currentThread().isInterrupted)
+                if (originalRequested) initialChoice else {
+                    val offer = requireNotNull(target)
+                    val next = prior ?: run {
+                        val playlist = load(offer.url)
+                        require(playlist.baseUri == offer.url.toString() && playlist.startTimeUs == initial.startTimeUs &&
+                            playlist.durationUs == initial.durationUs && playlist.segments.size == initial.segments.size &&
+                            playlist.tags.none { it.startsWith("#EXT-X-SESSION-KEY:") ||
+                                it.startsWith("#EXT-X-KEY:") && it != "#EXT-X-KEY:METHOD=NONE" })
+                        AvcManifestBootstrap.validate(playlist, valid)
+                        require(playlist.segments.indices.all {
+                            playlist.segments[it].durationUs == initial.segments[it].durationUs
+                        })
+                        val choice = AvcHlsSegments.Choice(camera, playlist, offer.size.width to offer.size.height)
+                        Cached(offer, choice, freshness())
+                    }
+                    candidate = next
+                    next.choice
+                }
+            },
+            commit = {
+                failedUrl = null
+                if (playback) installed = candidate?.choice ?: initialChoice
+                usingCached = !originalRequested
+                if (!originalRequested) cached = candidate?.takeIf { it.expires > now() }
+            },
+            reject = { error ->
+                failedUrl = url
+                val io = generateSequence<Throwable>(error) { it.cause }.take(16)
+                    .filterIsInstance<java.io.IOException>().firstOrNull()
+                retryAt = if (io != null && !CaptureFailure.from(io).retryable) Long.MAX_VALUE else now() + 5_000L
+            }
+        )
+        return AvcHlsSegments.Choice(camera, base.playlist, base.size, change)
     }
 
+    fun plan(request: VideoQuality, limit: Size, reader: CmafHttpReader,
+             active: () -> Boolean, current: () -> Boolean): AvcHlsSegments.Choice {
+        var deadline = 0L
+        return propose(request, limit, active, current, { deadline }, { url ->
+            readPlaylist(url, reader, speculative = true, active = active) { deadline = it }
+        }, playback = true)
+    }
+
+    // Synchronous playlist selection for callers without a playback worker.
     fun select(request: VideoQuality, limit: Size, freshness: () -> Long = { 0L },
                active: () -> Boolean = { true }, load: (Uri) -> HlsMediaPlaylist): AvcHlsSegments.Choice {
-        check(active() && !Thread.currentThread().isInterrupted)
-        // AUTO restores the measured starting rendition for an AUTO session.
-        if (request == initialRequest) return restoreInitial()
-        val target = offers.firstOrNull {
-            it.size.fits(limit) && it.size.width <= request.maxWidth && it.size.height <= request.maxHeight
-        } ?: return incumbent(limit)
-        if (target.url.toString() == initial.baseUri) return restoreInitial()
-        val prior = cached
-        if (prior != null && prior.offer == target && now() < prior.expires) {
-            usingCached = true
-            return prior.choice
-        }
-        if (target == failed && now() < retryAt) return incumbent(limit)
-        val playlist = try {
-            load(target.url).also { candidate ->
-                require(candidate.baseUri == target.url.toString() && candidate.startTimeUs == initial.startTimeUs &&
-                    candidate.durationUs == initial.durationUs && candidate.segments.size == initial.segments.size &&
-                    candidate.tags.none { it.startsWith("#EXT-X-SESSION-KEY:") ||
-                        it.startsWith("#EXT-X-KEY:") && it != "#EXT-X-KEY:METHOD=NONE" })
-                AvcManifestBootstrap.validate(candidate, active)
-                require(candidate.segments.indices.all {
-                    candidate.segments[it].durationUs == initial.segments[it].durationUs
-                })
-            }
+        val base = propose(request, limit, active, active, freshness, load, playback = false)
+        val change = base.change ?: return base
+        val choice = try {
+            change.prepare(active)
         } catch (e: Exception) {
             if (!active() || Thread.currentThread().isInterrupted ||
                 generateSequence<Throwable>(e) { it.cause }.take(16).any {
                     it is InterruptedException || it is java.util.concurrent.CancellationException ||
                         it is java.io.InterruptedIOException && it !is java.net.SocketTimeoutException
                 }) throw e
-            failed = target
-            // Do not hammer an unavailable variant on every segment. Permanent
-            // HTTP, parsing and entitlement errors cannot be retried automatically.
-            retryAt = if (e is java.io.IOException && !CaptureFailure.from(e).retryable) Long.MAX_VALUE
-                else now() + 5_000L
+            change.reject(e)
             return incumbent(limit)
         }
         check(active() && !Thread.currentThread().isInterrupted)
-        failed = null
-        val current = AvcHlsSegments.Choice(camera, playlist, target.size.width to target.size.height)
-        cached = freshness().takeIf { it > now() }?.let { Cached(target, current, it) }
-        usingCached = cached != null
-        return current
+        if (!change.current()) return incumbent(limit)
+        change.commit()
+        return choice
+    }
+
+    private fun readPlaylist(url: Uri, reader: CmafHttpReader, speculative: Boolean,
+                             active: () -> Boolean, expires: (Long) -> Unit): HlsMediaPlaylist {
+        val body = reader.read(DataSpec(url), F1HlsFeedCapture.MAX_MANIFEST_BYTES,
+            verifyEnd = true, trackClearMemory = true, cacheMetadata = true, speculative = speculative)
+        try {
+            check(active() && body.uri == url)
+            expires(body.metadataExpiresAtMs)
+            return HlsPlaylistParser(master, null).parse(body.uri, body.bytes.inputStream()) as HlsMediaPlaylist
+        } finally {
+            body.bytes.fill(0)
+            body.closeCharge()
+        }
     }
 
     fun resolve(request: VideoQuality, limit: Size, reader: CmafHttpReader, active: () -> Boolean): AvcHlsSegments.Choice {
         var deadline = 0L
         return select(request, limit, { deadline }, active) { url ->
-            val body = reader.read(DataSpec(url), F1HlsFeedCapture.MAX_MANIFEST_BYTES,
-                verifyEnd = true, trackClearMemory = true, cacheMetadata = true)
-            try {
-                check(active() && body.uri == url)
-                deadline = body.metadataExpiresAtMs
-                HlsPlaylistParser(master, null).parse(body.uri, body.bytes.inputStream()) as HlsMediaPlaylist
-            } finally {
-                body.bytes.fill(0)
-                body.closeCharge()
-            }
+            readPlaylist(url, reader, speculative = false, active = active) { deadline = it }
         }
     }
 

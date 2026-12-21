@@ -55,6 +55,7 @@ internal object AvcSceneSink {
              codecRate: Int? = null,
              maxCameras: Int = cameras.size,
              rowProjection: ((Long, List<Int>) -> Pair<List<Int>, VideoScene>?)? = null,
+             primed: AvcSequenceDecoder.PrimedInput? = null,
              submitted: (Long) -> Unit) {
         require(cameras.size in 2..8 && cameras.distinct().size == cameras.size)
         require(maxCameras in cameras.size..8)
@@ -100,7 +101,7 @@ internal object AvcSceneSink {
                             var submittedSizes = emptyList<Pair<Int, Int>>()
                             var rowIds = ids
                             AvcSequenceDecoder.play(checked, maxWidth, maxHeight, budget, active, clock,
-                                decoderName, late, owners, codecRate, maxCameras) present@{ time, row ->
+                                decoderName, late, owners, codecRate, maxCameras, primed) present@{ time, row ->
                                 check(surface.isValid && active())
                                 val view = if (rowProjection != null) {
                                     // Queued rows can straddle a lane change. Never substitute the

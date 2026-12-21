@@ -23,13 +23,17 @@ internal class AvcHandoffEvidence {
     }
 
     private var offered by mutableStateOf<Map<String, List<Pair<Int,Int>>>>(emptyMap())
+    private var admitted by mutableStateOf<Map<String, Int>>(emptyMap())
 
-    fun offers(owner: Any, labels: List<String>, sizes: List<List<Pair<Int,Int>>>) {
-        if (owner === token && phase == Phase.OVERLAP && labels.size == sizes.size)
+    fun offers(owner: Any, labels: List<String>, sizes: List<List<Pair<Int,Int>>>, heightLimits: List<Int>) {
+        if (owner === token && phase == Phase.OVERLAP && labels.size == sizes.size && sizes.size == heightLimits.size) {
             offered = labels.zip(sizes).toMap()
+            admitted = labels.zip(heightLimits).toMap()
+        }
     }
 
     fun available(label: String) = offered[label]
+    fun admittedHeight(label: String): Int? = admitted[label].takeIf { phase == Phase.SINGLE_ACTIVE }
 
     fun rendition(label: String): Pair<Int,Int>? =
         if (phase == Phase.HANDOFF || phase == Phase.SINGLE_ACTIVE) submitted[label] else null
@@ -65,6 +69,13 @@ internal class AvcHandoffEvidence {
 
     class Commentary(private val owner: Any, private val cameras: Map<Int, FeedPlayer>, private val primary: Int) {
         val feed: FeedPlayer get() = cameras.getValue(primary)
+        private var selectedFeed: FeedPlayer = feed
+
+        fun ownsSelection(tile: Tile) = selectedFeed === tile.feed
+
+        fun commit(tile: Tile) {
+            selectedFeed = tile.feed
+        }
 
         fun select(tile: Tile): Boolean {
             val camera = tile.channel.channelId ?: return false
@@ -122,6 +133,7 @@ internal class AvcHandoffEvidence {
         offered = (offered + sizes).filterKeys { label ->
             next.any { it.feed.sourceStream.profileLabel == label }
         }
+        admitted = (admitted + sizes.mapValues { (_, values) -> values.maxOf { it.second } }).filterKeys { it in offered }
         revealDeadline = 0L
         canReveal = { false }
         projected = false
@@ -254,6 +266,7 @@ internal class AvcHandoffEvidence {
             commentary = null
             presentation = null
             offered = emptyMap()
+            admitted = emptyMap()
             submitted = emptyMap()
             token = null
             phase = null
