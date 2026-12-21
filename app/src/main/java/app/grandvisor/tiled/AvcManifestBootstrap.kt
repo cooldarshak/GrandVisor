@@ -47,31 +47,7 @@ internal object AvcManifestBootstrap {
             selected.distinctBy { it.url }.size == selected.size && selected.all { secure(Uri.parse(it.url)) })
         val lanes = mapArchiveFeedsBounded(selected, concurrency = 4) { source ->
             runInterruptible {
-                val master = read(reader, Uri.parse(source.url), null, active, timing,
-                    A4SwitchTiming.Role.MASTER, source.camera, finiteReuse, networkScope) as? HlsMultivariantPlaylist
-                    ?: error("Expected an AVC master playlist")
-                require(master.sessionKeyDrmInitData.isEmpty())
-                val offers = master.variants.filter { eligible(it.format, source.quality) && secure(it.url) }
-                val order = compareBy<HlsMultivariantPlaylist.Variant> { it.format.height }
-                    .thenBy { it.format.width }.thenBy { bitrate(it.format) }
-                // AUTO follows the rendered tile, so a small onboard doesn't
-                // reserve a full-screen GOP. Explicit caps retain the best match.
-                val variant = (if (source.quality == VideoQuality.AUTO &&
-                    source.viewportWidth > 0 && source.viewportHeight > 0)
-                    offers.filter { it.format.width >= source.viewportWidth ||
-                        it.format.height >= source.viewportHeight }.minWithOrNull(order) else null)
-                    ?: offers.maxWithOrNull(order) ?: error("No compatible AVC rendition")
-                val media = read(reader, variant.url, master, active, timing,
-                    A4SwitchTiming.Role.VIDEO_PLAYLIST, source.camera, finiteReuse, networkScope) as? HlsMediaPlaylist
-                    ?: error("Expected a video playlist")
-                validate(media, active)
-                val format = variant.format
-                val step = when (format.frameRate) {
-                    50f -> 20_000L
-                    25f -> 40_000L
-                    else -> 0L
-                }
-                Lane(master, media, AvcRenditions.Size(format.width, format.height, bitrate(format)), step)
+                loadLane(source, reader, timing, finiteReuse, networkScope, speculative = false, active = active)
             }
         }
         check(active())
@@ -86,6 +62,63 @@ internal object AvcManifestBootstrap {
         }
         check(active())
         lanes
+    }
+
+    suspend fun warm(
+        source: Source,
+        reader: CmafHttpReader,
+        finiteReuse: FiniteArchiveMetadataReuse.Scope,
+        networkScope: () -> Any?,
+        active: () -> Boolean
+    ) = runInterruptible(Dispatchers.IO) {
+        require(secure(Uri.parse(source.url)))
+        // AUTO depends on the final layout, which may change on Apply.
+        if (source.quality == VideoQuality.AUTO)
+            readMaster(source, reader, null, finiteReuse, networkScope, speculative = true, active = active)
+        else
+            loadLane(source, reader, null, finiteReuse, networkScope, speculative = true, active = active)
+        Unit
+    }
+
+    private fun readMaster(
+        source: Source, reader: CmafHttpReader, timing: A4SwitchTiming?,
+        finiteReuse: FiniteArchiveMetadataReuse.Scope?, networkScope: () -> Any?,
+        speculative: Boolean, active: () -> Boolean
+    ): HlsMultivariantPlaylist {
+        val master = read(reader, Uri.parse(source.url), null, active, timing,
+            A4SwitchTiming.Role.MASTER, source.camera, finiteReuse, networkScope, speculative)
+            as? HlsMultivariantPlaylist ?: error("Expected an AVC master playlist")
+        require(master.sessionKeyDrmInitData.isEmpty())
+        return master
+    }
+
+    private fun loadLane(
+        source: Source, reader: CmafHttpReader, timing: A4SwitchTiming?,
+        finiteReuse: FiniteArchiveMetadataReuse.Scope?, networkScope: () -> Any?,
+        speculative: Boolean, active: () -> Boolean
+    ): Lane {
+        val master = readMaster(source, reader, timing, finiteReuse, networkScope, speculative, active)
+        val offers = master.variants.filter { eligible(it.format, source.quality) && secure(it.url) }
+        val order = compareBy<HlsMultivariantPlaylist.Variant> { it.format.height }
+            .thenBy { it.format.width }.thenBy { bitrate(it.format) }
+        // AUTO follows the rendered tile, so a small onboard doesn't
+        // reserve a full-screen GOP. Explicit caps retain the best match.
+        val variant = (if (source.quality == VideoQuality.AUTO &&
+            source.viewportWidth > 0 && source.viewportHeight > 0)
+            offers.filter { it.format.width >= source.viewportWidth ||
+                it.format.height >= source.viewportHeight }.minWithOrNull(order) else null)
+            ?: offers.maxWithOrNull(order) ?: error("No compatible AVC rendition")
+        val media = read(reader, variant.url, master, active, timing,
+            A4SwitchTiming.Role.VIDEO_PLAYLIST, source.camera, finiteReuse, networkScope, speculative) as? HlsMediaPlaylist
+            ?: error("Expected a video playlist")
+        validate(media, active)
+        val format = variant.format
+        val step = when (format.frameRate) {
+            50f -> 20_000L
+            25f -> 40_000L
+            else -> 0L
+        }
+        return Lane(master, media, AvcRenditions.Size(format.width, format.height, bitrate(format)), step)
     }
 
     fun secure(uri: Uri) = uri.scheme == "https" && !uri.host.isNullOrBlank() &&
@@ -107,13 +140,13 @@ internal object AvcManifestBootstrap {
     private fun read(
         reader: CmafHttpReader, url: Uri, master: HlsMultivariantPlaylist?, active: () -> Boolean,
         timing: A4SwitchTiming?, role: A4SwitchTiming.Role, camera: Int,
-        finiteReuse: FiniteArchiveMetadataReuse.Scope?, networkScope: () -> Any?
+        finiteReuse: FiniteArchiveMetadataReuse.Scope?, networkScope: () -> Any?, speculative: Boolean
     ): HlsPlaylist {
         check(active() && !Thread.currentThread().isInterrupted)
         val network = networkScope()
         val key = FiniteArchiveMetadataReuse.PlaylistKey(url.toString(), master)
         if (network != null) {
-            val hit = finiteReuse?.playlistHit(key, networkScope = network, requireNetworkScope = true,
+            val hit = finiteReuse?.playlistHit(key, speculative = speculative, networkScope = network, requireNetworkScope = true,
                 includeRaw = false)
             if (hit != null && active() && networkScope() == network && hit.value.baseUri == url.toString()) {
                 checkClearTags(hit.value)
@@ -123,7 +156,7 @@ internal object AvcManifestBootstrap {
         }
 
         val response = reader.read(DataSpec(url), F1HlsFeedCapture.MAX_MANIFEST_BYTES,
-            verifyEnd = true, trackClearMemory = true, cacheMetadata = true,
+            verifyEnd = true, speculative = speculative, trackClearMemory = true, cacheMetadata = true,
             switchRead = timing?.Read(role, lane = camera))
         try {
             check(active())
@@ -137,7 +170,7 @@ internal object AvcManifestBootstrap {
             if (resolved == url && network != null && networkScope() == network && active() &&
                 (result is HlsMultivariantPlaylist || result is HlsMediaPlaylist && result.hasEndTag)) {
                 finiteReuse?.rememberPlaylistUntil(key, result, response.metadataExpiresAtMs,
-                    warmup = false, raw = null, rawScope = network)
+                    warmup = speculative, raw = null, rawScope = network)
             }
             return result
         } finally {

@@ -120,6 +120,23 @@ class AvcManifestBootstrapTest {
         assertEquals(12, reads.size)
     }
 
+    @Test fun pickerWarmsExplicitRenditionButLeavesAutoForTheFinalViewport() {
+        val scope = FiniteArchiveMetadataReuse().scope("agent", "account", "subscription")
+        val network = Any()
+        val reader = reader(cacheControl = "max-age=30")
+        val manual = sources.first()
+        val auto = sources[1].copy(quality = VideoQuality.AUTO, viewportWidth = 400, viewportHeight = 225)
+        val request = { network }
+        runBlocking {
+            AvcManifestBootstrap.warm(manual, reader, scope, request) { true }
+            AvcManifestBootstrap.warm(auto, reader, scope, request) { true }
+            assertEquals(listOf("/8/master", "/8/large", "/7/master"), reads.map { it.path })
+            AvcManifestBootstrap.load(listOf(manual, auto), reader,
+                finiteReuse = scope, networkScope = request) { true }
+        }
+        assertEquals(listOf("/8/master", "/8/large", "/7/master", "/7/small"), reads.map { it.path })
+    }
+
     @Test fun noStorePlaylistsAreReadAgain() {
         val scope = FiniteArchiveMetadataReuse().scope("agent", "account", "subscription")
         val network = Any()

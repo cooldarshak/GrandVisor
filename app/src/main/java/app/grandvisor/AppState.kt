@@ -5214,6 +5214,61 @@ class AppState(
         }
     }
 
+    private fun warmAvcPickerOffer(sheet: FeedPicker, candidate: Channel, allowDiagnosticWarm: Boolean) {
+        if (picker !== sheet || isPlaying(sheet.contentId, candidate) || !PlanRProduction.prefetch ||
+            (controlledPlaybackExperiment && !allowDiagnosticWarm) ||
+            !playing || planRPreparationActive || benchmarkSeekPending || pickerWarmupAttempts >= 8 ||
+            (pickerWarmupCandidate == candidate && pickerWarmupJob?.isActive == true)) return
+        val owner = benchmarkPlaybackOwner ?: return
+        if (owner.recoveringProgramme || owner.buffering || owner.player.totalBufferedDuration < 6_000L) return
+        if (MediaOriginRecovery.programmeReads.get() > 0 || archiveWorkThermalStatus > 2) return
+        val offer = sessions[sheet.contentId] ?: return
+        val stream = runCatching { offer.channelStream(candidate, sheet.contentId) }.getOrNull() ?: return
+        val camera = candidate.channelId ?: return
+        if (stream.licenseUrl != null || stream.profileGroup != owner.sourceStream.profileGroup ||
+            ManifestProtocol.fromUrl(stream.url) != ManifestProtocol.HLS) return
+        val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return
+        val authorized = avcAuthorization(sheet.contentId)
+        if (!authorized()) return
+        val cache = avcMetadataScope()
+        val reader = avcArchiveReader()
+        val requested = app.grandvisor.tiled.AvcManifestBootstrap.Source(camera, stream.url,
+            settings.videoQualityForFeed(stream.profileLabel))
+        cancelPickerWarmup()
+        val epoch = pickerWarmupEpoch.get()
+        pickerWarmupCandidate = candidate
+        pickerWarmupAttempts++
+        pickerWarmupJob = scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            pickerWarmupLane.withLock {
+                val snapshot = PlanSProgressiveNetwork.observe(context)
+                if (!snapshot.validated || pickerWarmupEpoch.get() != epoch) return@withLock
+                val memory = app.grandvisor.tiled.NativeStitchingDeviceBudget.sample(context) ?: return@withLock
+                if (memory.lowRam || memory.lowMemory ||
+                    app.grandvisor.tiled.NativeStitchingDeviceBudget.observePressure(memory))
+                    return@withLock
+                val reservation = app.grandvisor.tiled.SpeculativeMemoryAdmission.process.tryReserve(
+                    4L * app.grandvisor.tiled.F1HlsFeedCapture.MAX_MANIFEST_BYTES,
+                    app.grandvisor.tiled.SpeculativeMemoryAdmission.limit(memory)) ?: return@withLock
+                reservation.use {
+                    fun current() = pickerWarmupEpoch.get() == epoch && DefaultNetworkEpoch.snapshot() == network &&
+                        !owner.recoveringProgramme && MediaOriginRecovery.programmeReads.get() == 0 &&
+                        archiveWorkThermalStatus <= 2
+                    try {
+                        kotlinx.coroutines.withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
+                            app.grandvisor.tiled.AvcManifestBootstrap.warm(requested, reader, cache,
+                                networkScope = { network.takeIf { current() } }, active = ::current)
+                        }
+                    } catch (cancel: kotlinx.coroutines.CancellationException) {
+                        throw cancel
+                    } catch (error: Exception) {
+                        if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
+                            "AVC_PICKER_WARM_DECLINED type=${error.javaClass.simpleName}")
+                    }
+                }
+            }
+        }
+    }
+
     /** Reuse the current offer only. A press may start the same bounded
      * request the click would have made, never a PLAY call or decoder. */
     private fun warmPickedMetadata(sheet: FeedPicker, allowDiagnosticWarm:Boolean=false, pending: Channel?=null) {
@@ -5224,6 +5279,10 @@ class AppState(
         }
         if (PlanRProduction.current?.profile == PlanRProductionProfile.DIRECT_SOURCE_PRELOAD) {
             warmDirectPickedSource(sheet,candidate)
+            return
+        }
+        if (matchesOrdinaryAvcArchive() && candidate != null && !sheet.live) {
+            warmAvcPickerOffer(sheet, candidate, allowDiagnosticWarm)
             return
         }
         val existing = pickerMetadataWarm

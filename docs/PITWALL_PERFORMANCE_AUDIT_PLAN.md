@@ -7603,3 +7603,7 @@ Check exact network identity on AVC init lookups even when the legacy metadata c
 ### AVC expansion fixture
 
 Exercise a change in lane count at a synchronized IDR. Require exact camera pixels throughout and successful retirement of the same decoder generation. A passing decoded-image fixture would still leave production handoff and presentation timing to qualify.
+
+### AVC picker metadata
+
+Use the existing picker cancellation, speculative memory and foreground admission controls for AVC metadata. Apply validates the final viewport and replay timeline. A warm manifest alone does not qualify a prepared addition.

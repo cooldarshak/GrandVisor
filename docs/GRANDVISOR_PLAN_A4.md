@@ -1172,3 +1172,7 @@ AVC bootstrap now uses the shared metadata cache for fresh master playlists, ren
 ### Same-decoder expansion qualification
 
 The device test now exercises a two-camera GOP followed by an eight-camera GOP on one decoder, with independent pixel hashes and an unchanged codec generation. It uses existing low-resolution fixtures. This establishes a check for the decoder path and leaves production camera admission, full-resolution continuity and throughput open. Android's adaptive playback feature alone cannot qualify mixed-resolution image output because the AVC decoder uses buffer output.
+
+### AVC picker preparation
+
+The existing picker preparation budget now warms the selected clear AVC source while the programme continues playing. Manual quality warms the exact offered rendition. Auto warms the master and chooses a rendition once the final viewport is known. Apply reuses only fresh entries under the same account and network. This prepares metadata only. Media and synchronized decoder readiness still require separate evidence.
