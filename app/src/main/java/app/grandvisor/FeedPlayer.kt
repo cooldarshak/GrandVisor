@@ -943,7 +943,7 @@ class FeedPlayer(
         }
     }
 
-    internal fun returnAvcVideo(owner: Any, positionMs: Long, play: Boolean) {
+    internal fun returnAvcVideo(owner: Any, positionMs: Long, play: Boolean, enableProgrammeVideo: Boolean = true) {
         val lease = avcLease ?: return
         if (lease.owner !== owner) return
         avcLease = null
@@ -951,7 +951,7 @@ class FeedPlayer(
         val restart = parkedForArchive
         parkedForArchive = false
         val paused = lease.role == AvcRole.PAUSED_SECONDARY
-        setProtectedCompositionVideoRole(!paused, viewW, viewH)
+        setProtectedCompositionVideoRole(!paused && (lease.role != AvcRole.PROGRAMME || enableProgrammeVideo), viewW, viewH)
         if (restart && player.mediaItemCount > 0 && player.playbackState == Player.STATE_IDLE) {
             player.seekTo(positionMs.coerceAtLeast(0))
             player.playWhenReady = !paused && play && !remotePlaybackSuspended

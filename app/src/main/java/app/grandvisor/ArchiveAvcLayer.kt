@@ -457,9 +457,11 @@ private class AvcOutputView(context: Context, private val app: AppState,
             leased = false
             installed = false
             val position = programme.playerOrNull?.takeUnless { it.isReleased }?.currentPosition ?: app.positionMs
+            val selectedProgramme = app.tiles.firstOrNull { it.audible }?.feed
             (cameras.map { it.feed } + addedLeases.keys).distinct().forEach { feed ->
                 try {
-                    feed.returnAvcVideo(this, position, app.playing)
+                    feed.returnAvcVideo(this, position, app.playing,
+                        enableProgrammeVideo = selectedProgramme == null || selectedProgramme === feed)
                 } catch (e: Exception) {
                     report("RESTORE_FAILED", e.javaClass.simpleName)
                 }

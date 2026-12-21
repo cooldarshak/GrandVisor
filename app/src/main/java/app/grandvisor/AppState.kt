@@ -77,6 +77,7 @@ class AppState(
     private var api = F1TvApi(userAgent, chromeMajor)
     private val playbackWork = PlaybackWorkCoordinator()
     private var archiveAudioSelectionJob: Job? = null
+    private var pendingAvcCommentary: Pair<Tile, FeedPlayer>? = null
     private var pendingArchiveAudioIntent:PendingArchiveAudioIntent?=null
     private val timingWork = TimingWorkCoordinator()
     var singleDecoderDiagnostic by mutableStateOf<String?>(null)
@@ -13681,9 +13682,10 @@ class AppState(
         // cancel the current commentary preparation.
         val stillOwned=tile in tiles
         val owner=singleDecoderScenePlayer
-        val exactPending=stillOwned&&owner!=null&&archiveAudioSelectionJob?.isActive==true&&(!byUser||!mutedAll)&&
-            pendingArchiveAudioIntent?.matches(owner,owner.archiveSceneSession,tile,tile.feed.sourceStream.profileLabel,byUser,
-                bakedCastSession,castRelay,nativeComposedCast)==true
+        val exactPending = stillOwned && archiveAudioSelectionJob?.isActive == true && (!byUser || !mutedAll) &&
+            (pendingAvcCommentary == (tile to tile.feed) || owner != null &&
+                pendingArchiveAudioIntent?.matches(owner, owner.archiveSceneSession, tile, tile.feed.sourceStream.profileLabel,
+                    byUser, bakedCastSession, castRelay, nativeComposedCast) == true)
         controls.dispatch(2,flags=(if(stillOwned)1 else 0) or (if(exactPending)2 else 0),
             fallback={ PlaybackControlEffectPolicy.audio(stillOwned,exactPending) }) {
             applyAudioChoice(tile,byUser)
@@ -13694,6 +13696,7 @@ class AppState(
         archiveAudioSelectionJob?.cancel()
         archiveAudioSelectionJob = null
         pendingArchiveAudioIntent=null
+        pendingAvcCommentary = null
         if (byUser) mutedAll = false
         nativeComposedCast?.let { session ->
             tiles.forEach { it.audible = it === tile }
@@ -13778,8 +13781,8 @@ class AppState(
         }
         if (byUser) mutedAll = false
         if (directAvcRoute() && !tile.audible) {
-            val position = avcProgramme().feed.player.currentPosition
-            tile.feed.playerOrNull?.seekTo(position)
+            prepareAvcCommentary(tile)
+            return
         }
         tiles.forEach {
             it.audible = it === tile
@@ -13787,6 +13790,91 @@ class AppState(
         }
         if (directAvcRoute()) applyVideoBudget()
         applyCaptionPreference()
+    }
+
+    private fun prepareAvcCommentary(tile: Tile) {
+        val programme = avcProgramme()
+        val host = programme.feed
+        val source = tile.feed
+        val stream = source.sourceStream
+        val epoch = avcPlaybackEpoch
+        val selected = tiles.map { it.id to it.feed }
+        val authorized = avcAuthorization(tile.contentId)
+        val origin = host.windowStartMs()
+        val duration = host.player.duration
+        if (origin == null || duration <= 0L || stream.licenseUrl != null ||
+            (source.isDescriptorOnly && !ownsDeferredSource(tile)) || !authorized()) {
+            message = "This commentary could not be matched to the replay."
+            return
+        }
+
+        host.player.volume = if (mutedAll) 0f else 1f
+        val notice = "Preparing selected commentary…"
+        message = notice
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            var prepared: FeedPlayer? = null
+            val operation = coroutineContext[Job]
+            fun current() = archiveAudioSelectionJob === operation && authorized() && epoch == avcPlaybackEpoch &&
+                directAvcRoute() && avcProgramme() === programme && programme.feed === host && tile.feed === source &&
+                source.sourceStream == stream && tiles.map { it.id to it.feed } == selected &&
+                (!source.isDescriptorOnly || ownsDeferredSource(tile))
+            try {
+                ensureActive()
+                if (!current()) return@launch
+                val candidate = newFeed(stream, host.player.currentPosition, startWithVideo = false,
+                    deferClearOrdinaryPrepare = true, concreteOwner = true)
+                prepared = candidate
+                candidate.setAudible(false)
+                candidate.stopProtectedComposedPlayback(host.player.currentPosition, playWhenReady = false, enableVideo = false)
+                candidate.setProtectedCompositionVideoRole(false, 1, 1)
+
+                val supported = kotlinx.coroutines.withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
+                    while (current() && candidate.player.playerError == null &&
+                        candidate.player.currentTracks.groups.none { group ->
+                            group.type == C.TRACK_TYPE_AUDIO && (0 until group.length).any(group::isTrackSupported)
+                        }) kotlinx.coroutines.delay(40)
+                    current() && candidate.player.playerError == null
+                } == true
+                if (!current()) return@launch
+                if (!supported || candidate.player.isCurrentMediaItemLive ||
+                    candidate.windowStartMs() != origin || candidate.player.duration != duration) {
+                    message = "Selected commentary was unavailable. The current audio is still playing."
+                    return@launch
+                }
+
+                // Only the old owner runs during preparation. The selected
+                // owner starts from the latest verified replay position.
+                candidate.seekFromControls(host.player.currentPosition.coerceAtLeast(0L))
+                host.player.playWhenReady = false
+                host.setAudible(false)
+                tile.feed = candidate
+                for (entry in tiles) entry.audible = entry === tile
+                avcPlaybackEpoch++
+                applyVideoBudget()
+                source.release()
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                if (current()) message = "Selected commentary could not be prepared."
+                if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                    "AVC_COMMENTARY_DECLINED type=${error.javaClass.simpleName}")
+            } finally {
+                prepared?.takeUnless { tile.feed === it }?.let { candidate ->
+                    retirePlaybackOwners(listOf(candidate), { it.release() }) { error ->
+                        android.util.Log.w("GrandVisorSingleDecoder",
+                            "AVC_COMMENTARY_RELEASE_FAILED type=${error.javaClass.simpleName}")
+                    }
+                }
+                if (archiveAudioSelectionJob === operation) {
+                    archiveAudioSelectionJob = null
+                    pendingAvcCommentary = null
+                    if (message == notice) message = null
+                }
+            }
+        }
+        pendingAvcCommentary = tile to source
+        archiveAudioSelectionJob = job
+        job.start()
     }
 
     /** Only a requested alternate waits for its own validation; a superseded

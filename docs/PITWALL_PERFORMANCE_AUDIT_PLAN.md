@@ -7615,3 +7615,7 @@ Reserve codec rate, mapped image storage and overlapping reads when admitting th
 ### AVC replacement boundary
 
 Preserve the verified programme and match each incoming camera to one available decoder slot. Count retired media until its owner releases. A replacement at full camera count needs read headroom even when decoder rate and image limits stay the same.
+
+### AVC commentary fallback
+
+Confirm the incoming audio track and replay clock while the old programme still plays. Treat successful audio handoff and future in-place track changes as distinct routes in the evidence. Do not reenable the former programme's video during AVC retirement.

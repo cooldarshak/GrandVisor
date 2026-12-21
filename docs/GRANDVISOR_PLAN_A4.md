@@ -1186,3 +1186,7 @@ This route covers additions that retain the same programme and fit the decoder, 
 ### Replacement within the running AVC decoder
 
 A secondary camera can take a retired camera's reserved resolution and bitrate envelope when the programme owner remains unchanged. The worker prepares only incoming camera media. It checks the requested group in final lane order and passes only that set to the running decoder. Removed inputs release at the segment fence. This also allows a replacement in an eight-camera layout if memory can cover the overlapping read.
+
+### AVC commentary selection guard
+
+Prepare the requested commentary's ordinary source with both video and playback disabled. Require a supported audio track and the same finite replay timeline before changing the selected audio owner. Leave the current programme active on failed or superseded preparation. This still uses a programme handoff after validation. Switching preattached commentary tracks on the same Media3 owner remains open.
