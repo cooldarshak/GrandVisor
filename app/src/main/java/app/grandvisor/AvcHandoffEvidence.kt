@@ -113,8 +113,18 @@ internal class AvcHandoffEvidence {
 
         fun ownsSelection(tile: Tile) = selectedFeed === tile.feed
 
-        fun commit(tile: Tile) {
+        fun commit(tile: Tile): Boolean {
+            val camera = tile.channel.channelId ?: return false
+            if (cameras[camera] !== tile.feed ||
+                !feed.commitAttachedAvcCommentary(owner, camera.takeUnless { it == primary })) return false
             selectedFeed = tile.feed
+            return true
+        }
+
+        fun rollback(tile: Tile): Boolean {
+            val camera = tile.channel.channelId ?: return false
+            return ownsSelection(tile) && cameras[camera] === tile.feed &&
+                feed.rollbackAttachedAvcCommentary(owner, camera.takeUnless { it == primary })
         }
 
         fun canSelect(tile: Tile): Boolean {

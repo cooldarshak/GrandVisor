@@ -109,6 +109,7 @@ jobs:
               "laterCutRequiresFreshClockAndRoomForTheNextProgrammeFetch",
               "smallerOptionalLookupCannotEvictProgrammeOrRewindBeforeDemandShrinks",
               "toggleDuringDispatchAndReturnNeverExposesUnrelatedCues",
+              "timedOutAlternateAfterCaptionToggleRestoresExactlyTheLastConfirmedCamera",
               "globalChoiceAppliesOneBatchOnlyToInheritingFeeds",
               "retiredFrameCannotPublishEvenWhenThePlatformSwapSucceeded",
               "rendererAbortInterruptsReadWaitBeforeRetiringDecoder",

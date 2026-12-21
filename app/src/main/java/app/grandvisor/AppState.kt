@@ -14120,7 +14120,7 @@ class AppState(
                 if (selectAttachedAvcCommentary(attachment, tile)) return
                 // A superseded override may have been dispatched before its
                 // selection was observed. Keep the committed commentary.
-                if (tiles.firstOrNull { it.audible }?.let(attachment::select) != true) attachment.selectOriginal()
+                if (tiles.firstOrNull { it.audible }?.let(attachment::rollback) != true) attachment.selectOriginal()
             }
             if (!tile.audible) {
                 prepareAvcCommentary(tile)
@@ -14147,7 +14147,7 @@ class AppState(
         val prior = tiles.firstOrNull { it.audible }
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val operation = coroutineContext[Job]
-            var committed = false
+            var settled = false
             fun current() = archiveAudioSelectionJob === operation && authorized() && directAvcRoute() &&
                 attachedAvcCommentary() === attachment && tile in tiles && tile.feed === target && requestCurrent()
             try {
@@ -14159,37 +14159,39 @@ class AppState(
                 if (!current()) {
                     if (onComplete != null && archiveAudioSelectionJob === operation && authorized() && requestCurrent()) {
                         if (attachedAvcCommentary() === attachment &&
-                            prior?.takeIf { it in tiles }?.let(attachment::select) != true) attachment.selectOriginal()
+                            prior?.takeIf { it in tiles }?.let(attachment::rollback) != true) attachment.selectOriginal()
                         archiveAudioSelectionJob = null
                         pendingAvcCommentary = null
                         onComplete(false)
                     }
                     return@launch
                 }
-                if (ready) {
-                    attachment.commit(tile)
+                val committed = ready && attachment.commit(tile)
+                if (committed) {
                     tiles.forEach { it.audible = it === tile }
                     applyVideoBudget()
-                    committed = true
                 } else {
-                    if (prior?.takeIf { it in tiles }?.let(attachment::select) != true) attachment.selectOriginal()
+                    if (prior?.takeIf { it in tiles }?.let(attachment::rollback) != true) attachment.selectOriginal()
                     if (onComplete == null) message = "Selected commentary was unavailable."
                 }
+                settled = true
                 if (onComplete != null) {
                     archiveAudioSelectionJob = null
                     pendingAvcCommentary = null
-                    onComplete(ready)
+                    onComplete(committed)
                 }
             } finally {
                 if (archiveAudioSelectionJob === operation) {
                     if (authorized() && attachedAvcCommentary() === attachment && !current()) {
-                        if (prior?.takeIf { it in tiles }?.let(attachment::select) != true) attachment.selectOriginal()
+                        if (prior?.takeIf { it in tiles }?.let(attachment::rollback) != true) attachment.selectOriginal()
                     }
                     archiveAudioSelectionJob = null
                     pendingAvcCommentary = null
                 }
                 onSettled()
-                if (committed && onComplete == null) prepareAvcCaptionsForSelectedCommentary()
+                // A CC toggle during the pending request was deferred. It
+                // applies to the confirmed camera even after a rollback.
+                if (settled && onComplete == null) prepareAvcCaptionsForSelectedCommentary()
             }
         }
         pendingAvcCommentary = tile to target

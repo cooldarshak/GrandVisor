@@ -129,6 +129,24 @@ internal fun queryVideoDecoderBudget(target: TvDecoderPool): Int {
  * programme's cues or language choices are made visible. */
 @OptIn(UnstableApi::class)
 internal object AvcCommentaryText {
+    // A dispatched override is not a commit. Keep the last confirmed
+    // camera and child together, even if two cameras share one URI.
+    class Committed(primary: TrackSelectionOverride) {
+        private var camera: Int? = null
+        private var track = primary
+
+        fun commit(id: Int?, target: TrackSelectionOverride, requested: TrackSelectionOverride?,
+                   tracks: androidx.media3.common.Tracks): Boolean {
+            if (target != requested || !selected(target, tracks)) return false
+            camera = id
+            track = target
+            return true
+        }
+
+        fun matches(id: Int?, target: TrackSelectionOverride) = camera == id && track == target
+        fun rollback(id: Int?) = track.takeIf { id == camera }
+    }
+
     fun selected(target: TrackSelectionOverride, tracks: androidx.media3.common.Tracks): Boolean {
         val group = tracks.groups.singleOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
             ?: return false
@@ -921,8 +939,7 @@ class FeedPlayer(
         val primary: TrackSelectionOverride,
         val priorOverrides: List<TrackSelectionOverride>,
     ) {
-        // Multiple cameras can share the same audio URI and child.
-        var alternateCamera: Int? = null
+        val committed = AvcCommentaryText.Committed(primary)
     }
     private lateinit var avcAudioSources: (PreparedArchivePlaylistStore) -> HlsMediaSource.Factory
     private var avcLease: AvcLease? = null
@@ -1075,10 +1092,10 @@ class FeedPlayer(
         val target = attachedAvcTrack(owner, camera) ?: return null
         val attached = avcProgrammeLease(owner)?.commentary ?: return null
         // A different audio-only child needs the exact source handoff when
-        // CC is on. Preserve a rollback to an already selected alternate.
+        // CC is on. A pending request cannot authorize a new selection.
         return target.takeIf {
             AvcCommentaryText.canSelect(captionsSelected, attached.primary, it, player.currentTracks,
-                sameCamera = camera == attached.alternateCamera)
+                sameCamera = attached.committed.matches(camera, it))
         }
     }
 
@@ -1101,10 +1118,29 @@ class FeedPlayer(
 
     internal fun selectAttachedAvcCommentary(owner: Any, camera: Int?): Boolean {
         val target = selectableAvcTrack(owner, camera) ?: return false
+        return applyAttachedAvcTrack(target)
+    }
+
+    internal fun commitAttachedAvcCommentary(owner: Any, camera: Int?): Boolean {
+        val target = attachedAvcTrack(owner, camera) ?: return false
+        val committed = avcProgrammeLease(owner)?.commentary?.committed ?: return false
+        return committed.commit(camera, target, player.trackSelectionParameters.overrides[target.mediaTrackGroup],
+            player.currentTracks)
+    }
+
+    internal fun rollbackAttachedAvcCommentary(owner: Any, camera: Int?): Boolean {
+        val committed = avcProgrammeLease(owner)?.commentary?.committed ?: return false
+        if (remotePlaybackSuspended || hasLoadedDrmKeys || sourceStream.licenseUrl != null ||
+            player.playerError != null || player.isCurrentMediaItemLive) return false
+        // Restore only the exact previously verified override. A pending
+        // change may temporarily leave currentTracks empty or on another child.
+        return applyAttachedAvcTrack(committed.rollback(camera) ?: return false)
+    }
+
+    private fun applyAttachedAvcTrack(target: TrackSelectionOverride): Boolean {
         val parameters = player.trackSelectionParameters
         if (parameters.overrides[target.mediaTrackGroup] != target)
             player.trackSelectionParameters = parameters.buildUpon().setOverrideForType(target).build()
-        if (camera != null) avcProgrammeLease(owner)?.commentary?.alternateCamera = camera
         // Invalidate immediately, including a CC toggle between dispatch
         // and the asynchronous Media3 track-selection callback.
         updateAvcTextOwner(player.currentTracks)

@@ -36,6 +36,21 @@ class FiniteArchiveMetadataReuseTest{
         assertNull(hit())
     }
 
+    @Test fun wholeInitMustFitRemainingWindowBeforeCopyOrCredit() {
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots = true) { 1L }
+        val scope = cache.scope("ua", "token", "entitlement")
+        val key = FiniteArchiveMetadataReuse.InitKey("https://fixture/init", 0, -1)
+        val bytes = byteArrayOf(1, 2, 3)
+        assertTrue(scope.rememberInit(key, bytes, 100L, networkScope = "wifi"))
+        val before = cache.lookupSnapshot()
+        fun hit(cap: Int) = scope.initializationHit(key, networkScope = "wifi",
+            requireNetworkScope = true, maxCopyBytes = cap)
+        assertTrue(runCatching { hit(2) }.exceptionOrNull() is IllegalStateException)
+        assertEquals(0L, cache.lookupTotals(before)["METADATA_COPY_OUT_BYTES"])
+        assertEquals(0L, cache.lookupTotals(before)["INIT_HIT"])
+        assertArrayEquals(bytes, hit(3)!!.bytes)
+    }
+
     @Test fun strictInitializationRequiresExactNetworkRangeAndFreshOwner() {
         for (snapshots in listOf(false, true)) {
             var now = 100L

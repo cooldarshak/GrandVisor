@@ -858,8 +858,9 @@ internal class FiniteArchiveMetadataReuse(
         }
         fun initialization(key:InitKey,speculative:Boolean=false):ByteArray?=
             owner.initialization(epoch,key,speculative)
-        fun initializationHit(key:InitKey,speculative:Boolean=false,networkScope:Any?=null,requireNetworkScope:Boolean=false):InitHit?=
-            owner.initializationHit(epoch,key,speculative,networkScope,expectedReceipt,requireNetworkScope)
+        fun initializationHit(key:InitKey,speculative:Boolean=false,networkScope:Any?=null,
+                              requireNetworkScope:Boolean=false,maxCopyBytes:Int=Int.MAX_VALUE):InitHit?=
+            owner.initializationHit(epoch,key,speculative,networkScope,expectedReceipt,requireNetworkScope,maxCopyBytes)
         fun rememberInit(key:InitKey,bytes:ByteArray,ttl:Long,warmup:Boolean=false,networkScope:Any?=null)=
             owner.rememberInit(epoch,key,bytes,ttl,warmup,receipt=warmReceipt,networkScope=networkScope)
         fun rememberInitUntil(key:InitKey,bytes:ByteArray,expiresAtMs:Long,warmup:Boolean=false,networkScope:Any?=null)=
@@ -1170,8 +1171,12 @@ internal class FiniteArchiveMetadataReuse(
     private fun currentInitEntry(key:InitKey):InitEntry? =
         inits.entries.firstOrNull { it.key==key }?.value
     @Synchronized private fun initializationHit(epoch:Long,key:InitKey,speculative:Boolean,
-            networkScope:Any?,expectedReceipt:WarmReceipt?,requireNetworkScope:Boolean=false):InitHit?{
+            networkScope:Any?,expectedReceipt:WarmReceipt?,requireNetworkScope:Boolean=false,
+            maxCopyBytes:Int=Int.MAX_VALUE):InitHit?{
         val entry=initLookup(epoch,key,speculative,networkScope,requireNetworkScope)?:return null
+        // A known oversize init already fails the AVC window. Reject it
+        // before allocating the private copy, without triggering an origin retry.
+        check(entry.bytes.size <= maxCopyBytes) { "Archive init exceeds remaining window budget" }
         val copy=copyPayload(entry.bytes)
         if (!admitInit(entry,speculative,copy)) return null
         if(speculative || expectedReceipt==null || entry.receipt!==expectedReceipt ||

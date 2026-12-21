@@ -355,7 +355,8 @@ internal class AvcHlsSegments(
         val trace = switchTiming?.takeUnless { initialWindowOpened }
         val cache = finiteReuse?.takeIf { key.owner.hasEndTag && key.network != null }
         val request = FiniteArchiveMetadataReuse.InitKey(uri.toString(), key.offset, key.length)
-        val hit = cache?.initializationHit(request, networkScope = key.network, requireNetworkScope = true)
+        val hit = cache?.initializationHit(request, networkScope = key.network, requireNetworkScope = true,
+            maxCopyBytes = limit.toInt())
         val body = if (hit == null) {
             check(!residentOnly)
             val priority = readPriority()

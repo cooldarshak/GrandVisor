@@ -488,8 +488,10 @@ private fun ViewerSessionEffects(app: AppState, view: android.view.View) {
             var lastPositionMs = -1L
             while (true) {
                 val tile = app.tiles.singleOrNull()
-                if (tile != null && app.towerOpen && app.mapMode != MapMode.OFF) {
-                    val p = tile.feed.player
+                // A retained AVC programme can keep playing while its only
+                // visible descriptor has no Media3 player of its own.
+                val p = tile?.feed?.playerOrNull?.takeUnless { it.isReleased }
+                if (tile != null && p != null && app.towerOpen && app.mapMode != MapMode.OFF) {
                     val size = p.videoSize
                     val counters = p.videoDecoderCounters
                     val rendered = counters?.renderedOutputBufferCount ?: -1
@@ -2190,7 +2192,7 @@ private fun TileView(
     presentedWindows: List<app.grandvisor.scene.VideoWindow>? = null,
     badgeClock: State<Long>? = null,
 ) {
-    if (videoOnly && presetSlot == null && !tile.hasLayoutSlot && !app.inPip) return
+    if (videoOnly && (tile.feed.isDescriptorOnly || presetSlot == null && !tile.hasLayoutSlot && !app.inPip)) return
     val density = LocalDensity.current
     val presentedFeed = app.singleDecoderScenePlayer ?: app.protectedRollingScenePlayer ?: tile.feed
     if (!videoOnly) LaunchedEffect(tile.id) {
@@ -2495,9 +2497,10 @@ private class DirectTileBinding {
     private var owner: FeedPlayer? = null
 
     fun attach(view: PlayerView, next: FeedPlayer) {
+        val nextPlayer = next.playerOrNull?.takeUnless { it.isReleased } ?: return
         if (owner !== next) {
             owner?.detachDirectPresentation(view)
-            if (view.player != null && view.player !== next.player) return
+            if (view.player != null && view.player !== nextPlayer) return
             owner = next
         }
         next.attachDirectPresentation(view)
