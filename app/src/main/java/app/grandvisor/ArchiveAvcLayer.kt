@@ -225,6 +225,11 @@ private class AvcOutputView(context: Context, private val app: AppState,
             return true
         }
 
+        private fun takeAdditionalVideo(feed: FeedPlayer) {
+            addedLeases[feed] = feed.sourceStream
+            feed.takeDirectAvcVideo(this, programme = false)
+        }
+
         private fun releaseExpansionLease(feed: FeedPlayer) {
             if (feed !in addedLeases) return
             try {
@@ -293,10 +298,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             return@withTimeoutOrNull true
                         }
                         check(cameras.all { it.feed.canTransferDirectAvc })
-                        for (camera in cameras) {
-                            camera.feed.takeDirectAvcVideo(this@Attempt, programme = false)
-                            addedLeases[camera.feed] = camera.feed.sourceStream
-                        }
+                        for (camera in cameras) takeAdditionalVideo(camera.feed)
                         check(cameras.all { it.feed.avcVideoRetired(this@Attempt, false) })
                         request.incoming = newLanes.mapIndexed { i, lane ->
                             AvcHlsSegments.Choice(cameras[i].channel, lane.playlist, lane.size.width to lane.size.height,
@@ -384,7 +386,17 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 programme.player.totalBufferedDuration, programme.recoveringProgramme, speed,
                 app.avcRetentionUnderPressure || !programme.player.isPlaying) else 0L
             val prior = displayState
-            if (!installed || !app.avcHandoff.project(token, next, grace, canRetain = { !app.avcRetentionUnderPressure }) {
+            val added = next.filter { it !in cameras }
+            if (!installed || !app.avcHandoff.project(token, next, grace,
+                    canRetain = { !app.avcRetentionUnderPressure }, claimRestored = {
+                        try {
+                            for (camera in added) takeAdditionalVideo(camera.feed)
+                            added.all { it.feed.avcVideoRetired(this, programme = false) }
+                        } catch (error: Exception) {
+                            report("PROJECTION_RESTORE_FAILED", error.javaClass.simpleName)
+                            false
+                        }
+                    }) {
                     authorized() && networkAtStart == DefaultNetworkEpoch.snapshot() && prior != null &&
                         prior.cameras.indices.all { app.avcQuality(prior.cameras[it]) == prior.qualities[it] }
                 }) return false
@@ -401,8 +413,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     if (session === this@Attempt && cameras.size == 1) stop()
                 }
             }
-            val added = next.filter { it !in cameras }
-            added.forEach { it.feed.takeDirectAvcVideo(this, false) }
+            addedLeases.keys.removeAll { it.terminalPlayerReleased }
             app.avcProjection(added.size, next.size)
             channelIds = next.map { it.channel }
             sourceLabels = next.map { it.feed.sourceStream.profileLabel }.toSet()

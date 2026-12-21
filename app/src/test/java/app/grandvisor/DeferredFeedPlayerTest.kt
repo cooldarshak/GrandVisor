@@ -80,6 +80,12 @@ class DeferredFeedPlayerTest {
             val feed = descriptor()
             AvcCamera(Tile(id, 42L, Channel("Camera", id), feed), feed, id)
         }
+        val reopened = cameras.first().let { programme ->
+            listOf(programme) + cameras.drop(1).map { camera ->
+                val feed = descriptor()
+                AvcCamera(Tile(camera.channel + cameras.size, 42L, Channel("Camera", camera.channel), feed), feed, camera.channel)
+            }
+        }
         try {
             val evidence = AvcHandoffEvidence()
             val owner = Any()
@@ -99,6 +105,11 @@ class DeferredFeedPlayerTest {
             identity.commit(programme, initial)
             assertSame(cameras, key(cameras))
             assertEquals(initial, identity.next(cameras, retaining = key(cameras) != null))
+            assertFalse(evidence.project(owner, reopened, graceMs = 0, canRetain = { true },
+                claimRestored = { false }) { true })
+            assertSame(cameras, key(reopened))
+            assertTrue(evidence.project(owner, reopened, graceMs = 0, canRetain = { true }) { true })
+            assertTrue(evidence.project(owner, programme, graceMs = 10_000, canRetain = { true }) { true })
             assertTrue(evidence.project(owner, cameras, graceMs = 0, canRetain = { true }) { true })
             identity.commit(cameras, initial)
             val subset = listOf(cameras.first(), cameras.last())
@@ -118,7 +129,7 @@ class DeferredFeedPlayerTest {
             assertEquals(restored, identity.next(cameras, retaining = key(cameras) != null))
             assertTrue(cameras.all { it.feed.playerOrNull == null })
         } finally {
-            cameras.forEach { it.feed.release() }
+            (cameras + reopened).distinctBy { it.feed }.forEach { it.feed.release() }
         }
     }
 

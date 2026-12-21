@@ -306,13 +306,17 @@ internal class AvcHandoffEvidence {
     }
 
     fun project(owner: Any, next: List<AvcCamera>, graceMs: Long,
-                canRetain: () -> Boolean, authorized: () -> Boolean): Boolean {
+                canRetain: () -> Boolean, claimRestored: () -> Boolean = { true },
+                authorized: () -> Boolean): Boolean {
         if (token !== owner || phase != Phase.SINGLE_ACTIVE || next == visible ||
             visible.firstOrNull()?.feed !== surfaceRoot?.firstOrNull()?.feed ||
             canChangeAtBoundary(next, surfaceEpoch, surfaceSpeed) ||
             retainedSurface(next, surfaceEpoch, surfaceSpeed) == null) return false
-        if (programmeRemoval != null) {
-            if (!authorized() || !isProgrammeRemovalArmed(next, surfaceEpoch, surfaceSpeed)) return false
+        if (programmeRemoval != null &&
+            (!authorized() || !isProgrammeRemovalArmed(next, surfaceEpoch, surfaceSpeed))) return false
+        val restoring = next.size > visible.size
+        if (restoring && !claimRestored()) return false
+        if (programmeRemoval != null || restoring) {
             programmeRemoval = null
             installed = next
         }
