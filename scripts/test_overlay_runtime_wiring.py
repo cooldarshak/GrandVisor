@@ -88,8 +88,9 @@ class LiveOverlayWiringTest(unittest.TestCase):
         self.assertIn("finally { sampler.close() }",tower)
         self.assertIn("if(raw===previousRaw && source.drivers===previousDrivers)", laptop)
         self.assertIn("sampler.sample(now, speeds)", laptop)
-        self.assertRegex(laptop, r"TimingTowerContents\(timing, visible\.rows")
-        self.assertIn("TvTowerRow(timing.drivers[number]", laptop)
+        self.assertRegex(laptop, r"TimingTowerContents\(timing\.drivers,\s*timing\.isRace,\s*visible\.rows")
+        self.assertIn("publishedDrawClock = mediaDrawClock", laptop)
+        self.assertIn("TvTowerRow(drivers[number]", laptop)
         row = source("TvTowerRow.kt")
         self.assertIn("remember(number, driver?.tla, state.position, state.positionChange, state.retired, state.stopped,", row)
         self.assertIn("kmh, gear, speedUnit, sectorsForDraw, showPitInLast, preparedText)", row)
@@ -111,7 +112,8 @@ class LiveOverlayWiringTest(unittest.TestCase):
         self.assertNotIn("items(rows, key = { it.first })",tower)
         self.assertIn("if (item.key != item.index) continue",tower)
         self.assertIn("if(item.key!=item.index)continue",tower)
-        self.assertIn("TimingTowerContents(timing, visibleTable.rows",source("cast/CastTimingLayer.kt"))
+        self.assertRegex(source("cast/CastTimingLayer.kt"),
+                         r"TimingTowerContents\(timing\.drivers,\s*timing\.isRace,\s*visibleTable\.rows")
 
     def test_receiver_raw_roles_and_tower_worker_are_bound_to_actual_painters(self):
         receiver=source("cast/CastTimingLayer.kt")
