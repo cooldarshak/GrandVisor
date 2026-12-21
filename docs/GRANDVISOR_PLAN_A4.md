@@ -33,7 +33,7 @@ Run `python3 scripts/a401_switch_timing.py report.json` to inspect the pairs. Re
 
 ### What still has fixed values
 
-The repository inventory covered 1,981 files including 96 binary assets. Reviewing the 22 remaining ten-digit candidates in the runtime trees found time conversions, an animation duration, HEVC level limits and deterministic test generators. No candidate in that group was a replay identifier. The scan is heuristic and does not prove that no hardcoding remains.
+The repository inventory covered 1,985 files including 96 binary assets. Reviewing the 22 remaining ten-digit candidates in the runtime trees found time conversions, an animation duration, HEVC level limits and deterministic test generators. No candidate in that group was a replay identifier. The scan is heuristic and does not prove that no hardcoding remains.
 
 | Category | Current decision |
 | --- | --- |
@@ -911,7 +911,7 @@ Run `python3 scripts/a4_avc_temporal.py` for the generated controls. FFmpeg deco
 
 The 720p50 control uses Main level 3.2 per camera. Combined 100 and 200 fps require 360,000 and 720,000 macroblocks/s respectively. A mixed 1080p50 and 720p50 pair is rejected before producing any combined track.
 
-The candidate workflow generates the small Main fixtures and independent reference hashes in the instrumentation assets directory. The A4 phone and TV runner requires three `AvcTemporalDecoderAndroidTest` cases. Each multiplex uses one Android decoder, verifies per-lane YUV planes and timestamps, and releases all output buffers. No real-time playback or GPU presentation claim follows from these checks.
+The candidate workflow generates the small Main fixtures and independent reference hashes in the instrumentation assets directory. The A4 phone and TV runner requires six `AvcTemporalDecoderAndroidTest` cases. Each multiplex uses one Android decoder, verifies per-lane YUV planes and timestamps, and releases all output buffers. No real-time playback or GPU presentation claim follows from these checks.
 
 **Production boundary.** The original I/P experiment accepts only controlled equal-size, aligned, progressive I/P sources with one reference, known parameter sets and no weighted prediction. The provider log does not establish these properties. B pictures, multiple references, independent keyframe intervals, different resolutions, encryption and discontinuities need separate handling. Two 1080p50 inputs require 816,000 macroblocks/s and four require 1,632,000. A decoder admitting a single 1080p50 stream need not admit either aggregate. Android still needs a verified stream admission path and presentation of complete synchronized camera groups without dropped, stale or mixed frames. The current HEVC surface expects the entire layout in one picture. Do not send the temporal track to it. Keep the experiment out of the application APK and preserve ordinary fallback.
 
@@ -947,11 +947,34 @@ dimensions, retaining the original samples. Android extraction and a bounded
 I420 queue pair outputs by camera and race timestamp. The generated 50 fps
 test includes the four reported dimensions and seven-bit picture order counters.
 This checks sample handling with generated content. It does not demonstrate
-sustained hardware throughput. No production HLS admission or synchronized
-programme-clock presentation path exists for this configuration. Do not send alternating
+sustained hardware throughput. A clock and rendering path now exists for
+admitted inputs in the test harness. The production HLS route still does
+not supply the aligned samples or transfer surface and audio ownership. Do not send alternating
 single-camera frames to the HEVC atlas renderer. Require a common authorized
 format, full sample validation, hardware throughput and synchronized per-camera
 presentation before switching routes.
+
+### Clock and graphics validation
+
+`AvcProgrammeClock` reads Media3 on its application looper and wakes the
+decoder worker only for a requested presentation time. It waits while the
+programme is paused or buffering. A seek invalidates the epoch. An expired
+row is dropped for all cameras together. The decoder timeout excludes time
+spent waiting after a buffer has been released.
+
+`AvcSceneSink` accepts limited-range BT.709 SDR I420 pictures, verifies source
+order, uses the existing scene windows and submits one EGL swap per complete
+row. The worker owns a dedicated EGL context. The screen owner retains the
+surface. A host Mesa shader check reproduced black, white, red, green and
+blue within one code value and read distinct left and right camera patterns.
+The Android integration test uses two clear MP4 inputs and a stepped Player
+clock to read back the two windows. It does not measure real-time throughput.
+
+Before enabling the route, require provider-authorized clear inputs, a common
+replay timebase, bounded segment retention, one audio-only player, eligible
+adaptive hardware and a reversible surface handoff. Account for all decoder,
+YUV, staging and GPU texture buffers in the same resource decision. Reject
+unsupported color metadata or insufficient memory before replacing playback.
 
 ### Checking for a common AVC resolution
 

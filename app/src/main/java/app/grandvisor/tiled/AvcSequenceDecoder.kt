@@ -36,10 +36,23 @@ internal object AvcSequenceDecoder {
     /** An epoch owns exactly one decoder, including changes of resolution.
      * The sink gets complete views after the last codec slot has been returned. */
     fun play(groups: Sequence<List<AvcArchiveSamples.Lane>>, maxWidth: Int, maxHeight: Int,
-             budget: Long, active: () -> Boolean, present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
+             budget: Long, active: () -> Boolean,
+             clock: AvcProgrammeClock? = null, late: (Long) -> Unit = {}, present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
         val queue = AvcFrameQueue(budget)
+        var period = 0L
         decode(groups.map { AvcArchiveSamples.read(it, active) }, maxWidth, maxHeight, budget, active,
-            queue::register, { queue.drain(active, present) }) { stamp, image ->
+            { stamps ->
+                val start = stamps.first().raceUs
+                val step = stamps.minOf { if (it.raceUs > start) it.raceUs - start else Long.MAX_VALUE }
+                check(step != Long.MAX_VALUE && (period == 0L || period == step))
+                period = step
+                queue.register(stamps)
+            }, {
+                queue.drain(active) { time, frames ->
+                    if (clock == null || clock.awaitFrame(time, period, active)) present(time, frames)
+                    else late(time)
+                }
+            }) { stamp, image ->
             queue.receive(stamp) { AvcFrameQueue.copyImage(image, it) }
         }
         check(queue.empty)
@@ -118,7 +131,11 @@ internal object AvcSequenceDecoder {
                 } finally {
                     codec.releaseOutputBuffer(slot, false)
                 }
+                // Paused audio can hold presentation indefinitely. The watchdog
+                // measures time denied decoder progress, excluding the sink.
+                val sinkStart = SystemClock.elapsedRealtime()
                 afterRelease()
+                progress += SystemClock.elapsedRealtime() - sinkStart
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
             }
             check(eos && pending.isEmpty())

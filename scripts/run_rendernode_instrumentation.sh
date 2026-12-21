@@ -382,7 +382,7 @@ if [[ "$mode" == a4 ]]; then
     if [[ "$count" == 1 ]]; then expected="OK (1 test)"; fi
     run_required_instrumentation "app.grandvisor.$name" "$expected" "$RUNNER_TEMP/$name.txt" || failed_gates+=("$name")
   done
-  run_extra_integration_gate app.grandvisor.tiled.AvcTemporalDecoderAndroidTest 'OK (5 tests)'
+  run_extra_integration_gate app.grandvisor.tiled.AvcTemporalDecoderAndroidTest 'OK (6 tests)'
   run_extra_integration_gate app.grandvisor.tiled.ArchiveSegmentDeliveryAndroidTest 'OK (2 tests)'
   run_extra_integration_gate app.grandvisor.tiled.HevcComposedPlaybackInstrumentationTest 'OK (1 test)'
   run_extra_integration_gate app.grandvisor.tiled.ArchiveStartupPlaybackAndroidTest 'OK (4 tests)'

@@ -14,7 +14,9 @@ def fixture(path, size, pattern, rate):
          f"{pattern}=size={size}:rate={rate}", "-frames:v", str(rate), "-pix_fmt", "yuv420p",
          "-c:v", "libx264", "-profile:v", "main", "-threads", "1",
          "-x264-params", f"keyint={rate}:scenecut=0:bframes=2:b-adapt=0:open-gop=0",
-         "-video_track_timescale", "1000000", str(path)], check=True)
+         "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+         "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0",
+         "-color_range", "tv", "-video_track_timescale", "1000000", str(path)], check=True)
     packets = json.loads(run(["ffprobe", "-v", "error", "-show_packets", "-of", "json", str(path)],
                              capture_output=True, check=True).stdout)["packets"]
     mp4 = path.read_bytes()

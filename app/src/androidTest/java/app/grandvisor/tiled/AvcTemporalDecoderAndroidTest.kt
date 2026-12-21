@@ -1,6 +1,14 @@
 package app.grandvisor.tiled
 
 import android.graphics.ImageFormat
+import android.graphics.PixelFormat
+import android.media.ImageReader
+import android.os.Looper
+import androidx.media3.common.Player
+import app.grandvisor.scene.VideoScene
+import app.grandvisor.scene.VideoWindow
+import java.lang.reflect.Proxy
+import java.util.concurrent.atomic.AtomicLong
 import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -83,6 +91,76 @@ class AvcTemporalDecoderAndroidTest {
                 sources.forEach { it.release() }
                 files.forEach { it.delete() }
             }
+        }
+    }
+
+    @Test fun audioPositionDrivesOneSwapForTwoIndependentPictures() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val position = AtomicLong(0)
+        // A paused player with a stepped replay position makes the GL test
+        // independent of emulator speed. Only its application looper can read it.
+        val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
+            check(Looper.myLooper() == Looper.getMainLooper())
+            when (method.name) {
+                "getApplicationLooper" -> Looper.getMainLooper()
+                "getPlaybackState" -> Player.STATE_READY
+                "getCurrentPosition" -> position.get()
+                "isPlaying" -> false
+                "getPlayerError", "addListener", "removeListener" -> null
+                else -> error(method.name)
+            }
+        } as Player
+        lateinit var clock: AvcProgrammeClock
+        instrumentation.runOnMainSync { clock = AvcProgrammeClock(player) }
+        val scene = VideoScene(320f, 144f, 320, 144, 2, listOf(
+            VideoWindow(1, 0, 0f, 0f, 160f, 144f, 0f),
+            VideoWindow(2, 1, 160f, 0f, 160f, 144f, 1f)))
+        val sources = mutableListOf<MediaExtractor>()
+        val files = mutableListOf<File>()
+        try {
+            val lanes = (0..1).map { camera ->
+                val file = File.createTempFile("scene", ".mp4", instrumentation.targetContext.cacheDir)
+                files.add(file)
+                instrumentation.context.assets.open("extract-25-0-$camera.mp4").use { input ->
+                    file.outputStream().use { input.copyTo(it) }
+                }
+                val source = MediaExtractor()
+                sources.add(source)
+                source.setDataSource(file.absolutePath)
+                source.selectTrack(0)
+                AvcArchiveSamples.Lane(camera, source, 0, 0L)
+            }
+            ImageReader.newInstance(320, 144, PixelFormat.RGBA_8888, 2).use { reader ->
+                val deadline = SystemClock.elapsedRealtime() + 30_000L
+                var frames = 0
+                AvcSceneSink.play(sequenceOf(lanes), listOf(0, 1), reader.surface, { scene }, clock,
+                    640, 360, 32L * 1024 * 1024, { SystemClock.elapsedRealtime() < deadline },
+                    { error("Unexpected late row at $it") }) { time ->
+                    assertEquals(position.get() * 1000, time)
+                    var picture = reader.acquireNextImage()
+                    while (picture == null && SystemClock.elapsedRealtime() < deadline) {
+                        SystemClock.sleep(1)
+                        picture = reader.acquireNextImage()
+                    }
+                    requireNotNull(picture).use { image ->
+                        val plane = image.planes.first()
+                        val data = plane.buffer
+                        fun colors(left: Int) = (4 until 160 step 8).map { x ->
+                            data.getInt(plane.rowStride * 40 + (left + x) * plane.pixelStride)
+                        }
+                        val a = colors(0)
+                        val b = colors(160)
+                        assertTrue(a.distinct().size > 2 && b.distinct().size > 2 && a != b)
+                    }
+                    frames++
+                    position.addAndGet(40)
+                }
+                assertEquals(25, frames)
+            }
+        } finally {
+            clock.close()
+            sources.forEach { it.release() }
+            files.forEach { it.delete() }
         }
     }
 
