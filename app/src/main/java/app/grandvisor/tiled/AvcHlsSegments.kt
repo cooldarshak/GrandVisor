@@ -35,6 +35,7 @@ internal class AvcHlsSegments(
     private val optionalRead: Boolean = false,
     private val ownsProgrammeVideo: () -> Boolean = { false },
     private val pickerFence: PickerFence? = null,
+    private val expansionOwner: AvcHlsSegments? = null,
     private val active: () -> Boolean
 ) : AutoCloseable {
     private var byteBudget = byteBudget
@@ -147,7 +148,56 @@ internal class AvcHlsSegments(
     private class Prepared(val choices: List<Choice>, val bodies: List<Video>,
                            val expansion: Expansion?, val canResample: Boolean)
     private val executor = if (ahead) Executors.newSingleThreadExecutor() else null
-    private val downloads = ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(2))
+    // A provider can outlive its cancelled Future. Keep those readers on
+    // one bounded lane across all children, separate from the incumbent.
+    private fun downloadPool() = ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(2))
+    private val optionalDownloads: ThreadPoolExecutor? = if (ahead) downloadPool() else null
+    private val downloads = if (expansionOwner == null) downloadPool()
+        else requireNotNull(expansionOwner.optionalDownloads)
+    @Volatile private var retiringReads: RetiringReads? = null
+
+    internal class RetiringReads(val batch: ArchiveFetchBatch<Unit>, private val reserved: Long) {
+        fun available(allowance: Long, cacheOnly: Boolean): Long = when {
+            batch.outstandingWorkers() == 0L -> allowance
+            cacheOnly -> (allowance - reserved).coerceAtLeast(0L)
+            else -> 0L
+        }
+    }
+
+    /** A Future can be cancelled after its body becomes available but
+     * before done(). Only this handoff determines who wipes the bytes. */
+    internal class Publications<T : Any>(count: Int, private val dispose: (T) -> Unit) {
+        private val slots = MutableList<T?>(count) { null }
+        private var sealed = false
+
+        fun publish(index: Int, value: T) {
+            synchronized(this) {
+                if (!sealed && slots[index] == null) {
+                    slots[index] = value
+                    return
+                }
+            }
+            // The abandoned worker still owns its body and read charge.
+            dispose(value)
+        }
+
+        @Synchronized fun accepting() = !sealed
+        @Synchronized fun value(index: Int): T = checkNotNull(slots[index])
+
+        @Synchronized fun claim(): List<T> {
+            check(!sealed)
+            val result = slots.requireNoNulls()
+            sealed = true
+            return result
+        }
+
+        @Synchronized fun abandon(): List<T> {
+            if (sealed) return emptyList()
+            sealed = true
+            return slots.filterNotNull().also { slots.fill(null) }
+        }
+    }
+
     private val next = executor?.let { pool ->
         AvcNextSegment<Long, Prepared>(pool) {
             it.bodies.forEach(::wipe)
@@ -555,6 +605,16 @@ internal class AvcHlsSegments(
             parent?.reject(if (allowance <= 0L) AvcReject.NO_OVERLAP_BUDGET else AvcReject.NOT_SCHEDULED)
             return null
         }
+        // Sample only after acquiring the optional slot. Its previous owner
+        // publishes any outstanding reservation before returning the slot.
+        val retiring = retiringReads
+        val available = retiring?.available(allowance, cacheOnly) ?: allowance
+        if (retiring?.batch?.outstandingWorkers() == 0L) retiringReads = null
+        if (available <= 0L) {
+            preparing.set(false)
+            parent?.reject(if (allowance > 0L && !cacheOnly) AvcReject.WORKER_BUSY else AvcReject.NO_OVERLAP_BUDGET)
+            return null
+        }
         val attempt = Expansion(requested, changes, parent)
         val work = Runnable {
             if (!attempt.begin()) {
@@ -562,7 +622,7 @@ internal class AvcHlsSegments(
                 return@Runnable
             }
             val measurements = mutableListOf<Timing>()
-            val extra = AvcHlsSegments(reader, allowance,
+            val extra = AvcHlsSegments(reader, available, expansionOwner = this,
                 timing = { id, period, count -> measurements += Timing(id, period, count) },
                 finiteReuse = finiteReuse, networkScope = networkScope, fragmentBudget = fragmentBudget, optionalRead = true,
                 active = { active() && !closed && !attempt.expired && changes.all { it.current() } })
@@ -592,7 +652,7 @@ internal class AvcHlsSegments(
                 require(choices.all { it.playlist.startTimeUs == base.first().playlist.startTimeUs } &&
                     added.all { it.size != null })
                 val lanes = indices.map { window.lanes[it] }
-                val bodies = extra.fetch(added, lanes, allowance, start)
+                val bodies = extra.fetch(added, lanes, available, start)
                 extra.adopt(bodies)
                 extra.compareGroups = true
                 val inputs = extra.openBatch(added, lanes, start, end, bodies)
@@ -995,8 +1055,12 @@ internal class AvcHlsSegments(
     // budget falls back to serial reads and recovers unused space after each wave.
     private fun fetch(choices: List<Choice>, lanes: List<AvcArchiveWindow.Lane>, allowance: Long, parentStartUs: Long,
                       tracedCameras: List<Int>? = null, known: Map<Int, Init>? = null): List<Video> {
-        val completed = arrayOfNulls<Video>(lanes.size)
+        val completed = Publications<Video>(lanes.size, ::wipe)
         val began = System.nanoTime()
+        fun timeLeft() = ArchiveFetchDeadline.remainingNs(began, System.nanoTime())
+        fun checkTime() {
+            if (timeLeft() == 0L) throw java.util.concurrent.TimeoutException("AVC group deadline expired")
+        }
         val programmeOrigin = AtomicBoolean()
         val budget = cacheBudget()
         val ticket = if (budget > 0) finiteReuse?.fragmentTicket() else null
@@ -1016,6 +1080,7 @@ internal class AvcHlsSegments(
         var index = 0
         try {
             while (index < lanes.size) {
+                checkTime()
                 check(active() && !closed && remaining > 0)
                 val plans = ArrayList<Pair<Int, Int>>()
                 var free = remaining
@@ -1037,6 +1102,7 @@ internal class AvcHlsSegments(
                         val trace = if (optionalRead) choices[i].switchTrace else switchTiming?.takeIf { tracedCameras != null }
                         val queued = if (trace != null) System.nanoTime() else 0L
                         val read: () -> Unit = {
+                            checkTime()
                             check(active() && !closed)
                             val started = if (trace != null) System.nanoTime() else 0L
                             val lane = lanes[i]
@@ -1054,8 +1120,9 @@ internal class AvcHlsSegments(
                                 hit.queueMs = (started - queued) / 1_000_000L
                                 hit.waitMs = (System.nanoTime() - started) / 1_000_000L
                             }
-                            completed[i] = hit ?: run {
-                                check(!residentOnly)
+                            val video = hit ?: run {
+                                checkTime()
+                                check(!residentOnly && completed.accepting() && active() && !closed)
                                 val priority = readPriority()
                                 if (priority == OriginRecoveryPriority.PROGRAMME) programmeOrigin.set(true)
                                 Video(reader.read(uri, cap, segment.byteRangeOffset, segment.byteRangeLength,
@@ -1065,39 +1132,44 @@ internal class AvcHlsSegments(
                                         queueMs = (started - queued) / 1_000_000L, avcParentStartUs = parentStartUs,
                                         avcExpansion = optionalRead)), request)
                             }
+                            completed.publish(i, video)
                         }
                         if (batch == null) read() else batch.submit(slot, read)
                     }
-                    // Completion order lets either lane cancel its sibling.
-                    // The reader retains its existing transport deadlines.
-                    batch?.awaitAll { Long.MAX_VALUE }
+                    batch?.awaitAll { timeLeft() }
+                    checkTime()
                 } catch (error: Throwable) {
                     if (batch == null) throw error
                     val cause = if (error is ExecutionException) error.cause ?: error else error
+                    if (error is InterruptedException) Thread.currentThread().interrupt()
                     val retirement = ArchiveRetirementSteps(cause)
+                    val owned = completed.abandon()
                     retirement.run { batch.cancel() }
-                    // A cancelled future can still be inside read() or assigning
-                    // completed[i]. Drain the actual producers before wiping,
-                    // preserving interruptions that arrive during cleanup.
-                    var interrupted = error is InterruptedException
-                    while (!batch.awaitWorkerExit(Long.MAX_VALUE)) {
-                        if (Thread.interrupted()) interrupted = true
+                    for (video in owned) retirement.run { wipe(video) }
+                    // Nothing still producing can publish into this owner.
+                    // Interrupted callers skip even this short exit observation.
+                    val drained = batch.awaitWorkerExit(minOf(TimeUnit.MILLISECONDS.toNanos(250), timeLeft()))
+                    if (!drained && expansionOwner != null)
+                        expansionOwner.retiringReads = RetiringReads(batch, plans.sumOf { it.second.toLong() })
+                    if (app.grandvisor.DiagnosticLogs.recording) retirement.run {
+                        android.util.Log.i("GrandVisorSingleDecoder", "AVC_FETCH_DRAIN parentStartUs=$parentStartUs " +
+                            "optional=$optionalRead timeout=${cause is java.util.concurrent.TimeoutException} " +
+                            "workerExit=$drained outstanding=${batch.outstandingWorkers()} providerClose=SEPARATE_EVIDENCE")
                     }
-                    if (interrupted) Thread.currentThread().interrupt()
                     throw cause
                 }
-                for ((i, _) in plans) remaining -= checkNotNull(completed[i]).bytes.size
+                for ((i, _) in plans) remaining -= completed.value(i).bytes.size
             }
             check(active() && !closed)
-            val result = completed.requireNoNulls().asList()
+            checkTime()
             if (programmeOrigin.get()) {
                 val now = System.nanoTime()
                 programmeRead = ProgrammeRead(now - began, now, lanes.first().segment.durationUs)
             }
-            return result
+            return completed.claim()
         } catch (failure: Throwable) {
             val retirement = ArchiveRetirementSteps(failure)
-            completed.forEach { video -> if (video != null) retirement.run { wipe(video) } }
+            for (video in completed.abandon()) retirement.run { wipe(video) }
             throw failure
         }
     }
@@ -1268,36 +1340,35 @@ internal class AvcHlsSegments(
 
     private fun releaseSegment() {
         val retirement = ArchiveRetirementSteps()
-        try {
-            val pending = carried
-            carried = null
-            retirement.run { pending?.discard() }
-            while (sources.isNotEmpty()) {
-                val source = sources.removeAt(sources.lastIndex)
-                retirement.run { source.release() }
-            }
-            retirement.finish()
-        } finally {
-            fragments.clear()
-            media.forEach { retire(it.body) }
-            media.clear()
-            retiring.forEach { retire(it.bytes) }
-            retiring.clear()
+        val pending = carried
+        carried = null
+        retirement.run { pending?.discard() }
+        while (sources.isNotEmpty()) {
+            val source = sources.removeAt(sources.lastIndex)
+            retirement.run { source.release() }
         }
+        fragments.clear()
+        media.forEach { video -> retirement.run { retire(video.body) } }
+        media.clear()
+        retiring.forEach { init -> retirement.run { retire(init.bytes) } }
+        retiring.clear()
+        retirement.finish()
     }
 
     override fun close() {
         if (closed) return
         closed = true
-        pickerFence?.retire()
-        next?.close()
-        executor?.shutdownNow()
-        optional?.shutdown()
-        downloads.shutdown()
-        try { releaseSegment() } finally {
-            maps.values.forEach { retire(it.bytes) }
-            maps.clear()
-        }
+        val retirement = ArchiveRetirementSteps()
+        retirement.run { pickerFence?.retire() }
+        retirement.run { next?.close() }
+        retirement.run { executor?.shutdownNow() }
+        retirement.run { optional?.shutdown() }
+        retirement.run { optionalDownloads?.shutdown() }
+        if (expansionOwner == null) retirement.run { downloads.shutdown() }
+        retirement.run(::releaseSegment)
+        maps.values.forEach { init -> retirement.run { retire(init.bytes) } }
+        maps.clear()
+        retirement.finish()
     }
 
     companion object {

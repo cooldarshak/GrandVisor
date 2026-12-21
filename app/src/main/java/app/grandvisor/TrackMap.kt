@@ -1070,7 +1070,7 @@ internal fun TrackDrawingContent(timing: SessionTiming, width: Float, height: Fl
     val finishLabel = finishText
     val startLabel = startText
     fun lapPoint(f: Float) = geometryPoint(f).let { g -> fit.map(g[0], g[1]) }
-    val sectors = remember(fit, timing.marshalSectors, nativeGeometry) { sectorPaths(timing, ::progress, ::lapPoint) }
+    val sectors = rememberSectorPaths(fit, timing.geometry, timing.marshalSectors, nativeGeometry, flags, ::lapPoint)
     val scLabel = remember(measurer) { measurer.label("SC", 8.sp) }
     val direction = LocalLayoutDirection.current
     val planJ=LocalPlanJScene.current
@@ -1592,27 +1592,54 @@ private const val SAFETY_CAR_AHEAD = 0.015f
 /** One marshal sector's stretch of the lap, and where it starts (as a lap fraction). */
 private class SectorShape(val path: Path, val from: Float)
 
-/**
- * Each marshal sector's stretch of the lap, keyed by sector number. [point] places a lap
- * fraction on screen; a sector runs from its own start to the next one's.
- */
-private fun sectorPaths(timing: SessionTiming, progress: (Float, Float) -> Float, point: (Float) -> Offset): Map<Int, SectorShape> {
-    val starts = timing.marshalSectors.sortedBy { it.number }.map { it.number to progress(it.x, it.y) }
-    if (starts.size < 2) return emptyMap()
-    return starts.mapIndexed { i, (number, from) ->
-        var to = starts[(i + 1) % starts.size].second
-        if (to <= from) to += 1f
-        val steps = ((to - from) * 400).toInt().coerceAtLeast(6)
-        number to SectorShape(
-            Path().apply {
+/** One entry at most per known sector. A clear lap or whole-track flag
+ * needs no sector paths. Each local yellow uses the next marshal post in
+ * the complete circuit order, even when that post has no flag. */
+internal class MapSectorCache<T : Any>(
+    posts: List<Corner>,
+    progress: (Float, Float) -> Float,
+    private val build: (Float, Float) -> T,
+) {
+    private val starts by lazy(LazyThreadSafetyMode.NONE) {
+        posts.sortedBy { it.number }.map { it.number to progress(it.x, it.y) }
+    }
+    private val paths = mutableMapOf<Int, T>()
+
+    fun visible(flags: FlagPicture): Map<Int, T> {
+        if (flags.track != TrackCondition.CLEAR || flags.yellow.isEmpty() || starts.size < 2) return emptyMap()
+        return buildMap {
+            for (number in flags.yellow.keys) {
+                val index = starts.indexOfLast { it.first == number }
+                if (index < 0) continue
+                put(number, paths.getOrPut(number) {
+                    val from = starts[index].second
+                    var to = starts[(index + 1) % starts.size].second
+                    if (to <= from) to += 1f
+                    build(from, to)
+                })
+            }
+        }
+    }
+}
+
+/** Materialize on the composition owner. Draw callbacks receive only the
+ * selected paths, with no deferred JNI calls or mutable cache access. */
+@Composable
+private fun rememberSectorPaths(fit: Any, geometry: TrackGeometry, posts: List<Corner>,
+    native: NativeCircuitProjection?, flags: FlagPicture, point: (Float) -> Offset): Map<Int, SectorShape> {
+    val cache = remember(fit, geometry, posts, native) {
+        MapSectorCache(posts, { x, y -> native?.progress(x, y) ?: geometry.progress(x, y) }) { from, to ->
+            val steps = ((to - from) * 400).toInt().coerceAtLeast(6)
+            val path = Path().apply {
                 for (k in 0..steps) {
                     val p = point(from + (to - from) * k / steps)
                     if (k == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y)
                 }
-            },
-            from,
-        )
-    }.toMap()
+            }
+            SectorShape(path, from)
+        }
+    }
+    return remember(cache, flags.track, flags.yellow) { cache.visible(flags) }
 }
 
 /**
@@ -1913,7 +1940,7 @@ internal fun EdgeDrawingContent(timing: SessionTiming, width: Float, height: Flo
     val marks = remember(timing.geometry, timing.hasStartFinish, timing.startLine) { LineMarks(timing) }
     val finishLabel = remember(marks, measurer) { measurer.label(marks.finishLabel, 8.sp) }
     val startLabel = remember(measurer) { measurer.label("START", 8.sp) }
-    val sectors = remember(ribbon, timing.geometry, timing.marshalSectors, nativeGeometry) { sectorPaths(timing, ::progress, ribbon::point) }
+    val sectors = rememberSectorPaths(ribbon, timing.geometry, timing.marshalSectors, nativeGeometry, flags, ribbon::point)
     val scLabel = remember(measurer) { measurer.label("SC", 7.sp) }
     val hitProjection = remember(timing.geometry, nativeRequested) { OverlayEdgeProjection(nativeRequested) }
     val cars = remember(timing.geometry, currentCars, hitProjection) {

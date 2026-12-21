@@ -292,6 +292,19 @@ def audit(report):
     result = dict(workload=mode, physicalAcceptance='UNVERIFIED',
                   bothOverlays=report.get('bothOverlays') is True,
                   coolingPauses=len(report.get('thermalCheckpoints', [])))
+    device_samples = ([r['device'] for r in rows if 'device' in r] if mode == 'CYCLES'
+                      else [sample for row in rows for sample in row['samples']])
+    epoch = report.get('resourceNetworkEpoch')
+    scoped = 'resourceNetworkEpoch' in report or any(
+        'defaultNetworkEpoch' in s.get('deviceEvidence', {}) for s in device_samples)
+    if scoped:
+        check(type(epoch) is int and epoch > 0 and device_samples, 'Missing resource network epoch')
+        for sample in device_samples:
+            network = sample.get('deviceEvidence') or {}
+            observed = network.get('defaultNetworkEpoch')
+            check(type(observed) is int and observed == epoch and network.get('networkValidated') is True,
+                  'Resource network changed or became unverified')
+    result['networkEpochEvidence'] = 'VERIFIED' if scoped else 'UNVERIFIED_LEGACY'
     if mode == 'CYCLES':
         check(report['completedCycles'] == 100 and [r['cycle'] for r in rows] == list(range(101)), 'Missing cycle')
         # The initial cycle exporter wrote the Rust route flag as selection.
@@ -437,6 +450,7 @@ def compare(control, candidate, experiment="build"):
           "Unverified thermal adaptation policy")
     check(baseline["clockEvidence"] == trial["clockEvidence"], "Replay clock evidence differs")
     check(baseline["sampleClockEvidence"] == trial["sampleClockEvidence"], "Sample clock evidence differs")
+    check(baseline["networkEpochEvidence"] == trial["networkEpochEvidence"], "Network epoch evidence differs")
     check(experiment in ("build", "repeat", "overlays"), "Unknown experiment")
     visual = () if experiment == "overlays" else ("mapMode", "tower")
     for key in ("device", "tv", "contentId", "inputChannels", "playbackSpeed", "layout",
@@ -487,11 +501,13 @@ def compare(control, candidate, experiment="build"):
             deltas[0][key] = None if None in (left[key], right[key]) else right[key]-left[key]
         return dict(experiment=experiment, workload=mode, physicalAcceptance="UNVERIFIED",
                     clockEvidence=baseline["clockEvidence"], sampleClockEvidence=baseline["sampleClockEvidence"],
+                    networkEpochEvidence=baseline["networkEpochEvidence"],
                     controlApk=control["apkSha256"], candidateApk=candidate["apkSha256"],
                     controlTelemetry=left, candidateTelemetry=right, pairedEnergyAvailable=power,
                     candidateMinusControl=deltas)
     return dict(experiment=experiment, physicalAcceptance="UNVERIFIED", clockEvidence=baseline["clockEvidence"],
                 sampleClockEvidence=baseline["sampleClockEvidence"],
+                networkEpochEvidence=baseline["networkEpochEvidence"],
                 controlApk=control["apkSha256"],
                 candidateApk=candidate["apkSha256"], pairedEnergyAvailable=power,
                 candidateMinusControl=[dict(position=i+1, feeds=control["order"][i],

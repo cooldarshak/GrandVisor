@@ -75,6 +75,7 @@ jobs:
             --tests '*AvcPickerProofTest' --tests '*AvcPickerFenceTest' --tests '*AvcSceneSinkTest' \
             --tests '*AvcQueueReceiptTest' --tests '*AvcCpuCountersTest' --tests '*OverlayEdgeProjectionTest' \
             --tests '*AvcLaterCutTest' --tests '*TowerTextWidthCacheTest' --tests '*AvcCommentaryTextTest' --tests '*PerFeedQualitySettingsTest' \
+            --tests '*AvcFetchRetirementTest' --tests '*MapSectorCacheTest' \
             --tests '*PickerFragmentTransferTest' --tests '*ArchiveDistantPressureTest' --tests '*PipHintTest' \
             --tests '*ViewerFeedbackFenceTest' --tests '*TowerRegionVisualKeysTest' --tests '*ViewerPainterProjectionTest' \
             --tests '*OverlayPerformanceProbeTest' --tests '*HevcFeedProfileProbeTest' --tests '*SceneGraphicsOwnersTest' \
@@ -110,6 +111,7 @@ jobs:
               "toggleDuringDispatchAndReturnNeverExposesUnrelatedCues",
               "globalChoiceAppliesOneBatchOnlyToInheritingFeeds",
               "retiredFrameCannotPublishEvenWhenThePlatformSwapSucceeded",
+              "expiredSecondWaveRetiresPublishedBodiesWhileBlockedReaderKeepsItsCharge",
               "eightCamerasKeepOrderAndIndependentQualityWithoutAnyMediaRequests",
               "reopeningSameFeedsReusesOnlyFreshNetworkAndAccountScopedPlaylists",
               "pickerWarmsExplicitRenditionButLeavesAutoForTheFinalViewport",

@@ -23,6 +23,24 @@ def fixture():
 
 
 class Resources(unittest.TestCase):
+    def test_resource_samples_reject_unobserved_or_replaced_default_network(self):
+        report = fixture()
+        self.assertEqual("UNVERIFIED_LEGACY", audit(report)["networkEpochEvidence"])
+        report["resourceNetworkEpoch"] = 10
+        for row in report["resourceWindows"]:
+            for sample in row["samples"]:
+                sample["deviceEvidence"]["defaultNetworkEpoch"] = 10
+        self.assertEqual("VERIFIED", audit(report)["networkEpochEvidence"])
+        network = report["resourceWindows"][-1]["samples"][-1]["deviceEvidence"]
+        for value in (11, True, None):
+            network["defaultNetworkEpoch"] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "network changed"):
+                audit(report)
+        network["defaultNetworkEpoch"] = 10
+        del report["resourceNetworkEpoch"]
+        with self.assertRaisesRegex(ValueError, "Missing resource network epoch"):
+            audit(report)
+
     def test_thermal_adaptation_requires_matching_boolean_samples_and_header(self):
         control, candidate = fixture(), fixture()
         for report in (control, candidate):

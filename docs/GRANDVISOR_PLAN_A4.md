@@ -37,6 +37,10 @@ The route report now reconciles the AVC codec generation with the Android player
 
 The AVC renderer uses the same EGL display lifetime as the other local renderers. Recheck the surface and replay epoch after each swap before reporting a frame. The compressed input reader reuses one buffer view per group, and Rust reuses the NAL list after removing redundant leading headers.
 
+AVC download waves share one group deadline. A cancelled reader can finish after the consumer has exited. In that case the reader keeps responsibility for wiping and accounting for its response, and its reservation still limits optional work. Cache-only work can use the remaining headroom without starting a new optional origin read. The report records worker exit separately from provider close.
+
+Track and edge maps build marshal-sector paths only for active local yellows. Resource samples require the same validated default-network epoch throughout one run. A reconnect on the same transport invalidates the observation instead of silently combining two conditions. Exports carry a process-local generation and no network address.
+
 A default quality change passes through the current playback owner once, then applies to all inheriting feeds together. Explicit per-feed settings keep their own quality. An AVC audio-only alternate cannot display the original programme's captions. With captions enabled, selecting it uses the existing exact-source fallback when text ownership cannot be preserved in the attached player.
 
 Keep protected-scene GL ingress attached to a live handler until terminal destruction finishes, and fence late callbacks by scene ownership. Edge-map labels and marker positions share the same ribbon projection. Android archive ownership summaries require a same-lane queued request before crediting a native grant and flag partial captures.

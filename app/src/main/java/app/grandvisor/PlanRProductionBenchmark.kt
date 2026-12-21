@@ -422,9 +422,15 @@ internal object PlanRProductionBenchmark {
         val sticky=runCatching{context.registerReceiver(null,IntentFilter(Intent.ACTION_BATTERY_CHANGED))}.getOrNull()
         val memory=runCatching{Debug.MemoryInfo().also{Debug.getMemoryInfo(it)}}.getOrNull()
         val runtime=Runtime.getRuntime()
+        val observedNetwork = DefaultNetworkEpoch.snapshot()
+        var networkMatches = false
         val net=runCatching{
             val cm=context.getSystemService(android.net.ConnectivityManager::class.java)
-            cm?.getNetworkCapabilities(cm.activeNetwork)
+            val source = cm?.activeNetwork
+            cm?.getNetworkCapabilities(source).also {
+                networkMatches = observedNetwork.known && source?.networkHandle == observedNetwork.handle &&
+                    DefaultNetworkEpoch.snapshot() == observedNetwork
+            }
         }.getOrNull()
         val transports=JSONArray()
         if(net!=null)for((type,name) in listOf(
@@ -448,6 +454,7 @@ internal object PlanRProductionBenchmark {
             .put("nativeHeapPssKiB",memory?.getMemoryStat("summary.native-heap")?.toLongOrNull()?:JSONObject.NULL)
             .put("networkTransports",if(net==null)JSONObject.NULL else transports)
             .put("networkValidated",net?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)?:JSONObject.NULL)
+            .put("defaultNetworkEpoch", if (net != null && networkMatches) observedNetwork.generation else JSONObject.NULL)
             .put("batteryPlugged",sticky?.getIntExtra(BatteryManager.EXTRA_PLUGGED,-1)?:-1)
             .put("batteryStatus",sticky?.getIntExtra(BatteryManager.EXTRA_STATUS,-1)?:-1)
             .put("brightnessSetting",runCatching{android.provider.Settings.System.getInt(
@@ -2712,7 +2719,10 @@ internal object PlanRProductionBenchmark {
             val eligible=PlanA401.eligible(allChannels).take(app.feedSelectionLimit)
             val orderSeed=if(mode==A4ResourceRun.STEADY) contentId.toString().hashCode().toLong() else run
             val windows=mode.windows(orderSeed)
+            val network = DefaultNetworkEpoch.snapshot().takeIf { it.known }
+                ?: throw Stopped("Default network is not observable")
             report.put("resourceSchema",1).put("resourceBudgetMs",mode.budgetMs)
+                .put("resourceNetworkEpoch", network.generation)
                 .put("bothOverlays",app.mapMode!=MapMode.OFF && app.towerOpen)
                 .put("inputChannels",JSONArray(eligible.map { it.channelId?.toString() ?: it.title }))
                 .put("initialPositionMs",app.castFramePositionMs).put("replayDurationMs",app.durationMs)
@@ -2734,6 +2744,9 @@ internal object PlanRProductionBenchmark {
                 guard()
                 val device=sample(context,outputDisplayId=app.benchmarkPlaybackOwner?.planSOutputDisplayId())
                 guard()
+                if (DefaultNetworkEpoch.snapshot() != network ||
+                    device.evidence.optLong("defaultNetworkEpoch", -1L) != network.generation ||
+                    !device.evidence.optBoolean("networkValidated")) throw Stopped("Network changed during resource sampling")
                 return device
             }
             suspend fun settle(count:Int) {
