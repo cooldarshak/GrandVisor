@@ -69,8 +69,8 @@ A camera owns a stable surface across quality changes. Each lane reads its own a
 Selection takes a snapshot when reading the next window. A previously committed interval may finish first. Reusing the same camera and quality reuses the playlist within this owner. Every replacement rechecks media timing and format. `AVC_WINDOW` records the selected heights. `AVC_SWAP` records changes to submitted image sizes after EGL accepts a swap. These are separate from compositor confirmation. The report does not count preparation as output.
 
 * `scripts/a4_avc_sequence.py` verifies pixel hashes for two equal 720p lanes changing to 1080p, four mixed lanes and eight small synthetic lanes. Seven hundred pictures matched.
-* `scripts/a4_avc_extract.py` also checks 300 samples across twelve fragmented HLS inputs. The Android instrumentation test uses two synthetic masters, a stepped clock and three successive mixed, equal and mixed windows. It requires 75 draws with the expected sizes and two distinct camera images. Compiling that test does not establish a hardware result.
-* Keep real service and thermal acceptance separate. Production ordinary archive admission remains limited to two through four local feeds. The Rust fixture count does not change the local camera limit.
+* `scripts/a4_avc_extract.py` also checks 300 samples across twelve fragmented HLS inputs. The Android instrumentation test uses two synthetic masters, a stepped clock and the production optional rendition-change path for three successive mixed, equal and mixed windows. It requires 75 draws with the expected sizes and two distinct camera images on one decoder generation.
+* Try up to eight cameras under the measured Android budget. Record abort and fallback when an input, quality increase or device cannot satisfy admission. Physical service playback and sustained thermal performance remain separate gates.
 
 ### Overlapping decode with presentation
 
