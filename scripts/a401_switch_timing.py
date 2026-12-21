@@ -883,6 +883,31 @@ def verified_internal_hits(report):
     return hits
 
 
+def observed_preparation(rows):
+    """Join only unambiguous receipts from the same selection and media group."""
+    def valid(v):
+        return type(v) in (int, float) and math.isfinite(v) and v >= 0
+    for row in rows:
+        timing = row.get("switchTiming") or {}
+        forecasts = timing.get("forecasts") or []
+        for f in forecasts:
+            group = f.get("group")
+            if type(group) is not int or group < 0 or not valid(f.get("atMs")):
+                continue
+            observed = [g for g in timing.get("groups") or [] if g.get("group") == group
+                        and valid(g.get("readyMs")) and g["readyMs"] >= f["atMs"]]
+            result = dict(action=row.get("action"), group=group, status="NO_MATCHING_COMPLETION")
+            if timing.get("dropped") or len(observed) > 1 or sum(
+                    x.get("group") == group for x in forecasts) != 1:
+                result["status"] = "AMBIGUOUS"
+            elif observed and valid(f.get("forecastMs")) and valid(observed[0].get("fetchWallMs")):
+                actual = observed[0]["readyMs"] - f["atMs"]
+                result.update(status="MEASURED", decisionToReadyMs=round(actual, 2),
+                              fetchWallMs=observed[0]["fetchWallMs"], forecastMs=f["forecastMs"],
+                              elapsedMinusForecastMs=round(actual-f["forecastMs"], 2))
+            yield result
+
+
 def analyze(reports, cadence_ms=None, lead_ms=350):
     unique = {}
     for report in reports:
@@ -976,6 +1001,8 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     for report in unique.values():
         declared = report["plannedSwitches"]
         recorded = report["switches"]
+        for measurement in observed_preparation(recorded):
+            print("Same-group preparation", report["run"], measurement)
         counts = Counter(r.get("verdict") or "UNKNOWN" for r in recorded)
         good = counts["WITHIN_INTERNAL_LIMIT"]
         denominator = max(declared, len(recorded))

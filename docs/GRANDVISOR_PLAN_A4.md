@@ -1,6 +1,41 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-**Release decision — hold.** Build #33 completed 20 measured camera edits. Thirteen met their internal deadlines. This is the last device baseline here. An internal submission can precede the picture reaching the screen. Changes below span all eight milestones. The baseline supplies no acceptance credit for a new APK.
+**Release decision — hold.** Build 40 met 13 of 20 internal edit deadlines. Only two of nine additions or replacements met the target. The four-to-eight transition took 9.569 seconds. Internal submission can precede display. No historical run qualifies changed code.
+
+### Build 40 decision audit
+
+The camera scheduler needs to choose a video boundary before the next network request has completed. It can measure completed requests and use them to decide how early to start. It cannot measure a request it skipped. Use these separate results from the same selection and video group.
+
+| Group | Estimated network allowance | Observed fetch | Decision to ready |
+| --- | ---: | ---: | ---: |
+| 438 | 662 ms | 161 ms | 220.20 ms |
+| 440 | 622 ms | 181 ms | 284.19 ms |
+| 442 | 793 ms | 438 ms | 595.55 ms |
+| 446 | 5,700 ms | No matching completion | Unknown |
+
+Seven of nine decisions have a matching completion. Four fully cached decisions still required preparation. Groups 435 and 446 have no matching receipt. The 1,127 ms fetch belongs to group 447. The 692 ms prior read is an input to a regression test. Replaying it through four serial reads plus the scheduling margin yields 2,868 ms. That calculation earns no switching or readiness credit.
+
+Run `python3 scripts/a401_switch_timing.py report.json` to inspect the pairs. Report actual motion, preparation, fetch and estimates separately. A faster estimate alone cannot pass a gate. Recheck audio, video gaps and retirement during the same edit.
+
+### Runtime inputs and safeguards
+
+- Use the current F1 Live and onboard catalogue. Reuse a matching sequence of manual additions and playback positions from the diagnostic session when available. Invalidate it with playback offers. Fixed stress intervals and operation coverage keep the fallback workload reproducible.
+- Use measured recent reads, actual missing lanes and available workers. Cold defaults cover missing observations. Try an earlier queued boundary only when programme reserve and independent cut checks permit it.
+- Derive the adaptive allocation from advertised capabilities and stream rates. Preserve Media3's allocation on missing evidence. Keep the API 31 TV compatibility guard, atlas memory ceilings, 64 MiB cache ceiling, protocol fields and benchmark thresholds.
+- Run `python3 scripts/a4_literal_audit.py > /tmp/grandvisor-audit.json` for a file inventory and candidate line numbers. This static scan includes fixtures inside native files. It cannot determine the intent of every constant.
+- The clear AVC sequence experiment validates progressive Main-profile picture dimensions against the SPS and checks generated groups with a single decoder and mixed resolutions. It does not establish single-decoder playback of a real archived session. Ordinary AVC compatibility playback remains separate until source validation, memory-bounded presentation, synchronization and device verification are complete.
+
+### What still has fixed values
+
+The repository inventory covered 1,974 files including 96 binary assets. Reviewing the 22 remaining ten-digit candidates in the runtime trees found time conversions, an animation duration, HEVC level limits and deterministic test generators. No candidate in that group was a replay identifier. The scan is heuristic and does not prove that no hardcoding remains.
+
+| Category | Current decision |
+| --- | --- |
+| Account and device | Never substitute a test identity or authorization. Keep the specific Android 12 codec workaround until there is evidence for a reliable capability probe. |
+| Catalogue | Use the current year for search examples. Historical venue aliases and the provider's archive and weekend cutoffs (1981 and 2018) remain data assumptions. Review them if the provider changes its catalogue. |
+| Timing | Measured transfers take precedence. Cold-start defaults, bounded grace periods, expiry, stress-test cadence and pass thresholds are explicit policy. They are not observed latencies. |
+| Memory and decoder limits | Device queries can narrow the envelope. They cannot override maximum allocation, frame-count, codec-level or supported syntax constraints. |
+| Non-runtime data | Preserve fixture coordinates, test input sequences, exact CI assertions, application identity and licensing records. |
 
 ### Resource and signing checks after 570e390
 

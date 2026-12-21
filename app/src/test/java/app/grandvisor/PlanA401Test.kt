@@ -104,9 +104,11 @@ class PlanA401Test {
         val channels=listOf(1033,1007,1016,1020,1005,1011).mapIndexed { i,id ->
             if(i==0) Channel("F1 LIVE",id) else Channel("Driver",id,racingNumber=i)
         }
-        assertNull(PlanA401.rapidOrder(42L,channels))
-        assertNull(PlanA401.rapidOrder(1000010453L,channels.dropLast(1)))
-        assertEquals(channels,PlanA401.rapidOrder(1000010453L,channels.take(1)+channels.drop(1).reversed()))
+        val manual = PlanA401.ManualOrder()
+        manual.record(1000010453L,channels,10_000L)
+        assertNull(manual.rapidOrder(42L,channels))
+        assertNull(manual.rapidOrder(1000010453L,channels.dropLast(1)))
+        assertEquals(channels,manual.rapidOrder(1000010453L,channels.take(1)+channels.drop(1).reversed()))
         val slots=(0..5).toMutableSet()
         for ((remove,interval) in PlanA401.rapidRemovals) {
             assertTrue(slots.remove(remove))
@@ -328,11 +330,17 @@ class PlanA401Test {
         val channels=ids.mapIndexed { index,id ->
             if (index==0) Channel("F1 LIVE",id) else Channel("Driver",id,racingNumber=index)
         }
-        assertNull(PlanA401.capturedOrder(42,channels))
-        assertNull(PlanA401.capturedOrder(1000010464,channels.dropLast(1)))
-        assertNull(PlanA401.capturedOrder(1000010464,channels.reversed()))
-        val ordered=PlanA401.capturedOrder(1000010464,channels.take(1)+channels.drop(1).reversed())
-        assertEquals(channels,ordered)
+        val manual = PlanA401.ManualOrder()
+        val positions = listOf(2_508_275L,2_522_301L,2_534_440L,2_546_971L)
+        positions.forEachIndexed { i,at -> manual.record(1000010464,channels.take(i+2),at) }
+        assertNull(manual.capturedOrder(42,channels))
+        assertNull(manual.capturedOrder(1000010464,channels.dropLast(1)))
+        assertNull(manual.capturedOrder(1000010464,channels.reversed()))
+        val ordered=manual.capturedOrder(1000010464,channels.take(1)+channels.drop(1).reversed())
+        assertEquals(channels,ordered?.channels)
+        assertEquals(positions,ordered?.positions)
+        manual.clear()
+        assertNull(manual.capturedOrder(1000010464,channels))
         val steps=PlanA401.ladder(8)
         assertEquals(listOf(2,3,4,5,4,3,2,1),steps.map { it.slots.size })
         assertEquals(listOf(861L,949L,722L,0L),steps.takeLast(4).map { it.dwellMs })
@@ -365,7 +373,7 @@ class PlanA401Test {
         }
         assertTrue(PlanA401.eligible(excluded+drivers).isEmpty())
         assertTrue(PlanA401.steps(PlanA401.eligible(listOf(main)+excluded).size).isEmpty())
-        assertNull(PlanA401.capturedOrder(1000010464,listOf(main)+excluded))
+        assertNull(PlanA401.ManualOrder().capturedOrder(1000010464,listOf(main)+excluded))
     }
 
     @Test fun sevenPromotionsWithoutPreparedOrConsumedVideoFailEvenWithJoinedMetadata() {

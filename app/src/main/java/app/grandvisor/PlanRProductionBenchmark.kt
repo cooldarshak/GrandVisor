@@ -2293,7 +2293,9 @@ internal object PlanRProductionBenchmark {
             } else if(a401){
                 val gates=PlanA401.audit(switches,plannedSwitches,actions,restored,report.optString("rapidCameraStatus"),report.optJSONArray("rapidCameraEdits"),report)
                 report.put("switchAudit",gates)
-                val summary=PlanA401.summary(switches,plannedSwitches)+" · checks "+gates.getString("status")
+                val breakdown=A401EditEvidence.operationSummary(switches)
+                report.put("operationSummary",breakdown)
+                val summary=breakdown+" · "+PlanA401.summary(switches,plannedSwitches)+" · checks "+gates.getString("status")
                 report.put("switches",switches).put("plannedSwitches",plannedSwitches)
                     .put("attemptedSwitches",switches.length()).put("unattemptedSwitches",plannedSwitches-switches.length())
                     .put("timingSummary",summary).put("physicalAcceptance","UNVERIFIED")
@@ -2887,10 +2889,11 @@ internal object PlanRProductionBenchmark {
                 .put("selectionLimit",app.feedSelectionLimit)
                 .put("skippedFeedCounts",JSONArray(listOf(2,3,4,5,8).filter { it>capacity }))
             if (capacity<2) throw Stopped("F1 Live and at least one driver onboard are required")
-            val capture=PlanA401.capturedOrder(contentId,catalog)?.takeIf {
-                capacity>=5 && app.durationMs>PlanA401.REPLAY_MS+120_000
+            val capture=app.manualCameraOrder.capturedOrder(contentId,catalog)?.takeIf {
+                capacity>=5 && app.durationMs-it.positions.last()>120_000
             }
-            val channels=if(capture==null) catalog else capture+catalog.filterNot { it in capture }
+            val channels=if(capture==null) catalog else capture.channels+catalog.filterNot { it in capture.channels }
+            val capturedStart=capture?.positions?.first()?.minus(2_000L)?.coerceAtLeast(0L)
             fun memorySample():JSONObject {
                 val vm=Runtime.getRuntime()
                 return JSONObject().put("elapsedMs",SystemClock.elapsedRealtime()-run)
@@ -2908,7 +2911,7 @@ internal object PlanRProductionBenchmark {
                 if(app.playbackActionErrorRevision!=baselineRevision)throw StageTimeout("Initial camera retirement failed")
                 app.a401SingleReady()
             }
-            if(capture!=null)seek(PlanA401.REPLAY_MS-2_000L,"CAPTURED_REPLAY_POSITION")
+            if(capturedStart!=null)seek(capturedStart,"CAPTURED_REPLAY_POSITION")
             else if(anchor<originalPosition)seek(anchor,"A4_REPLAY_RUNWAY")
             var firstFailure:StageTimeout?=null
             var resumeAt=0
@@ -2921,12 +2924,12 @@ internal object PlanRProductionBenchmark {
                     skipped.put(index)
                     continue
                 }
-                val target=if(capture!=null) PlanA401.targetPosition(index) else null
+                val target=capture?.positions?.getOrNull(index)
                 // Align Apply to the original media clock, including the picker dwell.
                 // Never rewind a slow action to make its successor look faster.
                 if(target!=null && index<=4){
                     val lead=if(step.operation=="REMOVE") 0L else step.dwellMs
-                    await("Replay clock stopped before recorded input",25_000L){
+                    await("Replay clock stopped before recorded input",PlanA401.MAX_INPUT_GAP_MS){
                         app.castFramePositionMs+lead>=target
                     }
                 }
@@ -3089,7 +3092,7 @@ internal object PlanRProductionBenchmark {
             }
             firstFailure?.let { throw it }
             if(capacity>=6) {
-                val captured=PlanA401.rapidOrder(contentId,catalog)
+                val captured=app.manualCameraOrder.rapidOrder(contentId,catalog)
                 report.put("rapidCapturedOrder",captured!=null)
                 try {
                     runRapidCameraEdits(captured ?: channels.take(6))
@@ -3104,7 +3107,7 @@ internal object PlanRProductionBenchmark {
             if (currentMs != null && currentMs >= 10_000L && app.a401SingleReady())
                 seek(currentMs-10_000L,"A4_BACKWARD_SEEK")
             if(capacity>=8)runInstalledProbe(channels.take(8))
-            compareCameraPacing(channels.take(2),if(capture!=null)PlanA401.REPLAY_MS-2_000L else anchor)
+            compareCameraPacing(channels.take(2),capturedStart ?: anchor)
         }
 
         private suspend fun observeRestoredPlayback(name:String) {

@@ -1074,9 +1074,14 @@ internal class HevcArchiveVodSession(
                     currentClock.rendererReadUs) ?: spec.startUs
                 val available = ((last / 1000.0 - currentClock.positionMs) / clock.speed).toLong() -
                     ArchiveCameraChange.QUEUE_LEAD_MS
+                val probe = estimate > available && ArchiveCameraChange.canMeasureEarlierGroup(
+                    available, currentClock.recentReadMs, currentClock.programmeBufferMs ?: -1L, clock.speed,
+                    last > spec.startUs && ArchiveCameraChange.hasFutureCut(spec, currentClock.positionMs,
+                        clock.speed, currentClock.queuedCutsUs))
                 val skip = estimate > 0 && estimate > available && currentClock.advancing &&
-                    ArchiveCameraChange.indexedCutsAllowed(clock.speed)
-                actionTrace?.switchTiming?.forecast(spec.group,hits,sourceInputs.size,workers,estimate,available,skip)
+                    ArchiveCameraChange.indexedCutsAllowed(clock.speed) && !probe
+                actionTrace?.switchTiming?.forecast(spec.group,hits,sourceInputs.size,workers,estimate,available,skip,
+                    currentClock.recentReadMs,probe)
                 skip
             },
             coldCutTooClose = { spec -> ArchiveCameraChange.coldInternalCutTooClose(

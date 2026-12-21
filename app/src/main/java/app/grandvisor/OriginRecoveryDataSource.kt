@@ -22,6 +22,9 @@ internal object MediaOriginRecovery {
     // consume no transport capacity. The programme never waits on a candidate.
     internal val programmeReads = java.util.concurrent.atomic.AtomicInteger()
     internal val preparationReads = java.util.concurrent.atomic.AtomicInteger()
+    // An admitted preparation socket is already consuming one worker from
+    // its own batch. Charge it only to other batches when resizing.
+    val batchReads = ThreadLocal<java.util.concurrent.atomic.AtomicInteger?>()
     private val gate = OriginRecoveryGate()
     fun configure(context: Context?) {
         PlanRMediaTransport.configure(context)
@@ -70,6 +73,7 @@ internal class OriginRecoveryDataSource(
         ?: (upstream as? HttpDataSource)?.responseCode ?: -1
     private var permit: OriginRecoveryGate.Permit? = null
     private var optionalLease:SpeculativeRequestSlots.Lease?=null
+    private var batchRead: java.util.concurrent.atomic.AtomicInteger? = null
     private var activeReads: java.util.concurrent.atomic.AtomicInteger? = null
     private var competingAtOpen = 0
     private var reachable = false
@@ -205,6 +209,10 @@ internal class OriginRecoveryDataSource(
                 activeReads = if (priority == OriginRecoveryPriority.PROGRAMME)
                     MediaOriginRecovery.programmeReads else MediaOriginRecovery.preparationReads
                 activeReads?.incrementAndGet()
+                if (activeReads === MediaOriginRecovery.preparationReads) {
+                    batchRead = MediaOriginRecovery.batchReads.get()
+                    batchRead?.incrementAndGet()
+                }
             }
             upstreamClosed=false
             if(trace)upstreamAt=now()
@@ -263,6 +271,8 @@ internal class OriginRecoveryDataSource(
             throw error
         }
         upstreamClosed=true
+        batchRead?.decrementAndGet()
+        batchRead=null
         activeReads?.decrementAndGet()
         activeReads=null
         optionalLease?.let(optionalSlots::release);optionalLease=null

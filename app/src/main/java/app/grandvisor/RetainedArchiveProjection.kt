@@ -135,8 +135,11 @@ internal object RetainedArchiveProjection {
             if (owner!==retirement || now<installed || installed<0 || deadline<0 ||
                 underPressure || speed!=1f || reserve<6_000L) return 0L
             val age=now-minOf(installed,deadline)
-            if (age>=SELECTED_UNDO_MS || !current()) return 0L
-            return SELECTED_UNDO_MS-age
+            // Only an explicit matching selection can spend more of the
+            // original reserve. Never extend from the most recent input.
+            val window = if (reserve >= 12_000L) 3_000L else SELECTED_UNDO_MS
+            if (age>=window || !current()) return 0L
+            return window-age
         }
     }
     private const val SELECTED_UNDO_MS = 1_750L

@@ -21,19 +21,59 @@ internal object PlanA401 {
         return listOf(programme)+drivers
     }
 
-    // The S22 capture added 1009, 1016, 1011 and 1005, then closed
-    // 1011 first. Only replay those IDs on the same event and programme.
-    const val REPLAY_MS = 2_508_275L
-    private val recordedPositions = listOf(REPLAY_MS,2_522_301L,2_534_440L,2_546_971L,
-        2_554_349L,2_555_211L,2_556_153L,2_556_871L)
-    fun targetPosition(index:Int) = recordedPositions.getOrNull(index)
-    fun capturedOrder(content:Long?, channels:List<Channel>):List<Channel>? {
-        if (content != 1000010464L || channels.firstOrNull()?.channelId != 1033 ||
-            eligible(channels)!=channels) return null
-        return listOf(1033,1009,1016,1011,1005).map { id ->
-            channels.singleOrNull { it.channelId == id } ?: return null
+    /** Main-thread, session-local manual observations. Never persist stream
+     * addresses or borrow channel IDs from a different replay. */
+    class ManualOrder {
+        data class Capture(val channels: List<Channel>, val positions: List<Long>)
+        private var replay: Long? = null
+        private val sequence = mutableListOf<Pair<List<Int>, Long>>()
+        private var completed: List<Pair<List<Int>, Long>>? = null
+        private var burst: List<Int>? = null
+
+        fun clear() {
+            replay = null
+            sequence.clear()
+            completed = null
+            burst = null
         }
+
+        fun record(content: Long, channels: List<Channel>, atMs: Long) {
+            if (content != replay) {
+                clear()
+                replay = content
+            }
+            if (channels.size !in 2..6 || atMs < 0 || eligible(channels) != channels) {
+                sequence.clear()
+                return
+            }
+            val ids = channels.map { it.channelId ?: run { sequence.clear(); return } }
+            if (channels.size == 6) burst = ids
+            val last = sequence.lastOrNull()
+            if (last == null || ids.dropLast(1) != last.first ||
+                atMs <= last.second || atMs - last.second >= MAX_INPUT_GAP_MS) sequence.clear()
+            if (channels.size == sequence.size + 2 && channels.size <= 5) {
+                sequence.add(ids to atMs)
+                if (channels.size == 5) completed = sequence.toList()
+            }
+        }
+
+        private fun resolve(content: Long?, catalog: List<Channel>, ids: List<Int>): List<Channel>? {
+            if (content != replay || eligible(catalog) != catalog ||
+                catalog.firstOrNull()?.channelId != ids.first()) return null
+            return ids.map { id -> catalog.singleOrNull { it.channelId == id } ?: return null }
+        }
+
+        fun capturedOrder(content: Long?, catalog: List<Channel>): Capture? {
+            val sample = completed ?: return null
+            val channels = resolve(content, catalog, sample.last().first) ?: return null
+            return Capture(channels, sample.map { it.second })
+        }
+
+        fun rapidOrder(content: Long?, catalog: List<Channel>): List<Channel>? =
+            burst?.let { resolve(content, catalog, it) }
     }
+
+    const val MAX_INPUT_GAP_MS = 25_000L
 
     fun ladder(available:Int):List<Step> = buildList {
         val count = minOf(5,available)
@@ -75,15 +115,7 @@ internal object PlanA401 {
         }
     }
 
-    // Build 16 manual traces 51..54. Preserve the tap intervals, never
-    // close a tile that has not appeared or an unrelated replacement.
-    fun rapidOrder(content:Long?,catalog:List<Channel>):List<Channel>? {
-        if(content!=1000010453L || catalog.firstOrNull()?.channelId!=1033 ||
-            eligible(catalog)!=catalog)return null
-        return listOf(1033,1007,1016,1020,1005,1011).map { id ->
-            catalog.singleOrNull { it.channelId==id } ?: return null
-        }
-    }
+    // Stable stress-test intervals apply to the current catalogue order.
     val rapidRemovals=listOf(2 to 2282L,3 to 1413L,1 to 2564L)
 
     /** Some removals complete between two PCM writes. Take one more

@@ -3884,10 +3884,15 @@ class AppState(
     /** Play sessions by content ID. Every tile of a content shares one. */
     private val playOfferMutex get() = playbackWork.offerMutex
     private val playOfferEpoch = PlayOfferEpoch()
+    private val sharedArchiveMiss = ArchiveOfferHint()
+    internal val manualCameraOrder = PlanA401.ManualOrder()
     private val loginEpoch = PlayOfferEpoch()
 
     private fun invalidatePlayOffers() {
         playOfferEpoch.invalidate()
+        manualCameraOrder.clear()
+        sharedArchiveMiss.clear()
+        ordinaryAvcArchive = null
         sessions.clear()
         singleSessionOnly.clear()
     }
@@ -5557,6 +5562,10 @@ class AppState(
         if (!DiagnosticLogs.recording || castingActive || castPlaybackHandedOff ||
             externalDisplayActive || inPip || channels.isEmpty()) return null
         val owner = benchmarkPlaybackOwner
+        if (!PlanRProductionBenchmark.running && !controlledPlaybackExperiment &&
+            !PlanJBenchmarkRequest.running && !isLive && playing && playbackSpeed == 1f) {
+            manualCameraOrder.record(contentId, channels, castFramePositionMs)
+        }
         val labels = channels.map { channel ->
             tiles.firstOrNull { it.contentId == contentId && it.channel == channel }?.feed?.sourceStream?.profileLabel
                 ?: channel.channelId?.let { "channel-$it" } ?: "default-channel"
@@ -5664,6 +5673,11 @@ class AppState(
             inputReceipt?.let { DiagnosticLogs.append(context, "A31_PICKER_INPUT ${it.json(reason)}") }
         }
         val sheet = picker ?: return reject("REJECTED_NO_PICKER")
+        val limit = feedSelectionLimit
+        if (pickedCount(sheet) > limit) {
+            sheet.note = feedLimitNote(limit)
+            return reject("REJECTED_FEED_COUNT")
+        }
         if (layoutMode == LayoutMode.TILE_TEST) {
             val count = pickedCount(sheet)
             if (count != 2) {
@@ -6102,7 +6116,7 @@ class AppState(
                     val selectedMs=picker?.undoReservation?.remainingMs(projection.retirement,
                         now,projection.installedAtMs,deadline,owner.player.totalBufferedDuration,
                         owner.player.playbackParameters.speed,now<retentionPressureUntilMs ||
-                            !playing || !owner.player.isPlaying || owner.recoveringProgramme || owner.buffering) ?: 0L
+                            archiveWorkThermalStatus !in 0..2 || !playing || !owner.player.isPlaying || owner.recoveringProgramme || owner.buffering) ?: 0L
                     if (selectedMs>0L) {
                         if (!reportedPickerHold && DiagnosticLogs.recording) {
                             reportedPickerHold=true
@@ -9836,8 +9850,15 @@ class AppState(
     }
 
     /** Single-decoder selections are still checked against actual renditions and decoder capacity. */
-    val feedSelectionLimit get() = if (settings.decoderMode == DecoderMode.SINGLE && !matchesOrdinaryAvcArchive())
-        MAX_SINGLE_DECODER_FEEDS else MAX_FEEDS
+    // A channel removal can discard the exact player whose manifest proved AVC.
+    // Keep the count restriction for that replay even when its URL rotates.
+    // This hint cannot authorize a source or select a decoder.
+    val feedSelectionLimit: Int get() {
+        if (settings.decoderMode != DecoderMode.SINGLE) return MAX_FEEDS
+        val replay = ordinaryAvcArchive?.contentId ?: return MAX_SINGLE_DECODER_FEEDS
+        return if (tiles.isNotEmpty() && tiles.all { it.contentId == replay } &&
+            localAvcArchiveEligible(replay)) MAX_FEEDS else MAX_SINGLE_DECODER_FEEDS
+    }
     private fun feedLimitNote(limit: Int) = "Up to $limit feeds can be selected in this mode. Unpick one to make room."
     val roomForFeeds get() = (feedSelectionLimit - tiles.size).coerceAtLeast(0)
 
@@ -10390,6 +10411,18 @@ class AppState(
             if (contentId !in singleSessionOnly && contentId !in sessions) {
                 val list = channelsByContent[contentId].orEmpty()
                 val default = list.firstOrNull { it.isDefault } ?: list.firstOrNull()
+                val network = DefaultNetworkEpoch.snapshot()
+                if (network.known && canRequestOrdinaryArchive() && sharedArchiveMiss.matches(
+                        contentId, default?.channelId, network.generation, platform,
+                        android.os.SystemClock.elapsedRealtime(), token, entitlement)) {
+                    stage("SHARED_MISS_REUSED")
+                    try {
+                        return@withLock requestOrdinaryArchive()
+                    } catch (error: Exception) {
+                        sharedArchiveMiss.clear()
+                        throw error
+                    }
+                }
                 try {
                     stage("SHARED_REQUEST")
                     val offer = traced(PlanAActionTrace.Stage.OFFER_FETCH) { fetch("SHARED") { owner.multiPlay(contentId, default?.channelId) } }
@@ -10406,7 +10439,12 @@ class AppState(
                     failures += "F1 supplied an ordinary offer; using the authorized standalone channel."
                 } catch (error: Exception) {
                     if (!canRequestOrdinaryArchive() || !permitsOrdinaryReplayOffer(error)) throw error
-                    return@withLock requestOrdinaryArchive()
+                    val authorized = requestOrdinaryArchive()
+                    if (network.known && network == DefaultNetworkEpoch.snapshot()) {
+                        sharedArchiveMiss.rememberAfterSuccess(error, contentId, default?.channelId,
+                            network.generation, platform, android.os.SystemClock.elapsedRealtime(), token, entitlement)
+                    }
+                    return@withLock authorized
                 }
             }
             val session = sessions[contentId] ?: run {

@@ -35,9 +35,12 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         add(moved,4,JSONObject().put("group",group).put("reason",outcome).put("completedNetworkBytes",bytes))
     }
 
-    fun forecast(group:Int, hits:Int?, feeds:Int, workers:Int, estimate:Long, available:Long, skip:Boolean) {
+    fun forecast(group:Int, hits:Int?, feeds:Int, workers:Int, estimate:Long, available:Long, skip:Boolean,
+                 recentMs:Long=0L, measureEarlier:Boolean=false) {
         add(estimates,4,JSONObject().put("group",group).put("atMs",elapsedMs())
             .put("readyLanes",hits ?: JSONObject.NULL).put("feeds",feeds).put("workers",workers)
+            .put("recentColdReadMs",recentMs.takeIf { it > 0 } ?: JSONObject.NULL)
+            .put("tryEarlierDespiteEstimate",measureEarlier)
             .put("forecastMs",estimate).put("usableMs",available).put("preferNextParent",skip))
     }
 
@@ -175,8 +178,32 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         if (list.size < limit) list.add(item) else dropped++
     }
 
+    // Skipping one group then preparing the next is not a matched observation.
+    private fun matchedForecasts() = JSONArray().also { rows ->
+        for (prediction in estimates) {
+            val group = prediction.getInt("group")
+            val start = prediction.getDouble("atMs")
+            val matches = groups.filter { it.getInt("group")==group && it.getDouble("readyMs") >= start }
+            val ready = matches.singleOrNull()
+            val row = JSONObject().put("group",group).put("forecastMs",prediction.getLong("forecastMs"))
+            if (dropped > 0 || matches.size > 1 || estimates.count { it.getInt("group")==group } != 1)
+                row.put("status","AMBIGUOUS")
+            else if (ready == null) row.put("status","NO_MATCHING_COMPLETION")
+            else {
+                val elapsed = ready.getDouble("readyMs") - start
+                row.put("status","OBSERVED").put("decisionToReadyMs",elapsed)
+                    .put("fetchWallMs",ready.getLong("fetchWallMs"))
+                    .put("composeMs",ready.getLong("composeMs")).put("verifyMs",ready.getLong("verifyMs"))
+                    .put("elapsedMinusForecastMs",elapsed-prediction.getLong("forecastMs"))
+                    .put("insideOriginalWindow",elapsed <= prediction.getLong("usableMs"))
+            }
+            rows.put(row)
+        }
+    }
+
     @Synchronized fun snapshot() = JSONObject()
         .put("scope","FROM_INTENT_MS_PARALLEL_READS_CLIENT_OBSERVED")
+        .put("forecastObservations",matchedForecasts())
         .put("abandonedParents",JSONArray(moved)).put("forecasts",JSONArray(estimates)).put("missedCuts",JSONArray(missed))
         .put("boundaries",JSONArray(boundaries))
         .put("projectionDeclines",JSONArray(projectionDeclines)).put("projectionCommit",projection)

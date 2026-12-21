@@ -17,6 +17,7 @@ import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
@@ -388,7 +389,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         fun isPrimary(label: String) = label == primaryProgramme || label == clockLabel
         if (programmePlaylists != null)
             feeds.filter { isPrimary(it.label) }.forEach { programmePlaylists.prefer(Uri.parse(it.manifestUrl)) }
-        try { return withContext(Dispatchers.IO) {
+        val ownedReads = java.util.concurrent.atomic.AtomicInteger()
+        val batch = app.grandvisor.MediaOriginRecovery.batchReads.asContextElement(ownedReads)
+        try { return withContext(Dispatchers.IO + batch) {
             require(feeds.size in 1..app.grandvisor.AppState.MAX_SINGLE_DECODER_FEEDS && feeds.map { it.label }.distinct().size == feeds.size)
             val prepareStartedMs = android.os.SystemClock.elapsedRealtime()
             editingReplay = incumbentLabels.isNotEmpty() && finiteReuse?.snapshotsEnabled() == true
@@ -413,8 +416,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     overlapUntil.set(measuredAt + (reserve - 8_000L).coerceAtLeast(0L))
                 }
                 val remaining = (reserve - (now - measuredAt).coerceAtLeast(0L)).coerceAtLeast(0L)
-                val busy = app.grandvisor.MediaOriginRecovery.programmeReads.get() +
-                    app.grandvisor.MediaOriginRecovery.preparationReads.get()
+                val busy = ArchiveCameraChange.competingReads(
+                    app.grandvisor.MediaOriginRecovery.programmeReads.get(),
+                    app.grandvisor.MediaOriginRecovery.preparationReads.get(), ownedReads.get())
                 val lanes = ArchiveCameraChange.editingWorkers(workerLimit,remaining,busy,feeds.size)
                 if (lanes != lastLimit && app.grandvisor.DiagnosticLogs.recording)
                     android.util.Log.i("GrandVisorSingleDecoder",

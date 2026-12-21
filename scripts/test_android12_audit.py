@@ -58,7 +58,7 @@ class Android12AuditTest(unittest.TestCase):
         self.assertFalse(review_guards(records + [guard.copy()])["complete"])
         extra = scan_text(MAIN_PREFIX + "New.kt", "if (Build.VERSION.SDK_INT >= 35) newer()")
         self.assertFalse(review_guards(records + extra)["complete"])
-        self.assertFalse(review_guards([h for h in records if h["path"]!=MAIN_PREFIX+"FeedPlayer.kt"])["complete"])
+        self.assertFalse(review_guards([h for h in records if h["path"]!=MAIN_PREFIX+"A3DeviceQualification.kt"])["complete"])
 
     def test_classifies_only_supported_sdk_domain(self):
         self.assertEqual("always-true-on-supported-os", classify(">=", 31))

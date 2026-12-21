@@ -88,6 +88,23 @@ internal object A401EditEvidence {
 
     /** Runs on the summary writer. Count unknowns, don't silently promote
      * missing action measurements to successful zero-latency edits. */
+    fun operationSummary(rows: JSONArray): String {
+        val buckets = linkedMapOf("new/replace" to IntArray(2), "installed" to IntArray(2),
+            "remove" to IntArray(2))
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val key = when {
+                row.optString("operation") == "REMOVE" -> "remove"
+                row.optBoolean("installedProjectionVerified") -> "installed"
+                else -> "new/replace"
+            }
+            val counts = buckets.getValue(key)
+            counts[1]++
+            if (row.optString("verdict") == "WITHIN_INTERNAL_LIMIT") counts[0]++
+        }
+        return buckets.entries.joinToString(" · ") { (label, counts) -> "$label ${counts[0]}/${counts[1]}" }
+    }
+
     fun cohorts(rows:JSONArray):JSONObject {
         val all=(0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
         val result=JSONObject()

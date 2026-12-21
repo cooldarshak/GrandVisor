@@ -1,0 +1,93 @@
+"""Verify one AVC decoder across mixed resolutions and mid-replay quality changes."""
+from hashlib import sha256
+from pathlib import Path
+from struct import pack, unpack_from
+import argparse
+from subprocess import run
+from tempfile import TemporaryDirectory
+from a4_avc_ipb import source, parse, ffmpeg
+
+
+def pixels(data):
+    # Never let an automatic scaler conceal a resolution transition.
+    return ffmpeg(["-f", "h264", "-threads", "1", "-i", "pipe:0", "-fps_mode",
+                   "passthrough", "-noautoscale", "-pix_fmt", "yuv420p", "-f", "rawvideo"], data)
+
+
+def field(data):
+    return pack(">I", len(data)) + data
+
+
+def exercise(binary, sizes, assets=None):
+    combined = bytearray()
+    receipts = []
+    minimum = []
+    expected = []
+    for gop, group in enumerate((sizes, sizes[1:] + sizes[:1])):
+        wire = bytearray(pack(">III", 20000, 25, len(group)))
+        for index, (width, height) in enumerate(group):
+            stream = source(("testsrc2", "smptebars", "testsrc", "smptehdbars")[index % 4],
+                            f"{width}x{height}")
+            frames = parse(stream)[gop * 25:(gop + 1) * 25]
+            wire.extend(pack(">III", index, width, height) + field(frames[0][7]) + field(frames[0][8]))
+            size = width * height * 3 // 2
+            raw = pixels(stream)
+            if len(raw) != 50 * size:
+                raise RuntimeError("Independent decode had unexpected size")
+            for i, frame in enumerate(frames):
+                display = 0 if i == 0 else i + (1 if i % 2 else -1)
+                wire.extend(pack(">II", display, 1) + field(frame[1 if i else 5]))
+                offset = (gop * 25 + i) * size
+                digest = sha256(raw[offset:offset + size]).digest()
+                expected.append((size, digest))
+                receipts.append(f"{index} {width} {height} {(25*gop+i)*20000} {digest.hex()}")
+            del raw
+        if assets:
+            (assets / f"avc-sequence-{gop}.bin").write_bytes(wire)
+        base = len(group) * 25 * gop
+        output = run([binary, str(base), str(gop * 500000)], input=wire, capture_output=True, check=True).stdout
+        wrong = bytearray(wire)
+        wrong[16:20] = pack(">I", group[0][0] - 2)
+        rejected = run([binary, str(base), str(gop * 500000)], input=wrong, capture_output=True)
+        if rejected.returncode != 2 or rejected.stdout:
+            raise RuntimeError("Declared dimensions must match the actual SPS before decode")
+        needed, count = unpack_from(">QI", output)
+        minimum.append(needed)
+        pos = 12
+        observed = set()
+        for _ in range(count):
+            pts, race, camera, w, h, n = unpack_from(">QQIIII", output, pos)
+            pos += 32
+            if not base <= pts < base + 25 * len(group) or pts in observed:
+                raise RuntimeError("Duplicate or invalid output timestamp")
+            if receipts[pts].split()[:4] != list(map(str, (camera, w, h, race))):
+                raise RuntimeError("Camera or timeline mismatch")
+            observed.add(pts)
+            combined.extend(output[pos:pos+n])
+            pos += n
+        if pos != len(output) or len(observed) != 25 * len(group):
+            raise RuntimeError("Incomplete packet sequence")
+    decoded = pixels(bytes(combined))
+    offset = 0
+    for i, (length, digest) in enumerate(expected):
+        if sha256(decoded[offset:offset + length]).digest() != digest:
+            raise RuntimeError(f"AVC picture {i} differs")
+        offset += length
+    if len(decoded) != offset:
+        raise RuntimeError("Extra pictures")
+    if assets:
+        (assets / "avc-sequence.sha256").write_text("\n".join(receipts)+"\n")
+    print(sizes, len(expected), "pictures matched. YUV bytes per group", minimum)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--android-assets", type=Path)
+    assets = parser.parse_args().android_assets
+    if assets:
+        assets.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory() as directory:
+        tool = Path(directory) / "sequence"
+        run(["rustc", "--edition=2021", "-O", Path(__file__).with_suffix(".rs"), "-o", tool], check=True)
+        exercise(tool, [(128, 96), (320, 180)] * 4, assets)
+        exercise(tool, [(1920, 1080), (1280, 720), (960, 540), (1280, 720)])

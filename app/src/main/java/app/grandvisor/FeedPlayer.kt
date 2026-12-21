@@ -113,9 +113,8 @@ internal fun queryVideoDecoderBudget(context: Context, softwareDrm: Boolean, isT
 }
 
 internal fun isTclG09(): Boolean =
-    android.os.Build.VERSION.SDK_INT == 31 &&
-        android.os.Build.MANUFACTURER.equals("TCL", ignoreCase = true) &&
-        android.os.Build.DEVICE.equals("G09", ignoreCase = true)
+    A3DeviceQualification.requiresG09Workaround(android.os.Build.MANUFACTURER,
+        android.os.Build.DEVICE, android.os.Build.VERSION.SDK_INT)
 
 /**
  * One feed: its own ExoPlayer and its own Widevine session, licensed by F1's license server
@@ -1445,14 +1444,23 @@ class FeedPlayer(
                 refresh()
             }
         })
+        // Downstream and decoder input callbacks often carry the same immutable
+        // format. Parse parameter sets only once per source/format on this player.
+        var inspectedFormat: Format? = null
+        var inspectedTrack = C.TRACK_TYPE_UNKNOWN
+        var inspectedProfile: HevcFeedProfileProbe.Snapshot? = null
         fun captureVideoProfile(format: Format, trackType: Int, source: String) {
             if (!stream.allowHevcProfileProbe) return
-            val snapshot = HevcFeedProfileProbe.inspect(
-                trackType,
-                format,
-                label = sourceStream.profileLabel,
-                group = sourceStream.profileGroup
-            ).copy(
+            val label = sourceStream.profileLabel
+            val group = sourceStream.profileGroup
+            val parsed = inspectedProfile?.takeIf { inspectedFormat === format &&
+                inspectedTrack == trackType && it.label == label && it.group == group }
+                ?: HevcFeedProfileProbe.inspect(trackType, format, label, group).also {
+                    inspectedFormat = format
+                    inspectedTrack = trackType
+                    inspectedProfile = it
+                }
+            val snapshot = parsed.copy(
                 deliveryType = sourceStream.streamType
                     .uppercase()
                     .filter { it.isLetterOrDigit() || it == '_' || it == '-' }

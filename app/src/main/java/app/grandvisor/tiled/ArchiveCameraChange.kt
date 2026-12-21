@@ -260,6 +260,9 @@ internal object ArchiveCameraChange {
 
     // Never reduce the incumbent's lane. Limit new requests on the
     // replacement graph only while the current programme risks starving.
+    fun competingReads(programme: Int, preparations: Int, owned: Int): Int =
+        programme + (preparations - owned).coerceAtLeast(0)
+
     fun metadataWorkers(normal:Int, bufferMs:Long, competing:Int):Int {
         if (bufferMs < 0) return normal
         val ceiling = when {
@@ -285,17 +288,25 @@ internal object ArchiveCameraChange {
         val missing = (feeds - hits).coerceAtLeast(0)
         if (missing == 0) return 0
         val waves = 1 + (missing - 1) / workers.coerceAtLeast(1)
-        val floor = when {
+        // Only use cold-start defaults before the first measured transfer.
+        val read = when {
+            recentMs > 0 -> recentMs.coerceAtMost(4000L)
             missing >= 4 -> 1400L
-            // A sole missing onboard alongside three exact hits is one
-            // request. Don't charge it a full four-source batch when there
-            // is a recent observed transfer cost.
-            feeds == 4 && (missing > 1 || recentMs <= 0L) -> 1200L
+            feeds == 4 -> 1200L
             else -> 0L
         }
-        val read = maxOf(floor, recentMs.coerceIn(0, 4000))
         return if (read == 0L) 0 else minOf(6000L, waves * read + 100L)
     }
+
+    // A measured transfer belongs to the incumbent. It cannot establish
+    // that the candidate will miss all of its remaining internal IDRs.
+    // Try the actual load if one measured transfer fits and playback can
+    // afford the entire remaining window. The live queue watcher still
+    // cancels when the last candidate passes. No extra parallel request.
+    fun canMeasureEarlierGroup(availableMs:Long, recentMs:Long, reserveMs:Long,
+                               speed:Float, hasInternalCut:Boolean):Boolean =
+        hasInternalCut && indexedCutsAllowed(speed) && recentMs in 1L until availableMs &&
+            reserveMs / maxOf(1.0, speed.toDouble()) - availableMs >= 4_000.0
 
     // Startup lookahead is optional. An edit should not open another
     // group of speculative requests over an incumbent programme transfer.

@@ -40,12 +40,14 @@ def scan_text(path, source):
         stripped = line.strip()
         if not stripped or stripped.startswith(("//", "#", "*", "/*")):
             continue
-        for match in API_CHECK.finditer(line):
+        # The qualification helper takes the platform API level as an argument.
+        guard_line = re.sub(r'\bsdk\b', 'SDK_INT', line) if path.endswith('/A3DeviceQualification.kt') else line
+        for match in API_CHECK.finditer(guard_line):
             op, value = match.groups()
             api = int(value) if value.isdigit() else CODES.get(value)
             hits.append({"path": path, "line": index, "category": "api_guard", "api": api,
                          "operator": op, "classification": classify(op, api), "source": stripped[:300]})
-        for match in API_CHECK_REVERSED.finditer(line):
+        for match in API_CHECK_REVERSED.finditer(guard_line):
             value, reversed_op = match.groups()
             api = int(value) if value.isdigit() else CODES.get(value)
             op = REVERSED_OPERATORS[reversed_op]
@@ -63,7 +65,6 @@ def scan_text(path, source):
 # Reviewed conditions on supported API31+; exact anchors retain vendor fallbacks.
 MAIN_PREFIX = "app/src/main/java/app/grandvisor/"
 REVIEWED_GUARDS = {
-    "FeedPlayer.kt": [("SDK_INT == 31", "API31 TCL G09-specific codec workaround")],
     "Calendar.kt": [("SDK_INT >= 33", "notification permission API33")],
     "Reminders.kt": [("SDK_INT >= 33", "notification permission API33")],
     "PitwallInstallStatusReceiver.kt": [("SDK_INT >= 33", "typed parcelable API33; legacy overload API31/32")],
@@ -83,7 +84,9 @@ REVIEWED_GUARDS = {
         ("if(Build.VERSION.SDK_INT>=34){ // acquire public child control", "API34 getSurfaceControl; API31-33 public immediate SurfacePackage transfer"),
         ("if(Build.VERSION.SDK_INT>=33){", "API33 public touchable region; API31-32 same-process pointer forwarding"),
     ],
-    "A3DeviceQualification.kt": [('put("sharedRawSurfaceApiEligible",Build.VERSION.SDK_INT>=34)', "Diagnostic-only advertised eligibility mirrors existing API34 combined raw admission; no new API call or lower-version route change")],
+    "A3DeviceQualification.kt": [
+        ("sdk == 31", "API31 TCL G09-specific codec workaround shared with device diagnostics"),
+        ('put("sharedRawSurfaceApiEligible",Build.VERSION.SDK_INT>=34)', "Diagnostic-only advertised eligibility mirrors existing API34 combined raw admission; no new API call or lower-version route change")],
     "PlanJCombinedHud.kt": [("if(Build.VERSION.SDK_INT<34||roles.isEmpty()", "Atomic bounded combined SurfacePackage visibility API34; original inline fallback on API31-33")],
     "PlanJMapHost.kt": [("if(Build.VERSION.SDK_INT<34)return", "Independent map requires public atomic child visibility; preserve full inline map below API34")],
     "PlanJRenderScope.kt": [("if(android.os.Build.VERSION.SDK_INT<34 &&", "Older SurfacePackage attach cannot hide first frame; opaque docked tower only")],

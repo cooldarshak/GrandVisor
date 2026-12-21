@@ -205,12 +205,14 @@ private class ThinningVideoRenderer(
             format.drmInitData != null || format.sampleMimeType != "video/hevc" ||
             isTv && codecInfo.name.startsWith("OMX.amlogic.hevc.", ignoreCase = true)) return initial
         val caps = codecInfo.capabilities?.videoCapabilities ?: return initial
-        val rate = format.frameRate.takeIf { it > 0f }?.toDouble() ?: 50.0
-        // Maximum buffer allocation is independent of the current SPS size.
-        val size = listOf(4096 to 2176, 3840 to 2176, 3840 to 2160, 3840 to 1088, 1920 to 1088)
-            .firstOrNull { (w,h) -> w >= initial.width && h >= initial.height &&
-                runCatching { caps.areSizeAndRateSupported(w,h,rate) }.getOrDefault(false) }
-            ?: return initial
+        val rate = (streamFormats.asSequence() + format).map { it.frameRate }
+            .filter { it.isFinite() && it > 0 }.maxOrNull()?.toDouble() ?: return initial
+        val size = runCatching {
+            AdaptiveCodecEnvelope.choose(initial.width, initial.height, caps.supportedWidths.upper,
+                caps.widthAlignment, caps.heightAlignment,
+                { w -> caps.getSupportedHeightsFor(w).upper },
+                { w, h -> caps.areSizeAndRateSupported(w, h, rate) })
+        }.getOrNull() ?: return initial
         val envelope = format.buildUpon().setWidth(size.first).setHeight(size.second)
             .setMaxInputSize(Format.NO_VALUE).build()
         val bytes = maxOf(initial.inputSize, getMaxInputSize(codecInfo, envelope))

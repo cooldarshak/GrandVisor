@@ -7,6 +7,7 @@ import kotlin.math.ln
 internal data class HevcArchiveAtlasPlan(val columns: Int, val rows: Int) {
     companion object {
         // Two 1080p rows can each carry eight coded padding lines.
+        const val MAX_CODED_WIDTH = 4096
         const val MAX_CODED_HEIGHT = 2176
 
         /** A partial CTB belongs only at the final grid edge. Geometry

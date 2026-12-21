@@ -2769,3 +2769,7 @@ pub extern "system" fn Java_app_grandvisor_NativeSessionShadow_nativeRankedRecov
         )
     })).ok().flatten().unwrap_or(0)
 }
+
+// Keep the JNI export in the existing Android boundary. AVC packing is safe Rust.
+#[path = "avc_jni.rs"]
+mod avc_jni;

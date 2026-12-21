@@ -207,7 +207,7 @@ class ArchiveCameraChangeTest {
     @Test fun singleIncomingFeedUsesMeasuredTransferWithoutChargingThreeCacheHits() {
         assertEquals(532L,ArchiveCameraChange.forecastMs(4,3,1,432))
         assertEquals(1300L,ArchiveCameraChange.forecastMs(4,3,1,0))
-        assertEquals(1300L,ArchiveCameraChange.forecastMs(4,2,2,432))
+        assertEquals(532L,ArchiveCameraChange.forecastMs(4,2,2,432))
         val clock = ArchiveStartupClock(50_000L,2f,true,true,programmeBufferMs=8_000L)
         assertEquals(2,ArchiveCameraChange.cameraReadLimit(4,clock,0,0,4))
         assertEquals(1,ArchiveCameraChange.cameraReadLimit(4,clock,1,0,4))

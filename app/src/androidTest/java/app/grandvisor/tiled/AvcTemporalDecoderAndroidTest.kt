@@ -23,6 +23,24 @@ class AvcTemporalDecoderAndroidTest {
     @Test fun threeReorderedCameras() = decode(3,true)
     @Test fun fourCameras() = decode(4)
 
+    @Test fun eightMixedCamerasChangeResolutionOnOneDecoder() {
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        val reference = assets.open("avc-sequence.sha256").bufferedReader().use { it.readLines() }
+        val expected = reference.associate { line ->
+            val (camera, width, height, race, hash) = line.split(' ')
+            AvcSequenceDecoder.Output(race.toLong(), camera.toInt(), width.toInt(), height.toInt()) to hash
+        }.toMutableMap()
+        assertEquals(400, expected.size)
+        val groups = (0..1).asSequence().map { i ->
+            i * 500_000L to assets.open("avc-sequence-$i.bin").use { it.readBytes() }
+        }
+        AvcSequenceDecoder.decode(groups, 320, 180, 16L * 1024 * 1024, { true }) { stamp, image ->
+            assertEquals(stamp.toString(), requireNotNull(expected.remove(stamp)),
+                pixelHash(image, stamp.width, stamp.height))
+        }
+        assertTrue(expected.isEmpty())
+    }
+
     private fun decode(lanes: Int) {
         decode(lanes,false)
         decode(lanes,true)
@@ -123,11 +141,11 @@ class AvcTemporalDecoderAndroidTest {
         }
     }
 
-    private fun pixelHash(image: Image): String {
+    private fun pixelHash(image: Image, expectedWidth: Int = 128, expectedHeight: Int = 96): String {
         assertEquals(ImageFormat.YUV_420_888, image.format)
         val crop = image.cropRect
-        assertEquals(128, crop.width())
-        assertEquals(96, crop.height())
+        assertEquals(expectedWidth, crop.width())
+        assertEquals(expectedHeight, crop.height())
         val digest = MessageDigest.getInstance("SHA-256")
         val row = ByteArray(crop.width())
         image.planes.forEachIndexed { index, plane ->

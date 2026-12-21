@@ -346,6 +346,56 @@ impl Configuration {
 
 // Parse individual fields instead of searching for a timing byte pattern.
 // Do not copy an input's decoder level or buffer limits to the faster output.
+// Progressive 4:2:0. Crop units are two luma samples. Keep coded and
+// visible extents distinct for the DPB and pixel budget, respectively.
+fn picture_geometry(r: &mut Reader<'_>) -> Option<(usize, usize, usize, usize)> {
+    let cols = r.ue()? + 1;
+    let rows = r.ue()? + 1;
+    if cols > 120 || rows > 68 || r.read(2)? != 3 {
+        return None;
+    }
+    let mut crop = 0;
+    if r.read(1)? != 0 {
+        if r.ue()? != 0 || r.ue()? != 0 || r.ue()? != 0 {
+            return None;
+        }
+        crop = r.ue()? * 2;
+    }
+    let width = cols * 16;
+    let height = (rows * 16).checked_sub(crop)?;
+    if height == 0 || height > 1080 {
+        return None;
+    }
+    Some((width, height, cols, rows))
+}
+
+/// Verify the clear sequence transport's dimensions before budgeting the
+/// decoded pictures. No SPS rewriting here. Reject unrecognized syntax.
+pub fn main_dimensions(nal: &[u8]) -> Option<(u32, u32)> {
+    if nal.len() > 4096 || !nal.starts_with(&[0x67, 77]) {
+        return None;
+    }
+    let bytes = unescape(nal)?;
+    let mut r = Reader {
+        bytes: &bytes,
+        pos: 32,
+    };
+    if r.ue()? > 31 || r.ue()? > 12 {
+        return None;
+    }
+    match r.ue()? {
+        0 if r.ue()? <= 12 => (),
+        2 => (),
+        _ => return None,
+    }
+    if r.ue()? > 16 {
+        return None;
+    }
+    r.read(1)?;
+    let (width, height, _, _) = picture_geometry(&mut r)?;
+    Some((width as u32, height as u32))
+}
+
 fn normalize_sps(nal: &[u8], lanes: usize) -> Option<(Vec<u8>, usize, usize, usize)> {
     if nal.len() > 4096 || !nal.starts_with(&[0x67, 77, 0x40]) {
         return None;
@@ -367,26 +417,7 @@ fn normalize_sps(nal: &[u8], lanes: usize) -> Option<(Vec<u8>, usize, usize, usi
     if r.read(1)? != 0 {
         return None;
     }
-    let cols = r.ue()? + 1;
-    let rows = r.ue()? + 1;
-    if cols > 120 || rows > 68 || r.read(2)? != 3 {
-        return None;
-    }
-    let mut crop = 0;
-    if r.read(1)? != 0 {
-        if r.ue()? != 0 || r.ue()? != 0 || r.ue()? != 0 {
-            return None;
-        }
-        crop = r.ue()? * 2;
-    }
-    let width = cols * 16;
-    let height = (rows * 16).checked_sub(crop)?;
-    if !matches!(
-        (width, height),
-        (128, 96) | (960, 540) | (1280, 720) | (1920, 1080)
-    ) {
-        return None;
-    }
+    let (width, height, cols, rows) = picture_geometry(&mut r)?;
     // VUI, square pixels, no overscan signalling.
     if r.read(2)? != 3 || r.read(8)? != 1 || r.read(1)? != 0 {
         return None;
@@ -564,6 +595,13 @@ mod config_tests {
         0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x03, 0x00, 0x64, 0x0f, 0x18, 0x31, 0x38,
     ];
     const PPS: &[u8] = &[0x68, 0xea, 0x83, 0xcb, 0x20];
+    #[test]
+    fn dimensions_follow_sps_including_display_crop() {
+        assert_eq!(main_dimensions(HD), Some((1280, 720)));
+        assert_eq!(main_dimensions(FULL), Some((1920, 1080)));
+        assert_eq!(main_dimensions(PPS), None);
+        assert_eq!(main_dimensions(&FULL[..8]), None);
+    }
     #[test]
     fn limits_follow_the_aggregate_not_the_source() {
         for (source, width, height, two, four) in

@@ -43,7 +43,15 @@ internal class OwnedCodecAdapterFactory(
             return isAlive
         }
         override fun quitSafely() = quit()
-        fun drain() = super.quitSafely()
+        private fun finishDrain() = super.quitSafely()
+
+        // Codec2 can still post from its native release worker after release()
+        // returns (#40 AVC posted 4 ms later). Ownership has already been
+        // revoked. Keep only the callback looper, never the codec or Surface.
+        fun drain() {
+            val activeLooper = looper ?: return
+            if (!Handler(activeLooper).postDelayed({ finishDrain() }, 100L)) finishDrain()
+        }
     }
 
     override fun createAdapter(configuration: MediaCodecAdapter.Configuration): MediaCodecAdapter {

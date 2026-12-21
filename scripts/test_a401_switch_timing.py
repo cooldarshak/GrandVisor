@@ -10,6 +10,21 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_measure_only_completed_same_group_and_same_edit(self):
+        from scripts.a401_switch_timing import observed_preparation
+        f = dict(group=446, atMs=2450, forecastMs=5700)
+        g = dict(group=447, readyMs=3800, fetchWallMs=1127)
+        def observe(*groups, dropped=0):
+            return next(observed_preparation([dict(switchTiming=dict(
+                forecasts=[f], groups=groups, dropped=dropped))]))
+        self.assertEqual("NO_MATCHING_COMPLETION", observe(g)["status"])
+        same = dict(g, group=446)
+        self.assertEqual("AMBIGUOUS", observe(same, same)["status"])
+        self.assertEqual("AMBIGUOUS", observe(same, dropped=1)["status"])
+        self.assertEqual("NO_MATCHING_COMPLETION", observe(dict(same, readyMs=10))["status"])
+        self.assertEqual(1350, observe(same)["decisionToReadyMs"])
+
+
     def test_corrected_credit_requires_unique_verified_motion_and_respects_deadlines(self):
         from scripts.a401_switch_timing import verified_internal_hits
         row = dict(traceId=1, operation="ADD", priorChannelIds=[1,2,3], targetFeeds=4,
