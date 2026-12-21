@@ -3674,6 +3674,19 @@ class AppState(
         private set
     private var timingDiagnosticStartedAtMs = 0L
 
+    private var previousAvcInventory: String? = null
+
+    private fun avcInventory(): String? {
+        if (ordinaryAvcArchive == null || tiles.size !in 2..4 || !matchesOrdinaryAvcArchive()) return null
+        val lanes = tiles.map { tile ->
+            val feed = tile.feed
+            if (feed.sourceStream.licenseUrl != null || feed.hasLoadedDrmKeys) return null
+            val player = feed.playerOrNull ?: return null
+            AvcTrackInventory.read(tile.channel.channelId, player.videoFormat, player.currentTracks)
+        }
+        return "content=${tiles.first().contentId} ${AvcTrackInventory.describe(lanes)}"
+    }
+
     internal fun logPlaybackSample() {
         if (tiles.isEmpty()) return
         android.util.Log.i("PitwallPlayback", "event=scene uptimeMs=${android.os.SystemClock.elapsedRealtime()} " +
@@ -3681,6 +3694,10 @@ class AppState(
             "tower=$towerOpen map=${mapMode.name} cast=$castingActive handoff=$castPlaybackHandedOff " +
             "positionMs=$castFramePositionMs")
         tiles.forEach { it.feed.logPlaybackSample() }
+        val inventory = avcInventory()
+        if (inventory != null && inventory != previousAvcInventory)
+            android.util.Log.i("PitwallPlayback", "event=avcTrackInventory $inventory")
+        previousAvcInventory = inventory
     }
 
     private var replayClockKey: String? = null
@@ -14006,6 +14023,7 @@ class AppState(
             rustSelectionCandidateEnabled=false
         }
         rollingRouteHint.clear()
+        previousAvcInventory = null
         ordinaryAvcArchive = null
         finishSelectionTrace("PLAYBACK_STOPPED")
         lastCompositionFailure = null

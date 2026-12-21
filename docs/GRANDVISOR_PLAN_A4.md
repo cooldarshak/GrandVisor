@@ -906,6 +906,26 @@ single-camera frames to the HEVC atlas renderer. Require a common authorized
 format, full sample validation, hardware throughput and synchronized per-camera
 presentation before switching routes.
 
+### Checking for a common AVC resolution
+
+While recording diagnostics for a local AVC compatibility replay, inspect
+`event=avcTrackInventory`. The scene sample records changes in the authorized
+Media3 track lists. Each lane gives the channel, current decoder dimensions,
+supported 50 fps AVC sizes and sizes with missing frame rate, in that order.
+A pipe separates cameras. Only supported video tracks without reported DRM,
+crypto or trick-play flags count. There are no extra playlist requests.
+
+* `GEOMETRY_ONLY` means a common 50 fps size covers the current dimensions
+  of every camera. This says nothing about bitrate, GOP structure or hardware.
+* `RATE_UNKNOWN` means a possible full-size match needs rate confirmation.
+* `LOWER_RESOLUTION_ONLY` and `LOWER_RESOLUTION_RATE_UNKNOWN` signal that
+  a camera would lose resolution among the observed choices.
+* `NO_OBSERVED_OVERLAP` only describes these track lists. A provider might
+  have other offers. `INCOMPLETE` requires a fresh snapshot with distinct
+  channel IDs and active AVC decoder formats.
+
+This observation does not select tracks or switch decoders.
+
 ## A4-05 · Finish the agreed Rust migration
 
 Use app/src/main/assets/plan-a31-ownership.json and the existing source, packaging and runtime verifiers. Inventory every eligible ordinary caller, benchmark override, fallback, JNI export, compiled call site and ABI. Assign one authoritative decision and one platform effect per operation. The latest sample had 53 reference records each for selection begin/accept/cancel, 20 control and 73 seek. Establish whether each was a control, ineligible fallback or an outstanding migration. Map pose, rank and metadata consumption do not prove session ownership.
