@@ -603,9 +603,9 @@ class AppState(
     }
 
     private class AvcStandby(val tile: Tile, val original: FeedPlayer, val prepared: FeedPlayer,
-                             val authorized: () -> Boolean) {
+                             val authorized: () -> Boolean, val network: DefaultNetworkEpochReducer.Snapshot) {
         fun matches(tile: Tile) = tile === this.tile && tile.feed === original &&
-            authorized() && prepared.sourceStream == original.sourceStream &&
+            authorized() && network == DefaultNetworkEpoch.snapshot() && prepared.sourceStream == original.sourceStream &&
             prepared.playerOrNull?.let { !it.isReleased && it.playerError == null } == true
     }
 
@@ -654,6 +654,27 @@ class AppState(
         retirePlaybackOwners(listOf(standby.original), { it.release() }) { error ->
             android.util.Log.w("GrandVisorSingleDecoder", "AVC_STANDBY_RELEASE_FAILED type=${error.javaClass.simpleName}")
         }
+    }
+
+    /** A staged player's route can expire between projection and codec release. */
+    internal fun rollbackDetachedAvcStandby(feed: FeedPlayer): Boolean {
+        val detached = detachedAvcProgramme?.takeIf { it.tile.feed === feed } ?: return false
+        val standby = detached.standby ?: return false
+        if (!standby.authorized() || castingActive || castPlaybackHandedOff || externalDisplayActive ||
+            tiles.singleOrNull() !== standby.tile || standby.tile.feed !== standby.original ||
+            feed.playerOrNull?.let { it.isReleased } != false) return false
+        detachedAvcProgramme = null
+        detached.tile.audible = true
+        standby.tile.audible = false
+        tiles[0] = detached.tile
+        ordinaryAvcArchive?.let { rememberAvcRouteSource(it, feed) }
+        retirePlaybackOwners(listOf(standby.prepared, standby.original), { it.release() }) { error ->
+            android.util.Log.w("GrandVisorSingleDecoder", "AVC_STANDBY_ROLLBACK_FAILED type=${error.javaClass.simpleName}")
+        }
+        requestFeedSelectionLayout(removedFeeds = true)
+        recordPlaybackActionError("AVC_STANDBY", "The onboard could not start. The previous camera was restored.")
+        message = "The onboard could not start. The previous camera was restored."
+        return true
     }
 
     private fun canResumeAfterAvcDetach(feed: FeedPlayer): Boolean =
@@ -14557,11 +14578,14 @@ class AppState(
         val attachment = attachedAvcCommentary() ?: return false
         val selected = avcArchiveSelection() ?: return false
         val programme = selected.first().tile
-        if (programme !in freed || programme.contentId != contentId || !programme.audible ||
-            !attachment.ownsSelection(programme) || !attachment.selected(programme)) return false
+        val audible = tiles.singleOrNull { it.audible } ?: return false
+        if (programme !in freed || programme.contentId != contentId ||
+            !attachment.ownsSelection(audible) || !attachment.selected(audible)) return false
         val survivors = selected.filter { it.tile !in freed }
         if (survivors.isEmpty()) return false
-        val successor = survivors.firstOrNull { canResumeAfterAvcDetach(it.feed) && attachment.canSelect(it.tile) }
+        val successor = survivors.firstOrNull {
+            it.tile === audible && it.feed.isDescriptorOnly && ownsDeferredSource(it.tile) && survivors.size == 1
+        } ?: survivors.firstOrNull { canResumeAfterAvcDetach(it.feed) && attachment.canSelect(it.tile) }
             ?: survivors.singleOrNull()?.takeIf {
                 it.feed.isDescriptorOnly && ownsDeferredSource(it.tile) && attachment.canSelect(it.tile)
             }
@@ -14585,7 +14609,9 @@ class AppState(
         if (canResumeAfterAvcDetach(successor.feed)) return select()
         return stageAvcProgrammeStandby(attachment, successor, ::current) { standby ->
             if (!current()) return@stageAvcProgrammeStandby false
-            if (standby != null && select(standby)) true else {
+            val transferred = standby != null && if (successor.tile === audible)
+                removeAvcProgrammePicture(contentId, freed, actionTrace, standby) else select(standby)
+            if (transferred) true else {
                 fallback()
                 false
             }
@@ -14621,7 +14647,7 @@ class AppState(
                 val position = player.currentPosition
                 val prepared = newFeed(camera.feed.sourceStream, position, startWithVideo = false,
                     deferClearOrdinaryPrepare = true, concreteOwner = true)
-                standby = AvcStandby(camera.tile, camera.feed, prepared, ::authorized)
+                standby = AvcStandby(camera.tile, camera.feed, prepared, authorize, network)
                 prepared.setAudible(false)
                 prepared.setBaseSpeed(playbackSpeed)
                 prepared.stopProtectedComposedPlayback(position, playWhenReady = false, enableVideo = false)
@@ -14649,10 +14675,12 @@ class AppState(
             } catch (error: Exception) {
                 android.util.Log.i("GrandVisorSingleDecoder", "AVC_STANDBY_DECLINED type=${error.javaClass.simpleName}")
             } finally {
-                val notify = current() && coroutineContext[Job]?.isActive == true
+                val notify = archiveAudioSelectionJob === operation && requested() && authorize() &&
+                    coroutineContext[Job]?.isActive == true
+                val candidate = standby.takeIf { ready && current() }
                 if (archiveAudioSelectionJob === operation) archiveAudioSelectionJob = null
                 try {
-                    if (notify) transferred = complete(standby.takeIf { ready })
+                    if (notify) transferred = complete(candidate)
                 } finally {
                     if (!transferred) standby?.let(::releaseAvcStandby)
                 }
@@ -16438,7 +16466,8 @@ class AppState(
     // One visible tile can still be a projection of a larger decoder input.
     internal fun a401SingleReady(): Boolean {
         if (!planA22SelectionSettled || cameraUndoJob?.isActive == true ||
-            cameraPublication != null || compositionHandoffOwner != null || !planRScenarioPlaybackReady(1)) return false
+            cameraPublication != null || compositionHandoffOwner != null || detachedAvcProgramme != null ||
+            avcHandoff.phase != null || avcCodecs.count != 0 || !planRScenarioPlaybackReady(1)) return false
         val owner = benchmarkPlaybackOwner ?: return false
         if (owner.archiveVideoGraph == null) return !singleDecoderSceneActive && observedActiveVideoDecoders == 1
         val installed = installedAtlasFor(owner) ?: return false

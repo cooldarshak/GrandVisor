@@ -18,11 +18,20 @@ internal class ArchiveMetadataSchedulerShadow : AutoCloseable {
     private var retired=false
     private var events=0
     private var workerLimit=4
-    /** Match the measured, already-admitted Kotlin worker limit for this preparation. */
-    @Synchronized fun setWorkerLimit(workers:Int){
+    enum class Observation { OFF, UNOPENED, OBSERVING, RETIRED }
+
+    /** The model has fixed capacity after open. Retire only the observation
+     * if it cannot represent a change to the real worker limit. */
+    @Synchronized fun setWorkerLimit(workers:Int): Observation {
         require(workers in 1..8)
-        if(handle!=0L&&workerLimit!=workers){trace.invalidate();close();return}
+        if (retired) return Observation.RETIRED
+        if (handle != 0L && workerLimit != workers) {
+            trace.invalidate()
+            close()
+            return Observation.RETIRED
+        }
         workerLimit=workers
+        return if (handle == 0L) Observation.UNOPENED else Observation.OBSERVING
     }
     private fun report(stage:String,kind:Int,verdict:String){
         if(DiagnosticLogs.recording)android.util.Log.i("PitwallPlanA2",

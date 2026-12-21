@@ -490,7 +490,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
             } catch (e: Exception) {
                 report("STANDBY_RESTORE_FAILED", e.javaClass.simpleName)
             }
-            val retiredDetachedProgramme = app.releaseDetachedAvcProgramme(programme)
+            val rolledBackStandby = app.rollbackDetachedAvcStandby(programme)
+            val retiredDetachedProgramme = !rolledBackStandby && app.releaseDetachedAvcProgramme(programme)
             val selectedProgramme = app.tiles.firstOrNull { it.audible }?.feed
             (cameras.map { it.feed } + original.map { it.feed } + addedLeases.keys).distinct().forEach { feed ->
                 if (retiredDetachedProgramme && feed === programme) return@forEach
@@ -502,7 +503,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 }
             }
             app.applyVideoBudget()
-            if (retiredDetachedProgramme) app.resumeAvcSurvivorAfterDetach()
+            if (retiredDetachedProgramme || rolledBackStandby) app.resumeAvcSurvivorAfterDetach()
         }
 
         private fun report(state: String, reason: String = "NONE") {

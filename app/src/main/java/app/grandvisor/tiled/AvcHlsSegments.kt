@@ -82,6 +82,16 @@ internal class AvcHlsSegments(
             private set
         private var ready: Incoming? = null
         private var failure: Exception? = null
+        private var worker: Thread? = null
+        @Synchronized fun begin(): Boolean {
+            if (expired) return false
+            worker = Thread.currentThread()
+            return true
+        }
+        @Synchronized fun finish() {
+            if (expired) Thread.interrupted()
+            worker = null
+        }
         @Synchronized fun offer(value: Incoming): Boolean {
             if (expired) return false
             ready = value
@@ -89,13 +99,17 @@ internal class AvcHlsSegments(
         }
         @Synchronized fun fail(error: Exception) { failure = error }
         @Synchronized fun takeReady(): Incoming? {
-            if (ready == null) expired = true
+            if (ready == null) expire()
             failure?.let { throw it }
             return ready.also { ready = null }
         }
+        private fun expire() {
+            expired = true
+            worker?.interrupt()
+        }
         fun discard() {
             val unused = synchronized(this) {
-                expired = true
+                expire()
                 ready.also { ready = null }
             }
             unused?.owner?.close()
@@ -368,9 +382,13 @@ internal class AvcHlsSegments(
     private fun prepareExpansion(base: List<Choice>, requested: List<Choice>, start: Long,
                                  end: Long, allowance: Long, changes: List<AvcRenditions.Change>): Expansion? {
         val pool = optional ?: return null
-        if (!preparing.compareAndSet(false, true)) return null
+        if (allowance <= 0L || !preparing.compareAndSet(false, true)) return null
         val attempt = Expansion(requested, changes)
-        pool.execute {
+        val work = Runnable {
+            if (!attempt.begin()) {
+                preparing.set(false)
+                return@Runnable
+            }
             val measurements = mutableListOf<Timing>()
             val extra = AvcHlsSegments(reader, allowance,
                 timing = { id, period, count -> measurements += Timing(id, period, count) },
@@ -410,8 +428,18 @@ internal class AvcHlsSegments(
             } catch (failure: Exception) {
                 attempt.fail(failure)
             } finally {
-                try { if (!transferred) extra.close() } finally { preparing.set(false) }
+                try { if (!transferred) extra.close() } finally {
+                    attempt.finish()
+                    preparing.set(false)
+                }
             }
+        }
+        try {
+            pool.execute(work)
+        } catch (rejected: java.util.concurrent.RejectedExecutionException) {
+            preparing.set(false)
+            if (!closed) throw rejected
+            return null
         }
         return attempt
     }

@@ -40,6 +40,11 @@ data class SessionRef(
 internal class TimingArchiveHttpException(val status: Int, val topic: String) :
     IOException("HTTP $status for $topic")
 
+internal class TimingSessionMappingException(val ambiguous: Boolean, val awaitingClock: Boolean = false) :
+    IOException(if (ambiguous) "Ambiguous timing session" else "Timing session not found")
+
+internal class TimingArchiveFormatException(message: String) : IOException(message)
+
 /** Prefer the video's exact clock, but never lose the catalog's session-start fallback. */
 internal fun archiveLookupTime(watchedUtc: Long?, sessionStartUtcMs: Long?): Long? =
     watchedUtc ?: sessionStartUtcMs
@@ -1085,7 +1090,7 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
                 progress("OK $label · ${body.length} chars · ${android.os.SystemClock.elapsedRealtime() - started}ms")
                 body
             } catch (e: Exception) {
-                progress("FAIL $label · ${e.javaClass.simpleName}: ${e.message ?: "no message"}")
+                progress("FAIL $label · ${e.javaClass.simpleName}")
                 throw e
             }
         }
@@ -1177,6 +1182,10 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
             var towerThroughUtc = Long.MIN_VALUE
             var towerFromUtc: Long? = null
             var towerIndexed = false
+            // Read only after awaiting the corresponding producer. Let the
+            // independent panel finish and publish before surfacing a refusal.
+            var mapFailure: Exception? = null
+            var towerFailure: Exception? = null
             var positionsIndexed = false
             var partialTracks: Map<String, DriverTrack> = emptyMap()
             var partialOutline = FloatArray(0)
@@ -1491,7 +1500,8 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    progress("PARSE FAIL positions · ${e.javaClass.simpleName}: ${e.message}")
+                    mapFailure = e
+                    progress("FAIL positions · ${e.javaClass.simpleName}")
                     null
                 } finally {
                     positionClock.complete(null)
@@ -1529,7 +1539,7 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
                                 val lines = reader.lineSequence().map { line ->
                                     job.ensureActive()
                                     characters += line.length + 1L
-                                    if (characters > MAX_REPLAY_TIMING_CHARS) throw IOException("Timing archive exceeds 64 MiB")
+                                    if (characters > MAX_REPLAY_TIMING_CHARS) throw TimingArchiveFormatException("Timing archive exceeds 64 MiB")
                                     val prefix = streamPrefixLength(line)
                                     if (prefix < line.length) {
                                         val time = streamOffsetMs(line, prefix)
@@ -1581,7 +1591,8 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
                         throw cancelled
                     } catch (error: Exception) {
                         primaryPreview.complete(Unit)
-                        progress("FAIL TimingData.jsonStream · ${error.javaClass.simpleName}: ${error.message}")
+                        towerFailure = error
+                        progress("FAIL TimingData.jsonStream · ${error.javaClass.simpleName}")
                         null
                     }
                 }
@@ -1718,7 +1729,8 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
                         throw e
                     } catch (e: Exception) {
                         primaryVerifiedEmpty=false
-                        progress("PARSE FAIL timing history · ${e.javaClass.simpleName}: ${e.message ?: "no message"}")
+                        towerFailure = e
+                        progress("PARSE FAIL timing history · ${e.javaClass.simpleName}")
                         DriverTimingParse(emptyMap(), StateParse(emptyMap(), emptyList()))
                     }
                 }
@@ -1820,11 +1832,17 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
             progress(if (built.isEmpty()) "Track positions unavailable; loading timing history…" else "Track map available · loading timing history…")
 
             val (sessionParts, initialHistory, historyStart) = historyTask.await()
-            // Never publish/cache an incomplete core as authoritative. The existing
-            // TimingWorkCoordinator retries with backoff; the same publication
-            // owner retains only genuinely covered panels in the meantime.
+            // Never publish/cache an incomplete core as authoritative. Preserve
+            // the cause for retry policy without clearing either covered panel.
             val complete=withContext(Dispatchers.Main.immediate){positionsIndexed&&towerIndexed}
             if (!complete) {
+                val failures = listOfNotNull(mapFailure.takeUnless { positionsIndexed },
+                    towerFailure.takeUnless { towerIndexed })
+                failures.firstOrNull { it is TimingArchiveHttpException && it.status in setOf(401, 403) }
+                    ?.let { throw it }
+                failures.firstOrNull { TimingWorkCoordinator.archiveIssue(it, ref) == TimingWorkCoordinator.ArchiveIssue.TRANSIENT }
+                    ?.let { throw it }
+                failures.firstOrNull()?.let { throw it }
                 throw IOException("Incomplete replay topics: map=${built.isNotEmpty()} tower=${initialHistory.laps.isNotEmpty()}")
             }
             // Heartbeat anchors the stream clock. Some sessions have bad offsets; the cars' own
@@ -2513,7 +2531,7 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
             else circuitTimeMatches.distinct().filter(exactMatches::contains)
         matchingIdentity.singleOrNull()?.let { return it }
         if (exactMatches.size > 1 || matchingIdentity.size > 1 || byName.size > 1)
-            throw IOException("F1 timing archive has multiple matches for this session")
+            throw TimingSessionMappingException(ambiguous = true)
         byName.singleOrNull()?.let { return it }
         // F1 TV's live broadcasts (and their replays straight after) are titled with just the
         // event, with no session key: take the weekend's session that had started by the time
@@ -2527,15 +2545,28 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
             if (probeUnlisted && folder != null) {
                 val zone = parseOffset(meetingOffset ?: "00:00:00")
                 val day = java.time.Instant.ofEpochMilli(lookupUtc).atOffset(zone).toLocalDate()
+                var probeFailure: Exception? = null
                 SESSION_FOLDERS.mapNotNull { name ->
                     val path = "$folder${day}_$name/"
-                    runCatching { JSONObject(fetch(path + "SessionInfo.json")) }.getOrNull()?.let { info ->
-                        sessionStartUtc(info)?.let { it to (path to info.optString("Type")) }
+                    val info = try {
+                        JSONObject(fetch(path + "SessionInfo.json"))
+                    } catch (e: TimingArchiveHttpException) {
+                        if (e.status in setOf(401, 403, 429)) throw e
+                        if (e.status != 404 && e.status != 410) probeFailure = e
+                        return@mapNotNull null
+                    } catch (e: IOException) {
+                        probeFailure = e
+                        return@mapNotNull null
+                    } catch (e: org.json.JSONException) {
+                        if (probeFailure == null) probeFailure = e
+                        return@mapNotNull null
                     }
+                    sessionStartUtc(info)?.let { it to (path to info.optString("Type")) }
                 }.filter { recent(it.first) }.maxByOrNull { it.first }?.let { return it.second }
+                probeFailure?.let { throw it }
             }
         }
-        throw IOException("Couldn't find \"${ref.title}\" in F1's ${ref.year} timing archive")
+        throw TimingSessionMappingException(ambiguous = false, awaitingClock = lookupUtc == null)
     }
 
     private fun timingArchiveName(name: String): String = java.text.Normalizer
@@ -2754,7 +2785,7 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
             val utc = runCatching { JSONObject(line.substring(streamPrefixLength(line))).getString("Utc") }.getOrNull() ?: return@mapNotNull null
             runCatching { Instant.parse(utc).toEpochMilli() - offsetMs(line) }.getOrNull()
         }.take(START_SAMPLES).toList().sorted()
-        if (starts.isEmpty()) throw IOException("The archive's heartbeat has no clock")
+        if (starts.isEmpty()) throw TimingArchiveFormatException("The archive's heartbeat has no clock")
         return starts[starts.size / 2]
     }
 
@@ -2973,7 +3004,7 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
         /** A video may start a little before its session officially does (build-up). */
         private const val SESSION_SLACK_MS = 30 * 60_000L
         /** A session plus its build-up and aftermath: a video this long after a start still belongs to it. */
-        private const val SESSION_SPAN_MS = 4 * 3_600_000L
+        internal const val SESSION_SPAN_MS = 4 * 3_600_000L
         /** How F1 names session folders, for finding one the index doesn't list yet. */
         private val SESSION_FOLDERS = listOf(
             "Race", "Sprint", "Qualifying", "Sprint_Qualifying", "Sprint_Shootout",

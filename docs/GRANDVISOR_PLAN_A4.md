@@ -11,6 +11,12 @@
 | 05 | Record validated playlist and initialization membership lookups separately from Kotlin payload use. A lookup that cannot resolve its payload fails verification. | Compare actual runtime routes and match lookup and consumption to the same generation and request. |
 | 07, 08 | Track the actual Media3 clock owner and its progress per sample. Reconcile declared thermal settings with observed samples. Install the downloaded signed APK on separate Android 12 phone and TV emulator profiles and compare its digest with the signing job. | Device playback, qualification and sustained resource measurements remain separate from the signed-out launch check. |
 
+The AVC instrumentation gate requires 12 individually reported cases. New fixtures move a 1080p rendition between cameras in mixed-resolution groups and compare the output with independent decoded hashes. The cancellation case checks producer exit, image output ownership and codec release. Fixture playback earns no provider, hardware-throughput or switching-latency result.
+
+Retire an abandoned AVC lookahead as soon as the consumer no longer owns its window. Interrupt requests that have already started, discard late results exactly once and leave the incumbent lane alone when an optional expansion expires. A transport that ignores interruption keeps ownership of its bytes until its existing deadline.
+
+Timing authentication failures wait for replacement credentials. Distinguish missing archive data, mapping and parser failures from transient reads. A separately validated map or tower can remain available when the other panel fails. The metadata scheduler's diagnostic model can retire independently of production's live buffer and worker policy.
+
 **Release decision — hold.** Build 40 met 13 of 20 internal edit deadlines. Only two of nine additions or replacements met the target. The four-to-eight transition took 9.569 seconds. Internal submission can precede display. No historical run qualifies changed code.
 
 ### Conditional AVC archive handoff
@@ -1220,7 +1226,7 @@ When the device cannot reserve the highest rendition for every camera, evaluate 
 
 ### Remove the original AVC picture with its programme clock still running
 
-If the original player already supplies a surviving camera's selected commentary, remove its visible camera and retain the existing player as the audio clock. If the outgoing camera is still audible, select the first survivor's verified attached commentary and confirm that selection before removing the picture. A superseding selection invalidates the delayed removal. The eligibility check requires at least two surviving cameras, a successor with a playable ordinary source for recovery, and the same authorized replay, decoder attempt, network and speed. The renderer projects queued rows onto the surviving layout. At a shared IDR the media worker stops fetching the discarded video lane. A seek or surface teardown releases the hidden owner after decoder retirement and restores an ordinary player at the latest position or explicit seek target. Stop and confirmed Cast handoff stop local audio immediately. A missing alternate, a single surviving camera or a descriptor-only successor uses the ordinary handoff.
+If the original player already supplies a surviving camera's selected commentary, remove its visible camera and retain the existing player as the audio clock. If the outgoing camera is still audible, select and verify attached survivor commentary before removing the picture. A superseding selection invalidates the delayed removal. Require the same authorized replay, decoder attempt, network and speed. A multi-camera projection retires the discarded video lane at a shared IDR. A one-camera projection uses queued rows briefly before retiring the whole composed codec. For a last onboard described only by an offer, prepare its ordinary video and audio timeline with decoders disabled and verify it before committing the projection. If a still-authorized prepared standby loses its network or player before installation, restore the outgoing camera after decoder retirement and report the failed change. A seek uses the explicit target during retirement. Stop and confirmed Cast handoff stop local audio immediately. A missing alternate uses the established handoff.
 
 ### AVC ownership and overlay work
 

@@ -6,6 +6,7 @@
 - Match resource samples to the player that owns the replay clock and match codec release receipts to the attempt that created the codec. Retain only the permitted idle backing when native fragment readers finish.
 - Keep the main race audio clock through a bounded last-onboard projection only when the selected survivor has an ordinary source ready to resume. Release the composed codec before enabling that source's decoder.
 - Smoke checks use the exact signed artifact on Android 12 phone and TV emulators. Qualification still needs authenticated production playback and physically observed performance.
+- The AVC emulator case list includes moving 1080p between cameras and cancelling while presentation is active. Retire lookahead tracking and cancel only the abandoned reads. Keep timing authentication, index mapping and parser errors separate from replay video outcomes.
 
 ## Combined Samsung test build, December 8
 

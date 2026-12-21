@@ -25,6 +25,15 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertEqual(1, hits())
         self.assertEqual("AVC", submission_route(row))
         self.assertEqual("UNKNOWN", submission_route(dict(row, avcCodecOwnership=None)))
+        with_history = (owner + " terminalGeneration=6 inputAcquired=51 inputQueued=51"
+                        " outputAcquired=51 outputReturned=51 unmatchedOutput=0"
+                        " terminalInterruptedOrFailed=false terminalReleased=true")
+        self.assertEqual(1, hits(avcCodecOwnership=with_history))
+        for invalid in (with_history.replace("Generation=6", "Generation=7"),
+                        with_history.replace("Generation=6", "Generation=8"),
+                        with_history.replace("terminalReleased=true", "terminalReleased=false"),
+                        with_history.replace("owned=1", "owned=2"), with_history + " running=1"):
+            self.assertEqual(0, hits(avcCodecOwnership=invalid))
         for count in range(1, 10):
             channels = list(range(1, count + 1))
             candidate = dict(proof, sources=[f"channel-{i}" for i in channels])

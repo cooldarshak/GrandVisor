@@ -70,6 +70,7 @@ jobs:
           fi
           ./gradlew --no-daemon :app:testDebugUnitTest \
             --tests '*AvcFragmentTimingTest' --tests '*AvcManifestBootstrapTest' --tests '*AvcArchiveSamplesTest' \
+            --tests '*DeferredFeedPlayerTest' --tests '*HudCombinedPanelTest' --tests '*OverlayTowerSamplerTest' \
             --tests '*PickerFragmentTransferTest' --tests '*ArchiveDistantPressureTest' --tests '*PipHintTest' \
             --tests '*ViewerFeedbackFenceTest' --tests '*TowerRegionVisualKeysTest' --tests '*ViewerPainterProjectionTest' \
             --tests '*OverlayPerformanceProbeTest' --tests '*HevcFeedProfileProbeTest' --tests '*SceneGraphicsOwnersTest' \
@@ -107,6 +108,11 @@ jobs:
               "rejectsUnsafeOrIncompleteReplayEvenIfFirstSegmentMatches",
               "invalidOwnersOrStaleSelectionSendNoRequests",
               "stagingCoversCompressedGroupAndWorstCasePacketHeaders",
+              "retirementInterruptsActiveLookaheadAndDiscardsEvenWhenTheReadReturns",
+              "timingAccessWaitsForReplacementCredentialsWithoutReplacingTheSession",
+              "oldArchiveAbsenceEndsRecoveryWithoutClearingIndependentSpeedOwner",
+              "jvmRowReuseStopsAtFirstAppearanceLapTyreAndBackwardSeek",
+              "translatesOnceAndSharesOnlyMatchingPanelAndRowClips",
               "build39CanCompareTheOuterArmsWithoutRelaxingReserveOrEpochChecks",
               "explicitClearHevcSurvivesTheSiblingBudget",
               "anotherHideCanShortenInstalledReuseWithoutSpendingProgrammeReserve",

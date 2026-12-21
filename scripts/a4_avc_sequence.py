@@ -18,7 +18,7 @@ def field(data):
     return pack(">I", len(data)) + data
 
 
-def exercise(binary, sizes, assets=None, wide=False, next_sizes=None):
+def exercise(binary, sizes, assets=None, wide=False, next_sizes=None, prefix="avc-sequence"):
     combined = bytearray()
     receipts = []
     minimum = []
@@ -51,7 +51,7 @@ def exercise(binary, sizes, assets=None, wide=False, next_sizes=None):
                 receipts.append(f"{index} {width} {height} {(25*gop+i)*20000} {digest.hex()}")
             del raw
         if assets:
-            (assets / f"avc-sequence-{gop}.bin").write_bytes(wire)
+            (assets / f"{prefix}-{gop}.bin").write_bytes(wire)
         base = len(group) * 25 * gop
         output = run([binary, str(base), str(gop * 500000)], input=wire, capture_output=True, check=True).stdout
         wrong = bytearray(wire)
@@ -86,7 +86,7 @@ def exercise(binary, sizes, assets=None, wide=False, next_sizes=None):
     if len(decoded) != offset:
         raise RuntimeError("Extra pictures")
     if assets:
-        (assets / "avc-sequence.sha256").write_text("\n".join(receipts)+"\n")
+        (assets / f"{prefix}.sha256").write_text("\n".join(receipts)+"\n")
     print(sizes, "to", next_sizes, len(expected), "pictures matched. YUV bytes per group", minimum)
 
 
@@ -100,5 +100,6 @@ if __name__ == "__main__":
         tool = Path(directory) / "sequence"
         run(["rustc", "--edition=2021", "-O", Path(__file__).with_suffix(".rs"), "-o", tool], check=True)
         exercise(tool, [(128, 96), (320, 180)] * 4, assets)
-        exercise(tool, [(1920, 1080), (1280, 720), (960, 540), (1280, 720)], wide=True)
+        exercise(tool, [(1920, 1080), (1280, 720), (960, 540), (1280, 720)], assets,
+                 wide=True, prefix="avc-sequence-mixed-hd")
         exercise(tool, [(1280, 720)] * 2, wide=True, next_sizes=[(1920, 1080)] * 2)

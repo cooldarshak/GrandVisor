@@ -86,6 +86,9 @@ run_required_instrumentation() {
   local output="$3"
   local -a extra=()
   local runner=app.grandvisor.tiled.MinifiedNativeProofRunner
+  if [[ "$class_name" == app.grandvisor.tiled.AvcTemporalDecoderAndroidTest ]]; then
+    extra+=(-r)
+  fi
   if [[ $# -ge 4 ]]; then extra+=(-e overlayScope "$4"); fi
   if [[ $# -ge 5 ]]; then extra+=(-e overlayProof "$5"); fi
   if [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]; then
@@ -118,6 +121,23 @@ run_required_instrumentation() {
       # tr child per case behind when the container init did not reap exits.
       if [[ "$(tr -d '\r' < "$output" | grep -Fxc "$expected_footer" || true)" == 1 ]] &&
          ! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|Process crashed' "$output"; then
+        if [[ "$class_name" == app.grandvisor.tiled.AvcTemporalDecoderAndroidTest ]]; then
+          python3 - "$class_name" "$output" <<'PY' || return 1
+from pathlib import Path
+import re
+import sys
+from scripts.plan_v_phone_instrumentation import verify
+
+name, output = sys.argv[1:]
+source = Path("app/src/androidTest/java", *name.split(".")).with_suffix(".kt")
+methods = re.findall(r"^\s*@Test\s+fun\s+(\w+)\(", source.read_text(), re.M)
+required = {"moves1080pBetweenCamerasInMixedWideHeaderGroupsOnOneDecoder",
+            "cancelledPresentationJoinsCodecProducerBeforeExtractorTeardown"}
+if not required.issubset(methods):
+    raise ValueError("Missing AVC mixed-resolution or producer teardown case")
+verify(Path(output).read_text(), [name + "#" + method for method in methods])
+PY
+        fi
         if [[ "$class_name" == *HudPanelParityAndroidTest ]]; then
           timeout 15s adb logcat -d -s PitwallPlanI:I '*:S' >> "$output" || return 1
           python3 "$(dirname "${BASH_SOURCE[0]}")/plan_i_functional.py" oracle "$output" || return 1
@@ -382,7 +402,7 @@ if [[ "$mode" == a4 ]]; then
     if [[ "$count" == 1 ]]; then expected="OK (1 test)"; fi
     run_required_instrumentation "app.grandvisor.$name" "$expected" "$RUNNER_TEMP/$name.txt" || failed_gates+=("$name")
   done
-  run_extra_integration_gate app.grandvisor.tiled.AvcTemporalDecoderAndroidTest 'OK (7 tests)'
+  run_extra_integration_gate app.grandvisor.tiled.AvcTemporalDecoderAndroidTest 'OK (12 tests)'
   run_extra_integration_gate app.grandvisor.tiled.ArchiveSegmentDeliveryAndroidTest 'OK (2 tests)'
   run_extra_integration_gate app.grandvisor.tiled.HevcComposedPlaybackInstrumentationTest 'OK (1 test)'
   run_extra_integration_gate app.grandvisor.tiled.ArchiveStartupPlaybackAndroidTest 'OK (4 tests)'

@@ -1,5 +1,6 @@
 package app.grandvisor
 
+import app.grandvisor.TimingWorkCoordinator.ArchiveIssue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -12,6 +13,61 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackTimingWorkCoordinatorTest {
+    @Test fun oldArchiveRefusalsAndMappingFailuresAreDistinctFromPublicationLag() {
+        val now = java.time.Instant.parse("2026-07-01T14:00:00Z").toEpochMilli()
+        val past = SessionRef(2021, 1, 2, 3, "fixture", "Race")
+        val recent = past.copy(year = 2026, sessionStartUtcMs = now - 90_000L)
+        fun issue(error: Exception, ref: SessionRef = past) = TimingWorkCoordinator.archiveIssue(error, ref, now)
+        fun response(status: Int) = TimingArchiveHttpException(status, "Index.json")
+        for (status in listOf(401, 403)) assertEquals(ArchiveIssue.ACCESS, issue(response(status)))
+        for (status in listOf(404, 410)) assertEquals(ArchiveIssue.ABSENT, issue(response(status)))
+        for (status in listOf(408, 429, 503)) assertEquals(ArchiveIssue.TRANSIENT, issue(response(status)))
+        assertEquals(ArchiveIssue.REFUSED, issue(response(400)))
+        assertEquals(ArchiveIssue.TRANSIENT, issue(response(404), recent))
+        assertEquals(ArchiveIssue.ABSENT, issue(response(410), recent))
+        assertEquals(ArchiveIssue.MAPPING, issue(TimingSessionMappingException(ambiguous = false)))
+        assertEquals(ArchiveIssue.MAPPING, issue(TimingSessionMappingException(ambiguous = true), recent))
+        assertEquals(ArchiveIssue.TRANSIENT, issue(TimingSessionMappingException(false, awaitingClock = true)))
+        assertEquals(ArchiveIssue.PARSE, issue(org.json.JSONException("fixture")))
+    }
+
+    @Test fun timingAccessWaitsForReplacementCredentialsWithoutReplacingTheSession() = runBlocking {
+        val work = TimingWorkCoordinator()
+        val session = SessionRef(2021, 1, 2, 3, "fixture", "Race")
+        var credential = "refused"
+        val calls = mutableListOf<String>()
+        work.load(this, 42L, target = { TimingWorkCoordinator.Target(session, credential, false) },
+            probeLive = { error("known archive") }, report = { _, _ -> }, diagnostic = {},
+            live = { _, _, _ -> error("known archive") },
+            replay = { _, _, token, _ ->
+                calls += token
+                if (token == "refused") throw TimingArchiveHttpException(403, "Index.json")
+            })
+        try {
+            yield()
+            assertEquals(listOf("refused"), calls)
+            assertTrue(requireNotNull(work.timingJob).isActive)
+            credential = "replacement"
+            withTimeout(3_000) { requireNotNull(work.timingJob).join() }
+            assertEquals(listOf("refused", "replacement"), calls)
+        } finally { work.close() }
+    }
+
+    @Test fun oldArchiveAbsenceEndsRecoveryWithoutClearingIndependentSpeedOwner() = runBlocking {
+        val work = TimingWorkCoordinator()
+        val session = SessionRef(2021, 1, 2, 3, "fixture", "Race")
+        work.load(this, 42L, target = { TimingWorkCoordinator.Target(session, "token", false) },
+            probeLive = { error("known archive") }, report = { _, _ -> }, diagnostic = {},
+            live = { _, _, _ -> error("known archive") }, replay = { _, _, _, _ ->
+                work.beginSpeed("fixture")
+                throw TimingArchiveHttpException(404, "Position.z.jsonStream")
+            })
+        try {
+            withTimeout(1_000) { requireNotNull(work.timingJob).join() }
+            assertEquals("fixture", work.speedsFor)
+        } finally { work.close() }
+    }
+
     @Test fun partialReplayWithResolvedPathCanLoadCarDataIndependently() {
         assertTrue(TimingWorkCoordinator.canRequestArchiveSpeeds(false, "https://example.invalid/archive/"))
         assertFalse(TimingWorkCoordinator.canRequestArchiveSpeeds(true, "https://example.invalid/archive/"))

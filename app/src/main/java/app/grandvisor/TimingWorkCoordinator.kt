@@ -84,23 +84,30 @@ internal class TimingWorkCoordinator {
                             } catch (error: Exception) {
                                 if (!owns(owner)) return@launch
                                 val http = error as? TimingArchiveHttpException
-                                val authRejected = http?.status in setOf(401, 403)
-                                val status = when {
-                                    authRejected -> "F1 declined access to the timing archive (HTTP ${http?.status})."
-                                    http != null -> "Timing archive request failed (HTTP ${http.status}). Retrying…"
-                                    else -> "Archive timing unavailable. Retrying…"
+                                val issue = archiveIssue(error, requireNotNull(reference))
+                                val status = when (issue) {
+                                    ArchiveIssue.ACCESS -> "F1 declined access to the timing archive (HTTP ${http?.status})."
+                                    ArchiveIssue.ABSENT -> "F1 has no archived timing for this request."
+                                    ArchiveIssue.MAPPING -> "Couldn’t match this replay to a timing session."
+                                    ArchiveIssue.PARSE -> "Couldn’t read the archived timing data."
+                                    ArchiveIssue.REFUSED -> "F1 refused the timing request (HTTP ${http?.status})."
+                                    ArchiveIssue.TRANSIENT -> "Archive timing unavailable. Retrying…"
+                                    ArchiveIssue.OTHER -> "Couldn’t load archived timing."
                                 }
                                 report(status, "ARCHIVE ERROR: type=${error.javaClass.simpleName} " +
-                                    "topic=${http?.topic} status=${http?.status}")
-                                if (authRejected) {
-                                    // Wait for updated credentials or a slower retry after a provider refusal.
-                                    var waited = 0
-                                    while (owns(owner) && target().token == token && waited < 60) {
+                                    "topic=${http?.topic} status=${http?.status} issue=$issue")
+                                if (issue == ArchiveIssue.ACCESS) {
+                                    // The timing token can change independently of video.
+                                    // Never resubmit a refused credential on a timer.
+                                    while (owns(owner)) {
+                                        val updated = target().token
+                                        if (updated != null && updated != token) break
                                         delay(1_000L)
-                                        waited++
                                     }
+                                    attempt = 0
                                     continue
                                 }
+                                if (issue != ArchiveIssue.TRANSIENT) return@launch
                             }
                         }
                     }
@@ -138,6 +145,7 @@ internal class TimingWorkCoordinator {
                         throw cancelled
                     } catch (error: Exception) {
                         lastFailure = error
+                        if (error is TimingArchiveHttpException && !transientHttp(error.status)) break
                     }
                     if (attempt < 3) delay(retryDelayMs(attempt))
                 }
@@ -188,7 +196,35 @@ internal class TimingWorkCoordinator {
         oldSpeed?.cancel()
     }
 
+    internal enum class ArchiveIssue { ACCESS, ABSENT, MAPPING, PARSE, REFUSED, TRANSIENT, OTHER }
+
     companion object {
+        private fun transientHttp(status: Int) = when (status) {
+            408, 425, 429, 500, 502, 503, 504 -> true
+            else -> false
+        }
+
+        // A newly ended live session can precede publication of its index
+        // and streams. Old archive misses do not become transient by retrying.
+        internal fun archiveIssue(error: Exception, ref: SessionRef, nowMs: Long = System.currentTimeMillis()): ArchiveIssue {
+            val publishing = ref.sessionStartUtcMs?.let { nowMs - it in 0L..LiveTimingArchive.SESSION_SPAN_MS }
+                ?: (ref.year == java.time.Instant.ofEpochMilli(nowMs).atOffset(java.time.ZoneOffset.UTC).year)
+            return when (error) {
+                is TimingArchiveHttpException -> when (error.status) {
+                    401, 403 -> ArchiveIssue.ACCESS
+                    404 -> if (publishing) ArchiveIssue.TRANSIENT else ArchiveIssue.ABSENT
+                    410 -> ArchiveIssue.ABSENT
+                    else -> if (transientHttp(error.status)) ArchiveIssue.TRANSIENT else ArchiveIssue.REFUSED
+                }
+                is TimingSessionMappingException -> if (!error.ambiguous && (error.awaitingClock || publishing))
+                    ArchiveIssue.TRANSIENT else ArchiveIssue.MAPPING
+                is org.json.JSONException, is TimingArchiveFormatException, is java.util.zip.DataFormatException ->
+                    ArchiveIssue.PARSE
+                is java.io.IOException -> ArchiveIssue.TRANSIENT
+                else -> ArchiveIssue.OTHER
+            }
+        }
+
         fun canRequestArchiveSpeeds(live: Boolean, radioBase: String): Boolean = !live && radioBase.isNotBlank()
 
         private val retryDelaysMs = longArrayOf(3_000L, 10_000L, 30_000L, 60_000L)

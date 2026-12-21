@@ -226,6 +226,18 @@ def avc_swaps(proof, labels, trace=None):
             and type(proof.get("latestProgrammeUs")) is int and proof["latestProgrammeUs"] >= 0)
 
 
+def active_avc_owner(receipt, generation):
+    """A released earlier codec may be reported alongside the current owner."""
+    if not isinstance(receipt, str):
+        return False
+    match = re.fullmatch(
+        rf"generation={generation} owned=1 running=1 interruptedOrFailed=[0-9]+ releaseFailures=0"
+        r"(?: terminalGeneration=([1-9][0-9]{0,18}) inputAcquired=[0-9]+ inputQueued=[0-9]+"
+        r" outputAcquired=[0-9]+ outputReturned=[0-9]+ unmatchedOutput=[0-9]+"
+        r" terminalInterruptedOrFailed=(?:true|false) terminalReleased=true)?", receipt)
+    return bool(match and (match[1] is None or int(match[1]) < generation))
+
+
 def matched_submission(row):
     proof = row.get("avcMotion")
     atlas = row.get("eglMotionEvidence") == "MATCHED_ATLAS_MOTION"
@@ -242,11 +254,9 @@ def matched_submission(row):
         if (not all(type(n) is int and n >= 0 for n in (parked, descriptors, players))
                 or parked + descriptors != len(ids) - 1 or players != parked + 1):
             return False
-    ownership = row.get("avcCodecOwnership")
     if (row.get("avcPhase") != "SINGLE_ACTIVE" or type(row.get("observedVideoDecoders")) is not int
-            or row["observedVideoDecoders"] != 1 or not isinstance(ownership, str)
-            or not re.fullmatch(rf"generation={proof['generation']} owned=1 running=1 "
-                                r"interruptedOrFailed=[0-9]+ releaseFailures=0", ownership)):
+            or row["observedVideoDecoders"] != 1
+            or not active_avc_owner(row.get("avcCodecOwnership"), proof["generation"])):
         return False
     # The trace uses tap time. Both handler-relative observations must share an offset.
     elapsed = edit_breakdown(row)["motionMs"]

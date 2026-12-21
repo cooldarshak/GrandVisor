@@ -3,6 +3,28 @@ package app.grandvisor.tiled
 import org.junit.Assert.*
 import org.junit.Test
 class ArchiveFetchOrderTest{
+    @Test fun metadataObservationCannotFreezeOrChooseTheLiveWorkerLimit() {
+        val shadow = ArchiveMetadataSchedulerShadow()
+        val ordinary = ArchiveMetadataWorkers(8, 8, true, true, 12_000L, null)
+        val observed = ArchiveMetadataWorkers(8, 8, true, true, 12_000L, shadow)
+        fun expect(reserve: Long, competing: Int, workers: Int) {
+            assertTrue(observed.dynamic && observed.adaptive)
+            assertEquals(workers, ordinary.limit(reserve, competing))
+            assertEquals(workers, observed.limit(reserve, competing))
+            assertEquals(ArchiveMetadataSchedulerShadow.Observation.OFF, ordinary.observation)
+        }
+        expect(12_000L, 2, 4)
+        expect(3_000L, 2, 1)
+        assertEquals(ArchiveMetadataSchedulerShadow.Observation.UNOPENED, observed.observation)
+        shadow.close()
+        expect(6_000L, 1, 2)
+        expect(12_000L, 2, 4)
+        assertEquals(ArchiveMetadataSchedulerShadow.Observation.RETIRED, observed.observation)
+        val fixed = ArchiveMetadataWorkers(8, 8, false, false, -1L, shadow)
+        assertFalse(fixed.dynamic || fixed.adaptive)
+        assertEquals(8, fixed.limit(-1L, 0))
+    }
+
     @Test fun cancelledEditDrainsBlockedProducersWithoutStartingRemainingFeeds() = kotlinx.coroutines.runBlocking<Unit> {
         val started = mutableListOf<Int>()
         val drained = mutableListOf<Int>()

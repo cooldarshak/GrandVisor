@@ -1,6 +1,7 @@
 package app.grandvisor.tiled
 
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CancellationException
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -11,27 +12,58 @@ internal class AvcNextSegment<K : Any, T : Any>(
     private val executor: Executor,
     private val discard: (T) -> Unit
 ) : AutoCloseable {
-    private var pending: Pair<K, CompletableFuture<T>>? = null
+    private class Slot<T>(val result: CompletableFuture<T> = CompletableFuture()) {
+        private var retired = false
+        private var worker: Thread? = null
+
+        @Synchronized fun begin(): Boolean {
+            if (retired) return false
+            worker = Thread.currentThread()
+            return true
+        }
+
+        @Synchronized fun finish() {
+            if (retired) Thread.interrupted()
+            worker = null
+        }
+
+        @Synchronized fun retire() {
+            retired = true
+            worker?.interrupt()
+        }
+    }
+    private var pending: Pair<K, Slot<T>>? = null
 
     fun schedule(key: K, read: () -> T) {
         check(pending == null)
-        val future = CompletableFuture<T>()
-        pending = key to future
-        executor.execute {
-            try { future.complete(read()) }
-            catch (failure: Throwable) { future.completeExceptionally(failure) }
+        val slot = Slot<T>()
+        pending = key to slot
+        try {
+            executor.execute {
+                if (!slot.begin()) return@execute
+                val outcome = try {
+                    runCatching(read)
+                } finally {
+                    slot.finish()
+                }
+                outcome.fold(slot.result::complete, slot.result::completeExceptionally)
+            }
+        } catch (rejected: java.util.concurrent.RejectedExecutionException) {
+            pending = null
+            throw rejected
         }
     }
 
     fun take(key: K, active: () -> Boolean): T? {
-        val (expected, future) = pending ?: return null
+        val (expected, slot) = pending ?: return null
         if (expected != key) {
             close()
             return null
         }
         while (active()) {
             try {
-                val data = future.get(100, TimeUnit.MILLISECONDS)
+                val data = slot.result.get(100, TimeUnit.MILLISECONDS)
+                if (!active()) break
                 pending = null
                 return data
             } catch (_: TimeoutException) {
@@ -39,12 +71,13 @@ internal class AvcNextSegment<K : Any, T : Any>(
             }
         }
         close()
-        throw java.util.concurrent.CancellationException("AVC read owner changed")
+        throw CancellationException("AVC read owner changed")
     }
 
     override fun close() {
-        val future = pending?.second ?: return
+        val slot = pending?.second ?: return
         pending = null
-        future.thenAccept { discard(it) }
+        slot.retire()
+        slot.result.thenAccept { discard(it) }
     }
 }

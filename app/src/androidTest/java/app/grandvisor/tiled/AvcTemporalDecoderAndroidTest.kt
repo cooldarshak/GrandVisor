@@ -73,26 +73,44 @@ class AvcTemporalDecoderAndroidTest {
     @Test fun removesFirstCameraAndKeepsTwoSurvivingCamerasOnSameDecoderAtIdr() =
         verifyMixedGroups(0..7, 1..2)
 
-    private fun verifyMixedGroups(first: IntRange, second: IntRange) {
+    @Test fun moves1080pBetweenCamerasInMixedWideHeaderGroupsOnOneDecoder() =
+        verifyMixedGroups(0..3, 0..3, mixedHd = true)
+
+    private fun verifyMixedGroups(first: IntRange, second: IntRange, mixedHd: Boolean = false) {
         val assets = InstrumentationRegistry.getInstrumentation().context.assets
-        val reference = assets.open("avc-sequence.sha256").bufferedReader().use { it.readLines() }
+        val prefix = if (mixedHd) "avc-sequence-mixed-hd" else "avc-sequence"
+        val reference = assets.open("$prefix.sha256").bufferedReader().use { it.readLines() }
         val expected = reference.associate { line ->
             val (camera, width, height, race, hash) = line.split(' ')
             AvcSequenceDecoder.Output(race.toLong(), camera.toInt(), width.toInt(), height.toInt()) to hash
         }.filterKeys { it.camera in (if (it.raceUs < 500_000L) first else second) }.toMutableMap()
         assertEquals(25 * (first.count() + second.count()), expected.size)
+        if (mixedHd) {
+            val sizes = listOf(1920 to 1080, 1280 to 720, 960 to 540, 1280 to 720)
+            repeat(50) { frame ->
+                repeat(4) { camera ->
+                    val (width, height) = sizes[(camera + frame / 25) % sizes.size]
+                    assertTrue(expected.containsKey(AvcSequenceDecoder.Output(frame * 20_000L, camera, width, height)))
+                }
+            }
+        }
         val groups = listOf(first, second).asSequence().mapIndexed { i, cameras ->
-            val wire = assets.open("avc-sequence-$i.bin").use { it.readBytes() }
-            i * 500_000L to if (cameras.count() == 8) wire else selectCameras(wire, cameras)
+            val wire = assets.open("$prefix-$i.bin").use { it.readBytes() }
+            i * 500_000L to if (mixedHd || cameras.count() == 8) wire else selectCameras(wire, cameras)
         }
         val owners = AvcCodecOwners()
-        AvcSequenceDecoder.decode(groups, 320, 180, 16L * 1024 * 1024, { true }, owners = owners) { stamp, image ->
+        // The raw picture oracle consumes each image immediately. This is a
+        // packing ceiling, not a playback memory admission or throughput claim.
+        val budget = (if (mixedHd) 160L else 16L) * 1024 * 1024
+        AvcSequenceDecoder.decode(groups, if (mixedHd) 1920 else 320, if (mixedHd) 1080 else 180,
+            budget, { true }, owners = owners) { stamp, image ->
             assertEquals(1L, requireNotNull(owners.activeGeneration()))
             assertEquals(stamp.toString(), requireNotNull(expected.remove(stamp)),
                 pixelHash(image, stamp.width, stamp.height))
         }
         assertTrue(expected.isEmpty())
         assertEquals(0, owners.count)
+        assertReleased(owners, interrupted = false)
     }
 
     /** Keep complete camera records. The fixture contains an IDR at the
@@ -170,9 +188,71 @@ class AvcTemporalDecoderAndroidTest {
         }
     }
 
-    @Test fun audioPositionDrivesOneSwapForTwoIndependentPictures() {
+    private fun assertReleased(owners: AvcCodecOwners, interrupted: Boolean) {
+        val report = owners.report(1L)
+        val fields = report.split(' ').associate { it.substringBefore('=') to it.substringAfter('=') }
+        fun count(key: String) = fields.getValue(key).toLong()
+        assertEquals(report, 1L, count("generation"))
+        assertEquals(report, 1L, count("terminalGeneration"))
+        assertEquals(report, 0L, count("owned"))
+        assertEquals(report, 0L, count("running"))
+        assertEquals(report, 0L, count("releaseFailures"))
+        assertEquals(report, 0L, count("unmatchedOutput"))
+        assertTrue(report, count("outputAcquired") > 0)
+        assertEquals(report, count("outputAcquired"), count("outputReturned"))
+        // Cancellation can retire one input slot between dequeue and queue.
+        val pending = count("inputAcquired") - count("inputQueued")
+        assertTrue(report, pending == 0L || interrupted && pending == 1L)
+        assertEquals(report, interrupted.toString(), fields["terminalInterruptedOrFailed"])
+        assertEquals(report, "true", fields["terminalReleased"])
+    }
+
+    @Test fun cancelledPresentationJoinsCodecProducerBeforeExtractorTeardown() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val position = AtomicLong(0)
+        val clock = steppedClock(AtomicLong(0))
+        val files = mutableListOf<File>()
+        val extractors = mutableListOf<MediaExtractor>()
+        val owners = AvcCodecOwners()
+        val stop = java.util.concurrent.CancellationException("fixture stopped at first presentation")
+        var producer: Thread? = null
+        try {
+            val lanes = (0..1).map { camera ->
+                val file = File.createTempFile("avc", ".mp4", instrumentation.targetContext.cacheDir)
+                files.add(file)
+                instrumentation.context.assets.open("extract-25-0-$camera.mp4").use { input ->
+                    file.outputStream().use { input.copyTo(it) }
+                }
+                val extractor = MediaExtractor()
+                extractors.add(extractor)
+                extractor.setDataSource(file.absolutePath)
+                extractor.selectTrack(0)
+                AvcArchiveSamples.Lane(camera, extractor, 0, 0L)
+            }
+            val deadline = SystemClock.elapsedRealtime() + 30_000L
+            try {
+                AvcSequenceDecoder.play(sequenceOf(lanes), 640, 360, 32L * 1024 * 1024,
+                    { SystemClock.elapsedRealtime() < deadline }, clock = clock, owners = owners, lanes = 2,
+                    onCodecGeneration = { producer = Thread.currentThread() }) { time, frames ->
+                    assertEquals(0L, time)
+                    assertEquals(listOf(0, 1), frames.map { it.stamp.camera })
+                    assertNotSame(Thread.currentThread(), requireNotNull(producer))
+                    assertTrue(owners.singleRunning())
+                    throw stop
+                }
+                fail("First presentation was never reached")
+            } catch (failure: java.util.concurrent.CancellationException) {
+                assertSame(stop, failure)
+            }
+            assertFalse(requireNotNull(producer).isAlive)
+            assertReleased(owners, interrupted = true)
+        } finally {
+            clock.close()
+            extractors.forEach { it.release() }
+            files.forEach { it.delete() }
+        }
+    }
+
+    private fun steppedClock(position: AtomicLong): AvcProgrammeClock {
         // A paused player with a stepped replay position makes the GL test
         // independent of emulator speed. Only its application looper can read it.
         val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
@@ -187,7 +267,14 @@ class AvcTemporalDecoderAndroidTest {
             }
         } as Player
         lateinit var clock: AvcProgrammeClock
-        instrumentation.runOnMainSync { clock = AvcProgrammeClock(player) }
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { clock = AvcProgrammeClock(player) }
+        return clock
+    }
+
+    @Test fun audioPositionDrivesOneSwapForTwoIndependentPictures() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val position = AtomicLong(0)
+        val clock = steppedClock(position)
         val scene = VideoScene(320f, 144f, 320, 144, 2, listOf(
             VideoWindow(1, 0, 0f, 0f, 160f, 144f, 0f),
             VideoWindow(2, 1, 160f, 0f, 160f, 144f, 1f)))
@@ -369,10 +456,16 @@ class AvcTemporalDecoderAndroidTest {
         image.planes.forEachIndexed { index, plane ->
             val sub = if (index == 0) 1 else 2
             val width = crop.width() / sub
-            val data = plane.buffer
+            val data = plane.buffer.duplicate()
+            val origin = data.position() + crop.top / sub * plane.rowStride + crop.left / sub * plane.pixelStride
             for (y in 0 until crop.height() / sub) {
-                val start = data.position() + (crop.top / sub + y) * plane.rowStride + crop.left / sub * plane.pixelStride
-                for (x in 0 until width) row[x] = data.get(start + x * plane.pixelStride)
+                val start = origin + y * plane.rowStride
+                if (plane.pixelStride == 1) {
+                    data.position(start)
+                    data.get(row, 0, width)
+                } else {
+                    for (x in 0 until width) row[x] = data.get(start + x * plane.pixelStride)
+                }
                 digest.update(row, 0, width)
             }
         }
