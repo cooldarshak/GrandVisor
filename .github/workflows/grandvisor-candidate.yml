@@ -26,6 +26,23 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
+      - name: Restore locked Rust dependencies
+        # One writer populates the shared registry for all six Rust jobs.
+        uses: actions/cache@v4
+        if: matrix.abi == 'arm64-v8a'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: grandvisor-crates-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/architecture-g/Cargo.lock') }}
+      - name: Restore locked Rust dependencies for other targets
+        if: matrix.abi != 'arm64-v8a'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: grandvisor-crates-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/architecture-g/Cargo.lock') }}
       - name: Reuse pinned cargo-ndk installation
         id: cargo-ndk
         uses: actions/cache/restore@v4
@@ -98,6 +115,12 @@ jobs:
         with:
           packages: platform-tools
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          # This dispatch is restricted to the development branch. Gradle's
+          # default only writes dependency caches from the default branch.
+          cache-read-only: false
+          gradle-home-cache-excludes: |
+            caches/build-cache-*
       - uses: actions/download-artifact@v4
         with:
           pattern: candidate-jni-*
@@ -560,6 +583,19 @@ jobs:
         with:
           packages: platform-tools
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          # This dispatch is restricted to the development branch. Gradle's
+          # default only writes dependency caches from the default branch.
+          cache-read-only: false
+          gradle-home-cache-excludes: |
+            caches/build-cache-*
+      - name: Restore locked Rust dependencies
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: grandvisor-crates-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/architecture-g/Cargo.lock') }}
       - name: Reuse pinned cargo-ndk installation
         id: cargo-ndk
         uses: actions/cache/restore@v4
