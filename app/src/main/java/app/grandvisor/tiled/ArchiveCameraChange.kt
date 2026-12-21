@@ -364,7 +364,18 @@ internal object ArchiveCameraChange {
         // only four seconds of reserve, including the first handoff retry.
         val left = ((reserve / maxOf(1.0, clock.speed.toDouble())).toLong() -
             elapsedMs.coerceAtLeast(0L)).coerceAtLeast(0L)
-        return editingWorkers(candidateWorkers(normal,clock),left,competing,feeds)
+        val capacity = candidateWorkers(normal, clock)
+        val baseline = editingWorkers(capacity, left, competing, feeds)
+        // Only active edits with a measured transfer and spare capacity may
+        // borrow lanes. Keep at least one lane for audio/refill. Re-evaluate
+        // as the live queue drains. Never accelerate speculative warmup.
+        if (clock.recentReadMs <= 0 || clock.incumbentLabels.isEmpty() || feeds <= baseline ||
+            capacity <= METADATA_LANES || competing !in 0 until capacity || left <= METADATA_OVERLAP_MS)
+            return baseline
+        val affordable = (left - METADATA_OVERLAP_MS) / clock.recentReadMs
+        val spare = capacity - competing - 1
+        return maxOf(baseline, minOf(feeds, METADATA_LANES, spare,
+            baseline + affordable.coerceAtMost(METADATA_LANES.toLong()).toInt()))
     }
 
     // Manual selection 52 had 25.9s buffered and 2.56s until group
@@ -441,9 +452,10 @@ internal object ArchiveCameraChange {
         return last.takeIf { it >= 0 }
     }
 
-    fun hasFutureCut(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float, cuts: List<Long>): Boolean {
+    fun hasFutureCut(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float, cuts: List<Long>,
+                     readUs: Long = -1L): Boolean {
         if (!indexedCutsAllowed(speed) || positionMs < 0) return false
-        val earliest = maxOf(spec.startUs, ArchiveTimelineSearch.msToUs(positionMs) + queueLeadUs(speed))
+        val earliest = maxOf(spec.startUs, switchFenceUs(ArchiveTimelineSearch.msToUs(positionMs), speed, readUs))
         return cuts.any { it > earliest && it < spec.endUs }
     }
 

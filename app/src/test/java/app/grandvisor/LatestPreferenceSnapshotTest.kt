@@ -95,6 +95,20 @@ class LatestPreferenceSnapshotTest {
         assertEquals(listOf("9"),written)
     }
 
+    @Test fun retirementFencesSubmissionsBeforeEncoding() {
+        val queued=ArrayDeque<Runnable>()
+        val written=mutableListOf<String>()
+        lateinit var writer:LatestPreferenceSnapshot<Int>
+        writer=LatestPreferenceSnapshot(Executor{queued.add(it)},{
+            writer.submit(3)
+            it.toString()
+        },{written.add(it)})
+        writer.submit(1)
+        writer.flush(2, retire=true)
+        queued.removeFirst().run()
+        assertEquals(listOf("2"),written)
+    }
+
     @Test fun newerSnapshotPublishedWhileOldEncodingIsDiscarded() {
         val queued=ArrayDeque<Runnable>()
         val written=mutableListOf<String>()

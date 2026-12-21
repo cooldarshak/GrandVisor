@@ -22,7 +22,7 @@ copy the trace after 90 seconds. Use unique filenames for every run.
 
 ```sh
 cp /sdcard/Download/pitwall-heap-only-v5.cfg /data/misc/perfetto-configs/
-pidof app.the predecessor project_custom
+pidof app.grandvisor
 perfetto --background-wait --txt -c /data/misc/perfetto-configs/pitwall-heap-only-v5.cfg -o /data/misc/perfetto-traces/pitwall-v5-rust-on.perfetto-trace
 # Open the same replay immediately; after 90 seconds:
 cp /data/misc/perfetto-traces/pitwall-v5-rust-on.perfetto-trace /sdcard/Download/
@@ -102,35 +102,30 @@ Do not add JVM/native/cache/graphics figures together as they overlap.
 
 ## Commands to paste in aShell
 
-Download the versioned official-schema config from the same branch as the APK:
+Download the GrandVisor configuration. For a particular APK, replace
+`rustnativev2` with its source commit in the URL.
 
 ```sh
-curl -fL -o /sdcard/Download/pitwall-50fps.cfg https://raw.githubusercontent.com/cooldarshak/the predecessor project/feature/pitwall-performance-audit-plan/docs/perfetto/pitwall-50fps.cfg
+curl -fL -o /sdcard/Download/pitwall-50fps.cfg https://raw.githubusercontent.com/cooldarshak/GrandVisor/rustnativev2/docs/perfetto/pitwall-50fps.cfg
 ```
 
-If `curl` is not available, open that URL in your phone browser and save the
-file as `/sdcard/Download/pitwall-50fps.cfg` instead. The config must be
-downloaded **after** the updated branch has been pushed.
+If `curl` is unavailable, open the URL in your phone browser and save the
+file as `/sdcard/Download/pitwall-50fps.cfg`. Check the file before starting.
+Older copies that enable `android.log` can record unrelated apps' messages
+and private system logs. Use the updated configuration without that source
+and record the configuration revision alongside the APK revision.
 
 Then, while the **four feeds are already playing**, stream Perfetto's binary
 output to a file opened by the shell. This avoids Android's restriction on
 letting the Perfetto process itself open files in `/sdcard/Download`:
 
 ```sh
+capture_start=$(date '+%m-%d %H:%M:%S.000')
 cat /sdcard/Download/pitwall-50fps.cfg | perfetto --txt -c - -o - > /sdcard/Download/pitwall-next-50fps.perfetto-trace
 ```
 
-If a previously downloaded config fails with `Unexpected value 'LID_MAIN'`,
-replace that invalid enum with `LID_DEFAULT` (the main log buffer) before
-running the command above:
-
-```sh
-sed -i 's/LID_MAIN/LID_DEFAULT/g' /sdcard/Download/pitwall-50fps.cfg
-```
-
 Keep a space after `-o` and use the full `.perfetto-trace` filename. This
-corrects the config parse error but does not by itself establish that every
-Perfetto producer is supported by the device.
+command requires the selected Perfetto producers to be available on the device.
 
 This should run for **60 seconds** and return to the aShell prompt. The actual
 trace must contain `android.surfaceflinger.frametimeline`. The file could be
@@ -139,6 +134,7 @@ to stream to the shell's output file, try the system trace directory. Give it a
 new name if a previous capture already exists:
 
 ```sh
+capture_start=$(date '+%m-%d %H:%M:%S.000')
 cat /sdcard/Download/pitwall-50fps.cfg | perfetto --txt -c - -o /data/misc/perfetto-traces/pitwall-next-50fps.perfetto-trace
 cp /data/misc/perfetto-traces/pitwall-next-50fps.perfetto-trace /sdcard/Download/pitwall-next-50fps.perfetto-trace
 ```
@@ -146,15 +142,18 @@ cp /data/misc/perfetto-traces/pitwall-next-50fps.perfetto-trace /sdcard/Download
 If shell access is denied, stop and send the exact error. Do not rerun with
 an unrelated 64 MiB default trace since it loses most of the measurement.
 
-While the same replay remains open, collect the *focused* system buffer:
+In the same shell, collect queue warnings since the capture started. The
+selected system tags can include other apps.
 
 ```sh
-logcat -d -v time -s BufferQueueProducer:E BufferQueueConsumer:E SurfaceTexture:W SurfaceFlinger:W > /sdcard/Download/pitwall-next-queue.txt
+logcat -d -T "${capture_start:?Missing capture start time}" -v time -s BufferQueueProducer:E BufferQueueConsumer:E SurfaceTexture:W SurfaceFlinger:W > /sdcard/Download/pitwall-next-queue.txt
 ```
 
-Also export the full rotating Pitwall app diagnostics using the in-app export
-button, and share that file with the two files from Download. The app export
-is preferable to unfiltered `logcat` because it redacts service credentials.
+Use the in-app export button for redacted GrandVisor diagnostics. Review the
+trace and queue log locally before sharing. They can include other apps'
+processes, window titles and device identifiers. Remove unrelated details,
+signed URLs and credentials. If you cannot review or safely redact the binary
+trace, share only the relevant timing rows after reviewing the CSV export.
 
 ## What to test after the first 60 seconds
 

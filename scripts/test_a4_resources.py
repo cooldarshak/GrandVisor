@@ -179,6 +179,21 @@ class Resources(unittest.TestCase):
         self.assertEqual(4096,result["ownerSeries"]["allocatorUsedBytes"]["perCycle"])
         self.assertEqual(["allocatorFailures","graphicsPending"],result["retirementFlags"])
         self.assertEqual("REVIEW",result["cycleOwnership"])
+        from a4_resources import AVC_COUNTERS
+        self.assertNotIn("AVC_DIRECTOwnedBytes", result["ownerSeries"])
+        for row in rows[::5]:
+            row["memoryOwners"].update(dict.fromkeys(AVC_COUNTERS, 0))
+            row["memoryOwners"]["AVC_DIRECTOwnedBytes"] = row["cycle"] * 128
+        result = audit(report)
+        self.assertIn("AVC_DIRECTOwnedBytes", result["risingSeries"])
+        self.assertEqual(128, result["ownerSeries"]["AVC_DIRECTOwnedBytes"]["perCycle"])
+        rows[0]["memoryOwners"]["AVC_TEXTURE_PAYLOADPinnedBytes"] = 1
+        with self.assertRaises(ValueError):
+            audit(report)
+        del rows[0]["memoryOwners"]["AVC_TEXTURE_PAYLOADPinnedBytes"]
+        with self.assertRaises(ValueError):
+            audit(report)
+        rows[0]["memoryOwners"]["AVC_TEXTURE_PAYLOADPinnedBytes"] = 0
         for target,field,value in [(rows[88],"addTrace",176),(rows[3],"selectionTrace",5),
                 (rows[40]["device"],"elapsedMs",35000),(rows[45]["memoryOwners"],"decoderTextures",False),
                 (rows[50]["memoryOwners"],"graphicsFailures",2),(rows[25]["memoryOwners"],"SIDECARPinnedBytes",1)]:

@@ -286,7 +286,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val prepared = try {
             kotlinx.coroutines.withTimeoutOrNull(mediaTimeout) {
                 PickerReadCancellation.read {
-                    admitted() && warmPickerFragment(playlist, next, init, network, feed.label, height, mediaUntil) {
+                    admitted() && warmPickerFragment(playlist, next, init, network, feed.label, height, mediaUntil, offer) {
                         admitted() && metadataScope() == network
                     }
                 }
@@ -297,7 +297,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
     }
 
     private fun warmPickerFragment(playlist: HlsMediaPlaylist, segment: HlsMediaPlaylist.Segment, init: Init,
-                                   network: Any, label: String, height: Int, mediaUntil: Long,
+                                   network: Any, label: String, height: Int, mediaUntil: Long, offer: Offer,
                                    admitted: () -> Boolean): Boolean {
         val reuse = finiteReuse ?: return false
         val ticket = reuse.fragmentTicket() ?: return false
@@ -331,7 +331,11 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 if (android.os.SystemClock.elapsedRealtime() >= mediaUntil ||
                     reuse.pickerReads?.mediaCurrent(ticket) != true) return false
                 return reuse.rememberPickerFragment(key,response.bytes,deadline-android.os.SystemClock.elapsedRealtime(),
-                    maxOf(limit.toLong(),reuse.pickerBudget()),ticket,network)
+                    maxOf(limit.toLong(),reuse.pickerBudget()),ticket,network).also { stored ->
+                        if (stored && offer.master != null) reuse.pickerReads?.noteStored(source,
+                            offer.feed.manifestUrl, offer.master, playlist,
+                            FiniteArchiveMetadataReuse.InitKey(init.uri.toString(), init.offset, init.length))
+                    }
             } finally {
                 if (!handedOff) response.bytes.fill(0)
                 response.closeCharge()

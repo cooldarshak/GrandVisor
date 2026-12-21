@@ -43,6 +43,10 @@ internal object AvcSceneSink {
              budget: Long, active: () -> Boolean, late: (Long) -> Unit, decoderName: String? = null,
              maximumSizes: List<Pair<Int, Int>>? = null,
              onSizeChange: ((Long, List<Pair<Int, Int>>) -> Unit)? = null,
+             owners: AvcCodecOwners = AvcCodecOwners(),
+             swapped: ((VideoScene, Long, Long) -> Unit)? = null,
+             projection: (() -> Pair<List<Int>, VideoScene>)? = null,
+             onProjectedSize: ((Long, List<Int>, List<Pair<Int, Int>>) -> Unit)? = null,
              submitted: (Long) -> Unit) {
         require(cameras.size in 2..8 && cameras.distinct().size == cameras.size)
         require(maxWidth in 2..1920 && maxHeight in 2..1080)
@@ -57,33 +61,52 @@ internal object AvcSceneSink {
                     GlUtil.focusEglSurface(display, context, window, 1, 1)
                     val program = GlProgram(VERTEX, FRAGMENT)
                     try {
-                        val renderer = Renderer(program, ids.size)
-                        val checked = groups.onEach { lanes ->
-                            require(lanes.map { it.camera } == ids)
-                            for ((index, lane) in lanes.withIndex()) {
-                                val format = lane.source.getTrackFormat(lane.track)
-                                maximumSizes?.get(index)?.let { (width, height) ->
-                                    require(format.getInteger(MediaFormat.KEY_WIDTH) in 2..width &&
-                                        format.getInteger(MediaFormat.KEY_HEIGHT) in 2..height)
+                        Renderer(program, ids.size).use { renderer ->
+                            val checked = groups.onEach { lanes ->
+                                val order = lanes.map { it.camera }
+                                require(order == ids || projection != null && order.size in 2 until ids.size &&
+                                    order.first() == ids.first() && ids.filter { it in order } == order)
+                                for (lane in lanes) {
+                                    val index = ids.indexOf(lane.camera)
+                                    val format = lane.source.getTrackFormat(lane.track)
+                                    maximumSizes?.get(index)?.let { (width, height) ->
+                                        require(format.getInteger(MediaFormat.KEY_WIDTH) in 2..width &&
+                                            format.getInteger(MediaFormat.KEY_HEIGHT) in 2..height)
+                                    }
+                                    require(format.getInteger(MediaFormat.KEY_COLOR_RANGE, -1) == MediaFormat.COLOR_RANGE_LIMITED &&
+                                        format.getInteger(MediaFormat.KEY_COLOR_STANDARD, -1) == MediaFormat.COLOR_STANDARD_BT709 &&
+                                        format.getInteger(MediaFormat.KEY_COLOR_TRANSFER, -1) == MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
                                 }
-                                require(format.getInteger(MediaFormat.KEY_COLOR_RANGE, -1) == MediaFormat.COLOR_RANGE_LIMITED &&
-                                    format.getInteger(MediaFormat.KEY_COLOR_STANDARD, -1) == MediaFormat.COLOR_STANDARD_BT709 &&
-                                    format.getInteger(MediaFormat.KEY_COLOR_TRANSFER, -1) == MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
                             }
-                        }
-                        var submittedSizes = emptyList<Pair<Int, Int>>()
-                        AvcSequenceDecoder.play(checked, maxWidth, maxHeight, budget, active, clock, decoderName, late) { time, row ->
-                            check(row.size == ids.size && ids.indices.all { row[it].stamp.camera == ids[it] })
-                            check(surface.isValid && active())
-                            renderer.draw(scene(), row)
-                            check(clock.valid && active() && surface.isValid && EGL14.eglSwapBuffers(display, window))
-                            submitted(time)
-                            if (onSizeChange != null && (submittedSizes.isEmpty() || row.indices.any {
-                                    row[it].stamp.width != submittedSizes[it].first ||
-                                        row[it].stamp.height != submittedSizes[it].second
-                                })) {
-                                submittedSizes = row.map { it.stamp.width to it.stamp.height }
-                                onSizeChange(time, submittedSizes)
+                            var submittedIds = emptyList<Int>()
+                            var submittedSizes = emptyList<Pair<Int, Int>>()
+                            AvcSequenceDecoder.play(checked, maxWidth, maxHeight, budget, active, clock, decoderName, late, owners) { time, row ->
+                                check(surface.isValid && active())
+                                val view = projection?.invoke()
+                                val visible = view?.first ?: ids
+                                val model = view?.second ?: scene()
+                                // Already queued rows may still contain retired cameras.
+                                // Map by authorized channel identity, never compacted row index.
+                                val drawn = if (visible.size == row.size) row else visible.map { id ->
+                                    row.single { it.stamp.camera == id }
+                                }
+                                check(drawn.size == visible.size && visible.indices.all {
+                                    drawn[it].stamp.camera == visible[it]
+                                })
+                                renderer.draw(model, drawn)
+                                check(clock.valid && active() && surface.isValid && EGL14.eglSwapBuffers(display, window))
+                                swapped?.invoke(model, time, System.nanoTime())
+                                submitted(time)
+                                if ((onSizeChange != null || onProjectedSize != null) &&
+                                    (visible != submittedIds || drawn.indices.any {
+                                        drawn[it].stamp.width != submittedSizes[it].first ||
+                                            drawn[it].stamp.height != submittedSizes[it].second
+                                    })) {
+                                    submittedIds = visible
+                                    submittedSizes = drawn.map { it.stamp.width to it.stamp.height }
+                                    onSizeChange?.invoke(time, submittedSizes)
+                                    onProjectedSize?.invoke(time, visible, submittedSizes)
+                                }
                             }
                         }
                     } finally { program.delete() }
@@ -92,7 +115,14 @@ internal object AvcSceneSink {
         } finally { GlUtil.terminate(display) }
     }
 
-    private class Renderer(program: GlProgram, cameras: Int) {
+    private class Renderer(program: GlProgram, cameras: Int) : AutoCloseable {
+        private var payload = 0L
+        private fun record(bytes: Long) = app.grandvisor.MediaMemoryAccounting.process.record(
+            this, app.grandvisor.MediaMemoryAccounting.Kind.AVC_TEXTURE_PAYLOAD, bytes)
+        override fun close() {
+            try { glDeleteTextures(textures.size, textures, 0) }
+            finally { record(0L) }
+        }
         private val textures = IntArray(3 * cameras)
         private val position = program.getAttributeArrayLocationAndEnable("position")
         private var model: VideoScene? = null
@@ -144,7 +174,10 @@ internal object AvcSceneSink {
                         GlUtil.bindTexture(GL_TEXTURE_2D, textures[plane], GL_LINEAR)
                         glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, w, h, 0,
                             GL_LUMINANCE, GL_UNSIGNED_BYTE, pixels)
+                        val prior = sizes[plane]
+                        payload += w.toLong() * h - (prior ushr 32) * prior.toInt()
                         sizes[plane] = size
+                        record(payload)
                     } else {
                         glBindTexture(GL_TEXTURE_2D, textures[plane])
                         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h,

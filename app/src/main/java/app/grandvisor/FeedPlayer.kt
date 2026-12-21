@@ -890,6 +890,9 @@ class FeedPlayer(
             player.prepare()
         }
     }
+    internal val parkedAvcStandby get() = avcOwner != null && parkedForArchive &&
+        playerOrNull?.isReleased == false && avcVideoRetired(requireNotNull(avcOwner), false)
+
     internal fun avcVideoRetired(owner: Any, programme: Boolean): Boolean =
         avcOwner === owner && !memoryOwnerRetired && !remotePlaybackSuspended &&
             !showingVideo && activeVideoDecoderCount == 0 &&
@@ -2062,7 +2065,9 @@ class FeedPlayer(
         viewW = w
         viewH = h
         fit.setSize(w, h)
-        val enabled = on && !videoSuppressedByProtectedComposition && !remotePlaybackSuspended
+        // A layout refresh may clear the ordinary composition suppression.
+        // Only the exact AVC handoff owner may give this track back.
+        val enabled = on && avcOwner == null && !videoSuppressedByProtectedComposition && !remotePlaybackSuspended
         if (enabled == videoOn) return
         videoOn = enabled
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -3225,6 +3230,7 @@ class FeedPlayer(
             check(playerReleaseConfirmed){"Previous player release was not confirmed"}
             return
         }
+        avcOwner = null
         if (isDescriptorOnly) {
             initializePlayer = null
             deferredClearOrdinarySource = false

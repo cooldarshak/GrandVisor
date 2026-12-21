@@ -1,35 +1,5 @@
-use jni::{
-    objects::{JByteArray, JClass},
-    sys::{jbyteArray, jlong},
-    JNIEnv,
-};
+use jni::{objects::JClass, sys::jlong, JNIEnv};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-
-#[no_mangle]
-pub extern "system" fn Java_app_grandvisor_tiled_NativeAvcSequence_pack(
-    env: JNIEnv,
-    _class: JClass,
-    data: JByteArray,
-    base: jlong,
-    race: jlong,
-    budget: jlong,
-) -> jbyteArray {
-    catch_unwind(AssertUnwindSafe(|| {
-        if env.get_array_length(&data).ok()? > 8 * 1024 * 1024
-            || base < 0
-            || race < 0
-            || budget <= 0
-        {
-            return None;
-        }
-        let input = env.convert_byte_array(data).ok()?;
-        let output = crate::avc_wire::pack(&input, base as u64, race as u64, budget as u64)?;
-        Some(env.byte_array_from_slice(&output).ok()?.into_raw())
-    }))
-    .ok()
-    .flatten()
-    .unwrap_or(std::ptr::null_mut())
-}
 
 #[no_mangle]
 pub extern "system" fn Java_app_grandvisor_tiled_NativeAvcSequence_copyPlane(
@@ -77,4 +47,44 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeAvcSequence_copyPlane(
     .ok()
     .flatten()
     .is_some() as u8
+}
+
+/// The decoder worker exclusively owns this writable staging area. The
+/// packed Vec owns all output before the input storage is reused.
+#[no_mangle]
+pub extern "system" fn Java_app_grandvisor_tiled_NativeAvcSequence_packDirect(
+    env: JNIEnv,
+    _class: JClass,
+    data: jni::objects::JByteBuffer,
+    length: i32,
+    base: jlong,
+    race: jlong,
+    budget: jlong,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let size = usize::try_from(length).ok()?;
+        let capacity = env.get_direct_buffer_capacity(&data).ok()?;
+        if size == 0 || size > capacity.min(8 * 1024 * 1024) || base < 0 || race < 0 || budget <= 0
+        {
+            return None;
+        }
+        let ptr = env.get_direct_buffer_address(&data).ok()?;
+        if ptr.is_null() {
+            return None;
+        }
+        // SAFETY: the package-private caller fills exactly size bytes, keeps the
+        // direct buffer alive and passes no concurrent aliases during this call.
+        let input = unsafe { std::slice::from_raw_parts(ptr, size) };
+        let output = crate::avc_wire::pack(input, base as u64, race as u64, budget as u64)?;
+        let written = i32::try_from(output.len()).ok()?;
+        if output.len() > capacity {
+            return None;
+        }
+        // SAFETY: input is no longer borrowed. Output owns a distinct allocation.
+        unsafe { std::ptr::copy_nonoverlapping(output.as_ptr(), ptr, output.len()) };
+        Some(written)
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(0)
 }

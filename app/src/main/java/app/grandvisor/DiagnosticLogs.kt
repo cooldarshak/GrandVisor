@@ -644,7 +644,7 @@ internal object DiagnosticRedaction {
         Regex("""(?i)https?://[^\s"'<>]+""") to "[URL]",
         Regex("(?i)\\b(bearer)\\s+[^\\s,;]+") to "$1 [redacted]",
         Regex("(?i)\\b(cookie|set-cookie|authorization)\\s*[:=][^\\r\\n]*") to "$1=[redacted]",
-        Regex("(?i)([\"']?(?:ascendontoken|entitlementtoken|access[_-]?token|refresh[_-]?token|password|session[_-]?token)[\"']?\\s*[:=]\\s*[\"']?)[^\\s,;\"'}]+") to "$1[redacted]",
+        Regex("(?i)([\"']?(?:ascendontoken|subscription[_-]?token|entitlementtoken|access[_-]?token|refresh[_-]?token|password|session[_-]?token)[\"']?\\s*[:=]\\s*[\"']?)[^\\s,;\"'}]+") to "$1[redacted]",
         Regex("\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\b") to "[token]",
     )
 

@@ -136,6 +136,20 @@ internal object PlanA401 {
             .put("programmeAudioContinuity",follow)
     }
 
+    private fun verifiedAvcMs(avc: JSONObject, labels: Set<String>): Double? {
+        val first = avc.optDouble("firstMs",Double.NaN)
+        val confirmed = avc.optDouble("confirmedMs",Double.NaN)
+        val ids = avc.optJSONArray("sources") ?: return null
+        if (avc.optString("scope") != "AVC_MATCHED_EGL_SWAPS" ||
+            !first.isFinite() || !confirmed.isFinite() || first < 0 || confirmed <= first ||
+            !avc.optDouble("textureMs",Double.NaN).let { it.isFinite() && it >= confirmed } ||
+            avc.optLong("generation",-1) <= 0 || avc.optLong("latestProgrammeUs",-1) < 0 ||
+            ids.length() != labels.size || labels.size < 2 ||
+            (0 until ids.length()).map { ids.optString(it) }.toSet() != labels)
+            return null
+        return first
+    }
+
     fun rapidEvidence(event:JSONObject, trace:JSONObject?, nextTap:Boolean) {
         val id=event.optLong("traceId",-1)
         val exact=trace?.takeIf { id>0 && it.optLong("id",-1)==id }
@@ -149,8 +163,16 @@ internal object PlanA401 {
             .put("uiWindow",exact?.optJSONObject("uiWindow"))
             .put("prerequisiteReadPath",A401EditEvidence.prerequisitePath(timing))
         val outcome=exact?.optString("outcome")
-        val ms=exact?.optDouble("firstMovingRequestedAtlasEglMs") ?: Double.NaN
-        val proven=exact?.optBoolean("hasMovingRequestedEglEdge")==true && ms.isFinite() && ms>=0
+        val avc = exact?.optJSONObject("avcMotion")
+        val requested = exact?.optJSONArray("requestedSources")
+        val avcMs = if (avc != null && requested != null && requested.length() == event.optInt("feeds",-1)) {
+            val labels = (0 until requested.length()).map { requested.optString(it) }.toSet()
+            if (labels.size == requested.length() && labels.none { it.isBlank() }) verifiedAvcMs(avc, labels) else null
+        } else null
+        val ms=avcMs ?: exact?.optDouble("firstMovingRequestedAtlasEglMs") ?: Double.NaN
+        val proven=if (avc != null) avcMs != null else
+            exact?.optBoolean("hasMovingRequestedEglEdge")==true && ms.isFinite() && ms>=0
+        if (avcMs != null) event.put("avcMotion", avc)
         event.put("motionEvidence",when {
             exact==null -> "UNVERIFIED"
             proven -> "MATCHED_MOTION"
@@ -237,6 +259,14 @@ internal object PlanA401 {
                 if(at.isFinite() && at>=0)row.put("handlerToInstalledDeclineMs",(start-handler)/1e6+at)
             }
         }
+        val prepared = !retained && step.operation == "ADD" &&
+            timing?.optBoolean("pickerAllReadyBeforeApply") == true &&
+            timing.optBoolean("pickerPromoted") && timing.optBoolean("pickerFragmentBeforeApply")
+        fun withinLimit(elapsed: Double) = when {
+            step.operation == "REMOVE" || retained -> elapsed <= 100
+            prepared -> elapsed <= 500
+            else -> elapsed < goal
+        }
         val path=sourcePath(timing,reused)
         val warm=trace.optJSONObject("warmedMetadataConsumption")
         val consumed=warm?.optString("scope")=="EXACT_PROMOTED_PICKER_RECEIPT" && warm.optInt("fragments")>0
@@ -262,6 +292,7 @@ internal object PlanA401 {
             })
             if (retained) row.put("internalLimitMs",100)
         }
+        if (prepared) row.put("internalLimitMs",500).put("preparedAtActivation","ALL_READY")
         val commit=input.optLong("feedbackFrameCommitNs")
         row.put("traceId",trace.getLong("id")).put("handlerNs",handler)
             .put("handlerToFeedbackSubmissionMs",if(commit>=handler)(commit-handler)/1e6 else JSONObject.NULL)
@@ -302,6 +333,19 @@ internal object PlanA401 {
         val layout=trace.optDouble("firstMatchingLayoutMs",Double.NaN)
         if(layout.isFinite() && layout>=0) row.put("handlerToMatchingLayoutMs",(start-handler)/1e6+layout)
         row.put("frameEvidenceScope",trace.optString("frameEvidenceScope","UNVERIFIED"))
+        val avc = trace.optJSONObject("avcMotion")
+        if (avc != null) {
+            val first = verifiedAvcMs(avc, labels) ?: return unknown("INVALID_AVC_MOTION")
+            val elapsed = (start-handler)/1e6+first
+            row.put("avcMotion",avc).put("frameEvidenceScope",avc.getString("scope"))
+                .put("handlerToAvcTextureUpdateMs",(start-handler)/1e6+avc.getDouble("textureMs"))
+                .put("handlerToMovingLayoutSubmissionMs",elapsed)
+            if (!ready) return unknown("ACTION_FAILED")
+            val within = withinLimit(elapsed)
+            return row.put("allRequestedFramesVerified",true)
+                .put("within500ms",if(step.operation=="REMOVE") JSONObject.NULL else elapsed<=500)
+                .put("verdict",if(within) "WITHIN_INTERNAL_LIMIT" else "SLOW")
+        }
         val moving=trace.optDouble("firstMovingRequestedAtlasEglMs",Double.NaN)
         if (!trace.optBoolean("hasMovingRequestedEglEdge") || !moving.isFinite() || moving<0 ||
             trace.optString("eglMotionEvidence")!="MATCHED_ATLAS_MOTION")
@@ -309,7 +353,7 @@ internal object PlanA401 {
         val elapsed=(start-handler)/1e6+moving
         // Keep matched diagnostics even if a guard interrupted the action. Never score it.
         if (!ready) return unknown("ACTION_FAILED").put("handlerToMovingLayoutSubmissionMs",elapsed)
-        val within=if(step.operation=="REMOVE" || retained) elapsed<=100 else elapsed<goal
+        val within=withinLimit(elapsed)
         return row.put("handlerToMovingLayoutSubmissionMs",elapsed)
             .put("within500ms",if(step.operation=="REMOVE") JSONObject.NULL else elapsed<=500)
             .put("verdict",if(within) "WITHIN_INTERNAL_LIMIT" else "SLOW")

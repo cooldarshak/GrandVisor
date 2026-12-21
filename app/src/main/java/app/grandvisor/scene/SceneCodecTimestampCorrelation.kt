@@ -154,12 +154,12 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
     // TextureView has swap submissions only. Keep this edge out of the
     // physical presentation history and invalidate it with its exact atlas.
     private var lastTextureSwapNs=0L
-    private var lastTextureGeneration=-1L
+    private var lastTextureRevision=-1L
 
     @Synchronized fun latestTextureSubmission():Long? {
         val atlas=atlasFence.installedDescriptor() ?: return null
         val owner=surfaceOwner ?: return null
-        return lastTextureSwapNs.takeIf { active && it>0 && atlas.generation==lastTextureGeneration &&
+        return lastTextureSwapNs.takeIf { active && it>0 && atlas.sourceRevision==lastTextureRevision &&
             atlasFence.attachedTo(owner,atlas) }
     }
 
@@ -168,10 +168,11 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         if (owner==null || swapNs<latchNs || swapNs<=lastTextureSwapNs ||
             !matchesFrameFormat(owner,latchNs,format)) return
         val atlas=atlasFence.installedDescriptor() ?: return
-        if (atlas.generation!=scene.atlasGeneration || atlas.codecFormatId!=format ||
+        if (atlas.generation!=scene.atlasGeneration || atlas.sourceRevision!=scene.sourceRevision ||
+            atlas.codecFormatId!=format ||
             !atlasFence.attachedTo(owner,atlas)) return
         lastTextureSwapNs=swapNs
-        lastTextureGeneration=atlas.generation
+        lastTextureRevision=atlas.sourceRevision
     }
     @Synchronized fun matchesFrameFormat(owner: Any?, latchNs: Long, expectedFormatId: String): Boolean {
         if (owner == null || owner !== surfaceOwner || !active || latchNs <= 0L || latchNs < epochStartedNs) return false
@@ -425,7 +426,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         matchedLatchNs.fill(0);matchedPtsUs.fill(0);matchedCallbacksNs.fill(0);matchSequence=0L
         presented=null
         lastTextureSwapNs=0L
-        lastTextureGeneration=-1L
+        lastTextureRevision=-1L
         pipelineRevision++
         pipelineHealth.reset()
         pts.fill(Long.MIN_VALUE)

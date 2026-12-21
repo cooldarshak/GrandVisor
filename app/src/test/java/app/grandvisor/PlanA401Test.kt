@@ -288,6 +288,24 @@ class PlanA401Test {
         assertEquals("UNVERIFIED",row.getString("verdict"))
     }
 
+    @Test fun fullyPreparedPickerAdditionHasAnInclusiveHalfSecondDeadline() {
+        val labels = listOf("programme", "driver")
+        val timing = JSONObject().put("pickerPromoted", true).put("pickerFragmentBeforeApply", true)
+            .put("pickerAllReadyBeforeApply", true)
+            .put("atIntent", JSONObject().put("incomingCount", 1).put("incomingAlreadyInstalled", 0))
+        fun result(elapsed: Double) = PlanA401.measure(PlanA401.Step("ADD", listOf(0, 1)), 6,
+            trace(elapsed - 10).put("requestedSources", JSONArray(labels)).put("switchTiming", timing),
+            labels.toSet(), true)
+        assertEquals(500, result(500.0).getInt("internalLimitMs"))
+        assertEquals("WITHIN_INTERNAL_LIMIT", result(500.0).getString("verdict"))
+        assertEquals("SLOW", result(500.1).getString("verdict"))
+        timing.put("pickerAllReadyBeforeApply", false)
+        assertEquals("WITHIN_INTERNAL_LIMIT", result(500.1).getString("verdict"))
+        timing.put("pickerAllReadyBeforeApply", true).getJSONObject("atIntent").put("incomingAlreadyInstalled", 1)
+        assertEquals(100, result(100.1).getInt("internalLimitMs"))
+        assertEquals("SLOW", result(100.1).getString("verdict"))
+    }
+
     @Test fun coldLimitsAreStrictAndReaddDoesNotAssumePreparedMedia() {
         for ((count,limit) in listOf(2 to 1500,4 to 2000,8 to 2500)) {
             val slots = (0 until count).toList()
@@ -392,4 +410,21 @@ class PlanA401Test {
         assertFalse(missed(true).contains("picker."))
     }
 
+
+    @Test fun matchedAvcSwapsUseTheSameDeadlineAndNeverClaimPhysicalPresentation() {
+        val labels = listOf("programme", "driver")
+        fun result(ms: Double, confirmed: Double = ms + 40, texture: Double = confirmed + 2): JSONObject {
+            val observation = JSONObject().put("scope","AVC_MATCHED_EGL_SWAPS")
+                .put("generation",5).put("sources",JSONArray(labels)).put("latestProgrammeUs",50000)
+                .put("firstMs",ms).put("confirmedMs",confirmed).put("textureMs",texture)
+            val sample = trace(0.0).put("avcMotion",observation).put("requestedSources",JSONArray(labels))
+                .put("hasMovingRequestedEglEdge",false).put("eglMotionEvidence","NO_CORRELATED_EGL_TIMESTAMPS")
+            return PlanA401.measure(PlanA401.Step("ADD",listOf(0,1)),6,sample,labels.toSet(),true)
+        }
+        assertEquals("WITHIN_INTERNAL_LIMIT",result(1489.0).getString("verdict"))
+        assertEquals("SLOW",result(1490.0).getString("verdict"))
+        assertEquals("UNVERIFIED",result(500.0,500.0).getString("verdict"))
+        assertEquals("UNVERIFIED",result(500.0,520.0,519.0).getString("verdict"))
+        assertEquals("UNVERIFIED",result(500.0).getString("physicalPresentation"))
+    }
 }

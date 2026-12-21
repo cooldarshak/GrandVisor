@@ -73,7 +73,7 @@ jobs:
             --tests '*ArchiveSeekPairTest' --tests '*BoundedArchiveFragmentCacheTest' --tests '*ArchiveBufferPolicyTest' \
             --tests '*SceneFenceDrainPolicyTest' --tests '*FeedPickerLayoutPolicyTest' --tests '*PlanA31PickerInputTest' \
             --tests '*ArchiveMetadataFlightsTest' --tests '*ArchiveSourceRetentionTest' --tests '*CodecOutputOwnershipTest' \
-            --tests '*ArchiveMeasuredLoadControlMedia3Test' --tests '*A401*Test' --tests '*DynamicPolicyTest' --tests '*AvcFrameQueueTest' --tests '*AvcSampleWindowTest' --tests '*AvcProgrammeClockTest' --tests '*AvcClockLifecycleTest' --tests '*AvcArchiveWindowTest' --tests '*AvcPlaybackAdmissionTest' --tests '*AvcNextSegmentTest' --tests '*AvcHandoffEvidenceTest' --tests '*AvcRenditionsTest' --tests '*AvcPresentationPipeTest' --tests '*PrerequisiteWorkersTest' --tests '*A4ResourceRunTest' --tests '*PlanA31PublicationTest' --tests '*PlanA31RetirementTest' --tests '*SelectionTransitionCoordinatorTest' --tests '*BrowseLayoutPolicyTest' --tests '*RemoteFocusTest' --tests '*BrowseNavigationTest' \
+            --tests '*ArchiveMeasuredLoadControlMedia3Test' --tests '*A401*Test' --tests '*DynamicPolicyTest' --tests '*AvcCodecOwnersTest' --tests '*AvcFrameQueueTest' --tests '*AvcSampleWindowTest' --tests '*AvcProgrammeClockTest' --tests '*AvcClockLifecycleTest' --tests '*AvcArchiveWindowTest' --tests '*AvcPlaybackAdmissionTest' --tests '*AvcNextSegmentTest' --tests '*AvcHandoffEvidenceTest' --tests '*AvcRenditionsTest' --tests '*AvcPresentationPipeTest' --tests '*PrerequisiteWorkersTest' --tests '*A4ResourceRunTest' --tests '*PlanA31PublicationTest' --tests '*PlanA31RetirementTest' --tests '*SelectionTransitionCoordinatorTest' --tests '*BrowseLayoutPolicyTest' --tests '*RemoteFocusTest' --tests '*BrowseNavigationTest' \
             --tests '*TowerAccessibilitySummaryTest' --tests '*TowerSampleVisualTest' \
             --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' --tests '*ArchiveFetchOrderTest' \
             --tests '*ArchivePreparedHandoffTest' --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
@@ -100,6 +100,11 @@ jobs:
               "sevenSelectedOnboardsUsesOneReceiptAndKeepsEachMediaIdentitySeparate",
               "pickerEditsCoalesceAndPromotionWakesTheWaitingLane",
               "postedFramesFromReplacedListenersCannotReachTheNewTimeline",
+              "overlapCountsBothAndLateReleaseCannotClearReplacement",
+              "trimRetiresOnlyFreeStorageWhileTheRendererOwnsAnotherRow",
+              "matchedAvcSwapsUseTheSameDeadlineAndNeverClaimPhysicalPresentation",
+              "expirationDoesNotSlideAndNoStoreCannotResurrectAPlaylist",
+              "swappedAvcRowsMustIncludeTheExpectedTilesAndAdvance",
               "avcHeadersRejectIncompatibleInputsWithoutExposingMediaOrApprovingSamples",
               "namedVariantsInheritParentChannelAndLicence",
               "ordinaryAvcCanUseSameChannelHevcButCannotReuseItAfterWithdrawal",

@@ -13,6 +13,7 @@ final class PilotComparison {
             JSONObject left=rows.getJSONObject(i), right=rows.getJSONObject(i+1);
             JSONObject a="A_MEDIA3".equals(left.optString("arm"))?left:right;
             JSONObject b=a==left?right:left;
+            int thermal=a.optInt("thermalStart",-1);
             boolean qualified="A_MEDIA3".equals(a.optString("arm")) &&
                 "B_RUST_NDK".equals(b.optString("arm")) &&
                 "OBSERVED".equals(a.optString("result")) && "OBSERVED".equals(b.optString("result")) &&
@@ -20,10 +21,8 @@ final class PilotComparison {
                 a.optString("fixtureSha256").equals(b.optString("fixtureSha256")) &&
                 !a.optString("codecActual").isEmpty() &&
                 a.optString("codecActual").equals(b.optString("codecActual")) &&
-                a.optInt("thermalStart",-1)>=0 &&
-                a.optInt("thermalStart") == a.optInt("thermalEnd") &&
-                a.optInt("thermalStart") == b.optInt("thermalStart") &&
-                b.optInt("thermalStart") == b.optInt("thermalEnd") &&
+                thermal>=0 && thermal==a.optInt("thermalEnd",-1) &&
+                thermal==b.optInt("thermalStart",-1) && thermal==b.optInt("thermalEnd",-1) &&
                 a.optLong("elapsedMs")>0 && b.optLong("elapsedMs")>0 &&
                 a.optLong("firstTextureUpdateMs",-1)>=0 && b.optLong("firstTextureUpdateMs",-1)>=0 &&
                 a.optLong("processCpuMs",-1)>=0 && b.optLong("processCpuMs",-1)>=0;

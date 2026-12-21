@@ -31,7 +31,13 @@ pub(crate) fn begin()->Option<i64>{
 pub(crate) fn finish(token:i64)->Option<[i64;WORDS]>{
     let token=u64::try_from(token).ok()?;
     if token==0||ACTIVE.compare_exchange(token,0,Ordering::AcqRel,Ordering::Acquire).is_err(){return None;}
+    finished_rows(token)
+}
+fn finished_rows(token:u64)->Option<[i64;WORDS]>{
     let table=rows().try_lock().ok()?;
+    // A new probe may have started between deactivation and this lock.
+    // Its counters must never be published under the previous token.
+    if NEXT.load(Ordering::Relaxed)!=token{return None;}
     let mut out=[0;WORDS];out[0]=i64::try_from(token).ok()?;
     out[1]=i64::try_from(DROPPED.load(Ordering::Acquire)).ok()?;
     for (i,row) in table.iter().enumerate(){for (j,value) in row.iter().enumerate(){out[2+i*ROW_WORDS+j]=i64::try_from(*value).ok()?;}}
@@ -111,6 +117,7 @@ mod tests{
         assert_eq!(&out[at..at+7],&[1,1,0,28,0,0,1]);
         assert_eq!(out[at+9],0);
         let next=begin().unwrap();drop(late);
+        assert!(finished_rows(token as u64).is_none());
         let mutex=std::sync::Arc::new(Mutex::new(0));let guard=mutex.lock().unwrap();
         let worker_mutex=mutex.clone();
         TEST_CONTENDED.store(false,Ordering::Release);

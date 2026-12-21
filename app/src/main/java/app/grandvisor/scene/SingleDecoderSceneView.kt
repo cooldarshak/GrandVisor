@@ -1171,7 +1171,9 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
             if (independent) codecCorrelation?.onSampledSwapSubmitted(input, swapCompleted, sampledAt)
             else codecCorrelation?.onSwapSubmitted(input, swapCompleted)
         }
-        if (submittedVideo && lastSubmittedScene != model) {
+        // An adaptive splice can draw the staged layout before Compose binds it.
+        // Only acknowledge the requested layout when that exact scene was drawn.
+        if (submittedVideo && sampledScene == model && lastSubmittedScene != model) {
             lastSubmittedScene = model
             post {
                 if (!released && outputReadiness.matches(surfaceEpoch) && atlasCurrent(model) && scene == model)

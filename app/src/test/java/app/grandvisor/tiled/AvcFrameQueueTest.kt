@@ -94,4 +94,24 @@ class AvcFrameQueueTest {
         }
         assertTrue(q.empty)
     }
+
+    @Test fun trimRetiresOnlyFreeStorageWhileTheRendererOwnsAnotherRow() {
+        val accounting = app.grandvisor.MediaMemoryAccounting()
+        val kind = app.grandvisor.MediaMemoryAccounting.Kind.AVC_DIRECT
+        val queue = AvcFrameQueue(48, accounting)
+        val stamps = listOf(frame(0,1),frame(0,2),frame(1,1),frame(1,2))
+        queue.register(stamps)
+        stamps.forEach { queue.receive(it) {} }
+        val rows = mutableListOf<List<AvcFrameQueue.Frame>>()
+        queue.drain({true}, transfer=true) { _, row -> rows.add(row) }
+        queue.recycle(rows.first())
+        assertEquals(48L, accounting.snapshot().getValue(kind).owned)
+        assertEquals(24L, accounting.snapshot().getValue(kind).pinned)
+        AvcFrameQueue.requestTrim()
+        queue.trimIfRequested()
+        assertEquals(24L, accounting.snapshot().getValue(kind).owned)
+        queue.recycle(rows.last())
+        queue.close()
+        assertTrue(accounting.snapshot().isEmpty())
+    }
 }

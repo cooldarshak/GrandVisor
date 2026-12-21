@@ -62,11 +62,14 @@ class AvcTemporalDecoderAndroidTest {
         val groups = (0..1).asSequence().map { i ->
             i * 500_000L to assets.open("avc-sequence-$i.bin").use { it.readBytes() }
         }
-        AvcSequenceDecoder.decode(groups, 320, 180, 16L * 1024 * 1024, { true }) { stamp, image ->
+        val owners = AvcCodecOwners()
+        AvcSequenceDecoder.decode(groups, 320, 180, 16L * 1024 * 1024, { true }, owners = owners) { stamp, image ->
+            assertEquals(1L, requireNotNull(owners.activeGeneration()))
             assertEquals(stamp.toString(), requireNotNull(expected.remove(stamp)),
                 pixelHash(image, stamp.width, stamp.height))
         }
         assertTrue(expected.isEmpty())
+        assertEquals(0, owners.count)
     }
 
     @Test fun actualExtractorPtsDriveSynchronizedMixedResolutionFrames() {

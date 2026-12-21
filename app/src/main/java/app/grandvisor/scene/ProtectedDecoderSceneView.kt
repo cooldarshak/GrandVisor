@@ -169,7 +169,7 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
             !surfaceLifetime.matches(epoch) || !surface.isValid ||
             !outputReadiness.canAttachInput()) return
         val owner = player ?: return
-        if (owner.isReleased) return
+        if (owner.isReleased || codecCorrelation?.terminal == true) return
         if (attachedCodecPlayer === owner && attachedCodecSurface === surface) return
         val generation = scene?.atlasGeneration ?: return
         if (generation != 0L && codecCorrelation?.atlasFence?.current(generation) != true) return
@@ -882,7 +882,9 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
             lastPresentedAtNs = swapEndedNs
             intervalPresented++
         }
-        if (submittedVideo && lastSubmittedScene != model) {
+        // An adaptive splice can draw the staged layout before Compose binds it.
+        // Only acknowledge the requested layout when that exact scene was drawn.
+        if (submittedVideo && sampledScene == model && lastSubmittedScene != model) {
             lastSubmittedScene = model
             post {
                 if (!released && outputReadiness.matches(surfaceEpoch) && atlasCurrent(model) && scene == model)

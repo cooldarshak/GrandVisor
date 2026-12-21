@@ -31,7 +31,7 @@ internal class AvcPresentationPipe<T : Any>(private val active: () -> Boolean) {
         require(maximumRows > 0)
         while (outstanding > 0) {
             check(running())
-            val row = returned.poll() ?: if (outstanding >= maximumRows || needsSpace())
+            val row = returned.poll() ?: if (needsSpace() || outstanding >= maximumRows)
                 returned.poll(50, TimeUnit.MILLISECONDS) ?: continue
             else return
             recycle(row)

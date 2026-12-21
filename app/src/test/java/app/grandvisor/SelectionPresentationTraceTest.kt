@@ -9,6 +9,42 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SelectionPresentationTraceTest {
+    @Test fun rapidAvcEditNeedsTheRequestedCamerasAndAdvancingSwapsBeforeTheTextureUpdate() {
+        val labels = setOf("main", "left", "right")
+        val trace = SelectionPresentationTrace(7, 42, 100_000_000L, labels, null)
+        val proof = AvcSwapPair.PairProof(110_000_000L, 130_000_000L, 0, 20_000)
+        trace.avcMotion(labels - "left", 2, proof, 140_000_000)
+        trace.avcMotion(labels, 0, proof, 140_000_000)
+        trace.avcMotion(labels, 2, proof.copy(firstNs = 99_999_999), 140_000_000)
+        trace.avcMotion(labels, 2, proof.copy(firstUs = proof.confirmedUs), 140_000_000)
+        trace.avcMotion(labels, 2, proof, proof.confirmedNs - 1)
+        assertFalse(trace.observedMovement())
+
+        trace.avcMotion(labels, 2, proof, 140_000_000)
+        trace.avcMotion(labels, 3, proof, 150_000_000)
+        assertEquals("MOVING_REQUESTED_AVC", trace.motionOutcome())
+        val report = trace.report(requireNotNull(trace.motionOutcome()))
+        assertTrue(report.isNull("firstMovingRequestedAtlasEglMs"))
+        assertTrue(report.isNull("firstMovingCodecEpoch"))
+        assertEquals("UNKNOWN", report.getString("physicalPictureVerdict"))
+        val motion = report.getJSONObject("avcMotion")
+        assertEquals(2L, motion.getLong("generation"))
+        assertEquals(30.0, motion.getDouble("confirmedMs"), 0.0)
+        assertEquals(40.0, motion.getDouble("textureMs"), 0.0)
+
+        fun rapid(id: Long) = org.json.JSONObject().put("traceId", id).put("feeds", labels.size).also {
+            PlanA401.rapidEvidence(it, report, true)
+        }
+        assertTrue(rapid(6).isNull("motionMs"))
+        val event = rapid(7)
+        assertEquals("MATCHED_MOTION", event.getString("motionEvidence"))
+        assertEquals(10.0, event.getDouble("motionMs"), 0.0)
+        motion.put("textureMs", 29.0)
+        assertTrue(rapid(7).isNull("motionMs"))
+        motion.put("textureMs", 40.0).getJSONArray("sources").put(1, "retired")
+        assertTrue(rapid(7).isNull("motionMs"))
+    }
+
     @Test fun rollingCommandIsFirstOnlyAndDoesNotProveAudioOrPicture() {
         val trace = SelectionPresentationTrace(1,42,100,setOf("main","onboard"),null)
         trace.rollingPause("OLD",99)

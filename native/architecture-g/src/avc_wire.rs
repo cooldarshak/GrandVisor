@@ -64,7 +64,7 @@ fn extracted<'a>(mut data: &'a [u8], race: u64) -> Option<(u64, Vec<Camera<'a>>)
         let height = number(&mut data)?;
         let sps = parameter(nal(&mut data)?)?;
         let pps = parameter(nal(&mut data)?)?;
-        if crate::avc_interleave::main_dimensions(sps)? != (width, height) {
+        if crate::avc_interleave::sequence_dimensions(sps)? != (width, height) {
             return None;
         }
         let count = number(&mut data)?;
@@ -137,7 +137,7 @@ pub fn pack(mut data: &[u8], base_us: u64, race_us: u64, budget: u64) -> Option<
         let width = number(&mut data)?;
         let height = number(&mut data)?;
         let sps = nal(&mut data)?;
-        if crate::avc_interleave::main_dimensions(sps)? != (width, height) {
+        if crate::avc_interleave::sequence_dimensions(sps)? != (width, height) {
             return None;
         }
         let pps = nal(&mut data)?;
@@ -189,19 +189,21 @@ fn serialize(base_us: u64, period: u64, cameras: &[Camera<'_>], budget: u64) -> 
             }
         }
     }
-    let batch = Writer::default().write(1, cameras, period, budget)?;
-    let mut out = Vec::with_capacity(12 + batch.packets.len() * 32 + batch.data.len());
-    out.extend_from_slice(&batch.minimum_yuv_bytes.to_be_bytes());
-    out.extend_from_slice(&(batch.packets.len() as u32).to_be_bytes());
+    const PREFIX: usize = 12;
+    const HEADER: usize = 32;
+    let batch = Writer::default().write_with_headers(1, cameras, period, budget, [PREFIX, HEADER])?;
+    let mut out = batch.data;
+    out[..8].copy_from_slice(&batch.minimum_yuv_bytes.to_be_bytes());
+    out[8..PREFIX].copy_from_slice(&(batch.packets.len() as u32).to_be_bytes());
     for p in batch.packets {
         let s = p.stamp;
-        out.extend_from_slice(&(s.decoder_us + base_us).to_be_bytes());
-        out.extend_from_slice(&s.race_us.to_be_bytes());
-        out.extend_from_slice(&s.camera.to_be_bytes());
-        out.extend_from_slice(&s.width.to_be_bytes());
-        out.extend_from_slice(&s.height.to_be_bytes());
-        out.extend_from_slice(&(p.bytes.len() as u32).to_be_bytes());
-        out.extend_from_slice(&batch.data[p.bytes]);
+        let header = &mut out[p.bytes.start - HEADER..p.bytes.start];
+        header[..8].copy_from_slice(&(s.decoder_us + base_us).to_be_bytes());
+        header[8..16].copy_from_slice(&s.race_us.to_be_bytes());
+        header[16..20].copy_from_slice(&s.camera.to_be_bytes());
+        header[20..24].copy_from_slice(&s.width.to_be_bytes());
+        header[24..28].copy_from_slice(&s.height.to_be_bytes());
+        header[28..].copy_from_slice(&(p.bytes.len() as u32).to_be_bytes());
     }
     Some(out)
 }
@@ -209,6 +211,35 @@ fn serialize(base_us: u64, period: u64, cameras: &[Camera<'_>], budget: u64) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn packed_headers_preserve_payload_and_reordered_tokens() {
+        let cameras = [11, 22].map(|id| Camera {
+            id,
+            width: 32,
+            height: 16,
+            sps: &[0x67, 77, 64, 32, 0x80],
+            pps: &[0x68, 0xea],
+            pictures: [0, 2, 1]
+                .map(|i| Picture {
+                    pts_us: 100 + i * 20_000,
+                    nals: vec![if i == 0 { &[0x65, 0xb8] } else { &[0x41, 0xe0] }],
+                })
+                .into(),
+        });
+        let plain = Writer::default().write(1, &cameras, 20_000, 4608).unwrap();
+        let mut expected = 4608u64.to_be_bytes().to_vec();
+        expected.extend_from_slice(&6u32.to_be_bytes());
+        for (packet, token) in plain.packets.iter().zip([10u64, 12, 11, 13, 15, 14]) {
+            expected.extend_from_slice(&token.to_be_bytes());
+            expected.extend_from_slice(&packet.stamp.race_us.to_be_bytes());
+            for value in [packet.stamp.camera, 32, 16, packet.bytes.len() as u32] {
+                expected.extend_from_slice(&value.to_be_bytes());
+            }
+            expected.extend_from_slice(&plain.data[packet.bytes.clone()]);
+        }
+        assert_eq!(serialize(10, 20_000, &cameras, 4608).unwrap(), expected);
+    }
+
     #[test]
     fn rejects_truncated_and_unbounded_input() {
         let data = [20000u32, 1, 2, 1, 1280, 720, u32::MAX]

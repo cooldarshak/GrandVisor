@@ -661,9 +661,13 @@ class F1TvApi internal constructor(
         val result = play(contentId, "player_tm", defaultChannelId)
         val reported=text(result,"streamType")
         val license=text(result,"laURL").ifEmpty{text(result,"laUrl")}.ifEmpty{null}
-        if(PlaybackOffers.explicitOrdinarySharedResponse(result,reported,license,platform.endsWith("DASH")))
+        if(PlaybackOffers.explicitOrdinarySharedResponse(result,reported,license,platform.endsWith("DASH"))) {
+            val channel = text(result, "channelId")
+            if (channel.isNotBlank() && channel.toIntOrNull() != defaultChannelId)
+                throw IOException("F1 returned a different channel from the one requested")
             throw SharedPlayOrdinaryOffer(defaultChannelId,
                 resolvePlayOffer(result,result,contentId,defaultChannelId,"player_tm",true))
+        }
         val feeds = result.getJSONObject("tme").getJSONArray("feeds")
         if (feeds.length() == 0) throw SharedReplayFeedUnavailable()
         val streams = (0 until feeds.length()).associate { i ->
@@ -671,6 +675,7 @@ class F1TvApi internal constructor(
             val id = feed.getJSONObject("metadata").getInt("channel_id")
             id to resolvePlayOffer(feed, result, contentId, id, "player_tm", false)
         }
+        if (streams.size != feeds.length()) throw IOException("Duplicate channel in F1 camera offer")
         MultiPlay(
             feeds = streams.mapValues { it.value.url },
             licenseUrl = text(result, "laURL").ifEmpty { text(result, "laUrl") }.ifEmpty { null },

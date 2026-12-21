@@ -28,6 +28,7 @@ internal class AvcHlsSegments(
     private val sources = mutableListOf<MediaExtractor>()
     private class Prepared(val choices: List<Choice>, val bodies: List<CmafHttpReader.Response>)
     private val executor = if (ahead) java.util.concurrent.Executors.newSingleThreadExecutor() else null
+    private val downloads = java.util.concurrent.Executors.newFixedThreadPool(2)
     private val next = executor?.let { pool ->
         AvcNextSegment<Long, Prepared>(pool) { it.bodies.forEach(::wipe) }
     }
@@ -56,7 +57,7 @@ internal class AvcHlsSegments(
         wipe(body)
     }
 
-    private fun open(camera: Int, lane: AvcArchiveWindow.Lane, startUs: Long, durationUs: Long, prepared: CmafHttpReader.Response?): AvcArchiveSamples.Lane {
+    private fun open(camera: Int, lane: AvcArchiveWindow.Lane, startUs: Long, durationUs: Long, prepared: CmafHttpReader.Response): AvcArchiveSamples.Lane {
         val segment = lane.segment
         val map = requireNotNull(segment.initializationSegment)
         val key = MapKey(lane.playlist, camera, UriUtil.resolveToUri(lane.playlist.baseUri, map.url),
@@ -77,8 +78,7 @@ internal class AvcHlsSegments(
                 throw e
             }
         }
-        val body = prepared ?: read(UriUtil.resolveToUri(lane.playlist.baseUri, segment.url), segment,
-            F1HlsFeedCapture.MAX_MEDIA_BYTES).also { media.add(it) }
+        val body = prepared
         check(active())
         val report = CmafBoxInspector.inspect(body.bytes, init.report)
         val pts = firstPtsUs(report, init.report.tracks.single(), durationUs)
@@ -110,24 +110,55 @@ internal class AvcHlsSegments(
             val selected = select(start).toList()
             val forecast = AvcArchiveWindow.locate(selected.map { it.playlist }, start)
             require(forecast.status == AvcArchiveWindow.Status.ALIGNED && forecast.startUs == start)
-            val bodies = ArrayList<CmafHttpReader.Response>()
-            var remaining = allowance
-            try {
-                for (lane in forecast.lanes) {
-                    check(active() && !closed && remaining > 0)
-                    val segment = lane.segment
-                    val uri = UriUtil.resolveToUri(lane.playlist.baseUri, segment.url)
-                    require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null)
-                    val result = reader.read(uri, minOf(remaining, F1HlsFeedCapture.MAX_MEDIA_BYTES.toLong()).toInt(),
-                        segment.byteRangeOffset, segment.byteRangeLength, trackClearMemory = true)
-                    bodies.add(result)
-                    remaining -= result.bytes.size
+            Prepared(selected, fetch(forecast.lanes, allowance))
+        }
+    }
+
+    // Reserve the maximum possible response for each concurrent lane. A narrow
+    // budget falls back to serial reads and recovers unused space after each wave.
+    private fun fetch(lanes: List<AvcArchiveWindow.Lane>, allowance: Long): List<CmafHttpReader.Response> {
+        val completed = arrayOfNulls<CmafHttpReader.Response>(lanes.size)
+        var remaining = allowance
+        var index = 0
+        try {
+            while (index < lanes.size) {
+                check(active() && !closed && remaining > 0)
+                val plans = ArrayList<Pair<Int, Int>>()
+                var free = remaining
+                while (index < lanes.size && plans.size < 2 && free > 0) {
+                    val length = lanes[index].segment.byteRangeLength
+                    val maximum = F1HlsFeedCapture.MAX_MEDIA_BYTES.toLong()
+                    val cap = if (length > 0L) minOf(maximum, length) else maximum
+                    if (cap > free && plans.isNotEmpty()) break
+                    val reserved = minOf(cap, free)
+                    plans.add(index++ to reserved.toInt())
+                    free -= reserved
                 }
-                Prepared(selected, bodies)
-            } catch (e: Throwable) {
-                bodies.forEach(::wipe)
-                throw e
+                val submitted = ArrayList<java.util.concurrent.CompletableFuture<Void>>(plans.size)
+                try {
+                    for ((i, cap) in plans) {
+                        submitted.add(java.util.concurrent.CompletableFuture.runAsync({
+                            check(active() && !closed)
+                            val lane = lanes[i]
+                            val segment = lane.segment
+                            val uri = UriUtil.resolveToUri(lane.playlist.baseUri, segment.url)
+                            require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null)
+                            completed[i] = reader.read(uri, cap, segment.byteRangeOffset,
+                                segment.byteRangeLength, trackClearMemory = true)
+                        }, downloads))
+                    }
+                } finally {
+                    // Join even on interrupt or rejected submission. No writer
+                    // may outlive the group that wipes its response.
+                    java.util.concurrent.CompletableFuture.allOf(*submitted.toTypedArray()).join()
+                }
+                for ((i, _) in plans) remaining -= checkNotNull(completed[i]).bytes.size
             }
+            check(active() && !closed)
+            return completed.requireNoNulls().asList()
+        } catch (failure: Throwable) {
+            completed.forEach { it?.let(::wipe) }
+            throw failure
         }
     }
 
@@ -152,7 +183,12 @@ internal class AvcHlsSegments(
                 val selected = prepared?.choices ?: select(cursor)
                 val cameras = selected.map { it.camera }
                 require(cameras.size in 2..8 && cameras.distinct().size == cameras.size)
-                require(ids == null || cameras == ids)
+                val previous = ids
+                if (previous != null && cameras != previous) {
+                    require(cameras.first() == previous.first() && cameras.size < previous.size &&
+                        previous.filter { it in cameras } == cameras)
+                    for (id in previous) if (id !in cameras) maps.remove(id)?.let { retire(it.bytes) }
+                }
                 val programme = selected.first().playlist.startTimeUs
                 require(origin == null || programme == origin)
                 val window = AvcArchiveWindow.locate(selected.map { it.playlist }, cursor)
@@ -160,8 +196,12 @@ internal class AvcHlsSegments(
                     (ids == null || cursor == window.startUs))
                 ids = cameras
                 origin = programme
+                val bodies = prepared?.bodies ?: fetch(window.lanes, byteBudget - held).also { batch ->
+                    media.addAll(batch)
+                    held += batch.sumOf { it.bytes.size.toLong() }
+                }
                 val inputs = window.lanes.mapIndexed { i, lane ->
-                    open(cameras[i], lane, window.startUs, window.endUs - window.startUs, prepared?.bodies?.get(i)).also { input ->
+                    open(cameras[i], lane, window.startUs, window.endUs - window.startUs, bodies[i]).also { input ->
                         selected[i].size?.let { (w, h) ->
                             val format = input.source.getTrackFormat(input.track)
                             require(format.getInteger(MediaFormat.KEY_WIDTH) == w &&
@@ -205,6 +245,7 @@ internal class AvcHlsSegments(
         closed = true
         next?.close()
         executor?.shutdownNow()
+        downloads.shutdown()
         try { releaseSegment() } finally {
             maps.values.forEach { retire(it.bytes) }
             maps.clear()

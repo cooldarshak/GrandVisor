@@ -192,6 +192,47 @@ def selection_health(events, counts):
         counts["selectionUnpaired"] += len(active)
 
 
+def avc_swaps(proof, labels):
+    """A matched first submission, subsequent swap and texture update, never scanout."""
+    if not isinstance(proof, dict) or proof.get("scope") != "AVC_MATCHED_EGL_SWAPS":
+        return False
+    sources = proof.get("sources")
+    if not all(isinstance(ids, list) and 2 <= len(ids) <= 4 and
+               all(isinstance(label, str) and label for label in ids) and len(set(ids)) == len(ids)
+               for ids in (labels, sources)) or set(labels) != set(sources):
+        return False
+    first, confirmed, texture = (proof.get(k) for k in ("firstMs", "confirmedMs", "textureMs"))
+    return (all(type(v) in (int, float) and math.isfinite(v) for v in (first, confirmed, texture))
+            and 0 <= first < confirmed <= texture
+            and type(proof.get("generation")) is int and proof["generation"] > 0
+            and type(proof.get("latestProgrammeUs")) is int and proof["latestProgrammeUs"] >= 0)
+
+
+def matched_submission(row):
+    proof = row.get("avcMotion")
+    atlas = row.get("eglMotionEvidence") == "MATCHED_ATLAS_MOTION"
+    if proof is None:
+        return atlas and row.get("frameEvidenceScope") != "AVC_MATCHED_EGL_SWAPS"
+    ids = row.get("requestedChannelIds")
+    if (atlas or row.get("frameEvidenceScope") != "AVC_MATCHED_EGL_SWAPS"
+            or not isinstance(ids, list) or len(ids) != row.get("targetFeeds")
+            or not all(type(i) is int for i in ids)
+            or not avc_swaps(proof, [f"channel-{i}" for i in ids])):
+        return False
+    ownership = row.get("avcCodecOwnership")
+    if (row.get("avcPhase") != "SINGLE_ACTIVE" or type(row.get("observedVideoDecoders")) is not int
+            or row["observedVideoDecoders"] != 1 or not isinstance(ownership, str)
+            or not re.fullmatch(rf"generation={proof['generation']} owned=1 running=1 "
+                                r"interruptedOrFailed=[0-9]+ releaseFailures=0", ownership)):
+        return False
+    # The trace uses tap time. Both handler-relative observations must share an offset.
+    elapsed = edit_breakdown(row)["motionMs"]
+    update = row.get("handlerToAvcTextureUpdateMs")
+    return (elapsed is not None and elapsed >= proof["firstMs"] and
+            type(update) in (int, float) and math.isfinite(update) and
+            math.isclose(update - elapsed, proof["textureMs"] - proof["firstMs"], abs_tol=1e-6))
+
+
 def runtime_evidence(path):
     """Count direct logcat records once across overlapping exports in one ZIP."""
     events = Counter()
@@ -218,8 +259,15 @@ def runtime_evidence(path):
                         if source in ("ANDROID_POINTER_DISPATCH","NON_POINTER_BUTTON_ACTIVATION",
                                       "TILE_HANDLER","TILE_MENU","MAP_ADD","MAP_REPLACE","MAP_REMOVE"):
                             ms=edit.get("firstMovingRequestedAtlasEglMs")
-                            measured=(isinstance(ms,(float,int)) and math.isfinite(ms) and ms>=0 and
+                            measured=(type(ms) in (float,int) and math.isfinite(ms) and ms>=0 and
                                       edit.get("hasMovingRequestedEglEdge") is True)
+                            proof = edit.get("avcMotion")
+                            if proof is not None:
+                                source = "AVC_" + source
+                                measured = (edit.get("outcome") == "MOVING_REQUESTED_AVC" and
+                                            edit.get("hasMovingRequestedEglEdge") is False and
+                                            avc_swaps(proof, edit.get("requestedSources")))
+                                ms = proof["firstMs"] if measured else None
                             if isinstance(edit.get("tapMonotonicNs"),int):
                                 tap = edit["tapMonotonicNs"]
                                 details = ""
@@ -911,7 +959,7 @@ def verified_internal_hits(report):
         if (type(trace) is not int or trace <= 0 or ids[trace] != 1
                 or row.get("verdict") != "WITHIN_INTERNAL_LIMIT"
                 or row.get("allRequestedFramesVerified") is not True
-                or row.get("eglMotionEvidence") != "MATCHED_ATLAS_MOTION"
+                or not matched_submission(row)
                 or row.get("failureReason") or row.get("reason") == "ACTION_FAILED"):
             continue
         elapsed = edit_breakdown(row)["motionMs"]

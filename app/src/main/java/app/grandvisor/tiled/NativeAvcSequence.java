@@ -7,7 +7,7 @@ import androidx.annotation.Keep;
 final class NativeAvcSequence {
     static { System.loadLibrary("pitwall_g0"); }
     private NativeAvcSequence() {}
-    static native byte[] pack(byte[] input, long baseToken, long raceUs, long yuvBudget);
+    static native int packDirect(java.nio.ByteBuffer scratch, int length, long baseToken, long raceUs, long yuvBudget);
     static native boolean copyPlane(java.nio.ByteBuffer src, java.nio.ByteBuffer dst,
             int x, int y, int width, int height, int rowStride, int pixelStride, int offset);
 }

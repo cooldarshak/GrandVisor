@@ -32,4 +32,12 @@ class AvcPlaybackAdmissionTest {
         }
         assertNull(AvcPlaybackAdmission.cost(mixed, 2000000, rates.drop(1)+(-1), 1920, 1080))
     }
+
+    @Test fun acceleratedPlaybackRequiresMatchingAggregateThroughput() {
+        fun plan(speed: Float) = AvcPlaybackAdmission.cost(mixed, 2000000, rates, 1920, 1080, speed)
+        assertEquals(300, requireNotNull(plan(1.5f)).fps)
+        assertEquals(200, requireNotNull(plan(0.5f)).fps)
+        assertNull(plan(Float.NaN))
+        assertNull(plan(0f))
+    }
 }

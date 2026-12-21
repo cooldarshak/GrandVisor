@@ -15,6 +15,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class AvcRenditionsTest {
+    private var elapsed = 0L
     private val root = "https://fixture.invalid/"
     private fun media(name: String, second: Int = 0): HlsMediaPlaylist {
         val source = """
@@ -42,7 +43,7 @@ class AvcRenditionsTest {
             large
         """.trimIndent()
         val master = HlsPlaylistParser().parse(Uri.parse(root+"master"),source.byteInputStream()) as HlsMultivariantPlaylist
-        return AvcRenditions(id,master,media("medium"),Size(1280,720,4000000),VideoQuality.P720,20000)
+        return AvcRenditions(id,master,media("medium"),Size(1280,720,4000000),VideoQuality.P720,20000) { elapsed }
     }
 
     @Test fun qualityChangesPreserveCameraAndTimelineAtTheNextSegment() {
@@ -52,7 +53,7 @@ class AvcRenditionsTest {
         assertEquals(listOf(720,720), limits.last().map { it.height })
         var reads = 0
         fun select(a: VideoQuality, b: VideoQuality) = listOf(a,b).mapIndexed { i, quality ->
-            lanes[i].select(quality,limits.first()[i]) { uri ->
+            lanes[i].select(quality,limits.first()[i], { 100L }) { uri ->
                 reads++
                 media(requireNotNull(uri.lastPathSegment))
             }
@@ -68,6 +69,19 @@ class AvcRenditionsTest {
         assertEquals(listOf(1080,1080),select(VideoQuality.P1080,VideoQuality.P1080).map { it.size!!.second })
     }
 
+    @Test fun expirationDoesNotSlideAndNoStoreCannotResurrectAPlaylist() {
+        val lane = lane(1)
+        val limit = AvcRenditions.envelopes(listOf(lane)).first().single()
+        fun read(deadline: Long) = lane.select(VideoQuality.P1080, limit, { deadline }) { media("large") }
+        val initial = read(100L)
+        elapsed = 99
+        assertSame(initial, read(500L))
+        elapsed = 100
+        val refreshed = read(0L)
+        assertNotSame(initial, refreshed)
+        assertNotSame(refreshed, read(0L))
+    }
+
     @Test fun capacityAndClockChangesCannotReuseAnInvalidVariant() {
         val lane = lane(12)
         assertThrows(IllegalArgumentException::class.java) {
@@ -78,7 +92,10 @@ class AvcRenditionsTest {
             lane.select(VideoQuality.P1080,max) { media("large",1) }
         }
         assertEquals(1080,lane.select(VideoQuality.P1080,max) { media("large") }.size!!.second)
-        for (bad in listOf(lane(42,"hvc1.1.6.L93.B0"),lane(42,fps=25))) {
+        for (profile in listOf("avc1.64002a", "avc1.42e02a")) {
+            assertEquals(1080,lane(1,profile).select(VideoQuality.P1080,max) { media("large") }.size!!.second)
+        }
+        for (bad in listOf(lane(42,"avc1.6e002a"),lane(42,"hvc1.1.6.L93.B0"),lane(42,fps=25))) {
             assertEquals(720,bad.select(VideoQuality.P1080,max) { error("Unusable variant") }.size!!.second)
         }
     }

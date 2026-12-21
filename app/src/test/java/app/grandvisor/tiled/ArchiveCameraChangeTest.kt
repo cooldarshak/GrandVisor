@@ -901,6 +901,8 @@ class ArchiveCameraChangeTest {
         assertFalse(ArchiveCameraChange.hasFutureCut(spec, now, 1f, stale))
         assertTrue(ArchiveCameraChange.hasFutureCut(spec, now, 1f, stale + (cut + 1)))
         assertFalse(ArchiveCameraChange.hasFutureCut(spec, now, 2f, listOf(cut + 1)))
+        assertFalse(ArchiveCameraChange.hasFutureCut(spec, now, 1f, listOf(cut + 1), cut - 59_999))
+        assertTrue(ArchiveCameraChange.hasFutureCut(spec, now, 1f, listOf(cut + 1), cut - 60_000))
     }
 
     @Test fun slowIncumbentSkipsDoomed445WithoutSkippingWarmOrFastInputs() = runBlocking<Unit> {
@@ -976,4 +978,15 @@ class ArchiveCameraChangeTest {
         }
     }
 
+
+    @Test fun surplusVideoWorkersRequireMeasuredCapacityAndProtectProgramme() {
+        val c = ArchiveStartupClock(1000, 1f, true, true, recentReadMs = 700,
+            programmeBufferMs = 16000, incumbentLabels = setOf("programme"))
+        assertEquals(4, ArchiveCameraChange.cameraReadLimit(8,c,0,3,8))
+        assertEquals(2, ArchiveCameraChange.cameraReadLimit(6,c,0,3,6))
+        assertEquals(1, ArchiveCameraChange.cameraReadLimit(4,c,0,3,8))
+        assertEquals(1, ArchiveCameraChange.cameraReadLimit(8,c,8000,3,8))
+        assertEquals(1, ArchiveCameraChange.cameraReadLimit(8,c.copy(recentReadMs=0),0,3,8))
+        assertEquals(1, ArchiveCameraChange.cameraReadLimit(8,c.copy(advancing=false),0,3,8))
+    }
 }

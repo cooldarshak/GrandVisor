@@ -232,7 +232,7 @@ internal class SelectionPresentationTrace(
     // this trace. Expose only its own input snapshot, never the next trace.
     fun inputSnapshot():JSONObject? = inputReceipt?.json("ACCEPTED")
 
-    private var textureEvidence: Boolean? = if (textureEdge != null) true else null
+    private var textureEvidence: Boolean? = if (hasTapEdge) textureEdge != null else null
     private var firstLayoutNs: Long? = null
     @Synchronized fun presented(
         atlas: InstalledAtlasDescriptor?, scene: VideoScene?,
@@ -240,7 +240,7 @@ internal class SelectionPresentationTrace(
     ) {
         if (nowNs < startNs || nowNs <= (lastNs ?: 0L) || atlas == null || scene == null ||
             atlas.codecFormatId == null || atlas.codecFormatId != identity.formatId ||
-            atlas.generation != scene.atlasGeneration) return
+            atlas.generation != scene.atlasGeneration || atlas.sourceRevision != scene.sourceRevision) return
         if (textureEvidence != null && textureEvidence != textureSwap) return
         textureEvidence = textureSwap
         if (textureSwap) staged?.let { pending ->
@@ -316,14 +316,39 @@ internal class SelectionPresentationTrace(
         candidatePtsUs = identity.ptsUs
     }
 
-    @Synchronized fun observedMovement() = firstMovingNs != null
+    // AVC draws one complete, ordered camera row per swap. It owns no HEVC
+    // atlas. Never manufacture an atlas generation or per-source codec PTS.
+    private var avcMotionNs: Long? = null
+    private var avcTextureNs: Long? = null
+    private var avcConfirmedNs: Long? = null
+    private var avcGeneration: Long? = null
+    private var avcMediaUs: Long? = null
+    @Synchronized fun avcMotion(labels: Set<String>, generation: Long, proof: AvcSwapPair.PairProof, textureNs: Long) {
+        val (firstNs, confirmedNs, firstUs, mediaUs) = proof
+        if (observedMovement() || labels != requested || labels.size < 2 || generation <= 0 ||
+            firstNs < startNs || confirmedNs <= firstNs || firstUs < 0 || mediaUs <= firstUs ||
+            textureNs < confirmedNs) return
+        avcTextureNs = textureNs
+        avcMotionNs = firstNs
+        avcConfirmedNs = confirmedNs
+        avcGeneration = generation
+        avcMediaUs = mediaUs
+    }
+
+    @Synchronized fun motionOutcome() = when {
+        avcMotionNs != null -> "MOVING_REQUESTED_AVC"
+        firstMovingNs != null -> "MOVING_REQUESTED_ATLAS"
+        else -> null
+    }
+
+    @Synchronized fun observedMovement() = firstMovingNs != null || avcMotionNs != null
 
     private companion object { val nextOwnerId=java.util.concurrent.atomic.AtomicLong() }
 
     @Synchronized fun report(outcome: String): JSONObject {
         if(outcome!="IN_PROGRESS") pendingCodec=null
         if(outcome!="IN_PROGRESS")actionStages.finish(when(outcome) {
-            "MOVING_REQUESTED_ATLAS" -> PlanAActionTrace.End.COMPLETE
+            "MOVING_REQUESTED_AVC", "MOVING_REQUESTED_ATLAS" -> PlanAActionTrace.End.COMPLETE
             "SUPERSEDED", "LOGGING_STOPPED", "OUTPUT_CHANGED" -> PlanAActionTrace.End.CANCELLED
             else -> PlanAActionTrace.End.MISSED
         })
@@ -349,6 +374,12 @@ internal class SelectionPresentationTrace(
                     .put("lastMs",fromTap(pending.last)).put("maxGapMs",
                         if (pending.frames > 1) pending.largestGap / 1e6 else JSONObject.NULL)
                     .put("firstToPublishedSwapMs",pending.published?.let { (it-pending.first)/1e6 } ?: JSONObject.NULL)
+            } ?: JSONObject.NULL)
+            .put("avcMotion", avcMotionNs?.let {
+                JSONObject().put("scope","AVC_MATCHED_EGL_SWAPS")
+                    .put("firstMs",fromTap(it)).put("confirmedMs",fromTap(avcConfirmedNs))
+                    .put("textureMs",fromTap(avcTextureNs)).put("generation",avcGeneration).put("latestProgrammeUs",avcMediaUs)
+                    .put("sources",org.json.JSONArray(requested.toList()))
             } ?: JSONObject.NULL)
             .put("firstMovingRequestedAtlasEglMs", fromTap(firstMovingNs))
             .put("firstMatchingLayoutMs", fromTap(firstLayoutNs))

@@ -65,6 +65,8 @@ internal object HevcMixedArchiveAtlasPlan {
         val all = sources.mapIndexed { index, source ->
             val cols = source.pps.tileColumnWidthsInCtbs ?: return null
             val rows = source.pps.tileRowHeightsInCtbs ?: return null
+            // Reject over-budget source grids before expanding the PPS into tile objects.
+            if (cols.size.toLong() * rows.size > maximumCells) return null
             if (cols.isEmpty() || rows.isEmpty() || cols.any { it <= 0 } || rows.any { it <= 0 } ||
                 cols.sum() != source.sps.picWidthInCtbs || rows.sum() != source.sps.picHeightInCtbs) return null
             val picture = HevcSourcePicture(HevcSourceFeedIdentity("source-$index"),

@@ -11,7 +11,8 @@ internal object AvcPlaybackAdmission {
                     val input: Long, val heap: Long, val total: Long)
 
     fun cost(spans: List<AvcSampleWindow.Span>, secondsUs: Long, bitrates: List<Int>,
-             outputWidth: Int, outputHeight: Int): Cost? {
+             outputWidth: Int, outputHeight: Int, speed: Float = 1f): Cost? {
+        if (!speed.isFinite() || speed <= 0f) return null
         if (spans.size !in 2..8 || spans.size != bitrates.size || bitrates.any { it <= 0 } ||
             secondsUs <= 0 || outputWidth <= 0 || outputHeight <= 0) return null
         val first = spans.first()
@@ -34,12 +35,16 @@ internal object AvcPlaybackAdmission {
             minOf(estimate, app.grandvisor.tiled.F1HlsFeedCapture.MAX_MEDIA_BYTES.toLong()) +
                 app.grandvisor.tiled.F1HlsFeedCapture.MAX_INIT_BYTES
         }
-        // Allow for wire assembly, encoded output and overlap on the next input.
-        val heap = 2 * input + pictures + 4L * app.grandvisor.tiled.F1HlsFeedCapture.MAX_MEDIA_BYTES
+        // Java owns the staging area and both input windows. The Rust packet
+        // builder and serialized output are native allocations in the OS budget.
+        val staging = app.grandvisor.tiled.AvcArchiveSamples.STAGING_BYTES.toLong()
+        val heap = 2 * input + pictures + staging
         val surfacePixels = outputWidth.toLong() * outputHeight
         if (surfacePixels > Int.MAX_VALUE) return null
-        val total = heap + 3L * surfacePixels * 4 + textures + 16L * pixels * 3 / 2 + 3L * input
-        return Cost(width, height, (1_000_000L / step).toInt() * spans.size, pictures, input, heap, total)
+        val total = heap + 3L * surfacePixels * 4 + textures + 16L * pixels * 3 / 2 + 3L * input + 3L * staging
+        val fps = kotlin.math.ceil(1_000_000.0 / step * spans.size * maxOf(1f, speed))
+        if (fps > Int.MAX_VALUE) return null
+        return Cost(width, height, fps.toInt(), pictures, input, heap, total)
     }
 
     fun fits(cost: Cost, memory: NativeStitchingDeviceBudget.Headroom): Boolean =

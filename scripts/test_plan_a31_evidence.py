@@ -500,7 +500,8 @@ class Audit(unittest.TestCase):
         self.assertEqual(150,result["processInventory"]["cpuPct"])
         self.assertEqual(3,result["processInventory"]["sampledPeakPssMiB"])
         self.assertEqual(2,result["batteryRiseC"])
-        self.assertAlmostEqual(43.2,result["inventoryDeviceJoulesPerMinute"])
+        # 400 nWh in two seconds is 0.012 mWh per minute.
+        self.assertAlmostEqual(0.0432,result["inventoryDeviceJoulesPerMinute"])
         peer=samples[1]["deviceEvidence"]["processInventory"]["processes"][1]
         peer["pssKiB"]=None
         self.assertIsNone(screen.process_inventory(samples)["sampledPeakPssMiB"])

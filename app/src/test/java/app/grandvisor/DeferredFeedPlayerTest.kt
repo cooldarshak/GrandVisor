@@ -16,6 +16,42 @@ class DeferredFeedPlayerTest {
         "", "", "Pitwall-test", false, false, "en", startWithVideo = false,
         deferClearOrdinaryPrepare = true, descriptorOnly = true)
 
+    @Test fun restoringTheOriginalCameraListAfterProjectionRequiresANewSurface() {
+        val cameras = (1..3).map { id ->
+            val feed = descriptor()
+            AvcCamera(Tile(id, 42L, Channel("Camera", id), feed), feed, id)
+        }
+        try {
+            val evidence = AvcHandoffEvidence()
+            val owner = Any()
+            val identity = AvcSurfaceIdentity()
+            fun key(next: List<AvcCamera>) = evidence.surfaceKey(next, 1, 1f)
+            val initial = identity.next(cameras, key(cameras))
+            identity.commit(cameras, initial)
+            assertTrue(evidence.begin(owner, cameras.map { it.channel }))
+            for (phase in listOf(AvcHandoffEvidence.Phase.OVERLAP, AvcHandoffEvidence.Phase.HANDOFF,
+                AvcHandoffEvidence.Phase.SINGLE_ACTIVE)) assertTrue(evidence.move(owner, phase))
+            evidence.bind(owner, cameras, 1, 1f)
+            val subset = listOf(cameras.first(), cameras.last())
+            assertSame(cameras, key(subset))
+            assertSame(subset, evidence.surfaceKey(subset, 2, 1f))
+            assertSame(subset, evidence.surfaceKey(subset, 1, 1.5f))
+            assertEquals(initial, identity.next(subset, key(subset)))
+            assertFalse(evidence.shrink(Any(), subset))
+            assertTrue(evidence.shrink(owner, subset))
+            identity.commit(subset, initial)
+            assertFalse(evidence.shrink(owner, cameras))
+            val restored = identity.next(cameras, key(cameras))
+            assertNotEquals(initial, restored)
+            assertEquals(restored, identity.next(cameras, key(cameras)))
+            identity.commit(cameras, restored)
+            assertEquals(restored, identity.next(cameras, key(cameras)))
+            assertTrue(cameras.all { it.feed.playerOrNull == null })
+        } finally {
+            cameras.forEach { it.feed.release() }
+        }
+    }
+
     @Test fun parkedDescriptorDoesNotAllocateAndReleaseIsTerminal() {
         val feed = descriptor()
         assertTrue(feed.isDescriptorOnly)

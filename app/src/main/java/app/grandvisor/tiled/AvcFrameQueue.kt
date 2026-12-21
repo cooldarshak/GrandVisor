@@ -7,7 +7,29 @@ import java.nio.ByteBuffer
 /** Worker-local. Register in presentation order before queuing decoder inputs.
  * Return I420 buffers to the pool as soon as the synchronous sink returns.
  * A caller must invalidate the worker on seek, owner loss or admission change. */
-internal class AvcFrameQueue(private val budget: Long) {
+internal class AvcFrameQueue(private val budget: Long,
+                             private val accounting: app.grandvisor.MediaMemoryAccounting? = null) : AutoCloseable {
+    private val publish = accounting?.recorder(this, app.grandvisor.MediaMemoryAccounting.Kind.AVC_DIRECT)
+    private fun record() { publish?.invoke(allocated, inUse) }
+    private var trimSeen = trimEpoch.get()
+
+    // Worker only. EGL and in-flight row buffers are never in the free pool.
+    internal fun trimIfRequested() {
+        val epoch = trimEpoch.get()
+        if (trimSeen == epoch) return
+        trimSeen = epoch
+        pool.clear()
+        allocated = inUse
+        record()
+    }
+
+    override fun close() {
+        rows.clear()
+        pool.clear()
+        allocated = 0L
+        inUse = 0L
+        record()
+    }
     data class Frame(val stamp: AvcSequenceDecoder.Output, val i420: ByteBuffer)
     private class Row(val expected: List<AvcSequenceDecoder.Output>) {
         val frames = arrayOfNulls<Frame>(expected.size)
@@ -16,7 +38,10 @@ internal class AvcFrameQueue(private val budget: Long) {
     private val pool = ArrayDeque<ByteBuffer>()
     private var allocated = 0L
     private var inUse = 0L
-    fun needsSpace(bytes: Long) = inUse > budget - bytes
+    fun needsSpace(bytes: Long): Boolean {
+        trimIfRequested()
+        return inUse > budget - bytes
+    }
 
     fun recycle(frames: List<Frame>) {
         for (frame in frames) {
@@ -24,6 +49,7 @@ internal class AvcFrameQueue(private val budget: Long) {
             check(inUse >= 0)
             pool.addLast(frame.i420)
         }
+        record()
     }
     private var last = -1L
     val empty get() = rows.isEmpty()
@@ -46,6 +72,7 @@ internal class AvcFrameQueue(private val budget: Long) {
         require(stamp.width in 2..1920 && stamp.height in 2..1080 &&
             stamp.width % 2 == 0 && stamp.height % 2 == 0)
         val size = stamp.width * stamp.height * 3 / 2
+        trimIfRequested()
         val reuse = pool.indexOfLast { it.capacity() == size }
         val bytes = if (reuse >= 0) pool.removeAt(reuse) else {
             while (allocated + size > budget && pool.isNotEmpty()) allocated -= pool.removeFirst().capacity()
@@ -57,6 +84,7 @@ internal class AvcFrameQueue(private val budget: Long) {
         copy(bytes)
         bytes.clear()
         inUse += size
+        record()
         row.frames[index] = Frame(stamp, bytes)
     }
 
@@ -73,6 +101,9 @@ internal class AvcFrameQueue(private val budget: Long) {
     }
 
     companion object {
+        private val trimEpoch = java.util.concurrent.atomic.AtomicLong()
+        fun requestTrim() { trimEpoch.incrementAndGet() }
+
         fun copyImage(image: Image, output: ByteBuffer) {
             val crop = image.cropRect
             require(image.format == ImageFormat.YUV_420_888 && crop.left % 2 == 0 && crop.top % 2 == 0)

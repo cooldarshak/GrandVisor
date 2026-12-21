@@ -143,6 +143,7 @@ internal object Media3MemoryOwners {
         }
     }
     fun trimUnused() {
+        app.grandvisor.tiled.AvcFrameQueue.requestTrim()
         ownerSnapshot().forEach { (allocator, owner) ->
             val inactive = owner.role == "RETIRE_PENDING" || (owner.videoDecoders == 0 && owner.audioDecoders == 0 &&
                 ((owner.role == "ARCHIVE_PARKED" && owner.items == 0) || owner.role == "REMOTE"))

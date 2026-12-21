@@ -832,7 +832,11 @@ internal fun ViewerLayers(
         app.tiles.count { !it.protectedCompositionHidden && it.channel.racingNumber != null }
     val hasLegacyHudClockConsumer = !app.inPip && (app.laptopActive || app.mapMode != MapMode.OFF ||
         app.towerOpen || visibleOnboards>0 || app.radioOpen && !controllerOnly && app.timing != null)
-    val sharedHudClock = rememberHudMediaClock(app, captureOwnership != null ||
+    // Legacy controls normally keep independent draw clocks. While a local
+    // replay is paused share the event-driven HUD clock, including seek wakeups.
+    val pausedHud = profile == null && hasLegacyHudClockConsumer && !app.playing && !app.isLive &&
+        !app.castingActive && !app.castPlaybackHandedOff && app.hudLocalClockPlayer != null
+    val sharedHudClock = rememberHudMediaClock(app, captureOwnership != null || pausedHud ||
         (profile?.let { (it.coordinated || combinedRequested) && (activeRoles.isNotEmpty() || hasLegacyHudClockConsumer) }
             ?: (OverlayAtlasExperiment.coordinated && hasLegacyHudClockConsumer)),
         motionRequired = captureOwnership != null || (!app.inPip &&

@@ -52,11 +52,13 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     fun projectionDeclined(reason:String) = add(projectionDeclines,8,
         JSONObject().put("reason",reason).put("atMs",elapsedMs()))
 
+    private var allReadyBeforeApply = false
     private var preparedBeforeApply:Boolean?=null
     private var preparedFragments:Int?=null
     private var promotedWarm:Boolean?=null
     private var pickerParents:Pair<Int,Int>?=null
-    @Synchronized fun pickerPrepared(value:Boolean, count:Int?=null, promoted:Boolean=value, resident:Pair<Int,Int>?=null) {
+    @Synchronized fun pickerPrepared(value:Boolean, count:Int?=null, promoted:Boolean=value, resident:Pair<Int,Int>?=null, allReady:Boolean=false) {
+        allReadyBeforeApply=allReady && value && promoted
         pickerParents=resident
         promotedWarm=promoted
         preparedBeforeApply=value
@@ -209,6 +211,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         .put("projectionDeclines",JSONArray(projectionDeclines)).put("projectionCommit",projection)
         .put("pickerPlaylistsBeforeApply",pickerParents?.first).put("pickerInitsBeforeApply",pickerParents?.second)
         .put("pickerPromoted",promotedWarm).put("pickerFragmentsStoredBeforeApply",preparedFragments)
+        .put("pickerAllReadyBeforeApply",allReadyBeforeApply)
         .put("pickerFragmentBeforeApply",preparedBeforeApply).put("atIntent",atIntent).put("retention",retention)
         .put("reads",JSONArray(reads)).put("groups",JSONArray(groups)).put("arms",JSONArray(arms))
         .put("dropped",dropped)

@@ -222,7 +222,8 @@ def arm(row):
         "deviceDischargeMWh": (energy[0] - energy[-1]) / 1e6 if power else None,
         "processInventory": process_inventory(samples),
         "inventoryMs": duration, "batteryRiseC": rise,
-        "inventoryDeviceJoulesPerMinute": (energy[0]-energy[-1])*216/duration if power and duration else None,
+        # 1 nWh = 3.6 microjoules. The sample interval is in milliseconds.
+        "inventoryDeviceJoulesPerMinute": (energy[0]-energy[-1])*3.6e-6*60_000/duration if power and duration else None,
         "inventoryStartBeforeWindowMs": row.get("inventoryStartBeforeWindowMs"),
         "inventoryEndAfterWindowMs": row.get("inventoryEndAfterWindowMs"),
         "events": events, "activation": row.get("activationEvidence"),

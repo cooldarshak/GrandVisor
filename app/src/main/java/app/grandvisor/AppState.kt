@@ -106,8 +106,9 @@ class AppState(
             api.entitlement == scope.entitlement && sessions[scope.contentId] === scope.offer &&
             auth == AuthState.SIGNED_IN
     }
+    internal val avcCodecs = app.grandvisor.tiled.AvcCodecOwners()
     val observedActiveVideoDecoders: Int get() {
-        var total = 0
+        var total = avcCodecs.count
         for (owner in playbackOwners) if (!owner.terminalPlayerReleased) total += owner.activeVideoDecoderCount
         // Offline harness tiles are not constructed via makeFeed.
         for (tile in tiles) if (tile.feed !in playbackOwners && !tile.feed.terminalPlayerReleased)
@@ -585,7 +586,7 @@ class AppState(
             !matchesOrdinaryAvcArchive() || protectedCompositionHost != null ||
             inPip || browsing || mutedAll || !tiles.first().audible ||
             tiles.drop(1).any { it.audible } || archiveCompositionStarting ||
-            playbackSpeed != 1f || PlanRBenchmarkRequest.running) return null
+            !playbackSpeed.isFinite() || playbackSpeed <= 0f || controlledPlaybackExperiment) return null
         return tiles.map { tile ->
             if (!tile.hasLayoutSlot || tile.coolingOff || tile.heldForDecoder || tile.heldForSpeed ||
                 tile.protectedCompositionHidden) return null
@@ -3373,6 +3374,13 @@ class AppState(
             }
             return
         }
+        if (localPreference != settings.decoderMode && avcHandoff.phase in
+            listOf(AvcHandoffEvidence.Phase.HANDOFF, AvcHandoffEvidence.Phase.SINGLE_ACTIVE) &&
+            avcArchiveSelection() != null) {
+            // No additional decoder slots are needed for windows of a single
+            // running AVC output. Keep the audio owner's video track disabled.
+            return
+        }
         if (localPreference != settings.decoderMode) tiles.forEach { it.feed.clearProtectedCompositionVideoRole() }
         if (tiles.isEmpty()) {
             speedHeld = false
@@ -3696,7 +3704,7 @@ class AppState(
     private var previousAvcInventory: String? = null
 
     private fun avcInventory(): String? {
-        if (ordinaryAvcArchive == null || tiles.size !in 2..4 || !matchesOrdinaryAvcArchive()) return null
+        if (ordinaryAvcArchive == null || tiles.size !in 2..MAX_FEEDS || !matchesOrdinaryAvcArchive()) return null
         val lanes = tiles.map { tile ->
             val feed = tile.feed
             if (feed.sourceStream.licenseUrl != null || feed.hasLoadedDrmKeys) return null
@@ -5519,10 +5527,16 @@ class AppState(
         if (id<=0 || id!=selectionTraceSerial) return false
         val active=selectionTrace
         if (active!=null) return active.id==id && active.observedMovement()
-        return completedSelection(id)?.optBoolean("hasMovingRequestedEglEdge")==true
+        return completedSelection(id)?.let { it.optBoolean("hasMovingRequestedEglEdge") || it.optJSONObject("avcMotion") != null } == true
     }
     // Poll only the completion bit. Serializing the whole trace every 50 ms
     // takes the same monitor the GL thread needs to record new frames.
+    internal fun recordAvcMotion(content: Long, labels: Set<String>, proof: AvcSwapPair.PairProof): Boolean {
+        val trace = selectionTrace?.takeIf { it.contentId == content } ?: return true
+        val generation = avcCodecs.activeGeneration() ?: return false
+        return observedActiveVideoDecoders == 1 && avcHandoff.recordMotion(trace, generation, labels, proof)
+    }
+
     internal fun selectionMeasurementDone(previous:Long):Boolean =
         selectionTraceSerial>previous && selectionTrace?.observedMovement()!=false
     private var selectionCacheBaseline: LongArray? = null
@@ -5586,7 +5600,7 @@ class AppState(
                                input: PlanA31InputReceipt? = null): SelectionPresentationTrace? {
         // A new tap can beat the 200 ms trace finalizer after frames already
         // arrived. Preserve that evidence instead of classifying a completed edit as cancelled.
-        finishSelectionTrace(if (selectionTrace?.observedMovement()==true) "MOVING_REQUESTED_ATLAS" else "SUPERSEDED")
+        finishSelectionTrace(selectionTrace?.motionOutcome() ?: "SUPERSEDED")
         if (!DiagnosticLogs.recording || castingActive || castPlaybackHandedOff ||
             externalDisplayActive || inPip || channels.isEmpty()) return null
         val owner = benchmarkPlaybackOwner
@@ -5633,7 +5647,7 @@ class AppState(
                 val reason = when {
                     !DiagnosticLogs.recording -> "LOGGING_STOPPED"
                     castingActive || castPlaybackHandedOff || externalDisplayActive || inPip -> "OUTPUT_CHANGED"
-                    trace.observedMovement() -> "MOVING_REQUESTED_ATLAS"
+                    trace.observedMovement() -> requireNotNull(trace.motionOutcome())
                     channels.size == 1 && tiles.singleOrNull()?.let {
                         it.contentId == contentId && it.channel == channels.single() &&
                             !singleDecoderSceneActive && !protectedRollingSceneActive &&
@@ -5681,6 +5695,27 @@ class AppState(
         }
         sheet.undoReservation=reservePickerUndo(sheet)
         warmPickedMetadata(sheet)
+    }
+
+    private fun pickerAllReady(sheet: FeedPicker, handlerNs: Long): Boolean {
+        val warm = pickerMetadataWarm ?: return false
+        val owner = benchmarkPlaybackOwner ?: return false
+        val graph = owner.archiveVideoGraph ?: return false
+        val player = owner.playerOrNull ?: return false
+        if (!graph.adaptiveVideoEligible || !player.isPlaying || owner.recoveringProgramme ||
+            warm.network != DefaultNetworkEpoch.snapshot() || sheet.selected.isEmpty()) return false
+        val target = graph.nextPickerMediaWindow(player.currentPosition, player.playbackParameters.speed) ?: return false
+        // An internal cut still needs independent sync proof on every lane.
+        // Only a verified parent start can qualify without that proof.
+        if (target.queueBoundaryMs != target.positionMs || target.positionMs <= player.currentPosition) return false
+        val offer = sessions[sheet.contentId] ?: return false
+        val requests = sheet.selected.associate { channel ->
+            val stream = runCatching { offer.channelStream(channel, sheet.contentId) }.getOrNull() ?: return false
+            stream.profileLabel to ((stream.authorizedHlsCandidateUrl ?: stream.url) to
+                pickerMetadataHeight(sheet, stream.profileLabel))
+        }
+        return requests.size == sheet.selected.size && warm.receipt.readyBefore(warm.network, handlerNs,
+            target.programmeStartUs, target.durationUs, requests)
     }
 
     /**
@@ -5750,6 +5785,7 @@ class AppState(
         }
         if (directCandidate != null) directPickerPreload = null
         val warmEpoch = pickerWarmupEpoch.get()
+        val readyBeforeApply = inputReceipt != null && !fromStart && pickerAllReady(sheet, handler)
         val parentsBeforeApply = pickerMetadataWarm?.let { it.receipt.residentMetadata(it.network) }
         val preparedBeforeApply = pickerMetadataWarm?.let { warm ->
             if (warm.receipt.hasPreparedFragment) warm.receipt.residentFragments(warm.network) else 0
@@ -5763,7 +5799,7 @@ class AppState(
         val actionTrace = traceSelection(sheet.contentId, tiles.filter { it !in freed && it.contentId == sheet.contentId }.map { it.channel } + adds,
             "PICKER_APPLY warmEpoch=$warmEpoch", inputReceipt)
         actionTrace?.switchTiming?.pickerPrepared(promoted && preparedBeforeApply > 0, if (promoted) preparedBeforeApply else 0, promoted,
-            parentsBeforeApply?.takeIf { promoted })
+            parentsBeforeApply?.takeIf { promoted }, promoted && readyBeforeApply)
         // One offer owner and one final composition. launchOffer deliberately
         // cancels its previous job, so launching switchFeed for each selected
         // replacement silently discarded all but the last operation.
@@ -14993,6 +15029,7 @@ class AppState(
         val fields = JSONObject().put("route",route).put("positionMs",castFramePositionMs)
         if (includeCacheEvidence) fields
             .put("mediaOwnerFence",planA31OwnerFence().json())
+            .put("avcCodecOwnership",avcCodecs.report())
             .put("archiveCompatibility",avcHandoff.phase?.name ?: if(matchesOrdinaryAvcArchive())
                 "INDEPENDENT_AVC_TRACKS_MULTIPLE_DECODERS" else JSONObject.NULL)
             .put("routeOwners",planA31RouteOwners())
@@ -15103,9 +15140,20 @@ class AppState(
         busy||planRPreparationActive||benchmarkSeekPending -> "Finish the current playback action"
         else -> null
     }
+    private fun pickerAvcRoute(contentId: Long): Boolean =
+        PlanRProductionBenchmark.runningPickerReplay && ordinaryAvcArchive?.contentId == contentId &&
+            localAvcArchiveEligible(contentId)
+
+    internal fun pickerAvcMoving(afterNs: Long): Boolean {
+        if (!PlanRProductionBenchmark.runningPickerReplay || !avcCodecs.singleRunning() ||
+            observedActiveVideoDecoders != 1 || !matchesOrdinaryAvcArchive()) return false
+        val ids = tiles.map { it.channel.channelId ?: return false }
+        return avcHandoff.moving(ids, afterNs, System.nanoTime())
+    }
+
     internal fun planRScenarioRouteAllowed(contentId:Long):Boolean =
         auth==AuthState.SIGNED_IN&&tiles.isNotEmpty()&&tiles.all{it.contentId==contentId}&&
-        settings.decoderMode==DecoderMode.SINGLE&&decoderMode==DecoderMode.SINGLE&&
+        settings.decoderMode==DecoderMode.SINGLE&&(decoderMode==DecoderMode.SINGLE || pickerAvcRoute(contentId))&&
         settings.nativeRustStitching&&(playbackSpeed==1f || playbackSpeed==1.5f && PlanRBenchmarkRequest.overlayComparisonSpeed==1.5f)&&!isLive&&!browsing&&!inPip&&
         !castingActive&&!castBusy&&!castPlaybackHandedOff&&!externalDisplayActive&&!externalDisplayRequested&&
         !arranging&&!laptopActive&&focusTileId==null&&activeNamedLayoutId==null&&!radioOpen&&
@@ -15619,6 +15667,11 @@ class AppState(
 
     internal fun planRScenarioPlaybackReady(expectedCount:Int,allowRetainedDiagnosticFailure:Boolean=false):Boolean {
         val owner=benchmarkPlaybackOwner?:return false
+        if (expectedCount > 1 && pickerAvcMoving(Long.MIN_VALUE)) {
+            return !busy && !planRPreparationActive && !benchmarkSeekPending && singleDecoderFailure == null &&
+                planRScenarioLayoutReady && tiles.size == expectedCount && owner.player.isPlaying &&
+                tiles.all { avcHandoff.rendition(it.feed.sourceStream.profileLabel) != null }
+        }
         val atlas = installedAtlasFor(owner)
         if ((expectedCount > 1 && atlas == null) || (atlas != null &&
                 owner.sceneCodecCorrelation.atlasFence.submittedGeneration() != atlas.generation)) return false

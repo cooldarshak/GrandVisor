@@ -10,6 +10,40 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_avc_credit_requires_one_matching_owner_and_consistent_clocks(self):
+        from scripts.a401_switch_timing import verified_internal_hits
+        proof = dict(scope="AVC_MATCHED_EGL_SWAPS", generation=7, latestProgrammeUs=8000,
+                     sources=["channel-1", "channel-2"], firstMs=95, confirmedMs=115, textureMs=120)
+        owner = "generation=7 owned=1 running=1 interruptedOrFailed=0 releaseFailures=0"
+        row = dict(traceId=1, operation="REMOVE", targetFeeds=2, requestedChannelIds=[1,2],
+                   internalLimitMs=100, handlerToMovingLayoutSubmissionMs=100,
+                   handlerToAvcTextureUpdateMs=125, verdict="WITHIN_INTERNAL_LIMIT",
+                   allRequestedFramesVerified=True, avcMotion=proof, frameEvidenceScope=proof["scope"],
+                   avcPhase="SINGLE_ACTIVE", avcCodecOwnership=owner, observedVideoDecoders=1)
+        def hits(**changes):
+            return verified_internal_hits(dict(plannedSwitches=1, switches=[dict(row, **changes)]))
+        self.assertEqual(1, hits())
+        for change in (dict(avcPhase="OVERLAP"), dict(observedVideoDecoders=2),
+                       dict(avcMotion=dict(proof, generation=8)), dict(requestedChannelIds=[1,3]),
+                       dict(avcMotion=dict(proof, confirmedMs=95)), dict(avcMotion=dict(proof, textureMs=114)),
+                       dict(avcCodecOwnership=None), dict(eglMotionEvidence="MATCHED_ATLAS_MOTION"),
+                       dict(handlerToAvcTextureUpdateMs=124),
+                       dict(handlerToMovingLayoutSubmissionMs=101, handlerToAvcTextureUpdateMs=126)):
+            with self.subTest(change=change):
+                self.assertEqual(0, hits(**change))
+
+        manual = dict(input=dict(source="TILE_HANDLER", handlerNs=5000000), tapMonotonicNs=10000000,
+                      requestedSources=proof["sources"], outcome="MOVING_REQUESTED_AVC",
+                      hasMovingRequestedEglEdge=False, avcMotion=proof)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"report.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("one.log.txt", "\n".join("SELECTION_RESULT "+json.dumps(edit)
+                    for edit in (manual, dict(manual, outcome="SUPERSEDED"))))
+            counts, times = runtime_evidence(path)
+        self.assertEqual([100], times["manual_AVC_TILE_HANDLER_handler"])
+        self.assertEqual(1, counts["manual_AVC_TILE_HANDLER_unverified"])
+
     def test_avc_quality_evidence_separates_prepared_and_swapped_rows(self):
         prefix = "12-21 10:24:48.630 1 1 I GrandVisorSingleDecoder: "
         entries = [prefix+"AVC_WINDOW positionUs=0 requested=P1080,P540 selected=1080,540",

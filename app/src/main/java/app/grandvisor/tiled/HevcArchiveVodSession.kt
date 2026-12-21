@@ -1077,7 +1077,7 @@ internal class HevcArchiveVodSession(
                 val probe = estimate > available && ArchiveCameraChange.canMeasureEarlierGroup(
                     available, currentClock.recentReadMs, currentClock.programmeBufferMs ?: -1L, clock.speed,
                     last > spec.startUs && ArchiveCameraChange.hasFutureCut(spec, currentClock.positionMs,
-                        clock.speed, currentClock.queuedCutsUs))
+                        clock.speed, currentClock.queuedCutsUs, currentClock.rendererReadUs))
                 val skip = estimate > 0 && estimate > available && currentClock.advancing &&
                     ArchiveCameraChange.indexedCutsAllowed(clock.speed) && !probe
                 actionTrace?.switchTiming?.forecast(spec.group,hits,sourceInputs.size,workers,estimate,available,skip,
@@ -1089,7 +1089,7 @@ internal class HevcArchiveVodSession(
             // Even if the start passes, this exact download can still serve
             // a later queued cut. The final claim checks both stream clocks.
             laterCutQueued = { target -> ArchiveCameraChange.hasFutureCut(
-                target, currentClock.positionMs, clock.speed, currentClock.queuedCutsUs) },
+                target, currentClock.positionMs, clock.speed, currentClock.queuedCutsUs, currentClock.rendererReadUs) },
             // Only the initial estimate changes. Live clock and dual IDR
             // verification still decide whether a prepared group may arm.
             probeMs = ArchiveCameraChange.probeRunwayMs(sourceInputs.size,clock,
@@ -2758,6 +2758,12 @@ internal class HevcArchiveVodSession(
             lane.corePoolSize=refreshWorkers?.invoke() ?: normal
         }
         val initialWorkers=lane.corePoolSize
+        if (refreshWorkers != null && app.grandvisor.DiagnosticLogs.recording) {
+            val clock = cameraDemand.get()?.first
+            android.util.Log.i("GrandVisorSingleDecoder", "CAMERA_MEDIA_PLAN segment=$number " +
+                "feeds=${sourceInputs.size} initialWorkers=$initialWorkers programmeReads=${app.grandvisor.MediaOriginRecovery.programmeReads.get()} " +
+                "recentReadMs=${clock?.recentReadMs} reserveMs=${clock?.programmeBufferMs}")
+        }
         val fragmentBudget=reuseBudget()
         // A graph without its budget context cannot reuse media yet. That
         // is not evidence of memory pressure on the incumbent graph.
@@ -3008,7 +3014,9 @@ internal class HevcArchiveVodSession(
                             "CAMERA_SOURCE_STORE group=$number lane=$i optional=$optionalStore cameraHash=${input.label.hashCode()} startUs=${segment.relativeStartTimeUs} bytes=${bytes.size} " +
                                 "freshness=${response.metadataFreshness} stored=$stored auxiliaryLane=${lane!==fetchers} " +
                                 "programme=${input.label==clockLabel} promoted=${promoted()}")
-                    } else if (cacheTicket != null && lane===fetchers && response.metadataTtlMs > 0L)
+                    } else if (!snapshots && cacheTicket != null && lane===fetchers && response.metadataTtlMs > 0L)
+                        // Never downgrade a replay read to an unscoped cache
+                        // entry when its network vanished or changed in flight.
                         finiteReuse?.rememberFragment(reuseKey,bytes,
                             freshUntil-android.os.SystemClock.elapsedRealtime(),fragmentBudget,cacheTicket)
                 }

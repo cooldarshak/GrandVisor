@@ -11,9 +11,15 @@ internal object AvcArchiveSamples {
     data class Lane(val camera: Int, val source: MediaExtractor, val track: Int, val offsetUs: Long)
     private const val MAX_BYTES = 8 * 1024 * 1024
 
-    fun read(lanes: List<Lane>, active: () -> Boolean): Pair<Long, ByteArray> {
+    // Up to 800 packets with a 32-byte header and 64 normalized NAL start codes.
+    // Reuse only once every packet of the previous group has entered MediaCodec.
+    const val STAGING_BYTES = MAX_BYTES + 12 + 800 * (32 + 64 * 4) + 8 * 2 * 4104
+
+    fun read(lanes: List<Lane>, active: () -> Boolean, wire: ByteBuffer): Pair<Long, ByteBuffer> {
         require(lanes.size in 2..8 && lanes.distinctBy { it.camera }.size == lanes.size)
-        val wire = ByteBuffer.allocate(MAX_BYTES)
+        require(wire.isDirect && !wire.isReadOnly)
+        wire.clear()
+        wire.limit(MAX_BYTES)
         fun field(bytes: ByteBuffer?) {
             val data = requireNotNull(bytes).duplicate()
             require(data.remaining() in 5..4100)
@@ -67,6 +73,7 @@ internal object AvcArchiveSamples {
             wire.putInt(countOffset, count)
         }
         require(finished == 0 || finished == lanes.size)
-        return requireNotNull(race) to wire.array().copyOf(wire.position())
+        wire.flip()
+        return requireNotNull(race) to wire
     }
 }

@@ -776,11 +776,12 @@ fun SignInScreen(app: AppState) {
             if (useToken) {
                 OutlinedTextField(
                     value = app.pastedToken,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                     onValueChange = { app.pastedToken = it },
                     placeholder = { Text("Subscription token", style = UiType.body.copy(color = UiInk.tertiary)) },
                     singleLine = true,
                     textStyle = UiType.body,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, keyboardType = androidx.compose.ui.text.input.KeyboardType.Password),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = Color(0xFF168BFF),
                         unfocusedBorderColor = UiInk.surfaceHigh,

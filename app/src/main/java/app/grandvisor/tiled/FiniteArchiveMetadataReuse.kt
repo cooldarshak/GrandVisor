@@ -96,6 +96,46 @@ internal class FiniteArchiveMetadataReuse(
         internal fun consumedInitialization() { consumedInit.incrementAndGet() }
         internal fun consumedFragment() { consumedMedia.incrementAndGet() }
         internal fun preparedFragment() { prepared.incrementAndGet() }
+
+        // Weak references cannot extend the lifetime of an evicted playlist.
+        // This evidence never authorizes a read or changes cache recency.
+        private class Prepared(val source: PickerFragmentTransfer.Source, val manifest: String,
+                               master: HlsMultivariantPlaylist, media: HlsMediaPlaylist,
+                               val init: InitKey, val completedNs: Long) {
+            val master = java.lang.ref.WeakReference(master)
+            val media = java.lang.ref.WeakReference(media)
+        }
+        private val preparedSources = mutableMapOf<String, Prepared>()
+
+        internal fun noteStored(source: PickerFragmentTransfer.Source, manifest: String,
+                                master: HlsMultivariantPlaylist, media: HlsMediaPlaylist, init: InitKey) {
+            synchronized(owner) {
+                if (!closed && isCurrent()) preparedSources[source.label] =
+                    Prepared(source, manifest, master, media, init, System.nanoTime())
+            }
+        }
+
+        internal fun readyBefore(network: Any, handlerNs: Long, startUs: Long, durationUs: Long,
+                                 requests: Map<String, Pair<String,Int>>): Boolean = synchronized(owner) {
+            if (closed || !isCurrent() || !owner.mediaAllowed || requests.isEmpty()) return false
+            val scope = Scope(owner, epoch, warmReceipt = this)
+            val now = owner.nowMs()
+            requests.all { (label, request) ->
+                val proof = preparedSources[label] ?: return false
+                val source = proof.source
+                val master = proof.master.get() ?: return false
+                val media = proof.media.get() ?: return false
+                proof.completedNs <= handlerNs && proof.manifest == request.first &&
+                    source.height == request.second && source.network == network &&
+                    kotlin.math.abs(source.programmeStartUs - startUs) <= 1_000L &&
+                    kotlin.math.abs(source.key.durationUs - durationUs) <= 1_000L &&
+                    scope.prerequisitesResident(master, media, proof.init, network) &&
+                    owner.fragments.any { (key, entry) ->
+                        key == source.key && entry.warmReceipt === this &&
+                            entry.networkScope == network && entry.expires > now
+                    }
+            }
+        }
         // Unlike the cumulative store counter this excludes entries lost
         // to pressure, expiry or network change before Apply.
         fun residentFragments(network: Any): Int = synchronized(owner) {
@@ -1347,8 +1387,10 @@ internal class FiniteArchiveMetadataReuse(
                             old.discontinuity==key.discontinuity))
             var free=cap-fragmentBytes
             var freeSlots=slots-fragments.size
+            var priorSize = 0
             for ((old,value) in fragments) {
                 if (old==key || reclaimable(old,value)) {
+                    if (old == key) priorSize = value.bytes.size
                     free+=value.bytes.size
                     freeSlots++
                 }
@@ -1363,41 +1405,45 @@ internal class FiniteArchiveMetadataReuse(
             }
             // Preserve closer copies. Trim the farthest first, only after
             // proving sufficient space without touching reservations.
-            if (key !in fragments) {
-                while (fragmentBytes+bytes.size>cap || fragments.size>=slots) {
-                    // Preserve companion lanes at the incoming programme
-                    // boundary. A farthest-first search alone evicted three
-                    // cameras from group 259 while adding its broadcast.
-                    // Keep the same eligibility, network and rewind guards.
-                    var old: FragmentKey? = null
-                    var best = -1
-                    for ((candidate, entry) in fragments) {
-                        if (!reclaimable(candidate,entry)) continue
-                        val priority = when {
-                            candidate.startUs-at <= -10_000_000L-candidate.durationUs -> 4
-                            candidate.startUs > key.startUs -> 3
-                            candidate.startUs <= at-candidate.durationUs -> 2
-                            candidate.startUs == key.startUs -> 0
-                            else -> 1
-                        }
-                        val prior = old
-                        if (prior == null || priority > best || priority == best &&
-                            (if (priority == 3) candidate.startUs > prior.startUs
-                             else candidate.startUs < prior.startUs)) {
-                            old = candidate
-                            best = priority
-                        }
+            // A larger replacement needs the same victim ordering as a
+            // new key. Credit only the bytes and slot it actually replaces.
+            val extraSlots = if (priorSize == 0) 1 else 0
+            while (fragmentBytes - priorSize + bytes.size > cap || fragments.size + extraSlots > slots) {
+                // Preserve companion lanes at the incoming programme
+                // boundary. A farthest-first search alone evicted three
+                // cameras from group 259 while adding its broadcast.
+                // Keep the same eligibility, network and rewind guards.
+                var old: FragmentKey? = null
+                var best = -1
+                for ((candidate, entry) in fragments) {
+                    if (candidate == key || !reclaimable(candidate,entry)) continue
+                    val priority = when {
+                        candidate.startUs-at <= -10_000_000L-candidate.durationUs -> 4
+                        candidate.startUs > key.startUs -> 3
+                        candidate.startUs <= at-candidate.durationUs -> 2
+                        candidate.startUs == key.startUs -> 0
+                        else -> 1
                     }
-                    if (old == null) break
-                    val victim=fragments.remove(old) ?: break
-                    fragmentBytes-=victim.bytes.size
-                    if (old.startUs>at) distantReclaimed+=victim.bytes.size else playedReclaimed+=victim.bytes.size
-                    victim.bytes.fill(0)
-                    removed(old,"CLOSER_DEMAND")
+                    val prior = old
+                    if (prior == null || priority > best || priority == best &&
+                        (if (priority == 3) candidate.startUs > prior.startUs
+                         else candidate.startUs < prior.startUs)) {
+                        old = candidate
+                        best = priority
+                    }
                 }
+                if (old == null) break
+                val victim=fragments.remove(old) ?: break
+                fragmentBytes-=victim.bytes.size
+                if (old.startUs>at) distantReclaimed+=victim.bytes.size else playedReclaimed+=victim.bytes.size
+                victim.bytes.fill(0)
+                removed(old,"CLOSER_DEMAND")
             }
         }
-        if (nowMs()>=expires) return reject("EXPIRED_ADMISSION")
+        if (nowMs()>=expires) {
+            accountFragments()
+            return reject("EXPIRED_ADMISSION")
+        }
         // Replace the same response; never renew its lifetime on a cache hit.
         val replaced = fragments.remove(key)
         if (replaced != null) {

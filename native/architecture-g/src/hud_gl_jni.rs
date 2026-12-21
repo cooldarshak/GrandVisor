@@ -192,7 +192,7 @@ struct Renderer {
 impl Renderer {
     fn current(&self) -> bool {
         self.thread == std::thread::current().id()
-            && !unsafe { eglGetCurrentContext() }.is_null()
+            && self.context != 0
             && unsafe { eglGetCurrentContext() } as usize == self.context
     }
     fn compile(kind: u32, source: &str) -> Option<u32> {
@@ -342,10 +342,8 @@ impl Renderer {
             texture_uploads: 0,
         })
     }
-    fn has_texture(&mut self, id: i64) -> bool {
-        if !self.current() {
-            return false;
-        }
+    // Callers verify the EGL owner once per synchronous operation.
+    fn touch_texture(&mut self, id: i64) -> bool {
         self.tick = self.tick.wrapping_add(1);
         if let Some(t) = self.textures.get_mut(&id) {
             t.last = self.tick;
@@ -379,7 +377,7 @@ impl Renderer {
         {
             return None;
         }
-        if self.has_texture(id) {
+        if self.touch_texture(id) {
             return Some(false);
         }
         let need = pixels.len();
@@ -802,13 +800,16 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeHotPath_nativeHudGlTextur
         let output = unsafe { slice::from_raw_parts_mut(output_ptr, output_needed) };
         let mut table = probe.lock(owners()).ok()?;
         let renderer = table.get_mut(&id)?;
+        // This loop performs no callbacks or EGL operations that can change
+        // the calling thread's context. Preserve misses on a stale owner.
+        let current = renderer.current();
         for index in 0..n {
             let at = index * 8;
             let asset = i64::from_le_bytes(input[at..at + 8].try_into().ok()?);probe.direct_read(8);
             if asset <= 0 {
                 return None;
             }
-            let present = i32::from(renderer.has_texture(asset));
+            let present = i32::from(current && renderer.touch_texture(asset));
             output[index * 4..index * 4 + 4].copy_from_slice(&present.to_le_bytes());probe.direct_write(4);
         }
         probe.accept();Some(())

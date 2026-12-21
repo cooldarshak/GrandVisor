@@ -46,6 +46,25 @@ class ArchiveDistantPressureTest {
         assertEquals(WarmAdmission.RETIRED,admit(253))
     }
 
+    @Test fun growingDistantReplacementEvictsFartherCopyBeforeNearCamera() {
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots = true) { 0L }
+        val scope = cache.scope("agent", "auth", "ent")
+        val ticket = scope.fragmentTicket()!!
+        scope.playbackPosition(key(247).startUs)
+        fun put(group: Int, size: Int, programme: Boolean) =
+            scope.rememberReplayFragment(key(group), ByteArray(size), 60_000, 3, ticket,
+                "wifi", optional = !programme, programme = programme)
+        assertTrue(put(248, 1, false))
+        assertTrue(put(253, 1, true))
+        assertTrue(put(254, 1, false))
+        assertTrue(put(253, 2, true))
+        assertEquals(3L, scope.retainedBytes())
+        assertNotNull(scope.fragment(key(248), 3, "wifi"))
+        assertEquals(2, scope.fragment(key(253), 3, "wifi")!!.size)
+        assertNull(scope.fragment(key(254), 3, "wifi"))
+        cache.clear()
+    }
+
     @Test fun freshChangesProtectWideTierOnlyWithRealPressureAndHeadroom() {
         var now=0L
         val cache=FiniteArchiveMetadataReuse(replaySnapshots=true){now}

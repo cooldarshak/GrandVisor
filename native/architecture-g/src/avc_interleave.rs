@@ -430,8 +430,8 @@ pub fn sequence_slice(nal: &[u8], expected_id: usize) -> Option<usize> {
 
 /// Verify the clear sequence transport's dimensions before budgeting the
 /// decoded pictures. No SPS rewriting here. Reject unrecognized syntax.
-pub fn main_dimensions(nal: &[u8]) -> Option<(u32, u32)> {
-    if nal.len() > 4096 || !nal.starts_with(&[0x67, 77]) {
+pub fn sequence_dimensions(nal: &[u8]) -> Option<(u32, u32)> {
+    if nal.len() > 4096 || nal.first() != Some(&0x67) || !matches!(*nal.get(1)?, 66 | 77 | 100) {
         return None;
     }
     let bytes = unescape(nal)?;
@@ -439,7 +439,40 @@ pub fn main_dimensions(nal: &[u8]) -> Option<(u32, u32)> {
         bytes: &bytes,
         pos: 32,
     };
-    if r.ue()? > 31 || r.ue()? > 12 {
+    if r.ue()? > 31 {
+        return None;
+    }
+    if nal[1] == 100 {
+        // High profile adds chroma, depth and optional scaling matrices.
+        // The renderer accepts only 8-bit 4:2:0. Leave SPS bytes intact.
+        if r.ue()? != 1 || r.ue()? != 0 || r.ue()? != 0 || r.read(1)? != 0 {
+            return None;
+        }
+        if r.read(1)? != 0 {
+            for index in 0..8 {
+                if r.read(1)? == 0 {
+                    continue;
+                }
+                let mut scale = 8_i32;
+                for _ in 0..if index < 6 { 16 } else { 64 } {
+                    if scale == 0 {
+                        break;
+                    }
+                    let code = r.ue()?;
+                    if code > 256 || code == 255 {
+                        return None;
+                    }
+                    let delta = if code.is_multiple_of(2) {
+                        -(code as i32 / 2)
+                    } else {
+                        (code as i32 + 1) / 2
+                    };
+                    scale = (scale + delta).rem_euclid(256);
+                }
+            }
+        }
+    }
+    if r.ue()? > 12 {
         return None;
     }
     match r.ue()? {
@@ -664,11 +697,26 @@ mod config_tests {
         assert_eq!(sequence_slice(&[], 0), None);
     }
     #[test]
+    fn sequence_profiles_preserve_cropped_geometry_and_reject_unsupported_depth() {
+        let mut baseline = HD.to_vec();
+        baseline[1] = 66;
+        assert_eq!(sequence_dimensions(&baseline), Some((1280, 720)));
+        let mut high = FULL.to_vec();
+        high[1] = 100;
+        // SPS id zero, chroma_format_idc one, both depth offsets zero, no matrices.
+        high.insert(4, 0xac);
+        assert_eq!(sequence_dimensions(&high), Some((1920, 1080)));
+        high[4] = 0xa4;
+        assert_eq!(sequence_dimensions(&high), None);
+        high[1] = 110;
+        assert_eq!(sequence_dimensions(&high), None);
+    }
+    #[test]
     fn dimensions_follow_sps_including_display_crop() {
-        assert_eq!(main_dimensions(HD), Some((1280, 720)));
-        assert_eq!(main_dimensions(FULL), Some((1920, 1080)));
-        assert_eq!(main_dimensions(PPS), None);
-        assert_eq!(main_dimensions(&FULL[..8]), None);
+        assert_eq!(sequence_dimensions(HD), Some((1280, 720)));
+        assert_eq!(sequence_dimensions(FULL), Some((1920, 1080)));
+        assert_eq!(sequence_dimensions(PPS), None);
+        assert_eq!(sequence_dimensions(&FULL[..8]), None);
     }
     #[test]
     fn limits_follow_the_aggregate_not_the_source() {

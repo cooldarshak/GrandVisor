@@ -5,6 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -57,7 +60,7 @@ object CrashReports {
     /** Sign-in tokens and the signed parts of stream addresses never go into a report. */
     internal fun scrub(text: String) = DiagnosticRedaction.redact(text)
 
-    /** Opens a new issue on the app's GitHub repository, filled in. Nothing is sent until the person submits it. */
+    /** Opens a new issue on the app's GitHub repository, filled in. Opening the URL sends the prefilled fields to GitHub. */
     fun openIssue(context: Context, title: String, body: String) {
         fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
         val url = "https://github.com/${BuildConfig.UPDATE_REPO}/issues/new?title=${enc(title)}&body=${enc(body.take(MAX_BODY))}"
@@ -72,6 +75,7 @@ object CrashReports {
     )
 
     /** After a crash, the issue for it: the error, and a space to say what was going on. */
+    const val PREVIEW_LENGTH = MAX_BODY - 200
     fun reportCrash(context: Context, report: String) {
         val safeReport = scrub(report)
         val headline = safeReport.lineSequence().drop(3).firstOrNull { it.isNotBlank() }?.substringBefore(':')?.substringAfterLast('.')
@@ -99,16 +103,22 @@ fun CrashPrompt(app: AppState) {
             GrandVisorWordmark(height = 28.dp, maxWidth = 210.dp)
             Text("App closed unexpectedly", style = Type.title2, modifier = Modifier.padding(top = 8.dp))
             Text(
-                "You can send the error to the developer as a GitHub issue. It holds the error, the app version and your phone model, nothing else, and you'll see it before anything is sent.",
+                "Opening GitHub sends the report below to GitHub. You can edit it there before posting publicly.",
                 style = Type.subhead,
                 modifier = Modifier.padding(top = 8.dp),
+            )
+            Text(
+                CrashReports.scrub(report).take(CrashReports.PREVIEW_LENGTH),
+                style = Type.subhead,
+                modifier = Modifier.padding(top = 8.dp).weight(1f, fill = false)
+                    .heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
             )
             Row(
                 Modifier.fillMaxWidth().padding(top = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
             ) {
                 SecondaryButton("Not now") { app.closeCrashReport() }
-                PrimaryButton("Report it") {
+                PrimaryButton("Open GitHub") {
                     CrashReports.reportCrash(context, report)
                     app.closeCrashReport()
                 }

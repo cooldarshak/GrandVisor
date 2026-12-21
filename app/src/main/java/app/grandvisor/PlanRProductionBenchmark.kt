@@ -1795,7 +1795,7 @@ internal object PlanRProductionBenchmark {
                                     (owner!==priorOwner||owner.planRFirstFrameSerial>priorSerial)) ||
                                     (owner===priorOwner&&owner.renderedVideoFrames>priorFrames)
                                  else (owner.planRFirstFrameAtMs>=started&&app.planRHostGeneration>priorGeneration) ||
-                                 app.projectedSelectionReady(startedNs))
+                                 app.projectedSelectionReady(startedNs) || (a401 && app.pickerAvcMoving(startedNs)))
                             val verdict=PlanA22SelectionOutcome.observe(ready,app.playbackActionErrorRevision!=failureRevision,
                                 app.planA22SelectionSettled,SystemClock.elapsedRealtime()>=deadline)
                             if(verdict!=PlanA22SelectionOutcome.WAITING) {
@@ -2685,7 +2685,8 @@ internal object PlanRProductionBenchmark {
                 await("Playback did not settle after selection",20_000L) {
                     if(count==1)app.a401SingleReady() else app.planRScenarioPlaybackReady(count) &&
                         app.planA22SelectionSettled && app.benchmarkPlaybackOwner?.let {
-                            app.installedAtlasFor(it)?.encodedSlots==count
+                            app.installedAtlasFor(it)?.encodedSlots==count ||
+                                app.pickerAvcMoving(Long.MIN_VALUE) && app.avcHandoff.resourceWindow()?.feeds == count
                         }==true
                 }
             }
@@ -2738,10 +2739,26 @@ internal object PlanRProductionBenchmark {
                     if(!app.planVScenarioPickerSelect(checkNotNull(contentId),target,0,false) ||
                         app.latestSelectionId<=previous)throw StageTimeout("Resource picker refused")
                     val id=app.latestSelectionId
+                    var directCounters: Any? = null
+                    var firstDirect = 0
                     await("Resource motion unverified",20_000L) {
                         if(app.playbackActionErrorRevision!=revision || app.latestSelectionId!=id)
                             throw StageTimeout("Resource change interrupted")
-                        app.observedSelectionMotion(id) && app.tiles.map { it.channel }.toSet()==alternateSelection
+                        if (app.tiles.map { it.channel }.toSet()!=alternateSelection) return@await false
+                        if (app.observedSelectionMotion(id)) return@await true
+                        // Direct video has no atlas. Require two further outputs on
+                        // the same active counter, only for resource stabilization.
+                        if (count != 1 || !app.a401SingleReady()) {
+                            directCounters = null
+                            return@await false
+                        }
+                        val direct = app.tiles.single().feed
+                        val current = direct.playerOrNull?.videoDecoderCounters ?: return@await false
+                        if (directCounters !== current) {
+                            firstDirect = direct.renderedVideoFrames
+                            directCounters = current
+                        }
+                        direct.renderedVideoFrames - firstDirect >= 2
                     }
                     expected=checkNotNull(alternateSelection)
                     alternateSelection=null
@@ -2811,7 +2828,11 @@ internal object PlanRProductionBenchmark {
                 evidence.put(row)
                 val start=point()
                 val cacheStart=app.archiveResourceSnapshot()
-                val frames=owner.renderedVideoFrames.toLong()
+                val avc = app.avcHandoff.resourceWindow()?.takeIf { count > 1 && app.pickerAvcMoving(Long.MIN_VALUE) }
+                val generation = if (avc == null) null else app.avcCodecs.activeGeneration()
+                row.put("frameSource", if (avc == null) "MEDIA3_OUTPUT" else "AVC_MOVING_TEXTURE")
+                    .put("avcGeneration",generation)
+                val frames=avc?.updates ?: owner.renderedVideoFrames.toLong()
                 val counters=owner.player.videoDecoderCounters
                 val dropped=counters?.droppedBufferCount
                 val startedThermal=start.thermal
@@ -2824,22 +2845,34 @@ internal object PlanRProductionBenchmark {
                 val underruns=owner.observedAudioUnderruns
                 var last=start
                 var peak=start.pss
-                var stable=frames>=0 && counters!=null && sourceHeights.all { it!=null && it>0 }
+                var stable=frames>=0 && (if (avc != null) generation != null else counters!=null) && sourceHeights.all { it!=null && it>0 }
                 fun record() {
                     val owners=app.planA31OwnerFence()
-                    if(app.benchmarkPlaybackOwner!==owner || owners.videoDecoders!=1 || owners.localPlayers!=1 ||
-                        app.installedAtlasFor(owner)!==installed || count>1 && installed?.encodedSlots!=count ||
+                    val current = if (avc == null) null else app.avcHandoff.resourceWindow()
+                    val parked = if (avc == null) 0 else app.tiles.count { it.feed.parkedAvcStandby }
+                    val routeValid = if (avc != null) {
+                        generation == app.avcCodecs.activeGeneration() && current?.feeds == count &&
+                            current.gaps == avc.gaps && current.dropped == avc.dropped &&
+                            parked == count - 1 && app.pickerAvcMoving(Long.MIN_VALUE)
+                    } else app.installedAtlasFor(owner)===installed && (count==1 || installed?.encodedSlots==count)
+                    if(app.benchmarkPlaybackOwner!==owner || owners.videoDecoders!=1 || owners.localPlayers!=1+parked ||
+                        !routeValid ||
                         !app.planRScenarioPlaybackReady(count) || last.pss<=0 ||
                         owner.observedAudioUnderruns!=underruns) stable=false
-                    val currentFrames=owner.renderedVideoFrames.toLong()
+                    val currentFrames=if (avc == null) owner.renderedVideoFrames.toLong() else current?.updates ?: -1L
                     if(last.elapsed-priorTime>6_500L || last.elapsed-priorTime>=1000L && currentFrames<=priorFrames) stable=false
-                    if(owner.playerOrNull?.videoDecoderCounters!==counters || app.tiles.map {
+                    if(avc == null && owner.playerOrNull?.videoDecoderCounters!==counters || app.tiles.map {
                         app.actualSourceRendition(it.feed.sourceStream.profileLabel)?.second }!=sourceHeights) stable=false
                     if(last.thermal>=PowerManager.THERMAL_STATUS_SEVERE && severeAt==null)
                         severeAt=last.elapsed-start.elapsed
                     samples.put(last.json().put("owners",owners.resourceJson()).put("frames",currentFrames)
                         .put("audioUnderruns",owner.observedAudioUnderruns-underruns)
-                        .put("dropped",if(counters==null || dropped==null)JSONObject.NULL else counters.droppedBufferCount-dropped))
+                        .put("parkedAvcPlayers",parked).put("avcGaps",current?.gaps)
+                        .put("dropped",when {
+                            avc != null -> current?.let { it.dropped-avc.dropped } ?: JSONObject.NULL
+                            counters==null || dropped==null -> JSONObject.NULL
+                            else -> counters.droppedBufferCount-dropped
+                        }))
                     priorTime=last.elapsed
                     priorFrames=currentFrames
                     peak=maxOf(peak,last.pss)
@@ -2875,7 +2908,7 @@ internal object PlanRProductionBenchmark {
                     start.energyNwh-last.energyNwh else null
                 row.put("firstSevereMs",severeAt?:JSONObject.NULL)
                 row.put("metrics",A4ResourceRun.assessment(count,last.elapsed-start.elapsed,last.cpu-start.cpu,
-                    peak,owner.renderedVideoFrames.toLong()-frames,energy,stable))
+                    peak,priorFrames-frames,energy,stable))
             }
             choose(1,"A4 · Restore F1 Live")
         }
@@ -3025,6 +3058,10 @@ internal object PlanRProductionBenchmark {
                         .put("renditionHeights",JSONObject().also { sizes ->
                             labels.forEach { sizes.put(it,app.actualSourceRendition(it)?.second ?: JSONObject.NULL) }
                         })
+                    row.put("avcPhase", app.avcHandoff.phase?.name ?: JSONObject.NULL)
+                        .put("avcCodecOwnership", app.avcCodecs.report())
+                        .put("observedVideoDecoders", app.observedActiveVideoDecoders)
+                    if (app.avcHandoff.phase != null) row.put("avcMotionCounters", app.avcHandoff.motionReport())
                     row.put("pacingMode","AUTOMATIC_NEAR_CUT")
                         .put("pacingEnabled",CameraPacing.pacedRenders>paced).put("pacedRenders",CameraPacing.pacedRenders-paced)
                     if(programmeAtInput!=null && programmeAtInput===app.captionSourceFeed &&
@@ -3292,7 +3329,11 @@ internal object PlanRProductionBenchmark {
                 for((index,enabled) in listOf(false,first,!first,first,!first).withIndex()) {
                     guard()
                     if(SystemClock.elapsedRealtime()-run>=260_000L)break
-                    if(index>=3 && A401EditEvidence.pacingAttempts(probes).optString("status")=="MATCHED")break
+                    if (index >= 3) {
+                        val status = A401EditEvidence.pacingAttempts(probes).optString("status")
+                        if (status == "MATCHED" || !VideoThermalBudget.adaptationEnabled &&
+                            status in setOf("UNMATCHED_thermalBefore", "UNMATCHED_thermalAfter")) break
+                    }
                     val name=if(index==0)"PACING_WARMUP" else
                         (if(enabled)"PACING_ON" else "PACING_OFF")+(if(index>=3)"_REPEAT" else "")
                     seek(target,name+"_POSITION")

@@ -910,7 +910,7 @@ internal const val POSITIONS_SLACK_MS = 5_000L
 
 /** A jsonStream line: the offset from the stream's start as "HH:MM:SS.mmm", then the JSON. */
 internal fun streamLine(offsetMs: Long, json: String): String =
-    "%02d:%02d:%02d.%03d".format(offsetMs / 3_600_000, offsetMs / 60_000 % 60, offsetMs / 1000 % 60, offsetMs % 1000) + json + '\n'
+    "%02d:%02d:%02d.%03d".format(java.util.Locale.ROOT, offsetMs / 3_600_000, offsetMs / 60_000 % 60, offsetMs / 1000 % 60, offsetMs % 1000) + json + '\n'
 
 /**
  * An archive stream's lines from before [untilUtc], re-counted from [newStart] instead of the

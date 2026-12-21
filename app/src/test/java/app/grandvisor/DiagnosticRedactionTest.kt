@@ -6,6 +6,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DiagnosticRedactionTest {
+    @Test fun opaqueSubscriptionTokensNeverReachExports() {
+        val message = """{"subscriptionToken":"opaque-value"} subscription_token=secret"""
+        assertEquals("""{"subscriptionToken":"[redacted]"} subscription_token=[redacted]""",
+            DiagnosticRedaction.redact(message))
+    }
+
     @Test fun utf8SizeMatchesExistingEncoderIncludingMalformedSurrogates() {
         val samples = listOf(
             "", "ASCII decoder evidence", "GrandVisor · 日本語",

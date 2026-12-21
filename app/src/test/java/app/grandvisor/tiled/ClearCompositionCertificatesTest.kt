@@ -18,6 +18,7 @@ class ClearCompositionCertificatesTest {
         assertNotEquals(key, ClearCompositionCertificates.key(request(byteArrayOf(1,2,4))))
         assertNotEquals(key, ClearCompositionCertificates.key(request().copy(firstOutputSequenceNumber=2)))
         assertNotEquals(key, ClearCompositionCertificates.key(request().copy(frameRateNumerator=25)))
+        assertNotEquals(key, ClearCompositionCertificates.key(request().copy(fullCodedCanvas=true)))
         assertNotEquals(key, ClearCompositionCertificates.key(request().copy(cells=request().cells.reversed())))
         assertNotEquals(key, ClearCompositionCertificates.key(request().copy(feeds=request().feeds.reversed())))
         val cache = ClearCompositionCertificates()

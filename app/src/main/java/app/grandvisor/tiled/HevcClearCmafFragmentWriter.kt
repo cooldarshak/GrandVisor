@@ -1,6 +1,5 @@
 package app.grandvisor.tiled
 
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -168,10 +167,10 @@ internal object HevcClearCmafFragmentWriter {
         val tfdt = fullBox("tfdt", 1, 0, uint64(baseDecodeTimeTicks))
 
         // The data offset is relative to the moof base and points just beyond the mdat header.
-        val provisionalTrun = buildTrun(samples, 0)
-        val provisionalTraf = box("traf", tfhd + tfdt + provisionalTrun)
-        val provisionalMoof = box("moof", mfhd + provisionalTraf)
-        val dataOffset = Math.addExact(provisionalMoof.size.toLong(), 8L)
+        // The trun has a fixed full-box header, count, offset and four fields per sample.
+        // Compute its size without encoding a second copy of the sample table.
+        val dataOffset = 8L + mfhd.size + 8L + tfhd.size + tfdt.size +
+            TRUN_FIXED_BYTES + TRUN_SAMPLE_BYTES.toLong() * samples.size + 8L
         require(dataOffset <= Int.MAX_VALUE.toLong()) { "trun data_offset exceeds signed int range" }
 
         val trun = buildTrun(samples, dataOffset.toInt())
@@ -211,18 +210,25 @@ internal object HevcClearCmafFragmentWriter {
     }
 
     private fun buildTrun(samples: List<EncodedSample>, dataOffset: Int): ByteArray {
-        val payload = ByteArrayOutputStream(8 + samples.size * 16)
-        payload.write(uint32(samples.size.toLong()))
-        payload.write(uint32(dataOffset.toLong()))
+        // writePrepared validated every field before narrowing to its wire bits.
+        val box = ByteBuffer.allocate(TRUN_FIXED_BYTES + TRUN_SAMPLE_BYTES * samples.size)
+            .order(ByteOrder.BIG_ENDIAN)
+        box.putInt(box.capacity())
+        box.put("trun".toByteArray(Charsets.US_ASCII))
+        box.putInt(0x01000f01) // version 1 for signed offsets, flags for all four fields
+        box.putInt(samples.size)
+        box.putInt(dataOffset)
         samples.forEach { sample ->
-            payload.write(uint32(sample.durationTicks))
-            payload.write(uint32(sample.size.toLong()))
-            payload.write(uint32(sample.sampleFlags))
-            payload.write(uint32(sample.compositionTimeOffsetTicks.toInt().toLong() and UINT32_MAX))
+            box.putInt(sample.durationTicks.toInt())
+            box.putInt(sample.size)
+            box.putInt(sample.sampleFlags.toInt())
+            box.putInt(sample.compositionTimeOffsetTicks.toInt())
         }
-        // version 1 for signed composition offsets. Flags: data_offset, duration, size, flags, CTO.
-        return fullBox("trun", 1, 0x000f01, payload.toByteArray())
+        return box.array()
     }
+
+    private const val TRUN_FIXED_BYTES = 20
+    private const val TRUN_SAMPLE_BYTES = 16
 
     private fun fullBox(type: String, version: Int, flags: Int, payload: ByteArray): ByteArray {
         val header = byteArrayOf(

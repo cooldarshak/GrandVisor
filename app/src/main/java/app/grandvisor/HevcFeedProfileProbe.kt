@@ -380,6 +380,7 @@ internal object HevcFeedProfileCapture {
             val oldest = profiles.keys.first()
             profiles.remove(oldest)
             feedProgress.remove(oldest)
+            cmafProgress.remove(oldest)
         }
         revision++
     }

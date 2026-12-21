@@ -196,7 +196,11 @@ internal class NativeClearArchiveBridge(
                 fullParentPreviouslyQualified = progressiveReuse.previouslyQualified(trial, selected.epoch)){
                     state.let{!it.closed&&it.context!=null&&it.epoch==selected.epoch}&&app.grandvisor.PlanRProduction.current===trial
                 }
-        }finally{work.unlock()}
+        } finally {
+            work.unlock()
+            // A concurrent close can lose its tryLock during the snapshot.
+            retireDisabled()
+        }
     }
 
     /** First-group candidate from the offered source geometry and rate. It is

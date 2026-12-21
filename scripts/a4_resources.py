@@ -65,6 +65,8 @@ def owner_generation(owners, *, legacy_route=False):
 
 MEDIA_KINDS = ("ARCHIVE_CACHE", "SHARED_FRAGMENT", "RELAY_EXCLUSIVE", "DASH_EXCLUSIVE",
                "SIDECAR", "CLEAR_SOURCE", "PROTECTED_SOURCE", "BAKED_QUEUE")
+AVC_KINDS = ("AVC_DIRECT", "AVC_TEXTURE_PAYLOAD")
+AVC_COUNTERS = tuple(kind + field for kind in AVC_KINDS for field in ("OwnedBytes", "PinnedBytes"))
 OWNER_COUNTERS = ("graphicsOwners", "graphicsPending", "graphicsFailures", "eglContexts",
                   "eglWindows", "decoderTextures", "allocatorOwners", "allocatorPending",
                   "allocatorFailures", "allocatorUsedBytes", "allocatorFreeBytes") + tuple(
@@ -83,6 +85,11 @@ def cycle_ownership(report, rows, pss):
     previous = -1
     samples = []
     elapsed = -1
+    # Older version 1 exports predate AVC. Never fill missing samples with zero.
+    has_avc = any(isinstance(row.get("memoryOwners"), dict) and
+                  any(k in row["memoryOwners"] for k in AVC_COUNTERS) for row in rows[::5])
+    counters = OWNER_COUNTERS + (AVC_COUNTERS if has_avc else ())
+    kinds = MEDIA_KINDS + (AVC_KINDS if has_avc else ())
     for i, row in enumerate(rows):
         trace = row.get("selectionTrace")
         check(type(trace) is int and trace >= 0, "Missing cycle trace")
@@ -97,11 +104,11 @@ def cycle_ownership(report, rows, pss):
         elapsed = now
         owners = row.get("memoryOwners")
         check(isinstance(owners, dict) and all(type(owners.get(k)) is int and owners[k] >= 0
-              for k in OWNER_COUNTERS), "Invalid allocation counters")
-        check(all(owners[k+"PinnedBytes"] <= owners[k+"OwnedBytes"] for k in MEDIA_KINDS),
+              for k in counters), "Invalid allocation counters")
+        check(all(owners[k+"PinnedBytes"] <= owners[k+"OwnedBytes"] for k in kinds),
               "Pinned exceeds owned")
         samples.append(owners)
-    series = {k: [sample[k] for sample in samples] for k in OWNER_COUNTERS}
+    series = {k: [sample[k] for sample in samples] for k in counters}
     series["pssKiB"] = pss
     for k in ("graphicsFailures", "allocatorFailures"):
         check(series[k] == sorted(series[k]), "Retirement failure counter reset")

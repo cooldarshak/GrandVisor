@@ -93,6 +93,19 @@ impl Writer {
         period_us: u64,
         yuv_budget: u64,
     ) -> Option<Batch> {
+        self.write_with_headers(generation, cameras, period_us, yuv_budget, [0, 0])
+    }
+
+    /// Reserve gaps for transport headers so the wire encoder can fill them
+    /// without allocating and copying a second complete compressed batch.
+    pub(crate) fn write_with_headers(
+        &mut self,
+        generation: u64,
+        cameras: &[Camera<'_>],
+        period_us: u64,
+        yuv_budget: u64,
+        [batch_header, packet_header]: [usize; 2],
+    ) -> Option<Batch> {
         if !(2..=8).contains(&cameras.len())
             || !matches!(period_us, 20000 | 40000)
             || self.generation.is_some_and(|g| g > generation)
@@ -113,8 +126,26 @@ impl Writer {
         if next > i64::MAX as u64 || end > i64::MAX as u64 {
             return None;
         }
+        let mut capacity = batch_header.checked_add(total.checked_mul(packet_header)?)?;
+        for camera in cameras {
+            if camera.pictures.len() != count {
+                return None;
+            }
+            for nal in [camera.sps, camera.pps]
+                .into_iter()
+                .chain(camera.pictures.iter().flat_map(|p| p.nals.iter().copied()))
+            {
+                capacity = capacity.checked_add(4)?.checked_add(nal.len())?;
+            }
+        }
+        if capacity > 32 * 1024 * 1024 {
+            return None;
+        }
+        let mut data = Vec::new();
+        data.try_reserve_exact(capacity).ok()?;
+        data.resize(batch_header, 0);
         let mut batch = Batch {
-            data: Vec::new(),
+            data,
             packets: Vec::with_capacity(total),
             minimum_yuv_bytes: 0,
             pending: vec![None; total],
@@ -122,7 +153,6 @@ impl Writer {
         };
         for (lane, c) in cameras.iter().enumerate() {
             if cameras[..lane].iter().any(|a| a.id == c.id)
-                || c.pictures.len() != count
                 || c.width == 0
                 || c.height == 0
                 || c.width > 1920
@@ -161,7 +191,8 @@ impl Writer {
                 if batch.pending[slot].replace(stamp).is_some() {
                     return None;
                 }
-                let offset = batch.data.len();
+                let offset = batch.data.len() + packet_header;
+                batch.data.resize(offset, 0);
                 let restart = decode == 0;
                 if restart {
                     append(&mut batch.data, c.sps, 7)?;

@@ -68,6 +68,7 @@ internal class ClearCompositionCertificates {
             number(request.outputTrackId); number(request.firstOutputSequenceNumber)
             number(request.frameRateNumerator.toLong()); number(request.frameRateDenominator.toLong())
             number(request.outputGrid.columns.toLong()); number(request.outputGrid.rows.toLong())
+            number(if (request.fullCodedCanvas) 1L else 0L)
             number(request.cells.size.toLong())
             request.cells.forEach { cell ->
                 number(cell.feedIndex.toLong()); number(cell.sourceTileIndex.toLong())
