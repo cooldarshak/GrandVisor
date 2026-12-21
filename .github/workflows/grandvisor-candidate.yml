@@ -8,7 +8,6 @@ permissions:
 
 jobs:
   candidate:
-    needs: [a4-emulator]
     if: github.ref == 'refs/heads/rustnativev2'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -30,7 +29,15 @@ jobs:
         with:
           packages: platform-tools
       - uses: gradle/actions/setup-gradle@v4
+      - name: Reuse pinned cargo-ndk installation
+        id: cargo-ndk
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/cargo-ndk
+          key: grandvisor-cargo-ndk-4.1.2-rust-1.91.1-ubuntu24-${{ runner.arch }}
       - name: Install SDK, NDK and Rust
+        env:
+          CARGO_NDK_CACHE_HIT: ${{ steps.cargo-ndk.outputs.cache-hit }}
         shell: bash
         run: |
           set -euo pipefail
@@ -42,7 +49,10 @@ jobs:
             sdkmanager "platforms;android-37"
           fi
           rustup toolchain install 1.91.1 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
-          cargo +1.91.1 install cargo-ndk --version 4.1.2 --locked --root "$RUNNER_TEMP/cargo-ndk"
+          if [[ "$CARGO_NDK_CACHE_HIT" != true ]]; then
+            cargo +1.91.1 install cargo-ndk --version 4.1.2 --locked --root "$RUNNER_TEMP/cargo-ndk"
+          fi
+          echo "PITWALL_BUILT_AT=$(LC_ALL=C git show -s --date=format-local:'%b %-d, %H:%M' --format=%cd HEAD)" >> "$GITHUB_ENV"
       - name: Verify native policy and composition
         working-directory: native/architecture-g
         run: |
@@ -68,7 +78,7 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends ffmpeg
           fi
-          ./gradlew --no-daemon :app:testDebugUnitTest \
+          ./gradlew --daemon :app:testDebugUnitTest \
             --tests '*AvcFragmentTimingTest' --tests '*AvcManifestBootstrapTest' --tests '*AvcArchiveSamplesTest' \
             --tests '*DeferredFeedPlayerTest' --tests '*HudCombinedPanelTest' --tests '*OverlayTowerSamplerTest' \
             --tests '*RibbonGeometryTest' --tests '*SceneReleaseStepsTest' --tests '*TrackMapControlsTest' --tests '*BakedCastCodecFramingTest' \
@@ -397,7 +407,7 @@ jobs:
             "$keystore" "$APK_SIGNING_STORE_PASSWORD" "$APK_SIGNING_KEY_ALIAS" "$APK_SIGNING_KEY_PASSWORD" > keystore.properties
           mkdir -p app/src/main/assets/licenses
           cp LICENSE THIRD_PARTY_NOTICES LICENSES/F1-TV-Tizen-MIT.txt app/src/main/assets/licenses/
-          ./gradlew --no-daemon :app:assembleDebug
+          ./gradlew --daemon :app:assembleDebug
       - name: Verify the installed app identity, signer and version
         id: identity
         shell: bash
@@ -445,10 +455,12 @@ jobs:
         with:
           name: grandvisor-signed-candidate
           path: ${{ runner.temp }}/candidate/
+          compression-level: 0
           if-no-files-found: error
 
   signed-smoke-pair:
-    needs: [signed-smoke]
+    # The checks run independently, but both matrices must pass for the final receipt.
+    needs: [signed-smoke, a4-emulator]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -497,7 +509,16 @@ jobs:
         with:
           packages: platform-tools
       - uses: gradle/actions/setup-gradle@v4
+      - name: Reuse pinned cargo-ndk installation
+        id: cargo-ndk
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/cargo-ndk
+          key: grandvisor-cargo-ndk-4.1.2-rust-1.91.1-ubuntu24-${{ runner.arch }}
       - name: Install SDK, NDK and Rust
+        env:
+          CARGO_NDK_CACHE_HIT: ${{ steps.cargo-ndk.outputs.cache-hit }}
+          RUST_ANDROID_TARGET: ${{ matrix.arch == 'x86' && 'i686-linux-android' || 'x86_64-linux-android' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -508,8 +529,11 @@ jobs:
           elif grep -qE '^[[:space:]]*platforms;android-37[[:space:]]*\|' "$RUNNER_TEMP/android-packages"; then
             sdkmanager "platforms;android-37"
           fi
-          rustup toolchain install 1.91.1 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
-          cargo +1.91.1 install cargo-ndk --version 4.1.2 --locked --root "$RUNNER_TEMP/cargo-ndk"
+          rustup toolchain install 1.91.1 --profile minimal --target "$RUST_ANDROID_TARGET"
+          if [[ "$CARGO_NDK_CACHE_HIT" != true ]]; then
+            cargo +1.91.1 install cargo-ndk --version 4.1.2 --locked --root "$RUNNER_TEMP/cargo-ndk"
+          fi
+          echo "PITWALL_BUILT_AT=$(LC_ALL=C git show -s --date=format-local:'%b %-d, %H:%M' --format=%cd HEAD)" >> "$GITHUB_ENV"
       - name: Build JNI libraries from this commit
         working-directory: native/architecture-g
         shell: bash
@@ -525,7 +549,7 @@ jobs:
           test ! -e keystore.properties
           export GRANDVISOR_HEVC_FIXTURE_DIR="$GITHUB_WORKSPACE/tools/fixtures/a401"
           export GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR="$RUNNER_TEMP/composition"
-          ./gradlew --no-daemon :app:testDebugUnitTest --tests '*HevcClearCmafGridComposerTest.composesTwoTimedClearCmafFeedsIntoOneGridTrack'
+          ./gradlew --daemon :app:testDebugUnitTest --tests '*HevcClearCmafGridComposerTest.composesTwoTimedClearCmafFeedsIntoOneGridTrack'
           export GRANDVISOR_HEVC_TILE_FIXTURE_DIR="$RUNNER_TEMP/media-assets"
           mkdir -p "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
           if ! command -v ffmpeg >/dev/null; then
@@ -537,7 +561,7 @@ jobs:
           python3 scripts/a4_avc_ipb.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
           python3 scripts/a4_avc_temporal.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
           cp "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR/hevc_tizen_cmaf_grid.mp4" "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR/"
-          ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+          ./gradlew --daemon :app:assembleDebug :app:assembleDebugAndroidTest
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
       - name: Exercise Media3, JNI and HUD input on ${{ matrix.device }}

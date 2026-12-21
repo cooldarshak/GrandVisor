@@ -3120,10 +3120,17 @@ class ProductionWiringTests(unittest.TestCase):
                         r"(?:@Config\([^)]*\)\s+)?fun\s+(\w+)\(", source[cls.end():end]))
         self.assertEqual(set(),required,"Required tests outside the candidate Gradle filters")
 
-    def test_candidate_signing_requires_both_emulator_routes(self):
+    def test_candidate_acceptance_requires_both_emulator_routes(self):
         workflow = contents(".github/workflows/grandvisor-candidate.yml")
-        candidate, matrix = workflow.split("\n  a4-emulator:", 1)
-        self.assertIn("  candidate:\n    needs: [a4-emulator]", candidate)
+        candidate, remaining = workflow.split("\n  signed-smoke-pair:", 1)
+        acceptance, remaining = remaining.split("\n  a4-emulator:", 1)
+        matrix, smoke = remaining.split("\n  signed-smoke:", 1)
+        self.assertNotIn("needs:", candidate)
+        self.assertNotIn("needs:", matrix)
+        self.assertIn("needs: [candidate]", smoke)
+        self.assertIn("needs: [signed-smoke, a4-emulator]", acceptance)
+        self.assertIn("scripts/a4_candidate_smoke.py --pair", acceptance)
+        self.assertNotIn("always()", acceptance)
         self.assertIn("actions/upload-artifact@", candidate)
         self.assertIn("APK_SIGNING_KEYSTORE_BASE64", candidate)
         self.assertNotIn("APK_SIGNING_", matrix)
@@ -3131,7 +3138,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertNotIn("always()", candidate)
         for target in ("phone31", "tv31-lowram"):
             self.assertIn("device: "+target+",", matrix)
+            self.assertIn("device: "+target+",", smoke)
         self.assertIn("script: bash scripts/run_rendernode_instrumentation.sh a4", matrix)
+        self.assertIn("script: python3 scripts/a4_candidate_smoke.py", smoke)
 
     def test_mandatory_instrumentation_footer_matches_each_junit_class(self):
         runner = contents("scripts/run_rendernode_instrumentation.sh")
