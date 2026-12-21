@@ -2,6 +2,12 @@
 
 **Release decision — hold.** Build 40 met 13 of 20 internal edit deadlines. Only two of nine additions or replacements met the target. The four-to-eight transition took 9.569 seconds. Internal submission can precede display. No historical run qualifies changed code.
 
+### Where the four-to-eight edit spent time
+
+The recorded edit took 3,906 ms from handler entry to arming and another 5,664 ms to moving-frame submission, rounded separately. Within preparation, prerequisite reads occupied 2,233 ms and video reads occupied 1,098 ms. Their recorded intervals did not overlap. Count the union of intervals within each category so parallel requests do not inflate these numbers. The trace shows metadata concurrency dropping from two to one with 15,236 ms buffered and three competing reads. It does not report the device capacity at that instant.
+
+Foreground metadata can now borrow spare measured capacity while keeping a lane available for playback. The existing video worker limits remain in force. Check the recorded capacity, reserve, competing requests and actual deadlines together on the next run. Do not subtract the theoretical savings from the original measurement.
+
 ### Build 40 decision audit
 
 The camera scheduler needs to choose a video boundary before the next network request has completed. It can measure completed requests and use them to decide how early to start. It cannot measure a request it skipped. Use these separate results from the same selection and video group.
@@ -27,7 +33,7 @@ Run `python3 scripts/a401_switch_timing.py report.json` to inspect the pairs. Re
 
 ### What still has fixed values
 
-The repository inventory covered 1,974 files including 96 binary assets. Reviewing the 22 remaining ten-digit candidates in the runtime trees found time conversions, an animation duration, HEVC level limits and deterministic test generators. No candidate in that group was a replay identifier. The scan is heuristic and does not prove that no hardcoding remains.
+The repository inventory covered 1,981 files including 96 binary assets. Reviewing the 22 remaining ten-digit candidates in the runtime trees found time conversions, an animation duration, HEVC level limits and deterministic test generators. No candidate in that group was a replay identifier. The scan is heuristic and does not prove that no hardcoding remains.
 
 | Category | Current decision |
 | --- | --- |
@@ -935,8 +941,14 @@ pictures, one reordered picture, POC type 0 and seven-bit frame numbers.
 Those headers cannot establish slice structure, GOP alignment, prediction
 weights or reference marking. An AVC sequence cannot freely change picture
 dimensions while retaining the independent prediction state of these cameras.
-The Rust experiment rejects mixed geometry. No production admission or
-presentation path exists for this configuration. Do not send alternating
+The slice-interleaving experiment requires matching geometry. A separate
+Rust sequence path accepts independently decodable clear groups with mixed
+dimensions, retaining the original samples. Android extraction and a bounded
+I420 queue pair outputs by camera and race timestamp. The generated 50 fps
+test includes the four reported dimensions and seven-bit picture order counters.
+This checks sample handling with generated content. It does not demonstrate
+sustained hardware throughput. No production HLS admission or synchronized
+programme-clock presentation path exists for this configuration. Do not send alternating
 single-camera frames to the HEVC atlas renderer. Require a common authorized
 format, full sample validation, hardware throughput and synchronized per-camera
 presentation before switching routes.
@@ -960,6 +972,23 @@ crypto or trick-play flags count. There are no extra playlist requests.
   channel IDs and active AVC decoder formats.
 
 This observation does not select tracks or switch decoders.
+
+The five Build 40 inventory records all reported a lower common resolution.
+They lack sample-level timing. Run `python3 scripts/a401_switch_timing.py Benchmark.zip`
+on a diagnostic export to distinguish those older records from incomplete,
+unsupported or non-overlapping windows. `TIMESTAMPS_ONLY` indicates aligned
+sample clocks around sync flags. It cannot prove that each camera starts on
+a self-contained keyframe. The reported YUV bytes cover one complete group
+of uncompressed pictures. They exclude decoder, graphics and network memory.
+For example, 25 pictures per lane at the four recorded sizes would occupy
+166,320,000 bytes. This is a fixture calculation, not measured memory usage.
+
+The Rust input path checks that every slice refers to its own camera's PPS
+and that the PPS selects the supplied SPS. It rejects a repeated first
+macroblock address, mismatched dimensions, incomplete timestamps, and
+non-IDR starts. These checks cover a subset of AVC syntax. Hardware
+qualification, adaptive playback capability and protected playback eligibility
+remain separate checks.
 
 ## A4-05 · Finish the agreed Rust migration
 

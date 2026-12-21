@@ -263,11 +263,14 @@ internal object ArchiveCameraChange {
     fun competingReads(programme: Int, preparations: Int, owned: Int): Int =
         programme + (preparations - owned).coerceAtLeast(0)
 
+    const val METADATA_OVERLAP_MS = 8_000L
+    private const val METADATA_LANES = 4
+
     fun metadataWorkers(normal:Int, bufferMs:Long, competing:Int):Int {
         if (bufferMs < 0) return normal
         val ceiling = when {
             bufferMs < 4000 -> 1
-            bufferMs < 8000 -> 2
+            bufferMs < METADATA_OVERLAP_MS -> 2
             else -> 4
         }
         return minOf(normal,ceiling,(4-competing).coerceAtLeast(1))
@@ -280,6 +283,22 @@ internal object ArchiveCameraChange {
         if (feeds < 4 || reserveMs < 7_000 || competing > 1)
             return metadataWorkers(normal, reserveMs, competing)
         return minOf(normal, 4 - competing.coerceAtLeast(0))
+    }
+
+    /** Only master/playlist/init requests can spend surplus foreground
+     * capacity. Keep a lane free for the programme and preserve the normal
+     * backpressure when playback reserve falls or the network is busy. */
+    fun prerequisiteWorkers(normal: Int, reserveMs: Long, competing: Int, feeds: Int,
+                            editing: Boolean): Int {
+        val baseline = editingWorkers(normal, reserveMs, competing, feeds)
+        if (!editing || normal <= METADATA_LANES || competing < 0 || competing >= normal || reserveMs < METADATA_OVERLAP_MS)
+            return baseline
+        val spare = normal - competing - 1
+        // Reserve is wall-time headroom. Grow only beyond the existing
+        // metadata overlap floor, up to the four-lane metadata scheduler.
+        val extra = ((reserveMs - METADATA_OVERLAP_MS) / (METADATA_OVERLAP_MS / METADATA_LANES))
+            .coerceAtMost(METADATA_LANES - 1L).toInt()
+        return maxOf(baseline, minOf(feeds, METADATA_LANES, spare, baseline + extra))
     }
 
     // Wall time to complete the *missing* lanes, including one proof per

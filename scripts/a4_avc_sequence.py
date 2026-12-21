@@ -5,7 +5,7 @@ from struct import pack, unpack_from
 import argparse
 from subprocess import run
 from tempfile import TemporaryDirectory
-from a4_avc_ipb import source, parse, ffmpeg
+from a4_avc_ipb import source, parse, ffmpeg, wide_headers
 
 
 def pixels(data):
@@ -18,20 +18,28 @@ def field(data):
     return pack(">I", len(data)) + data
 
 
-def exercise(binary, sizes, assets=None):
+def exercise(binary, sizes, assets=None, wide=False, next_sizes=None):
     combined = bytearray()
     receipts = []
     minimum = []
     expected = []
-    for gop, group in enumerate((sizes, sizes[1:] + sizes[:1])):
+    next_sizes = next_sizes or sizes[1:] + sizes[:1]
+    if len(next_sizes) != len(sizes):
+        raise ValueError("Quality changes must retain camera identity")
+    for gop, group in enumerate((sizes, next_sizes)):
         wire = bytearray(pack(">III", 20000, 25, len(group)))
         for index, (width, height) in enumerate(group):
             stream = source(("testsrc2", "smptebars", "testsrc", "smptehdbars")[index % 4],
                             f"{width}x{height}")
+            if wide:
+                original = sha256(pixels(stream)).digest()
+                stream = wide_headers(stream, True, wide_poc=True)
             frames = parse(stream)[gop * 25:(gop + 1) * 25]
             wire.extend(pack(">III", index, width, height) + field(frames[0][7]) + field(frames[0][8]))
             size = width * height * 3 // 2
             raw = pixels(stream)
+            if wide and sha256(raw).digest() != original:
+                raise RuntimeError("Changing slice header widths changed decoded pixels")
             if len(raw) != 50 * size:
                 raise RuntimeError("Independent decode had unexpected size")
             for i, frame in enumerate(frames):
@@ -52,6 +60,8 @@ def exercise(binary, sizes, assets=None):
         if rejected.returncode != 2 or rejected.stdout:
             raise RuntimeError("Declared dimensions must match the actual SPS before decode")
         needed, count = unpack_from(">QI", output)
+        if needed != sum(w*h*3//2 for w, h in group)*25:
+            raise RuntimeError("Memory accounting disagrees with selected dimensions")
         minimum.append(needed)
         pos = 12
         observed = set()
@@ -77,7 +87,7 @@ def exercise(binary, sizes, assets=None):
         raise RuntimeError("Extra pictures")
     if assets:
         (assets / "avc-sequence.sha256").write_text("\n".join(receipts)+"\n")
-    print(sizes, len(expected), "pictures matched. YUV bytes per group", minimum)
+    print(sizes, "to", next_sizes, len(expected), "pictures matched. YUV bytes per group", minimum)
 
 
 if __name__ == "__main__":
@@ -90,4 +100,5 @@ if __name__ == "__main__":
         tool = Path(directory) / "sequence"
         run(["rustc", "--edition=2021", "-O", Path(__file__).with_suffix(".rs"), "-o", tool], check=True)
         exercise(tool, [(128, 96), (320, 180)] * 4, assets)
-        exercise(tool, [(1920, 1080), (1280, 720), (960, 540), (1280, 720)])
+        exercise(tool, [(1920, 1080), (1280, 720), (960, 540), (1280, 720)], wide=True)
+        exercise(tool, [(1280, 720)] * 2, wide=True, next_sizes=[(1920, 1080)] * 2)

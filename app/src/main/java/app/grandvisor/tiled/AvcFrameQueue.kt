@@ -1,0 +1,83 @@
+package app.grandvisor.tiled
+
+import android.graphics.ImageFormat
+import android.media.Image
+
+/** Worker-local. Register in presentation order before queuing decoder inputs.
+ * Return I420 buffers to the pool as soon as the synchronous sink returns.
+ * A caller must invalidate the worker on seek, owner loss or admission change. */
+internal class AvcFrameQueue(private val budget: Long) {
+    data class Frame(val stamp: AvcSequenceDecoder.Output, val i420: ByteArray)
+    private class Row(val expected: List<AvcSequenceDecoder.Output>) {
+        val frames = arrayOfNulls<Frame>(expected.size)
+    }
+    private val rows = linkedMapOf<Long, Row>()
+    private val pool = ArrayDeque<ByteArray>()
+    private var allocated = 0L
+    private var last = -1L
+    val empty get() = rows.isEmpty()
+
+    fun register(stamps: List<AvcSequenceDecoder.Output>) {
+        val groups = stamps.groupBy { it.raceUs }.toSortedMap()
+        val cameras = groups.values.first().map { it.camera }
+        require(cameras.size in 2..8 && cameras.toSet().size == cameras.size)
+        require(groups.firstKey() > last && groups.values.all { row -> row.map { it.camera } == cameras })
+        for ((time, group) in groups) {
+            rows[time] = Row(group)
+            last = time
+        }
+    }
+
+    fun receive(stamp: AvcSequenceDecoder.Output, copy: (ByteArray) -> Unit) {
+        val row = requireNotNull(rows[stamp.raceUs])
+        val index = row.expected.indexOf(stamp)
+        require(index >= 0 && row.frames[index] == null)
+        require(stamp.width in 2..1920 && stamp.height in 2..1080 &&
+            stamp.width % 2 == 0 && stamp.height % 2 == 0)
+        val size = stamp.width * stamp.height * 3 / 2
+        val reuse = pool.indexOfLast { it.size == size }
+        val bytes = if (reuse >= 0) pool.removeAt(reuse) else {
+            while (allocated + size > budget && pool.isNotEmpty()) allocated -= pool.removeFirst().size
+            check(allocated + size <= budget)
+            allocated += size
+            ByteArray(size)
+        }
+        copy(bytes)
+        row.frames[index] = Frame(stamp, bytes)
+    }
+
+    fun drain(active: () -> Boolean, present: (Long, List<Frame>) -> Unit) {
+        while (rows.isNotEmpty()) {
+            val (time, row) = rows.entries.first()
+            if (row.frames.any { it == null }) return
+            check(active())
+            val frames = row.frames.requireNoNulls().asList()
+            present(time, frames)
+            frames.forEach { pool.addLast(it.i420) }
+            rows.remove(time)
+        }
+    }
+
+    companion object {
+        fun copyImage(image: Image, output: ByteArray) {
+            val crop = image.cropRect
+            require(image.format == ImageFormat.YUV_420_888 && crop.left % 2 == 0 && crop.top % 2 == 0)
+            var cursor = 0
+            image.planes.forEachIndexed { i, plane ->
+                val factor = if (i == 0) 1 else 2
+                val width = crop.width() / factor
+                val data = plane.buffer.duplicate()
+                val first = data.position() + crop.top / factor * plane.rowStride + crop.left / factor * plane.pixelStride
+                for (y in 0 until crop.height() / factor) {
+                    val start = first + y * plane.rowStride
+                    if (plane.pixelStride == 1) {
+                        data.position(start)
+                        data.get(output, cursor, width)
+                        cursor += width
+                    } else for (x in 0 until width) output[cursor++] = data.get(start + x * plane.pixelStride)
+                }
+            }
+            check(cursor == output.size)
+        }
+    }
+}

@@ -34,15 +34,15 @@ def header(nal, lanes):
                 +body+ue(lanes)+ue(2*lanes)+"1")
 
 
-def wide_headers(stream, bottom):
+def wide_headers(stream, bottom, wide_poc=False):
     """Make an independent seven-bit source fixture, preserving CABAC bytes."""
     output = bytearray()
-    for frame in parse(stream):
+    for index, frame in enumerate(parse(stream)):
         for kind,nal in frame.items():
             if kind==7:
                 raw=bits(nal)
                 assert raw[24:28]=="1111"
-                nal=pack(nal[0], raw[:25]+ue(3)+raw[26:])
+                nal=pack(nal[0], raw[:25]+ue(3)+raw[26:27]+(ue(3) if wide_poc else raw[27])+raw[28:])
             elif kind==8:
                 assert nal==bytes.fromhex("68ea83cb20")
                 if bottom:
@@ -80,7 +80,14 @@ def wide_headers(stream, bottom):
                 if code()!=1:
                     code()
                     code()
-                new=raw[:start]+"000"+raw[start:delta]+("1" if bottom else "")+raw[delta:pos]
+                poc = raw[delta-4:delta]
+                if wide_poc:
+                    # Restore the MSBs that wrapped at the old 4-bit boundary.
+                    i = index % 25
+                    value = 2 * (0 if i == 0 else i + (1 if i % 2 else -1))
+                    assert value % 16 == int(poc, 2)
+                    poc = f"{value:07b}"
+                new = raw[:start]+"000"+raw[start:delta-4]+poc+("1" if bottom else "")+raw[delta:pos]
                 nal=pack(nal[0],new+"1"*(-len(new)%8)+raw[pos+(-pos%8):])
             output.extend(b"\0\0\0\1"+nal)
     return bytes(output)

@@ -279,7 +279,7 @@ def runtime_evidence(path):
                         "CAMERA_WINDOW ", "CAMERA_FEEDBACK ", "sending message to a Handler on a dead thread",
                         "CAMERA_STORE_DECLINED ", "CAMERA_SOURCE_STORE ", "VIEWER_FIRST_COMMIT ", "MAIN_THREAD_STALL ",
                         "SINGLE_DECODER_SCENE ", "PitwallFrames: role=player ", "CAMERA_GOP_INDEX ",
-                        "CAMERA_SOURCE_CUT_REJECT ", "SCENE_CODEC_RELEASE ", "phase=REBUFFER ")):
+                        "CAMERA_SOURCE_CUT_REJECT ", "SCENE_CODEC_RELEASE ", "event=avcTrackInventory ", "phase=REBUFFER ")):
                         part[line] += 1
             events |= part
     counts = Counter()
@@ -508,6 +508,30 @@ def runtime_evidence(path):
             counts[role+"Stored"] += fields.get("stored") == "true"
         elif "CAMERA_METADATA_PLAN " in line:
             counts["metadataWorkers_" + fields.get("workers", "unknown")] += 1
+            if "capacity" in fields:
+                counts["metadataCapacity_" + fields["capacity"]] += 1
+        elif "CAMERA_METADATA_RESIZE " in line:
+            if "from" in fields and "to" in fields:
+                counts["metadataResize_" + fields["from"] + "_to_" + fields["to"]] += 1
+        elif "PitwallPlayback: event=avcTrackInventory " in line:
+            # Count observations, not sessions. Never use dimensions or keyframe
+            # alignment alone as evidence of single-decoder presentation.
+            counts["avcInventory_" + fields.get("result", "UNKNOWN")] += 1
+            sync = fields.get("sync", "NOT_RECORDED")
+            if sync == "TIMESTAMPS_ONLY":
+                try:
+                    frames = int(fields["framesPerLane"])
+                    duration = int(fields["durationUs"])
+                    size = int(fields["groupYuvBytes"])
+                    if not (frames > 1 and size > 0 and duration > 0 and duration % frames == 0):
+                        raise ValueError
+                except (KeyError, ValueError):
+                    sync = "INVALID"
+                else:
+                    counts[f"avcPeriodUs_{duration // frames}"] += 1
+                    counts["avcPeakGroupYuvBytes"] = max(counts["avcPeakGroupYuvBytes"], size)
+                    transfer_ms.setdefault("avcKeyframeInterval", []).append(duration / 1000)
+            counts["avcSync_" + sync] += 1
         elif "CAMERA_LOCAL_INDEX " in line:
             counts["localIndexRebuilt" if int(fields["pieces"]) > 1 else "localIndexFallback"] += 1
         elif "CAMERA_GOP_INDEX " in line:
@@ -883,6 +907,68 @@ def verified_internal_hits(report):
     return hits
 
 
+def measured_edit_budget(row):
+    """Split a verified edit at the matching group and arm. No modeled delay.
+    Reads describe occupied wall time, not exclusive causes of the delay.
+    """
+    timing = row.get("switchTiming") or {}
+    if (row.get("operation") not in {"ADD", "READD", "REPLACE"} or
+            row.get("allRequestedFramesVerified") is not True or
+            row.get("installedProjectionVerified") or row.get("failureReason") or
+            timing.get("dropped") != 0 or len(timing.get("arms") or []) != 1):
+        return None
+
+    def valid(n):
+        return type(n) in (float, int) and math.isfinite(n) and n >= 0
+
+    arm = timing["arms"][0]
+    group = arm.get("group")
+    if type(group) is not int or group < 0:
+        return None
+    done = [g for g in timing.get("groups", []) if g.get("group") == group]
+    if len(done) != 1:
+        return None
+    ready, armed = done[0].get("readyMs"), arm.get("atMs")
+    limit = row.get("internalLimitMs")
+    tap_arm = row.get("handlerToArmMs")
+    motion = row.get("handlerToMovingLayoutSubmissionMs")
+    if not all(map(valid, (ready, armed, limit, tap_arm, motion))) or not limit:
+        return None
+    if not ready <= armed or not tap_arm <= motion:
+        return None
+    # switchTiming and the handler have different time origins. Only subtract
+    # stamps on the same clock. Do not shift a read using the arm timestamp.
+    intervals = {"prerequisite": [], "video": []}
+    for read in timing.get("reads", []):
+        if read.get("source") in {"CACHE", "JOINED"}:
+            continue
+        role = read.get("role")
+        if role not in {"MASTER", "INIT", "VIDEO_PLAYLIST", "PROGRAMME", "VIDEO"}:
+            return None
+        begin, end = read.get("beginMs"), read.get("endMs")
+        if not valid(begin) or not valid(end) or begin > end:
+            return None
+        if begin < ready:
+            intervals["video" if role == "VIDEO" else "prerequisite"].append((begin, min(ready, end)))
+
+    def union(windows):
+        total = high = 0
+        for lo, hi in sorted(windows):
+            total += max(0, hi - max(lo, high))
+            high = max(high, hi)
+        return total
+
+    meta, video = intervals["prerequisite"], intervals["video"]
+    both = union(meta + video)
+    phase = "BEFORE_ARM" if tap_arm >= limit else "AFTER_ARM" if motion >= limit else "WITHIN"
+    return dict(group=group, limitMs=limit, phase=phase,
+                handlerToArmMs=round(tap_arm, 2), armToMotionMs=round(motion-tap_arm, 2),
+                readyToArmMs=round(armed-ready, 2), prerequisiteReadMs=round(union(meta), 2),
+                videoReadMs=round(union(video), 2),
+                overlapMs=round(max(0, union(meta)+union(video)-both), 2),
+                traceToReadyOutsideReadsMs=round(max(0, ready-both), 2))
+
+
 def observed_preparation(rows):
     """Join only unambiguous receipts from the same selection and media group."""
     def valid(v):
@@ -1001,6 +1087,10 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     for report in unique.values():
         declared = report["plannedSwitches"]
         recorded = report["switches"]
+        for row in recorded:
+            measured = measured_edit_budget(row)
+            if measured:
+                print("Measured edit budget", report["run"], row.get("action"), measured)
         for measurement in observed_preparation(recorded):
             print("Same-group preparation", report["run"], measurement)
         counts = Counter(r.get("verdict") or "UNKNOWN" for r in recorded)

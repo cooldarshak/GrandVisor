@@ -47,8 +47,7 @@ internal object AvcHeaderScreen {
             p.picParameterSetId != 0 || s.seqParameterSetId != 0 -> "parameter_ids"
             s.profileIdc != 66 && s.profileIdc != 77 -> "profile"
             s.width != format.width || s.height != format.height -> "size_mismatch"
-            !(s.width == 1920 && s.height == 1080 || s.width == 1280 && s.height == 720 || s.width == 960 && s.height == 540 ||
-                s.width == 128 && s.height == 96) -> "geometry"
+            s.width !in 2..1920 || s.height !in 2..1080 || s.width % 2 != 0 || s.height % 2 != 0 -> "geometry"
             !s.frameMbsOnlyFlag || p.bottomFieldPicOrderInFramePresentFlag -> "field_order"
             s.profileIdc == 77 && s.maxNumRefFrames == 2 && s.maxNumReorderFrames == 1 &&
                 s.picOrderCountType == 0 && s.frameNumLength == 4 && format.frameRate == 50f ->

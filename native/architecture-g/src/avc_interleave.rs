@@ -369,6 +369,65 @@ fn picture_geometry(r: &mut Reader<'_>) -> Option<(usize, usize, usize, usize)> 
     Some((width, height, cols, rows))
 }
 
+/// The sequence decoder survives camera changes. A stale PPS in the
+/// codec must never resolve an incoming slice's missing parameter set.
+pub fn sequence_parameter_id(sps: &[u8], pps: &[u8]) -> Option<usize> {
+    if sps.len() > 4096 || pps.len() > 4096 || pps.first()? & 0x9f != 8 || pps[0] & 0x60 == 0 {
+        return None;
+    }
+    let seq = unescape(sps)?;
+    let picture = unescape(pps)?;
+    let seq_id = Reader {
+        bytes: &seq,
+        pos: 32,
+    }
+    .ue()?;
+    let mut r = Reader {
+        bytes: &picture,
+        pos: 8,
+    };
+    let id = r.ue()?;
+    if id > 255 || seq_id > 31 || r.ue()? != seq_id {
+        return None;
+    }
+    r.read(2)?;
+    // No flexible macroblock order for the progressive Main path.
+    (r.ue()? == 0).then_some(id)
+}
+
+/// Only the first three Exp-Golomb fields are needed. Bound the prefix
+/// independently of compressed picture size, including emulation prevention.
+pub fn sequence_slice(nal: &[u8], expected_id: usize) -> Option<usize> {
+    let mut prefix = [0u8; 16];
+    let mut count = 0;
+    let mut zeros = 0;
+    for &b in nal {
+        if zeros == 2 && b == 3 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+        prefix[count] = b;
+        count += 1;
+        if count == prefix.len() {
+            break;
+        }
+    }
+    let mut r = Reader {
+        bytes: &prefix[..count],
+        pos: 8,
+    };
+    let start = r.ue()?;
+    let kind = r.ue()?;
+    if !matches!(kind, 0..=2 | 5..=7)
+        || (nal[0] & 31 == 5 && kind % 5 != 2)
+        || r.ue()? != expected_id
+    {
+        return None;
+    }
+    Some(start)
+}
+
 /// Verify the clear sequence transport's dimensions before budgeting the
 /// decoded pictures. No SPS rewriting here. Reject unrecognized syntax.
 pub fn main_dimensions(nal: &[u8]) -> Option<(u32, u32)> {
@@ -595,6 +654,15 @@ mod config_tests {
         0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x03, 0x00, 0x64, 0x0f, 0x18, 0x31, 0x38,
     ];
     const PPS: &[u8] = &[0x68, 0xea, 0x83, 0xcb, 0x20];
+    #[test]
+    fn sequence_requires_local_parameter_sets() {
+        assert_eq!(sequence_parameter_id(FULL, PPS), Some(0));
+        assert_eq!(sequence_parameter_id(FULL, &[0x68, 0xa2]), None);
+        assert_eq!(sequence_slice(&[0x65, 0xb8], 0), Some(0));
+        assert_eq!(sequence_slice(&[0x65, 0xb8], 1), None);
+        assert_eq!(sequence_slice(&[0x65, 0xe0], 0), None);
+        assert_eq!(sequence_slice(&[], 0), None);
+    }
     #[test]
     fn dimensions_follow_sps_including_display_crop() {
         assert_eq!(main_dimensions(HD), Some((1280, 720)));

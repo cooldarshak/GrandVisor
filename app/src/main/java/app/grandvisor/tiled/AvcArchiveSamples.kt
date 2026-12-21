@@ -1,0 +1,72 @@
+package app.grandvisor.tiled
+
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import java.nio.ByteBuffer
+
+/** Worker-owned clear VOD input. Each extractor must be positioned at a sync
+ * sample with only its video track selected. The caller owns extractor release.
+ * The offset comes from the manifest clock, never from aligning first arrivals. */
+internal object AvcArchiveSamples {
+    data class Lane(val camera: Int, val source: MediaExtractor, val track: Int, val offsetUs: Long)
+    private const val MAX_BYTES = 8 * 1024 * 1024
+
+    fun read(lanes: List<Lane>, active: () -> Boolean): Pair<Long, ByteArray> {
+        require(lanes.size in 2..8 && lanes.distinctBy { it.camera }.size == lanes.size)
+        val wire = ByteBuffer.allocate(MAX_BYTES)
+        fun field(bytes: ByteBuffer?) {
+            val data = requireNotNull(bytes).duplicate()
+            require(data.remaining() in 5..4100)
+            wire.putInt(data.remaining()).put(data)
+        }
+        wire.putInt(0x47564153).putInt(lanes.size) // GVAS
+        var race: Long? = null
+        var next: Long? = null
+        var finished = 0
+        for ((camera, source, track, offset) in lanes) {
+            check(active())
+            val format = source.getTrackFormat(track)
+            require(format.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC)
+            require(source.drmInitData == null && source.sampleTrackIndex == track)
+            val start = Math.addExact(source.sampleTime, offset)
+            require(start >= 0 && (race == null || race == start))
+            race = start
+            wire.putInt(camera).putInt(format.getInteger(MediaFormat.KEY_WIDTH))
+                .putInt(format.getInteger(MediaFormat.KEY_HEIGHT))
+            field(format.getByteBuffer("csd-0"))
+            field(format.getByteBuffer("csd-1"))
+            val countOffset = wire.position()
+            wire.putInt(0)
+            var count = 0
+            while (source.sampleTrackIndex != -1) {
+                check(active())
+                require(source.sampleTrackIndex == track)
+                val flags = source.sampleFlags
+                require(flags and MediaExtractor.SAMPLE_FLAG_SYNC.inv() == 0)
+                val time = Math.addExact(source.sampleTime, offset)
+                val sync = flags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+                if (count > 0 && sync) {
+                    require(time > start && (next == null || next == time))
+                    next = time
+                    break
+                }
+                require(count < 100 && (count != 0 || sync))
+                val size = source.sampleSize
+                require(size in 1L..(wire.remaining() - 12).toLong())
+                wire.putLong(time).putInt(size.toInt())
+                val target = wire.duplicate().apply { clear() }
+                require(source.readSampleData(target, wire.position()).toLong() == size)
+                wire.position(wire.position() + size.toInt())
+                count++
+                if (!source.advance()) {
+                    finished++
+                    break
+                }
+            }
+            require(count >= 2)
+            wire.putInt(countOffset, count)
+        }
+        require(finished == 0 || finished == lanes.size)
+        return requireNotNull(race) to wire.array().copyOf(wire.position())
+    }
+}

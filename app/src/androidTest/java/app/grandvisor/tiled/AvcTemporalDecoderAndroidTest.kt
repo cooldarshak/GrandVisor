@@ -41,6 +41,51 @@ class AvcTemporalDecoderAndroidTest {
         assertTrue(expected.isEmpty())
     }
 
+    @Test fun actualExtractorPtsDriveSynchronizedMixedResolutionFrames() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val assets = instrumentation.context.assets
+        for (rate in listOf(25, 50)) {
+            val expected = assets.open("extract-$rate.sha256").bufferedReader().use { it.readLines() }
+                .associate { line ->
+                    val (lane, width, height, time, hash) = line.split(' ')
+                    AvcSequenceDecoder.Output(time.toLong(), lane.toInt(), width.toInt(), height.toInt()) to hash
+                }.toMutableMap()
+            val sources = mutableListOf<MediaExtractor>()
+            val files = mutableListOf<File>()
+            try {
+                val groups = (0..1).asSequence().map { g ->
+                    (0..1).map { camera ->
+                        val file = File.createTempFile("avc", ".mp4", instrumentation.targetContext.cacheDir)
+                        files.add(file)
+                        assets.open("extract-$rate-$g-$camera.mp4").use { input ->
+                            file.outputStream().use { input.copyTo(it) }
+                        }
+                        val source = MediaExtractor()
+                        sources.add(source)
+                        source.setDataSource(file.absolutePath)
+                        source.selectTrack(0)
+                        AvcArchiveSamples.Lane(camera, source, 0, g * 1_000_000L)
+                    }
+                }
+                var rows = 0
+                AvcSequenceDecoder.play(groups, 640, 360, 32L * 1024 * 1024, { true }) { time, frames ->
+                    assertEquals(rows++ * 1_000_000L / rate, time)
+                    assertEquals(listOf(0, 1), frames.map { it.stamp.camera })
+                    for (frame in frames) {
+                        val hash = MessageDigest.getInstance("SHA-256").digest(frame.i420)
+                            .joinToString("") { "%02x".format(it) }
+                        assertEquals(requireNotNull(expected.remove(frame.stamp)), hash)
+                    }
+                }
+                assertEquals(rate * 2, rows)
+                assertTrue(expected.isEmpty())
+            } finally {
+                sources.forEach { it.release() }
+                files.forEach { it.delete() }
+            }
+        }
+    }
+
     private fun decode(lanes: Int) {
         decode(lanes,false)
         decode(lanes,true)

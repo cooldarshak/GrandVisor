@@ -183,7 +183,22 @@ private class ThinningVideoRenderer(
         }
     }
 
+    override fun onQueueInputBuffer(buffer: androidx.media3.decoder.DecoderInputBuffer) {
+        super.onQueueInputBuffer(buffer)
+        val format = codecInputFormat
+        if (format?.sampleMimeType == MimeTypes.VIDEO_H264 && DiagnosticLogs.recording &&
+            format.drmInitData == null && format.cryptoType == C.CRYPTO_TYPE_NONE &&
+            !buffer.isEncrypted && !buffer.isEndOfStream &&
+            outputStreamOffsetUs != C.TIME_UNSET) {
+            outputCadence.avcWindow.sample(buffer.timeUs - outputStreamOffsetUs,
+                buffer.isKeyFrame, format.width, format.height)
+        } else if (outputCadence.avcWindow.collecting) {
+            outputCadence.avcWindow.reset()
+        }
+    }
+
     override fun onDisabled() {
+        outputCadence.avcWindow.reset()
         try {
             // A terminal archive has no next stream. Release on the renderer
             // thread before the default disable path can flush a dying codec.
@@ -282,6 +297,7 @@ private class ThinningVideoRenderer(
         sampleStreamIsResetToKeyFrame: Boolean) {
         // Media3 1.11.1 tracks keyframe-reset seeks to avoid briefly showing
         // stale frames. Forward the new flag before resetting local thinning.
+        outputCadence.avcWindow.reset()
         archive?.readAhead?.reset()
         archive?.current?.invoke()?.apply {
             rendererReadUs = -1L

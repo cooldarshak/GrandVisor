@@ -73,7 +73,7 @@ jobs:
             --tests '*ArchiveSeekPairTest' --tests '*BoundedArchiveFragmentCacheTest' --tests '*ArchiveBufferPolicyTest' \
             --tests '*SceneFenceDrainPolicyTest' --tests '*FeedPickerLayoutPolicyTest' --tests '*PlanA31PickerInputTest' \
             --tests '*ArchiveMetadataFlightsTest' --tests '*ArchiveSourceRetentionTest' --tests '*CodecOutputOwnershipTest' \
-            --tests '*ArchiveMeasuredLoadControlMedia3Test' --tests '*A401*Test' --tests '*DynamicPolicyTest' --tests '*A4ResourceRunTest' --tests '*PlanA31PublicationTest' --tests '*PlanA31RetirementTest' --tests '*SelectionTransitionCoordinatorTest' --tests '*BrowseLayoutPolicyTest' --tests '*RemoteFocusTest' --tests '*BrowseNavigationTest' \
+            --tests '*ArchiveMeasuredLoadControlMedia3Test' --tests '*A401*Test' --tests '*DynamicPolicyTest' --tests '*AvcFrameQueueTest' --tests '*AvcSampleWindowTest' --tests '*PrerequisiteWorkersTest' --tests '*A4ResourceRunTest' --tests '*PlanA31PublicationTest' --tests '*PlanA31RetirementTest' --tests '*SelectionTransitionCoordinatorTest' --tests '*BrowseLayoutPolicyTest' --tests '*RemoteFocusTest' --tests '*BrowseNavigationTest' \
             --tests '*TowerAccessibilitySummaryTest' --tests '*TowerSampleVisualTest' \
             --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' --tests '*ArchiveFetchOrderTest' \
             --tests '*ArchivePreparedHandoffTest' --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
@@ -174,6 +174,11 @@ jobs:
               "stalledRetirementAndChangedOwnerCannotLookClean",
               "rapidCloseMayStillNeedBothUnfinishedOnboards",
               "cachedVideoWaitingForParentsCannotEnterFullyCachedCohort",
+              "measuresTheObservedCadenceAndMixedResolutionMemoryWithoutGrantingAdmission",
+              "metadataUsesSpareWorkersWithoutChangingVideoOrLowReserveLimits",
+              "noCreditForOffsetMissingOrOversizedWindows",
+              "reorderedMixedSizePicturesCannotPresentPartOfARow",
+              "ownershipAndBudgetFenceCameraPresentation",
               "manualSampleCannotCrossSessionsOrJumpAcrossASeek",
               "envelopeRespectsVendorLimitsAlignmentAndThroughput",
               "catalogueUsesFourDigitYearsAndPreservesHistoricalVenueBoundaries",
@@ -277,6 +282,7 @@ jobs:
           python3 scripts/a4_avc_slices.py
           python3 scripts/a4_avc_temporal.py
           python3 scripts/a4_avc_sequence.py
+          python3 scripts/a4_avc_extract.py
           python3 scripts/a4_avc_ipb.py
           python3 scripts/a401_verify_cuts.py "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR"
           PYTHONPATH=scripts python3 -m unittest scripts.test_a4_literal_audit scripts.test_android12_audit scripts.test_a4_avc_temporal scripts.test_a4_dex_calls scripts.test_plan_a31_parity scripts.test_a401_switch_timing scripts.test_a4_resources scripts.test_pitwall_queue_ownership scripts.test_plan_a31_authority
@@ -408,6 +414,7 @@ jobs:
             sudo apt-get install -y --no-install-recommends ffmpeg
           fi
           python3 scripts/a4_avc_sequence.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
+          python3 scripts/a4_avc_extract.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
           python3 scripts/a4_avc_ipb.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
           python3 scripts/a4_avc_temporal.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
           cp "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR/hevc_tizen_cmaf_grid.mp4" "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR/"

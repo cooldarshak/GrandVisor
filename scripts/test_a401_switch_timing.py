@@ -10,6 +10,45 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_inventory_separates_geometry_from_measured_windows(self):
+        prefix = "12-21 10:24:48.630 1 1 I PitwallPlayback: event=avcTrackInventory result=GEOMETRY_ONLY"
+        entries = [prefix, prefix+" sync=TIMESTAMPS_ONLY durationUs=500000 framesPerLane=25 groupYuvBytes=160000",
+                   prefix+" sync=TIMESTAMPS_ONLY durationUs=500000 framesPerLane=0 groupYuvBytes=1",
+                   "12-21 10:24:48.630 1 1 I GrandVisorSingleDecoder: CAMERA_METADATA_PLAN workers=3 capacity=6",
+                   "12-21 10:24:48.631 1 1 I GrandVisorSingleDecoder: CAMERA_METADATA_RESIZE from=3 to=2"]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"report.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                for name in ("a.log.txt", "b.log.txt"):
+                    archive.writestr(name, "\n".join(entries))
+            counts, times = runtime_evidence(path)
+        self.assertEqual(3, counts["avcInventory_GEOMETRY_ONLY"])
+        self.assertEqual(160000, counts["avcPeakGroupYuvBytes"])
+        for k in ("avcSync_INVALID", "avcSync_NOT_RECORDED", "avcPeriodUs_20000",
+                  "metadataCapacity_6", "metadataResize_3_to_2"):
+            self.assertEqual(1, counts[k], k)
+        self.assertEqual([500], times["avcKeyframeInterval"])
+
+    def test_edit_budget_uses_unions_separate_clocks_and_actual_deadline(self):
+        from scripts.a401_switch_timing import measured_edit_budget
+        timing = dict(dropped=0, arms=[dict(group=9, atMs=200)],
+                      groups=[dict(group=9, readyMs=150)],
+                      reads=[dict(role="INIT",beginMs=10,endMs=110),
+                             dict(role="MASTER",beginMs=20,endMs=40),
+                             dict(role="VIDEO",beginMs=60,endMs=190),
+                             dict(role="VIDEO",source="CACHE")])
+        row = dict(operation="ADD",allRequestedFramesVerified=True,switchTiming=timing,
+                   internalLimitMs=300, handlerToArmMs=220,handlerToMovingLayoutSubmissionMs=500)
+        result = measured_edit_budget(row)
+        self.assertEqual(("AFTER_ARM",50,100,90,50,10,280), tuple(result[k] for k in (
+            "phase","readyToArmMs","prerequisiteReadMs","videoReadMs","overlapMs",
+            "traceToReadyOutsideReadsMs","armToMotionMs")))
+        self.assertEqual("BEFORE_ARM", measured_edit_budget(dict(row,internalLimitMs=200))["phase"])
+        self.assertIsNone(measured_edit_budget(dict(row,allRequestedFramesVerified=False)))
+        for update in (dict(dropped=1),dict(groups=[]),dict(groups=timing["groups"]*2),
+                       dict(reads=[dict(role="VIDEO",endMs=2)])):
+            self.assertIsNone(measured_edit_budget(dict(row,switchTiming=dict(timing,**update))))
+
     def test_measure_only_completed_same_group_and_same_edit(self):
         from scripts.a401_switch_timing import observed_preparation
         f = dict(group=446, atMs=2450, forecastMs=5700)

@@ -33,21 +33,39 @@ internal object AvcSequenceDecoder {
         return packets
     }
 
+    /** An epoch owns exactly one decoder, including changes of resolution.
+     * The sink gets complete views after the last codec slot has been returned. */
+    fun play(groups: Sequence<List<AvcArchiveSamples.Lane>>, maxWidth: Int, maxHeight: Int,
+             budget: Long, active: () -> Boolean, present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
+        val queue = AvcFrameQueue(budget)
+        decode(groups.map { AvcArchiveSamples.read(it, active) }, maxWidth, maxHeight, budget, active,
+            queue::register, { queue.drain(active, present) }) { stamp, image ->
+            queue.receive(stamp) { AvcFrameQueue.copyImage(image, it) }
+        }
+        check(queue.empty)
+    }
+
     /** Sink consumes each image before returning. Never keep an Android codec slot
      * while waiting for a different camera or for its presentation deadline. */
     fun decode(groups: Sequence<Pair<Long, ByteArray>>, maxWidth: Int, maxHeight: Int,
-               budget: Long, active: () -> Boolean, consume: (Output, Image) -> Unit) {
+               budget: Long, active: () -> Boolean,
+               register: (List<Output>) -> Unit = {}, afterRelease: () -> Unit = {},
+               consume: (Output, Image) -> Unit) {
         check(Looper.myLooper() != Looper.getMainLooper())
         require(maxWidth in 1..1920 && maxHeight in 1..1080 && budget > 0)
         var nextToken = 0L
-        var previousEnd = -1L
+        var expectedStart: Long? = null
         val pending = HashMap<Long, Output>()
         val packets = groups.flatMap { (start, wire) ->
-            check(active() && start > previousEnd)
+            check(active() && (expectedStart == null || start == expectedStart))
             val encoded = requireNotNull(NativeAvcSequence.pack(wire, nextToken, start, budget))
             val group = unpack(encoded, nextToken, budget)
             require(group.all { it.output.width in 1..maxWidth && it.output.height in 1..maxHeight })
-            previousEnd = group.maxOf { it.output.raceUs }
+            val stamps = group.map { it.output }
+            val times = stamps.map { it.raceUs }.distinct().sorted()
+            require(times.size >= 2 && times.first() == start)
+            expectedStart = Math.addExact(times.last(), times[1] - start)
+            register(stamps)
             nextToken += group.size
             group.asSequence()
         }.iterator()
@@ -100,6 +118,7 @@ internal object AvcSequenceDecoder {
                 } finally {
                     codec.releaseOutputBuffer(slot, false)
                 }
+                afterRelease()
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
             }
             check(eos && pending.isEmpty())

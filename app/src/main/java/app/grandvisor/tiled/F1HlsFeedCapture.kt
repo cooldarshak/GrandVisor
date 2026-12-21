@@ -401,25 +401,28 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val competing = app.grandvisor.MediaOriginRecovery.programmeReads.get() +
                 app.grandvisor.MediaOriginRecovery.preparationReads.get()
             val workerLimit=ArchiveNetworkParallelism.measured(productionContext,feeds.size)
-            val startupWorkers=ArchiveCameraChange.editingWorkers(workerLimit,programmeReserveMs,competing,feeds.size)
+            val resizeMetadata = editingReplay && currentReserve != null && metadataSchedulerShadow == null
+            val startupWorkers = ArchiveCameraChange.prerequisiteWorkers(workerLimit,
+                programmeReserveMs, competing, feeds.size, resizeMetadata)
             var lastLimit = startupWorkers
             var measuredAt = prepareStartedMs
             var reserve = programmeReserveMs
             val overlapUntil = java.util.concurrent.atomic.AtomicLong(
-                prepareStartedMs + (programmeReserveMs - 8_000L).coerceAtLeast(0L))
+                prepareStartedMs + (programmeReserveMs - ArchiveCameraChange.METADATA_OVERLAP_MS).coerceAtLeast(0L))
             suspend fun mediaWorkers():Int {
                 if (metadataSchedulerShadow!=null || programmeReserveMs<0) return startupWorkers
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (currentReserve != null && now - measuredAt >= 500L) {
                     reserve = currentReserve()
                     measuredAt = android.os.SystemClock.elapsedRealtime()
-                    overlapUntil.set(measuredAt + (reserve - 8_000L).coerceAtLeast(0L))
+                    overlapUntil.set(measuredAt + (reserve - ArchiveCameraChange.METADATA_OVERLAP_MS).coerceAtLeast(0L))
                 }
                 val remaining = (reserve - (now - measuredAt).coerceAtLeast(0L)).coerceAtLeast(0L)
                 val busy = ArchiveCameraChange.competingReads(
                     app.grandvisor.MediaOriginRecovery.programmeReads.get(),
                     app.grandvisor.MediaOriginRecovery.preparationReads.get(), ownedReads.get())
-                val lanes = ArchiveCameraChange.editingWorkers(workerLimit,remaining,busy,feeds.size)
+                val lanes = ArchiveCameraChange.prerequisiteWorkers(workerLimit, remaining, busy,
+                    feeds.size, resizeMetadata)
                 if (lanes != lastLimit && app.grandvisor.DiagnosticLogs.recording)
                     android.util.Log.i("GrandVisorSingleDecoder",
                         "CAMERA_METADATA_RESIZE from=$lastLimit to=$lanes reserveMs=$remaining active=$busy")
@@ -427,7 +430,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 return lanes
             }
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
-                "CAMERA_METADATA_PLAN feeds=${feeds.size} workers=$startupWorkers reserveMs=$programmeReserveMs heat=$initialThermalStatus active=$competing")
+                "CAMERA_METADATA_PLAN feeds=${feeds.size} workers=$startupWorkers reserveMs=$programmeReserveMs heat=$initialThermalStatus active=$competing capacity=$workerLimit adaptive=$resizeMetadata")
             // The Rust scheduler is diagnostic-only here; make its modeled
             // admission capacity match the bounded Kotlin worker policy used
             // by this exact preparation instead of its old fixed-four default.

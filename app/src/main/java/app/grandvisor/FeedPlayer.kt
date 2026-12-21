@@ -856,6 +856,8 @@ class FeedPlayer(
         }
     }
 
+    internal val avcSyncWindows get() = outputCadence.avcWindow.recent
+
     internal fun logPlaybackSample() {
         val player=playerOrNull
         if(memoryOwnerRetired||player==null){

@@ -3144,10 +3144,10 @@ class ProductionWiringTests(unittest.TestCase):
         counts["PlanJPlaybackMatrixAndroidTest"]=("1","test")
         counts["A1ComposedRelayoutAndroidTest"]=("1","test")
         a4 = runner.split('if [[ "$mode" == a4 ]]; then', 1)[1].split("  finish_gates", 1)[0]
-        self.assertIn("run_extra_integration_gate app.grandvisor.tiled.AvcTemporalDecoderAndroidTest 'OK (4 tests)'", a4)
+        self.assertIn("run_extra_integration_gate app.grandvisor.tiled.AvcTemporalDecoderAndroidTest 'OK (5 tests)'", a4)
         self.assertIn('python3 scripts/a4_avc_temporal.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"',
                       contents(".github/workflows/grandvisor-candidate.yml"))
-        counts["AvcTemporalDecoderAndroidTest"]=("4","tests")
+        counts["AvcTemporalDecoderAndroidTest"]=("5","tests")
         # The exact phone candidate has its own named-case inventory.
         phone_manifest=contents("scripts/plan_v_phone_instrumentation_manifest.json")
         self.assertIn("app.grandvisor.Media3TimelinePreflightAndroidTest#realAndroidSamePlayerTimelineLeaseTransfersWithoutRepreparing",phone_manifest)

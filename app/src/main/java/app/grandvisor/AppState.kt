@@ -3684,7 +3684,8 @@ class AppState(
             val player = feed.playerOrNull ?: return null
             AvcTrackInventory.read(tile.channel.channelId, player.videoFormat, player.currentTracks)
         }
-        return "content=${tiles.first().contentId} ${AvcTrackInventory.describe(lanes)}"
+        val timing = AvcSampleWindow.describe(tiles.map { it.feed.avcSyncWindows })
+        return "content=${tiles.first().contentId} ${AvcTrackInventory.describe(lanes)} $timing"
     }
 
     internal fun logPlaybackSample() {
