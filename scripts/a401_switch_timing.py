@@ -325,8 +325,15 @@ def runtime_evidence(path):
                                 candidate = avc_picker_candidate(edit)
                                 if candidate:
                                     details += " avcPicker=" + candidate["status"]
-                                    if candidate.get("bytes"):
-                                        details += f" avcCandidateBytes={candidate['bytes']}"
+                                    if candidate["status"] == "STORED":
+                                        records = candidate.get("candidates", [candidate])
+                                        details += f" avcCandidateCount={len(records)}"
+                                        details += " avcCandidateBytes=" + str(sum(c["bytes"] or 0 for c in records))
+                                        details += " avcUnknownSizes=" + str(sum(c["bytes"] is None for c in records))
+                                        details += " avcResident=" + str(sum(c.get("previouslyResident") is True for c in records))
+                                        for i, record in enumerate(records):
+                                            if "observedAgoMs" in record:
+                                                details += f" avcAge{i}={record['observedAgoMs']}"
                                 part[f"MANUAL source={source} tap={tap} ms={ms if measured else -1}{details}"] = 1
                         continue
                     if len(raw) > 4096:
@@ -388,10 +395,15 @@ def runtime_evidence(path):
                 counts[lane+"_"+fields["outcome"]] += 1
             if "avcPicker" in fields:
                 counts[lane+"_avcPickerBeforeApply_"+fields["avcPicker"]] += 1
-                if "avcCandidateBytes" in fields:
-                    counts[lane+"_avcCandidateBytesObserved"] += int(fields["avcCandidateBytes"])
-                elif fields["avcPicker"] == "STORED":
-                    counts[lane+"_avcCandidateSizeUnknown"] += 1
+                if "avcCandidateCount" in fields:
+                    counts[lane+"_avcCandidatesObserved"] += int(fields["avcCandidateCount"])
+                    for field, suffix in (("avcCandidateBytes", "BytesObserved"), ("avcUnknownSizes", "SizeUnknown"),
+                                          ("avcResident", "PreviouslyResident")):
+                        if int(fields[field]):
+                            counts[lane+"_avcCandidate"+suffix] += int(fields[field])
+                    for i in range(int(fields["avcCandidateCount"])):
+                        if f"avcAge{i}" in fields:
+                            transfer_ms.setdefault(lane+"_avcCandidateAge", []).append(int(fields[f"avcAge{i}"]))
             if float(fields["ms"])>=0:
                 transfer_ms.setdefault(lane,[]).append(float(fields["ms"]))
             else:
@@ -916,12 +928,7 @@ def boundary_progress(row):
                 crossedAtArm=later >= first)
 
 
-def avc_picker_candidate(row):
-    """A stored candidate can be an existing cache entry. Never infer transfer or reuse."""
-    timing = row.get("switchTiming")
-    if not isinstance(timing, dict) or "avcPickerStoredBeforeApply" not in timing:
-        return None
-    receipt = timing["avcPickerStoredBeforeApply"]
+def picker_record(row, receipt, *, per_camera):
     if isinstance(receipt, dict):
         height, start = receipt.get("height"), receipt.get("startUs")
         size = receipt.get("bytes")
@@ -935,8 +942,44 @@ def avc_picker_candidate(row):
             result = dict(status="STORED", height=height, startUs=start, bytes=size)
             if "previouslyResident" in receipt:
                 result["previouslyResident"] = resident
+            if per_camera or "channelId" in receipt or "observedAgoMs" in receipt:
+                channel, age = receipt.get("channelId"), receipt.get("observedAgoMs")
+                if (type(channel) is not int or not 0 <= channel < 2**31
+                        or type(age) is not int or not 0 <= age < 2**63
+                        or type(resident) is not bool or "bytes" not in receipt
+                        or size is not None and size >= 2**31):
+                    return None
+                ids = row.get("requestedChannelIds")
+                labels = row.get("requestedSources")
+                if ids is not None and (not isinstance(ids, list)
+                        or any(item is not None and type(item) is not int for item in ids)
+                        or ids.count(channel) != 1):
+                    return None
+                if labels is not None and (not isinstance(labels, list) or labels.count(f"channel-{channel}") != 1):
+                    return None
+                result.update(channelId=channel, observedAgoMs=age)
             return result
-    return dict(status="INVALID")
+    return None
+
+
+def avc_picker_candidate(row):
+    """Historical storage only. The singular compatibility field repeats the final camera."""
+    timing = row.get("switchTiming")
+    if not isinstance(timing, dict):
+        return None
+    single, multiple = "avcPickerStoredBeforeApply", "avcPickerCandidatesBeforeApply"
+    if multiple not in timing:
+        if single not in timing:
+            return None
+        return picker_record(row, timing[single], per_camera=False) or dict(status="INVALID")
+    raw = timing[multiple]
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 8:
+        return dict(status="INVALID")
+    records = [picker_record(row, item, per_camera=True) for item in raw]
+    if (None in records or len({item["channelId"] for item in records}) != len(records)
+            or single in timing and picker_record(row, timing[single], per_camera=True) != records[-1]):
+        return dict(status="INVALID")
+    return dict(status="STORED", candidates=records)
 
 
 READY_FLAGS = ("pickerAllReadyBeforeApply", "pickerPromoted", "pickerFragmentBeforeApply")
@@ -1144,7 +1187,10 @@ def measured_edit_budget(row):
 
     meta, video = intervals["prerequisite"], intervals["video"]
     both = union(meta + video)
-    phase = "BEFORE_ARM" if tap_arm >= limit else "AFTER_ARM" if motion >= limit else "WITHIN"
+    inclusive = intent_class(row) in ("ALL_READY", "INSTALLED_AT_INTENT")
+    def missed(value):
+        return value > limit if inclusive else value >= limit
+    phase = "BEFORE_ARM" if missed(tap_arm) else "AFTER_ARM" if missed(motion) else "WITHIN"
     return dict(group=group, limitMs=limit, phase=phase,
                 handlerToArmMs=round(tap_arm, 2), armToMotionMs=round(motion-tap_arm, 2),
                 readyToArmMs=round(armed-ready, 2), prerequisiteReadMs=round(union(meta), 2),
@@ -1211,7 +1257,7 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
                 candidate = avc_picker_candidate(row)
                 if candidate:
                     print("AVC picker candidate before Apply", report["run"], "trace", row.get("traceId"),
-                          candidate, "reuse and readiness unverified")
+                          candidate, "historical storage only, reuse and readiness unverified")
         if report.get("dependentStepsSkipped"):
             print("Run", report["run"], "skipped dependent steps", report["dependentStepsSkipped"])
         # Keep each rejection attached to its actual predecessor in the same

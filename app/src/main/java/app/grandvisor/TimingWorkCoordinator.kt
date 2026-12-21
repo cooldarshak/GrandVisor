@@ -49,8 +49,12 @@ internal class TimingWorkCoordinator {
         if(!owns(owner))return
         val job = scope.launch(start = CoroutineStart.LAZY) {
             var attempt = 0
+            var publicationRetries = 0
+            var priorReplay: Target? = null
             while (owns(owner)) {
-                val (reference, token, knownLive) = target()
+                val requested = target()
+                if (!owns(owner)) return@launch
+                val (reference, token, knownLive) = requested
                 diagnostic("Session metadata: " +
                     (reference?.let { "meeting=${it.meetingKey}, session=${it.sessionKey}, year=${it.year}" } ?: "missing") +
                     "; timing token=" + if (token == null) "missing" else "present")
@@ -75,6 +79,11 @@ internal class TimingWorkCoordinator {
                             live(owner, requireNotNull(reference), requireNotNull(token))
                         }
                         false -> {
+                            if (priorReplay?.reference != reference || priorReplay?.token != token) {
+                                publicationRetries = 0
+                                attempt = 0
+                                priorReplay = requested
+                            }
                             report("Loading F1 timing archive…", "Source selected: ARCHIVE")
                             try {
                                 replay(owner, requireNotNull(reference), requireNotNull(token), attempt)
@@ -84,7 +93,10 @@ internal class TimingWorkCoordinator {
                             } catch (error: Exception) {
                                 if (!owns(owner)) return@launch
                                 val http = error as? TimingArchiveHttpException
-                                val issue = archiveIssue(error, requireNotNull(reference))
+                                val issue = archiveIssue(error, requireNotNull(reference),
+                                    publicationRetries = publicationRetries)
+                                if (issue == ArchiveIssue.TRANSIENT &&
+                                    (http?.status == 404 || error is TimingSessionMappingException)) publicationRetries++
                                 val status = when (issue) {
                                     ArchiveIssue.ACCESS -> "F1 declined access to the timing archive (HTTP ${http?.status})."
                                     ArchiveIssue.ABSENT -> "F1 has no archived timing for this request."
@@ -96,18 +108,19 @@ internal class TimingWorkCoordinator {
                                 }
                                 report(status, "ARCHIVE ERROR: type=${error.javaClass.simpleName} " +
                                     "topic=${http?.topic} status=${http?.status} issue=$issue")
-                                if (issue == ArchiveIssue.ACCESS) {
-                                    // The timing token can change independently of video.
-                                    // Never resubmit a refused credential on a timer.
+                                if (issue != ArchiveIssue.TRANSIENT) {
+                                    // Keep this owner and its already published panels. No
+                                    // further HTTP until corrected metadata or credentials
+                                    // arrive. A refused token specifically needs replacement.
                                     while (owns(owner)) {
-                                        val updated = target().token
-                                        if (updated != null && updated != token) break
+                                        val updated = target()
+                                        if (updated.token != null && updated.reference != null &&
+                                            (updated.token != token ||
+                                                issue != ArchiveIssue.ACCESS && updated.reference != reference)) break
                                         delay(1_000L)
                                     }
-                                    attempt = 0
                                     continue
                                 }
-                                if (issue != ArchiveIssue.TRANSIENT) return@launch
                             }
                         }
                     }
@@ -206,9 +219,13 @@ internal class TimingWorkCoordinator {
 
         // A newly ended live session can precede publication of its index
         // and streams. Old archive misses do not become transient by retrying.
-        internal fun archiveIssue(error: Exception, ref: SessionRef, nowMs: Long = System.currentTimeMillis()): ArchiveIssue {
+        internal fun archiveIssue(error: Exception, ref: SessionRef, nowMs: Long = System.currentTimeMillis(),
+                                  publicationRetries: Int = 0): ArchiveIssue {
+            // Without a scheduled start allow the 3, 10 and 30 second
+            // discovery retries, never the indefinite one-minute cadence.
+            val discovering = publicationRetries < retryDelaysMs.lastIndex
             val publishing = ref.sessionStartUtcMs?.let { nowMs - it in 0L..LiveTimingArchive.SESSION_SPAN_MS }
-                ?: (ref.year == java.time.Instant.ofEpochMilli(nowMs).atOffset(java.time.ZoneOffset.UTC).year)
+                ?: (discovering && ref.year == java.time.Instant.ofEpochMilli(nowMs).atOffset(java.time.ZoneOffset.UTC).year)
             return when (error) {
                 is TimingArchiveHttpException -> when (error.status) {
                     401, 403 -> ArchiveIssue.ACCESS
@@ -216,7 +233,7 @@ internal class TimingWorkCoordinator {
                     410 -> ArchiveIssue.ABSENT
                     else -> if (transientHttp(error.status)) ArchiveIssue.TRANSIENT else ArchiveIssue.REFUSED
                 }
-                is TimingSessionMappingException -> if (!error.ambiguous && (error.awaitingClock || publishing))
+                is TimingSessionMappingException -> if (!error.ambiguous && (error.awaitingClock && discovering || publishing))
                     ArchiveIssue.TRANSIENT else ArchiveIssue.MAPPING
                 is org.json.JSONException, is TimingArchiveFormatException, is java.util.zip.DataFormatException ->
                     ArchiveIssue.PARSE

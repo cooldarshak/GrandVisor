@@ -26,6 +26,7 @@ def trend(values):
 
 
 CLOCK_FIELDS = ("measuredPositionMs", "endPositionMs", "remainingMs", "expectedAdvanceMs", "mediaAdvanceMs")
+SAMPLE_CLOCK_FIELDS = ("mediaOwnerId", "mediaPositionMs", "mediaPlaying", "avcGeneration")
 
 
 def verify_clock(report, row, wall):
@@ -47,6 +48,42 @@ def verify_clock(report, row, wall):
     if report["workload"] == "RACE":
         check(row["remainingMs"] <= 5500, "Race observation ended early")
     return advanced - expected
+
+
+def verify_sample_clock(report, row, ownership):
+    """Check each observed programme position independently of the final media advance."""
+    samples = row["samples"]
+    owner = samples[0].get("mediaOwnerId")
+    check(type(owner) is int and owner > 0, "Missing media clock owner")
+    avc = ownership["frameSource"] == "AVC_MOVING_TEXTURE"
+    if avc:
+        check(ownership.get("avcProgrammeOwnerId") == owner, "Different AVC programme and clock owners")
+    speed = report["playbackSpeed"]
+    start = row["measuredPositionMs"]
+    previous = start
+    first_tick = prior_tick = samples[0]["elapsedMs"]
+    worst_step = worst_total = 0
+    for i, sample in enumerate(samples):
+        check(type(sample.get("mediaOwnerId")) is int and sample["mediaOwnerId"] == owner
+              and sample.get("mediaPlaying") is True, "Changed or stopped media clock owner")
+        generation = sample.get("avcGeneration")
+        if avc:
+            check(type(generation) is int and generation == ownership["avcGeneration"],
+                  "Changed AVC codec during sample")
+        else:
+            check(generation is None, "AVC generation on Media3 clock")
+        tick, position = sample["elapsedMs"], sample.get("mediaPositionMs")
+        check(type(tick) is int and tick >= 0 and type(position) is int
+              and previous <= position <= report["replayDurationMs"], "Missing or reversed sample clock")
+        check(i or position == start, "First sample differs from measured start")
+        step = position - previous - int((tick - prior_tick) * speed)
+        total = position - start - int((tick - first_tick) * speed)
+        worst_step = max(worst_step, abs(step))
+        worst_total = max(worst_total, abs(total))
+        check(worst_step <= 500 and worst_total <= 500, "Sample clock drift or catch-up")
+        prior_tick, previous = tick, position
+    check(previous == row["endPositionMs"], "Last sample differs from measured end")
+    return dict(mediaOwnerId=owner, maxAbsIntervalDriftMs=worst_step, maxAbsCumulativeDriftMs=worst_total)
 
 
 def telemetry(row):
@@ -261,6 +298,12 @@ def audit(report):
     # partially populated modern export to the legacy interpretation.
     measured = any(any(k in row for k in (*CLOCK_FIELDS, "clockVerified")) for row in rows)
     result["clockEvidence"] = "VERIFIED" if measured else "UNVERIFIED_LEGACY"
+    sampled = "sampleClockVersion" in report or any(
+        k in sample for row in rows for sample in row["samples"] for k in SAMPLE_CLOCK_FIELDS)
+    if sampled:
+        check(type(report.get("sampleClockVersion")) is int and report["sampleClockVersion"] == 1
+              and measured, "Incomplete or unsupported sample clock evidence")
+    result["sampleClockEvidence"] = "VERIFIED" if sampled else "UNVERIFIED_LEGACY"
     frame_sources = {}
     dropped = []
     routes = set()
@@ -317,6 +360,8 @@ def audit(report):
         details = telemetry(row)
         if measured:
             details["clockDriftMs"] = verify_clock(report, row, wall)
+        if sampled:
+            details.update(verify_sample_clock(report, row, ownership))
         details.update(ownership)
         windows.append(details)
         dropped.append(details["dropped"])
@@ -348,6 +393,7 @@ def compare(control, candidate, experiment="build"):
     check(baseline["thermalAdaptationEvidence"] == trial["thermalAdaptationEvidence"] == "VERIFIED",
           "Unverified thermal adaptation policy")
     check(baseline["clockEvidence"] == trial["clockEvidence"], "Replay clock evidence differs")
+    check(baseline["sampleClockEvidence"] == trial["sampleClockEvidence"], "Sample clock evidence differs")
     check(experiment in ("build", "repeat", "overlays"), "Unknown experiment")
     visual = () if experiment == "overlays" else ("mapMode", "tower")
     for key in ("device", "tv", "contentId", "inputChannels", "playbackSpeed", "layout",
@@ -397,11 +443,12 @@ def compare(control, candidate, experiment="build"):
         for key in ("batteryRiseC", "firstSevereMs", "dropped", "pssDeltaKiB"):
             deltas[0][key] = None if None in (left[key], right[key]) else right[key]-left[key]
         return dict(experiment=experiment, workload=mode, physicalAcceptance="UNVERIFIED",
-                    clockEvidence=baseline["clockEvidence"],
+                    clockEvidence=baseline["clockEvidence"], sampleClockEvidence=baseline["sampleClockEvidence"],
                     controlApk=control["apkSha256"], candidateApk=candidate["apkSha256"],
                     controlTelemetry=left, candidateTelemetry=right, pairedEnergyAvailable=power,
                     candidateMinusControl=deltas)
     return dict(experiment=experiment, physicalAcceptance="UNVERIFIED", clockEvidence=baseline["clockEvidence"],
+                sampleClockEvidence=baseline["sampleClockEvidence"],
                 controlApk=control["apkSha256"],
                 candidateApk=candidate["apkSha256"], pairedEnergyAvailable=power,
                 candidateMinusControl=[dict(position=i+1, feeds=control["order"][i],

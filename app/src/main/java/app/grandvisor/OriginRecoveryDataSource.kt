@@ -41,6 +41,8 @@ internal object MediaOriginRecovery {
     }
     internal class Factory(private val upstream: DataSource.Factory,
                            @Volatile private var priority:OriginRecoveryPriority = OriginRecoveryPriority.PROGRAMME) : DataSource.Factory {
+        private val inheritedPriority = { priority }
+
         fun prioritizeProgramme() {
             if (priority != OriginRecoveryPriority.PROGRAMME) priority = OriginRecoveryPriority.PROGRAMME
         }
@@ -49,7 +51,8 @@ internal object MediaOriginRecovery {
         fun create(speculative: Boolean, receipt: OptionalGroupReceipt? = null,
                    recoveryPriority: OriginRecoveryPriority? = null, programmeSegmentGroup: Boolean = false): DataSource =
             OriginRecoveryDataSource(upstream.createDataSource(), gate, ::observe, speculative, receipt,
-                priority = recoveryPriority ?: priority, nativeAdmission = true, programmeSegmentGroup = programmeSegmentGroup)
+                priority = recoveryPriority ?: priority, nativeAdmission = true, programmeSegmentGroup = programmeSegmentGroup,
+                priorityOnOpen = inheritedPriority.takeIf { recoveryPriority == null })
     }
 }
 
@@ -65,10 +68,13 @@ internal class OriginRecoveryDataSource(
     private val speculative: Boolean = false,
     private val optionalReceipt: OptionalGroupReceipt? = null,
     private val optionalSlots:SpeculativeRequestSlots=SpeculativeRequestSlots.process,
-    private val priority:OriginRecoveryPriority=OriginRecoveryPriority.PROGRAMME,
+    priority:OriginRecoveryPriority=OriginRecoveryPriority.PROGRAMME,
     private val nativeAdmission:Boolean=false,
     private val programmeSegmentGroup: Boolean = false,
+    private val priorityOnOpen: (() -> OriginRecoveryPriority)? = null,
 ) : DataSource by upstream, PlanRHttpStatus {
+    private val initialPriority = priority
+    private var priority = initialPriority
     override fun planRResponseCode():Int=(upstream as? PlanRHttpStatus)?.planRResponseCode()
         ?: (upstream as? HttpDataSource)?.responseCode ?: -1
     private var permit: OriginRecoveryGate.Permit? = null
@@ -158,6 +164,10 @@ internal class OriginRecoveryDataSource(
     }
 
     override fun open(dataSpec: DataSpec): Long {
+        check(permit == null && optionalLease == null && upstreamClosed) { "Media origin request not closed" }
+        // Media3 can reuse a DataSource across chunks. Snapshot the current
+        // factory role per open and keep it through retries and close.
+        priority = priorityOnOpen?.invoke() ?: initialPriority
         try {
             return openOnce(dataSpec)
         } catch (error: Exception) {

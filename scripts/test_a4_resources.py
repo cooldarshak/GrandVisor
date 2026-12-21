@@ -82,6 +82,64 @@ class Resources(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "replay clock"):
             audit(report)
 
+    def test_sample_clock_detects_stall_and_catchup_on_both_routes(self):
+        from copy import deepcopy
+        report = fixture()
+        report.update(playbackSpeed=1.5, replayDurationMs=200000, thermalAdaptation=False)
+        for row in report["resourceWindows"]:
+            row.update(matchedAnchorMs=10000, positionMs=10000, measuredPositionMs=10000,
+                       endPositionMs=100000, remainingMs=100000, expectedAdvanceMs=90000,
+                       mediaAdvanceMs=90000, clockVerified=True)
+            if row["feeds"] > 1:
+                row.update(frameSource="AVC_MOVING_TEXTURE", avcGeneration=12)
+                for s in row["samples"]:
+                    s.update(avcProgrammeOwnerId=51, avcProgrammeVisible=False, detachedAvcProgramme=True,
+                             avcDescriptors=row["feeds"], parkedAvcPlayers=0, avcGaps=0, dropped=0)
+        legacy = deepcopy(report)
+        self.assertEqual("UNVERIFIED_LEGACY", audit(legacy)["sampleClockEvidence"])
+        report["sampleClockVersion"] = 1
+        for row in report["resourceWindows"]:
+            for s in row["samples"]:
+                s.update(mediaOwnerId=51, mediaPositionMs=10000 + s["elapsedMs"] * 3 // 2, mediaPlaying=True)
+                if row["feeds"] > 1:
+                    s["avcGeneration"] = 12
+        self.assertEqual("VERIFIED", audit(report)["sampleClockEvidence"])
+        with self.assertRaisesRegex(ValueError, "Sample clock evidence differs"):
+            compare(report, legacy, "repeat")
+        for version in (True, None, 2):
+            with self.assertRaisesRegex(ValueError, "unsupported sample clock"):
+                audit(dict(report, sampleClockVersion=version))
+        for row in report["resourceWindows"][:2]:
+            samples = row["samples"]
+            first, second = samples[1:3]
+            first["mediaPositionMs"] -= 500
+            self.assertEqual(500, audit(report)["windowTelemetry"][0 if row["feeds"] == 1 else 1]
+                             ["maxAbsIntervalDriftMs"])
+            # Each point can be within 500 ms of its cumulative target while
+            # the interval in between reveals a full second of catch-up.
+            second["mediaPositionMs"] += 500
+            with self.assertRaisesRegex(ValueError, "catch-up"):
+                audit(report)
+            second["mediaPositionMs"] -= 500
+            first["mediaPositionMs"] += 500
+            for idx, key, value in ((1, "mediaPositionMs", 10000), (1, "mediaPositionMs", 9999),
+                                    (1, "mediaPositionMs", True), (0, "mediaPositionMs", 10001),
+                                    (-1, "mediaPositionMs", 99999), (1, "mediaPlaying", 1),
+                                    (1, "mediaOwnerId", 52), (1, "avcGeneration", 13)):
+                old = samples[idx].copy()
+                samples[idx][key] = value
+                with self.subTest(feeds=row["feeds"], key=key, value=value), self.assertRaises(ValueError):
+                    audit(report)
+                samples[idx] = old
+            del samples[2]["mediaPositionMs"]
+            with self.assertRaisesRegex(ValueError, "Missing or reversed"):
+                audit(report)
+            samples[2]["mediaPositionMs"] = 25000
+        for sample in report["resourceWindows"][1]["samples"]:
+            sample["mediaOwnerId"] = 52
+        with self.assertRaisesRegex(ValueError, "Different AVC programme"):
+            audit(report)
+
     def test_race_clock_checks_actual_replay_remaining(self):
         report = fixture()
         row = report["resourceWindows"][1]

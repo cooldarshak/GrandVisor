@@ -72,6 +72,20 @@ def receipts(lines):
         yield dict(field.split("=", 1) for field in suffix.split() if "=" in field)
 
 
+def ordered_receipts(lines):
+    """Only archive queue transitions depend on the order of exported log segments."""
+    admissions = []
+    for event in receipts(lines):
+        if event.get("operation") == "archive.admit":
+            admissions.append(event)
+        else:
+            yield event
+    # Sequence is a positive decimal per owner. Sorting by length then digits
+    # preserves its numerical order without parsing malformed IDs as numbers.
+    admissions.sort(key=lambda e: (len(e.get("sequence", "")), e.get("sequence", "")))
+    yield from admissions
+
+
 def reconcile(manifest, lines):
     operations = {key: row for row in manifest["operations"] for key in row["ids"]}
     counts = defaultdict(Counter)
@@ -82,15 +96,16 @@ def reconcile(manifest, lines):
     reference_selection = set()
     seen_controls = set()
     metadata_lookups = set()
-    archive_admissions = set()
-    archive_grants = set()
+    archive_admissions = {}
+    orphaned = set()
+    unmatched_claims = 0
     # Only credit a matched ordinary selection in the same process, owner,
     # generation and ticket. Log exports can arrive out of sequence.
     ordinary = defaultdict(set)
     native_routes = defaultdict(set)
     fallbacks = Counter()
     findings = []
-    for event in receipts(lines):
+    for event in ordered_receipts(lines):
         operation = event.get("operation")
         reasons = []
         if operation not in operations:
@@ -152,14 +167,32 @@ def reconcile(manifest, lines):
             if (not (enter or claim) or effect not in outcomes or accepted != consumed
                     or accepted == reference or int(event["ticket"]) <= 0):
                 reasons.append("INVALID_ARCHIVE_ADMISSION")
-            if enter:
-                if admission in archive_admissions:
-                    reasons.append("DUPLICATE_ARCHIVE_ADMISSION")
-                archive_admissions.add(admission)
-            if effect == "ACTIVE":
-                if admission in archive_grants:
-                    reasons.append("DUPLICATE_ARCHIVE_GRANT")
-                archive_grants.add(admission)
+            lane = route.partition("_")[0]
+            earlier = archive_admissions.get(admission)
+            if effect == "ACTIVE" and earlier is not None and earlier[1] == "ACTIVE":
+                reasons.append("DUPLICATE_ARCHIVE_GRANT")
+            if enter and earlier is not None:
+                reasons.append("ARCHIVE_CLAIM_BEFORE_ENTER" if admission in orphaned else "DUPLICATE_ARCHIVE_ADMISSION")
+            if claim and earlier is not None:
+                if earlier[0] != lane:
+                    reasons.append("ARCHIVE_CLAIM_LANE_MISMATCH")
+                if earlier[1] != "QUEUED":
+                    reasons.append("ARCHIVE_CLAIM_WITHOUT_QUEUE")
+                # Native admission can retire while waiting, but cannot
+                # reattach until the local queue and its incumbent drain.
+                if earlier[2] != "true" and accepted == "true":
+                    reasons.append("ARCHIVE_CLAIM_AUTHORITY_CHANGED")
+            if not reasons:
+                archive_admissions[admission] = (lane, "QUEUED" if effect == "WAIT" else effect, accepted)
+                if claim and earlier is None:
+                    orphaned.add(admission)
+                if admission in orphaned:
+                    # A capture can start in the middle of an existing wait.
+                    # Do not infer a grant or native route from that fragment.
+                    unmatched_claims += 1
+                    counts[operation]["unmatchedClaims"] += 1
+                    counts[operation].setdefault("nativeGrants", 0)
+                    continue
         if operation == "session.control" and "INVALID_IDENTITY" not in reasons:
             command = (*key[:2], event["generation"], event["ticket"])
             if command in seen_controls:
@@ -238,8 +271,9 @@ def reconcile(manifest, lines):
                      for route in required.get(op, ("UNCLASSIFIED",)) if route not in native_routes[op])
     paired = {op: sum("selection.begin" in group and op in group for group in ordinary.values())
               for op in ("selection.accept", "selection.cancel")}
-    return {"status": "FAIL" if findings else "OBSERVED_RECEIPTS_ONLY" if seen else "UNVERIFIED",
+    return {"status": "FAIL" if findings else "UNVERIFIED" if unmatched_claims or not seen else "OBSERVED_RECEIPTS_ONLY",
             "coverage": {"scope": "OBSERVATIONS_ONLY", "missingNativeRoutes": missing,
+                         "unmatchedArchiveClaims": unmatched_claims,
                          "matchedOrdinarySelections": paired,
                          "fallbacks": [dict(operation=op,route=route,reason=reason,records=n)
                                        for (op,route,reason),n in sorted(fallbacks.items())]},

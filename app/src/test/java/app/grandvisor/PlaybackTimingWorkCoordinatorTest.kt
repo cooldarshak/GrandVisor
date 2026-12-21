@@ -31,6 +31,21 @@ class PlaybackTimingWorkCoordinatorTest {
         assertEquals(ArchiveIssue.PARSE, issue(org.json.JSONException("fixture")))
     }
 
+    @Test fun undatedPublicationRetriesStopBeforeTheMinuteLoop() {
+        val now = java.time.Instant.parse("2026-07-01T14:00:00Z").toEpochMilli()
+        val undated = SessionRef(2026, 1, 2, 3, "fixture", "Race")
+        fun issue(error: Exception, retries: Int) = TimingWorkCoordinator.archiveIssue(error, undated, now, retries)
+        val missing = TimingArchiveHttpException(404, "Index.json")
+        val unresolved = TimingSessionMappingException(ambiguous = false, awaitingClock = true)
+        for (retries in 0..2) {
+            assertEquals(ArchiveIssue.TRANSIENT, issue(missing, retries))
+            assertEquals(ArchiveIssue.TRANSIENT, issue(unresolved, retries))
+        }
+        assertEquals(ArchiveIssue.ABSENT, issue(missing, 3))
+        assertEquals(ArchiveIssue.MAPPING, issue(unresolved, 3))
+        assertEquals(ArchiveIssue.TRANSIENT, issue(TimingArchiveHttpException(503, "Index.json"), 3))
+    }
+
     @Test fun timingAccessWaitsForReplacementCredentialsWithoutReplacingTheSession() = runBlocking {
         val work = TimingWorkCoordinator()
         val session = SessionRef(2021, 1, 2, 3, "fixture", "Race")
@@ -53,17 +68,28 @@ class PlaybackTimingWorkCoordinatorTest {
         } finally { work.close() }
     }
 
-    @Test fun oldArchiveAbsenceEndsRecoveryWithoutClearingIndependentSpeedOwner() = runBlocking {
+    @Test fun correctedReferenceWakesSameOwnerWithoutClearingIndependentSpeedOwner() = runBlocking {
         val work = TimingWorkCoordinator()
-        val session = SessionRef(2021, 1, 2, 3, "fixture", "Race")
+        var session = SessionRef(2021, 1, 2, 3, "fixture", "Race")
+        val calls = mutableListOf<Int?>()
         work.load(this, 42L, target = { TimingWorkCoordinator.Target(session, "token", false) },
             probeLive = { error("known archive") }, report = { _, _ -> }, diagnostic = {},
-            live = { _, _, _ -> error("known archive") }, replay = { _, _, _, _ ->
-                work.beginSpeed("fixture")
-                throw TimingArchiveHttpException(404, "Position.z.jsonStream")
+            live = { _, _, _ -> error("known archive") }, replay = { _, ref, _, attempt ->
+                assertEquals(0, attempt)
+                calls += ref.sessionKey
+                if (ref.sessionKey == 2) {
+                    work.beginSpeed("fixture")
+                    throw TimingArchiveHttpException(404, "Position.z.jsonStream")
+                }
             })
         try {
-            withTimeout(1_000) { requireNotNull(work.timingJob).join() }
+            val owner = work.sessionOwner
+            yield()
+            assertTrue(requireNotNull(work.timingJob).isActive)
+            session = session.copy(sessionKey = 4)
+            withTimeout(3_000) { requireNotNull(work.timingJob).join() }
+            assertEquals(listOf(2, 4), calls)
+            assertSame(owner, work.sessionOwner)
             assertEquals("fixture", work.speedsFor)
         } finally { work.close() }
     }

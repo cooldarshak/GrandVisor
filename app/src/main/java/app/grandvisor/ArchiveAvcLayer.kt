@@ -83,18 +83,15 @@ private class AvcOutputView(context: Context, private val app: AppState,
     fun update(next: List<AvcCamera>, scene: VideoScene) {
         val qualities = next.map(app::avcQuality)
         val previous = displayState
-        if (previous != null && previous.cameras == next && previous.qualities == qualities && previous.scene == scene) return
         // Keep the same scene object on quality-only updates. The EGL worker
         // rebuilds vertex buffers when the geometry object changes.
         val model = Display(next, qualities, previous?.scene?.takeIf { it == scene } ?: scene)
+        val owner = session
+        if (owner?.reconcileExpansion(model) == false) return
+        if (previous != null && previous.cameras == next && previous.qualities == qualities && previous.scene == scene) return
         if (next != cameras) {
-            val owner = session
             if (owner != null && app.avcHandoff.canChangeAtBoundary(next, epoch, app.playbackSpeed)) {
                 owner.prepareExpansion(model)
-                return
-            }
-            if (owner?.expanding == true) {
-                app.restartAvcExpansion(next)
                 return
             }
             if (session?.project(next) == false) {
@@ -146,14 +143,18 @@ private class AvcOutputView(context: Context, private val app: AppState,
     private data class ReservedSlot(val priorId: Int?, val limit: AvcRenditions.Size)
     private data class ProgrammeDrop(val before: List<Int>, val after: List<Int>)
 
-    private class Expansion(initialDisplay: Display, val previous: Display) {
+    private class Expansion(initialDisplay: Display, val previous: Display, val selectionEpoch: Long) {
         @Volatile var display = initialDisplay
         val newIndices = initialDisplay.ids.indices.filter { initialDisplay.ids[it] !in previous.ids }
         val streams = initialDisplay.cameras.map { it.feed.sourceStream }
         @Volatile var incoming: List<AvcHlsSegments.Choice>? = null
         @Volatile var lanes: Map<Int, AvcRenditions> = emptyMap()
         @Volatile var assigned: Map<Int, ReservedSlot> = emptyMap()
-        @Volatile var accepted = false
+        val fence = AvcExpansionFence()
+        val accepted get() = fence.accepted
+
+        fun matches(next: Display) = display.cameras == next.cameras && display.qualities == next.qualities &&
+            display.scene.width == next.scene.width && display.scene.height == next.scene.height
     }
 
     private inner class Attempt(val texture: SurfaceTexture) {
@@ -167,7 +168,6 @@ private class AvcOutputView(context: Context, private val app: AppState,
         @Volatile private var lastSwapNs = 0L
         private var retire: Job? = null
         @Volatile private var expansion: Expansion? = null
-        val expanding get() = expansion != null
         private var expansionJob: Job? = null
         private var programmePlaylist: androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist? = null
         private var expansionBudget: AvcPlaybackAdmission.ExpansionBudget? = null
@@ -186,15 +186,37 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 previous.filter { it in drop.before } == drop.before
         }
 
+        fun reconcileExpansion(next: Display): Boolean {
+            val request = expansion ?: return true
+            if (request.selectionEpoch == app.avcSelectionEpoch() && request.matches(next)) return true
+            if (!request.fence.discardUnclaimed()) {
+                app.restartAvcExpansion(next.cameras)
+                return false
+            }
+            expansion = null
+            expansionJob?.cancel()
+            expansionJob = null
+            for (i in request.newIndices) {
+                releaseExpansionLease(request.display.cameras[i].feed)
+            }
+            report("EXPANSION_SUPERSEDED")
+            return true
+        }
+
+        private fun releaseExpansionLease(feed: FeedPlayer) {
+            if (feed !in addedLeases) return
+            try {
+                feed.returnAvcVideo(this, programme.player.currentPosition, app.playing)
+                addedLeases.remove(feed)
+            } catch (error: Exception) {
+                report("EXPANSION_RELEASE_FAILED", error.javaClass.simpleName)
+            }
+        }
+
         fun prepareExpansion(next: Display) {
             val currentRequest = expansion
             if (currentRequest != null) {
-                if (currentRequest.display.cameras != next.cameras ||
-                    currentRequest.display.qualities != next.qualities ||
-                    currentRequest.display.scene.width != next.scene.width ||
-                    currentRequest.display.scene.height != next.scene.height) {
-                    app.restartAvcExpansion(next.cameras)
-                } else if (currentRequest.display.scene != next.scene) {
+                if (currentRequest.display.scene != next.scene) {
                     currentRequest.display = next
                 }
                 return
@@ -208,7 +230,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 return
             }
 
-            val request = Expansion(next, prior)
+            val request = Expansion(next, prior, app.avcSelectionEpoch())
             val networkScope = { DefaultNetworkEpoch.snapshot().takeIf { it == networkAtStart } }
             val requested = request.newIndices.map { i ->
                 AvcManifestBootstrap.Source(next.ids[i], request.streams[i].url, next.qualities[i],
@@ -222,6 +244,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
             // old layout indefinitely when the provider is slow.
             val deadlineMs = windowMs.coerceIn(1_000L, 5_000L) * 3
             expansion = request
+            fun ownsRequest() = expansion === request && request.selectionEpoch == app.avcSelectionEpoch()
             expansionJob = scope.launch {
                 try {
                     val incoming = withTimeoutOrNull(deadlineMs) {
@@ -229,10 +252,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         withContext(Dispatchers.IO) { metadata.noteCameraEdit() }
                         val newLanes = AvcManifestBootstrap.loadIncoming(requested, programmeTimeline, reader, trace,
                             metadata, networkScope, cadenceUs = cadence) {
-                            worker.isActive && expansion === request && networkScope() != null
+                            worker.isActive && ownsRequest() && networkScope() != null
                         }
                         ensureActive()
-                        check(current() && expansion === request)
+                        check(ownsRequest() && current())
                         val cameras = request.newIndices.map(next.cameras::get)
                         check(newLanes.all { it.cadenceUs == 0L || it.cadenceUs == cadence })
                         request.assigned = assignSlots(next.ids, cameras.map { it.channel },
@@ -252,16 +275,16 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             AvcHlsSegments.Choice(cameras[i].channel, lane.playlist, lane.size.width to lane.size.height,
                                 switchTrace = trace)
                         }
-                        while (current() && expansion === request) delay(50)
-                        expansion !== request
+                        while (ownsRequest() && current()) delay(50)
+                        !ownsRequest()
                     }
-                    if (incoming != true && current() && expansion === request)
+                    if (incoming != true && ownsRequest() && current())
                         app.restartAvcExpansion(request.display.cameras)
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (failure: Exception) {
                     report("EXPANSION_DEFERRED", failure.javaClass.simpleName)
-                    if (current() && expansion === request) app.restartAvcExpansion(request.display.cameras)
+                    if (ownsRequest() && current()) app.restartAvcExpansion(request.display.cameras)
                 }
             }
         }
@@ -302,7 +325,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
         }
 
         private fun presentExpansion(request: Expansion) {
-            if (expansion !== request || !request.accepted || !current()) return
+            if (expansion !== request || !request.accepted || request.selectionEpoch != app.avcSelectionEpoch() || !current())
+                return
             val next = request.display
             val offers = request.newIndices.map(next.cameras::get).associate { camera ->
                 val limit = request.assigned.getValue(camera.channel).limit
@@ -322,6 +346,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
             expansion = null
             expansionJob?.cancel()
             expansionJob = null
+            val survivors = next.cameras.mapTo(mutableSetOf()) { it.feed }
+            addedLeases.keys.filter { it !in survivors }.forEach(::releaseExpansionLease)
             report("EXPANSION_PRESENTED")
         }
 
@@ -382,13 +408,15 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 !authorized()) return false
             val requested = app.avcArchiveSelection(requireLayout = !installed) ?: return false
             val pending = expansion
-            if (pending != null && requested == pending.display.cameras) {
+            val selectionEpoch = app.avcSelectionEpoch()
+            if (pending?.accepted == true && pending.selectionEpoch != selectionEpoch) return false
+            if (pending != null && pending.selectionEpoch == selectionEpoch && requested == pending.display.cameras) {
                 return requested.indices.all { i ->
                     requested[i].feed.sourceStream == pending.streams[i] && !requested[i].feed.hasLoadedDrmKeys
                 }
             }
             if (requested != cameras) return installed && (app.avcHandoff.canChangeAtBoundary(requested, epoch, speed) ||
-                app.avcHandoff.isProgrammeRemovalArmed(requested, epoch, speed))
+                app.avcHandoff.surfaceKey(requested, epoch, speed) !== requested)
             return cameras.all { camera ->
                 val i = original.indexOfFirst { it.channel == camera.channel }
                 val source = addedLeases[camera.feed] ?: originalStreams.getOrNull(i)
@@ -659,7 +687,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 transition = { _, incumbent ->
                                     val request = expansion
                                     val additions = request?.incoming
-                                    if (request == null || request.accepted || additions == null ||
+                                    if (request == null || request.accepted || request.selectionEpoch != app.avcSelectionEpoch() ||
+                                        additions == null ||
                                         incumbent.map { it.camera } != request.previous.ids) null else {
                                         val choices = (incumbent + additions).associateBy { it.camera }
                                         request.display.ids.map(choices::getValue)
@@ -671,7 +700,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                     if (request != null && proposed != null &&
                                         rejected.map { it.camera } == request.display.ids && rejected.filter { it.camera !in request.previous.ids } == proposed) {
                                         scope.launch {
-                                            if (expansion === request && current())
+                                            if (expansion === request && request.selectionEpoch == app.avcSelectionEpoch() && current())
                                                 app.restartAvcExpansion(request.display.cameras)
                                         }
                                     }
@@ -680,12 +709,16 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                     val request = expansion
                                     val proposed = request?.incoming
                                     if (request == null || proposed == null || selected.map { it.camera } != request.display.ids ||
-                                        selected.filter { it.camera !in request.previous.ids } != proposed || !active()) false else {
-                                        addedLanes = addedLanes + request.lanes
-                                        laneLimits = laneLimits - request.assigned.values.mapNotNull { it.priorId }.toSet() +
+                                        selected.filter { it.camera !in request.previous.ids } != proposed) false
+                                    else request.fence.claim({
+                                        active() && app.avcPlaybackEpoch == epoch && expansion === request &&
+                                            request.selectionEpoch == app.avcSelectionEpoch()
+                                    }) {
+                                        val nextLanes = addedLanes.filterKeys { it in request.display.ids } + request.lanes
+                                        val nextLimits = laneLimits - request.assigned.values.mapNotNull { it.priorId }.toSet() +
                                             request.assigned.mapValues { it.value.limit }
-                                        request.accepted = true
-                                        true
+                                        addedLanes = nextLanes
+                                        laneLimits = nextLimits
                                     }
                                 }) select@{ cursor ->
                                 if (cursor == start) return@select manifests.mapIndexed { i, m ->
@@ -695,7 +728,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 // Only buffered rows can supply an instant reveal.
                                 while (active() && displayState?.ids?.size == 1) Thread.sleep(5)
                                 check(active())
-                                val display = expansion?.takeIf { it.accepted }?.display ?: requireNotNull(displayState)
+                                val claimed = expansion?.takeIf { it.accepted }
+                                if (claimed != null && claimed.selectionEpoch != app.avcSelectionEpoch())
+                                    throw CancellationException("AVC expansion owner changed")
+                                val display = claimed?.display ?: requireNotNull(displayState)
                                 val snapshot = display.qualities
                                 val choices = display.ids.mapIndexed { index, id ->
                                     val i = ids.indexOf(id)
@@ -851,7 +887,9 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                     val request = expansion
                                     val oldDisplay = requireNotNull(displayState)
                                     when {
-                                        request?.accepted == true && rowIds == request.display.ids -> request.display.projection
+                                        request?.accepted == true && app.avcPlaybackEpoch == epoch &&
+                                            request.selectionEpoch == app.avcSelectionEpoch() &&
+                                            rowIds == request.display.ids -> request.display.projection
                                         oldDisplay.ids.all { it in rowIds } -> oldDisplay.projection
                                         else -> null
                                     }

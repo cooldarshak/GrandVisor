@@ -2838,6 +2838,7 @@ internal object PlanRProductionBenchmark {
                 }
                 return
             }
+            report.put("sampleClockVersion",1)
             var index=0
             while(index<windows.size) {
                 val count=windows[index]
@@ -2870,7 +2871,9 @@ internal object PlanRProductionBenchmark {
                 if(anchor!=null)row.put("matchedAnchorMs",anchor)
                 evidence.put(row)
                 val start=point()
-                val startPosition=owner.player.currentPosition
+                val programmePlayer=owner.player
+                val programmeId=owner.planA31Endpoint().id
+                val startPosition=programmePlayer.currentPosition
                 row.put("measuredPositionMs",startPosition)
                 if (anchor != null && startPosition - anchor !in 0L..500L)
                     throw Stopped("Resource inventory missed the matched replay window")
@@ -2887,6 +2890,8 @@ internal object PlanRProductionBenchmark {
                 var severeAt:Long?=null
                 var priorFrames=frames
                 var priorTime=start.elapsed
+                var priorPosition=startPosition
+                var sampleClockValid=true
                 val installed=app.installedAtlasFor(owner)
                 val sourceHeights=app.tiles.map { app.actualSourceRendition(it.feed.sourceStream.profileLabel)?.second }
                 row.put("sourceHeights",JSONArray(sourceHeights)).put("startingThermal",startedThermal)
@@ -2895,14 +2900,30 @@ internal object PlanRProductionBenchmark {
                 var peak=start.pss
                 var stable=frames>=0 && (if (avc != null) generation != null else counters!=null) && sourceHeights.all { it!=null && it>0 }
                 fun record() {
+                    // Read the actual programme position for both routes. A stall
+                    // followed by catch-up can pass a start/end-only clock check.
+                    val currentOwner=app.benchmarkPlaybackOwner
+                    val currentPlayer=currentOwner?.playerOrNull
+                    val ownerId=currentOwner?.planA31Endpoint()?.id
+                    val playing=currentPlayer?.isPlaying == true
+                    val position=if (last === start) startPosition else currentPlayer?.currentPosition ?: -1L
+                    val elapsed=last.elapsed-priorTime
+                    val advance=position-priorPosition
+                    val expectedStep=(elapsed*initialSpeed.toDouble()).toLong()
+                    val expectedTotal=((last.elapsed-start.elapsed)*initialSpeed.toDouble()).toLong()
+                    if (currentOwner !== owner || currentPlayer !== programmePlayer || ownerId != programmeId ||
+                        !playing || position !in 0L..app.durationMs || advance < 0 ||
+                        kotlin.math.abs(advance-expectedStep)>500 ||
+                        kotlin.math.abs(position-startPosition-expectedTotal)>500) sampleClockValid=false
                     val owners=app.planA31OwnerFence()
                     val current = if (avc == null) null else app.avcHandoff.resourceWindow()
+                    val currentGeneration=if (avc == null) null else app.avcCodecs.activeGeneration()
                     val observed = if (avc == null) null else avcStandbys()
                     val parked = observed?.parked ?: 0
                     val descriptors = observed?.descriptors ?: 0
                     val programmeDetached = observed?.programmeDetached == true
                     val routeValid = if (avc != null) {
-                        generation == app.avcCodecs.activeGeneration() && current?.feeds == count &&
+                        generation == currentGeneration && current?.feeds == count &&
                             current.gaps == avc.gaps && current.dropped == avc.dropped &&
                             count in 2..8 && observed != null && observed == standbys &&
                             observed.programmeVisible != observed.programmeDetached &&
@@ -2921,6 +2942,8 @@ internal object PlanRProductionBenchmark {
                     if(last.thermal>=PowerManager.THERMAL_STATUS_SEVERE && severeAt==null)
                         severeAt=last.elapsed-start.elapsed
                     val sample = last.json().put("owners",owners.resourceJson()).put("frames",currentFrames)
+                        .put("mediaOwnerId",ownerId ?: JSONObject.NULL).put("mediaPositionMs",position)
+                        .put("mediaPlaying",playing).put("avcGeneration",currentGeneration)
                         .put("audioUnderruns",owner.observedAudioUnderruns-underruns)
                         .put("parkedAvcPlayers",parked).put("avcDescriptors",descriptors)
                         .put("avcGaps",current?.gaps)
@@ -2931,6 +2954,7 @@ internal object PlanRProductionBenchmark {
                         })
                     samples.put(observed?.annotate(sample) ?: sample)
                     priorTime=last.elapsed
+                    priorPosition=position
                     priorFrames=currentFrames
                     peak=maxOf(peak,last.pss)
                 }
@@ -2963,12 +2987,12 @@ internal object PlanRProductionBenchmark {
                     .put("cacheLookupDeltas",app.archiveResourceDeltas(cacheStart))
                 val energy=if(power=="DEVICE_DISCHARGE_NOT_APP_ATTRIBUTION")
                     start.energyNwh-last.energyNwh else null
-                val endPosition=owner.player.currentPosition
+                val endPosition=priorPosition
                 val wallMs=last.elapsed-start.elapsed
                 val expectedAdvance=(wallMs * initialSpeed.toDouble()).toLong()
                 val remaining=app.durationMs-endPosition
                 val advanced=endPosition-startPosition
-                val onClock=kotlin.math.abs(advanced-expectedAdvance)<=500 &&
+                val onClock=sampleClockValid && kotlin.math.abs(advanced-expectedAdvance)<=500 &&
                     (mode!=A4ResourceRun.RACE || remaining in 0L..5500L)
                 row.put("endPositionMs",endPosition).put("remainingMs",remaining)
                     .put("expectedAdvanceMs",expectedAdvance).put("mediaAdvanceMs",advanced)

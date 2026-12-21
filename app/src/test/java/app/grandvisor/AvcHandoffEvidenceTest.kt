@@ -5,6 +5,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AvcHandoffEvidenceTest {
+    @Test fun supersessionAndIdrClaimCannotBothWin() {
+        val unclaimed = AvcExpansionFence()
+        assertTrue(unclaimed.discardUnclaimed())
+        assertFalse(unclaimed.claim({ true }) { fail("Superseded edit entered the decoder") })
+        assertFalse(unclaimed.accepted)
+
+        val committed = AvcExpansionFence()
+        assertFalse(committed.claim({ false }) { fail("Expired selection entered the decoder") })
+        var commits = 0
+        assertTrue(committed.claim({ true }) { commits++ })
+        assertFalse(committed.discardUnclaimed())
+        assertFalse(committed.claim({ true }) { commits++ })
+        assertTrue(committed.accepted)
+        assertEquals(1, commits)
+    }
+
     @Test fun oldSurfaceReleaseCannotCertifyOrInvalidateTheNewOwner() {
         val old = Any()
         val next = Any()

@@ -6,7 +6,8 @@ internal class SelectionTransitionCoordinator<Installed, Request>(
     private val nativeCandidateEligible:()->Boolean={true},
 ) {
     data class Pending<Request>(val epoch: Long, val request: Request)
-    private var epoch = 0L
+    @Volatile private var epoch = 0L
+    fun currentEpoch(): Long = epoch
     private var shadow:NativeSelectionShadowObserver?=null
     private var candidate=false
     private var requestSerial=0L

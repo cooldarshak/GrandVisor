@@ -156,6 +156,9 @@ class A401SwitchTimingTest(unittest.TestCase):
             "phase","readyToArmMs","prerequisiteReadMs","videoReadMs","overlapMs",
             "traceToReadyOutsideReadsMs","armToMotionMs")))
         self.assertEqual("BEFORE_ARM", measured_edit_budget(dict(row,internalLimitMs=200))["phase"])
+        prepared = dict(timing, pickerAllReadyBeforeApply=True, pickerPromoted=True, pickerFragmentBeforeApply=True)
+        self.assertEqual("WITHIN", measured_edit_budget(dict(row, internalLimitMs=500, switchTiming=prepared))["phase"])
+        self.assertEqual("AFTER_ARM", measured_edit_budget(dict(row, internalLimitMs=500))["phase"])
         self.assertIsNone(measured_edit_budget(dict(row,allRequestedFramesVerified=False)))
         for update in (dict(dropped=1),dict(groups=[]),dict(groups=timing["groups"]*2),
                        dict(reads=[dict(role="VIDEO",endMs=2)])):
@@ -290,6 +293,43 @@ class A401SwitchTimingTest(unittest.TestCase):
         del timing["avcPickerStoredBeforeApply"]
         self.assertIsNone(avc_picker_candidate(row))
         self.assertEqual("NO_PICKER_VIDEO", intent_class(dict(row, videoReadPath="CACHE")))
+
+    def test_per_camera_candidates_are_historical_and_match_unique_requests(self):
+        from scripts.a401_switch_timing import avc_picker_candidate, intent_class, addition_readiness
+        fresh = dict(channelId=21, height=1080, startUs=0, bytes=16384, previouslyResident=False, observedAgoMs=75)
+        cached = dict(channelId=22, height=540, startUs=500000, bytes=None, previouslyResident=True, observedAgoMs=0)
+        timing = dict(avcPickerCandidatesBeforeApply=[fresh, cached], avcPickerStoredBeforeApply=cached)
+        row = dict(operation="ADD", requestedChannelIds=[10, 21, 22], switchTiming=timing)
+        expected = dict(status="STORED", candidates=[dict(c, status="STORED") for c in (fresh, cached)])
+        self.assertEqual(expected, avc_picker_candidate(row))
+        self.assertEqual("AVC_CANDIDATE_STORED", intent_class(row))
+        self.assertEqual(dict(attempts=1, ready=0, unknown=1), addition_readiness([row])["ALL"])
+        for ids in ([21, 21, 22], [21, 23], [True, 21, 22]):
+            self.assertEqual(dict(status="INVALID"), avc_picker_candidate(dict(row, requestedChannelIds=ids)))
+        for records in (None, [], [cached, cached], [fresh], [None, cached],
+                        [dict(fresh, observedAgoMs=-1), cached], [dict(fresh, observedAgoMs=True), cached],
+                        [dict(fresh, channelId=False), cached], [dict(fresh, bytes=None), cached],
+                        [fresh, dict(cached, bytes=1024)]):
+            bad = dict(row, switchTiming=dict(timing, avcPickerCandidatesBeforeApply=records))
+            self.assertEqual(dict(status="INVALID"), avc_picker_candidate(bad))
+            self.assertEqual("UNKNOWN", intent_class(bad))
+        edit = dict(input=dict(source="TILE_HANDLER"), tapMonotonicNs=45,
+                    requestedSources=["channel-21", "channel-22"], switchTiming=timing)
+        unmatched = dict(edit, tapMonotonicNs=52, requestedSources=["channel-21"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"picker.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("manual.log.txt", "\n".join("SELECTION_RESULT " + json.dumps(e)
+                                                          for e in (edit, unmatched)))
+            counts, times = runtime_evidence(path)
+        self.assertEqual(1, counts["manual_TILE_HANDLER_avcPickerBeforeApply_STORED"])
+        self.assertEqual(1, counts["manual_TILE_HANDLER_avcPickerBeforeApply_INVALID"])
+        self.assertEqual(2, counts["manual_TILE_HANDLER_avcCandidatesObserved"])
+        self.assertEqual(1, counts["manual_TILE_HANDLER_avcCandidatePreviouslyResident"])
+        self.assertEqual(1, counts["manual_TILE_HANDLER_avcCandidateSizeUnknown"])
+        self.assertEqual(16384, counts["manual_TILE_HANDLER_avcCandidateBytesObserved"])
+        self.assertEqual([75, 0], times["manual_TILE_HANDLER_avcCandidateAge"])
+        self.assertNotIn("manual_TILE_HANDLER", times)
 
     def test_manual_picker_receipt_survives_missing_motion_and_overlapping_logs(self):
         from scripts.a401_switch_timing import analyze_exports

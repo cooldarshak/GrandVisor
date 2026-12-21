@@ -100,6 +100,29 @@ class OriginRecoveryDataSourceTest {
         assertEquals(2, upstream.closes)
     }
 
+    @Test fun reusedDataSourceAdoptsPromotionAtTheNextOpen() {
+        val gate = OriginRecoveryGate(cooldownMs = 0L)
+        var role = OriginRecoveryPriority.PREPARATION
+        var opens = 0
+        val upstream = object : DataSource by Source(uri) {
+            override fun open(dataSpec: DataSpec): Long {
+                opens++
+                if (opens != 2) {
+                    role = OriginRecoveryPriority.PROGRAMME
+                    throw SocketTimeoutException("no headers")
+                }
+                return 2L
+            }
+        }
+        val source = OriginRecoveryDataSource(upstream, gate, ::observe, priorityOnOpen = { role })
+        assertEquals(2L, source.open(spec))
+        assertEquals(2, source.read(ByteArray(2), 0, 2))
+        source.close()
+        assertThrows(SocketTimeoutException::class.java) { source.open(spec) }
+        assertEquals(3, opens)
+        source.close()
+    }
+
     @Test fun programmeReadsWhileRecoveryProbeForNewCameraWaitsForHeaders() {
         val gate = OriginRecoveryGate(waitMs = 1_000L, cooldownMs = 0L)
         val failed = wrap(Source(uri, SocketTimeoutException("origin stalled")), gate)

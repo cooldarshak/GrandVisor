@@ -8,6 +8,7 @@
 - Smoke checks use the exact signed artifact on Android 12 phone and TV emulators. Qualification still needs authenticated production playback and physically observed performance.
 - The AVC emulator case list includes moving 1080p between cameras and cancelling while presentation is active. Retire lookahead tracking and cancel only the abandoned reads. Keep timing authentication, index mapping and parser errors separate from replay video outcomes.
 - Classify AVC bootstrap and optional picker work as preparation. Promote only demand from the installed video route to programme priority. A picker press can continue the current metadata request. Candidate storage records dedicated byte evidence and does not certify a foreground hit.
+- Match an AVC expansion claim and its subsequent media reads to the exact selection epoch. Retire unclaimed work without restarting the incumbent decoder. Match Rust archive claims to their queued lane admission before crediting ownership. Check each sampled replay interval for stalls even if the clock catches up by the end of the measurement.
 
 ## Combined Samsung test build, December 8
 

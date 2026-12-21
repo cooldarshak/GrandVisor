@@ -110,6 +110,8 @@ jobs:
               "invalidOwnersOrStaleSelectionSendNoRequests",
               "stagingCoversCompressedGroupAndWorstCasePacketHeaders",
               "retirementInterruptsActiveLookaheadAndDiscardsEvenWhenTheReadReturns",
+              "supersessionAndIdrClaimCannotBothWin",
+              "reusedDataSourceAdoptsPromotionAtTheNextOpen",
               "timingAccessWaitsForReplacementCredentialsWithoutReplacingTheSession",
               "oldArchiveAbsenceEndsRecoveryWithoutClearingIndependentSpeedOwner",
               "jvmRowReuseStopsAtFirstAppearanceLapTyreAndBackwardSeek",

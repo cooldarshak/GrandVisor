@@ -47,6 +47,12 @@ import app.grandvisor.tiled.ArchiveBufferPolicy
 
 private fun Channel.key() = channelId ?: -1
 
+internal class AvcPickerStored(val playbackEpoch: Long, val height: Int, val positionUs: Long,
+                               val network: DefaultNetworkEpochReducer.Snapshot, val bytes: Int?,
+                               val previouslyResident: Boolean, val observedAtMs: Long,
+                               val profileLabel: String, val quality: VideoQuality,
+                               val authorized: () -> Boolean)
+
 /** The sheet for choosing which of a session's feeds to watch. */
 /** [live]: on air now, so the sheet asks whether to start live or from the beginning. */
 class FeedPicker(val contentId: Long, val title: String, val live: Boolean = false) {
@@ -54,6 +60,7 @@ class FeedPicker(val contentId: Long, val title: String, val live: Boolean = fal
     var error by mutableStateOf<String?>(null)
     /** New feeds to start. */
     val selected = mutableStateListOf<Channel>()
+    internal val avcStoredCandidates = java.util.concurrent.ConcurrentHashMap<Int, AvcPickerStored>()
     internal var undoReservation: RetainedArchiveProjection.PickerReservation? = null
     /** Feeds on screen that were unpicked, to make room. */
     val removing = mutableStateListOf<Channel>()
@@ -648,6 +655,7 @@ class AppState(
         val standby = detached.standby ?: return
         if (castingActive || castPlaybackHandedOff || externalDisplayActive || standby.tile !in tiles ||
             !standby.tile.audible || !standby.matches(standby.tile)) return
+        standby.prepared.activateAvcStandbyOrigin()
         standby.prepared.seekFromControls(position.coerceAtLeast(0L))
         standby.tile.feed = standby.prepared
         detached.standby = null
@@ -771,6 +779,8 @@ class AppState(
 
     internal fun avcSwitchTiming(contentId: Long): A4SwitchTiming? =
         selectionTrace?.takeIf { it.contentId == contentId }?.switchTiming
+
+    internal fun avcSelectionEpoch(): Long = selectionTransitions.currentEpoch()
 
     internal fun avcMetadataScope() =
         finiteArchiveMetadataReuse.scope(userAgent, api.ascendon.orEmpty(), api.entitlement.orEmpty())
@@ -3706,10 +3716,6 @@ class AppState(
     private var pickerWarmupJob: Job? = null
     private var pickerWarmupCandidate: Channel? = null
     private var pickerWarmupAttempts = 0
-    private data class AvcPickerStored(val contentId: Long, val channel: Channel, val epoch: Long, val height: Int,
-                                       val positionUs: Long, val network: DefaultNetworkEpochReducer.Snapshot,
-                                       val bytes: Int?, val previouslyResident: Boolean)
-    private val avcPickerStored = java.util.concurrent.atomic.AtomicReference<AvcPickerStored?>(null)
     private var avcPickerDeliberate: java.util.concurrent.atomic.AtomicBoolean? = null
     private enum class PickerWarmOutcome { PENDING, STORED, DECLINED, TIMEOUT, FAILED, CANCELLED }
     private data class PickerMetadataWarm(
@@ -5113,7 +5119,6 @@ class AppState(
         focusWarmChannel = null
         if(!keepPromoted)retirePromotedPickerWarm()
         pickerWarmupEpoch.incrementAndGet()
-        avcPickerStored.set(null)
         avcPickerDeliberate = null
         pickerMetadataWarm?.receipt?.retireReads()
         pickerMetadataWarm=null
@@ -5472,8 +5477,10 @@ class AppState(
                                             lane.size.width to lane.size.height)
                                         val stored = segments.warmPickerFragment(choice, programme, positionUs, target.durationUs)
                                         if (stored != null && current())
-                                            avcPickerStored.set(AvcPickerStored(sheet.contentId, candidate, epoch, lane.size.height,
-                                                positionUs, network, stored.bytes, stored.previouslyResident))
+                                            sheet.avcStoredCandidates[camera] = AvcPickerStored(activePlaybackEpoch, lane.size.height,
+                                                positionUs, network, stored.bytes, stored.previouslyResident,
+                                                android.os.SystemClock.elapsedRealtime(), stream.profileLabel,
+                                                requested.quality, authorized)
                                     }
                                 }
                             }
@@ -6157,9 +6164,14 @@ class AppState(
         }
         if (directCandidate != null) directPickerPreload = null
         val warmEpoch = pickerWarmupEpoch.get()
-        val avcStoredBeforeApply = avcPickerStored.get()?.takeIf {
-            it.epoch == warmEpoch && it.contentId == sheet.contentId && it.channel in sheet.selected &&
-                it.network == DefaultNetworkEpoch.snapshot()
+        val avcNetwork = DefaultNetworkEpoch.snapshot()
+        val avcStoredBeforeApply = if (fromStart) emptyList() else sheet.selected.mapNotNull { channel ->
+            val id = channel.channelId ?: return@mapNotNull null
+            val evidence = sheet.avcStoredCandidates[id] ?: return@mapNotNull null
+            (id to evidence).takeIf {
+                evidence.playbackEpoch == avcPlaybackEpoch && evidence.network == avcNetwork && evidence.authorized() &&
+                    settings.videoQualityForFeed(evidence.profileLabel) == evidence.quality
+            }
         }
         val readyBeforeApply = inputReceipt != null && !fromStart && pickerAllReady(sheet, handler)
         val parentsBeforeApply = pickerMetadataWarm?.let { it.receipt.residentMetadata(it.network) }
@@ -6176,9 +6188,8 @@ class AppState(
             "PICKER_APPLY warmEpoch=$warmEpoch", inputReceipt)
         actionTrace?.switchTiming?.pickerPrepared(promoted && preparedBeforeApply > 0, if (promoted) preparedBeforeApply else 0, promoted,
             parentsBeforeApply?.takeIf { promoted }, promoted && readyBeforeApply)
-        if (actionTrace != null && avcStoredBeforeApply != null)
-            actionTrace.switchTiming.avcPickerStored(avcStoredBeforeApply.height, avcStoredBeforeApply.positionUs,
-                avcStoredBeforeApply.bytes, avcStoredBeforeApply.previouslyResident)
+        if (actionTrace != null && avcStoredBeforeApply.isNotEmpty())
+            actionTrace.switchTiming.avcPickerStored(avcStoredBeforeApply)
         // One offer owner and one final composition. launchOffer deliberately
         // cancels its previous job, so launching switchFeed for each selected
         // replacement silently discarded all but the last operation.
@@ -10676,16 +10687,18 @@ class AppState(
         deferClearOrdinaryPrepare: Boolean = false,
         concreteOwner: Boolean = false,
         installedProjection: Boolean = false,
+        avcStandbyPreparing: Boolean = false,
     ):FeedPlayer {
         val feed = makeFeed(stream, startMs, startWithVideo, preferFastStart,
             deferClearOrdinaryPrepare = deferClearOrdinaryPrepare, concreteOwner = concreteOwner,
-            installedProjection = installedProjection)
+            installedProjection = installedProjection, avcStandbyPreparing = avcStandbyPreparing)
         return configureNewPlaybackOwner(feed, { it.release() }) { it.setBaseSpeed(playbackSpeed) }
     }
 
     private fun makeFeed(stream: PlayInfo, startMs: Long, startWithVideo: Boolean, preferFastStart: Boolean = false,
                          directPreloadOnly: Boolean = false, deferClearOrdinaryPrepare: Boolean = false,
-                         concreteOwner: Boolean = false, installedProjection: Boolean = false):FeedPlayer {
+                         concreteOwner: Boolean = false, installedProjection: Boolean = false,
+                         avcStandbyPreparing: Boolean = false):FeedPlayer {
         val localFixture = BuildConfig.DEBUG && offlineDirectFixtureSources[stream.profileLabel] === stream
         val descriptorTrial=settings.descriptorOnlyClearTrial
         // A restored clear tile is already decoded in the installed atlas.
@@ -10725,6 +10738,7 @@ class AppState(
         onTerminalRelease = { owner -> deferredSourceScopes.remove(owner); playbackOwners.remove(owner) },
         deferClearOrdinaryPrepare = deferClearOrdinaryPrepare,
         descriptorOnly = descriptorOnly,
+        avcStandbyPreparing = avcStandbyPreparing,
         deferAvcLoad = !startWithVideo && !deferClearOrdinaryPrepare && !directPreloadOnly &&
             !localFixture && !concreteOwner && matchesOrdinaryAvcArchive() && tiles.isNotEmpty() &&
             stream.profileGroup == tiles.first().feed.sourceStream.profileGroup &&
@@ -14607,10 +14621,10 @@ class AppState(
             ?: return false
         val epoch = avcPlaybackEpoch
         val request = selectionTrace
-        val selectionEpoch = selectionTransitions.authority().epoch
+        val selectionEpoch = selectionTransitions.currentEpoch()
         val ownerSnapshot = tiles.map { it.id to it.feed }
         fun stillRequested() = avcPlaybackEpoch == epoch && selectionTrace === request &&
-            selectionTransitions.authority().epoch == selectionEpoch && selectionTransitions.pending == null
+            selectionTransitions.currentEpoch() == selectionEpoch && selectionTransitions.pending == null
         fun current() = stillRequested() && tiles.map { it.id to it.feed } == ownerSnapshot
         fun select(standby: AvcStandby? = null): Boolean {
             var committed = false
@@ -14661,7 +14675,7 @@ class AppState(
                 if (!current()) return@launch
                 val position = player.currentPosition
                 val prepared = newFeed(camera.feed.sourceStream, position, startWithVideo = false,
-                    deferClearOrdinaryPrepare = true, concreteOwner = true)
+                    deferClearOrdinaryPrepare = true, concreteOwner = true, avcStandbyPreparing = true)
                 standby = AvcStandby(camera.tile, camera.feed, prepared, authorize, network)
                 prepared.setAudible(false)
                 prepared.setBaseSpeed(playbackSpeed)

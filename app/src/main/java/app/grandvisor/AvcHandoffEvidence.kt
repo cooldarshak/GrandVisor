@@ -4,6 +4,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
+/** Serialize an edit's arrival on Main with the media worker's IDR claim. */
+internal class AvcExpansionFence {
+    @Volatile var accepted = false
+        private set
+    private var discarded = false
+
+    @Synchronized fun discardUnclaimed(): Boolean {
+        if (accepted) return false
+        discarded = true
+        return true
+    }
+
+    @Synchronized fun claim(current: () -> Boolean, apply: () -> Unit): Boolean {
+        if (discarded || accepted || !current()) return false
+        apply()
+        accepted = true
+        return true
+    }
+}
+
 /** Main-looper ownership. A new attempt cannot claim a retiring decoder.
  * Count only the active playback engines. Parked Media3 objects still exist. */
 internal class AvcHandoffEvidence {

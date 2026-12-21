@@ -15,6 +15,8 @@ The AVC instrumentation gate requires 12 individually reported cases. New fixtur
 
 Retire an abandoned AVC lookahead as soon as the consumer no longer owns its window. Interrupt requests that have already started, discard late results exactly once and leave the incumbent lane alone when an optional expansion expires. A transport that ignores interruption keeps ownership of its bytes until its existing deadline.
 
+Fence the AVC decoder's IDR claim against the current selection epoch. A newer edit can discard an unclaimed expansion and reuse the installed surface, including when the viewer returns to the original camera list. A claimed expansion still requires a fresh matching row. Edits that miss that fence use the existing owner recovery path.
+
 Timing authentication failures wait for replacement credentials. Distinguish missing archive data, mapping and parser failures from transient reads. A separately validated map or tower can remain available when the other panel fails. The metadata scheduler's diagnostic model can retire independently of production's live buffer and worker policy.
 
 **Release decision — hold.** Build 40 met 13 of 20 internal edit deadlines. Only two of nine additions or replacements met the target. The four-to-eight transition took 9.569 seconds. Internal submission can precede display. No historical run qualifies changed code.

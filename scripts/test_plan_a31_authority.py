@@ -124,10 +124,55 @@ class OwnershipManifestTest(unittest.TestCase):
         self.assertFalse(result["findings"])
         self.assertEqual(2, result["operations"]["archive.admit"]["nativeGrants"])
         self.assertNotIn("archive.admit/PREFETCH_ENTER", result["coverage"]["missingNativeRoutes"])
+        self.assertEqual(result, reconcile(self.manifest, reversed(records)))
         duplicate = reconcile(self.manifest, records + [event(6, "FOREGROUND_TRY_CLAIM", "ACTIVE")])
         self.assertIn("DUPLICATE_ARCHIVE_GRANT", duplicate["findings"][0]["findings"])
         invalid = reconcile(self.manifest, [event(7, "FOREGROUND_ENTER", "WAIT")])
         self.assertIn("INVALID_ARCHIVE_ADMISSION", invalid["findings"][0]["findings"])
+
+    def test_archive_claim_needs_same_queued_entry_and_cannot_regain_native_authority(self):
+        prefix = ("A31_OWNER session=s operation=archive.admit owner=1 generation=3 ticket=7 "
+                  "invoked=true accepted=true consumed=true reference=false reason=NONE ")
+        queued = prefix + "sequence=9 route=PREFETCH_ENTER effect=QUEUED"
+        claim = prefix + "sequence=10 route=PREFETCH_TRY_CLAIM effect=ACTIVE"
+        route = "archive.admit/PREFETCH_TRY_CLAIM"
+        for effect in ("ACTIVE", "CLOSED", "WAIT"):
+            for enter in (None, queued.replace("session=s", "session=t"), queued.replace("owner=1", "owner=2"),
+                          queued.replace("generation=3", "generation=4"), queued.replace("ticket=7", "ticket=8")):
+                with self.subTest(effect=effect, enter=enter):
+                    events = [claim.replace("ACTIVE", effect)] + ([enter] if enter else [])
+                    partial = reconcile(self.manifest, events)
+                    self.assertEqual("UNVERIFIED", partial["status"])
+                    self.assertEqual(1, partial["coverage"]["unmatchedArchiveClaims"])
+                    self.assertIn(route, partial["coverage"]["missingNativeRoutes"])
+                    self.assertEqual(0, partial["operations"]["archive.admit"]["nativeGrants"])
+                    self.assertFalse(any(g["route"].endswith("_TRY_CLAIM") for g in partial["generations"]))
+        for enter in (queued.replace("PREFETCH", "FOREGROUND"), queued.replace("QUEUED", "FULL"),
+                      queued.replace("QUEUED", "CLOSED"), queued.replace("QUEUED", "ACTIVE")):
+            rejected = reconcile(self.manifest, [claim, enter])
+            self.assertEqual("FAIL", rejected["status"])
+            self.assertIn(route, rejected["coverage"]["missingNativeRoutes"])
+        valid = reconcile(self.manifest, [claim, queued])
+        self.assertEqual("OBSERVED_RECEIPTS_ONLY", valid["status"])
+        self.assertEqual(1, valid["operations"]["archive.admit"]["nativeGrants"])
+        self.assertNotIn(route, valid["coverage"]["missingNativeRoutes"])
+        wait = claim.replace("ACTIVE", "WAIT").replace("sequence=10", "sequence=11")
+        for terminal in (claim, claim.replace("ACTIVE", "CLOSED")):
+            self.assertEqual("FAIL", reconcile(self.manifest, [wait, terminal, queued])["status"])
+        fallback = wait.replace("accepted=true consumed=true reference=false reason=NONE",
+                                "accepted=false consumed=false reference=true reason=NATIVE_REFUSED")
+        self.assertEqual("OBSERVED_RECEIPTS_ONLY", reconcile(self.manifest, [fallback, queued])["status"])
+        late = claim.replace("sequence=10", "sequence=12")
+        partial = reconcile(self.manifest, [late, wait])
+        self.assertEqual("UNVERIFIED", partial["status"])
+        self.assertEqual(2, partial["coverage"]["unmatchedArchiveClaims"])
+        self.assertEqual(0, partial["operations"]["archive.admit"]["nativeGrants"])
+        self.assertIn(route, partial["coverage"]["missingNativeRoutes"])
+        self.assertEqual("FAIL", reconcile(self.manifest, [claim, late])["status"])
+        self.assertEqual("FAIL", reconcile(self.manifest, [claim, queued.replace("sequence=9", "sequence=11")])["status"])
+        invalid = reconcile(self.manifest, [late, fallback, queued])
+        self.assertEqual("FAIL", invalid["status"])
+        self.assertIn(route, invalid["coverage"]["missingNativeRoutes"])
 
     def test_exported_receipts_are_bound_to_the_checked_apk(self):
         with TemporaryDirectory() as directory:

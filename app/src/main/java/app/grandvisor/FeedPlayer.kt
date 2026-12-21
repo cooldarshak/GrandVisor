@@ -164,6 +164,7 @@ class FeedPlayer(
     deferClearOrdinaryPrepare: Boolean = false,
     descriptorOnly: Boolean = false,
     private val deferAvcLoad: Boolean = false,
+    private var avcStandbyPreparing: Boolean = false,
 ) {
     /** Authorized per-channel F1 offer used by the DASH segment-only capture path. */
     @Volatile internal var sourceStream: PlayInfo = stream
@@ -474,6 +475,14 @@ class FeedPlayer(
     private var archiveCaptionSelected by mutableStateOf(false)
     internal val captionOutputReady: Boolean get() = archiveVodSession == null || archiveCaptionSelected
     private lateinit var directSources: () -> androidx.media3.exoplayer.source.MediaSource.Factory
+    private var avcStandbyOrigin: MediaOriginRecovery.Factory? = null
+
+    internal fun activateAvcStandbyOrigin() {
+        check(avcStandbyPreparing)
+        avcStandbyPreparing = false
+        avcStandbyOrigin?.prioritizeProgramme()
+        avcStandbyOrigin = null
+    }
     private lateinit var archiveAudioSources: (HevcArchiveVodSession, Long) -> (Int, String) -> HlsMediaSource.Factory
     internal val isArchiveVodPlayback: Boolean get() = archiveVodSession != null
     internal val archiveSceneLabels: List<String> get() = archiveSceneSession?.sourceLabels.orEmpty()
@@ -1390,7 +1399,9 @@ class FeedPlayer(
         // be compared later. Capture media-fragment metadata only for the two user-selected feeds.
         // The byte stream passed to Media3, Widevine and the decoder is unchanged.
         directSources = {
-        val recoveryMedia = MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent))
+        val recoveryMedia = MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent),
+            if (avcStandbyPreparing) OriginRecoveryPriority.PREPARATION else OriginRecoveryPriority.PROGRAMME)
+        if (avcStandbyPreparing) avcStandbyOrigin = recoveryMedia
         val directMedia=mediaSourceDecorator?.invoke(recoveryMedia)?:recoveryMedia
         val mediaDataSourceFactory: DataSource.Factory = if (stream.allowHevcProfileProbe) {
             DataSource.Factory {

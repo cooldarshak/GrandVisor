@@ -65,9 +65,16 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         preparedBeforeApply=value
         preparedFragments=count
     }
-    @Synchronized fun avcPickerStored(height: Int, startUs: Long, bytes: Int?, previouslyResident: Boolean) {
-        avcPickerSnapshot = JSONObject().put("height", height).put("startUs", startUs)
-            .put("bytes", bytes ?: JSONObject.NULL).put("previouslyResident", previouslyResident)
+    private var avcPickerSnapshots: JSONArray? = null
+    @Synchronized fun avcPickerStored(candidates: List<Pair<Int, AvcPickerStored>>) {
+        val at = android.os.SystemClock.elapsedRealtime()
+        val snapshots = candidates.map { (id, candidate) ->
+            JSONObject().put("channelId", id).put("height", candidate.height).put("startUs", candidate.positionUs)
+                .put("bytes", candidate.bytes ?: JSONObject.NULL).put("previouslyResident", candidate.previouslyResident)
+                .put("observedAgoMs", (at - candidate.observedAtMs).coerceAtLeast(0L))
+        }
+        avcPickerSnapshot = snapshots.lastOrNull()
+        avcPickerSnapshots = JSONArray(snapshots)
     }
     private var atIntent: JSONObject? = null
     private var retention: JSONObject? = null
@@ -219,6 +226,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         .put("pickerAllReadyBeforeApply",allReadyBeforeApply)
         .put("pickerFragmentBeforeApply",preparedBeforeApply).put("atIntent",atIntent).put("retention",retention)
         .put("avcPickerStoredBeforeApply",avcPickerSnapshot)
+        .put("avcPickerCandidatesBeforeApply",avcPickerSnapshots)
         .put("reads",JSONArray(reads)).put("groups",JSONArray(groups)).put("arms",JSONArray(arms))
         .put("dropped",dropped)
 }
