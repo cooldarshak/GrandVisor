@@ -1,5 +1,6 @@
 package app.grandvisor.tiled
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test

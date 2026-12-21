@@ -70,7 +70,7 @@ class AvcPlaybackAdmissionTest {
 
     private fun expand(memory: Headroom = ample, supports: (AvcPlaybackAdmission.Cost) -> Boolean) =
         AvcPlaybackAdmission.reserveExpansion(base, mixed.size, 25, 20_000, 2_000_000,
-            rates, 1920, 1080, 1.5f, memory, supports)
+            rates, 1920, 1080, 1.5f, memory, supportsRate = supports)
 
     @Test fun lowRamCanAdmitMeasuredBaseWithoutOptionalOverlap() {
         val threshold = 64L * 1024 * 1024
