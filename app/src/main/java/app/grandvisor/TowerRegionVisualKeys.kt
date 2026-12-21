@@ -47,9 +47,37 @@ internal data class TowerRegionVisualKeys(
         val leader: String, val lastPace: Pace?, val bestPace: Pace?,
         val density: Float, val fontScale: Float,
     )
-    internal data class Sector(
+    /** Compare the painted fields directly on the published immutable cells.
+     * Previous lap text belongs to other views. Copying it out of each key
+     * allocated a list and new cells every time a speed-only update rebuilt a row. */
+    internal class Sector(
         val cells: List<SectorCell?>, val density: Float, val fontScale: Float,
-    )
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is Sector || density.toBits() != other.density.toBits() ||
+                fontScale.toBits() != other.fontScale.toBits() || cells.size != other.cells.size) return false
+            if (cells === other.cells) return true
+            for (index in cells.indices) {
+                val cell = cells[index]
+                val candidate = other.cells[index]
+                if (cell === candidate) continue
+                if (cell == null || candidate == null || cell.time != candidate.time ||
+                    cell.pace != candidate.pace || cell.segments != candidate.segments) return false
+            }
+            return true
+        }
+
+        override fun hashCode(): Int {
+            var cellHash = 1
+            for (cell in cells) {
+                val visible = if (cell == null) 0 else
+                    31 * (31 * cell.time.hashCode() + cell.pace.hashCode()) + cell.segments.hashCode()
+                cellHash = 31 * cellHash + visible
+            }
+            return 31 * (31 * cellHash + density.hashCode()) + fontScale.hashCode()
+        }
+    }
     internal data class TyreRegion(
         val compound: String?, val laps: Int?, val density: Float, val fontScale: Float,
     )
@@ -69,23 +97,8 @@ internal fun towerRegionVisualKeys(
         lastPace = state.lastLap?.pace, bestPace = state.bestLap?.pace,
         density = density, fontScale = fontScale,
     ),
-    sectors = TowerRegionVisualKeys.Sector(
-        // Previous-lap text is used elsewhere, never painted by this row.
-        // A previousTime-only update must not re-record visible mini-sectors.
-        visibleTowerSectors(prepared.sectors),
-        density, fontScale,
-    ),
+    sectors = TowerRegionVisualKeys.Sector(prepared.sectors, density, fontScale),
     tyre = TowerRegionVisualKeys.TyreRegion(
         tyre?.compound, tyre?.laps, density, fontScale,
     ),
 )
-
-
-// The worker publishes immutable lists. Speed-only updates can retain those
-// cells directly. Copy only when hiding previous-lap text from the draw key.
-internal fun visibleTowerSectors(sectors: List<SectorCell?>): List<SectorCell?> {
-    if (sectors.none { !it?.previousTime.isNullOrEmpty() }) return sectors
-    return sectors.map { cell ->
-        if (cell == null || cell.previousTime.isEmpty()) cell else cell.copy(previousTime = "")
-    }
-}

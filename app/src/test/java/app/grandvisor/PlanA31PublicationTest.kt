@@ -236,6 +236,25 @@ class PlanA31PublicationTest {
         assertEquals(1,row.getJSONObject("fallbackAndUnusedByRoute").getInt("selection.begin/TV/PLATFORM_ROUTE"))
     }
 
+    @Test fun mediaRecoveryRequiresBodyProgressFromTheSameNativeGrant() {
+        val report = JSONObject().put("artifactIdentityVerified", true).put("networkRouteStable", true)
+        fun status(terminal: PlanA31OwnerTrace.Effect, matchingOwner: Boolean): String {
+            val capture = PlanA31OwnerTrace.OperationCapture()
+            capture.record(1, "origin.admit", 4, 1, true, true, true, false, "PROGRAMME", "NONE",
+                PlanA31OwnerTrace.Effect.WAIT)
+            capture.record(1, "origin.admit", 4, 1, true, true, true, false, "PROGRAMME", "NONE",
+                PlanA31OwnerTrace.Effect.GRANTED)
+            capture.record(if (matchingOwner) 1 else 2, "origin.admit", 4, 1, false, false, false, false,
+                "PROGRAMME", "NONE", terminal)
+            return PlanA31Qualification.evaluate(report.put("operationEvidence", capture.finish()), emptyList())
+                .getJSONArray("checkpoints").getJSONObject(7).getString("status")
+        }
+        assertEquals("UNVERIFIED", status(PlanA31OwnerTrace.Effect.RESPONSE_ONLY, true))
+        assertEquals("UNVERIFIED", status(PlanA31OwnerTrace.Effect.CANCELLED, true))
+        assertEquals("UNVERIFIED", status(PlanA31OwnerTrace.Effect.BODY_PROGRESS, false))
+        assertEquals("SCREENED", status(PlanA31OwnerTrace.Effect.BODY_PROGRESS, true))
+    }
+
     @Test fun ordinaryReceiptsScreenOwnershipButDuplicateOrTruncatedReceiptsCannot() {
         val pairs = PlanA22CampaignMode.QUALIFICATION.pairs(41L)
         val campaign = JSONObject().put("artifactIdentityVerified", true).put("networkRouteStable", true)

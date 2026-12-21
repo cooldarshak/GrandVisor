@@ -1540,6 +1540,27 @@ internal class HevcArchiveVodSession(
             preparedHandoff.holds(number,productionEpoch,index.first.get())
     }
 
+    internal fun preparedPickerSplice(next: HevcArchiveVodSession, number: Int,
+                                      positionMs: Long, speed: Float): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
+        if (positionMs < 0 || speed != 1f || rendererReadUs < 0 || !adaptiveVideoEligible ||
+            sourceLabels.size != 1 || next.sourceLabels.size != 2 || next.sourceLabels.first() != sourceLabels.single()) return null
+        val group = groups.getOrNull(number) ?: return null
+        val spec = nextSplice(next, positionMs, setOf(0), speed, minimumGroup = number) ?: return null
+        if (spec.group != number || !ArchiveCameraChange.canArmAt(spec, positionMs, speed) ||
+            !ArchiveCameraChange.unread(spec.startUs, rendererReadUs)) return null
+        val proved = if (spec.internalCut)
+            spec.startUs in queuedCutsUs && next.holdsIndexedCut(number, spec.startUs, spec.endUs)
+        else spec.pinnedParent && spec.startUs in queuedParentsUs && next.holdsIndexedParent(number, group.startUs, spec.endUs)
+        return spec.takeIf { proved }
+    }
+
+    internal fun retainPreparedPickerGroup(number: Int, positionMs: Long): Boolean {
+        if (!adaptiveVideoEligible || positionMs < 0 || segmentAt(ArchiveTimelineSearch.msToUs(positionMs)) != number ||
+            !tryRetainCachedHandoffAt(positionMs)) return false
+        preparedMovingCameraGroup = number
+        return true
+    }
+
     /** After an unclaimed switch, a later queued IDR can reuse the same
      * verified parent. Never read it again or infer a cut from cadence. */
     internal fun retryQueuedCut(

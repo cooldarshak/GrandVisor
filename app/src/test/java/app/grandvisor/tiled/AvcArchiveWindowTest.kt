@@ -13,6 +13,14 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class AvcArchiveWindowTest {
+    @Test fun transportClockChecksConsecutiveSegmentAnchorsAndCounterWrap() {
+        val wrapUs = (1L shl 33) * 1_000_000L / 90_000L
+        assertTrue(AvcArchiveWindow.continuesTransportClock(0L, 3_600_000L, 1_000_000L, 4_600_000L))
+        assertTrue(AvcArchiveWindow.continuesTransportClock(0L, wrapUs - 500_000L, 1_000_000L, 500_001L))
+        assertFalse(AvcArchiveWindow.continuesTransportClock(0L, 3_600_000L, 1_000_000L, 4_640_000L))
+        assertFalse(AvcArchiveWindow.continuesTransportClock(1_000_000L, 3_600_000L, 0L, 4_600_000L))
+    }
+
     private fun media(second: Int = 2, number: Int = 1, tag: String = "",
                       clock: Boolean = true, map: Boolean = true, end: Boolean = true): HlsMediaPlaylist {
         val source = buildString {
@@ -67,8 +75,10 @@ class AvcArchiveWindowTest {
         assertEquals(Status.ALIGNED, aligned.status)
         assertTrue(aligned.transportStream)
         assertEquals(listOf("0.m4s", "1.m4s"), aligned.lanes.map { it.segment.url })
-        assertEquals(Status.MISALIGNED,
-            AvcArchiveWindow.locate(listOf(first, media(1, map = false)), 0, allowTransportStream = true).status)
+        val skew = AvcArchiveWindow.locate(listOf(first, media(1, map = false)), 0, allowTransportStream = true)
+        assertEquals(Status.MISALIGNED, skew.status)
+        assertEquals(-1_000_000L, skew.startDeltaUs)
+        assertEquals(-1_000_000L, skew.endDeltaUs)
         assertEquals(Status.MISALIGNED,
             AvcArchiveWindow.locate(listOf(first, media()), 0, allowTransportStream = true).status)
     }

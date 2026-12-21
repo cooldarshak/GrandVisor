@@ -11,6 +11,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OriginRecoveryGateTest {
+    @Test fun probeBodyAndResponseOnlyOutcomesHaveSeparateReceipts() {
+        val gate = OriginRecoveryGate(cooldownMs = 0)
+        val capture = checkNotNull(PlanA31OwnerTrace.beginOperations())
+        val report = try {
+            outage(gate)
+            val responseOnly = gate.acquire(origin, ::observe)
+            gate.complete(responseOnly, OriginRecoveryGate.Outcome.REACHABLE, observe())
+            outage(gate)
+            val refilled = gate.acquire(origin, ::observe)
+            val progressed = gate.progressed(refilled, observe())
+            assertFalse(progressed.probe)
+            gate.complete(progressed, OriginRecoveryGate.Outcome.REACHABLE, observe())
+            capture.finish()
+        } finally { capture.finish() }
+        val effects = report.getJSONObject("originProbeEffectsByRoute")
+        assertEquals(2, effects.getInt("PROGRAMME/GRANTED"))
+        assertEquals(1, effects.getInt("PROGRAMME/RESPONSE_ONLY"))
+        assertEquals(1, effects.getInt("PROGRAMME/BODY_PROGRESS"))
+        assertFalse(report.getJSONObject("nativeOriginBodyProgressByRoute").has("PROGRAMME"))
+        assertEquals(0, report.getInt("findings"))
+    }
+
     @Test fun candidateRetryWakesOnProgrammeProgressAfterOriginalAdmissionWindow() {
         val now = AtomicLong()
         val gate = OriginRecoveryGate(clockMs=now::get,waitMs=2000,cooldownMs=0)

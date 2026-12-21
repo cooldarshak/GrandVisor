@@ -13,14 +13,31 @@ internal object AvcArchiveWindow {
 
     class Lane(val playlist: HlsMediaPlaylist, val segment: HlsMediaPlaylist.Segment)
     class Result(val status: Status, val startUs: Long = -1, val endUs: Long = -1,
-                 val lanes: List<Lane> = emptyList(), val transportStream: Boolean = false) {
-        fun summary() = "avcHls=$status" +
-            if (status == Status.ALIGNED) " segmentStartUs=$startUs segmentEndUs=$endUs" else ""
+                 val lanes: List<Lane> = emptyList(), val transportStream: Boolean = false,
+                 val startDeltaUs: Long? = null, val endDeltaUs: Long? = null) {
+        fun summary() = "avcHls=$status" + when (status) {
+            Status.ALIGNED -> " segmentStartUs=$startUs segmentEndUs=$endUs mapless=$transportStream"
+            Status.MISALIGNED -> if (startDeltaUs == null) "" else " startDeltaUs=$startDeltaUs endDeltaUs=$endDeltaUs"
+            else -> ""
+        }
     }
 
     private fun protected(segment: HlsMediaPlaylist.Segment) =
         segment.drmInitData != null || segment.fullSegmentEncryptionKeyUri != null ||
             segment.encryptionIV != null
+
+    // Transport PTS is a 33-bit 90 kHz counter. Conversion at each end can
+    // lose one microsecond. No tolerance is granted to the programme cut.
+    internal fun continuesTransportClock(previousStartUs: Long, previousPtsUs: Long,
+                                         startUs: Long, ptsUs: Long): Boolean {
+        if (previousStartUs < 0L || startUs <= previousStartUs) return false
+        val wrapUs = (1L shl 33) * 1_000_000L / 90_000L
+        val expectedUs = startUs - previousStartUs
+        if (expectedUs >= wrapUs) return false
+        val observedUs = Math.floorMod(Math.floorMod(ptsUs, wrapUs) -
+            Math.floorMod(previousPtsUs, wrapUs), wrapUs)
+        return observedUs in expectedUs - 1..expectedUs + 1
+    }
 
     fun locate(playlists: List<HlsMediaPlaylist?>, positionUs: Long,
                allowTransportStream: Boolean = false): Result {
@@ -56,7 +73,9 @@ internal object AvcArchiveWindow {
                 if (segment.relativeDiscontinuitySequence != 0) return Result(Status.DISCONTINUITY)
                 val from = Math.subtractExact(Math.addExact(p.startTimeUs, local), origin)
                 val to = Math.addExact(from, segment.durationUs)
-                if (lanes.isNotEmpty() && (from != start || to != end)) return Result(Status.MISALIGNED)
+                if (lanes.isNotEmpty() && (from != start || to != end))
+                    return Result(Status.MISALIGNED, startDeltaUs = Math.subtractExact(from, start),
+                        endDeltaUs = Math.subtractExact(to, end))
                 start = from
                 end = to
                 lanes.add(Lane(p, segment))

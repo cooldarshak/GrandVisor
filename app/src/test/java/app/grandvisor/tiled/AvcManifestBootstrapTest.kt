@@ -129,6 +129,22 @@ class AvcManifestBootstrapTest {
         assertEquals(0, outstanding.get())
     }
 
+    @Test fun legacyWindowsUseProgrammeTimeEvenWhenPlaylistOriginsDiffer() {
+        val legacy = reader { path, text ->
+            if (path.endsWith("/master")) text else {
+                val mapless = text.lineSequence().filterNot { it.startsWith("#EXT-X-MAP:") }.joinToString("\n") + "\n"
+                if (path.startsWith("/7/")) mapless.replace("00:00:00Z", "00:00:02Z") else mapless
+            }
+        }
+        val lanes = runBlocking {
+            AvcManifestBootstrap.load(sources.take(2), legacy, allowTransportStream = true) { true }
+        }.map { it.playlist }
+        assertEquals(AvcArchiveWindow.Status.OUTSIDE, AvcArchiveWindow.locate(lanes, 0, true).status)
+        val common = AvcArchiveWindow.locate(lanes, 2_000_000L, true)
+        assertEquals(AvcArchiveWindow.Status.ALIGNED, common.status)
+        assertEquals(listOf("1.m4s", "0.m4s"), common.lanes.map { it.segment.url })
+    }
+
     @Test fun reopeningSameFeedsReusesOnlyFreshNetworkAndAccountScopedPlaylists() {
         val reuse = FiniteArchiveMetadataReuse()
         val input = sources.take(2)

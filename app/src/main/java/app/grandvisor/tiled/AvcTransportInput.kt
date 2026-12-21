@@ -1,103 +1,111 @@
 package app.grandvisor.tiled
 
-import android.media.MediaDataSource
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import androidx.media3.common.C
 import androidx.media3.container.NalUnitUtil
+import app.grandvisor.MediaMemoryAccounting
+import java.nio.ByteBuffer
 
 /** Clear, independently decodable HLS transport segments on the programme clock. */
 internal object AvcTransportInput {
-    private const val TS_PACKET_BYTES = 188
+    class Opened(val source: AvcArchiveSamples.SampleSource, val plan: AvcFragmentTiming.Plan,
+                 val firstPtsUs: Long)
 
-    internal fun validatePackets(bytes: ByteArray, active: () -> Boolean) {
-        require(bytes.size >= TS_PACKET_BYTES * 3 && bytes.size % TS_PACKET_BYTES == 0) {
-            "Expected complete MPEG-TS packets"
-        }
-        for (at in bytes.indices step TS_PACKET_BYTES) {
-            if (at % (TS_PACKET_BYTES * 256) == 0) check(active())
-            val header = bytes[at + 3].toInt()
-            require(bytes[at] == 0x47.toByte() && bytes[at + 1].toInt() and 0x80 == 0 &&
-                header and 0xc0 == 0 && header and 0x30 != 0) {
-                "MPEG-TS packet has invalid framing, a transport error or scrambling"
-            }
-        }
-    }
+    enum class Proof { PACKETS_AND_SAMPLES, AUDIO_CLOCK, COLOUR, CADENCE_AND_GROUPS, CLOCK_CONTINUITY, CAMERA_GROUPS }
 
-    class Opened(val source: MediaExtractor, val track: Int, val plan: AvcFragmentTiming.Plan)
+    class Unsupported(val proof: Proof, cause: Exception? = null) :
+        IllegalArgumentException("Legacy AVC transport proof failed at ${proof.name}", cause)
 
-    class Unsupported : IllegalArgumentException("Legacy AVC transport sample proof failed")
-
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     fun open(bytes: ByteArray, durationUs: Long, active: () -> Boolean): Opened {
-        try {
-            return openValidated(bytes, durationUs, active)
-        } catch (_: IllegalArgumentException) {
-            throw Unsupported()
-        } catch (_: java.io.IOException) {
-            throw Unsupported()
-        }
-    }
-
-    private fun openValidated(bytes: ByteArray, durationUs: Long, active: () -> Boolean): Opened {
-        validatePackets(bytes, active)
-        val source = MediaExtractor()
+        val accounting = MediaMemoryAccounting.process
+        val owner = Any()
+        accounting.record(owner, MediaMemoryAccounting.Kind.CLEAR_SOURCE, bytes.size.toLong())
+        var video: AvcLegacyTsDemux.Video? = null
         var handedOff = false
+        var proof = Proof.PACKETS_AND_SAMPLES
         try {
-            val track = selectVideo(source, bytes)
-            val probe = MediaExtractor()
-            val plan = try {
-                val probeTrack = selectVideo(probe, bytes)
-                val samples = ArrayList<AvcFragmentTiming.TransportSample>()
-                val maxSamples = durationUs / 20_000L
-                check(maxSamples in 2..100_000)
-                while (probe.sampleTrackIndex != -1) {
-                    check(active() && probe.sampleTrackIndex == probeTrack && samples.size < maxSamples)
-                    val flags = probe.sampleFlags
-                    require(flags == 0 || flags == MediaExtractor.SAMPLE_FLAG_SYNC)
-                    samples += AvcFragmentTiming.TransportSample(probe.sampleTime, probe.sampleSize,
-                        flags == MediaExtractor.SAMPLE_FLAG_SYNC)
-                    probe.advance()
-                }
-                // Use the extractor's segment-relative clock exactly. Sliding
-                // each lane to the same first frame would hide start offsets.
-                val table = AvcFragmentTiming.transportTable(durationUs, samples)
-                require(source.sampleSize == samples.first().size)
-                AvcFragmentTiming.readReceipt(requireNotNull(NativeAvcSequence.planFragment(table)))
-            } finally {
-                probe.release()
+            val maximum = durationUs / 20_000L
+            require(maximum in 2..100_000) { "Unsupported transport segment duration" }
+            val extracted = AvcLegacyTsDemux.read(bytes, maximum.toInt(), active)
+            video = extracted
+            // PDT anchors the first programme sample. A muxed segment with
+            // preceding audio does not independently establish that origin.
+            proof = Proof.AUDIO_CLOCK
+            require(extracted.firstAudioPtsUs.all { it >= extracted.firstPtsUs }) {
+                "Transport audio precedes the independent video clock anchor"
             }
-            handedOff = true
-            return Opened(source, track, plan)
+            proof = Proof.COLOUR
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC,
+                extracted.format.width, extracted.format.height)
+            extracted.format.initializationData.forEachIndexed { i, coded ->
+                format.setByteBuffer("csd-$i", ByteBuffer.wrap(coded))
+            }
+            requireSdrColor(format)
+            format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+            format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+            format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            proof = Proof.CADENCE_AND_GROUPS
+            val samples = extracted.samples.map {
+                AvcFragmentTiming.TransportSample(Math.subtractExact(it.ptsUs, extracted.firstPtsUs),
+                    it.size.toLong(), it.sync)
+            }
+            require(durationUs % samples.size == 0L && durationUs / samples.size in setOf(20_000L, 40_000L)) {
+                "Transport duration $durationUs us disagrees with ${samples.size} video samples"
+            }
+            val table = AvcFragmentTiming.transportTable(durationUs, samples)
+            val plan = AvcFragmentTiming.readReceipt(requireNotNull(NativeAvcSequence.planFragment(table)) {
+                "Transport timestamps do not form complete independent groups"
+            })
+            return Opened(TransportSamples(extracted, format, owner), plan, extracted.firstPtsUs)
+                .also { handedOff = true }
+        } catch (failure: IllegalArgumentException) {
+            throw Unsupported(proof, failure)
+        } catch (failure: java.io.IOException) {
+            throw Unsupported(proof, failure)
         } finally {
-            if (!handedOff) source.release()
+            if (!handedOff) {
+                video?.storage?.fill(0)
+                accounting.record(owner, MediaMemoryAccounting.Kind.CLEAR_SOURCE, 0L)
+            }
         }
     }
 
-    private fun selectVideo(source: MediaExtractor, bytes: ByteArray): Int {
-        source.setDataSource(object : MediaDataSource() {
-            override fun getSize() = bytes.size.toLong()
-            override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
-                if (size == 0) return 0
-                if (position !in 0L until bytes.size.toLong()) return -1
-                val start = position.toInt()
-                val count = minOf(size, bytes.size - start)
-                bytes.copyInto(buffer, offset, start, start + count)
-                return count
-            }
-            override fun close() = Unit
-        })
-        require(source.drmInitData == null)
-        val videos = (0 until source.trackCount).filter {
-            source.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+    private class TransportSamples(private val video: AvcLegacyTsDemux.Video,
+                                   private val format: MediaFormat,
+                                   private val owner: Any) : AvcArchiveSamples.SampleSource {
+        private var index = 0
+        private var closed = false
+        private val sample get() = video.samples.getOrNull(index)
+        override val clear get() = !closed
+        override val sampleTrackIndex get() = if (!closed && sample != null) 0 else -1
+        override val sampleTime get() = sample?.let { Math.subtractExact(it.ptsUs, video.firstPtsUs) } ?: -1L
+        override val sampleSize get() = sample?.size?.toLong() ?: -1L
+        override val sampleFlags get() = if (sample?.sync == true) MediaExtractor.SAMPLE_FLAG_SYNC else 0
+        override fun getTrackFormat(track: Int): MediaFormat {
+            require(!closed && track == 0)
+            return format
         }
-        val track = requireNotNull(videos.singleOrNull())
-        val format = source.getTrackFormat(track)
-        require(format.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC)
-        requireSdrColor(format)
-        source.selectTrack(track)
-        require(source.sampleTrackIndex == track && source.sampleTime == 0L &&
-            source.sampleFlags == MediaExtractor.SAMPLE_FLAG_SYNC)
-        return track
+        override fun readSampleData(buffer: ByteBuffer, offset: Int): Int {
+            check(!closed)
+            val current = sample ?: return -1
+            buffer.position(offset)
+            buffer.put(video.storage, current.offset, current.size)
+            return current.size
+        }
+        override fun advance(): Boolean {
+            check(!closed)
+            if (sample == null) return false
+            index++
+            return sample != null
+        }
+        override fun close() {
+            if (closed) return
+            closed = true
+            video.storage.fill(0)
+            MediaMemoryAccounting.process.record(owner, MediaMemoryAccounting.Kind.CLEAR_SOURCE, 0L)
+        }
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -116,6 +124,8 @@ internal object AvcTransportInput {
         require(bytes[start].toInt() and 31 == 7)
         val sps = NalUnitUtil.parseSpsNalUnit(bytes, start, bytes.size)
         require(sps.colorSpace == C.COLOR_SPACE_BT709 && sps.colorRange == C.COLOR_RANGE_LIMITED &&
-            sps.colorTransfer == C.COLOR_TRANSFER_SDR)
+            sps.colorTransfer == C.COLOR_TRANSFER_SDR) {
+            "Expected limited-range BT.709 SDR in transport SPS, found ${sps.colorSpace}/${sps.colorRange}/${sps.colorTransfer}"
+        }
     }
 }

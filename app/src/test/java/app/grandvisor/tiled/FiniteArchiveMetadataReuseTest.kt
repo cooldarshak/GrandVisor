@@ -775,6 +775,42 @@ class FiniteArchiveMetadataReuseTest{
         cache.clear()
     }
 
+    @Test fun pickerCompositionBorrowsOnlyItsFreshExactParentAndTransfersOnce() {
+        var now = 100L
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots = true) { now }
+        val scope = cache.scope("ua", "auth", "entitlement")
+        val (warm, receipt) = scope.withWarmReceipt()
+        val (_, unrelated) = scope.withWarmReceipt()
+        val access = PickerArchiveAccess { error("The local cache test cannot open the origin") }
+        val staging = scope.expectingReceipt(receipt, access)
+        val wrongOwner = scope.expectingReceipt(unrelated, access)
+        val key = FiniteArchiveMetadataReuse.FragmentKey("chosen", 0, 4, "init", 0, 1_000, 0)
+        val bytes = byteArrayOf(1, 2, 3, 4)
+        assertTrue(warm.rememberPickerFragment(key, bytes, 100, 8, warm.fragmentTicket(), "wifi"))
+        assertNull(wrongOwner.fragmentHit(key, 8, "wifi"))
+        assertNull(staging.fragmentHit(key, 8, "mobile"))
+        assertNull(staging.fragmentHit(key, 8, "wifi", maxCopyBytes = 3))
+        assertNull(staging.fragmentHit(key.copy(startUs = 1_000L), 8, "wifi"))
+        assertNull(staging.activeTransfers())
+        checkNotNull(staging.fragmentHit(key, 8, "wifi")).bytes.fill(0)
+        assertArrayEquals(bytes, staging.fragmentHit(key, 8, "wifi")?.bytes)
+        assertEquals(1, receipt.residentFragments("wifi"))
+        assertEquals(0, receipt.consumedFragments())
+        now = 201L
+        assertNull(staging.fragmentHit(key, 8, "wifi"))
+        assertTrue(warm.rememberPickerFragment(key, bytes, 100, 8, warm.fragmentTicket(), "wifi"))
+        access.activate()
+        assertThrows(IllegalStateException::class.java) { access.activate() }
+        assertArrayEquals(bytes, staging.fragmentHit(key, 8, "wifi")?.bytes)
+        assertEquals(1, receipt.consumedFragments())
+        assertEquals(0, receipt.residentFragments("wifi"))
+        val cancelled = scope.expectingReceipt(receipt, PickerArchiveAccess { error("Unexpected origin") })
+        assertTrue(warm.rememberPickerFragment(key, bytes, 100, 8, warm.fragmentTicket(), "wifi"))
+        receipt.retireReads()
+        assertNull(cancelled.fragmentHit(key, 8, "wifi"))
+        cache.clear()
+    }
+
     @Test fun demandEvictsSpeculationBeforeOlderDemand() {
         val cache=FiniteArchiveMetadataReuse(replaySnapshots=true){1L}
         val scope=cache.scope("ua","auth","ent")

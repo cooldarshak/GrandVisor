@@ -176,9 +176,7 @@ internal object AvcSceneSink {
                         maximumSizes?.getOrNull(index)?.let { limit ->
                             require(width <= limit.first && height <= limit.second)
                         }
-                        require(format.getInteger(MediaFormat.KEY_COLOR_RANGE, -1) == MediaFormat.COLOR_RANGE_LIMITED &&
-                            format.getInteger(MediaFormat.KEY_COLOR_STANDARD, -1) == MediaFormat.COLOR_STANDARD_BT709 &&
-                            format.getInteger(MediaFormat.KEY_COLOR_TRANSFER, -1) == MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+                        require(lane.hasLimitedBt709(format))
                     }
                 }
                 var submittedIds = emptyList<Int>()

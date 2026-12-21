@@ -7,7 +7,12 @@ import androidx.media3.datasource.DataSpec
 
 /** Bounded authorised reads only. Does not request keys or interpret licence endpoints. */
 internal class CmafHttpReader(private val factory: DataSource.Factory) {
-    fun prioritizeProgramme() = (factory as? app.grandvisor.MediaOriginRecovery.Factory)?.prioritizeProgramme()
+    fun prioritizeProgramme() {
+        when (factory) {
+            is app.grandvisor.MediaOriginRecovery.Factory -> factory.prioritizeProgramme()
+            is PickerArchiveAccess -> factory.prioritizeProgramme()
+        }
+    }
 
     internal class ReadCharge {
         private var bytes = 0L
@@ -128,9 +133,13 @@ internal class CmafHttpReader(private val factory: DataSource.Factory) {
             }
         }
         fun release(bytes:ByteArray){ check(owned.remove(bytes));free(bytes) }
-        val source = if (factory is app.grandvisor.MediaOriginRecovery.Factory)
-            factory.create(speculative, optionalReceipt, recoveryPriority, programmeSegmentGroup)
-            else factory.createDataSource()
+        val source = when (factory) {
+            is app.grandvisor.MediaOriginRecovery.Factory ->
+                factory.create(speculative, optionalReceipt, recoveryPriority, programmeSegmentGroup)
+            is PickerArchiveAccess ->
+                factory.create(speculative, optionalReceipt, recoveryPriority, programmeSegmentGroup)
+            else -> factory.createDataSource()
+        }
         var primary:Throwable?=null
         try {
             // Protected CMAF may use the same top-level extent validator.

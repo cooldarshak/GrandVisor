@@ -1662,6 +1662,11 @@ seg.m4s
                 val near = requireNotNull(root.nextSplice(expanded,1750,slots,readUs=1_800_000L))
                 assertTrue("Expected queued 2s parent, got $near",near.pinnedParent)
                 assertEquals(change.startUs,near.startUs)
+                root.rendererReadUs = 1_800_000L
+                assertEquals(near, root.preparedPickerSplice(expanded, near.group, 1750, 1f))
+                assertNull(root.preparedPickerSplice(expanded, near.group, 1750, 1.5f))
+                root.rendererReadUs = 1_950_000L
+                assertNull(root.preparedPickerSplice(expanded, near.group, 1750, 1f))
                 val snapshot=root.currentQueue()
                 val sampled=expanded.nextSplice(expanded,1750,slots,startupCuts=snapshot.cuts,
                     readUs=1_800_000L,startupParents=snapshot.parents)
@@ -1669,6 +1674,7 @@ seg.m4s
                 root.invalidateCameraQueue()
                 assertFalse(root.publishQueue(snapshot,snapshot.parents,snapshot.cuts))
                 assertTrue(root.queuedParentsUs.isEmpty() && root.queuedCutsUs.isEmpty())
+                assertNull(root.preparedPickerSplice(expanded, near.group, 1750, 1f))
                 assertFalse(requireNotNull(root.nextSplice(expanded,1750,slots,readUs=1_800_000L)).pinnedParent)
                 assertTrue(root.publishQueue(root.currentQueue(),snapshot.parents,snapshot.cuts))
                 assertFalse(requireNotNull(root.nextSplice(expanded,1750,slots,readUs=1_950_000L)).pinnedParent)

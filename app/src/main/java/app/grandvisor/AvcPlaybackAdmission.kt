@@ -40,7 +40,8 @@ internal object AvcPlaybackAdmission {
     }
 
     fun cost(spans: List<AvcSampleWindow.Span>, secondsUs: Long, bitrates: List<Int>,
-             outputWidth: Int, outputHeight: Int, speed: Float = 1f): Cost? {
+             outputWidth: Int, outputHeight: Int, speed: Float = 1f,
+             usesTransportStream: Boolean = false): Cost? {
         if (!speed.isFinite() || speed <= 0f) return null
         if (spans.size !in 2..8 || spans.size != bitrates.size || bitrates.any { it <= 0 } ||
             secondsUs <= 0 || outputWidth <= 0 || outputHeight <= 0) return null
@@ -63,7 +64,9 @@ internal object AvcPlaybackAdmission {
         // Java owns the staging area and both input windows. The Rust packet
         // builder and serialized output are native allocations in the OS budget.
         val staging = app.grandvisor.tiled.AvcArchiveSamples.stagingBytes(spans.size).toLong()
-        val heap = 2 * input + staging
+        // A transport cursor keeps one demultiplexed copy of its compressed
+        // input window. The lookahead holds the other network window only.
+        val heap = (if (usesTransportStream) 3 else 2) * input + staging
         // Decoded planes are explicitly unmapped after worker retirement.
         // Budget the mapped bytes and one page of slack per possible image.
         val mappingSlack = spans.size * (first.count + 1) * (16L * 1024)

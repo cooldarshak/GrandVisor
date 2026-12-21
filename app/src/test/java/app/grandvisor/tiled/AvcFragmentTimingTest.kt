@@ -25,11 +25,11 @@ class AvcFragmentTimingTest {
     @Test fun transportPacketsRejectScramblingAndTruncationBeforeExtraction() {
         val packet = ByteArray(188).apply { this[0] = 0x47; this[3] = 0x10 }
         val body = packet + packet + packet
-        AvcTransportInput.validatePackets(body) { true }
+        AvcLegacyTsDemux.validatePackets(body) { true }
         val scrambled = body.copyOf().apply { this[191] = 0x90.toByte() }
-        assertThrows(IllegalArgumentException::class.java) { AvcTransportInput.validatePackets(scrambled) { true } }
+        assertThrows(IllegalArgumentException::class.java) { AvcLegacyTsDemux.validatePackets(scrambled) { true } }
         assertThrows(IllegalArgumentException::class.java) {
-            AvcTransportInput.validatePackets(body.copyOf(body.size - 1)) { true }
+            AvcLegacyTsDemux.validatePackets(body.copyOf(body.size - 1)) { true }
         }
     }
 

@@ -22,6 +22,7 @@ internal class F1ArchiveFeedCapture(
     // Establish the generation when capture is created, not after a delayed
     // coroutine starts. A stop/sign-out invalidates all late publications.
     private val finiteReuseScope=finiteMetadataReuse?.takeIf{app.grandvisor.PlanRProduction.reuse}?.scope(userAgent,ascendon,entitlement)
+    private val pickerArchiveAccess = dataSourceFactory as? PickerArchiveAccess
     init { app.grandvisor.MediaOriginRecovery.configure(nativeContext) }
     private val factory = dataSourceFactory ?: app.grandvisor.MediaOriginRecovery.Factory(
         app.grandvisor.PlanRMediaTransport.factory(userAgent,mapOf("ascendontoken" to ascendon, "entitlementtoken" to entitlement)),
@@ -61,7 +62,7 @@ internal class F1ArchiveFeedCapture(
                            ): HevcArchiveVodSession {
         // A cancellation/reset of an older capture cannot zero an in-flight preparation's maps.
         val worker = F1HlsFeedCapture(factory, autoBandwidthBps = autoBandwidthBps, tvReplaySpeed = tvReplaySpeed,
-            finiteReuse = finiteReuseScope?.expectingReceipt(expectedWarmReceipt), actionTrace = actionTrace)
+            finiteReuse = finiteReuseScope?.expectingReceipt(expectedWarmReceipt, pickerArchiveAccess), actionTrace = actionTrace)
         // A context-backed production capture stays strict even when a
         // new caller omits the optional startup/cold-probe context.
         val productionContext = startupContext ?: nativeContext

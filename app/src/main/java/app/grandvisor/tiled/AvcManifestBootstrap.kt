@@ -62,8 +62,7 @@ internal object AvcManifestBootstrap {
         val rates = initial.map { it.cadenceUs }.filter { it != 0L }.distinct()
         check(active())
         if (rates.size <= 1) {
-            require(initial.all { alignedWith(it.playlist, initial.first().playlist) &&
-                usesTransportStream(it.playlist) == usesTransportStream(initial.first().playlist) })
+            requireCompatibleTimelines(initial)
             return@withContext initial
         }
         val plan = requireNotNull(rates.firstNotNullOfOrNull { rate ->
@@ -83,9 +82,8 @@ internal object AvcManifestBootstrap {
             }
         }
         val common = lanes.first().cadenceUs
-        val reference = lanes.first().playlist
-        require(common > 0L && lanes.all { it.cadenceUs == common && alignedWith(it.playlist, reference) &&
-            usesTransportStream(it.playlist) == usesTransportStream(reference) })
+        require(common > 0L && lanes.all { it.cadenceUs == common })
+        requireCompatibleTimelines(lanes)
         check(active())
         lanes
     }
@@ -121,6 +119,16 @@ internal object AvcManifestBootstrap {
                 media.segments[it].relativeStartTimeUs == programme.segments[it].relativeStartTimeUs &&
                     media.segments[it].durationUs == programme.segments[it].durationUs
             }
+
+    private fun requireCompatibleTimelines(lanes: List<Lane>) {
+        val programme = lanes.first().playlist
+        val mapless = usesTransportStream(programme)
+        require(lanes.all { usesTransportStream(it.playlist) == mapless })
+        // Legacy playlists can start at different times and still describe
+        // the same programme segment. Locate and validate each actual window
+        // by programme date-time before handing it to the decoder.
+        if (!mapless) require(lanes.all { alignedWith(it.playlist, programme) })
+    }
 
     // validate() checks that a lane cannot change containers mid-replay.
     fun usesTransportStream(media: HlsMediaPlaylist): Boolean =

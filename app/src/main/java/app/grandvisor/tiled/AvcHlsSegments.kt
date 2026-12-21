@@ -190,7 +190,9 @@ internal class AvcHlsSegments(
     }
     private val maps = mutableMapOf<Int, Init>()
     private val media = mutableListOf<Video>()
-    private val sources = mutableListOf<MediaExtractor>()
+    private val sources = mutableListOf<AvcArchiveSamples.SampleSource>()
+    private data class TransportAnchor(val startUs: Long, val ptsUs: Long)
+    private val transportAnchors = mutableMapOf<Int, TransportAnchor>()
     private class Prepared(val choices: List<Choice>, val bodies: List<Video>,
                            val expansion: Expansion?, val canResample: Boolean, val fetched: Fetched?)
     private val executor = if (ahead) Executors.newSingleThreadExecutor() else null
@@ -466,10 +468,17 @@ internal class AvcHlsSegments(
             check(allowTransportStream && prepared.request == null && active())
             require(prepared.body.uri == UriUtil.resolveToUri(lane.playlist.baseUri, lane.segment.url))
             val opened = AvcTransportInput.open(prepared.bytes, durationUs, active)
-            sources.add(opened.source)
+            val samples = opened.source
+            sources.add(samples)
+            val anchor = TransportAnchor(startUs, opened.firstPtsUs)
+            transportAnchors[camera]?.let {
+                if (!AvcArchiveWindow.continuesTransportClock(it.startUs, it.ptsUs, anchor.startUs, anchor.ptsUs))
+                    throw AvcTransportInput.Unsupported(AvcTransportInput.Proof.CLOCK_CONTINUITY)
+            }
+            transportAnchors[camera] = anchor
             timing?.invoke(camera, opened.plan.cadenceUs, opened.plan.largestGroup)
             fragments += PlannedFragment(opened.source.sampleSize, opened.plan)
-            return AvcArchiveSamples.Lane(camera, opened.source, opened.track, startUs)
+            return AvcArchiveSamples.Lane(camera, samples, 0, startUs)
         }
         val init = ensureInit(mapKey(camera, lane))
         val request = prepared.request
@@ -505,7 +514,8 @@ internal class AvcHlsSegments(
         val report = CmafBoxInspector.inspect(body.bytes, init.report)
         val pts = firstPtsUs(report, init.report.tracks.single(), durationUs)
         val source = MediaExtractor()
-        sources.add(source)
+        val samples = AvcArchiveSamples.ExtractorSamples(source)
+        sources.add(samples)
         source.setDataSource(joined(init, body))
         check(source.trackCount == 1 && source.drmInitData == null &&
             source.getTrackFormat(0).getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -541,7 +551,7 @@ internal class AvcHlsSegments(
             }
             if (compareGroups) fragments += PlannedFragment(fragment.sampleTimings.first().sampleSizeBytes, plan)
         }
-        return AvcArchiveSamples.Lane(camera, source, 0, Math.subtractExact(startUs, origin))
+        return AvcArchiveSamples.Lane(camera, samples, 0, Math.subtractExact(startUs, origin))
     }
 
     // A trun can omit sample flags. Walk a separate extractor over the
@@ -783,9 +793,7 @@ internal class AvcHlsSegments(
     private fun validateColor(inputs: List<AvcArchiveSamples.Lane>) {
         for (input in inputs) {
             val format = input.source.getTrackFormat(input.track)
-            require(format.getInteger(MediaFormat.KEY_COLOR_RANGE, -1) == MediaFormat.COLOR_RANGE_LIMITED &&
-                format.getInteger(MediaFormat.KEY_COLOR_STANDARD, -1) == MediaFormat.COLOR_STANDARD_BT709 &&
-                format.getInteger(MediaFormat.KEY_COLOR_TRANSFER, -1) == MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            require(input.hasLimitedBt709(format))
         }
     }
 
@@ -924,7 +932,7 @@ internal class AvcHlsSegments(
                     format.getInteger(MediaFormat.KEY_HEIGHT) == actual.getInteger(MediaFormat.KEY_HEIGHT) &&
                     format.getByteBuffer("csd-0") == actual.getByteBuffer("csd-0") &&
                     format.getByteBuffer("csd-1") == actual.getByteBuffer("csd-1"))
-                lane.copy(source = probe)
+                lane.copy(source = AvcArchiveSamples.ExtractorSamples(probe))
             }
             validateColor(clones)
             validateGroups(clones, plans)
@@ -1400,8 +1408,13 @@ internal class AvcHlsSegments(
                 compareGroups = expansion != null || preflight
                 var inputs = openBatch(selected, window.lanes, window.startUs, window.endUs, bodies)
                 if (preflight || window.transportStream) {
-                    if (!window.transportStream) validateColor(inputs)
-                    validateGroups(inputs, fragments)
+                    try {
+                        validateColor(inputs)
+                        validateGroups(inputs, fragments)
+                    } catch (failure: IllegalArgumentException) {
+                        if (!window.transportStream) throw failure
+                        throw AvcTransportInput.Unsupported(AvcTransportInput.Proof.CAMERA_GROUPS, failure)
+                    }
                 }
                 val attempt = expansion
                 // Do not expire a still-running adoption copy if one entire
@@ -1523,7 +1536,7 @@ internal class AvcHlsSegments(
         retirement.run { pending?.discard() }
         while (sources.isNotEmpty()) {
             val source = sources.removeAt(sources.lastIndex)
-            retirement.run { source.release() }
+            retirement.run { source.close() }
         }
         fragments.clear()
         media.forEach { video -> retirement.run { retire(video.body) } }
@@ -1546,6 +1559,7 @@ internal class AvcHlsSegments(
         retirement.run(::releaseSegment)
         maps.values.forEach { init -> retirement.run { retire(init.bytes) } }
         maps.clear()
+        transportAnchors.clear()
         retirement.finish()
     }
 

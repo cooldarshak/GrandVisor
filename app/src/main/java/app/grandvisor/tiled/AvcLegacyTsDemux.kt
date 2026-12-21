@@ -1,0 +1,281 @@
+package app.grandvisor.tiled
+
+import android.util.SparseArray
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.DataReader
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.ParsableByteArray
+import androidx.media3.common.util.TimestampAdjuster
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.container.NalUnitUtil
+import androidx.media3.extractor.DefaultExtractorInput
+import androidx.media3.extractor.Extractor
+import androidx.media3.extractor.ExtractorOutput
+import androidx.media3.extractor.PositionHolder
+import androidx.media3.extractor.SeekMap
+import androidx.media3.extractor.TrackOutput
+import androidx.media3.extractor.ts.ElementaryStreamReader
+import androidx.media3.extractor.ts.H264Reader
+import androidx.media3.extractor.ts.PesReader
+import androidx.media3.extractor.ts.SeiReader
+import androidx.media3.extractor.ts.TsExtractor
+import androidx.media3.extractor.ts.TsPayloadReader
+
+/** Demux one local clear AVC segment with one elementary video track.
+ * All timestamps stay in the transport domain until the caller maps the HLS clock. */
+@OptIn(UnstableApi::class)
+internal object AvcLegacyTsDemux {
+    private const val PACKET_BYTES = TsExtractor.TS_PACKET_SIZE
+    private const val VIDEO_STREAM_ID_MIN = 0xe0
+    private const val VIDEO_STREAM_ID_MAX = 0xef
+
+    data class Sample(val ptsUs: Long, val offset: Int, val size: Int, val sync: Boolean)
+    class Video(val format: Format, val firstPtsUs: Long, val storage: ByteArray,
+                val samples: List<Sample>, val firstAudioPtsUs: List<Long>)
+
+    fun validatePackets(bytes: ByteArray, active: () -> Boolean) {
+        require(bytes.size >= PACKET_BYTES * 3 &&
+            bytes.size % PACKET_BYTES == 0 && bytes.size <= F1HlsFeedCapture.MAX_MEDIA_BYTES)
+        for (at in bytes.indices step PACKET_BYTES) {
+            if (at % (PACKET_BYTES * 256) == 0) check(active())
+            val header = bytes.u8(at + 3)
+            require(bytes.u8(at) == 0x47 && bytes.u8(at + 1) and 0x80 == 0 &&
+                header and 0xc0 == 0 && header and 0x30 != 0) { "Invalid or scrambled transport packet" }
+            if (header and 0x20 != 0) {
+                val length = bytes.u8(at + 4)
+                require(if (header and 0x10 != 0) length <= 182 else length == 183)
+            }
+        }
+    }
+
+    fun read(bytes: ByteArray, maxSamples: Int, active: () -> Boolean): Video {
+        require(maxSamples in 2..100_000)
+        validatePackets(bytes, active)
+        var position = 0
+        val reader = DataReader { target, offset, requested ->
+            if (requested == 0) 0 else if (position == bytes.size) C.RESULT_END_OF_INPUT else {
+                check(active())
+                val count = minOf(requested, bytes.size - position)
+                bytes.copyInto(target, offset, position, position + count)
+                position += count
+                count
+            }
+        }
+        val output = VideoOutput(ByteArray(bytes.size), maxSamples)
+        val tracks = SegmentReaders()
+        val extractor = TsExtractor(TsExtractor.MODE_SINGLE_PMT,
+            TimestampAdjuster(TimestampAdjuster.MODE_NO_OFFSET), tracks)
+        var transferred = false
+        try {
+            // The source is already a complete local segment. Do not activate
+            // the file-mode duration scan or seek back through the input.
+            val input = DefaultExtractorInput(reader, 0L, C.LENGTH_UNSET.toLong())
+            val holder = PositionHolder()
+            extractor.init(output)
+            while (true) {
+                check(active())
+                when (extractor.read(input, holder)) {
+                    Extractor.RESULT_CONTINUE -> Unit
+                    Extractor.RESULT_END_OF_INPUT -> break
+                    else -> error("Unexpected transport seek")
+                }
+            }
+            require(position == bytes.size && input.position == bytes.size.toLong())
+            verifyVideoEnd(bytes, output.pid, active)
+            tracks.finish()
+            check(active())
+            return output.finish(tracks.firstAudioTimes()).also { transferred = true }
+        } finally {
+            extractor.release()
+            if (!transferred) output.storage.fill(0)
+        }
+    }
+
+    private class SegmentReaders : TsPayloadReader.Factory {
+        private var video: H264Reader? = null
+        private val audio = ArrayList<AudioClock>()
+
+        override fun createInitialPayloadReaders() = SparseArray<TsPayloadReader>()
+
+        override fun createPayloadReader(streamType: Int, esInfo: TsPayloadReader.EsInfo): TsPayloadReader? =
+            when (streamType) {
+                TsExtractor.TS_STREAM_TYPE_H264 -> {
+                    require(video == null) { "Expected a single AVC video PID" }
+                    H264Reader(SeiReader(emptyList(), MimeTypes.VIDEO_MP2T), false, true,
+                        MimeTypes.VIDEO_MP2T).also { video = it }.let(::ScopedPesReader)
+                }
+                TsExtractor.TS_STREAM_TYPE_H262, TsExtractor.TS_STREAM_TYPE_H263,
+                TsExtractor.TS_STREAM_TYPE_H265, TsExtractor.TS_STREAM_TYPE_DC2_H262 ->
+                    throw IllegalArgumentException("Additional or unsupported transport video")
+                TsExtractor.TS_STREAM_TYPE_MPA, TsExtractor.TS_STREAM_TYPE_MPA_LSF,
+                TsExtractor.TS_STREAM_TYPE_AAC_ADTS, TsExtractor.TS_STREAM_TYPE_AAC_LATM,
+                TsExtractor.TS_STREAM_TYPE_AC3, TsExtractor.TS_STREAM_TYPE_E_AC3,
+                TsExtractor.TS_STREAM_TYPE_AC4, TsExtractor.TS_STREAM_TYPE_MHAS,
+                TsExtractor.TS_STREAM_TYPE_DTS, TsExtractor.TS_STREAM_TYPE_HDMV_DTS,
+                TsExtractor.TS_STREAM_TYPE_DTS_HD, TsExtractor.TS_STREAM_TYPE_DTS_UHD ->
+                    AudioClock().also { audio.add(it) }.let(::ScopedPesReader)
+                else -> null
+            }
+
+        fun finish() = requireNotNull(video).endOfInputReached()
+        fun firstAudioTimes() = audio.map { requireNotNull(it.firstPtsUs) { "Missing transport audio clock" } }
+    }
+
+    private class AudioClock : ElementaryStreamReader {
+        var firstPtsUs: Long? = null
+            private set
+        override fun createTracks(output: ExtractorOutput, idGenerator: TsPayloadReader.TrackIdGenerator) = Unit
+        override fun seek() = Unit
+        override fun packetStarted(pesTimeUs: Long, flags: Int) {
+            if (firstPtsUs == null && pesTimeUs != C.TIME_UNSET) firstPtsUs = pesTimeUs
+        }
+        override fun consume(data: ParsableByteArray) = data.skipBytes(data.bytesLeft())
+    }
+
+    /** Keep the public PES parser but own the EOF decision. TsExtractor's file
+     * heuristic reparses header scratch that may already hold PTS bytes. */
+    private class ScopedPesReader(reader: ElementaryStreamReader) : TsPayloadReader by PesReader(reader) {
+        override fun seek(): Nothing = throw IllegalArgumentException("Transport continuity was interrupted")
+    }
+
+    private class VideoOutput(val storage: ByteArray, private val maxSamples: Int) : ExtractorOutput, TrackOutput {
+        private var format: Format? = null
+        private val samples = ArrayList<Sample>()
+        private var written = 0
+        private var lastSampleEnd = -1
+        private var prefixStart = -1
+        private var prefixPtsUs = C.TIME_UNSET
+        private val prefixFlags = BooleanArray(3)
+        var pid = -1
+            private set
+
+        override fun track(id: Int, type: Int): TrackOutput {
+            require(type == C.TRACK_TYPE_VIDEO && pid == -1 && id in 1..0x1ffe)
+            pid = id
+            return this
+        }
+        override fun endTracks() = Unit
+        override fun seekMap(seekMap: SeekMap) = Unit
+        override fun format(format: Format) {
+            require(format.sampleMimeType == MimeTypes.VIDEO_H264 && format.drmInitData == null &&
+                format.cryptoType == C.CRYPTO_TYPE_NONE &&
+                format.width > 0 && format.height > 0 && format.initializationData.size == 2 &&
+                format.initializationData.all { it.size in 5..4100 })
+            val previous = this.format
+            require(previous == null || (previous.width == format.width && previous.height == format.height &&
+                previous.initializationData.zip(format.initializationData).all { (left, right) -> left.contentEquals(right) }))
+            this.format = format
+        }
+        override fun sampleData(input: DataReader, length: Int, allowEndOfInput: Boolean, sampleDataPart: Int): Int =
+            error("Expected buffered AVC output")
+
+        override fun sampleData(data: ParsableByteArray, length: Int, sampleDataPart: Int) {
+            require(sampleDataPart == TrackOutput.SAMPLE_DATA_PART_MAIN && length in 0..storage.size - written)
+            data.readBytes(storage, written, length)
+            written += length
+        }
+        override fun sampleMetadata(timeUs: Long, flags: Int, size: Int, offset: Int, cryptoData: TrackOutput.CryptoData?) {
+            require(cryptoData == null && (flags == 0 || flags == C.BUFFER_FLAG_KEY_FRAME) &&
+                size > 0 && offset >= 0 && size <= written - offset &&
+                timeUs != C.TIME_UNSET) {
+                "Invalid transport AVC sample index=${samples.size} pts=$timeUs flags=$flags size=$size offset=$offset written=$written"
+            }
+            val start = written - offset - size
+            require(lastSampleEnd == -1 || lastSampleEnd == start)
+            lastSampleEnd = start + size
+            val nalType = firstVclType(start, lastSampleEnd)
+            if (nalType == null) {
+                // With explicit AUD + slice-header detection, Media3 can
+                // report the AUD (and configuration) as a prefix-only sample.
+                // Keep it with the picture that has the exact same timestamp.
+                require(flags == 0 && (prefixStart == -1 || prefixPtsUs == timeUs))
+                if (prefixStart == -1) {
+                    prefixStart = start
+                    prefixPtsUs = timeUs
+                }
+                return
+            }
+            require(samples.size < maxSamples && (prefixStart == -1 || prefixPtsUs == timeUs))
+            val sync = nalType == NalUnitUtil.H264_NAL_UNIT_TYPE_IDR
+            require(sync == (flags == C.BUFFER_FLAG_KEY_FRAME))
+            val pictureStart = if (prefixStart == -1) start else prefixStart
+            samples.add(Sample(timeUs, pictureStart, lastSampleEnd - pictureStart, sync))
+            prefixStart = -1
+        }
+
+        private fun firstVclType(start: Int, end: Int): Int? {
+            NalUnitUtil.clearPrefixFlags(prefixFlags)
+            var at = NalUnitUtil.findNalUnit(storage, start, end, prefixFlags)
+            require(at in start..start + 1 && at + 3 < end)
+            while (at + 3 < end) {
+                val type = NalUnitUtil.getNalUnitType(storage, at)
+                if (type in 1..5) return type
+                require(type in 6..9 || type == 12)
+                at = NalUnitUtil.findNalUnit(storage, at + 4, end, prefixFlags)
+            }
+            return null
+        }
+
+        fun finish(audioTimes: List<Long>): Video {
+            require(prefixStart == -1 && samples.size >= 2 && samples.first().sync &&
+                samples.last().let { it.offset + it.size } == written)
+            return Video(requireNotNull(format), samples.first().ptsUs, storage, samples, audioTimes)
+        }
+    }
+
+    /** Check original video packets before asking the H.264 reader to close
+     * its final access unit. A shortened final packet is required when PES
+     * length is unbounded. An unknown ending is left to ordinary playback. */
+    private fun verifyVideoEnd(bytes: ByteArray, pid: Int, active: () -> Boolean) {
+        require(pid in 1..0x1ffe)
+        var continuity = -1
+        var remaining: Int? = null
+        var starts = 0
+        var lastPacketStuffed = false
+        for (at in bytes.indices step PACKET_BYTES) {
+            if (at % (PACKET_BYTES * 256) == 0) check(active())
+            val high = bytes.u8(at + 1)
+            if (((high and 0x1f) shl 8) or bytes.u8(at + 2) != pid) continue
+            val header = bytes.u8(at + 3)
+            if (header and 0x10 == 0) continue
+            val counter = header and 0x0f
+            require(continuity == -1 || counter == ((continuity + 1) and 0x0f))
+            continuity = counter
+            val end = at + PACKET_BYTES
+            val adaptation = if (header and 0x20 != 0) bytes.u8(at + 4) + 1 else 0
+            val payload = at + 4 + adaptation
+            if (high and 0x40 != 0) {
+                require(remaining == null || remaining == 0)
+                require(end - payload >= 9 && bytes.u8(payload) == 0 && bytes.u8(payload + 1) == 0 &&
+                    bytes.u8(payload + 2) == 1 && bytes.u8(payload + 3) in VIDEO_STREAM_ID_MIN..VIDEO_STREAM_ID_MAX &&
+                    bytes.u8(payload + 6) and 0xc0 == 0x80 && end - payload >= 9 + bytes.u8(payload + 8)) {
+                    "Incomplete transport PES header"
+                }
+                val length = (bytes.u8(payload + 4) shl 8) or bytes.u8(payload + 5)
+                remaining = if (length == 0) null else length + 6
+                starts++
+            }
+            require(starts > 0) { "Transport segment begins inside a video PES" }
+            remaining = remaining?.minus(end - payload)
+            require(remaining == null || remaining >= 0) { "Transport PES length disagrees with packets" }
+            lastPacketStuffed = adaptation == 1 || adaptation > 2 &&
+                hasTrailingStuffing(bytes, at + 5, payload)
+        }
+        require(starts > 0 && (remaining == 0 || remaining == null && lastPacketStuffed)) {
+            "Transport segment has no complete final video PES"
+        }
+    }
+
+    private fun hasTrailingStuffing(bytes: ByteArray, flagOffset: Int, payloadOffset: Int): Boolean {
+        val flags = bytes.u8(flagOffset)
+        // Accept the ordinary adaptation flags and optional PCR. Other
+        // adaptation layouts do not prove an unbounded PES ending here.
+        if (flags and 0x0f != 0) return false
+        val from = flagOffset + 1 + if (flags and 0x10 != 0) 6 else 0
+        return from < payloadOffset && (from until payloadOffset).all { bytes.u8(it) == 0xff }
+    }
+
+    private fun ByteArray.u8(at: Int) = this[at].toInt() and 0xff
+}

@@ -125,7 +125,8 @@ internal object PlanA31Qualification {
         val selectionSampled = ordinarySelection || (completedSelections?.optInt("OTHER") ?: 0) > 0
         val mapSampled = consumed("map.pose", "SCREEN_RENDER_SAMPLE")
         val towerSampled = consumed("tower.rank", "SCREEN_RENDER_SAMPLE")
-        val recoverySampled = consumed("origin.admit", "PROGRAMME")
+        val recoverySampled = (reconciledOperations?.optJSONObject("nativeOriginBodyProgressByRoute")
+            ?.optInt("PROGRAMME") ?: 0) > 0
         val scheduledCasesComplete = covered && missingPairs.isEmpty() && rendition && operationStatus == "RECONCILED"
         val casesComplete = !focused && scheduledCasesComplete && geometry && hud
         val metadata = campaign.optJSONObject("metadataFixture")
@@ -177,8 +178,8 @@ internal object PlanA31Qualification {
             "Selection and seek effects per generation, physical playback and retirement")
         row(8, "Media recovery", cacheFixtureVerified || recoverySampled,
             when {
-                cacheFixtureVerified && recoverySampled -> "Controlled cache fixture and native recovery admission observed"
-                recoverySampled -> "A sampled native recovery admission was consumed"
+                cacheFixtureVerified && recoverySampled -> "Controlled cache fixture and native programme probe body progress observed"
+                recoverySampled -> "A programme recovery probe granted by Rust delivered media bytes"
                 else -> "Controlled Media3 playlist consumed from the Rust cache and retired"
             },
             "Eligible provider cache consumption and programme refill after controlled origin faults")

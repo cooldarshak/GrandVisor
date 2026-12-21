@@ -704,9 +704,12 @@ internal class FiniteArchiveMetadataReuse(
     }
     class Scope internal constructor(private val owner:FiniteArchiveMetadataReuse,private val epoch:Long,
                                      private val warmReceipt: WarmReceipt? = null,
-                                     private val expectedReceipt: WarmReceipt? = null){
+                                     private val expectedReceipt: WarmReceipt? = null,
+                                     private val pickerArchiveAccess: PickerArchiveAccess? = null){
         internal val pickerReads get() = warmReceipt?.takeIf { it.isCurrent() }
-        internal val selectedReads get() = expectedReceipt?.takeIf { it.isCurrent() }
+        internal val selectedReads get() = expectedReceipt?.takeIf {
+            it.isCurrent() && pickerArchiveAccess?.staging != true
+        }
         internal val pickerMaster get() = warmReceipt?.takeIf { it.isCurrent() }?.masterRead
         // Only the signed-in playback owner opts in. A snapshot is never a
         // new offer or a source of authorization for a different network.
@@ -741,7 +744,7 @@ internal class FiniteArchiveMetadataReuse(
             }
         }
         internal fun metadataFlights() = synchronized(owner) {
-            if (epoch == owner.generation) owner.metadataFlights else null
+            if (epoch == owner.generation && pickerArchiveAccess?.staging != true) owner.metadataFlights else null
         }
         fun pickerSnapshotsEnabled() = owner.replaySnapshots && warmReceipt != null
         fun pickerBudget() = synchronized(owner) { owner.lastDemandBudget }
@@ -795,7 +798,7 @@ internal class FiniteArchiveMetadataReuse(
         // ticket, and a reset retires all outstanding accounting.
         fun consumedSources(receipts:Array<FragmentUsage?>): Unit = synchronized(owner) {
             with(owner) {
-                if (epoch!=generation || !mediaAllowed) return
+                if (epoch!=generation || !mediaAllowed || pickerArchiveAccess?.staging == true) return
                 for (usage in receipts) {
                     if (usage==null || usage.ticket!=mediaEpoch) continue
                     reusedBytes+=usage.size
@@ -837,8 +840,9 @@ internal class FiniteArchiveMetadataReuse(
             val receipt = WarmReceipt(owner, epoch)
             return Scope(owner, epoch, warmReceipt = receipt) to receipt
         }
-        fun expectingReceipt(receipt: WarmReceipt?): Scope = Scope(owner, epoch,
-            expectedReceipt = receipt?.takeIf { it.owner === owner && it.epoch == epoch })
+        internal fun expectingReceipt(receipt: WarmReceipt?, pickerAccess: PickerArchiveAccess? = null): Scope =
+            Scope(owner, epoch, expectedReceipt = receipt?.takeIf { it.owner === owner && it.epoch == epoch },
+                pickerArchiveAccess = pickerAccess)
         fun notePlaylistStoreNoFreshness(outcome: ArchiveResponseFreshness.Outcome) =
             owner.notePlaylistStoreNoFreshness(epoch, outcome)
         fun playlist(key:PlaylistKey,speculative:Boolean=false):HlsPlaylist?=owner.playlist(epoch,key,speculative)
@@ -886,9 +890,9 @@ internal class FiniteArchiveMetadataReuse(
         // shrink the LRU. This changes eviction order only. No bytes,
         // expiry extension, counters or consumption receipts are produced.
         fun prioritizeCamera(keys:List<FragmentKey>,budget:Long,network:Any?):Set<Int> =
-            owner.cameraLanes(epoch,keys,budget,expectedReceipt,network,true)
+            owner.cameraLanes(epoch,keys,budget,expectedReceipt,network,pickerArchiveAccess?.staging != true)
         fun activeTransfers(): ArchiveFragmentFlights? = synchronized(owner) {
-            owner.flights.takeIf { epoch == owner.generation && owner.mediaAllowed }
+            owner.flights.takeIf { epoch == owner.generation && owner.mediaAllowed && pickerArchiveAccess?.staging != true }
         }
         internal fun beginPicker(source: PickerFragmentTransfer.Source, ticket: Long, untilMs: Long) =
             warmReceipt?.beginMedia(source, ticket, untilMs)
@@ -971,8 +975,10 @@ internal class FiniteArchiveMetadataReuse(
             fragmentHit(key,budget,networkScope)?.bytes
         fun fragmentHit(key:FragmentKey,budget:Long,networkScope:Any?,optional:Boolean=false,
                         rewindFromUs:Long?=null,requireNetworkScope:Boolean=false,
-                        maxCopyBytes:Int=Int.MAX_VALUE):FragmentHit?=
-            owner.fragment(epoch,key,budget,expectedReceipt,networkScope,optional,rewindFromUs,
+                        maxCopyBytes:Int=Int.MAX_VALUE):FragmentHit? =
+            if (pickerArchiveAccess?.staging == true)
+                owner.borrowPickerFragment(epoch, key, minOf(budget, maxCopyBytes.toLong()), expectedReceipt, networkScope)
+            else owner.fragment(epoch,key,budget,expectedReceipt,networkScope,optional,rewindFromUs,
                 requireNetworkScope,maxCopyBytes)
         fun rememberFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?=fragmentTicket())=
             owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket)
@@ -1015,7 +1021,9 @@ internal class FiniteArchiveMetadataReuse(
 
         fun rememberPickerFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long?,networkScope:Any):Boolean =
             warmReceipt?.let { owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket,it,networkScope) } == true
-        fun trimFragments()=owner.trimFragments(epoch)
+        fun trimFragments() {
+            if (pickerArchiveAccess?.staging != true) owner.trimFragments(epoch)
+        }
     }
     /** The native index decides candidate membership before Kotlin looks up a
      * payload. The Kotlin map remains byte/metadata storage and applies exact
@@ -1263,6 +1271,23 @@ internal class FiniteArchiveMetadataReuse(
             }
         }
         return lanes
+    }
+
+    /** Borrow a bounded private copy for speculative composition. Keep the
+     * original available for the same picker receipt and foreground fallback. */
+    @Synchronized private fun borrowPickerFragment(epoch: Long, key: FragmentKey, limit: Long,
+                                                   receipt: WarmReceipt?, network: Any?): FragmentHit? {
+        if (epoch != generation || receipt?.mediaCurrent(mediaEpoch) != true || network == null || limit <= 0) return null
+        val entry = fragments.entries.firstOrNull { it.key == key }?.value ?: return null
+        if (entry.expires <= nowMs() || entry.bytes.size > limit || entry.networkScope != network ||
+            entry.warmReceipt != null && entry.warmReceipt !== receipt) return null
+        val bytes = entry.bytes.copyOf()
+        if (entry.expires <= nowMs()) {
+            bytes.fill(0)
+            return null
+        }
+        // Preview work must not mark the original source bytes useful.
+        return FragmentHit(bytes, null, epoch, FragmentUsage(mediaEpoch, bytes.size, false))
     }
 
     @Synchronized private fun fragment(epoch:Long,key:FragmentKey,budget:Long,expected:WarmReceipt?,networkScope:Any?,optional:Boolean,rewindFromUs:Long?,

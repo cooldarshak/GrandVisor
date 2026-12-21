@@ -15,7 +15,7 @@ internal object AvcFragmentTiming {
     fun plan(fragment: CmafBoxInspector.FragmentMetadata): Plan =
         readReceipt(requireNotNull(NativeAvcSequence.planFragment(inputTable(fragment))))
 
-    // MediaExtractor supplies decode order and presentation time for TS.
+    // The TS reader supplies decode order and original presentation times.
     // Give the common planner an exact nominal decode grid so it can check
     // completeness, all presentation slots and sync boundaries as for CMAF.
     internal fun transportTable(durationUs: Long, samples: List<TransportSample>): LongArray {

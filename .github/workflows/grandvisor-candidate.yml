@@ -174,7 +174,7 @@ jobs:
             --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' --tests '*ArchiveFetchOrderTest' \
             --tests '*ArchivePreparedHandoffTest' --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
             --tests '*PlaybackTimingWorkCoordinatorTest' --tests '*ArchiveCompositionSourcePolicyTest' --tests '*PlaybackOffersTest' \
-            --tests '*ArchiveFragmentFlightsTest' --tests '*PickerWarmSelectionPolicyTest' \
+            --tests '*ArchiveFragmentFlightsTest' --tests '*PickerWarmSelectionPolicyTest' --tests '*CmafHttpReaderTest' \
             --tests '*MetadataIndexCandidateTest' --tests '*FiniteArchiveMetadataReuseTest' --tests '*PlanA4*' \
             --tests '*OriginRecoveryGateTest' --tests '*OriginRecoveryDataSourceTest' \
             --tests '*PlanRProductionProfileTest' \
@@ -255,11 +255,17 @@ jobs:
               "onlyFirstDemandPromotesAnOptionalEntryAndDistantWorkHonorsCapacity",
               "retiringCacheWipesDeliveredCopiesBeforeTheyCanLeaveTheOldEpoch",
               "transportOptInAllowsUniformClearPlaylistsAndRejectsMixedContainers",
+              "legacyWindowsUseProgrammeTimeEvenWhenPlaylistOriginsDiffer",
               "transportSamplesKeepReorderedPresentationTimeAndRejectShiftedOrigin",
               "transportPacketsRejectScramblingAndTruncationBeforeExtraction",
               "transportWindowRequiresOptInAndExactProgrammeAlignment",
+              "transportClockChecksConsecutiveSegmentAnchorsAndCounterWrap",
+              "pickerCompositionBorrowsOnlyItsFreshExactParentAndTransfersOnce",
+              "preparedPickerDoesNotOpenTheOriginUntilTheForegroundTakesOwnership",
               "releaseScreenKeepsLateCacheUseOutOfActivationReadiness",
               "releaseScreenMeasuresIncomingUninstalledCamerasAndKeepsMissingAttempts",
+              "probeBodyAndResponseOnlyOutcomesHaveSeparateReceipts",
+              "mediaRecoveryRequiresBodyProgressFromTheSameNativeGrant",
               "directReplayUsesOnlyACorroboratedProgramClockForWarmVideo",
               "directVideoLeavesAPlaybackFloorAndDefersToProgrammeReads",
               "directCompanionRequiresIdenticalWindowAndSpareProgrammeCapacity",

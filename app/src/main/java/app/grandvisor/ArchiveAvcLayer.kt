@@ -489,8 +489,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 } catch (_: AvcManifestBootstrap.MissingVideoInitialization) {
                     missingInitialization = true
                     report("DECLINED", "NO_MAP")
-                } catch (_: AvcTransportInput.Unsupported) {
-                    report("DECLINED", "MPEG_TS_SAMPLE_PROOF")
+                } catch (failure: AvcTransportInput.Unsupported) {
+                    report("DECLINED", "MPEG_TS_${failure.proof.name}")
                 } catch (e: Exception) {
                     report("DECLINED", e.javaClass.simpleName)
                 } catch (e: LinkageError) {
@@ -635,12 +635,15 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 return report("DECLINED", "PROGRAMME_CLOCK")
             programmePlaylist = first
             val start = player.currentPosition * 1000
-            val window = AvcArchiveWindow.locate(manifests.map { it.playlist }, start, allowTransportStream = true)
-            if (window.status != AvcArchiveWindow.Status.ALIGNED) return report("DECLINED", window.status.name)
+            val playlists = manifests.map { it.playlist }
+            val window = AvcArchiveWindow.locate(playlists, start, allowTransportStream = true)
+            if (window.status != AvcArchiveWindow.Status.ALIGNED) return report("DECLINED", window.summary())
             if (window.transportStream) report("PREFLIGHT", "MPEG_TS")
             val outputWidth = width
             val outputHeight = height
-            val end = first.durationUs
+            val end = playlists.minOf {
+                Math.subtractExact(Math.addExact(it.startTimeUs, it.durationUs), first.startTimeUs)
+            }
             val pickerFence = AvcHlsSegments.PickerFence()
             val demandClock = AtomicReference<AvcPlaybackAdmission.ClockSample?>(null)
             coroutineScope {
@@ -726,7 +729,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         val duration = window.endUs - window.startUs
                         val allowance = AvcPlaybackAdmission.inputAllowance(manifests.map { it.size.rate }, duration)
                         val free = requireNotNull(NativeStitchingDeviceBudget.sample(context))
-                        check(AvcPlaybackAdmission.canInspectInput(allowance, free))
+                        val inspectionBytes = if (window.transportStream) 2 * allowance else allowance
+                        check(AvcPlaybackAdmission.canInspectInput(inspectionBytes, free))
                         var measured = 0L
                         var maxGroup = 0
                         val timing = { id: Int, period: Long, count: Int ->
@@ -868,7 +872,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                     AvcSampleWindow.Span(0, period * maxGroup, maxGroup, it.width, it.height, period, false)
                                 }
                                 val budget = AvcPlaybackAdmission.cost(spans, duration, envelope.map { it.rate },
-                                    outputWidth, outputHeight, speed) ?: return@firstNotNullOfOrNull null
+                                    outputWidth, outputHeight, speed,
+                                    usesTransportStream = window.transportStream) ?: return@firstNotNullOfOrNull null
                                 if (!AvcPlaybackAdmission.fits(budget, memory)) return@firstNotNullOfOrNull null
                                 chooseCodec(budget)?.let { Triple(budget, it, envelope) }
                             } ?: error("AVC capacity")

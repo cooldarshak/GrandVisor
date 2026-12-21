@@ -12,7 +12,10 @@ internal object PlanA31OwnerTrace {
     val controlCapture get() = activeControls.get()
     val observingOperations get() = DiagnosticLogs.recording || activeOperations.get() != null
 
-    enum class Effect { COMPLETED, FAILED, SKIPPED, ACTIVE, QUEUED, FULL, CLOSED, WAIT, GRANTED, DENIED }
+    enum class Effect {
+        COMPLETED, FAILED, SKIPPED, ACTIVE, QUEUED, FULL, CLOSED, WAIT, GRANTED, DENIED,
+        BODY_PROGRESS, RESPONSE_ONLY, CANCELLED,
+    }
 
     fun beginControls(): ControlCapture? = ControlCapture().takeIf { activeControls.compareAndSet(null,it) }
 
@@ -45,6 +48,11 @@ internal object PlanA31OwnerTrace {
         private val archiveAdmissions = mutableMapOf<Key, Admission>()
         private var unmatchedArchiveClaims = 0
         private val nativeArchiveGrantsByRoute = mutableMapOf<String, Int>()
+        private data class OriginProbe(val route: String, val native: Boolean, var ended: Boolean = false)
+        private val originProbes = mutableMapOf<Key, OriginProbe>()
+        private val originProbeEffects = mutableMapOf<String, Int>()
+        private val nativeOriginBodyProgress = mutableMapOf<String, Int>()
+        private var unmatchedOriginProbes = 0
         private val startedSelections = mutableMapOf<Key, String>()
         private val reservations = mutableMapOf<Key, String>()
         private val grants = mutableSetOf<Key>()
@@ -147,6 +155,43 @@ internal object PlanA31OwnerTrace {
                     return
                 }
             }
+            if (operation == "origin.admit" && effect != null) {
+                val terminal = effect == Effect.BODY_PROGRESS || effect == Effect.RESPONSE_ONLY ||
+                    effect == Effect.FAILED || effect == Effect.CANCELLED
+                val prior = originProbes[key]
+                val authority = if (accepted) {
+                    invoked && consumed && !reference && reason == "NONE"
+                } else {
+                    !consumed && reference && if (invoked) reason == "NATIVE_REFUSED"
+                    else reason == "NATIVE_UNAVAILABLE" || reason == "PLATFORM_ROUTE"
+                }
+                val valid = generation >= 0 && ticket > 0 &&
+                    (route == "PROGRAMME" || route == "PREPARATION") && if (terminal) {
+                    !invoked && !accepted && !consumed && !reference && reason == "NONE" &&
+                        (prior == null || prior.route == route && !prior.ended)
+                } else {
+                    prior == null && (effect == Effect.GRANTED || effect == Effect.QUEUED ||
+                        effect == Effect.WAIT || effect == Effect.FULL) && authority
+                }
+                if (!valid) {
+                    findings++
+                    return
+                }
+                val effectKey = "$route/${effect.name}"
+                originProbeEffects[effectKey] = (originProbeEffects[effectKey] ?: 0) + 1
+                if (effect == Effect.GRANTED) {
+                    originProbes[key] = OriginProbe(route, accepted)
+                } else if (terminal) {
+                    if (prior == null) {
+                        unmatchedOriginProbes++
+                        originProbes[key] = OriginProbe(route, native = false, ended = true)
+                    } else {
+                        prior.ended = true
+                        if (prior.native && effect == Effect.BODY_PROGRESS)
+                            nativeOriginBodyProgress[route] = (nativeOriginBodyProgress[route] ?: 0) + 1
+                    }
+                }
+            }
             val conflict = when (operation) {
                 "selection.publish" -> {
                     val valid = when (route) {
@@ -237,6 +282,9 @@ internal object PlanA31OwnerTrace {
                 .put("unfinishedNativeSelections",startedSelections.size)
                 .put("completedSelectionsByRoute", JSONObject(completedSelections))
                 .put("nativeArchiveGrantsByRoute", JSONObject(nativeArchiveGrantsByRoute))
+                .put("originProbeEffectsByRoute", JSONObject(originProbeEffects))
+                .put("nativeOriginBodyProgressByRoute", JSONObject(nativeOriginBodyProgress))
+                .put("unmatchedOriginProbes", unmatchedOriginProbes)
                 .put("unmatchedArchiveClaims", unmatchedArchiveClaims)
                 .put("unmatchedPermissions", unmatchedPermissions)
                 .put("operations", operations)

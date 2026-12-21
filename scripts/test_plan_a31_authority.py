@@ -154,6 +154,24 @@ class OwnershipManifestTest(unittest.TestCase):
         self.assertEqual(1, coverage["matchedOrdinarySelections"]["selection.accept"])
         self.assertNotIn("session.control/ORDINARY", coverage["missingNativeRoutes"])
 
+    def test_native_origin_wait_and_response_do_not_prove_programme_refill(self):
+        def receipt(sequence, owner, ticket, effect, native):
+            flags = "true accepted=true consumed=true" if native else "false accepted=false consumed=false"
+            return (f"A31_OWNER session=s operation=origin.admit owner={owner} generation=3 "
+                    f"ticket={ticket} sequence={sequence} invoked={flags} reference=false "
+                    f"route=PROGRAMME reason=NONE effect={effect}")
+        rows = [receipt(1, 1, 1, "WAIT", True), receipt(2, 1, 1, "GRANTED", True),
+                receipt(3, 1, 1, "RESPONSE_ONLY", False),
+                receipt(4, 2, 1, "BODY_PROGRESS", False)]
+        coverage = reconcile(self.manifest, rows)["coverage"]
+        self.assertIn("origin.admit/PROGRAMME", coverage["missingNativeRoutes"])
+        self.assertEqual(1, coverage["unmatchedOriginProbes"])
+        rows += [receipt(5, 1, 2, "GRANTED", True), receipt(6, 1, 2, "BODY_PROGRESS", False)]
+        result = reconcile(self.manifest, reversed(rows))
+        self.assertEqual([], result["findings"])
+        self.assertEqual({"PROGRAMME": 1}, result["coverage"]["nativeOriginBodyProgressByRoute"])
+        self.assertNotIn("origin.admit/PROGRAMME", result["coverage"]["missingNativeRoutes"])
+
     def test_publications_are_independent_of_selection_terminal_and_handle_snapshot(self):
         def publish(seq, ticket, route="ORDINARY"):
             return (f"A31_OWNER session=s operation=selection.publish owner=1 sequence={seq} generation=0 "

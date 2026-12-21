@@ -94,6 +94,13 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
             .put("state", if (allInputsResident) "ALL_INPUTS_RESIDENT" else "INCOMING_INPUTS_RESIDENT")
             .put("candidateWaitMs", candidateWaitMs)
     }
+    @Synchronized fun pickerCutAtActivation(cutUs: Long, cutWaitMs: Double) {
+        if (cutUs < 0 || !cutWaitMs.isFinite() || cutWaitMs !in 0.0..500.0) return
+        verifiedReadinessAtActivation = JSONObject()
+            .put("state", "VERIFIED_CUT")
+            .put("cutUs", cutUs)
+            .put("cutWaitMs", cutWaitMs)
+    }
     @Synchronized fun pickerPrepared(value:Boolean, count:Int?=null, promoted:Boolean=value, resident:Pair<Int,Int>?=null, allReady:Boolean=false) {
         allReadyBeforeApply=allReady && value && promoted
         pickerParents=resident

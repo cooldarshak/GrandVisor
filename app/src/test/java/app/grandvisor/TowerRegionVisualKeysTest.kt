@@ -19,11 +19,15 @@ class TowerRegionVisualKeysTest {
     private val tyre = Tyre("SOFT", 4)
     @Test fun unchangedWorkerSectorsAreReusedWithoutMutatingPreviousLapText() {
         val current = state.sectors
-        assertSame(current, visibleTowerSectors(current))
         val previous = current.toMutableList().also { it[0] = it[0]!!.copy(previousTime = "31.1") }
-        val visible = visibleTowerSectors(previous)
-        assertEquals(current, visible)
-        assertSame(current[1], visible[1])
+        val currentKey = TowerRegionVisualKeys.Sector(current, 2f, 1f)
+        val previousKey = TowerRegionVisualKeys.Sector(previous, 2f, 1f)
+        assertSame(current, currentKey.cells)
+        assertSame(previous, previousKey.cells)
+        assertEquals(currentKey, previousKey)
+        val asset = Any()
+        assertSame(asset, hashMapOf(currentKey to asset)[previousKey])
+        assertNotEquals(currentKey, TowerRegionVisualKeys.Sector(previous, 2f, 1.2f))
         assertEquals("31.1", previous[0]?.previousTime)
     }
 

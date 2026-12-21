@@ -82,7 +82,7 @@ def ordered_receipts(lines):
     """Rebuild queue and permission order across rotated log segments."""
     admissions = []
     for event in receipts(lines):
-        if event.get("operation") == "archive.admit" or event.get("operation") in PERMISSIONS:
+        if event.get("operation") in ("archive.admit", "origin.admit") or event.get("operation") in PERMISSIONS:
             admissions.append(event)
         else:
             yield event
@@ -151,6 +151,9 @@ def reconcile(manifest, lines):
     native_routes = defaultdict(set)
     fallbacks = Counter()
     schedule_skips = Counter()
+    origin_probes = {}
+    native_origin_progress = Counter()
+    unmatched_origin_probes = 0
     findings = []
     for event in ordered_receipts(lines):
         operation = event.get("operation")
@@ -251,6 +254,35 @@ def reconcile(manifest, lines):
             or effect is not None
         ):
             reasons.append("INVALID_ARCHIVE_SCHEDULE_SKIP")
+        if operation == "origin.admit" and effect is not None and "INVALID_IDENTITY" not in reasons:
+            probe_key = (*key[:2], event["generation"], event["ticket"])
+            prior = origin_probes.get(probe_key)
+            terminal = effect in ("BODY_PROGRESS", "RESPONSE_ONLY", "FAILED", "CANCELLED")
+            authority = (invoked, accepted, consumed, reference, event.get("reason"))
+            native = authority == ("true", "true", "true", "false", "NONE")
+            reference_decision = authority in (
+                ("true", "false", "false", "true", "NATIVE_REFUSED"),
+                ("false", "false", "false", "true", "NATIVE_UNAVAILABLE"),
+                ("false", "false", "false", "true", "PLATFORM_ROUTE"),
+            )
+            valid = route in ("PROGRAMME", "PREPARATION") and int(event["ticket"]) > 0
+            if terminal:
+                valid = valid and authority == ("false", "false", "false", "false", "NONE")
+                valid = valid and (prior is None or (prior[0] == route and not prior[2]))
+            else:
+                valid = valid and prior is None and (native or reference_decision)
+                valid = valid and effect in ("GRANTED", "QUEUED", "WAIT", "FULL")
+            if not valid:
+                reasons.append("INVALID_ORIGIN_PROBE")
+            elif effect == "GRANTED":
+                origin_probes[probe_key] = (route, native, False)
+            elif terminal:
+                origin_probes[probe_key] = (route, False, True)
+                if prior is None:
+                    unmatched_origin_probes += 1
+                elif prior[1] and effect == "BODY_PROGRESS" and not reasons:
+                    native_origin_progress[route] += 1
+                    native_routes[operation].add(route)
         if operation == "selection.publish" and "INVALID_IDENTITY" not in reasons:
             publication = (*key[:2], event["generation"], event["ticket"])
             if publication in publications:
@@ -369,6 +401,7 @@ def reconcile(manifest, lines):
             if schedule_skip:
                 schedule_skips[(route, event["reason"])] += 1
             if (consumed == "true" and (operation != "session.control" or effect == "COMPLETED")
+                    and operation != "origin.admit"
                     and (operation != "archive.admit" or effect in ("ACTIVE", "QUEUED"))):
                 native_routes[operation].add(route)
                 if operation in ("selection.begin", "selection.accept", "selection.cancel") and route == "ORDINARY":
@@ -420,6 +453,8 @@ def reconcile(manifest, lines):
             "coverage": {"scope": "OBSERVATIONS_ONLY", "missingNativeRoutes": missing,
                          "unmatchedArchiveClaims": unmatched_claims,
                          "unmatchedPermissions": unmatched_permissions,
+                         "unmatchedOriginProbes": unmatched_origin_probes,
+                         "nativeOriginBodyProgressByRoute": dict(native_origin_progress),
                          "unverifiedAvcReceipts": dict(unverified_avc),
                          "matchedOrdinarySelections": paired,
                          "archiveScheduleSkips": [dict(route=route, reason=reason, records=n)

@@ -692,6 +692,11 @@ class FeedPlayer(
         player.playerError != null || activeVideoDecoderCount != 1 || !hasRenderedFirstFrame ||
             installedArchiveAtlas?.let{sceneCodecCorrelation.activeEpochFor(it)}==null
 
+    internal fun preparedArchiveOutputEpoch(): Long? =
+        playerOrNull?.takeIf { !archivedSpliceOutputUnavailable() }?.let {
+            installedArchiveAtlas?.let(sceneCodecCorrelation::activeEpochFor)
+        }
+
     internal var composedSurfaceWidth: Int = 0
         private set
     internal var composedSurfaceHeight: Int = 0

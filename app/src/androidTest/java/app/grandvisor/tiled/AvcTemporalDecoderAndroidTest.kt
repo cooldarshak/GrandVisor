@@ -101,7 +101,9 @@ class AvcTemporalDecoderAndroidTest {
         val owners = AvcCodecOwners()
         var rows = 0
         AvcHlsSegments(reader, 8L * 1024 * 1024, ahead = true, allowTransportStream = true, active = { true }).use { media ->
-            val groups = media.groups(0, 2_000_000L) { choices }
+            val groups = media.groups(0, 2_000_000L) { choices }.onEach { lanes ->
+                assertTrue(lanes.all { it.hasLimitedBt709(it.source.getTrackFormat(it.track)) })
+            }
             AvcSequenceDecoder.play(groups, 640, 360, 32L * 1024 * 1024, { true },
                 decoderName = decoder, owners = owners, lanes = choices.size) { time, frames ->
                 assertEquals(rows * 20_000L, time)

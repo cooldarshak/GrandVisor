@@ -51,6 +51,26 @@ class CmafHttpReaderTest {
     private fun reader(bytes: ByteArray, reported: Long, noProgress: Boolean = false) =
         CmafHttpReader(DataSource.Factory { BytesSource(bytes, reported, noProgress) })
 
+    @Test fun preparedPickerDoesNotOpenTheOriginUntilTheForegroundTakesOwnership() {
+        val bytes = byteArrayOf(1, 2, 3, 4)
+        var opens = 0
+        val access = PickerArchiveAccess {
+            val source = BytesSource(bytes, bytes.size.toLong())
+            object : DataSource by source {
+                override fun open(dataSpec: DataSpec): Long {
+                    opens++
+                    return source.open(dataSpec)
+                }
+            }
+        }
+        val reader = CmafHttpReader(access)
+        assertThrows(java.io.IOException::class.java) { reader.read(uri, 32) }
+        assertEquals(0, opens)
+        access.activate()
+        assertArrayEquals(bytes, reader.read(uri, 32).bytes)
+        assertEquals(1, opens)
+    }
+
     @Test fun reportsActualReadOutcomesWithoutAnEndpointOrInventedProviderTime() {
         val timing = app.grandvisor.A4SwitchTiming(System.nanoTime())
         val bytes = byteArrayOf(4,5,6,7)

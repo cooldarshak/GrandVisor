@@ -81,11 +81,13 @@ def exercise(tool, root, rate):
                 source = root / f"extract-{rate}-{group}-{index}.mp4"
                 output = root / f"avc-transport-{group}-{index}.ts"
                 run(["ffmpeg", "-v", "error", "-y", "-i", str(source), "-c:v", "copy",
-                     "-mpegts_copyts", "1", "-muxdelay", "0", "-avoid_negative_ts", "make_non_negative",
+                     "-mpegts_copyts", "1", "-muxdelay", "0", "-output_ts_offset", str(group + 1),
+                     "-avoid_negative_ts", "make_non_negative",
                      "-f", "mpegts", str(output)], check=True)
                 packets = json.loads(run(["ffprobe", "-v", "error", "-show_entries", "packet=pts_time,flags",
                     "-of", "json", str(output)], capture_output=True, check=True).stdout)["packets"]
                 times = [round(float(packet["pts_time"]) * 1_000_000) for packet in packets]
+                assert times[0] == (group + 1) * 1_000_000
                 assert [time - times[0] for time in times] == [time for time, _ in samples]
                 assert "K" in packets[0]["flags"]
             if group == 0 and rate == 25:

@@ -4,11 +4,42 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import java.nio.ByteBuffer
 
-/** Worker-owned clear VOD input. Each extractor must be positioned at a sync
- * sample with only its video track selected. The caller owns extractor release.
+/** Worker-owned clear VOD input. Each cursor must be positioned at a sync
+ * sample with only its video track selected. The caller owns the cursor.
  * The offset comes from the manifest clock, never from aligning first arrivals. */
 internal object AvcArchiveSamples {
-    data class Lane(val camera: Int, val source: MediaExtractor, val track: Int, val offsetUs: Long)
+    interface SampleSource : AutoCloseable {
+        val clear: Boolean
+        val sampleTrackIndex: Int
+        val sampleTime: Long
+        val sampleSize: Long
+        val sampleFlags: Int
+        fun getTrackFormat(track: Int): MediaFormat
+        fun readSampleData(buffer: ByteBuffer, offset: Int): Int
+        fun advance(): Boolean
+    }
+
+    class ExtractorSamples(private val extractor: MediaExtractor) : SampleSource {
+        override val clear get() = extractor.drmInitData == null
+        override val sampleTrackIndex get() = extractor.sampleTrackIndex
+        override val sampleTime get() = extractor.sampleTime
+        override val sampleSize get() = extractor.sampleSize
+        override val sampleFlags get() = extractor.sampleFlags
+        override fun getTrackFormat(track: Int): MediaFormat = extractor.getTrackFormat(track)
+        override fun readSampleData(buffer: ByteBuffer, offset: Int): Int = extractor.readSampleData(buffer, offset)
+        override fun advance(): Boolean = extractor.advance()
+        override fun close() = extractor.release()
+    }
+
+    data class Lane(val camera: Int, val source: SampleSource, val track: Int, val offsetUs: Long) {
+        constructor(camera: Int, extractor: MediaExtractor, track: Int, offsetUs: Long) :
+            this(camera, ExtractorSamples(extractor), track, offsetUs)
+
+        fun hasLimitedBt709(format: MediaFormat): Boolean =
+            format.getInteger(MediaFormat.KEY_COLOR_RANGE, -1) == MediaFormat.COLOR_RANGE_LIMITED &&
+                format.getInteger(MediaFormat.KEY_COLOR_STANDARD, -1) == MediaFormat.COLOR_STANDARD_BT709 &&
+                format.getInteger(MediaFormat.KEY_COLOR_TRANSFER, -1) == MediaFormat.COLOR_TRANSFER_SDR_VIDEO
+    }
     // The Rust wire reader checks the same aggregate, including framing.
     private const val LANE_BYTES = 2 * 1024 * 1024
     internal fun inputBytes(lanes: Int): Int {
@@ -44,7 +75,7 @@ internal object AvcArchiveSamples {
             check(active())
             val format = source.getTrackFormat(track)
             require(format.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC)
-            require(source.drmInitData == null && source.sampleTrackIndex == track)
+            require(source.clear && source.sampleTrackIndex == track)
             val start = Math.addExact(source.sampleTime, offset)
             require(start >= 0 && (race == null || race == start))
             race = start
