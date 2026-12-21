@@ -408,12 +408,13 @@ internal fun CarTargets(
     onTap: (String) -> Unit = app::showOnboard,
     onHold: (String) -> Unit = { app.pitDriver = if (app.pitDriver == it) null else it },
     touchPositions: (() -> List<Pair<String, Offset>>)? = null,
+    actions: DriverMapActions = DriverMapActions.LOCAL_TRACK,
 ) {
     if (!app.settings.mapDriverSelection) return
     val target = 44.dp
     val half = with(LocalDensity.current) { target.toPx() / 2 }
     if (app.isTv) {
-        DriverFocusTargets(positions, half, onTap, onHold)
+        DriverFocusTargets(positions, half, onTap, onHold, drivers = app.timing?.drivers.orEmpty(), actions = actions)
     } else {
         val latestPositions = rememberUpdatedState(positions)
         val touch = rememberUpdatedState(touchPositions)
@@ -457,6 +458,21 @@ internal class DriverRemotePress {
     fun reset(){pressed=false;held=false}
 }
 
+private const val ONBOARD_ACTION = "Select onboard camera"
+private const val PIT_ACTION = "Toggle pit-stop position"
+
+/** A receiver sends the same selection for both gestures. A local track has two actions. */
+internal enum class DriverMapActions(val tap: String, val hold: String) {
+    LOCAL_TRACK(ONBOARD_ACTION, PIT_ACTION),
+    RECEIVER_TRACK(ONBOARD_ACTION, ONBOARD_ACTION),
+    PIT_CIRCLE(PIT_ACTION, PIT_ACTION),
+}
+
+internal fun mapDriverDescription(number: String, driver: DriverInfo?): String {
+    val name = driver?.let { "${it.firstName} ${it.lastName}".trim().ifBlank { it.tla.trim() } }
+    return if (name.isNullOrEmpty() || name == number) "Car $number" else "Car $number, $name"
+}
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun DriverFocusTargets(
@@ -466,12 +482,14 @@ internal fun DriverFocusTargets(
     onHold: (String) -> Unit,
     proofFocus: androidx.compose.ui.focus.FocusRequester? = null,
     proofNumber: String? = null,
+    drivers: Map<String, DriverInfo> = emptyMap(),
+    actions: DriverMapActions? = null,
     proofFocused: ((Boolean) -> Unit)? = null,
 ) {
     val positionsState = rememberUpdatedState(positions)
     val membership = remember { DriverFocusMembership() }.update(positions)
     DriverFocusNodes(membership, positionsState, half, rememberUpdatedState(onTap), rememberUpdatedState(onHold),
-        proofFocus, proofNumber, proofFocused)
+        proofFocus, proofNumber, proofFocused, drivers, actions)
 }
 
 internal class DriverFocusMembership {
@@ -487,14 +505,21 @@ internal class DriverFocusMembership {
 @Composable
 private fun DriverFocusNodes(numbers: List<String>, positions: State<List<Pair<String, Offset>>>, half: Float,
     select: State<(String) -> Unit>, hold: State<(String) -> Unit>,
-    proofFocus: androidx.compose.ui.focus.FocusRequester?, proofNumber: String?, proofFocused: ((Boolean) -> Unit)?) {
+    proofFocus: androidx.compose.ui.focus.FocusRequester?, proofNumber: String?, proofFocused: ((Boolean) -> Unit)?,
+    drivers: Map<String, DriverInfo>, actions: DriverMapActions?) {
     val target = with(LocalDensity.current) { (half * 2).toDp() }
     numbers.forEachIndexed { index, number ->
         key(number) {
+            val driver = drivers[number]
+            val identity = remember(number, driver?.firstName, driver?.lastName, driver?.tla) {
+                val description = mapDriverDescription(number, driver)
+                Modifier.semantics { contentDescription = description }
+            }
             val interaction=rememberBakedInteractionSource("map-target:$number")
-            val click=if(interaction==null)Modifier.combinedClickable(onLongClick={hold.value(number)}){select.value(number)}
+            val click=if(interaction==null)Modifier.combinedClickable(onClickLabel=actions?.tap,
+                onLongClickLabel=actions?.hold,onLongClick={hold.value(number)}){select.value(number)}
                 else Modifier.combinedClickable(interactionSource=interaction,indication=null,
-                    onLongClick={hold.value(number)}){select.value(number)}
+                    onClickLabel=actions?.tap,onLongClickLabel=actions?.hold,onLongClick={hold.value(number)}){select.value(number)}
             val remote=remember(number){DriverRemotePress()}
             Box(Modifier.offset {
                 val p = positions.value.getOrNull(index)?.takeIf { it.first == number }?.second ?: Offset.Zero
@@ -519,7 +544,7 @@ private fun DriverFocusNodes(numbers: List<String>, positions: State<List<Pair<S
                     }
                     else->false
                 }
-            }.tvFocusRing().focusable().focusProperties { canFocus=false }.then(click).bakedFeedback("map-target:$number:feedback",interaction))
+            }.tvFocusRing().focusable().focusProperties { canFocus=false }.then(identity).then(click).bakedFeedback("map-target:$number:feedback",interaction))
         }
     }
 }
@@ -1938,6 +1963,10 @@ internal fun EdgeDrawingContent(timing: SessionTiming, width: Float, height: Flo
     touchTargets: (@Composable ((List<Car>) -> List<Pair<String, Offset>>) -> Unit)? = null,
     targets: (@Composable (List<Pair<String, Offset>>) -> Unit)? = null,
 ) {
+    // The host can briefly measure below the edge inset during a resize.
+    // Wait for a usable perimeter before sampling or positioning drivers.
+    if (!width.isFinite() || !height.isFinite() || !inset.isFinite() ||
+        inset < 0f || minOf(width, height) <= inset) return
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
     val planJ=LocalPlanJScene.current

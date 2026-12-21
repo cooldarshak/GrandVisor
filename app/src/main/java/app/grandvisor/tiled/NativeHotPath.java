@@ -587,11 +587,16 @@ public final class NativeHotPath {
         catch (LinkageError | RuntimeException failed) { return false; }
     }
     public static boolean avcAnnexB(ByteBuffer input,int offset,int size,byte[] output,int prefixSize) {
-        if (!available() || !input.isDirect()) return false;
-        try { return nativeAvcAnnexB(input,offset,size,output,prefixSize)==1; }
-        catch (LinkageError | RuntimeException failed) { return false; }
+        return avcAnnexB(input,offset,size,output,prefixSize,0)>0;
     }
-    private static native int nativeAvcAnnexB(ByteBuffer input,int offset,int size,byte[] output,int prefixSize);
+    /** Framing of this encoder's picture buffers: 0 unknown, 1 Annex B, 2 AVCC.
+     * -2 means ambiguous with no writes. Other non-positive results leave framing unconfirmed. */
+    public static int avcAnnexB(ByteBuffer input,int offset,int size,byte[] output,int prefixSize,int framing) {
+        if (!available() || !input.isDirect()) return 0;
+        try { return nativeAvcAnnexB(input,offset,size,output,prefixSize,framing); }
+        catch (LinkageError | RuntimeException failed) { return 0; }
+    }
+    private static native int nativeAvcAnnexB(ByteBuffer input,int offset,int size,byte[] output,int prefixSize,int framing);
     public static boolean adts(ByteBuffer input, int size, int rate, int channels, byte[] output) {
         if (!available()) return false;
         try { return nativeAdts(input,size,rate,channels,output)==1; }

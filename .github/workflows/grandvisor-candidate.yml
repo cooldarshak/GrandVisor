@@ -71,7 +71,7 @@ jobs:
           ./gradlew --no-daemon :app:testDebugUnitTest \
             --tests '*AvcFragmentTimingTest' --tests '*AvcManifestBootstrapTest' --tests '*AvcArchiveSamplesTest' \
             --tests '*DeferredFeedPlayerTest' --tests '*HudCombinedPanelTest' --tests '*OverlayTowerSamplerTest' \
-            --tests '*RibbonGeometryTest' --tests '*SceneReleaseStepsTest' \
+            --tests '*RibbonGeometryTest' --tests '*SceneReleaseStepsTest' --tests '*TrackMapControlsTest' --tests '*BakedCastCodecFramingTest' \
             --tests '*AvcPickerProofTest' --tests '*AvcPickerFenceTest' --tests '*AvcSceneSinkTest' \
             --tests '*AvcQueueReceiptTest' --tests '*AvcCpuCountersTest' --tests '*OverlayEdgeProjectionTest' \
             --tests '*AvcLaterCutTest' --tests '*TowerTextWidthCacheTest' --tests '*AvcCommentaryTextTest' --tests '*PerFeedQualitySettingsTest' \
@@ -112,6 +112,12 @@ jobs:
               "timedOutAlternateAfterCaptionToggleRestoresExactlyTheLastConfirmedCamera",
               "globalChoiceAppliesOneBatchOnlyToInheritingFeeds",
               "retiredFrameCannotPublishEvenWhenThePlatformSwapSucceeded",
+              "mixedResolutionProjectionKeepsEncodedTextureSlotsUntilRowRetires",
+              "tvMapDriverIdentityUsesTheAvailableSessionFields",
+              "tvMapLabelsFollowEachHostsTapAndHoldCallbacks",
+              "ambiguous357ByteUnitUsesOnlyThisEncodersPictureFraming",
+              "pendingFirstPictureIsOwnedAndEmittedBeforeTheFramingEvidence",
+              "pendingFirstPictureHasAFixedByteCapAndRejectsInvalidInput",
               "rendererAbortInterruptsReadWaitBeforeRetiringDecoder",
               "expiredSecondWaveRetiresPublishedBodiesWhileBlockedReaderKeepsItsCharge",
               "malformedReplayTopicsStopWhileEmptyPublicationAndTransportHaveDifferentRetryBudgets",

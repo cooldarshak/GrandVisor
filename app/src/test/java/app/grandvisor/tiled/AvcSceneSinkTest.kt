@@ -55,6 +55,40 @@ class AvcSceneSinkTest {
         }
     }
 
+    @Test fun mixedResolutionProjectionKeepsEncodedTextureSlotsUntilRowRetires() {
+        fun frame(id: Int, height: Int) = AvcFrameQueue.Frame(
+            AvcSequenceDecoder.Output(0L, id, height * 16 / 9, height), ByteBuffer.allocateDirect(6))
+        val original = listOf(frame(27, 540), frame(6, 540), frame(44, 1080))
+        val projection = AvcVisibleRow(3)
+        val geometry = AvcWindowGeometry(3)
+        val hidden = VideoWindow(7, 0, 0f, 0f, 50f, 50f, 2f)
+        val large = VideoWindow(8, 1, 50f, 0f, 50f, 50f, 1f)
+        geometry.update(VideoScene(100f, 50f, 4, 2, 2, listOf(hidden, large)))
+        projection.present(original, listOf(27, 44)) { visible ->
+            // The top-resolution camera draws first, as visible source 1,
+            // into encoded slot 2. Slot 1 still holds the hidden 540p lane.
+            val source = geometry.source(0)
+            assertEquals(1, source)
+            assertEquals(2, projection.textureSlot(source))
+            assertSame(original[2], visible[source])
+            assertEquals(0, projection.textureSlot(geometry.source(1)))
+        }
+        projection.present(original, listOf(44)) {
+            assertEquals(2, projection.textureSlot(0))
+        }
+        projection.present(original, listOf(27, 6, 44)) {
+            assertEquals(listOf(0, 1, 2), it.indices.map(projection::textureSlot))
+        }
+        val retired = listOf(original[0], original[2])
+        projection.present(retired, listOf(27, 44)) {
+            assertEquals(listOf(0, 1), it.indices.map(projection::textureSlot))
+        }
+        projection.present(listOf(original[0], frame(44, 540)), listOf(44)) {
+            assertEquals(1, projection.textureSlot(0))
+            assertEquals(540, it.single().stamp.height)
+        }
+    }
+
     @Test fun projectionBorrowsMatchingRowAndClearsSubsetReferencesEvenOnFailure() {
         val projection = AvcVisibleRow(3)
         val cameras = listOf(27, 6, 44)

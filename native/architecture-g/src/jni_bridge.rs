@@ -1639,9 +1639,9 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeHotPath_nativeTowerOrderO
 #[no_mangle]
 pub extern "system" fn Java_app_grandvisor_tiled_NativeHotPath_nativeAvcAnnexB(
     env:JNIEnv<'_>,_class:JClass<'_>,input:JByteBuffer<'_>,offset:jint,len:jint,
-    output:JByteArray<'_>,prefix_len:jint,
+    output:JByteArray<'_>,prefix_len:jint,framing:jint,
 )->jint{
-    let result=catch_unwind(AssertUnwindSafe(||->Option<()>{
+    let result=catch_unwind(AssertUnwindSafe(||->Option<jint>{
         let start=usize::try_from(offset).ok()?;
         let size=usize::try_from(len).ok()?;
         let prefix=usize::try_from(prefix_len).ok()?;
@@ -1654,13 +1654,12 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeHotPath_nativeAvcAnnexB(
         // encoder callback releases it; range checked against direct capacity.
         let source=unsafe{slice::from_raw_parts(ptr.add(start),size)};
         // Validate the entire unit before modifying the final Java array.
-        hot_path::visit_avc_annex_b(source,|_,_|Some(()))?;
-        hot_path::visit_avc_annex_b(source,|at,bytes|{
+        hot_path::visit_avc_annex_b(source,framing,|at,bytes|{
             let data=unsafe{slice::from_raw_parts(bytes.as_ptr().cast::<i8>(),bytes.len())};
             env.set_byte_array_region(&output,(prefix+at) as jint,data).ok()
         })
     }));
-    match result{Ok(Some(()))=>1,Ok(None)=>INVALID,Err(_)=>PANIC}
+    match result{Ok(Some(actual))=>actual,Ok(None)=>INVALID,Err(_)=>PANIC}
 }
 
 #[no_mangle]

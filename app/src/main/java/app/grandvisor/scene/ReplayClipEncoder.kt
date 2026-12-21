@@ -62,6 +62,11 @@ internal class ReplayClipEncoder(
     private var egl = EGL14.EGL_NO_SURFACE
     private var track = -1
     private var codecHeaders = ByteArray(0)
+    private val pictures = castSample?.let { publish ->
+        BakedAvcAccessUnit.Pictures { ptsUs, key, picture ->
+            publish(BakedCastTransportStream.Sample(ptsUs, picture, video = true, keyFrame = key))
+        }
+    }
     private val emptyPrefix = ByteArray(0)
     private var nativeFramingActual: Boolean? = null
     private val reportFraming: (Boolean) -> Unit = { actual ->
@@ -210,6 +215,7 @@ internal class ReplayClipEncoder(
                         track = checkNotNull(muxer).addTrack(encoder.outputFormat)
                         checkNotNull(muxer).start()
                     } else {
+                        checkNotNull(pictures).formatChanged()
                         val format = encoder.outputFormat
                         codecHeaders = listOf("csd-0", "csd-1").mapNotNull { name ->
                             format.getByteBuffer(name)?.let { data ->
@@ -230,10 +236,9 @@ internal class ReplayClipEncoder(
                                 val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
                                 val requested = nativeRequested()
                                 if (!requested) nativeFramingActual = null
-                                val picture = BakedAvcAccessUnit.copyAnnexB(buffer, info.offset, info.size,
-                                    if (key) codecHeaders else emptyPrefix, requested, reportFraming)
-                                castSample.invoke(BakedCastTransportStream.Sample(info.presentationTimeUs,
-                                    picture, video = true, keyFrame = key))
+                                checkNotNull(pictures).submit(buffer, info.offset, info.size,
+                                    if (key) codecHeaders else emptyPrefix, info.presentationTimeUs,
+                                    key, requested, reportFraming)
                             }
                             framesWritten++
                             lastPresentationUs = maxOf(lastPresentationUs, info.presentationTimeUs)
@@ -282,6 +287,7 @@ internal class ReplayClipEncoder(
         egl = EGL14.EGL_NO_SURFACE
         program = 0; texture = 0; textureAllocated = false
         codec = null; input = null; muxer = null; track = -1; destination = null
+        pictures?.close()
         codecHeaders = ByteArray(0)
         // PixelCopy's request holds its own bitmap reference. Dropping our
         // reference is safe even when its callback has not run; recycling is not.

@@ -51,12 +51,18 @@ internal class AvcWindowGeometry(capacity: Int) {
 internal class AvcVisibleRow(private val capacity: Int) {
     init { require(capacity in 1..8) }
     private val scratch = ArrayList<AvcFrameQueue.Frame>(capacity)
+    private val encodedSlots = IntArray(capacity)
+
+    // Valid during draw only. A projected layout compacts its visible
+    // source indices, but hidden textures still occupy their encoded slots.
+    fun textureSlot(source: Int): Int = encodedSlots[source]
 
     internal inline fun present(row: List<AvcFrameQueue.Frame>, visible: List<Int>,
         draw: (List<AvcFrameQueue.Frame>) -> Unit) {
         require(visible.size in 1..row.size && row.size <= capacity)
         require(visible.indices.all { visible.indexOf(visible[it]) == it })
         if (visible.size == row.size && visible.indices.all { row[it].stamp.camera == visible[it] }) {
+            for (i in row.indices) encodedSlots[i] = i
             draw(row)
             return
         }
@@ -68,6 +74,7 @@ internal class AvcVisibleRow(private val capacity: Int) {
                     val frame = row[j]
                     if (frame.stamp.camera != camera) continue
                     require(match == null) { "Duplicate AVC camera in row" }
+                    encodedSlots[i] = j
                     match = frame
                 }
                 scratch.add(requireNotNull(match) { "Missing AVC camera in row" })
@@ -194,7 +201,7 @@ internal object AvcSceneSink {
                     // Already queued rows may still contain retired cameras.
                     // Map by authorized channel identity, never compacted row index.
                     projected.present(row, visible) { drawn ->
-                        cpu.measureCpu(AvcCpuCounters.RENDER) { renderer.draw(model, drawn, row.size) }
+                        cpu.measureCpu(AvcCpuCounters.RENDER) { renderer.draw(model, drawn, row.size, projected) }
                         val returnedNs = swapCurrentAvcRow({ clock.valid && active() && surface.isValid }) {
                             cpu.measureCpu(AvcCpuCounters.SWAP) { EGL14.eglSwapBuffers(display, window) }
                         }
@@ -312,7 +319,8 @@ internal object AvcSceneSink {
 
         private fun planeBytes(size: Long) = (size ushr 32) * size.toInt()
 
-        fun draw(scene: VideoScene, row: List<AvcFrameQueue.Frame>, encodedCameras: Int) {
+        fun draw(scene: VideoScene, row: List<AvcFrameQueue.Frame>, encodedCameras: Int,
+                 projection: AvcVisibleRow) {
             require(scene.sources == row.size && scene.windows.isNotEmpty())
             require(row.size <= encodedCameras)
             // Keep slots for an installed hidden camera until a new encoded
@@ -328,9 +336,10 @@ internal object AvcSceneSink {
                 val index = windows.source(slot)
                 val vertices = windows.vertices(slot)
                 val frame = row[index]
+                val texture = projection.textureSlot(index)
                 var offset = 0
                 for (i in 0..2) {
-                    val plane = index * 3 + i
+                    val plane = texture * 3 + i
                     val w = frame.stamp.width shr minOf(i, 1)
                     val h = frame.stamp.height shr minOf(i, 1)
                     val size = (w.toLong() shl 32) or h.toLong()
