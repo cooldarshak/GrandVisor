@@ -171,11 +171,25 @@ internal class AvcRenditions(
     }
 
     companion object {
-        // Try the widest advertised operating range first. Never require spare
-        // upgrade capacity merely to play the currently selected cameras.
-        fun envelopes(lanes: List<AvcRenditions>): List<List<Size>> =
-            (lanes.flatMap { it.sizes() }.map { it.height }.distinct().sortedDescending().map { height ->
-                lanes.map { lane -> lane.sizes().filter { it.height <= height }.fold(lane.original, Size::include) }
-            } + listOf(lanes.map { it.original })).distinct()
+        /** Retain capacity on the largest visible windows when the device
+         * cannot afford the highest offered rendition for every camera. */
+        fun envelopes(lanes: List<AvcRenditions>, priority: List<Int> = lanes.indices.toList()) = sequence {
+            require(priority.size == lanes.size && priority.toSet() == lanes.indices.toSet())
+            val sizes = lanes.map { it.sizes() }
+            val heights = sizes.flatten().map { it.height }.distinct().sortedDescending()
+            fun at(height: Int) = lanes.mapIndexed { i, lane ->
+                sizes[i].filter { it.height <= height }.fold(lane.original, Size::include)
+            }
+            for ((index, height) in heights.withIndex()) {
+                val wide = at(height)
+                val narrow = at(heights.getOrElse(index + 1) { 0 })
+                yield(wide)
+                for (keep in priority.size - 1 downTo 1) {
+                    val high = priority.take(keep).toSet()
+                    yield(lanes.indices.map { if (it in high) wide[it] else narrow[it] })
+                }
+            }
+            yield(lanes.map { it.original })
+        }.distinct()
     }
 }

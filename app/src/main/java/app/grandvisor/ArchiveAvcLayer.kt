@@ -671,18 +671,22 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 AvcRenditions(ids[i], m.master, m.playlist, m.size, initial[i], period)
                             }
                             val memory = requireNotNull(NativeStitchingDeviceBudget.sample(context))
-                            val (cost, codec, sizes) = AvcRenditions.envelopes(lanes).firstNotNullOfOrNull { envelope ->
+                            val priority = requests.indices.sortedByDescending {
+                                requests[it].viewportWidth.toLong() * requests[it].viewportHeight
+                            }
+                            val chooseCodec = AvcPlaybackAdmission.hardwareSelection()
+                            val (cost, codec, sizes) = AvcRenditions.envelopes(lanes, priority).firstNotNullOfOrNull { envelope ->
                                 val spans = envelope.map {
                                     AvcSampleWindow.Span(0, period * maxGroup, maxGroup, it.width, it.height, period, false)
                                 }
                                 val budget = AvcPlaybackAdmission.cost(spans, duration, envelope.map { it.rate },
                                     outputWidth, outputHeight, speed) ?: return@firstNotNullOfOrNull null
                                 if (!AvcPlaybackAdmission.fits(budget, memory)) return@firstNotNullOfOrNull null
-                                AvcPlaybackAdmission.hardware(budget)?.let { Triple(budget, it, envelope) }
+                                chooseCodec(budget)?.let { Triple(budget, it, envelope) }
                             } ?: error("AVC capacity")
                             limits = sizes
                             reserved = AvcPlaybackAdmission.reserveExpansion(cost, ids.size, maxGroup, period, duration,
-                                sizes.map { it.rate }, outputWidth, outputHeight, speed, memory, codec)
+                                sizes.map { it.rate }, outputWidth, outputHeight, speed, memory, codec, existingSizes = sizes)
                             maximumGroupFrames = maxGroup
                             media.boundReads(reserved.cost.input, allowQualityOverlap = reserved.canReplace)
                             val firstInput = AvcSequenceDecoder.prime(iterator.next(), reserved.maxCameras,

@@ -92,6 +92,19 @@ class AvcPlaybackAdmissionTest {
         assertEquals(unchanged, expand(exact.copy(jvmHeadroom = exact.jvmHeadroom - 1)) { true })
     }
 
+    @Test fun expansionDoesNotChargeExistingSmallerPicturesAsFullResolution() {
+        val sizes = mixed.zip(rates) { lane, rate ->
+            app.grandvisor.tiled.AvcRenditions.Size(lane.width, lane.height, rate)
+        }
+        val fromMixed = AvcPlaybackAdmission.reserveExpansion(base, mixed.size, 25, 20_000, 2_000_000,
+            rates, 1920, 1080, 1.5f, ample, existingSizes = sizes) { true }
+        val fromLargest = expand { true }
+        assertEquals(fromLargest.maxCameras, fromMixed.maxCameras)
+        assertTrue(fromMixed.cost.pictures < fromLargest.cost.pictures)
+        assertTrue(fromMixed.cost.codecRate < fromLargest.cost.codecRate)
+        assertEquals(fromLargest.cost.input, fromMixed.cost.input)
+    }
+
     @Test fun fullGenerationCanReplaceWithoutAnotherCodec() {
         val eight = requireNotNull(AvcPlaybackAdmission.cost(mixed + mixed, 2_000_000, rates + rates, 1920, 1080))
         val reserve = AvcPlaybackAdmission.reserveExpansion(eight, 8, 25, 20_000, 2_000_000,

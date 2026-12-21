@@ -82,6 +82,12 @@ class AvcRenditionsTest {
         assertNotSame(refreshed, read(0L))
     }
 
+    @Test fun mixedEnvelopeKeepsHigherUpgradeCapacityOnTheLargerWindow() {
+        val candidates = AvcRenditions.envelopes(listOf(lane(8), lane(15)), priority = listOf(1, 0))
+            .map { envelope -> envelope.map { it.height } }.toList()
+        assertEquals(listOf(listOf(1080, 1080), listOf(720, 1080), listOf(720, 720)), candidates)
+    }
+
     @Test fun capacityAndClockChangesCannotReuseAnInvalidVariant() {
         val lane = lane(12)
         val initial = lane.select(VideoQuality.P720, lane.original) { failRead() }

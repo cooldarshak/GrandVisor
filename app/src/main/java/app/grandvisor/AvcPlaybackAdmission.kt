@@ -3,6 +3,7 @@ package app.grandvisor
 import android.media.MediaCodecInfo.CodecCapabilities
 import android.media.MediaCodecList
 import android.media.MediaFormat
+import app.grandvisor.tiled.AvcRenditions
 import app.grandvisor.tiled.NativeStitchingDeviceBudget
 
 /** One bounded clear replay admission, independent of season, channel or phone model. */
@@ -78,6 +79,7 @@ internal object AvcPlaybackAdmission {
         base: Cost, cameraCount: Int, maxGroup: Int, cadenceUs: Long, durationUs: Long,
         existingRates: List<Int>, outputWidth: Int, outputHeight: Int, speed: Float,
         memory: NativeStitchingDeviceBudget.Headroom, codec: String,
+        existingSizes: List<AvcRenditions.Size>? = null,
     ): ExpansionBudget {
         val capabilities by lazy(LazyThreadSafetyMode.NONE) {
             runCatching {
@@ -86,7 +88,7 @@ internal object AvcPlaybackAdmission {
             }.getOrNull()
         }
         return reserveExpansion(base, cameraCount, maxGroup, cadenceUs, durationUs, existingRates,
-            outputWidth, outputHeight, speed, memory) { candidate ->
+            outputWidth, outputHeight, speed, memory, existingSizes) { candidate ->
             capabilities?.let { supports(it, candidate) } == true
         }
     }
@@ -94,21 +96,29 @@ internal object AvcPlaybackAdmission {
     internal fun reserveExpansion(
         base: Cost, cameraCount: Int, maxGroup: Int, cadenceUs: Long, durationUs: Long,
         existingRates: List<Int>, outputWidth: Int, outputHeight: Int, speed: Float,
-        memory: NativeStitchingDeviceBudget.Headroom, supportsRate: (Cost) -> Boolean,
+        memory: NativeStitchingDeviceBudget.Headroom, existingSizes: List<AvcRenditions.Size>? = null,
+        supportsRate: (Cost) -> Boolean,
     ): ExpansionBudget {
         val unchanged = ExpansionBudget(base, cameraCount, 0)
         if (cameraCount !in 2..8 || existingRates.size != cameraCount || existingRates.any { it <= 0 } ||
             durationUs <= 0 || outputWidth <= 0 || outputHeight <= 0 || !speed.isFinite() || speed <= 0 ||
             maxGroup !in 2..100 || cadenceUs !in listOf(20_000L, 40_000L)) return unchanged
         val rate = existingRates.max()
-        // No per-lane geometry survives admission. Charge every picture at
-        // the decoder envelope, including the reordered tail, and each new
-        // transfer at the highest admitted rate.
+        // New lanes can use the entire decoder envelope. Existing lanes
+        // remain subject to the original per-camera dimensions and bitrates.
         val span = AvcSampleWindow.Span(0, cadenceUs * maxGroup, maxGroup,
             base.width, base.height, cadenceUs, false)
+        val retained = if (existingSizes == null) List(cameraCount) { span }
+            else {
+                if (existingSizes.size != cameraCount || existingSizes.indices.any {
+                        val size = existingSizes[it]
+                        size.width !in 2..base.width || size.height !in 2..base.height || size.rate != existingRates[it]
+                    }) return unchanged
+                existingSizes.map { span.copy(width = it.width, height = it.height) }
+            }
         for (count in 8 downTo cameraCount + 1) {
             val rates = existingRates + List(count - cameraCount) { rate }
-            val expanded = cost(List(count) { span }, durationUs, rates,
+            val expanded = cost(retained + List(count - cameraCount) { span }, durationUs, rates,
                 outputWidth, outputHeight, speed)?.withOverlap() ?: continue
             if (fits(expanded, memory) && supportsRate(expanded))
                 return ExpansionBudget(expanded, count, rate, canReplace = true)
@@ -140,8 +150,10 @@ internal object AvcPlaybackAdmission {
             } == true)
     }.getOrDefault(false)
 
-    fun hardware(cost: Cost): String? =
-        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { info ->
-            hardwareCapabilities(info)?.let { supports(it, cost) } == true
-        }?.name
+    fun hardwareSelection(): (Cost) -> String? {
+        val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.mapNotNull { info ->
+            hardwareCapabilities(info)?.let { info.name to it }
+        }
+        return { cost -> candidates.firstOrNull { (_, caps) -> supports(caps, cost) }?.first }
+    }
 }
