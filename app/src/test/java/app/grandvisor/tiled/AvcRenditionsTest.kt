@@ -17,8 +17,7 @@ import org.robolectric.annotation.Config
 class AvcRenditionsTest {
     private var elapsed = 0L
     private val root = "https://fixture.invalid/"
-    private fun media(name: String, second: Int = 0, edit: (String) -> String = { it }): HlsMediaPlaylist {
-        val source = """
+    private fun mediaText(second: Int = 0) = """
             #EXTM3U
             #EXT-X-VERSION:7
             #EXT-X-TARGETDURATION:2
@@ -30,9 +29,11 @@ class AvcRenditionsTest {
             1.m4s
             #EXT-X-ENDLIST
         """.trimIndent()
-        return HlsPlaylistParser().parse(Uri.parse(root+name),edit(source).byteInputStream()) as HlsMediaPlaylist
+    private fun media(name: String, second: Int = 0, edit: (String) -> String = { it }): HlsMediaPlaylist {
+        return HlsPlaylistParser().parse(Uri.parse(root+name),edit(mediaText(second)).byteInputStream()) as HlsMediaPlaylist
     }
-    private fun lane(id: Int, codec: String = "avc1.4D402A", fps: Int = 50, group: String = ""): AvcRenditions {
+    private fun lane(id: Int, codec: String = "avc1.4D402A", fps: Int = 50, group: String = "",
+                     cache: FiniteArchiveMetadataReuse.Scope? = null, network: () -> Any? = { null }): AvcRenditions {
         val source = """
             #EXTM3U
             #EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=960x540,FRAME-RATE=50,CODECS="avc1.4d401f"
@@ -43,7 +44,8 @@ class AvcRenditionsTest {
             large
         """.trimIndent()
         val master = HlsPlaylistParser().parse(Uri.parse(root+"master"),source.byteInputStream()) as HlsMultivariantPlaylist
-        return AvcRenditions(id,master,media("medium"),Size(1280,720,4000000),VideoQuality.P720,20000) { elapsed }
+        return AvcRenditions(id,master,media("medium"),Size(1280,720,4000000),VideoQuality.P720,20000,
+            cache, network) { elapsed }
     }
 
     @Test fun qualityChangesPreserveCameraAndTimelineAtTheNextSegment() {
@@ -86,6 +88,51 @@ class AvcRenditionsTest {
         val candidates = AvcRenditions.envelopes(listOf(lane(8), lane(15)), priority = listOf(1, 0))
             .map { envelope -> envelope.map { it.height } }.toList()
         assertEquals(listOf(listOf(1080, 1080), listOf(720, 1080), listOf(720, 720)), candidates)
+    }
+
+    @Test fun activeAutoFollowsTheViewportWithoutOverridingManualQuality() {
+        val lane = lane(8)
+        val limit = AvcRenditions.envelopes(listOf(lane)).first().single()
+        val reader = CmafHttpReader(androidx.media3.datasource.DataSource.Factory {
+            androidx.media3.datasource.ByteArrayDataSource(mediaText().encodeToByteArray())
+        })
+        fun apply(quality: VideoQuality, width: Int, height: Int): AvcHlsSegments.Choice {
+            val plan = lane.plan(quality, limit, reader, { true }, width, height) { true }
+            val change = checkNotNull(plan.change)
+            return change.prepare { true }.also { change.commit() }
+        }
+        assertTrue(lane.sameAutoTarget(limit, 480, 270, 640, 360))
+        assertFalse(lane.sameAutoTarget(limit, 480, 270, 1920, 1080))
+        assertEquals(540, apply(VideoQuality.AUTO, 480, 270).size?.second)
+        assertEquals(1080, apply(VideoQuality.AUTO, 1920, 1080).size?.second)
+        assertEquals(720, apply(VideoQuality.P720, 1920, 1080).size?.second)
+    }
+
+    @Test fun repeatedQualityChangesReuseOnlyFreshScopedPlaylists() {
+        for ((directive, expectedReads) in listOf("max-age=30" to 2, "no-store" to 3)) {
+            val cache = FiniteArchiveMetadataReuse().scope("agent", "account", "plan")
+            val network = Any()
+            val lane = lane(8, cache = cache, network = { network })
+            val limit = AvcRenditions.envelopes(listOf(lane)).first().single()
+            var reads = 0
+            val reader = CmafHttpReader(androidx.media3.datasource.DataSource.Factory {
+                val source = androidx.media3.datasource.ByteArrayDataSource(mediaText().encodeToByteArray())
+                object : androidx.media3.datasource.DataSource by source {
+                    override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
+                        reads++
+                        return source.open(dataSpec)
+                    }
+                    override fun getResponseHeaders() = mapOf("Cache-Control" to listOf(directive))
+                }
+            })
+            for ((quality, height) in listOf(VideoQuality.P1080 to 1080, VideoQuality.P540 to 540, VideoQuality.P1080 to 1080)) {
+                val change = checkNotNull(lane.plan(quality, limit, reader, { true }) { true }.change)
+                assertEquals(height, change.prepare { true }.size?.second)
+                assertTrue(change.current())
+                change.commit()
+            }
+            assertEquals(expectedReads, reads)
+        }
     }
 
     @Test fun capacityAndClockChangesCannotReuseAnInvalidVariant() {

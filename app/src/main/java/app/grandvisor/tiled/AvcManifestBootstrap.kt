@@ -279,6 +279,13 @@ internal object AvcManifestBootstrap {
 
     private fun bitrate(format: Format) = maxOf(format.peakBitrate, format.averageBitrate)
 
+    internal fun readRendition(reader: CmafHttpReader, url: Uri, master: HlsMultivariantPlaylist, camera: Int,
+                               finiteReuse: FiniteArchiveMetadataReuse.Scope?, networkScope: () -> Any?,
+                               speculative: Boolean, active: () -> Boolean,
+                               expires: (Long) -> Unit): HlsMediaPlaylist =
+        read(reader, url, master, active, null, A4SwitchTiming.Role.VIDEO_PLAYLIST, camera, finiteReuse,
+            networkScope, speculative, freshness = expires) as? HlsMediaPlaylist ?: error("Expected a video playlist")
+
     fun eligible(f: Format, quality: VideoQuality): Boolean {
         if (f.drmInitData != null || f.roleFlags and C.ROLE_FLAG_TRICK_PLAY != 0 ||
             f.width !in 2..minOf(1920, quality.maxWidth) || f.width % 2 != 0 ||
@@ -295,9 +302,11 @@ internal object AvcManifestBootstrap {
         timing: A4SwitchTiming?, role: A4SwitchTiming.Role, camera: Int,
         finiteReuse: FiniteArchiveMetadataReuse.Scope?, networkScope: () -> Any?, speculative: Boolean,
         prepared: PreparedArchivePlaylistStore? = null,
+        freshness: ((Long) -> Unit)? = null,
         validateOffer: ((HlsPlaylist) -> Unit)? = null
     ): HlsPlaylist {
         check(active() && !Thread.currentThread().isInterrupted)
+        require(secure(url))
         val network = networkScope()
         val key = FiniteArchiveMetadataReuse.PlaylistKey(url.toString(), master)
         if (network != null) {
@@ -310,6 +319,7 @@ internal object AvcManifestBootstrap {
                     validateOffer?.invoke(hit.value)
                     hit.raw?.let { prepared?.remember(url, it, hit.expiresAtMs, network) }
                     timing?.metadataHit(role)
+                    freshness?.invoke(hit.expiresAtMs)
                     return hit.value
                 }
             } finally {
@@ -317,9 +327,14 @@ internal object AvcManifestBootstrap {
             }
         }
 
-        val response = reader.read(DataSpec(url), F1HlsFeedCapture.MAX_MANIFEST_BYTES,
+        fun open() = reader.read(DataSpec(url), F1HlsFeedCapture.MAX_MANIFEST_BYTES,
             verifyEnd = true, speculative = speculative, trackClearMemory = true, cacheMetadata = true,
             switchRead = timing?.Read(role, lane = camera))
+        val response = if (!speculative && finiteReuse != null && network != null) {
+            val flights = finiteReuse.metadataFlights() ?: throw java.io.IOException("Archive authorization ended")
+            flights.read(url, network, role, null, { networkScope().takeIf { active() } },
+                timing, F1HlsFeedCapture.MAX_MANIFEST_BYTES, ::open)
+        } else open()
         try {
             check(active())
             // The rendition anchor used for later switches is the exact variant URL.
@@ -336,6 +351,7 @@ internal object AvcManifestBootstrap {
                 finiteReuse?.rememberPlaylistUntil(key, result, response.metadataExpiresAtMs,
                     warmup = speculative, raw = null, rawScope = network)
             }
+            freshness?.invoke(response.metadataExpiresAtMs)
             return result
         } finally {
             response.bytes.fill(0)

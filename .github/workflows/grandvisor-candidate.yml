@@ -106,6 +106,8 @@ jobs:
               "autoFollowsRenderedTileWithoutLimitingManualQuality",
               "undeclaredRateStaysUnknownAndConflictingRatesDecline",
               "resolvesConflictingLaddersAtTheProgrammeRateWithinEachQualityLimit",
+              "activeAutoFollowsTheViewportWithoutOverridingManualQuality",
+              "repeatedQualityChangesReuseOnlyFreshScopedPlaylists",
               "rejectsUnsafeOrIncompleteReplayEvenIfFirstSegmentMatches",
               "invalidOwnersOrStaleSelectionSendNoRequests",
               "stagingCoversCompressedGroupAndWorstCasePacketHeaders",

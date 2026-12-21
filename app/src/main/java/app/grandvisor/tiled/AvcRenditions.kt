@@ -1,17 +1,17 @@
 package app.grandvisor.tiled
 
 import android.net.Uri
-import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
-import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
 import app.grandvisor.VideoQuality
 
 /** One authorized camera in one playback epoch. A resolution is never a source identity. */
 internal class AvcRenditions(
     val camera: Int, private val master: HlsMultivariantPlaylist,
     private val initial: HlsMediaPlaylist, val original: Size, private val initialRequest: VideoQuality,
-    cadenceUs: Long, private val now: () -> Long = android.os.SystemClock::elapsedRealtime
+    cadenceUs: Long, private val finiteReuse: FiniteArchiveMetadataReuse.Scope? = null,
+    private val networkScope: () -> Any? = { null },
+    private val now: () -> Long = android.os.SystemClock::elapsedRealtime
 ) {
     data class Size(val width: Int, val height: Int, val rate: Int) {
         fun fits(limit: Size) = width <= limit.width && height <= limit.height && rate <= limit.rate
@@ -64,13 +64,31 @@ internal class AvcRenditions(
         val reject: (Exception) -> Unit
     )
 
+    private fun offerFor(request: VideoQuality, limit: Size, viewportWidth: Int, viewportHeight: Int): Offer? {
+        if (request == VideoQuality.AUTO && viewportWidth > 0 && viewportHeight > 0) {
+            // The list is largest first. Pick the smallest available offer
+            // that covers the window, with the same tie order as bootstrap.
+            return offers.lastOrNull { it.size.fits(limit) &&
+                (it.size.width >= viewportWidth || it.size.height >= viewportHeight) }
+                ?: offers.firstOrNull { it.size.fits(limit) }
+        }
+        return offers.firstOrNull {
+            it.size.fits(limit) && it.size.width <= request.maxWidth && it.size.height <= request.maxHeight
+        }
+    }
+
+    fun sameAutoTarget(limit: Size, firstWidth: Int, firstHeight: Int, secondWidth: Int, secondHeight: Int): Boolean =
+        offerFor(VideoQuality.AUTO, limit, firstWidth, firstHeight)?.url ==
+            offerFor(VideoQuality.AUTO, limit, secondWidth, secondHeight)?.url
+
     private fun propose(request: VideoQuality, limit: Size, active: () -> Boolean, current: () -> Boolean,
-                        freshness: () -> Long, load: (Uri) -> HlsMediaPlaylist, playback: Boolean): AvcHlsSegments.Choice {
+                        freshness: () -> Long, load: (Uri) -> HlsMediaPlaylist, playback: Boolean,
+                        viewportWidth: Int = 0, viewportHeight: Int = 0): AvcHlsSegments.Choice {
         check(active() && !Thread.currentThread().isInterrupted)
         val base = if (playback) installed else incumbent(limit)
-        val target = if (request == initialRequest) null else (offers.firstOrNull {
-            it.size.fits(limit) && it.size.width <= request.maxWidth && it.size.height <= request.maxHeight
-        } ?: return base)
+        val viewportAuto = request == VideoQuality.AUTO && viewportWidth > 0 && viewportHeight > 0
+        val target = if (request == initialRequest && !viewportAuto) null
+            else offerFor(request, limit, viewportWidth, viewportHeight) ?: return base
         val url = target?.url?.toString() ?: initial.baseUri
         val originalRequested = url == initial.baseUri
         if (url == base.playlist.baseUri || (url == failedUrl && now() < retryAt)) return base
@@ -94,7 +112,8 @@ internal class AvcRenditions(
                                 it.startsWith("#EXT-X-KEY:") && it != "#EXT-X-KEY:METHOD=NONE" })
                         AvcManifestBootstrap.validate(playlist, valid)
                         require(playlist.segments.indices.all {
-                            playlist.segments[it].durationUs == initial.segments[it].durationUs
+                            playlist.segments[it].relativeStartTimeUs == initial.segments[it].relativeStartTimeUs &&
+                                playlist.segments[it].durationUs == initial.segments[it].durationUs
                         })
                         val choice = AvcHlsSegments.Choice(camera, playlist, offer.size.width to offer.size.height)
                         Cached(offer, choice, freshness())
@@ -120,11 +139,12 @@ internal class AvcRenditions(
     }
 
     fun plan(request: VideoQuality, limit: Size, reader: CmafHttpReader,
-             active: () -> Boolean, current: () -> Boolean): AvcHlsSegments.Choice {
+             active: () -> Boolean, viewportWidth: Int = 0, viewportHeight: Int = 0,
+             current: () -> Boolean): AvcHlsSegments.Choice {
         var deadline = 0L
         return propose(request, limit, active, current, { deadline }, { url ->
             readPlaylist(url, reader, speculative = true, active = active) { deadline = it }
-        }, playback = true)
+        }, playback = true, viewportWidth = viewportWidth, viewportHeight = viewportHeight)
     }
 
     // Synchronous playlist selection for callers without a playback worker.
@@ -150,18 +170,8 @@ internal class AvcRenditions(
     }
 
     private fun readPlaylist(url: Uri, reader: CmafHttpReader, speculative: Boolean,
-                             active: () -> Boolean, expires: (Long) -> Unit): HlsMediaPlaylist {
-        val body = reader.read(DataSpec(url), F1HlsFeedCapture.MAX_MANIFEST_BYTES,
-            verifyEnd = true, trackClearMemory = true, cacheMetadata = true, speculative = speculative)
-        try {
-            check(active() && body.uri == url)
-            expires(body.metadataExpiresAtMs)
-            return HlsPlaylistParser(master, null).parse(body.uri, body.bytes.inputStream()) as HlsMediaPlaylist
-        } finally {
-            body.bytes.fill(0)
-            body.closeCharge()
-        }
-    }
+                             active: () -> Boolean, expires: (Long) -> Unit): HlsMediaPlaylist =
+        AvcManifestBootstrap.readRendition(reader, url, master, camera, finiteReuse, networkScope, speculative, active, expires)
 
     fun resolve(request: VideoQuality, limit: Size, reader: CmafHttpReader, active: () -> Boolean): AvcHlsSegments.Choice {
         var deadline = 0L

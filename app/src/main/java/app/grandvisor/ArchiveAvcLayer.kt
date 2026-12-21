@@ -269,7 +269,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         request.lanes = newLanes.mapIndexed { i, lane ->
                             val camera = cameras[i]
                             camera.channel to AvcRenditions(camera.channel, lane.master, lane.playlist,
-                                lane.size, next.qualities[request.newIndices[i]], cadence)
+                                lane.size, next.qualities[request.newIndices[i]], cadence, metadata, networkScope)
                         }.toMap()
                         request.incoming = newLanes.mapIndexed { i, lane ->
                             AvcHlsSegments.Choice(cameras[i].channel, lane.playlist, lane.size.width to lane.size.height,
@@ -737,10 +737,17 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                     val i = ids.indexOf(id)
                                     val lane = addedLanes[id] ?: lanes[i]
                                     val limit = laneLimits.getValue(id)
-                                    lane.plan(snapshot[index], limit, reader, active) {
-                                        val current = displayState
-                                        active() && expansion == null && current?.ids == display.ids &&
-                                            current.qualities == snapshot
+                                    val target = display.scene.windows[index]
+                                    val width = target.width.toInt()
+                                    val height = target.height.toInt()
+                                    lane.plan(snapshot[index], limit, reader, active, width, height) {
+                                        val current = displayState ?: return@plan false
+                                        if (!active() || expansion != null || current.ids != display.ids ||
+                                            current.qualities != snapshot) return@plan false
+                                        val window = current.scene.windows[index]
+                                        snapshot[index] != VideoQuality.AUTO ||
+                                            (window.width.toInt() == width && window.height.toInt() == height) ||
+                                            lane.sameAutoTarget(limit, width, height, window.width.toInt(), window.height.toInt())
                                     }
                                 }
                                 check(choices.first().playlist.startTimeUs == first.startTimeUs)
@@ -755,7 +762,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             check(iterator.hasNext())
                             val period = measured
                             lanes = manifests.mapIndexed { i, m ->
-                                AvcRenditions(ids[i], m.master, m.playlist, m.size, initial[i], period)
+                                AvcRenditions(ids[i], m.master, m.playlist, m.size, initial[i], period, finiteReuse, networkScope)
                             }
                             val memory = requireNotNull(NativeStitchingDeviceBudget.sample(context))
                             val priority = requests.indices.sortedByDescending {
