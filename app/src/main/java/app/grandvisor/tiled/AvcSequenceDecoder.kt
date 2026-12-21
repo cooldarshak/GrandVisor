@@ -155,9 +155,17 @@ internal object AvcSequenceDecoder {
             val group = unpack(wire, nextToken, budget)
             require(group.all { it.output.width in 1..maxWidth && it.output.height in 1..maxHeight })
             val stamps = group.map { it.output }
-            val times = stamps.map { it.raceUs }.distinct().sorted()
-            require(times.size >= 2 && times.first() == start)
-            expectedStart = Math.addExact(times.last(), times[1] - start)
+            var hasStart = false
+            var next = Long.MAX_VALUE
+            var last = start
+            for (stamp in stamps) {
+                val time = stamp.raceUs
+                require(time >= start)
+                if (time == start) hasStart = true else next = minOf(next, time)
+                last = maxOf(last, time)
+            }
+            require(hasStart && next != Long.MAX_VALUE)
+            expectedStart = Math.addExact(last, next - start)
             register(stamps)
             nextToken += group.size
             group.asSequence()
@@ -174,6 +182,7 @@ internal object AvcSequenceDecoder {
         val codec = decoderName?.let { MediaCodec.createByCodecName(it) }
             ?: MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         val generation = owners.created()
+        val slots = AvcCodecOwners.Slots()
         var completed = false
         try {
             check(active())
@@ -193,6 +202,8 @@ internal object AvcSequenceDecoder {
                     if (packet == null && packets.hasNext()) packet = packets.next()
                     val slot = codec.dequeueInputBuffer(2_000)
                     if (slot >= 0) {
+                        slots.inputAcquired++
+                        check(active())
                         queued = true
                         val p = packet
                         if (p == null) {
@@ -202,17 +213,23 @@ internal object AvcSequenceDecoder {
                             val buffer = requireNotNull(codec.getInputBuffer(slot))
                             buffer.clear()
                             buffer.put(p.data)
-                            pending[p.token] = p.output
+                            check(!pending.containsKey(p.token))
                             codec.queueInputBuffer(slot, 0, buffer.position(), p.token, 0)
+                            pending[p.token] = p.output
                             packet = null
                         }
+                        slots.inputQueued++
                     }
                 }
                 val slot = codec.dequeueOutputBuffer(info, if (queued) 0L else 2_000L)
                 if (slot < 0) continue
+                slots.outputAcquired++
                 try {
                     if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
-                        val owner = requireNotNull(pending.remove(info.presentationTimeUs))
+                        val owner = pending.remove(info.presentationTimeUs) ?: run {
+                            slots.unmatchedOutput++
+                            error("AVC output token has no input owner")
+                        }
                         requireNotNull(codec.getOutputImage(slot)).use { image ->
                             check(active() && image.cropRect.width() == owner.width &&
                                 image.cropRect.height() == owner.height)
@@ -222,6 +239,7 @@ internal object AvcSequenceDecoder {
                     }
                 } finally {
                     codec.releaseOutputBuffer(slot, false)
+                    slots.outputReturned++
                 }
                 // Paused audio can hold presentation indefinitely. The watchdog
                 // measures time denied decoder progress, excluding the sink.
@@ -230,14 +248,15 @@ internal object AvcSequenceDecoder {
                 progress += SystemClock.elapsedRealtime() - sinkStart
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
             }
-            check(eos && pending.isEmpty())
+            check(eos && pending.isEmpty() && slots.inputAcquired == slots.inputQueued &&
+                slots.outputAcquired == slots.outputReturned)
             completed = true
         } finally {
             var released = false
             try {
                 codec.release()
                 released = true
-            } finally { owners.finish(generation, completed, released) }
+            } finally { owners.finish(generation, completed, released, slots) }
         }
     }
 }

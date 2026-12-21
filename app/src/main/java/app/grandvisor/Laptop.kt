@@ -38,6 +38,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
@@ -69,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 
 private val ROW_HEIGHT = 34.dp
 internal val TYRE_COLORS = mapOf(
@@ -270,6 +272,16 @@ internal fun TowerSample.withStableTowerRows(prior: TowerSample?): TowerSample {
 private fun TimingTower(app: AppState, timing: SessionTiming,admissionReason:String?="LAPTOP_HOST_NOT_ADMITTED",ownsBackdrop:Boolean=false) {
     androidx.compose.runtime.key(LocalPlanJScene.current?.hudMountKey?:0L){TimingTowerMounted(app,timing,admissionReason,ownsBackdrop)}
 }
+
+/** Observe the sampled inputs, including changes that landed during the worker
+ * dispatch. A seek can change the epoch without moving the media timestamp. */
+internal suspend fun HudMediaClock.awaitTowerChange(sampleEpoch: Long, mediaTime: Long,
+    inputsChanged: () -> Boolean) {
+    snapshotFlow {
+        epoch.longValue != sampleEpoch || metadata.longValue != mediaTime || inputsChanged()
+    }.first { it }
+}
+
 @Composable
 private fun TimingTowerMounted(app:AppState,timing:SessionTiming,admissionReason:String?,ownsBackdrop:Boolean){
     LaunchedEffect(timing) { app.loadSpeeds(timing) }
@@ -314,7 +326,10 @@ private fun TimingTowerMounted(app:AppState,timing:SessionTiming,admissionReason
         var previousDrivers:Map<String,DriverInfo>?=null
         try { while (true) {
             val sampleEpoch=app.hudClockEpoch
-            if(sharedHudClock!=null && sharedHudClock.epoch.value!=sampleEpoch){delay(16L);continue}
+            if (sharedHudClock != null && sharedHudClock.epoch.longValue != sampleEpoch) {
+                snapshotFlow { sharedHudClock.epoch.longValue == app.hudClockEpoch }.first { it }
+                continue
+            }
             val now = sharedHudClock?.metadata?.value ?: app.mapTimeMs() ?: 0L
             // Capture mutable Compose state on main before entering the worker.
             // Newly loaded speed data must still appear at a paused playhead.
@@ -370,7 +385,14 @@ private fun TimingTowerMounted(app:AppState,timing:SessionTiming,admissionReason
                     sampledEpoch=sampleEpoch;sampledSource=source
                 }
             }
+            // Keep the existing rate cap, including during rapid paused seeks.
             delay(if (app.isTv) 250L else 500L)
+            if (sharedHudClock != null && !app.playing) {
+                sharedHudClock.awaitTowerChange(sampleEpoch, now) {
+                    app.playing || app.hudClockEpoch != sampleEpoch ||
+                        currentTiming !== source || source.speeds !== speeds
+                }
+            }
         } } finally { sampler.close() }
     }
     val visible = sample ?: return

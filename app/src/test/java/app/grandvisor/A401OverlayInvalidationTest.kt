@@ -2,7 +2,12 @@ package app.grandvisor
 
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -10,6 +15,36 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class A401OverlayInvalidationTest {
+    @Test fun onlyMovingFocusTargetsPitPredictionAndBakedCaptureNeedFullMetadataCadence() {
+        assertFalse(needsMapMetadataTicks(true, false, false, false))
+        assertTrue(needsMapMetadataTicks(true, true, false, false))
+        assertFalse(needsMapMetadataTicks(false, true, false, false))
+        assertTrue(needsMapMetadataTicks(true, false, true, false))
+        assertTrue(needsMapMetadataTicks(true, false, false, true))
+    }
+
+    @Test fun pausedTowerWaitsForMetadataEpochOrIndependentInput() = runBlocking {
+        val clock = HudMediaClock(100L, mutableLongStateOf(100L), mutableLongStateOf(1L))
+        val input = mutableLongStateOf(0L)
+        suspend fun expectWake(change: () -> Unit) {
+            val epoch = clock.epoch.longValue
+            val time = clock.metadata.longValue
+            val revision = input.longValue
+            val wait = async(start = CoroutineStart.UNDISPATCHED) {
+                clock.awaitTowerChange(epoch, time) { input.longValue != revision }
+            }
+            assertFalse(wait.isCompleted)
+            change()
+            Snapshot.sendApplyNotifications()
+            withTimeout(2_000L) { wait.await() }
+        }
+        expectWake { clock.metadata.longValue++ }
+        expectWake { clock.epoch.longValue++ }
+        expectWake { input.longValue++ }
+        // A change during worker sampling must not require another notification.
+        withTimeout(2_000L) { clock.awaitTowerChange(2L, 101L) { input.longValue != 0L } }
+    }
+
     @Test fun movingCarTimeDoesNotRepublishUnchangedMapButFlagsAndSeekDo() {
         val clock = mutableLongStateOf(0L)
         val history = TrackFlags(emptyList(), listOf(1_000L to 4, 2_000L to 1))

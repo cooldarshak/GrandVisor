@@ -13889,7 +13889,8 @@ class AppState(
                 attachedAvcCommentary() === attachment && tile in tiles && tile.feed === target && requestCurrent()
             try {
                 val ready = kotlinx.coroutines.withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
-                    while (current() && !attachment.selected(tile)) kotlinx.coroutines.delay(16)
+                    while (current() && (!attachment.selected(tile) || onComplete != null &&
+                            !attachment.feed.player.isPlaying)) kotlinx.coroutines.delay(16)
                     current()
                 } == true
                 if (!current()) {

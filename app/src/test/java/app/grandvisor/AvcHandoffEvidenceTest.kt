@@ -70,4 +70,26 @@ class AvcHandoffEvidenceTest {
         pair.submitted(scene,60,180)
         assertEquals(AvcSwapPair.PairProof(170,180,40,60),pair.proof)
     }
+
+    @Test fun timestampCountersExcludeDuplicatesAndNewSurfaceGenerations() {
+        val evidence = AvcHandoffEvidence()
+        fun start(owner: Any) {
+            assertTrue(evidence.begin(owner, listOf(1, 2), 100))
+            for (phase in listOf(Phase.OVERLAP, Phase.HANDOFF, Phase.SINGLE_ACTIVE)) {
+                assertTrue(evidence.move(owner, phase))
+            }
+        }
+        val first = Any()
+        start(first)
+        evidence.updated(first, 10, 20, 110, 20)
+        evidence.updated(first, 10, 20, 120, 20)
+        evidence.updated(first, 9, 0, 130, 20)
+        assertTrue(evidence.motionReport().contains("timestampObservations=3 textureRegressions=1 submittedRegressions=1"))
+        evidence.finish(first)
+        val second = Any()
+        start(second)
+        evidence.updated(first, 1, 0, 140, 20)
+        evidence.updated(second, 1, 0, 150, 20)
+        assertTrue(evidence.motionReport().contains("timestampObservations=1 textureRegressions=0 submittedRegressions=0"))
+    }
 }

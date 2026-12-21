@@ -29,4 +29,21 @@ class AvcCodecOwnersTest {
         assertEquals(2, owners.count)
         assertFalse(owners.singleRunning())
     }
+
+    @Test fun terminalSnapshotKeepsSlotAcknowledgementsForItsExactGeneration() {
+        val owners = AvcCodecOwners()
+        val old = owners.created()
+        val latest = owners.created()
+        owners.finish(latest, false, true, AvcCodecOwners.Slots().apply {
+            inputAcquired = 17
+            inputQueued = 16
+            outputAcquired = 12
+            outputReturned = 12
+        })
+        owners.finish(old, true, true, AvcCodecOwners.Slots())
+        val report = owners.report()
+        assertTrue(report.contains("terminalGeneration=$latest inputAcquired=17 inputQueued=16"))
+        assertTrue(report.contains("outputAcquired=12 outputReturned=12"))
+        assertTrue(report.contains("terminalInterruptedOrFailed=true terminalReleased=true"))
+    }
 }

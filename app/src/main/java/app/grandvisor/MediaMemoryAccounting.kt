@@ -11,6 +11,9 @@ internal class MediaMemoryAccounting {
     enum class Kind { ARCHIVE_CACHE, SHARED_FRAGMENT, RELAY_EXCLUSIVE, DASH_EXCLUSIVE,
         SIDECAR, CLEAR_SOURCE, PROTECTED_SOURCE, BAKED_QUEUE, AVC_DIRECT, AVC_TEXTURE_PAYLOAD }
     data class Usage(val owned: Long, val pinned: Long)
+    fun interface Recorder {
+        fun update(owned: Long, pinned: Long)
+    }
     private class Entry(val id: Long, val kind: Kind, var owned: Long, var pinned: Long)
     // Preserve WeakHashMap equality semantics, including removing the exact
     // enqueued key after its referent is gone.
@@ -45,9 +48,9 @@ internal class MediaMemoryAccounting {
     }
     /** Reuse one weak lookup key for frequently changing frame-pool counters.
      * The lookup key never enters entries. The stored key remains queue-backed. */
-    fun recorder(owner: Any, kind: Kind): (Long, Long) -> Unit {
+    fun recorder(owner: Any, kind: Kind): Recorder {
         val lookup = Key(owner)
-        return { owned, pinned -> update(owner, lookup, kind, owned, pinned) }
+        return Recorder { owned, pinned -> update(owner, lookup, kind, owned, pinned) }
     }
 
     fun record(owner: Any, kind: Kind, owned: Long, pinned: Long = 0L) =

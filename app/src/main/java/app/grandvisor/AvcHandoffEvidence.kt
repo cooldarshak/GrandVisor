@@ -243,12 +243,22 @@ internal class AvcHandoffEvidence {
     private var movingUpdates = 0L
     private var gaps = 0L
     private var lastMotionNs = 0L
+    private var ownerTextureNs = -1L
+    private var ownerMediaUs = -1L
+    private var timestampObservations = 0L
+    private var textureRegressions = 0L
+    private var mediaRegressions = 0L
 
     // Count distinct TextureView updates and advancing submitted rows together.
     // This proves a moving consumer, never physical panel scan-out.
     fun updated(owner: Any, textureNs: Long, mediaUs: Long, nowNs: Long, cadenceUs: Long) {
         if (token !== owner || phase != Phase.SINGLE_ACTIVE || textureNs <= 0 || mediaUs < 0 ||
             cadenceUs <= 0 || nowNs <= lastMotionNs || nowNs < startedNs) return
+        if (textureNs < ownerTextureNs) textureRegressions++
+        if (mediaUs < ownerMediaUs) mediaRegressions++
+        timestampObservations++
+        ownerTextureNs = textureNs
+        ownerMediaUs = mediaUs
         if (textureNs <= lastTextureNs || mediaUs <= lastMediaUs) return
         if (lastMediaUs >= 0 && mediaUs - lastMediaUs > 2 * cadenceUs) gaps++
         if (movingUpdates == 0L) firstMotionNs = nowNs
@@ -269,11 +279,17 @@ internal class AvcHandoffEvidence {
         return trace.observedMovement()
     }
 
-    fun motionReport() = "updates=$movingUpdates gaps=$gaps firstUpdateNs=$firstMotionNs lastUpdateNs=$lastMotionNs"
+    fun motionReport() = "updates=$movingUpdates gaps=$gaps firstUpdateNs=$firstMotionNs lastUpdateNs=$lastMotionNs " +
+        "timestampObservations=$timestampObservations textureRegressions=$textureRegressions submittedRegressions=$mediaRegressions"
 
     fun begin(owner: Any, ids: List<Int> = emptyList(), nowNs: Long = System.nanoTime()): Boolean {
         if (token != null) return false
         token = owner
+        ownerTextureNs = -1
+        ownerMediaUs = -1
+        timestampObservations = 0
+        textureRegressions = 0
+        mediaRegressions = 0
         resetMotion(ids, nowNs)
         phase = Phase.PREPARING
         return true

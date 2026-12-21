@@ -14,7 +14,7 @@ internal class AvcFrameQueue(private val budget: Long,
                              private val allocate: (Int) -> ByteBuffer = ByteBuffer::allocateDirect,
                              private val unmap: (ByteBuffer) -> Unit = {}) : AutoCloseable {
     private val publish = accounting?.recorder(this, app.grandvisor.MediaMemoryAccounting.Kind.AVC_DIRECT)
-    private fun record() { publish?.invoke(allocated, inUse) }
+    private fun record() { publish?.update(allocated, inUse) }
     private var trimSeen = trimEpoch.get()
 
     // Worker only. EGL and in-flight row buffers are never in the free pool.
@@ -71,7 +71,9 @@ internal class AvcFrameQueue(private val budget: Long,
         val groups = stamps.groupBy { it.raceUs }.toSortedMap()
         val cameras = groups.values.first().map { it.camera }
         require(cameras.size in 2..8 && cameras.toSet().size == cameras.size)
-        require(groups.firstKey() > last && groups.values.all { row -> row.map { it.camera } == cameras })
+        require(groups.firstKey() > last && groups.values.all { row ->
+            row.size == cameras.size && row.indices.all { row[it].camera == cameras[it] }
+        })
         for ((time, group) in groups) {
             rows[time] = Row(group)
             last = time

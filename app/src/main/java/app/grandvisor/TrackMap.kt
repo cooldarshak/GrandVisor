@@ -346,10 +346,15 @@ internal object MapEventPolicy : SnapshotMutationPolicy<MapEventSample> {
     }
 }
 
+internal fun needsMapMetadataTicks(tv: Boolean, driverSelection: Boolean, pitPrediction: Boolean,
+    baked: Boolean): Boolean = (tv && driverSelection) || pitPrediction || baked
+
 @Composable
 private fun rememberMapEventTime(app: AppState, timing: SessionTiming, metadata: State<Long>): Long {
-    // Leave TV focus, pit prediction and Cast frame ownership on the full metadata cadence.
-    if (app.isTv || app.pitDriver != null || LocalBakedViewerRevisions.current != null)
+    // TV only builds moving focus targets with driver selection enabled. Without
+    // them the same event policy as touch mode leaves motion on the draw clock.
+    if (needsMapMetadataTicks(app.isTv, app.settings.mapDriverSelection, app.pitDriver != null,
+            LocalBakedViewerRevisions.current != null))
         return metadata.value
     val native = app.settings.nativeRustStitching
     return remember(metadata, timing, native) {
