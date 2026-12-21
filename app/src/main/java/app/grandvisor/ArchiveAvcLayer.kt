@@ -650,7 +650,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 continue
                             }
                             val now = player.currentPosition
-                            demandClock.set(if (installed && speed == 1f && !programme.recoveringProgramme)
+                            demandClock.set(if (installed && !programme.recoveringProgramme)
                                 AvcPlaybackAdmission.ClockSample(Math.multiplyExact(now, 1000L),
                                     player.totalBufferedDuration, System.nanoTime()) else null)
                             if (now >= 0L && now != cachePosition) {
@@ -727,11 +727,11 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                     val request = expansion ?: return@later false
                                     !request.accepted && request.incoming != null &&
                                         request.selectionEpoch == app.avcSelectionEpoch() && codecGeneration > 0L &&
-                                        active() && installed && clock?.valid == true && speed == 1f && app.playing &&
+                                        active() && installed && clock?.valid == true && app.playing && app.playbackSpeed == speed &&
                                         app.avcPlaybackEpoch == epoch && !programme.recoveringProgramme &&
                                         app.playbackThermalStatus < android.os.PowerManager.THERMAL_STATUS_SEVERE &&
                                         AvcPlaybackAdmission.canWaitForLaterCut(sample, System.nanoTime(), last.get(),
-                                            cutUs, parentEndUs, readNs, MediaOriginRecovery.programmeReads.get())
+                                            cutUs, parentEndUs, readNs, speed, MediaOriginRecovery.programmeReads.get())
                                 },
                                 laterProof = { input, cutUs, endUs, period ->
                                     primed?.let {

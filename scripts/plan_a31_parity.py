@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 import json
 from pathlib import Path
+import re
 import subprocess
 from plan_a31_capture import Android, PACKAGE
 from plan_v_phone_instrumentation import cases, verify
@@ -35,7 +36,6 @@ A4_ROUTES = (
 
 def theme_routes():
     # Derive fixed appearances from the actual shipped settings.
-    import re
     path = Path(__file__).resolve().parents[1]/"app/src/main/java/app/grandvisor/Settings.kt"
     enum = path.read_text().split("enum class AppStyle(", 1)[1].split("{", 1)[1].split(";", 1)[0]
     styles = re.findall(r'([A-Z_]+)\("[^"]+"(?:, AppAppearance\.(LIGHT|DARK))?\)', enum)
@@ -91,23 +91,64 @@ def review(records, root, source, apk, a4=False):
 
 RUNNER = PACKAGE + ".test/app.grandvisor.tiled.MinifiedNativeProofRunner"
 
+# Discover newly declared cases as well, but never silently shrink a known gate.
+A4_REQUIRED = {
+    "app.grandvisor.tiled.AvcTemporalDecoderAndroidTest": {
+        "directPlaneCropStrideAndOwnership",
+        "batchPlaneCopyHonorsReadableWindowsAndRejectsPartialFrames",
+        "twoCameras", "threeReorderedCameras", "fourCameras",
+        "eightMixedCamerasChangeResolutionOnOneDecoder",
+        "expandsFromTwoToEightMixedCamerasOnSameDecoderAtIdr",
+        "removesFirstCameraAndKeepsTwoSurvivingCamerasOnSameDecoderAtIdr",
+        "moves1080pBetweenCamerasInMixedWideHeaderGroupsOnOneDecoder",
+        "actualExtractorPtsDriveSynchronizedMixedResolutionFrames",
+        "cancelledPresentationJoinsCodecProducerBeforeExtractorTeardown",
+        "audioPositionDrivesOneSwapForTwoIndependentPictures",
+    },
+    "app.grandvisor.CampaignButtonsAndroidTest": {"fiveStartsAndTwoResumesExplainRefusalsWithoutPlayback"},
+    "app.grandvisor.Media3TimelinePreflightAndroidTest": {
+        "realAndroidSamePlayerTimelineLeaseTransfersWithoutRepreparing",
+    },
+}
+
+
+def a4_cases():
+    root = Path(__file__).resolve().parents[1]/"app/src/androidTest/java"
+    selected = []
+    for cls, required in A4_REQUIRED.items():
+        source = root / Path(*cls.split(".")).with_suffix(".kt")
+        require(source.is_file(), f"Missing A4 instrumentation source {cls}")
+        text = re.sub(r"/\*.*?\*/", "", source.read_text(), flags=re.S)
+        package, _, name = cls.rpartition(".")
+        require(re.search(rf"(?m)^package\s+{re.escape(package)}\s*$", text)
+                and re.search(rf"(?m)^class\s+{name}\b", text), f"Unexpected A4 test identity {cls}")
+        methods = re.findall(r"(?m)^\s*@Test\s+fun\s+([A-Za-z_]\w*)\s*\(\s*\)", text)
+        require(len(methods) == len(set(methods)) == len(re.findall(r"(?m)^\s*@Test\b", text)),
+                f"Duplicate or unsupported A4 test declaration in {cls}")
+        missing = required.difference(methods)
+        require(not missing, f"Missing A4 gates in {cls}: {sorted(missing)}")
+        selected.extend(f"{cls}#{method}" for method in methods)
+    require(selected, "Empty A4 fixture scope")
+    return selected
+
 
 def installed_pair(device):
     return dict(apkSha256=device.apk_digest(PACKAGE), testApkSha256=device.apk_digest(PACKAGE+".test"),
                 bootEpochTag=device.boot_epoch(), deviceTag=device.device_tag)
 
 
-def run_fixture(device, candidate, source, directory, invoke=subprocess.run):
+def run_fixture(device, candidate, source, directory, invoke=subprocess.run, *, a4=False):
     require(hex_id(source,40) and candidate.get("sourceSha")==source and
             candidate.get("testSourceSha",source)==source, "Source differs from verified candidate metadata")
     keys=("apkSha256","testApkSha256")
     require(all(hex_id(candidate.get(k),64) for k in keys), "Missing candidate APK or test APK identity")
+    expected = a4_cases() if a4 else cases()
+    scope = "LOCAL_ANDROID_A4_FIXTURE_ONLY" if a4 else "LOCAL_ANDROID_FIXTURE_ONLY"
     identity=installed_pair(device)
     require(all(candidate[k]==identity[k] for k in keys), "Installed app or tests differ from candidate")
     directory.mkdir(parents=True,exist_ok=False)
     rows=[]
     identity_changed=False
-    expected=cases()
     for ordinal,case in enumerate(expected,1):
         path=directory/f"{ordinal:02d}.txt"
         command=device.command+["am","instrument","-w","-r","-e","class",case,RUNNER]
@@ -139,9 +180,9 @@ def run_fixture(device, candidate, source, directory, invoke=subprocess.run):
         # Preserve completed rows even if the client itself is interrupted.
         checkpoint=directory/"checkpoint.json"
         temporary=checkpoint.with_suffix(".tmp")
-        temporary.write_text(json.dumps(dict(sourceSha=source,installed=identity,cases=rows),indent=2))
+        temporary.write_text(json.dumps(dict(scope=scope,sourceSha=source,installed=identity,cases=rows),indent=2))
         temporary.replace(checkpoint)
-    return dict(scope="LOCAL_ANDROID_FIXTURE_ONLY",physicalAcceptance="PENDING",
+    return dict(scope=scope,physicalAcceptance="PENDING",providerAcceptance="PENDING",
                 sourceSha=source,installed=identity,cases=rows,remaining=expected[len(rows):],
                 outcome="OBSERVED" if not identity_changed and all(r["outcome"]=="OBSERVED" for r in rows)
                     else "INCOMPLETE",promotion="NONE")
@@ -152,7 +193,9 @@ if __name__ == "__main__":
     modes=parser.add_mutually_exclusive_group()
     modes.add_argument("--receipts", type=Path)
     modes.add_argument("--run-installed-fixtures", type=Path, metavar="CANDIDATE_JSON")
-    parser.add_argument("--a4", action="store_true", help="Include tablet, foldable, themes and A4 playback routes")
+    parser.add_argument("--a4", action="store_true",
+                        help="Include tablet, foldable, themes and A4 playback routes. With --run-installed-fixtures, "
+                             "run only local AVC decoder, campaign button and Media3 timeline cases.")
     parser.add_argument("--adb",default="adb")
     parser.add_argument("--serial")
     parser.add_argument("--output",type=Path)
@@ -163,7 +206,7 @@ if __name__ == "__main__":
         if not args.serial or not args.output:
             parser.error("--run-installed-fixtures requires --serial and --output")
         result=run_fixture(Android(args.adb,args.serial),json.loads(args.run_installed_fixtures.read_text()),
-                           args.source,args.output)
+                           args.source,args.output,a4=args.a4)
         (args.output/"summary.json").write_text(json.dumps(result,indent=2))
     elif args.receipts:
         result = review(json.loads(args.receipts.read_text()),args.receipts.parent,args.source,args.apk,args.a4)

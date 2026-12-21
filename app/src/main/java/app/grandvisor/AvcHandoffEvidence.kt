@@ -219,6 +219,19 @@ internal class AvcHandoffEvidence {
         return source.programme to F1HlsFeedCapture.PickerMediaWindow(startMs, unread.programmeStartUs, unread.durationUs)
     }
 
+    fun fetchedPickerParent(epoch: Long, speed: Float, generation: Long?, positionMs: Long,
+                            handlerNs: Long, network: DefaultNetworkEpochReducer.Snapshot): AvcHlsSegments.Fetched? {
+        val source = pickerSource ?: return null
+        if (generation != source.generation || network != source.network || !network.known || positionMs < 0L ||
+            verifiedCadenceUs(epoch, speed) <= 0L) return null
+        val fetched = source.fence.fetched(network, handlerNs) ?: return null
+        return fetched.takeIf {
+            it.programmeStartUs - source.programme.startTimeUs == it.startUs &&
+                it.startUs / 1_000L > positionMs && it.cameras == visible.map { camera -> camera.channel } &&
+                source.fence.fetched(network, handlerNs) === it
+        }
+    }
+
     fun canChangeAtBoundary(next: List<AvcCamera>, epoch: Long, speed: Float): Boolean {
         if (phase != Phase.SINGLE_ACTIVE || epoch != surfaceEpoch || speed != surfaceSpeed ||
             programmeRemoval != null || visible.firstOrNull()?.feed !== surfaceRoot?.firstOrNull()?.feed ||

@@ -340,6 +340,12 @@ def runtime_evidence(path):
                                     if gop["status"] == "OBSERVED":
                                         for field in ("cadenceUs", "groups", "maxFrames", "peakBytes", "incomingCount"):
                                             details += f" avcGop_{field}={gop[field]}"
+                                bodies = avc_picker_bodies(edit)
+                                if bodies:
+                                    details += " avcBodies=" + bodies["status"]
+                                    if bodies["status"] == "OBSERVED":
+                                        for field in BODY_TOTALS:
+                                            details += f" avcBodies_{field}={bodies[field]}"
                                 timeline = avc_parent_timeline(edit)
                                 if timeline:
                                     details += " avcParents=" + timeline["status"]
@@ -429,6 +435,12 @@ def runtime_evidence(path):
                         counts[prefix + key] += int(fields["avcGop_" + key])
                     for key in ("maxFrames", "peakBytes"):
                         counts[prefix + key] = max(counts[prefix + key], int(fields["avcGop_" + key]))
+            if "avcBodies" in fields:
+                prefix = lane + "_avcPickerBodiesBeforeApply_"
+                counts[prefix + fields["avcBodies"]] += 1
+                if fields["avcBodies"] == "OBSERVED":
+                    for key in BODY_TOTALS:
+                        counts[prefix + key] += int(fields["avcBodies_" + key])
             if "avcParents" in fields:
                 prefix = lane + "_avcParents_"
                 counts[prefix + fields["avcParents"]] += 1
@@ -1148,6 +1160,65 @@ def avc_picker_gop(row):
                 maxFrames=receipt["maxFrames"], peakBytes=receipt["peakBytes"])
 
 
+BODY_TOTALS = ("incumbentCount", "incomingCount", "incumbentBytes", "incomingBytes")
+
+
+def avc_picker_bodies(row):
+    """Count observed compressed bodies, independently of reads, reuse and decoding."""
+    timing = row.get("switchTiming")
+    if not isinstance(timing, dict) or "avcPickerBodiesBeforeApply" not in timing:
+        return None
+    receipt = timing["avcPickerBodiesBeforeApply"]
+    invalid = dict(status="INVALID")
+    candidates = (avc_picker_candidate(row) or {}).get("candidates")
+    if (not candidates or not isinstance(receipt, dict)
+            or receipt.get("scope") != "TARGET_COMPRESSED_BODIES"):
+        return invalid
+    start, duration = receipt.get("parentStartUs"), receipt.get("durationUs")
+    if (type(start) is not int or start < 0 or type(duration) is not int
+            or duration <= 0 or start + duration >= 2**63):
+        return invalid
+    lanes = {}
+    ids = set()
+    for role in ("incumbent", "incoming"):
+        records = receipt.get(role)
+        if not isinstance(records, list) or not 1 <= len(records) <= 8 - len(ids):
+            return invalid
+        lanes[role] = {}
+        for body in records:
+            if not isinstance(body, dict):
+                return invalid
+            channel, size = body.get("channelId"), body.get("bytes")
+            if (type(channel) is not int or not 0 <= channel < 2**31 or channel in ids
+                    or type(size) is not int or not 0 < size < 2**31):
+                return invalid
+            ids.add(channel)
+            lanes[role][channel] = size
+    incoming = lanes["incoming"]
+    if len(incoming) != len(candidates):
+        return invalid
+    for candidate in candidates:
+        channel = candidate["channelId"]
+        if (channel not in incoming or candidate["startUs"] != start
+                or candidate["bytes"] is not None and candidate["bytes"] != incoming[channel]):
+            return invalid
+    if not any(key in row for key in ("targetFeeds", "requestedChannelIds", "requestedSources")):
+        return invalid
+    target = row.get("targetFeeds", len(ids))
+    if type(target) is not int or target != len(ids):
+        return invalid
+    for key, kind, expected in (("requestedChannelIds", int, ids),
+                                ("requestedSources", str, {f"channel-{i}" for i in ids})):
+        if key in row:
+            requested = row[key]
+            if (not isinstance(requested, list) or len(requested) != target
+                    or any(type(item) is not kind for item in requested) or set(requested) != expected):
+                return invalid
+    return dict(status="OBSERVED", scope=receipt["scope"], parentStartUs=start, durationUs=duration,
+                incumbentCount=len(lanes["incumbent"]), incomingCount=len(incoming),
+                incumbentBytes=sum(lanes["incumbent"].values()), incomingBytes=sum(incoming.values()))
+
+
 READY_FLAGS = ("pickerAllReadyBeforeApply", "pickerPromoted", "pickerFragmentBeforeApply")
 
 
@@ -1432,6 +1503,10 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
                 if gop:
                     print("AVC compressed GOPs before Apply", report["run"], "trace", row.get("traceId"),
                           gop, "incoming only, reuse and readiness unverified")
+                bodies = avc_picker_bodies(row)
+                if bodies:
+                    print("AVC compressed bodies before Apply", report["run"], "trace", row.get("traceId"),
+                          bodies, "storage only, network, cache hits, decoding and presentation unverified")
         if report.get("dependentStepsSkipped"):
             print("Run", report["run"], "skipped dependent steps", report["dependentStepsSkipped"])
         # Keep each rejection attached to its actual predecessor in the same

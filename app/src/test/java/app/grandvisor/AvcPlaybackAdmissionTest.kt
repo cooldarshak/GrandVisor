@@ -8,9 +8,10 @@ class AvcPlaybackAdmissionTest {
     @Test fun laterCutRequiresFreshClockAndRoomForTheNextProgrammeFetch() {
         val sample = AvcPlaybackAdmission.ClockSample(3_000_000L, 12_000L, 10_000_000_000L)
         fun admit(clock: AvcPlaybackAdmission.ClockSample = sample, ageNs: Long = 100_000_000L,
-                  lastPresented: Long = 3_150_000L, nextReadNs: Long = 450_000_000L, reads: Int = 1) =
+                  lastPresented: Long = 3_150_000L, nextReadNs: Long = 450_000_000L, speed: Float = 1f,
+                  reads: Int = 1) =
             AvcPlaybackAdmission.canWaitForLaterCut(clock, sample.observedNs + ageNs, lastPresented, 4_000_000L,
-                4_600_000L, nextReadNs, reads)
+                4_600_000L, nextReadNs, speed, reads)
         assertTrue(admit())
         assertFalse(admit(ageNs = -1L))
         assertFalse(admit(ageNs = 201_000_000L))
@@ -19,6 +20,10 @@ class AvcPlaybackAdmissionTest {
         assertFalse(admit(nextReadNs = 0L))
         assertFalse(admit(nextReadNs = 540_000_000L))
         assertFalse(admit(reads = 2))
+        val faster = sample.copy(bufferedMs = 18_000L)
+        assertTrue(admit(clock = faster, nextReadNs = 330_000_000L, speed = 1.5f))
+        assertFalse(admit(clock = faster, nextReadNs = 340_000_000L, speed = 1.5f))
+        assertFalse(admit(clock = faster, speed = 2f))
     }
 
     private fun span(w: Int, h: Int) = AvcSampleWindow.Span(0, 500000, 25, w, h, 20000, true)

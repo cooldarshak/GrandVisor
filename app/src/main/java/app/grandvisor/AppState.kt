@@ -586,6 +586,7 @@ class AppState(
     fun setCaptionsEnabled(enabled: Boolean) {
         settings.updateSubtitles(enabled)
         applyCaptionPreference()
+        prepareAvcCaptionsForSelectedCommentary()
         if (castingActive) sendCaptionPreferenceToReceiver()
         showChrome()
     }
@@ -594,6 +595,7 @@ class AppState(
         settings.updateCaptionLanguage(language)
         if (!settings.subtitles) settings.updateSubtitles(true)
         applyCaptionPreference()
+        prepareAvcCaptionsForSelectedCommentary()
         if (castingActive) sendCaptionPreferenceToReceiver()
         showChrome()
     }
@@ -648,6 +650,13 @@ class AppState(
     private fun attachedAvcCommentary() = avcHandoff.commentary(avcPlaybackEpoch, playbackSpeed)
         ?.takeIf { attachment -> detachedAvcProgramme?.attachment === attachment ||
             tiles.any { it.feed === attachment.feed } }
+
+    private fun prepareAvcCaptionsForSelectedCommentary() {
+        if (!settings.subtitles || !directAvcRoute() || archiveAudioSelectionJob?.isActive == true) return
+        val attached = attachedAvcCommentary() ?: return
+        val tile = tiles.singleOrNull { it.audible && it.feed !== attached.feed && attached.ownsSelection(it) } ?: return
+        if (!attached.feed.captionOutputReady) prepareAvcCommentary(tile, captionsRequired = true)
+    }
 
     private fun avcProgramme(): Tile {
         val commentary = attachedAvcCommentary()
@@ -6124,15 +6133,18 @@ class AppState(
             target.programmeStartUs, target.durationUs, requests)
     }
 
-    private fun avcPickerCompressedGroup(sheet: FeedPicker, candidates: List<Pair<Int, AvcPickerStored>>,
-                                        network: DefaultNetworkEpochReducer.Snapshot,
-                                        handlerNs: Long): app.grandvisor.tiled.AvcHlsSegments.PickerGroup? {
+    private class AvcPickerPrepared(val incoming: app.grandvisor.tiled.AvcHlsSegments.PickerGroup?,
+                                    val parent: app.grandvisor.tiled.AvcHlsSegments.Fetched?,
+                                    val incumbentBytes: List<Pair<Int, Int>>,
+                                    val incomingBytes: List<Pair<Int, Int>>)
+
+    private fun avcPickerPrepared(sheet: FeedPicker, candidates: List<Pair<Int, AvcPickerStored>>,
+                                  network: DefaultNetworkEpochReducer.Snapshot, handlerNs: Long): AvcPickerPrepared? {
         if (sheet.selected.isEmpty() || candidates.size != sheet.selected.size || !network.known ||
             candidates.any { it.second.proof == null } || !matchesOrdinaryAvcArchive()) return null
         val owner = benchmarkPlaybackOwner ?: return null
         val player = owner.playerOrNull ?: return null
         if (owner.recoveringProgramme || !player.isPlaying || player.isCurrentMediaItemLive) return null
-        val (_, target) = avcPickerMediaWindow(owner, player, handlerNs) ?: return null
         val cadence = avcHandoff.verifiedCadenceUs(avcPlaybackEpoch, playbackSpeed).takeIf { it > 0L }
             ?: app.grandvisor.tiled.AvcManifestBootstrap.advertisedCadenceUs(player.videoFormat?.frameRate)
         val offer = sessions[sheet.contentId] ?: return null
@@ -6143,8 +6155,27 @@ class AppState(
             id to stream.url
         }
         if (requests.size != sheet.selected.size) return null
-        return app.grandvisor.tiled.AvcHlsSegments.attestPickerGroup(candidates.map { requireNotNull(it.second.proof) },
-            requests, network, handlerNs, target.programmeStartUs, target.durationUs, pickedCount(sheet), cadence)
+        val proofs = candidates.map { requireNotNull(it.second.proof) }
+        val targetCount = pickedCount(sheet)
+        fun attest(startUs: Long, durationUs: Long) = app.grandvisor.tiled.AvcHlsSegments.attestPickerGroup(
+            proofs, requests, network, handlerNs, startUs, durationUs, targetCount, cadence)
+        val incoming = avcPickerMediaWindow(owner, player, handlerNs)?.second?.let {
+            attest(it.programmeStartUs, it.durationUs)
+        }
+        fun fetched() = avcHandoff.fetchedPickerParent(avcPlaybackEpoch, player.playbackParameters.speed,
+            avcCodecs.activeGeneration(), player.currentPosition, handlerNs, network)
+        val parent = fetched()?.takeIf { detachedAvcProgramme == null && it.matches(proofs) }
+        if (parent == null) return AvcPickerPrepared(incoming, null, emptyList(), emptyList())
+        val retained = tiles.filter { it.contentId == sheet.contentId && it.channel !in sheet.removing }
+            .mapNotNull { it.channel.channelId }
+        val incumbentBytes = parent.cameras.zip(parent.bodyBytes).filter { (lane, _) -> lane in retained }
+        val matchesTarget = retained.isNotEmpty() && retained.first() == parent.cameras.first() &&
+            incumbentBytes.map { it.first } == retained && retained.size + candidates.size == targetCount
+        if (!matchesTarget || attest(parent.programmeStartUs, parent.durationUs) == null ||
+            DefaultNetworkEpoch.snapshot() != network || fetched() !== parent) {
+            return AvcPickerPrepared(incoming, null, emptyList(), emptyList())
+        }
+        return AvcPickerPrepared(incoming, parent, incumbentBytes, proofs.map { it.camera to it.resident.bytes })
     }
 
     private fun avcPickerMediaWindow(owner: FeedPlayer, player: Player, handlerNs: Long):
@@ -6239,8 +6270,8 @@ class AppState(
                     settings.videoQualityForFeed(evidence.profileLabel) == evidence.quality
             }
         }
-        val avcCompressedGroup = if (DiagnosticLogs.recording && !fromStart && avcStoredBeforeApply.isNotEmpty())
-            avcPickerCompressedGroup(sheet, avcStoredBeforeApply, avcNetwork, handler) else null
+        val avcPrepared = if (DiagnosticLogs.recording && !fromStart && avcStoredBeforeApply.isNotEmpty())
+            avcPickerPrepared(sheet, avcStoredBeforeApply, avcNetwork, handler) else null
         val readyBeforeApply = inputReceipt != null && !fromStart && pickerAllReady(sheet, handler)
         val parentsBeforeApply = pickerMetadataWarm?.let { it.receipt.residentMetadata(it.network) }
         val preparedBeforeApply = pickerMetadataWarm?.let { warm ->
@@ -6256,8 +6287,13 @@ class AppState(
             "PICKER_APPLY warmEpoch=$warmEpoch", inputReceipt)
         actionTrace?.switchTiming?.pickerPrepared(promoted && preparedBeforeApply > 0, if (promoted) preparedBeforeApply else 0, promoted,
             parentsBeforeApply?.takeIf { promoted }, promoted && readyBeforeApply)
-        if (actionTrace != null && avcStoredBeforeApply.isNotEmpty())
-            actionTrace.switchTiming.avcPickerStored(avcStoredBeforeApply, handler, avcCompressedGroup)
+        if (actionTrace != null && avcStoredBeforeApply.isNotEmpty()) {
+            actionTrace.switchTiming.avcPickerStored(avcStoredBeforeApply, handler, avcPrepared?.incoming)
+            avcPrepared?.parent?.let {
+                actionTrace.switchTiming.avcPickerBodies(it.startUs, it.durationUs,
+                    avcPrepared.incumbentBytes, avcPrepared.incomingBytes)
+            }
+        }
         // One offer owner and one final composition. launchOffer deliberately
         // cancels its previous job, so launching switchFeed for each selected
         // replacement silently discarded all but the last operation.
@@ -14108,6 +14144,7 @@ class AppState(
         val prior = tiles.firstOrNull { it.audible }
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val operation = coroutineContext[Job]
+            var committed = false
             fun current() = archiveAudioSelectionJob === operation && authorized() && directAvcRoute() &&
                 attachedAvcCommentary() === attachment && tile in tiles && tile.feed === target && requestCurrent()
             try {
@@ -14130,6 +14167,7 @@ class AppState(
                     attachment.commit(tile)
                     tiles.forEach { it.audible = it === tile }
                     applyVideoBudget()
+                    committed = true
                 } else {
                     if (prior?.takeIf { it in tiles }?.let(attachment::select) != true) attachment.selectOriginal()
                     if (onComplete == null) message = "Selected commentary was unavailable."
@@ -14148,6 +14186,7 @@ class AppState(
                     pendingAvcCommentary = null
                 }
                 onSettled()
+                if (committed && onComplete == null) prepareAvcCaptionsForSelectedCommentary()
             }
         }
         pendingAvcCommentary = tile to target
@@ -14156,7 +14195,7 @@ class AppState(
         return true
     }
 
-    private fun prepareAvcCommentary(tile: Tile) {
+    private fun prepareAvcCommentary(tile: Tile, captionsRequired: Boolean = false) {
         val programme = avcProgramme()
         val host = programme.feed
         val source = tile.feed
@@ -14164,6 +14203,7 @@ class AppState(
         val epoch = avcPlaybackEpoch
         val selected = tiles.map { it.id to it.feed }
         val authorized = avcAuthorization(tile.contentId)
+        val captionAttachment = if (captionsRequired) attachedAvcCommentary() else null
         val origin = host.windowStartMs()
         val duration = host.player.duration
         if (origin == null || duration <= 0L || stream.licenseUrl != null ||
@@ -14181,6 +14221,8 @@ class AppState(
             fun current() = archiveAudioSelectionJob === operation && authorized() && epoch == avcPlaybackEpoch &&
                 directAvcRoute() && avcProgramme() === programme && programme.feed === host && tile.feed === source &&
                 source.sourceStream == stream && tiles.map { it.id to it.feed } == selected &&
+                (!captionsRequired || settings.subtitles && tile.audible && captionAttachment != null &&
+                    attachedAvcCommentary() === captionAttachment && captionAttachment.ownsSelection(tile)) &&
                 (!source.isDescriptorOnly || ownsDeferredSource(tile))
             try {
                 ensureActive()
@@ -14192,17 +14234,22 @@ class AppState(
                 candidate.stopProtectedComposedPlayback(host.player.currentPosition, playWhenReady = false, enableVideo = false)
                 candidate.setProtectedCompositionVideoRole(false, 1, 1)
 
+                fun hasRequestedTracks(): Boolean = candidate.player.currentTracks.groups.let { groups ->
+                    fun supported(type: Int) = groups.any { group ->
+                        group.type == type && (0 until group.length).any(group::isTrackSupported)
+                    }
+                    supported(C.TRACK_TYPE_AUDIO) && (!captionsRequired || supported(C.TRACK_TYPE_TEXT))
+                }
                 val supported = kotlinx.coroutines.withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
-                    while (current() && candidate.player.playerError == null &&
-                        candidate.player.currentTracks.groups.none { group ->
-                            group.type == C.TRACK_TYPE_AUDIO && (0 until group.length).any(group::isTrackSupported)
-                        }) kotlinx.coroutines.delay(40)
-                    current() && candidate.player.playerError == null
+                    while (current() && candidate.player.playerError == null && !hasRequestedTracks())
+                        kotlinx.coroutines.delay(40)
+                    current() && candidate.player.playerError == null && hasRequestedTracks()
                 } == true
                 if (!current()) return@launch
                 if (!supported || candidate.player.isCurrentMediaItemLive ||
                     candidate.windowStartMs() != origin || candidate.player.duration != duration) {
-                    message = "Selected commentary was unavailable. The current audio is still playing."
+                    message = if (captionsRequired) "Captions are unavailable for the selected commentary."
+                        else "Selected commentary was unavailable. The current audio is still playing."
                     return@launch
                 }
 

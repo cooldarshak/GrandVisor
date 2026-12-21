@@ -170,6 +170,27 @@ internal class FiniteArchiveMetadataReuse(
     }
     data class FragmentHit(val bytes:ByteArray,val pickerId:Long?,val cacheEpoch:Long,
                            val usage:FragmentUsage)
+    /** Epoch of privately held HTTP bodies. This does not assert a cache hit
+     * or retain any cache owner. Apply can recheck it without a cache lock. */
+    internal class AvcBodyEpoch(
+        owner: FiniteArchiveMetadataReuse, private val epoch: Long, private val ticket: Long,
+        private val network: Any, private val expiresAtMs: Long
+    ) {
+        private val cache = java.lang.ref.WeakReference(owner)
+        private val version = owner.avcRetirements
+
+        fun current(requestedNetwork: Any = network): Boolean {
+            val owner = cache.get() ?: return false
+            return network == requestedNetwork && owner.nowMs() < expiresAtMs && owner.mediaAllowed &&
+                owner.generation == epoch && owner.mediaEpoch == ticket && owner.avcRetirements == version
+        }
+
+        fun matches(owner: FiniteArchiveMetadataReuse, generation: Long, media: Long,
+                    requestNetwork: Any, retirements: Long): Boolean =
+            cache.get() === owner && generation == epoch && media == ticket &&
+                requestNetwork == network && retirements == version
+    }
+
     /** Historical evidence only. Neither a read permit nor a reference
      * that can keep an evicted response, playlist or cache alive. */
     internal class AvcResidency internal constructor(
@@ -182,6 +203,14 @@ internal class FiniteArchiveMetadataReuse(
         private val variant = java.lang.ref.WeakReference(media)
 
         fun sameVariant(other: AvcResidency) = variant.get()?.baseUri == other.variant.get()?.baseUri
+
+        internal fun independentOf(bodies: AvcBodyEpoch, variants: List<java.lang.ref.WeakReference<String>>): Boolean {
+            val owner = cache.get() ?: return false
+            val uri = variant.get()?.baseUri ?: return false
+            return parent.get() != null && owner.nowMs() < expiresAtMs &&
+                bodies.matches(owner, epoch, ticket, network, version) &&
+                variants.all { it.get()?.let { incumbent -> incumbent != uri } == true }
+        }
 
         fun sameSnapshot(other: AvcResidency): Boolean =
             cache.get()?.let { it === other.cache.get() } == true && epoch == other.epoch &&
@@ -922,6 +951,9 @@ internal class FiniteArchiveMetadataReuse(
             }
         }
         fun fragmentTicket():Long?=owner.fragmentTicket(epoch)
+        internal fun avcBodyEpoch(network: Any, ticket: Long, expiresAtMs: Long): AvcBodyEpoch? =
+            if (!snapshotsEnabled()) null else AvcBodyEpoch(owner, epoch, ticket, network, expiresAtMs)
+                .takeIf { it.current() }
         fun fragment(key:FragmentKey,budget:Long=2*BASE_FRAGMENT_BYTES,networkScope:Any?=null):ByteArray?=
             fragmentHit(key,budget,networkScope)?.bytes
         fun fragmentHit(key:FragmentKey,budget:Long,networkScope:Any?,optional:Boolean=false,

@@ -4,6 +4,7 @@ import android.media.MediaDataSource
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import androidx.annotation.VisibleForTesting
 import androidx.media3.common.util.UriUtil
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
@@ -63,11 +64,39 @@ internal class AvcHlsSegments(
         internal fun markPublished() { publishedNs = System.nanoTime() }
     }
 
+    /** Private incumbent HTTP bodies awaiting the one adoption-time resample.
+     * No sample inspection, decoder submission or presentation is implied. */
+    class Fetched internal constructor(parent: Unread, sizes: List<Int>, variants: List<String>,
+                                       private val epoch: FiniteArchiveMetadataReuse.AvcBodyEpoch) {
+        val startUs = parent.startUs
+        val programmeStartUs = parent.programmeStartUs
+        val durationUs = parent.durationUs
+        val cameras = parent.cameras
+        val bodyBytes: List<Int> = java.util.Collections.unmodifiableList(sizes.toList())
+        private val identities = variants.map { java.lang.ref.WeakReference(it) }
+        @Volatile var publishedNs = Long.MAX_VALUE
+            private set
+
+        internal fun markPublished() { publishedNs = System.nanoTime() }
+        internal fun current(network: Any) = epoch.current(network)
+        internal fun publishable() = cameras.size in 2..8 && bodyBytes.size == cameras.size &&
+            identities.size == cameras.size && bodyBytes.all { it > 0 } && epoch.current()
+
+        // Use alongside attestPickerGroup, which independently checks the
+        // incoming requests, authorization, residency and compressed costs.
+        fun matches(proofs: List<PickerProof>): Boolean =
+            proofs.size in 1..8 && proofs.all {
+                it.camera !in cameras && it.programmeStartUs == programmeStartUs &&
+                    it.durationUs == durationUs && it.resident.independentOf(epoch, identities)
+            } && epoch.current()
+    }
+
     /** One fence per playback attempt. The consumer reads only a volatile
      * snapshot. A late worker cannot republish a sampled or retired parent. */
     class PickerFence {
         internal class Turn(val startUs: Long)
         @Volatile private var window: Unread? = null
+        @Volatile private var awaiting: Fetched? = null
         private var retired = false
         private var pending: Turn? = null
         private var sampled = false
@@ -75,12 +104,22 @@ internal class AvcHlsSegments(
 
         fun snapshot(): Unread? = window?.takeIf { it.publishedNs != Long.MAX_VALUE }
 
+        fun fetched(network: Any, handlerNs: Long): Fetched? = awaiting?.takeIf {
+            val published = it.publishedNs
+            published != Long.MAX_VALUE && published <= handlerNs && it.current(network) && awaiting === it
+        }
+
+        @Synchronized internal fun release(value: Fetched) {
+            if (awaiting === value) awaiting = null
+        }
+
         @Synchronized internal fun begin(startUs: Long): Turn? {
             if (retired || pending != null || expected?.let { it != startUs } == true) {
                 retire()
                 return null
             }
             window = null
+            awaiting = null
             sampled = false
             return Turn(startUs).also { pending = it }
         }
@@ -103,7 +142,7 @@ internal class AvcHlsSegments(
             sampled = true
         }
 
-        @Synchronized internal fun advance(turn: Turn, endUs: Long, next: Unread?) {
+        @Synchronized internal fun advance(turn: Turn, endUs: Long, next: Unread?, fetched: Fetched? = null) {
             if (pending !== turn || !sampled) return
             if (endUs <= turn.startUs || next != null && next.startUs != endUs) {
                 retire()
@@ -112,6 +151,11 @@ internal class AvcHlsSegments(
             pending = null
             expected = endUs
             publish(next)
+            if (fetched != null && fetched.startUs == turn.startUs && fetched.durationUs == endUs - turn.startUs &&
+                fetched.publishable()) {
+                awaiting = fetched
+                fetched.markPublished()
+            }
         }
 
         // A new adoption proposal can change the lanes of the advertised
@@ -124,6 +168,7 @@ internal class AvcHlsSegments(
             retired = true
             pending = null
             window = null
+            awaiting = null
         }
     }
 
@@ -146,7 +191,7 @@ internal class AvcHlsSegments(
     private val media = mutableListOf<Video>()
     private val sources = mutableListOf<MediaExtractor>()
     private class Prepared(val choices: List<Choice>, val bodies: List<Video>,
-                           val expansion: Expansion?, val canResample: Boolean)
+                           val expansion: Expansion?, val canResample: Boolean, val fetched: Fetched?)
     private val executor = if (ahead) Executors.newSingleThreadExecutor() else null
     // A provider can outlive its cancelled Future. Keep those readers on
     // one bounded lane across all children, separate from the incumbent.
@@ -200,6 +245,7 @@ internal class AvcHlsSegments(
 
     private val next = executor?.let { pool ->
         AvcNextSegment<Long, Prepared>(pool) {
+            it.fetched?.let { receipt -> pickerFence?.release(receipt) }
             it.bodies.forEach(::wipe)
             it.expansion?.discard()
         }
@@ -282,6 +328,14 @@ internal class AvcHlsSegments(
         postponed?.invoke()
         postponed = null
     }
+
+    // Only the local fixture holds the consumer at a boundary. In playback,
+    // acceptExpansion must always take a ready offer or continue immediately.
+    @VisibleForTesting(otherwise = VisibleForTesting.NONE)
+    internal fun awaitOptionalReadsForTest() {
+        requireNotNull(optional).submit(Runnable {}).get(5, TimeUnit.SECONDS)
+    }
+
     private var held = 0L
     private var used = false
     private var initialWindowOpened = false
@@ -522,9 +576,38 @@ internal class AvcHlsSegments(
         return Unread(start, origin + start, window.endUs - start, cameras)
     }
 
-    private fun prepareNext(start: Long, stopUs: Long, firstCamera: Int, select: (Long) -> List<Choice>,
+    private fun fetchedParent(parent: Unread, selected: List<Choice>, lanes: List<AvcArchiveWindow.Lane>,
+                              known: Map<Int, Init>, bodies: List<Video>): Fetched? {
+        val cache = finiteReuse ?: return null
+        val network = networkScope() ?: return null
+        val ticket = bodies.firstOrNull()?.request?.ticket ?: return null
+        var expiry = Long.MAX_VALUE
+        for ((index, choice) in selected.withIndex()) {
+            val video = bodies[index]
+            val request = video.request ?: return null
+            val key = request.key ?: return null
+            val init = known[choice.camera] ?: return null
+            // A copied cache hit has no original HTTP deadline here. Do not
+            // infer freshness, extend a deadline or request any missing data.
+            if (video.usage != null || request.network != network || request.ticket != ticket ||
+                video.body.metadataFreshness != ArchiveResponseFreshness.Outcome.FRESH ||
+                video.body.uri.toString() != key.uri || video.bytes.isEmpty() ||
+                key.length > 0 && key.length != video.bytes.size.toLong() ||
+                key.startUs != parent.startUs || key.durationUs != parent.durationUs ||
+                init.identity == null || init.key.network != network ||
+                !init.key.matches(mapKey(choice.camera, lanes[index]))) return null
+            expiry = minOf(expiry, video.body.metadataExpiresAtMs)
+        }
+        val variants = selected.map { it.playlist.baseUri }
+        if (variants.distinct().size != selected.size || closed || !active() || networkScope() != network) return null
+        val epoch = cache.avcBodyEpoch(network, ticket, expiry) ?: return null
+        return Fetched(parent, bodies.map { it.bytes.size }, variants, epoch)
+    }
+
+    private fun prepareNext(start: Long, stopUs: Long, incumbent: List<Int>, select: (Long) -> List<Choice>,
                             transition: ((Long, Long, List<Choice>, AvcReject?, Boolean) -> Transition?)?) {
         val pending = next ?: return
+        val firstCamera = incumbent.first()
         val windowBudget = byteBudget
         val allowance = windowBudget - maps.values.sumOf { it.bytes.bytes.size.toLong() }
         // A replacement can occupy the third admitted transfer window
@@ -539,9 +622,8 @@ internal class AvcHlsSegments(
             val forecast = AvcArchiveWindow.locate(selected.map { it.playlist }, start)
             require(forecast.status == AvcArchiveWindow.Status.ALIGNED && forecast.startUs == start)
             val observable = turn != null && allowOptional && !preparing.get() && selected.first().camera == firstCamera
-            if (observable && fence != null && turn != null) {
-                unread(selected, forecast, start, stopUs)?.let { fence.fetching(turn, it) }
-            }
+            val parent = if (observable && fence != null && turn != null)
+                unread(selected, forecast, start, stopUs)?.also { fence.fetching(turn, it) } else null
             val bodies = try {
                 fetch(selected, forecast.lanes, allowance, start, known = known)
             } finally {
@@ -576,6 +658,12 @@ internal class AvcHlsSegments(
                             windowBudget - retainedBytes, changes, sampled?.parent)
                     }
                 }
+                val canResample = blocked == null && sampled == null && expansion == null &&
+                    selected.none { it.change != null }
+                val fetched = if (canResample && qualityOverlap && timing != null && parent != null &&
+                    parent.cameras == incumbent && !preparing.get())
+                    fetchedParent(parent, selected, forecast.lanes, known, bodies) else null
+                val prepared = Prepared(selected, bodies, expansion, canResample, fetched)
                 if (fence != null && turn != null) {
                     // A pending optional swap has no committed next lane set.
                     // Resume observation when the consumer schedules it.
@@ -583,10 +671,9 @@ internal class AvcHlsSegments(
                     val successor = if (observable && expansion == null && end < stopUs && !preparing.get())
                         unread(selected, AvcArchiveWindow.locate(selected.map { it.playlist }, end), end, stopUs)
                     else null
-                    fence.advance(turn, end, successor)
+                    fence.advance(turn, end, successor, fetched)
                 }
-                Prepared(selected, bodies, expansion, canResample = blocked == null &&
-                    sampled == null && expansion == null && selected.none { it.change != null })
+                prepared
             } catch (failure: Throwable) {
                 bodies.forEach(::wipe)
                 throw failure
@@ -737,8 +824,18 @@ internal class AvcHlsSegments(
             "AVC_QUALITY positionUs=$start result=$result heights=${choices.joinToString(",") { it.size?.second.toString() }}")
     }
 
-    internal data class LaterCut(val startUs: Long, val cutUs: Long, val endUs: Long,
-                                 val cadenceUs: Long, val prefixFrames: Int)
+    // endUs remains the parent fence for successor download runway. The
+    // disposable decoder probe consumes only the first group after the cut.
+    internal data class LaterCut(val startUs: Long, val endUs: Long, val cadenceUs: Long,
+                                 val groupFrames: List<Int>) {
+        val prefixFrames = groupFrames.first()
+        val cutUs = startUs + cadenceUs * prefixFrames
+        val groupEndUs = cutUs + cadenceUs * groupFrames[1]
+
+        // A null observation is actual extractor EOS, never a missing flag.
+        fun matchesExit(nextSyncUs: Long?): Boolean =
+            if (groupEndUs == endUs) nextSyncUs == null else nextSyncUs == groupEndUs
+    }
 
     private class Later(val cut: LaterCut, val runway: (Long, Long) -> Boolean,
                         val proof: (List<AvcArchiveSamples.Lane>, Long, Long, Long) -> Boolean) {
@@ -802,8 +899,16 @@ internal class AvcHlsSegments(
                 if (lane.camera in extra.maps) skipPrefix(lane, cut)
                 require(atCut(lane, cut) && probe.source.sampleSize == lane.source.sampleSize)
             }
-            require(later.permitted() && later.proof(clones, cut.cutUs, cut.endUs, cut.cadenceUs))
-            require(clones.all { it.source.sampleTrackIndex == -1 })
+            require(later.permitted() && later.proof(clones, cut.cutUs, cut.groupEndUs, cut.cadenceUs))
+            for (probe in clones) {
+                val source = probe.source
+                val track = source.sampleTrackIndex
+                val nextSyncUs = if (track == -1) null else {
+                    require(track == probe.track && source.sampleFlags == MediaExtractor.SAMPLE_FLAG_SYNC)
+                    Math.addExact(source.sampleTime, probe.offsetUs)
+                }
+                require(cut.matchesExit(nextSyncUs))
+            }
         } finally {
             val cleanup = ArchiveRetirementSteps()
             for (probe in probes) cleanup.run { probe.release() }
@@ -1204,7 +1309,10 @@ internal class AvcHlsSegments(
             try {
                 val prepared = next?.take(cursor, active)
                 expansion = prepared?.expansion
-                if (prepared != null) adopt(prepared.bodies)
+                if (prepared != null) {
+                    prepared.fetched?.let { pickerFence?.release(it) }
+                    adopt(prepared.bodies)
+                }
                 var selected = prepared?.choices ?: select(cursor)
                 val cameras = selected.map { it.camera }
                 require(cameras.size in 2..8 && cameras.distinct().size == cameras.size)
@@ -1300,10 +1408,10 @@ internal class AvcHlsSegments(
                 }
                 initialWindowOpened = true
                 if (later == null && window.endUs < stopUs) {
-                    val firstCamera = selected.first().camera
+                    val incumbent = requireNotNull(ids)
                     if (timing != null && cursor == positionUs)
-                        postponed = { prepareNext(window.endUs, stopUs, firstCamera, select, transition) }
-                    else prepareNext(window.endUs, stopUs, firstCamera, select, transition)
+                        postponed = { prepareNext(window.endUs, stopUs, incumbent, select, transition) }
+                    else prepareNext(window.endUs, stopUs, incumbent, select, transition)
                 }
                 do {
                     check(active() && !closed)
@@ -1326,7 +1434,7 @@ internal class AvcHlsSegments(
                         // On every unclaimed miss, schedule the unchanged
                         // incumbent. Never prepare a stale successor union.
                         if (window.endUs < stopUs)
-                            prepareNext(window.endUs, stopUs, selected.first().camera, select, transition)
+                            prepareNext(window.endUs, stopUs, requireNotNull(ids), select, transition)
                     }
                 } while (inputs.all { it.source.sampleTrackIndex >= 0 })
                 check(inputs.all { it.source.sampleTrackIndex == -1 })
@@ -1372,25 +1480,31 @@ internal class AvcHlsSegments(
     }
 
     companion object {
-        // The first GOP has already been consumed. Every lane must cover
-        // exactly the same two contiguous groups and end at the parent fence.
+        // Keep the previous longest parent (two 100-frame groups at
+        // 25 fps). Extra internal sync points never earn another attempt.
+        private const val MAX_LATER_PARENT_US = 2L * 100 * 40_000L
+
         internal fun laterCut(startUs: Long, endUs: Long, plans: List<AvcFragmentTiming.Plan>): LaterCut? {
-            if (startUs < 0 || endUs <= startUs || plans.size !in 2..8) return null
+            if (startUs < 0 || endUs <= startUs || endUs - startUs > MAX_LATER_PARENT_US ||
+                plans.size !in 2..8) return null
             val reference = plans.first()
             val period = reference.cadenceUs
-            if (period != 20_000L && period != 40_000L || reference.groups.size != 2) return null
-            val prefix = reference.groups[0].frames
-            val tail = reference.groups[1].frames
-            if (prefix !in 2..100 || tail !in 2..100 || endUs - startUs != period * (prefix + tail)) return null
+            if (period != 20_000L && period != 40_000L || reference.groups.size !in 2..MAX_PICKER_GROUPS)
+                return null
+            val frames = reference.groups.map { it.frames }
+            val largest = frames.max()
             for (plan in plans) {
-                if (plan.cadenceUs != period || plan.groups.size != 2 || plan.largestGroup != maxOf(prefix, tail))
+                if (plan.cadenceUs != period || plan.groups.size != frames.size || plan.largestGroup != largest)
                     return null
-                val (first, second) = plan.groups
-                if (first.startUs != 0L || second.startUs != period * prefix ||
-                    first.frames != prefix || second.frames != tail ||
-                    first.sampleWireBytes <= 0 || second.sampleWireBytes <= 0) return null
+                var offset = 0L
+                for ((index, group) in plan.groups.withIndex()) {
+                    if (group.startUs != offset || group.frames !in 2..100 ||
+                        group.frames != frames[index] || group.sampleWireBytes <= 0) return null
+                    offset += period * group.frames
+                }
+                if (offset != endUs - startUs) return null
             }
-            return LaterCut(startUs, startUs + period * prefix, endUs, period, prefix)
+            return LaterCut(startUs, endUs, period, frames)
         }
 
         // Bound the amount of scalar-only work on the Apply thread.

@@ -95,6 +95,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     }
     private var avcPickerSnapshots: JSONArray? = null
     private var avcPickerGop: JSONObject? = null
+    private var avcPickerBodies: JSONObject? = null
     @Synchronized fun avcPickerStored(candidates: List<Pair<Int, AvcPickerStored>>, handlerNs: Long,
                                       group: app.grandvisor.tiled.AvcHlsSegments.PickerGroup?) {
         val snapshots = candidates.map { (id, candidate) ->
@@ -109,6 +110,16 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
                 .put("maxFrames", it.maxFrames).put("peakBytes", it.peakBytes)
                 .put("incomingCount", candidates.size).put("scope", "INCOMING_COMPRESSED_GOPS")
         }
+    }
+
+    @Synchronized fun avcPickerBodies(parentStartUs: Long, durationUs: Long, incumbentBytes: List<Pair<Int, Int>>,
+                                      incomingBytes: List<Pair<Int, Int>>) {
+        fun lanes(values: List<Pair<Int, Int>>) = JSONArray(values.map { (id, size) ->
+            JSONObject().put("channelId", id).put("bytes", size)
+        })
+        avcPickerBodies = JSONObject().put("scope", "TARGET_COMPRESSED_BODIES")
+            .put("parentStartUs", parentStartUs).put("durationUs", durationUs)
+            .put("incumbent", lanes(incumbentBytes)).put("incoming", lanes(incomingBytes))
     }
     private var atIntent: JSONObject? = null
     private var retention: JSONObject? = null
@@ -266,6 +277,7 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
         .put("avcPickerStoredBeforeApply",avcPickerSnapshot)
         .put("avcPickerCandidatesBeforeApply",avcPickerSnapshots)
         .put("avcPickerGopBeforeApply",avcPickerGop)
+        .put("avcPickerBodiesBeforeApply",avcPickerBodies)
         .put("avcParents", JSONArray(avcParents))
         .put("reads",JSONArray(reads)).put("groups",JSONArray(groups)).put("arms",JSONArray(arms))
         .put("dropped",dropped)

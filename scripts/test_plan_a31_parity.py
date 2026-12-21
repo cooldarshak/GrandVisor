@@ -1,9 +1,9 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import subprocess
-from plan_a31_parity import inventory, review, digest, run_fixture
+from plan_a31_parity import a4_cases, inventory, review, digest, run_fixture
 
 
 class Parity(unittest.TestCase):
@@ -65,6 +65,49 @@ class Parity(unittest.TestCase):
         self.assertIn(first["case"],again["remaining"])
         self.assertEqual(["OBSERVED","FAILED"],again["history"][first["case"]])
         self.assertEqual("PENDING",again["physicalAcceptance"])
+
+    def test_a4_installed_fixtures_select_named_local_gates_and_retain_skips(self):
+        expected = a4_cases()
+        self.assertEqual({"AvcTemporalDecoderAndroidTest", "CampaignButtonsAndroidTest",
+                          "Media3TimelinePreflightAndroidTest"},
+                         {case.split("#")[0].split(".")[-1] for case in expected})
+        self.assertGreaterEqual(len(expected), 14)
+        skipped = "app.grandvisor.tiled.AvcTemporalDecoderAndroidTest#eightMixedCamerasChangeResolutionOnOneDecoder"
+        self.assertIn(skipped, expected)
+        device = Mock(command=["adb", "shell"], device_tag="device")
+        device.boot_epoch.return_value = "boot"
+        device.apk_digest.side_effect = lambda package: "c"*64 if package.endswith(".test") else self.apk
+        candidate = dict(sourceSha=self.source, apkSha256=self.apk, testApkSha256="c"*64)
+        commands = []
+
+        def run(cmd, stdout, **options):
+            case = cmd[-2]
+            commands.append(case)
+            cls, method = case.split("#")
+            code = -3 if case == skipped else 0
+            stdout.write((f"INSTRUMENTATION_STATUS: class={cls}\nINSTRUMENTATION_STATUS: test={method}\n"
+                          f"INSTRUMENTATION_STATUS_CODE: {code}\nOK (1 test)\n").encode())
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with patch("plan_a31_parity.cases", side_effect=AssertionError("unexpected legacy sweep")):
+            result = run_fixture(device, candidate, self.source, self.root/"a4", run, a4=True)
+        self.assertEqual(expected, commands)
+        self.assertEqual("LOCAL_ANDROID_A4_FIXTURE_ONLY", result["scope"])
+        self.assertEqual("INCOMPLETE", result["outcome"])
+        self.assertEqual("PENDING", result["physicalAcceptance"])
+        self.assertEqual("PENDING", result["providerAcceptance"])
+        self.assertEqual("NONE", result["promotion"])
+        self.assertEqual([(skipped, "MISSING_FAILED_OR_SKIPPED_CASE")],
+                         [(r["case"], r["reason"]) for r in result["cases"] if r["outcome"] == "FAILED"])
+
+    def test_a4_missing_gate_stops_before_device_access(self):
+        device = Mock()
+        candidate = dict(sourceSha=self.source, apkSha256=self.apk, testApkSha256="c"*64)
+        original = Path.read_text
+        with patch.object(Path, "read_text", lambda path: original(path).replace("@Test fun twoCameras()", "fun twoCameras()")):
+            with self.assertRaisesRegex(ValueError, "Missing A4 gates.*twoCameras"):
+                run_fixture(device, candidate, self.source, self.root/"missing", a4=True)
+        device.apk_digest.assert_not_called()
 
     def test_a4_receipts_cover_real_styles_and_reject_missing_identity(self):
         routes = inventory(a4=True)

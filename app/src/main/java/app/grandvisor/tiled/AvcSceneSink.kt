@@ -194,7 +194,7 @@ internal object AvcSceneSink {
                     // Already queued rows may still contain retired cameras.
                     // Map by authorized channel identity, never compacted row index.
                     projected.present(row, visible) { drawn ->
-                        cpu.measureCpu(AvcCpuCounters.RENDER) { renderer.draw(model, drawn) }
+                        cpu.measureCpu(AvcCpuCounters.RENDER) { renderer.draw(model, drawn, row.size) }
                         val returnedNs = swapCurrentAvcRow({ clock.valid && active() && surface.isValid }) {
                             cpu.measureCpu(AvcCpuCounters.SWAP) { EGL14.eglSwapBuffers(display, window) }
                         }
@@ -270,6 +270,7 @@ internal object AvcSceneSink {
             finally { record(0L) }
         }
         private val textures = IntArray(3 * cameras)
+        private var allocated = 0
         private val position = program.getAttributeArrayLocationAndEnable("position")
         private var model: VideoScene? = null
         private val windows = AvcWindowGeometry(cameras)
@@ -284,7 +285,6 @@ internal object AvcSceneSink {
             program.use()
             val coord = program.getAttributeArrayLocationAndEnable("uv")
             glVertexAttribPointer(coord, 2, GL_FLOAT, false, 0, uv)
-            glGenTextures(textures.size, textures, 0)
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
             for ((i, name) in listOf("planeY", "planeU", "planeV").withIndex()) {
                 glUniform1i(program.getUniformLocation(name), i)
@@ -293,8 +293,31 @@ internal object AvcSceneSink {
             GlUtil.checkGlError()
         }
 
-        fun draw(scene: VideoScene, row: List<AvcFrameQueue.Frame>) {
+        private fun textureSlots(encodedCameras: Int) {
+            val required = encodedCameras * 3
+            require(required in 1..textures.size)
+            if (required > allocated) {
+                glGenTextures(required - allocated, textures, allocated)
+            } else if (required < allocated) {
+                glDeleteTextures(allocated - required, textures, required)
+                for (plane in required until allocated) {
+                    payload -= planeBytes(sizes[plane])
+                    textures[plane] = 0
+                    sizes[plane] = 0L
+                }
+                record(payload)
+            }
+            allocated = required
+        }
+
+        private fun planeBytes(size: Long) = (size ushr 32) * size.toInt()
+
+        fun draw(scene: VideoScene, row: List<AvcFrameQueue.Frame>, encodedCameras: Int) {
             require(scene.sources == row.size && scene.windows.isNotEmpty())
+            require(row.size <= encodedCameras)
+            // Keep slots for an installed hidden camera until a new encoded
+            // row actually retires it. The next visible layout may reuse it.
+            textureSlots(encodedCameras)
             if (model !== scene) {
                 windows.update(scene)
                 glViewport(0, 0, scene.width.toInt(), scene.height.toInt())
@@ -322,7 +345,7 @@ internal object AvcSceneSink {
                         glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, w, h, 0,
                             GL_LUMINANCE, GL_UNSIGNED_BYTE, pixels)
                         val prior = sizes[plane]
-                        payload += w.toLong() * h - (prior ushr 32) * prior.toInt()
+                        payload += w.toLong() * h - planeBytes(prior)
                         sizes[plane] = size
                         record(payload)
                     } else {

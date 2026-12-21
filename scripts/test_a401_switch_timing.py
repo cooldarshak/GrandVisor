@@ -472,6 +472,58 @@ class A401SwitchTimingTest(unittest.TestCase):
             bad["avcPickerGopBeforeApply"] = proof
             self.assertEqual(dict(status="INVALID"), avc_picker_gop(dict(row, switchTiming=bad)))
 
+    def test_picker_bodies_require_complete_target_and_matching_incoming_storage(self):
+        from scripts.a401_switch_timing import avc_picker_bodies, avc_picker_gop, addition_readiness
+        row = self.report["switches"][0]
+        row.update(targetFeeds=3, requestedChannelIds=[10, 21, 22], priorChannelIds=[10])
+        candidate = dict(channelId=21, height=540, startUs=100, bytes=4096,
+                         previouslyResident=False, observedAgoMs=10)
+        timing = dict(dropped=0, avcPickerCandidatesBeforeApply=[
+            candidate, dict(candidate, channelId=22, bytes=None, previouslyResident=True)])
+        row["switchTiming"] = timing
+        self.assertIsNone(avc_picker_bodies(row))
+        readiness = addition_readiness([row])
+        incumbent = dict(channelId=10, bytes=1000)
+        first, second = dict(channelId=21, bytes=4096), dict(channelId=22, bytes=1024)
+        proof = dict(scope="TARGET_COMPRESSED_BODIES", parentStartUs=100, durationUs=2000000,
+                     incumbent=[incumbent], incoming=[second, first])
+        timing["avcPickerBodiesBeforeApply"] = proof
+        totals = dict(incumbentCount=1, incomingCount=2, incumbentBytes=1000, incomingBytes=5120)
+        self.assertEqual(dict(status="OBSERVED", scope=proof["scope"], parentStartUs=100,
+                              durationUs=2000000, **totals), avc_picker_bodies(row))
+        self.assertIsNone(avc_picker_gop(row))
+        self.assertEqual(readiness, addition_readiness([row]))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            analyze([self.report])
+        self.assertIn("AVC compressed bodies before Apply", out.getvalue())
+        self.assertIn("'incomingBytes': 5120", out.getvalue())
+        for invalid in (None, dict(proof, scope="INCOMING_COMPRESSED_GOPS"),
+                        dict(proof, parentStartUs=101), dict(proof, durationUs=True),
+                        dict(proof, durationUs=0), dict(proof, durationUs=2**63 - 100),
+                        dict(proof, incumbent=[]), dict(proof, incumbent=[first]),
+                        dict(proof, incumbent=[dict(incumbent, bytes=0)]),
+                        dict(proof, incoming=[first, first]), dict(proof, incoming=[first]),
+                        dict(proof, incoming=[first, dict(second, bytes=True)]),
+                        dict(proof, incoming=[dict(first, bytes=12), second]),
+                        dict(proof, incumbent=[second], incoming=[incumbent, first])):
+            bad = dict(timing, avcPickerBodiesBeforeApply=invalid)
+            self.assertEqual(dict(status="INVALID"), avc_picker_bodies(dict(row, switchTiming=bad)))
+        for bad in ({}, dict(targetFeeds=4), dict(requestedChannelIds=[11, 21, 22]),
+                    dict(requestedSources=["channel-21", "channel-22", "channel-23"])):
+            self.assertEqual(dict(status="INVALID"), avc_picker_bodies(dict(bad, switchTiming=timing)))
+        edit = dict(input=dict(source="TILE_HANDLER"), tapMonotonicNs=42, switchTiming=timing,
+                    requestedSources=["channel-10", "channel-21", "channel-22"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"picker.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                for name in ("first.log.txt", "second.log.txt"):
+                    archive.writestr(name, "SELECTION_RESULT " + json.dumps(edit))
+            counts, times = runtime_evidence(path)
+        for field, value in dict(OBSERVED=1, **totals).items():
+            self.assertEqual(value, counts["manual_TILE_HANDLER_avcPickerBodiesBeforeApply_" + field])
+        self.assertNotIn("manual_TILE_HANDLER", times)
+
     def test_picker_gop_limits_follow_full_layout_and_include_wire_header(self):
         from scripts.a401_switch_timing import avc_picker_gop
         candidates = [dict(channelId=i, height=540, startUs=0, bytes=4096,

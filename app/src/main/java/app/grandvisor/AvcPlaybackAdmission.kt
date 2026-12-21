@@ -14,14 +14,14 @@ internal object AvcPlaybackAdmission {
     data class ClockSample(val positionUs: Long, val bufferedMs: Long, val observedNs: Long)
 
     fun canWaitForLaterCut(sample: ClockSample, nowNs: Long, lastPresentedUs: Long, cutUs: Long, parentEndUs: Long,
-                           observedReadNs: Long, programmeReads: Int): Boolean {
+                           observedReadNs: Long, speed: Float, programmeReads: Int): Boolean {
         val ageNs = nowNs - sample.observedNs
         if (ageNs !in 0L..(2 * CLOCK_SAMPLE_MS * 1_000_000L) || observedReadNs <= 0 ||
             sample.positionUs < 0L || lastPresentedUs < 0L || cutUs >= parentEndUs ||
-            !PickerWarmSelectionPolicy.directVideoAllowed(sample.bufferedMs, 1f, programmeReads)) return false
-        val positionUs = maxOf(lastPresentedUs, sample.positionUs + ageNs / 1_000L)
-        val requiredUs = observedReadNs / 1_000L + if (observedReadNs % 1_000L == 0L) 0L else 1L
-        val margin = ArchiveCameraChange.UNREAD_MARGIN_US
+            !PickerWarmSelectionPolicy.directVideoAllowed(sample.bufferedMs, speed, programmeReads)) return false
+        val positionUs = maxOf(lastPresentedUs, sample.positionUs + (ageNs / 1_000.0 * speed).toLong())
+        val requiredUs = kotlin.math.ceil(observedReadNs / 1_000.0 * speed).toLong()
+        val margin = (ArchiveCameraChange.UNREAD_MARGIN_US.toDouble() * speed).toLong()
         return cutUs - positionUs > margin && parentEndUs - cutUs - requiredUs > margin
     }
 

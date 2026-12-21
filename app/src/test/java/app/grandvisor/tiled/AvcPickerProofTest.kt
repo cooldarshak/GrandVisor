@@ -63,6 +63,76 @@ class AvcPickerProofTest {
                        requests: Map<Int, String> = mapOf(1 to url(1), 2 to url(2))) =
         AvcHlsSegments.attestPickerGroup(proofs, requests, owner, 51, start, 120_000, 4, 20_000)
 
+    @Test fun fetchedBodiesAreSeparateFromSuccessorAndBoundToTheUnclaimedTurn() {
+        val incoming = proof(1, requireNotNull(store(1)))
+        val fence = AvcHlsSegments.PickerFence()
+        val sizes = mutableListOf(100, 250)
+        val variants = listOf("https://fixture.invalid/3/video", "https://fixture.invalid/7/video")
+        val ticket = requireNotNull(scope.fragmentTicket())
+        val epoch = requireNotNull(scope.avcBodyEpoch(network, ticket, 150))
+        fun parent(start: Long) = AvcHlsSegments.Unread(start, utc + start, 120_000, listOf(3, 7))
+        val first = parent(0)
+        val successor = parent(120_000)
+        val turn = requireNotNull(fence.begin(0))
+        fence.fetching(turn, first)
+        val held = AvcHlsSegments.Fetched(first, sizes, variants, epoch)
+        fence.sampled(turn)
+        assertNull(fence.fetched(network, Long.MAX_VALUE))
+        fence.advance(turn, successor.startUs, successor, held)
+        sizes.clear()
+        assertEquals(listOf(100, 250), held.bodyBytes)
+        assertSame(successor, fence.snapshot())
+        assertNull(fence.fetched(network, held.publishedNs - 1))
+        assertNull(fence.fetched("mobile", held.publishedNs))
+        val task = FutureTask {
+            fence.fetched(network, held.publishedNs) === held && held.matches(listOf(incoming))
+        }
+        synchronized(cache) {
+            Thread(task).start()
+            assertTrue(task.get(2, TimeUnit.SECONDS))
+        }
+        assertFalse(held.matches(listOf(proof(3, incoming.resident))))
+        val duplicated = AvcHlsSegments.Fetched(first, held.bodyBytes,
+            listOf("https://fixture.invalid/1/video", variants.last()), epoch)
+        assertFalse(duplicated.matches(listOf(incoming)))
+        fence.release(held)
+        assertNull(fence.fetched(network, Long.MAX_VALUE))
+        assertSame(successor, fence.snapshot())
+
+        val next = requireNotNull(fence.begin(successor.startUs))
+        val replacement = AvcHlsSegments.Fetched(successor, held.bodyBytes, variants, epoch)
+        fence.sampled(next)
+        fence.advance(next, 240_000, null, replacement)
+        fence.release(held)
+        assertSame(replacement, fence.fetched(network, Long.MAX_VALUE))
+        assertFalse(replacement.matches(listOf(incoming)))
+        now = 150
+        assertNull(fence.fetched(network, Long.MAX_VALUE))
+    }
+
+    @Test fun fetchedReceiptRejectsRetirementAndCacheInvalidation() {
+        for (reason in listOf("EVICT", "PRESSURE", "OWNER", "RETIRE")) {
+            val cache = FiniteArchiveMetadataReuse(replaySnapshots = true) { now }
+            val scope = cache.scope("agent", "account", "plan")
+            assertTrue(scope.rememberInitUntil(init(1), initBytes, 400, networkScope = network))
+            val epoch = requireNotNull(scope.avcBodyEpoch(network, requireNotNull(scope.fragmentTicket()), 150))
+            val fence = AvcHlsSegments.PickerFence()
+            val parent = AvcHlsSegments.Unread(0, utc, 120_000, listOf(3, 7))
+            val held = AvcHlsSegments.Fetched(parent, listOf(100, 250), listOf("a", "b"), epoch)
+            val turn = requireNotNull(fence.begin(0))
+            fence.sampled(turn)
+            fence.advance(turn, 120_000, null, held)
+            assertSame(held, fence.fetched(network, Long.MAX_VALUE))
+            when (reason) {
+                "EVICT" -> assertTrue(scope.rememberInitUntil(init(1), initBytes, 400, networkScope = network))
+                "PRESSURE" -> cache.constrainMedia(true)
+                "OWNER" -> cache.scope("agent", "another", "plan")
+                "RETIRE" -> fence.retire()
+            }
+            assertNull(fence.fetched(network, Long.MAX_VALUE))
+        }
+    }
+
     @Test fun everyIncomingGroupMustAgreeAndFitIncludingWireHeader() {
         val first = proof(1, requireNotNull(store(1)))
         val second = requireNotNull(store(2))

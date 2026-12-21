@@ -374,7 +374,18 @@ class AvcTemporalDecoderAndroidTest {
         val readerSource = CmafHttpReader {
             ByteArrayDataSource { uri -> assets.open(requireNotNull(uri.lastPathSegment)).use { it.readBytes() } }
         }
-        val segments = AvcHlsSegments(readerSource, 8L * 1024 * 1024, ahead = true) { clock.valid }
+        val readBudget = 8L * 1024 * 1024
+        val measurements = mutableListOf<Int>()
+        lateinit var segments: AvcHlsSegments
+        segments = AvcHlsSegments(readerSource, readBudget, ahead = true, timing = { camera, cadence, frames ->
+            // Lookahead has already submitted the optional work when the consumer
+            // opens the incumbent pair. Exercise a ready offer, independent of
+            // emulator scheduling. This is not a real-time or network test.
+            if (camera == 0 && measurements.isNotEmpty()) segments.awaitOptionalReadsForTest()
+            assertEquals(40_000L, cadence)
+            assertEquals(25, frames)
+            measurements.add(camera)
+        }) { clock.valid }
         var primed: AvcSequenceDecoder.PrimedInput? = null
         try {
             val lanes = (0..1).map { camera ->
@@ -382,20 +393,21 @@ class AvcTemporalDecoderAndroidTest {
                     HlsPlaylistParser().parse(Uri.parse("https://fixture.invalid/$name"), it)
                 }
                 val master = parse("switch-$camera.m3u8") as HlsMultivariantPlaylist
-                val playlist = parse("switch-$camera-180.m3u8") as HlsMediaPlaylist
-                val format = master.variants.single { it.format.height == 180 }.format
+                val height = if (camera == 0) 360 else 180
+                val playlist = parse("switch-$camera-$height.m3u8") as HlsMediaPlaylist
+                val format = master.variants.single { it.format.height == height }.format
                 AvcRenditions(camera, master, playlist, AvcRenditions.Size(format.width,format.height,
-                    format.peakBitrate), VideoQuality.P270, 40000)
+                    format.peakBitrate), if (camera == 0) VideoQuality.P360 else VideoQuality.P270, 40000)
             }
             val limits = AvcRenditions.envelopes(lanes).first()
-            val groups = segments.groups(0, 3_000_000) { cursor ->
-                lanes.mapIndexed { i, lane ->
-                    val high = if (i == 0) cursor < 2_000_000 else cursor >= 1_000_000
-                    lane.resolve(if (high) VideoQuality.P360 else VideoQuality.P270,
-                        limits[i], readerSource) { clock.valid }
-                }
+            fun plan(cursor: Long) = lanes.mapIndexed { i, lane ->
+                val high = if (i == 0) cursor < 2_000_000 else cursor >= 1_000_000
+                lane.plan(if (high) VideoQuality.P360 else VideoQuality.P270,
+                    limits[i], readerSource, active = { clock.valid }) { clock.valid }
             }
+            val groups = segments.groups(0, 3_000_000, select = ::plan)
             val swaps = mutableListOf<Pair<Long, List<Int>>>()
+            val owners = AvcCodecOwners()
             ImageReader.newInstance(320, 144, PixelFormat.RGBA_8888, 2).use { reader ->
                 val deadline = SystemClock.elapsedRealtime() + 30_000L
                 var frames = 0
@@ -403,9 +415,11 @@ class AvcTemporalDecoderAndroidTest {
                 val budget = 32L * 1024 * 1024
                 val iterator = groups.iterator()
                 primed = AvcSequenceDecoder.prime(iterator.next(), 2, 640, 360, budget, active)
+                segments.boundReads(readBudget, allowQualityOverlap = true)
+                segments.enableLookahead()
                 AvcSceneSink.play(iterator.asSequence(), listOf(0, 1), reader.surface, { scene }, clock,
                     640, 360, budget, active,
-                    { error("Unexpected late row at $it") }, primed = primed, onSizeChange = { time, sizes ->
+                    { error("Unexpected late row at $it") }, primed = primed, owners = owners, onSizeChange = { time, sizes ->
                         swaps.add(time to sizes.map { it.second })
                     }) { time ->
                     assertEquals(position.get() * 1000, time)
@@ -430,6 +444,13 @@ class AvcTemporalDecoderAndroidTest {
                 assertEquals(75, frames)
                 assertEquals(listOf(0L to listOf(360,180), 1_000_000L to listOf(360,360),
                     2_000_000L to listOf(180,360)), swaps)
+                // Two incumbents per parent, then the accepted replacement
+                // measurement for camera 1 at 1s and camera 0 at 2s.
+                assertEquals(listOf(0, 1, 0, 1, 1, 0, 1, 0), measurements)
+                val installed = plan(2_000_000)
+                assertTrue(installed.all { it.change == null })
+                assertEquals(listOf(180, 360), installed.map { it.size?.second })
+                assertReleased(owners, interrupted = false)
             }
         } finally {
             primed?.close()
