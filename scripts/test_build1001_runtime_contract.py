@@ -33,6 +33,7 @@ class Build1001RuntimeContract(unittest.TestCase):
         self.assertIn("enabled() && !codec.isHardwareAccelerated",s)
         self.assertIn("if (!enabled()) return null",s)
         self.assertIn("info.isSoftwareOnly && !info.isHardwareAccelerated",s)
+        self.assertIn("return guest?.name",s)
         for f in ("HevcSingleDecoderInstrumentationTest.kt","HevcComposedPlaybackInstrumentationTest.kt"):
             s=(TEST/"tiled"/f).read_text()
             self.assertIn("hardwareProof=",s)

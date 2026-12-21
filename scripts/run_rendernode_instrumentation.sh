@@ -119,6 +119,9 @@ run_required_instrumentation() {
         -e class "$class_name" "${extra[@]}" \
         "app.grandvisor.test/$runner" \
         > "$output" 2>&1 || rc=$?
+    if [[ "$class_name" == app.grandvisor.tiled.AvcTemporalDecoderAndroidTest ]]; then
+      timeout 10s adb logcat -d -s GrandVisorAvcFixture:I '*:S' || true
+    fi
     if [[ "$rc" == 0 ]]; then
       # A pipeline waits for both children. Process substitution here left a
       # tr child per case behind when the container init did not reap exits.

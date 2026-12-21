@@ -107,7 +107,7 @@ class AvcTemporalDecoderAndroidTest {
         // packing ceiling, not a playback memory admission or throughput claim.
         val budget = (if (mixedHd) 160L else 16L) * 1024 * 1024
         AvcSequenceDecoder.decode(groups, if (mixedHd) 1920 else 320, if (mixedHd) 1080 else 180,
-            budget, { true }, owners = owners) { stamp, image ->
+            budget, { true }, decoderName = ClearEmulatorCodecProof.avcDecoder(), owners = owners) { stamp, image ->
             assertEquals(1L, requireNotNull(owners.activeGeneration()))
             assertEquals(stamp.toString(), requireNotNull(expected.remove(stamp)),
                 pixelHash(image, stamp.width, stamp.height))
@@ -174,7 +174,8 @@ class AvcTemporalDecoderAndroidTest {
                     }
                 }
                 var rows = 0
-                AvcSequenceDecoder.play(groups, 640, 360, 32L * 1024 * 1024, { true }) { time, frames ->
+                AvcSequenceDecoder.play(groups, 640, 360, 32L * 1024 * 1024, { true },
+                    decoderName = ClearEmulatorCodecProof.avcDecoder()) { time, frames ->
                     assertEquals(rows++ * 1_000_000L / rate, time)
                     assertEquals(listOf(0, 1), frames.map { it.stamp.camera })
                     for (frame in frames) {
@@ -261,7 +262,8 @@ class AvcTemporalDecoderAndroidTest {
                     yield(target)
                 }
                 var rows = 0
-                AvcSequenceDecoder.play(suffix, 640, 360, budget, active, owners = owners,
+                AvcSequenceDecoder.play(suffix, 640, 360, budget, active,
+                    decoderName = ClearEmulatorCodecProof.avcDecoder(), owners = owners,
                     lanes = 3, primed = primed) { time, frames ->
                     assertEquals(1L, requireNotNull(owners.activeGeneration()))
                     assertEquals(startUs + rows++ * 40_000L, time)
@@ -523,7 +525,8 @@ class AvcTemporalDecoderAndroidTest {
             var sent=0
             assertEquals(MediaFormat.MIMETYPE_VIDEO_AVC, format.getString(MediaFormat.KEY_MIME))
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-            val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val decoder = ClearEmulatorCodecProof.avcDecoder()?.let(MediaCodec::createByCodecName)
+                ?: MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             try {
                 decoder.configure(format, null, null, 0)
                 decoder.start()

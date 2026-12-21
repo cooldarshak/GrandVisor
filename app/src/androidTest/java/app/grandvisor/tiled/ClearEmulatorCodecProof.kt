@@ -13,14 +13,20 @@ internal object ClearEmulatorCodecProof {
         codec.name in setOf("c2.android.hevc.decoder", "OMX.google.hevc.decoder")
 
     // Use the Android guest's decoder for controlled AVC cancellation and
-    // readback. The emulator host's decoder can share failing color buffers.
+    // readback when the image exposes one. Some TV images only provide the
+    // system AVC decoder, so exercise that route with the same assertions.
     fun avcDecoder(): String? {
         if (!enabled()) return null
-        return requireNotNull(MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { info ->
-            info.isSoftwareOnly && !info.isHardwareAccelerated && !info.isAlias && !info.isEncoder &&
-                info.name in setOf("c2.android.avc.decoder", "OMX.google.h264.decoder") &&
-                info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) }
-        }) { "No in-guest software AVC decoder is available for the emulator fixture" }.name
+        val avc = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.filter { info ->
+            !info.isEncoder && info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) }
+        }
+        val guest = avc.firstOrNull { info ->
+            info.isSoftwareOnly && !info.isHardwareAccelerated &&
+                info.canonicalName in setOf("c2.android.avc.decoder", "OMX.google.h264.decoder")
+        }
+        android.util.Log.i("GrandVisorAvcFixture",
+            "decoder=${guest?.name ?: "SYSTEM_DEFAULT"} available=${avc.map { it.name }}")
+        return guest?.name
     }
 
     private fun enabled(): Boolean {
