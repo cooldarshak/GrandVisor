@@ -643,7 +643,7 @@ fun ViewerScreen(app: AppState) {
                 }
             } else {
                 PlaybackVideoCanvas(app, width, height, window, viewerBounds, viewerOutput = output)
-                app.avcArchiveSelection()?.let { cameras ->
+                app.avcArchiveSelection(retainWhileLayout = true)?.let { cameras ->
                     ArchiveAvcLayer(app, cameras, width, height)
                 }
             }
@@ -909,13 +909,16 @@ internal fun ViewerLayers(
             // are still the required camera/geometry evidence.
             val independentCapture = captureOverlay != null || controllerOnly
             val preview = if(independentCapture) null else app.preparingPreviewTile
-            val painterProjection = remember(submitted?.windows, atlas?.sourceLabels) {
-                ViewerPainterProjection(submitted?.windows, atlas?.sourceLabels)
+            val avcPresentation = app.avcHandoff.presentation.takeUnless { independentCapture || app.inPip }
+            val displayedWindows = submitted?.windows ?: avcPresentation?.scene?.windows
+            val displayedLabels = atlas?.sourceLabels ?: avcPresentation?.labels
+            val painterProjection = remember(displayedWindows, displayedLabels) {
+                ViewerPainterProjection(displayedWindows, displayedLabels)
             }
             fun presentedWindow(tile: Tile) = painterProjection.window(tile.id, tile.feed.sourceStream.profileLabel)
             fun visible(tile: Tile, window: app.grandvisor.scene.VideoWindow?) =
                 viewerTileControlVisible(hidden=tile.protectedCompositionHidden,
-                    pipVisible=popped==null||tile===popped, tracksAtlasOutput=host!=null&&viewerOutput!=null,
+                    pipVisible=popped==null||tile===popped, tracksAtlasOutput=host!=null&&viewerOutput!=null || avcPresentation != null,
                     hasSubmittedWindow=window!=null, independentCapture=independentCapture,
                     awaitingLocalMultiview=app.awaitingLocalMultiview, localPreview=tile===preview)
             fun presentedSlot(tile: Tile, window: app.grandvisor.scene.VideoWindow?) = when {
@@ -928,7 +931,7 @@ internal fun ViewerLayers(
             // capture explicitly move keyed children into that order as well:
             // a retained parent RenderNode must record the exact changed order,
             // not merely a new root revision with old child stacking.
-            val paintTiles = if (captureOverlay != null || submitted != null)
+            val paintTiles = if (captureOverlay != null || displayedWindows != null)
                 painterProjection.painterOrder(app.tiles, { it.id }, { it.feed.sourceStream.profileLabel }, { it.z })
             else app.tiles
             // The requested Tile may already have been replaced or removed,
@@ -945,7 +948,7 @@ internal fun ViewerLayers(
                 if (visible(tile, window)) {
                     key(tile.id) { TileView(app, tile, controlsOnly = true,
                         presetSlot = presentedSlot(tile, window), presentedHeight = window?.height,
-                        presentedWindow = window, presentedWindows = submitted?.windows, badgeClock = badgeClock) }
+                        presentedWindow = window, presentedWindows = displayedWindows, badgeClock = badgeClock) }
                 }
             }
             retainedTiles.forEach { (tile, window) -> key("retained-content",tile.id) {

@@ -56,13 +56,37 @@ internal object AvcManifestBootstrap {
         // Compare programme times, not camera-specific HLS sequence numbers.
         val reference = lanes.first().playlist
         for (lane in lanes.drop(1)) {
-            val media = lane.playlist
-            require(media.startTimeUs == reference.startTimeUs && media.segments.size == reference.segments.size &&
-                media.segments.indices.all { media.segments[it].durationUs == reference.segments[it].durationUs })
+            require(alignedWith(lane.playlist, reference))
         }
         check(active())
         lanes
     }
+
+    suspend fun loadIncoming(
+        sources: List<Source>,
+        programme: HlsMediaPlaylist,
+        reader: CmafHttpReader,
+        timing: A4SwitchTiming?,
+        finiteReuse: FiniteArchiveMetadataReuse.Scope,
+        networkScope: () -> Any?,
+        active: () -> Boolean
+    ): List<Lane> = withContext(Dispatchers.IO) {
+        require(sources.size in 1..6 && sources.distinctBy { it.camera }.size == sources.size &&
+            sources.distinctBy { it.url }.size == sources.size && sources.all { secure(Uri.parse(it.url)) })
+        val lanes = mapArchiveFeedsBounded(sources, concurrency = 2) { source ->
+            runInterruptible {
+                loadLane(source, reader, timing, finiteReuse, networkScope, speculative = false, active = active)
+            }
+        }
+        check(active())
+        require(lanes.distinctBy { it.playlist.baseUri }.size == lanes.size)
+        require(lanes.all { alignedWith(it.playlist, programme) })
+        lanes
+    }
+
+    private fun alignedWith(media: HlsMediaPlaylist, programme: HlsMediaPlaylist): Boolean =
+        media.startTimeUs == programme.startTimeUs && media.segments.size == programme.segments.size &&
+            media.segments.indices.all { media.segments[it].durationUs == programme.segments[it].durationUs }
 
     suspend fun warm(
         source: Source,

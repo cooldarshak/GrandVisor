@@ -1176,3 +1176,9 @@ The device test now exercises a two-camera GOP followed by an eight-camera GOP o
 ### AVC picker preparation
 
 The existing picker preparation budget now warms the selected clear AVC source while the programme continues playing. Manual quality warms the exact offered rendition. Auto warms the master and chooses a rendition once the final viewport is known. Apply reuses only fresh entries under the same account and network. This prepares metadata only. Media and synchronized decoder readiness still require separate evidence.
+
+### Production AVC expansion
+
+An append-only camera change can keep the existing AVC surface, programme and decoder when the original admission reserved enough capacity. Only incoming cameras prepare new playlists and fragments. The next group checks its full sync schedule, frame counts and compressed staging size before it adopts the new cameras. Late optional reads cannot delay the incumbent group. The viewer publishes the expanded geometry after a matching row swaps.
+
+This route covers additions that retain the same programme and fit the decoder, memory and input envelope. Replacements, programme transfers and capacity failures still use existing handoff paths. Android device validation, sustained 1080p throughput and switching latency remain pending.

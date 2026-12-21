@@ -42,4 +42,47 @@ class AvcPlaybackAdmissionTest {
         assertNull(plan(Float.NaN))
         assertNull(plan(0f))
     }
+
+    private val base = requireNotNull(AvcPlaybackAdmission.cost(mixed, 2_000_000, rates, 1920, 1080, 1.5f))
+    private val ample = Headroom(false, false, Long.MAX_VALUE, 0, Long.MAX_VALUE)
+
+    private fun expand(memory: Headroom = ample, supports: (AvcPlaybackAdmission.Cost) -> Boolean) =
+        AvcPlaybackAdmission.reserveExpansion(base, mixed.size, 25, 20_000, 2_000_000,
+            rates, 1920, 1080, 1.5f, memory, supports)
+
+    @Test fun expansionUsesFullGeometryAndAnOverlappingInputWindow() {
+        val reserve = expand { true }
+        assertEquals(8, reserve.maxCameras)
+        assertEquals(8_000_000, reserve.additionalRate)
+        val worst = requireNotNull(AvcPlaybackAdmission.cost(List(8) { span(1920, 1080) },
+            2_000_000, rates + List(4) { 8_000_000 }, 1920, 1080, 1.5f))
+        assertEquals(worst.copy(heap = worst.heap + worst.input, total = worst.total + worst.input), reserve.cost)
+        assertEquals(600, reserve.cost.codecRate)
+        val exact = ample.copy(available = reserve.cost.total * 2, jvmHeadroom = reserve.cost.heap * 2)
+        assertEquals(reserve, expand(exact) { true })
+        assertEquals(7, expand(exact.copy(available = exact.available - 1)) { true }.maxCameras)
+        assertEquals(7, expand(exact.copy(jvmHeadroom = exact.jvmHeadroom - 1)) { true }.maxCameras)
+    }
+
+    @Test fun reserveStopsAtTheCurrentDecoderThroughputAndKeepsAnAdmittedBase() {
+        val checks = mutableListOf<Int>()
+        val reserve = expand {
+            checks.add(it.codecRate)
+            it.codecRate <= 450
+        }
+        assertEquals(listOf(600, 525, 450), checks)
+        assertEquals(6, reserve.maxCameras)
+        val unchanged = AvcPlaybackAdmission.ExpansionBudget(base, mixed.size, 0)
+        assertEquals(unchanged, expand { false })
+        assertEquals(unchanged, expand(ample.copy(lowMemory = true)) { error("No hardware probe expected") })
+        assertEquals(unchanged, AvcPlaybackAdmission.reserveExpansion(base, mixed.size, 25, 20_000,
+            2_000_000, rates.dropLast(1), 1920, 1080, 1.5f, ample) { error("Missing lane") })
+    }
+
+    @Test fun fullGenerationDoesNotRequestAnotherCodec() {
+        val eight = requireNotNull(AvcPlaybackAdmission.cost(mixed + mixed, 2_000_000, rates + rates, 1920, 1080))
+        val reserve = AvcPlaybackAdmission.reserveExpansion(eight, 8, 25, 20_000, 2_000_000,
+            rates + rates, 1920, 1080, 1f, ample, "unused")
+        assertEquals(AvcPlaybackAdmission.ExpansionBudget(eight, 8, 0), reserve)
+    }
 }

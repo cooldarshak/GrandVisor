@@ -11,7 +11,7 @@ internal object AvcArchiveSamples {
     data class Lane(val camera: Int, val source: MediaExtractor, val track: Int, val offsetUs: Long)
     // The Rust wire reader checks the same aggregate, including framing.
     private const val LANE_BYTES = 2 * 1024 * 1024
-    private fun inputBytes(lanes: Int): Int {
+    internal fun inputBytes(lanes: Int): Int {
         require(lanes in 2..8)
         return maxOf(4, lanes) * LANE_BYTES
     }

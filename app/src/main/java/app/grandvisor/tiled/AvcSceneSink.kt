@@ -38,6 +38,11 @@ internal object AvcSceneSink {
         }
     """
 
+    /** [maxCameras] is the admitted capacity for this decoder epoch. When supplied,
+     * [rowProjection] selects visible IDs and a scene for the exact replay timestamp
+     * and encoded camera order, or returns null to drop the row without a swap.
+     * Scene source indices refer to the returned list, including during a subset reveal.
+     * The caller enforces rendition limits for cameras added after admission. */
     fun play(groups: Sequence<List<AvcArchiveSamples.Lane>>, cameras: List<Int>, surface: Surface,
              scene: () -> VideoScene, clock: AvcProgrammeClock, maxWidth: Int, maxHeight: Int,
              budget: Long, active: () -> Boolean, late: (Long) -> Unit, decoderName: String? = null,
@@ -48,8 +53,11 @@ internal object AvcSceneSink {
              projection: (() -> Pair<List<Int>, VideoScene>)? = null,
              onProjectedSize: ((Long, List<Int>, List<Pair<Int, Int>>) -> Unit)? = null,
              codecRate: Int? = null,
+             maxCameras: Int = cameras.size,
+             rowProjection: ((Long, List<Int>) -> Pair<List<Int>, VideoScene>?)? = null,
              submitted: (Long) -> Unit) {
         require(cameras.size in 2..8 && cameras.distinct().size == cameras.size)
+        require(maxCameras in cameras.size..8)
         require(maxWidth in 2..1920 && maxHeight in 2..1080)
         require(maximumSizes == null || maximumSizes.size == cameras.size)
         val ids = cameras.toList()
@@ -62,17 +70,26 @@ internal object AvcSceneSink {
                     GlUtil.focusEglSurface(display, context, window, 1, 1)
                     val program = GlProgram(VERTEX, FRAGMENT)
                     try {
-                        Renderer(program, ids.size).use { renderer ->
+                        Renderer(program, maxCameras).use { renderer ->
                             val checked = groups.onEach { lanes ->
                                 val order = lanes.map { it.camera }
-                                require(order == ids || projection != null && order.size in 2 until ids.size &&
-                                    order.first() == ids.first() && ids.filter { it in order } == order)
+                                if (rowProjection != null) {
+                                    // The caller admits new offers at a shared IDR. The running
+                                    // codec and the original programme clock stay fixed.
+                                    require(order.size in 2..maxCameras && order.first() == ids.first() &&
+                                        order.distinct().size == order.size)
+                                } else {
+                                    require(order == ids || projection != null && order.size in 2 until ids.size &&
+                                        order.first() == ids.first() && ids.filter { it in order } == order)
+                                }
                                 for (lane in lanes) {
                                     val index = ids.indexOf(lane.camera)
                                     val format = lane.source.getTrackFormat(lane.track)
-                                    maximumSizes?.get(index)?.let { (width, height) ->
-                                        require(format.getInteger(MediaFormat.KEY_WIDTH) in 2..width &&
-                                            format.getInteger(MediaFormat.KEY_HEIGHT) in 2..height)
+                                    val width = format.getInteger(MediaFormat.KEY_WIDTH)
+                                    val height = format.getInteger(MediaFormat.KEY_HEIGHT)
+                                    require(width in 2..maxWidth && height in 2..maxHeight)
+                                    maximumSizes?.getOrNull(index)?.let { limit ->
+                                        require(width <= limit.first && height <= limit.second)
                                     }
                                     require(format.getInteger(MediaFormat.KEY_COLOR_RANGE, -1) == MediaFormat.COLOR_RANGE_LIMITED &&
                                         format.getInteger(MediaFormat.KEY_COLOR_STANDARD, -1) == MediaFormat.COLOR_STANDARD_BT709 &&
@@ -81,19 +98,28 @@ internal object AvcSceneSink {
                             }
                             var submittedIds = emptyList<Int>()
                             var submittedSizes = emptyList<Pair<Int, Int>>()
-                            AvcSequenceDecoder.play(checked, maxWidth, maxHeight, budget, active, clock, decoderName, late, owners, codecRate, ids.size) { time, row ->
+                            var rowIds = ids
+                            AvcSequenceDecoder.play(checked, maxWidth, maxHeight, budget, active, clock,
+                                decoderName, late, owners, codecRate, maxCameras) present@{ time, row ->
                                 check(surface.isValid && active())
-                                val view = projection?.invoke()
+                                val view = if (rowProjection != null) {
+                                    // Queued rows can straddle a lane change. Never substitute the
+                                    // latest display or the previous scene for an unmatched row.
+                                    if (rowIds.size != row.size || row.indices.any { rowIds[it] != row[it].stamp.camera })
+                                        rowIds = row.map { it.stamp.camera }
+                                    rowProjection(time, rowIds) ?: return@present late(time)
+                                } else projection?.invoke()
                                 val visible = view?.first ?: ids
                                 val model = view?.second ?: scene()
+                                require(visible.size in 1..row.size && model.sources == visible.size &&
+                                    visible.indices.all { visible.indexOf(visible[it]) == it })
                                 // Already queued rows may still contain retired cameras.
                                 // Map by authorized channel identity, never compacted row index.
-                                val drawn = if (visible.size == row.size) row else visible.map { id ->
+                                val drawn = if (visible.size == row.size && visible.indices.all {
+                                    row[it].stamp.camera == visible[it]
+                                }) row else visible.map { id ->
                                     row.single { it.stamp.camera == id }
                                 }
-                                check(drawn.size == visible.size && visible.indices.all {
-                                    drawn[it].stamp.camera == visible[it]
-                                })
                                 renderer.draw(model, drawn)
                                 check(clock.valid && active() && surface.isValid && EGL14.eglSwapBuffers(display, window))
                                 swapped?.invoke(model, time, System.nanoTime())

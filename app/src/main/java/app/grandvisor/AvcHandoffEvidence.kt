@@ -13,6 +13,15 @@ internal class AvcHandoffEvidence {
     var phase by mutableStateOf<Phase?>(null)
         private set
 
+    data class Presentation(val scene: app.grandvisor.scene.VideoScene, val labels: List<String>)
+    var presentation by mutableStateOf<Presentation?>(null)
+        private set
+
+    fun presented(owner: Any, scene: app.grandvisor.scene.VideoScene, labels: List<String>) {
+        if (owner === token && (phase == Phase.HANDOFF || phase == Phase.SINGLE_ACTIVE) &&
+            scene.sources == labels.size) presentation = Presentation(scene, labels)
+    }
+
     private var offered by mutableStateOf<Map<String, List<Pair<Int,Int>>>>(emptyMap())
 
     fun offers(owner: Any, labels: List<String>, sizes: List<List<Pair<Int,Int>>>) {
@@ -45,17 +54,41 @@ internal class AvcHandoffEvidence {
     }
 
     private var channels = emptyList<Int>()
+    private var surfaceRoot: List<AvcCamera>? = null
+    private var expansionCapacity = 0
     private var installed: List<AvcCamera>? = null
     private var visible = emptyList<AvcCamera>()
     private var surfaceEpoch = 0L
     private var surfaceSpeed = 0f
 
-    fun bind(owner: Any, cameras: List<AvcCamera>, epoch: Long, speed: Float) {
+    fun bind(owner: Any, cameras: List<AvcCamera>, epoch: Long, speed: Float, capacity: Int = cameras.size) {
         if (token !== owner || phase != Phase.SINGLE_ACTIVE) return
+        surfaceRoot = cameras
+        expansionCapacity = capacity
         installed = cameras
         visible = cameras
         surfaceEpoch = epoch
         surfaceSpeed = speed
+    }
+
+    fun canExpand(next: List<AvcCamera>, epoch: Long, speed: Float): Boolean =
+        phase == Phase.SINGLE_ACTIVE && epoch == surfaceEpoch && speed == surfaceSpeed &&
+            visible.size >= 2 && next.size in (visible.size + 1)..expansionCapacity &&
+            next.take(visible.size) == visible && next.map { it.channel }.distinct().size == next.size
+
+    fun whilePreparingLayout(next: List<AvcCamera>, epoch: Long, speed: Float): List<AvcCamera>? =
+        visible.takeIf { canExpand(next, epoch, speed) }
+
+    fun expand(owner: Any, next: List<AvcCamera>, sizes: Map<String, List<Pair<Int,Int>>>): Boolean {
+        if (owner !== token || !canExpand(next, surfaceEpoch, surfaceSpeed)) return false
+        installed = next
+        visible = next
+        offered = offered + sizes
+        revealDeadline = 0L
+        canReveal = { false }
+        projected = false
+        resetMotion(next.map { it.channel }, System.nanoTime())
+        return true
     }
 
     private var revealDeadline = 0L
@@ -77,20 +110,22 @@ internal class AvcHandoffEvidence {
     // original sequence. A partial shrink may have already retired lanes.
     fun surfaceKey(next: List<AvcCamera>, epoch: Long, speed: Float): List<AvcCamera> {
         val prior = installed ?: return next
+        val root = surfaceRoot ?: return next
         if (phase != Phase.SINGLE_ACTIVE || surfaceEpoch != epoch || speed != surfaceSpeed ||
             next.isEmpty() || next.first() != visible.first()) return next
-        if (visible.filter { it in next } == next) return prior
+        if (visible.filter { it in next } == next || canExpand(next, epoch, speed)) return root
         if (visible.size != 1 || revealDeadline <= android.os.SystemClock.elapsedRealtime() ||
             !canReveal() || next.size != prior.size || next.indices.any { i ->
                 next[i].channel != prior[i].channel || next[i].feed.sourceStream != prior[i].feed.sourceStream ||
                     (i > 0 && !next[i].feed.canTransferDirectAvc)
             }) return next
-        return prior
+        return root
     }
 
     fun project(owner: Any, next: List<AvcCamera>, graceMs: Long, authorized: () -> Boolean): Boolean {
         if (token !== owner || phase != Phase.SINGLE_ACTIVE || next == visible ||
-            surfaceKey(next, surfaceEpoch, surfaceSpeed) !== installed) return false
+            canExpand(next, surfaceEpoch, surfaceSpeed) ||
+            surfaceKey(next, surfaceEpoch, surfaceSpeed) !== surfaceRoot) return false
         revealDeadline = if (next.size == 1 && visible == installed && graceMs > 0)
             android.os.SystemClock.elapsedRealtime() + graceMs else 0L
         canReveal = authorized
@@ -171,10 +206,13 @@ internal class AvcHandoffEvidence {
         if (token === owner) {
             lateRows = null
             installed = null
+            surfaceRoot = null
+            expansionCapacity = 0
             projected = false
             revealDeadline = 0L
             canReveal = { false }
             visible = emptyList()
+            presentation = null
             offered = emptyMap()
             submitted = emptyMap()
             token = null

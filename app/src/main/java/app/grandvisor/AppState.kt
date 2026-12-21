@@ -597,6 +597,11 @@ class AppState(
 
     private fun avcProgramme() = tiles.firstOrNull { it.audible } ?: tiles.first()
 
+    internal fun restartAvcExpansion(cameras: List<AvcCamera>) {
+        if (avcArchiveSelection() != cameras) return
+        avcPlaybackEpoch++
+    }
+
     internal fun declineAvc(cameras: List<AvcCamera>) {
         if (avcArchiveSelection() != cameras) return
         avcDeclined = tiles.map { java.lang.ref.WeakReference(it.feed) }
@@ -632,18 +637,21 @@ class AppState(
     internal val avcHandoff = AvcHandoffEvidence()
     internal var avcPlaybackEpoch by mutableLongStateOf(0L)
         private set
-    internal fun avcArchiveSelection(): List<AvcCamera>? {
+    internal fun avcArchiveSelection(requireLayout: Boolean = true, retainWhileLayout: Boolean = false): List<AvcCamera>? {
         val single = tiles.singleOrNull()
         val hide = single != null && !inPip && !browsing && single.audible &&
             localAvcArchiveEligible(single.contentId) &&
             avcHandoff.retainedProgramme(single.feed, avcPlaybackEpoch, playbackSpeed)
         if ((!hide && !directAvcRoute()) || archiveCompositionStarting ||
             !playbackSpeed.isFinite() || playbackSpeed <= 0f) return null
-        return tiles.sortedByDescending { it.audible }.map { tile ->
-            if (!tile.hasLayoutSlot || tile.coolingOff || tile.heldForDecoder || tile.heldForSpeed ||
+        val selection = tiles.sortedByDescending { it.audible }.map { tile ->
+            if (tile.coolingOff || tile.heldForDecoder || tile.heldForSpeed ||
                 tile.protectedCompositionHidden) return null
             AvcCamera(tile, tile.feed, tile.channel.channelId ?: return null)
         }
+        if (!requireLayout || selection.all { it.tile.hasLayoutSlot }) return selection
+        return if (retainWhileLayout) avcHandoff.whilePreparingLayout(selection, avcPlaybackEpoch, playbackSpeed)
+            else null
     }
 
     internal fun avcQuality(camera: AvcCamera) = qualityFor(camera.tile)

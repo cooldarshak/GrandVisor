@@ -7607,3 +7607,7 @@ Exercise a change in lane count at a synchronized IDR. Require exact camera pixe
 ### AVC picker metadata
 
 Use the existing picker cancellation, speculative memory and foreground admission controls for AVC metadata. Apply validates the final viewport and replay timeline. A warm manifest alone does not qualify a prepared addition.
+
+### Production AVC expansion boundary
+
+Reserve codec rate, mapped image storage and overlapping reads when admitting the decoder. Check a complete aligned GOP schedule before accepting extra lanes. Drop late optional reads and leave the incumbent group eligible. Publish camera controls from a matching scene submission. Verify generation, moving pictures, audio and retirement separately during device qualification.

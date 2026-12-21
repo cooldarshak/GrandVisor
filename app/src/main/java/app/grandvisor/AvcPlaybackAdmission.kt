@@ -65,23 +65,77 @@ internal object AvcPlaybackAdmission {
             memory.available > memory.threshold && cost.heap <= memory.jvmHeadroom / 2 &&
             cost.total <= (memory.available - memory.threshold) / 2
 
-    fun hardware(cost: Cost): String? {
-        val mime = MediaFormat.MIMETYPE_VIDEO_AVC
-        return MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { info ->
-            !info.isEncoder && info.isHardwareAccelerated && mime in info.supportedTypes && runCatching {
-                val caps = info.getCapabilitiesForType(mime)
-                val video = requireNotNull(caps.videoCapabilities)
-                caps.isFeatureSupported(CodecCapabilities.FEATURE_AdaptivePlayback) &&
-                    !caps.isFeatureRequired(CodecCapabilities.FEATURE_SecurePlayback) &&
-                    CodecCapabilities.COLOR_FormatYUV420Flexible in caps.colorFormats &&
-                    video.areSizeAndRateSupported(cost.width, cost.height, cost.codecRate.toDouble()) &&
-                    (video.getAchievableFrameRatesFor(cost.width, cost.height)?.upper?.let {
-                        it >= cost.codecRate
-                    } ?: video.supportedPerformancePoints?.any {
-                        it.covers(android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint(
-                            cost.width, cost.height, cost.codecRate))
-                    } == true)
-            }.getOrDefault(false)
-        }?.name
+    data class ExpansionBudget(val cost: Cost, val maxCameras: Int, val additionalRate: Int)
+
+    /** Called once on the admission worker. Reuse its memory snapshot and
+     * pin any optional expansion to the already selected decoder. */
+    internal fun reserveExpansion(
+        base: Cost, cameraCount: Int, maxGroup: Int, cadenceUs: Long, durationUs: Long,
+        existingRates: List<Int>, outputWidth: Int, outputHeight: Int, speed: Float,
+        memory: NativeStitchingDeviceBudget.Headroom, codec: String,
+    ): ExpansionBudget {
+        val capabilities by lazy(LazyThreadSafetyMode.NONE) {
+            runCatching {
+                MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                    .firstOrNull { it.name == codec }?.let(::hardwareCapabilities)
+            }.getOrNull()
+        }
+        return reserveExpansion(base, cameraCount, maxGroup, cadenceUs, durationUs, existingRates,
+            outputWidth, outputHeight, speed, memory) { candidate ->
+            capabilities?.let { supports(it, candidate) } == true
+        }
     }
+
+    internal fun reserveExpansion(
+        base: Cost, cameraCount: Int, maxGroup: Int, cadenceUs: Long, durationUs: Long,
+        existingRates: List<Int>, outputWidth: Int, outputHeight: Int, speed: Float,
+        memory: NativeStitchingDeviceBudget.Headroom, supportsRate: (Cost) -> Boolean,
+    ): ExpansionBudget {
+        val unchanged = ExpansionBudget(base, cameraCount, 0)
+        if (cameraCount !in 2..7 || existingRates.size != cameraCount ||
+            maxGroup !in 2..100 || cadenceUs !in listOf(20_000L, 40_000L)) return unchanged
+        val rate = existingRates.max()
+        // No per-lane geometry survives admission. Charge every picture at
+        // the decoder envelope, including the reordered tail, and each new
+        // transfer at the highest admitted rate.
+        val span = AvcSampleWindow.Span(0, cadenceUs * maxGroup, maxGroup,
+            base.width, base.height, cadenceUs, false)
+        for (count in 8 downTo cameraCount + 1) {
+            val rates = existingRates + List(count - cameraCount) { rate }
+            val candidate = cost(List(count) { span }, durationUs, rates,
+                outputWidth, outputHeight, speed) ?: return unchanged
+            // A late optional read can overlap both normal input windows.
+            // Count that allocation once against each independent limit.
+            val expanded = candidate.copy(heap = candidate.heap + candidate.input,
+                total = candidate.total + candidate.input)
+            if (fits(expanded, memory) && supportsRate(expanded))
+                return ExpansionBudget(expanded, count, rate)
+        }
+        return unchanged
+    }
+
+    private fun hardwareCapabilities(info: android.media.MediaCodecInfo): CodecCapabilities? {
+        val mime = MediaFormat.MIMETYPE_VIDEO_AVC
+        if (info.isEncoder || !info.isHardwareAccelerated || mime !in info.supportedTypes) return null
+        return runCatching { info.getCapabilitiesForType(mime) }.getOrNull()
+    }
+
+    private fun supports(caps: CodecCapabilities, cost: Cost): Boolean = runCatching {
+        val video = requireNotNull(caps.videoCapabilities)
+        caps.isFeatureSupported(CodecCapabilities.FEATURE_AdaptivePlayback) &&
+            !caps.isFeatureRequired(CodecCapabilities.FEATURE_SecurePlayback) &&
+            CodecCapabilities.COLOR_FormatYUV420Flexible in caps.colorFormats &&
+            video.areSizeAndRateSupported(cost.width, cost.height, cost.codecRate.toDouble()) &&
+            (video.getAchievableFrameRatesFor(cost.width, cost.height)?.upper?.let {
+                it >= cost.codecRate
+            } ?: video.supportedPerformancePoints?.any {
+                it.covers(android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint(
+                    cost.width, cost.height, cost.codecRate))
+            } == true)
+    }.getOrDefault(false)
+
+    fun hardware(cost: Cost): String? =
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { info ->
+            hardwareCapabilities(info)?.let { supports(it, cost) } == true
+        }?.name
 }
