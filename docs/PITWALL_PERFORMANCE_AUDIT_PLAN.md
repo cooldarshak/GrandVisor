@@ -7595,3 +7595,7 @@ Keep the generation, visible source count, ordered scene proof, programme time a
 ### AVC memory and read attribution
 
 Charge decoded mapped planes to OS headroom and report their lifetime through AVC direct memory accounting. Carry the admitted rate into codec configuration. Attribute the initial master, video playlist, initialization and media reads to the selection trace. Defer consolidated validation until implementation is complete.
+
+### AVC cache and late windows
+
+Check exact network identity on AVC init lookups even when the legacy metadata cache permits unscoped entries for another route. Preserve the read deadline on reuse. Record the original preflight and rebase attempt under the same camera selection. Keep the incumbent decoder when the original media window passes during preflight.

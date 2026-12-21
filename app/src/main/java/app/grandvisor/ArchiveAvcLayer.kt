@@ -77,7 +77,12 @@ private class AvcOutputView(context: Context, private val app: AppState,
     }
     @Volatile private var displayState: Display? = null
     fun update(next: List<AvcCamera>, scene: VideoScene) {
-        val model = Display(next, next.map(app::avcQuality), scene)
+        val qualities = next.map(app::avcQuality)
+        val previous = displayState
+        if (previous != null && previous.cameras == next && previous.qualities == qualities && previous.scene == scene) return
+        // Keep the same scene object on quality-only updates. The EGL worker
+        // rebuilds vertex buffers when the geometry object changes.
+        val model = Display(next, qualities, previous?.scene?.takeIf { it == scene } ?: scene)
         if (next != cameras) {
             if (session?.project(next) == false) {
                 session?.stop()
@@ -123,6 +128,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
         session?.stop()
     }
 
+    private class StalePreflight : IllegalStateException()
+
     private inner class Attempt(val texture: SurfaceTexture) {
         private val speed = app.playbackSpeed
         private val original = cameras
@@ -136,8 +143,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
             val grace = if (next.size == 1) RetainedArchiveProjection.dispatchGraceMs(0, 1,
                 programme.player.totalBufferedDuration, programme.recoveringProgramme, speed,
                 app.playbackThermalStatus >= android.os.PowerManager.THERMAL_STATUS_SEVERE) else 0L
+            val prior = displayState
             if (!installed || !app.avcHandoff.project(token, next, grace) {
-                    authorized() && networkAtStart == DefaultNetworkEpoch.snapshot()
+                    authorized() && networkAtStart == DefaultNetworkEpoch.snapshot() && prior != null &&
+                        prior.cameras.indices.all { app.avcQuality(prior.cameras[it]) == prior.qualities[it] }
                 }) return false
             retire?.cancel()
             if (next.size == 1) {
@@ -190,7 +199,17 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         true
                     } == true
                     claimed = available && current() && app.avcHandoff.begin(token, channelIds)
-                    if (claimed) runPlayback()
+                    if (claimed) {
+                        try {
+                            runPlayback()
+                        } catch (_: StalePreflight) {
+                            // Rebase one late preflight while the ordinary programme
+                            // still owns its video decoder. The fresh metadata can be reused.
+                            clock?.close()
+                            clock = null
+                            if (current()) runPlayback()
+                        }
+                    }
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (e: Exception) {
@@ -280,13 +299,15 @@ private class AvcOutputView(context: Context, private val app: AppState,
             if (!network.known) return report("DECLINED", "NO_NETWORK_OWNER")
             val reader = app.avcArchiveReader()
             val parent = currentCoroutineContext()
+            val finiteReuse = app.avcMetadataScope()
+            val networkScope = { DefaultNetworkEpoch.snapshot().takeIf { it == network } }
             val switchTiming = app.avcSwitchTiming(cameras.first().tile.contentId)
             val requests = sources.mapIndexed { i, source ->
                 val tile = cameras[i].tile
                 AvcManifestBootstrap.Source(ids[i], source.url, initial[i], tile.w.toInt(), tile.h.toInt())
             }
             val manifests = withContext(Dispatchers.IO) {
-                AvcManifestBootstrap.load(requests, reader, switchTiming) {
+                AvcManifestBootstrap.load(requests, reader, switchTiming, finiteReuse, networkScope) {
                     parent.isActive && DefaultNetworkEpoch.snapshot() == network
                 }
             }
@@ -313,11 +334,6 @@ private class AvcOutputView(context: Context, private val app: AppState,
             val audio = AvcProgrammeClock(player)
             clock = audio
             val end = first.durationUs
-            check(app.avcHandoff.move(token, AvcHandoffEvidence.Phase.OVERLAP))
-            // A zero-alpha TextureView can be skipped by HWUI, preventing the
-            // first latch notification. Use one 8-bit color step while warming.
-            alpha = 1f / 255f
-            report("OVERLAP")
             coroutineScope {
                 val watch = launch {
                     var confirmed = false
@@ -369,7 +385,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             measured = period
                             maxGroup = maxOf(maxGroup, count)
                         }
-                        AvcHlsSegments(reader, allowance, ahead = true, timing = timing, switchTiming = switchTiming, active = active).use { media ->
+                        AvcHlsSegments(reader, allowance, ahead = true, timing = timing, switchTiming = switchTiming,
+                            finiteReuse = finiteReuse, networkScope = networkScope, active = active).use { media ->
                             lateinit var lanes: List<AvcRenditions>
                             lateinit var limits: List<AvcRenditions.Size>
                             val groups = media.groups(start, end) select@{ cursor ->
@@ -415,6 +432,13 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             withContext(Dispatchers.Main.immediate) {
                                 while (current() && active() && !player.playWhenReady) delay(50)
                                 check(current() && active() && cameras.all { it.feed.canTransferDirectAvc })
+                                if (player.currentPosition * 1000L >= window.endUs) {
+                                    report("PREFLIGHT_STALE", "PROGRAMME_ADVANCED_PAST_WINDOW")
+                                    throw StalePreflight()
+                                }
+                                check(app.avcHandoff.move(token, AvcHandoffEvidence.Phase.OVERLAP))
+                                // HWUI can skip a fully transparent warm surface.
+                                alpha = 1f / 255f
                                 app.avcHandoff.offers(token, labels, lanes.map { it.sizes().map { size -> size.width to size.height }.distinct() })
                                 cadence = period
                                 check(app.avcHandoff.move(token, AvcHandoffEvidence.Phase.HANDOFF))

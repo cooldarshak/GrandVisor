@@ -4,6 +4,54 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FiniteArchiveMetadataReuseTest{
+    @Test fun strictInitializationRequiresExactNetworkRangeAndFreshOwner() {
+        for (snapshots in listOf(false, true)) {
+            var now = 100L
+            val cache = FiniteArchiveMetadataReuse(replaySnapshots = snapshots) { now }
+            val scope = cache.scope("ua","token","entitlement")
+            val key = FiniteArchiveMetadataReuse.InitKey("https://fixture/init?q=1",4,3)
+            val bytes = byteArrayOf(1,2,3)
+            fun hit(request: FiniteArchiveMetadataReuse.InitKey = key, network: String? = "wifi") =
+                scope.initializationHit(request, networkScope = network, requireNetworkScope = true)
+            assertTrue(scope.rememberInitUntil(key,bytes,200L))
+            assertNull(hit())
+            assertNull(hit(network = null))
+            assertTrue(scope.rememberInitUntil(key,bytes,200L,networkScope = "wifi"))
+            assertNull(hit(network = null))
+            assertNull(hit(network = "mobile"))
+            assertNull(hit(key.copy(offset = 5)))
+            assertNull(hit(key.copy(length = 2)))
+            assertNull(hit(key.copy(uri = "https://fixture/init?q=2")))
+            hit()!!.bytes.fill(0)
+            assertArrayEquals(bytes, hit()!!.bytes)
+            now = 200L
+            assertNull(hit())
+            assertTrue(scope.rememberInitUntil(key,bytes,300L,networkScope = "wifi"))
+            cache.clear()
+            assertNull(hit())
+        }
+    }
+
+    @Test fun strictReceiptRequiresUnchangedBytesAndOriginalHolder() {
+        val cache = FiniteArchiveMetadataReuse { 1L }
+        val scope = cache.scope("ua","token","entitlement")
+        val (warm, receipt) = scope.withWarmReceipt()
+        val key = FiniteArchiveMetadataReuse.InitKey("fixture",0,3)
+        val expected = scope.expectingReceipt(receipt)
+        fun hit() = expected.initializationHit(key, networkScope = "wifi", requireNetworkScope = true)!!
+        assertTrue(warm.rememberInit(key,byteArrayOf(1,2,3),100,true,"wifi"))
+        val mutated = hit()
+        mutated.bytes[2] = 4
+        mutated.confirmValidated("wifi")
+        assertEquals(0,receipt.consumedInitializations())
+        val replaced = hit()
+        assertTrue(warm.rememberInit(key,byteArrayOf(1,2,3),100,true,"wifi"))
+        replaced.confirmValidated("wifi")
+        assertEquals(0,receipt.consumedInitializations())
+        hit().confirmValidated("wifi")
+        assertEquals(1,receipt.consumedInitializations())
+    }
+
     @Test fun initializationMustRemainFreshThroughThePrivateCopy() {
         var now = 100L
         var advance = false

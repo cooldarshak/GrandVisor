@@ -651,6 +651,9 @@ class AppState(
     internal fun avcSwitchTiming(contentId: Long): A4SwitchTiming? =
         selectionTrace?.takeIf { it.contentId == contentId }?.switchTiming
 
+    internal fun avcMetadataScope() =
+        finiteArchiveMetadataReuse.scope(userAgent, api.ascendon.orEmpty(), api.entitlement.orEmpty())
+
     internal fun avcArchiveReader() = app.grandvisor.tiled.CmafHttpReader(
         MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent)))
 

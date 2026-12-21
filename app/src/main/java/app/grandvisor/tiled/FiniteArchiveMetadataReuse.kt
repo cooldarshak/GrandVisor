@@ -787,8 +787,8 @@ internal class FiniteArchiveMetadataReuse(
             owner.rememberPlaylist(epoch,key,value,MAX_TTL,false,bytes,network,null,null,parseOnly=true)
         fun initialization(key:InitKey,speculative:Boolean=false):ByteArray?=
             owner.initialization(epoch,key,speculative)
-        fun initializationHit(key:InitKey,speculative:Boolean=false,networkScope:Any?=null):InitHit?=
-            owner.initializationHit(epoch,key,speculative,networkScope,expectedReceipt)
+        fun initializationHit(key:InitKey,speculative:Boolean=false,networkScope:Any?=null,requireNetworkScope:Boolean=false):InitHit?=
+            owner.initializationHit(epoch,key,speculative,networkScope,expectedReceipt,requireNetworkScope)
         fun rememberInit(key:InitKey,bytes:ByteArray,ttl:Long,warmup:Boolean=false,networkScope:Any?=null)=
             owner.rememberInit(epoch,key,bytes,ttl,warmup,receipt=warmReceipt,networkScope=networkScope)
         fun rememberInitUntil(key:InitKey,bytes:ByteArray,expiresAtMs:Long,warmup:Boolean=false,networkScope:Any?=null)=
@@ -1005,7 +1005,7 @@ internal class FiniteArchiveMetadataReuse(
         initializationHit(epoch,key,speculative,null,null)?.bytes
 
     /** Must be called with cache ownership held. */
-    private fun initLookup(epoch:Long,key:InitKey,speculative:Boolean,network:Any?=null):InitEntry? {
+    private fun initLookup(epoch:Long,key:InitKey,speculative:Boolean,network:Any?=null,requireNetworkScope:Boolean=false):InitEntry? {
         if (epoch != generation) {
             count(Lookup.STALE_SCOPE)
             return null
@@ -1013,9 +1013,9 @@ internal class FiniteArchiveMetadataReuse(
         val prunedAt=prune()
         // Match the payload scope in the index too. An ordinary network miss
         // must not promote an unrelated entry or invalidate the entire owner.
-        val scoped = replaySnapshots && currentInitEntry(key)?.networkScope != null
+        val scoped = requireNetworkScope || (replaySnapshots && currentInitEntry(key)?.networkScope != null)
         val entry=selectIndexed(2,key,if (scoped) network else null,scoped,speculative,prunedAt){inits[key]?.takeIf{
-            it.expires>prunedAt && (!replaySnapshots || it.networkScope==null || it.networkScope==network)
+            it.expires>prunedAt && (!scoped || (network != null && it.networkScope == network))
         }}
         if (entry == null) count(Lookup.INIT_MISS)
         return entry
@@ -1041,8 +1041,8 @@ internal class FiniteArchiveMetadataReuse(
     private fun currentInitEntry(key:InitKey):InitEntry? =
         inits.entries.firstOrNull { it.key==key }?.value
     @Synchronized private fun initializationHit(epoch:Long,key:InitKey,speculative:Boolean,
-            networkScope:Any?,expectedReceipt:WarmReceipt?):InitHit?{
-        val entry=initLookup(epoch,key,speculative,networkScope)?:return null
+            networkScope:Any?,expectedReceipt:WarmReceipt?,requireNetworkScope:Boolean=false):InitHit?{
+        val entry=initLookup(epoch,key,speculative,networkScope,requireNetworkScope)?:return null
         val copy=copyPayload(entry.bytes)
         if (!admitInit(entry,speculative,copy)) return null
         if(speculative || expectedReceipt==null || entry.receipt!==expectedReceipt ||
@@ -1056,6 +1056,14 @@ internal class FiniteArchiveMetadataReuse(
                     epoch==generation && currentInitEntry(key)===entry && entry.expires>nowMs() &&
                     !entry.receiptReported && networkScope!=null && networkScope==currentNetwork &&
                     entry.networkScope==networkScope) {
+                    if (requireNetworkScope) {
+                        // The worker validated a mutable, private copy. Credit
+                        // only the complete bytes of this exact resident holder.
+                        val retained = copyPayload(entry.bytes)
+                        try {
+                            if (!retained.contentEquals(copy) || nowMs() >= entry.expires) return@synchronized
+                        } finally { retained.fill(0) }
+                    }
                     entry.receiptReported=true
                     expectedReceipt.consumedInitialization()
                 }

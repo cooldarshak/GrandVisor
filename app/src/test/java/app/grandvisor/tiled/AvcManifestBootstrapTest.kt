@@ -51,7 +51,7 @@ class AvcManifestBootstrapTest {
     private val outstanding = AtomicInteger()
     private val peak = AtomicInteger()
 
-    private fun reader(change: (String, String) -> String = { _, text -> text }) =
+    private fun reader(cacheControl: String? = null, change: (String, String) -> String = { _, text -> text }) =
         CmafHttpReader(DataSource.Factory {
             object : DataSource {
                 lateinit var address: Uri
@@ -78,6 +78,8 @@ class AvcManifestBootstrapTest {
                     return n
                 }
                 override fun getUri() = address
+                override fun getResponseHeaders(): Map<String, List<String>> =
+                    cacheControl?.let { mapOf("Cache-Control" to listOf(it)) }.orEmpty()
                 override fun addTransferListener(transferListener: TransferListener) = Unit
                 override fun close() { outstanding.decrementAndGet() }
             }
@@ -97,6 +99,38 @@ class AvcManifestBootstrapTest {
             assertEquals("/$camera/" + if (large) "large" else "small", Uri.parse(lane.playlist.baseUri).path)
         }
         assertFalse(sources.toString().contains("hidden"))
+    }
+
+    @Test fun reopeningSameFeedsReusesOnlyFreshNetworkAndAccountScopedPlaylists() {
+        val reuse = FiniteArchiveMetadataReuse()
+        val input = sources.take(2)
+        val reader = reader(cacheControl = "max-age=30")
+        val network = Any()
+        val original = reuse.scope("agent", "account", "subscription")
+        fun open(scope: FiniteArchiveMetadataReuse.Scope, identity: Any) = runBlocking {
+            AvcManifestBootstrap.load(input, reader, finiteReuse = scope, networkScope = { identity }) { true }
+        }
+        open(original, network)
+        assertEquals(4, reads.size)
+        open(original, network)
+        assertEquals(4, reads.size)
+        open(original, Any())
+        assertEquals(8, reads.size)
+        open(reuse.scope("agent", "other-account", "subscription"), network)
+        assertEquals(12, reads.size)
+    }
+
+    @Test fun noStorePlaylistsAreReadAgain() {
+        val scope = FiniteArchiveMetadataReuse().scope("agent", "account", "subscription")
+        val network = Any()
+        val reader = reader(cacheControl = "no-store, max-age=30")
+        repeat(2) {
+            runBlocking {
+                AvcManifestBootstrap.load(sources.take(2), reader, finiteReuse = scope,
+                    networkScope = { network }) { true }
+            }
+        }
+        assertEquals(8, reads.size)
     }
 
     @Test fun autoFollowsRenderedTileWithoutLimitingManualQuality() {

@@ -18,6 +18,8 @@ internal class AvcHlsSegments(
     private val ahead: Boolean = false,
     private val timing: ((Int, Long, Int) -> Unit)? = null,
     private val switchTiming: A4SwitchTiming? = null,
+    private val finiteReuse: FiniteArchiveMetadataReuse.Scope? = null,
+    private val networkScope: () -> Any? = { null },
     private val active: () -> Boolean
 ) : AutoCloseable {
     private var byteBudget = byteBudget
@@ -29,11 +31,12 @@ internal class AvcHlsSegments(
     }
 
     class Choice(val camera: Int, val playlist: HlsMediaPlaylist, val size: Pair<Int, Int>? = null)
-    private class MapKey(val owner: HlsMediaPlaylist, val camera: Int, val uri: Uri, val offset: Long, val length: Long) {
+    private class MapKey(val owner: HlsMediaPlaylist, val camera: Int, val uri: Uri, val offset: Long, val length: Long, val network: Any?) {
         fun matches(other: MapKey) = owner === other.owner && camera == other.camera && uri == other.uri &&
-            offset == other.offset && length == other.length
+            offset == other.offset && length == other.length && network == other.network
     }
-    private class Init(val key: MapKey, val bytes: CmafHttpReader.Response, val report: CmafBoxInspector.Report)
+    private class Init(val key: MapKey, val bytes: CmafHttpReader.Response, val report: CmafBoxInspector.Report,
+                       var validated: (() -> Unit)?)
     private val maps = mutableMapOf<Int, Init>()
     private val media = mutableListOf<CmafHttpReader.Response>()
     private val sources = mutableListOf<MediaExtractor>()
@@ -53,15 +56,59 @@ internal class AvcHlsSegments(
     private var initialWindowOpened = false
     @Volatile private var closed = false
 
-    private fun read(uri: Uri, segment: HlsMediaPlaylist.Segment, cap: Int, trace: A4SwitchTiming.Read?): CmafHttpReader.Response {
+    private fun loadInit(key: MapKey): Init {
         check(!closed && active())
+        val uri = key.uri
         require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null)
-        val limit = minOf(byteBudget - held, cap.toLong())
-        check(limit > 0)
-        val body = reader.read(uri, limit.toInt(), segment.byteRangeOffset, segment.byteRangeLength,
-            trackClearMemory = true, switchRead = trace)
+        val limit = minOf(byteBudget - held, F1HlsFeedCapture.MAX_INIT_BYTES.toLong())
+        val whole = key.length == androidx.media3.common.C.LENGTH_UNSET.toLong()
+        require(limit > 0 && key.offset >= 0 && (whole || key.length in 1..limit))
+        val trace = switchTiming?.takeUnless { initialWindowOpened }
+        val cache = finiteReuse?.takeIf { key.owner.hasEndTag && key.network != null }
+        val request = FiniteArchiveMetadataReuse.InitKey(uri.toString(), key.offset, key.length)
+        val hit = cache?.initializationHit(request, networkScope = key.network, requireNetworkScope = true)
+        val body = if (hit == null) {
+            reader.read(uri, limit.toInt(), key.offset, key.length, trackClearMemory = true,
+                cacheMetadata = cache != null, switchRead = trace?.Read(A4SwitchTiming.Role.INIT, lane = key.camera))
+        } else {
+            // A cache hit owns a private copy with the same charge and wipe
+            // lifetime as a download. It cannot originate another deadline.
+            val charge = CmafHttpReader.ReadCharge()
+            try {
+                charge.add(hit.bytes.size)
+                check(hit.bytes.size.toLong() in 1..limit && (whole || hit.bytes.size.toLong() == key.length))
+                check(networkScope() == key.network)
+                CmafHttpReader.Response(uri, hit.bytes, 0L, 0L, charge, 0L, ArchiveResponseFreshness.Outcome.NOT_REQUESTED)
+            } catch (failure: Throwable) {
+                hit.bytes.fill(0)
+                charge.close()
+                throw failure
+            }
+        }
         held += body.bytes.size
-        return body
+        try {
+            check(active() && !closed)
+            val report = CmafBoxInspector.inspect(body.bytes)
+            check(report.errors.isEmpty() && report.initializationSegmentPresent && report.fragmented && report.fragments.isEmpty())
+            val track = report.tracks.single()
+            check(track.handler == "vide" && track.sampleEntry in setOf("avc1", "avc3") &&
+                track.sampleDescriptionCount == 1 && !track.encrypted && track.trackEncryption == null &&
+                track.protectionScheme == null && track.seigSampleGroupDescription == null)
+            return Init(key, body, report) {
+                if (cache != null && body.uri == uri && key.network == networkScope() && !closed && active()) {
+                    if (hit != null) {
+                        hit.confirmValidated(key.network)
+                        trace?.metadataHit(A4SwitchTiming.Role.INIT)
+                    } else {
+                        val deadline = body.metadataExpiresAtMs
+                        if (deadline > 0L) cache.rememberInitUntil(request, body.bytes, deadline, networkScope = key.network)
+                    }
+                }
+            }
+        } catch (failure: Throwable) {
+            retire(body)
+            throw failure
+        }
     }
 
     private fun wipe(body: CmafHttpReader.Response) {
@@ -78,23 +125,10 @@ internal class AvcHlsSegments(
         val segment = lane.segment
         val map = requireNotNull(segment.initializationSegment)
         val key = MapKey(lane.playlist, camera, UriUtil.resolveToUri(lane.playlist.baseUri, map.url),
-            map.byteRangeOffset, map.byteRangeLength)
+            map.byteRangeOffset, map.byteRangeLength, if (finiteReuse != null) networkScope() else null)
         val init = maps[camera]?.takeIf { it.key.matches(key) } ?: run {
             maps.remove(camera)?.let { retire(it.bytes) }
-            val body = read(key.uri, map, F1HlsFeedCapture.MAX_INIT_BYTES,
-                switchTiming?.takeUnless { initialWindowOpened }?.Read(A4SwitchTiming.Role.INIT, lane = camera))
-            try {
-                val report = CmafBoxInspector.inspect(body.bytes)
-                check(report.errors.isEmpty() && report.fragmented && report.fragments.isEmpty())
-                val track = report.tracks.single()
-                check(track.handler == "vide" && track.sampleEntry in setOf("avc1", "avc3") &&
-                    track.sampleDescriptionCount == 1 && !track.encrypted && track.trackEncryption == null &&
-                    track.protectionScheme == null && track.seigSampleGroupDescription == null)
-                Init(key, body, report).also { maps[camera] = it }
-            } catch (e: Throwable) {
-                retire(body)
-                throw e
-            }
+            loadInit(key).also { maps[camera] = it }
         }
         val body = prepared
         check(active())
@@ -233,6 +267,14 @@ internal class AvcHlsSegments(
                                 format.getInteger(MediaFormat.KEY_HEIGHT) == h)
                         }
                     }
+                }
+                // Publish only after every lane passed fragment, extractor
+                // and selected dimension checks for this exact playlist owner.
+                for (choice in selected) {
+                    val init = maps.getValue(choice.camera)
+                    check(init.key.owner === choice.playlist)
+                    init.validated?.invoke()
+                    init.validated = null
                 }
                 initialWindowOpened = true
                 if (window.endUs < stopUs) {

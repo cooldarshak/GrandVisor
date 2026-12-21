@@ -1164,3 +1164,7 @@ AVC frame storage uses shared-memory mappings with explicit release after presen
 Quality changes select the best rendition within the running decoder's admitted envelope. If the optional playlist fails or changes the replay timeline, playback keeps a fresh compatible playlist or returns to the initial one. Manifest, playlist, initialization and media reads for the first interval now appear in the selection trace. Playback seeks have a separate AVC generation so a map-offset edit cannot restart the video decoder.
 
 New camera sets outside the retained selection still require decoder handoff. Same-codec expansion at a future synchronized IDR and sustained device capacity at the highest offered resolutions remain open. No benchmark threshold changed.
+
+### AVC cache and preflight follow-up
+
+AVC bootstrap now uses the shared metadata cache for fresh master playlists, rendition playlists and init ranges under the current account and network. Cache hits still pass clear AVC and timeline checks. A preflight that finishes after its media window has passed retries once at the current programme position before retiring the ordinary decoder. The brief installed reveal also checks that the selected quality has stayed the same.
