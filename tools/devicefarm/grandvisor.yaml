@@ -1,0 +1,101 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: GrandVisor Android hardware checks in Oregon. Creates no runs or device reservations.
+Parameters:
+  Branch:
+    Type: String
+    Default: rustnativev2
+    AllowedPattern: '[a-zA-Z0-9_./-]+'
+  EnableTests:
+    Type: String
+    Default: 'no'
+    AllowedValues: ['no', 'yes']
+    Description: Leave no for inventory only. Enabling this permits metered test scheduling in this project.
+  ExistingGitHubProvider:
+    Type: String
+    Default: 'no'
+    AllowedValues: ['no', 'yes']
+    Description: Select yes only if this AWS account already has the token.actions.githubusercontent.com IAM identity provider.
+Rules:
+  Oregon:
+    Assertions:
+      - Assert: !Equals [!Ref AWS::Region, us-west-2]
+        AssertDescription: Use US West (Oregon).
+Conditions:
+  CreateProvider: !Equals [!Ref ExistingGitHubProvider, 'no']
+  ScheduleEnabled: !Equals [!Ref EnableTests, 'yes']
+Resources:
+  GitHub:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+  Project:
+    Type: AWS::DeviceFarm::Project
+    Properties:
+      Name: GrandVisor-Android
+      DefaultJobTimeoutMinutes: 10
+  Runner:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - CreateProvider
+                - !Ref GitHub
+                - !Sub 'arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com'
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub:
+                  - !Sub 'repo:cooldarshak/GrandVisor:ref:refs/heads/${Branch}'
+                  - !Sub 'repo:cooldarshak@1028231/GrandVisor@1501555056:ref:refs/heads/${Branch}'
+      Policies:
+        - PolicyName: InspectAndroidLab
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ['devicefarm:GetAccountSettings', 'devicefarm:ListDevices']
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: us-west-2
+              - Effect: Allow
+                Action: ['devicefarm:GetProject', 'devicefarm:ListRuns']
+                Resource: !GetAtt Project.Arn
+        - !If
+          - ScheduleEnabled
+          - PolicyName: RunAndroidFixtures
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: ['devicefarm:CreateUpload']
+                  Resource: !GetAtt Project.Arn
+                - Effect: Allow
+                  Action: ['devicefarm:GetUpload', 'devicefarm:DeleteUpload']
+                  Resource: !Sub
+                    - 'arn:aws:devicefarm:us-west-2:${AWS::AccountId}:upload:${Id}/*'
+                    - Id: !Select [6, !Split [':', !GetAtt Project.Arn]]
+                - Effect: Allow
+                  Action: ['devicefarm:ScheduleRun']
+                  Resource:
+                    - !GetAtt Project.Arn
+                    - !Sub
+                      - 'arn:aws:devicefarm:us-west-2:${AWS::AccountId}:upload:${Id}/*'
+                      - Id: !Select [6, !Split [':', !GetAtt Project.Arn]]
+                - Effect: Allow
+                  Action: ['devicefarm:GetRun', 'devicefarm:StopRun']
+                  Resource: !Sub
+                    - 'arn:aws:devicefarm:us-west-2:${AWS::AccountId}:run:${Id}/*'
+                    - Id: !Select [6, !Split [':', !GetAtt Project.Arn]]
+          - !Ref AWS::NoValue
+Outputs:
+  Connection:
+    Description: Copy just this value into the GrandVisor repository Actions secret AWS_DEVICE_FARM_CONNECTION.
+    Value: !Sub '{"role":"${Runner.Arn}","project":"${Project.Arn}"}'
