@@ -6,11 +6,12 @@ import kotlinx.coroutines.flow.first
 /** Routes unopened segments through a stable Media3 video graph. Publication
  * requires a submitted frame from the exact new boundary. */
 internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = System::nanoTime) {
-    data class Timing(val group:Int,val armed:Long,val claimed:Long,val opened:Long,val submitted:Long,val ptsUs:Long)
+    data class Timing(val group:Int,val armed:Long,val claimed:Long,val opened:Long,val submitted:Long,val ptsUs:Long,val swapNs:Long = 0L)
     private var yieldedLaterLoad = false
     private var armNs = 0L
     private var claimNs = 0L
     private var submissionNs = 0L
+    private var swapNs = 0L
     data class Spec<T>(val source: T, val group: Int, val startUs: Long, val endUs: Long,
                        val retainedSlots: Set<Int>, val adaptive: Boolean = false, val internalCut: Boolean = false,
                        val pinnedIdr: Boolean = false, val pinnedParent: Boolean = false)
@@ -163,6 +164,7 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
         if (retired || firstSubmittedUs >= 0 || openedAtNs <= 0 || codecCallbackNs < openedAtNs ||
             ptsUs < route.startUs || ptsUs >= route.endUs) return false
         submissionNs = codecCallbackNs
+        swapNs = nowNs()
         firstSubmittedUs = ptsUs
         submissionReady.value = true
         return true
@@ -175,12 +177,13 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
         firstSubmittedUs = -1L
         submissionReady.value = false
         submissionNs = 0L
+        swapNs = 0L
     }
 
     @Synchronized fun timing(source: T): Timing? {
         val frame = firstSubmission(source) ?: return null
         if (armNs <= 0L || claimNs < armNs || openedAtNs < claimNs || submissionNs < openedAtNs) return null
-        return Timing(requireNotNull(pending).group,armNs,claimNs,openedAtNs,submissionNs,frame)
+        return Timing(requireNotNull(pending).group,armNs,claimNs,openedAtNs,submissionNs,frame,swapNs)
     }
 
     @Synchronized fun firstSubmission(source: T): Long? =
@@ -234,6 +237,7 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
         armNs = 0L
         claimNs = 0L
         submissionNs = 0L
+        swapNs = 0L
         openedAtNs = 0L
         firstSubmittedUs = -1L
         submissionReady.value = false

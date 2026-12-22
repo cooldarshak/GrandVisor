@@ -35,6 +35,54 @@ internal object AvcManifestBootstrap {
 
     private val profile = Regex("avc[13]\\.(?:42|4d|64)[0-9a-f]{4}", RegexOption.IGNORE_CASE)
 
+    /** Media3 can be playing a different authorized variant from the viewport prediction.
+     * Anchor TS composition to its actual immutable VOD snapshot. Never shift a playlist
+     * to make it appear aligned, or use a URI from another camera or a previous offer. */
+    internal class ProgrammeBinding(val lanes: List<Lane>?, val reason: String)
+
+    internal fun bindProgramme(
+        lanes: List<Lane>, playing: HlsMediaPlaylist, source: Source,
+        activeMaster: HlsMultivariantPlaylist? = null, decodedSize: Pair<Int, Int>? = null,
+        active: () -> Boolean
+    ): ProgrammeBinding {
+        fun decline(reason: String) = ProgrammeBinding(null, reason)
+        if (!playing.hasProgramDateTime) return decline("NO_DATE_TIME")
+        if (!playing.hasEndTag) return decline("GROWING")
+        if (playing.protectionSchemes != null) return decline("PROTECTED")
+        val first = lanes.first()
+        val predicted = first.playlist
+        if (playing.startTimeUs == predicted.startTimeUs && playing.durationUs == predicted.durationUs)
+            return ProgrammeBinding(lanes, "EXACT")
+        if (!usesTransportStream(playing) || !usesTransportStream(predicted))
+            return decline("CONTAINER")
+        val master = activeMaster?.takeIf { it.baseUri == source.url } ?: first.master
+        val variant = master.variants.singleOrNull {
+            it.url.toString() == playing.baseUri && secure(it.url) && eligible(it.format, source.quality)
+        } ?: return decline("ACTIVE_VARIANT")
+        if (lanes.drop(1).any { it.playlist.baseUri == playing.baseUri })
+            return decline("DUPLICATE")
+        try {
+            checkClearTags(master)
+            checkClearTags(playing)
+            validate(playing, active, allowTransportStream = true)
+        } catch (_: IllegalArgumentException) {
+            return decline("INVALID_TIMELINE")
+        }
+        // Media3's primary playlist tracks the playback clock even when ABR
+        // decodes a different rendition. Preserve the chosen video quality,
+        // using the primary solely as the UTC origin on the phased route.
+        if (decodedSize != null && decodedSize != (variant.format.width to variant.format.height)) {
+            if (decodedSize != (first.size.width to first.size.height)) return decline("VIDEO_RENDITION")
+            return ProgrammeBinding(lanes, "PRIMARY_CLOCK")
+        }
+        val period = period(variant.format)
+        if (period != 0L && lanes.drop(1).any { it.cadenceUs != 0L && it.cadenceUs != period })
+            return decline("CADENCE")
+        val replacement = Lane(master, playing, AvcRenditions.Size(variant.format.width,
+            variant.format.height, bitrate(variant.format)), period)
+        return ProgrammeBinding(listOf(replacement) + lanes.drop(1), "ACTIVE_TRANSPORT")
+    }
+
     suspend fun load(
         sources: List<Source>,
         reader: CmafHttpReader,

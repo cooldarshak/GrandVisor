@@ -1,11 +1,29 @@
 package app.grandvisor
 
 import org.json.JSONArray
+import app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 class PlanA401Test {
+    @Test fun negativeEvidenceIsDistinguishedFromMissingInstrumentationAndLateHits() {
+        fun capture(lanes: List<Supply>, retained: Boolean = true): JSONObject {
+            val timing = A4SwitchTiming(100)
+            timing.pickerSupplyAtActivation(lanes, false, retained, 900.0)
+            timing.pickerSupplyAtActivation(listOf(Supply.RESIDENT), false, true, 300.0)
+            return timing.snapshot().getJSONObject("verifiedReadinessAtActivation")
+        }
+        for (stage in listOf(Supply.MASTER, Supply.PLAYLIST, Supply.INIT, Supply.VIDEO)) {
+            val evidence = capture(listOf(Supply.RESIDENT, stage))
+            assertEquals("MISSING_INPUTS", evidence.getString("state"))
+            assertEquals(stage.name, evidence.getJSONArray("incomingSupply").getString(1))
+        }
+        assertEquals("UNVERIFIED", capture(listOf(Supply.UNKNOWN)).getString("state"))
+        assertEquals("INCOMING_INPUTS_RESIDENT", capture(listOf(Supply.RESIDENT), false).getString("state"))
+        assertEquals("ALL_INPUTS_RESIDENT", capture(listOf(Supply.RESIDENT)).getString("state"))
+    }
+
     @Test fun releaseScreenKeepsLateCacheUseOutOfActivationReadiness() {
         val timing = JSONObject()
             .put("atIntent", JSONObject().put("incomingCount", 1).put("incomingAlreadyInstalled", 0)

@@ -11,7 +11,7 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 class A401SwitchTimingTest(unittest.TestCase):
     def test_revised_screen_counts_separate_from_legacy_and_physical_results(self):
-        from scripts.a401_switch_timing import intent_class, legacy_intent_class, revised_submission_counts
+        from scripts.a401_switch_timing import intent_class, legacy_intent_class, revised_submission_counts, revised_cohorts
         policy = "A4_01_READINESS_V1"
         scope = "EGL_SUBMISSION_NOT_PRESENTATION"
         timing = dict(policy=policy, scope=scope, readiness="CACHED", limitMs=2500,
@@ -25,10 +25,15 @@ class A401SwitchTimingTest(unittest.TestCase):
         report["releaseTiming"] = dict(policy=policy, scope=scope, planned=2, attempted=1, notRun=1,
                                       outcomes={"WITHIN_SUBMISSION_LIMIT": 1}, physicalAcceptance="UNVERIFIED")
         self.assertEqual(1, revised_submission_counts(report)["verified"])
+        key, cohort = next(iter(revised_cohorts(report).items()))
+        self.assertEqual(("CACHED", 2500), key[-2:])
+        self.assertEqual([1830], cohort["times"])
+        self.assertEqual(1, cohort["within"])
         self.assertEqual("ALL_INPUTS_RESIDENT", intent_class(row))
         self.assertEqual("ALL_READY", legacy_intent_class(row))
         row["eglMotionEvidence"] = "UNVERIFIED"
         self.assertEqual(0, revised_submission_counts(report)["verified"])
+        self.assertEqual(0, next(iter(revised_cohorts(report).values()))["within"])
         timing["readiness"] = "UNVERIFIED"
         self.assertEqual("UNKNOWN", intent_class(row))
         with self.assertRaises(ValueError):
@@ -886,6 +891,38 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertEqual(durations["feedback_drawToCommit"],[2.9])
         self.assertEqual(counts["selectedLane_PICKER"],1)
         self.assertEqual(counts["deadMediaCodecHandler"],1)
+
+    def test_avc_clock_cost_and_staged_swaps_are_scoped_and_deduplicated(self):
+        edit = dict(tapMonotonicNs=123,
+                    cameraQueue=dict(scope="MEDIA3_QUEUE_TO_CODEC_CALLBACK_NOT_DISPLAY", swapToResumeNs=400000,
+                                     verifiedFromTapNs=1000000, publishedFromTapNs=3000000),
+                    stagedEgl=dict(scope="STAGED_TEXTURE_SWAPS_NOT_QUALIFICATION", retainedMoving=True,
+                                   uniqueFrames=5, ptsAdvanceUs=80000, maxBridgedSwapGapMs=41),
+                    switchTiming=dict(verifiedReadinessAtActivation=dict(incomingSupply=["MASTER", "MASTER", "VIDEO"])))
+        other = dict(tapMonotonicNs=124, stagedEgl=dict(edit["stagedEgl"], retainedMoving=False))
+        lines = [
+            "12-22 07:23:33.586 19166 21 I MediaCodec: [c2.qti.avc.decoder] setting surface generation to 19626002",
+            "12-22 07:23:33.587 19166 22 W Codec2-OutputBufferQueue: receiving stale buffer: generation 19626002 , diff 3 : slot 21",
+            "12-22 07:23:33.589 19166 23 I GrandVisorSingleDecoder: AVC_PROGRAMME_CLOCK result=PRIMARY_CLOCK startDeltaUs=-1234 durationDeltaUs=200",
+            "12-22 07:23:33.593 19166 23 I GrandVisorSingleDecoder: AVC_PHASE_COST totalBytes=123456",
+            "12-22 07:23:33.599 19166 23 I PitwallPlayback: TERMINAL_OWNER_RELEASE feed=1 elapsedUs=5000",
+            "SELECTION_RESULT " + json.dumps(edit), "SELECTION_RESULT " + json.dumps(other),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                for name in ("a", "b"):
+                    archive.writestr(name + ".log.txt", "\n".join(lines))
+            counts, timings = runtime_evidence(path)
+        self.assertEqual(counts["staleWithin20msOfSurfaceChange_AVC"], 1)
+        self.assertEqual(counts["avcProgrammeClock_PRIMARY_CLOCK"], 1)
+        self.assertEqual(counts["avcAbsMax_startDeltaUs"], 1234)
+        self.assertEqual(counts["avcProjectedPeak_totalBytes"], 123456)
+        self.assertEqual(counts["supply_MASTER"], 2)
+        self.assertEqual(timings["retainedSwapGap"], [41])
+        self.assertEqual(timings["swapToResume"], [.4])
+        self.assertEqual(timings["verifyToPublish"], [2])
+        self.assertEqual(timings["terminalOwnerRelease"], [5])
 
     def test_surface_generation_must_match_pid_and_release_interval(self):
         prefix = "12-20 10:20:08."

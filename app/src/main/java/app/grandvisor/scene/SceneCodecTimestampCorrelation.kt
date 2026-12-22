@@ -199,8 +199,9 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         if (trace != null && identity != null && owner != null && identity.latchNs <= swapNs) {
             val atlas = atlasFence.installedDescriptor() ?: return
             if (atlas.codecFormatId != identity.formatId) {
-                if (atlasFence.stagedSubmission(owner,scene,latchNs,identity.ptsUs) && selectionTrace === trace)
-                    trace.stagedSwap(scene.sourceRevision,identity,swapNs)
+                val stage = atlasFence.submittedStage(owner,scene,latchNs,identity.ptsUs) ?: return
+                if (selectionTrace === trace)
+                    trace.stagedSwap(scene.sourceRevision,identity,swapNs,stage,scene)
                 return
             }
             if (atlasFence.attachedTo(owner,atlas) && selectionTrace === trace)

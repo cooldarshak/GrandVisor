@@ -39,6 +39,21 @@ class AvcArchiveWindowTest {
             source.byteInputStream()) as HlsMediaPlaylist
     }
 
+    @Test fun phaseSearchSkipsSeveralShortCutsBeforeLoadingTheFirstParent() {
+        val cameras = listOf("2", "1.834", "1.962", "1.965").map {
+            media(map = false, durations = listOf(it, "2", "2", "2"))
+        }
+        assertEquals(2_000_000L, AvcArchiveWindow.phasedStart(cameras, 1_780_000, 4_000_000, 350_000))
+        assertNull(AvcArchiveWindow.phasedStart(cameras, 1_780_000, 2_000_000, 350_000))
+        assertNull(AvcArchiveWindow.phasedStart(cameras, 6_100_000, 8_000_000, 350_000))
+        assertNull(AvcArchiveWindow.phasedStart(cameras + media(map = false, clock = false), 0, 4_000_000, 350_000))
+    }
+
+    @Test fun phasedReplayStartWaitsForCompleteParentsOnBothSidesOfProgrammeOrigin() {
+        val cameras = listOf(media(map = false), media(1, map = false), media(3, map = false))
+        assertEquals(1_000_000L, AvcArchiveWindow.phasedStart(cameras, 0, 4_000_000, 350_000))
+    }
+
     @Test fun retriesAtNextCommonTransportWindowOnlyWithRunwayAndCompatibleSuccessor() {
         val programme = media(map = false)
         val onboard = media(map = false, durations = listOf("0.5", "1.5", "2", "2"))

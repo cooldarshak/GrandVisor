@@ -61,7 +61,8 @@ object DiagnosticLogs {
     internal fun benchmarkSegments():List<Uri> = synchronized(lock){benchmarkSegmentUris.toList()}
     internal fun bufferQueueTotals()=history.bufferQueueTotals()
     internal fun deadCodecMessageCount()=history.deadCodecMessageCount()
-    private var captureId = ""
+    @Volatile private var captureId = ""
+    internal fun benchmarkCaptureId(): String? = captureId.takeIf { recording && it.isNotEmpty() }
     private var batteryCapture: PlanJBatteryCapture? = null
     private var batteryWindowId: String?
         get()=PlanJCaptureScope.id
@@ -338,6 +339,7 @@ object DiagnosticLogs {
         bytes = size
         segment++
         writeSafe("\n=== PITWALL_CAPTURE id=$captureId segment=$segment utc=${Instant.now()} uptimeMs=${SystemClock.elapsedRealtime()} ===\n")
+        writeSafe("PITWALL_SOURCE sha=${BuildConfig.SOURCE_SHA}\n")
         writeSafe("${CrashReports.about()} · build=${BuildConfig.BUILT_AT} · device=${Build.DEVICE}\n")
         writeSafe("Scope: app process logcat, buffers main/system/crash. Surface timeout repeats are counted.\n")
         if (rotate) {

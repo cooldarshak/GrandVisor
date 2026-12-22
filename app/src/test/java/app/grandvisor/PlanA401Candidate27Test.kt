@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanA401Candidate27Test {
+    @Test fun guardOnlyOneRenderQuantumWhileNearAnUnreadCut() {
+        fun guard(cut: Long?, advance: Long, read: Long): Boolean {
+            val pacing = ArchiveCameraReadAhead()
+            pacing.begin(1_000_000, 1_000_000, 2_000, true, read, cut)
+            pacing.output(1_000_000)
+            pacing.begin(1_000_000 + advance, 1_000_000 + advance, 2_000, true, read, cut)
+            return pacing.deferInput()
+        }
+        assertTrue(guard(1_420_000, 7_000, 1_300_000))
+        assertFalse(guard(1_420_000, 21_000, 1_300_000))
+        assertFalse(guard(1_420_000, 7_000, 1_299_999))
+        assertFalse(guard(1_360_000, 7_000, 1_300_000))
+        assertFalse(guard(null, 7_000, 1_300_000))
+    }
+
     @Test fun protectOnlyKnownUnreadCutsBeforeTheyReachTheRendererFence() {
         assertNull(CameraPacing.earliestUnreadCut(-1, listOf(100_000), emptyList()))
         assertEquals(281_000L, CameraPacing.earliestUnreadCut(100_000, listOf(160_000), listOf(281_000)))

@@ -30,6 +30,16 @@ class AvcPlaybackAdmissionTest {
     private fun span(w: Int, h: Int) = AvcSampleWindow.Span(0, 500000, 25, w, h, 20000, true)
     private val mixed = listOf(span(1920,1080), span(1280,720), span(960,540), span(1280,720))
     private val rates = listOf(8000000, 4000000, 2000000, 4000000)
+    @Test fun transportChargesInBandHeadersOnceAndKeepsTheDemuxCopy() {
+        val mp4 = requireNotNull(AvcPlaybackAdmission.cost(mixed, 6_000_000, rates, 1920, 1080))
+        val ts = requireNotNull(AvcPlaybackAdmission.cost(mixed, 6_000_000, rates, 1920, 1080,
+            usesTransportStream = true))
+        assertEquals(mixed.size.toLong() * app.grandvisor.tiled.F1HlsFeedCapture.MAX_INIT_BYTES, mp4.input - ts.input)
+        assertEquals(ts.input * 3 + app.grandvisor.tiled.AvcArchiveSamples.stagingBytes(mixed.size), ts.heap)
+        assertEquals(mp4.pictures, ts.pictures)
+        assertEquals(mp4.codecRate, ts.codecRate)
+    }
+
     @Test fun mixedSourcesChargeBothSegmentsAndRequireAggregateCapacity() {
         val plan = requireNotNull(AvcPlaybackAdmission.cost(mixed, 2000000, rates, 1920, 1080))
         val large = requireNotNull(AvcPlaybackAdmission.cost(mixed, 2000000, rates, 3840, 2160))

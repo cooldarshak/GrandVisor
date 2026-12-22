@@ -333,6 +333,27 @@ class SelectionPresentationTraceTest {
         assertTrue(timing.latestTextureSubmission()==null)
     }
 
+    @Test fun distinguishStagedRetainedVideoFromDelayedPublicationWithoutCountingItAsMotion() {
+        val atlas = InstalledAtlasDescriptor(Any(),listOf("main"),128,64,128,64,
+            1,128,64,128,64,emptyList(),50.0,"new")
+        val scene = atlas.scene(128f,64f,listOf(VideoWindow(0,0,0f,0f,128f,64f,0f)))
+        fun frame(i:Long) = FrameIdentity(1,100+i*1_000_000L,i,100,"new")
+        for (id in 0..1) {
+            val trace = SelectionPresentationTrace(1,42,100,setOf("main"),null,
+                retainedAtTap=mapOf(id to "main"),outgoingTextureSwapNs=100)
+            trace.bindWindowIdentities(mapOf(0 to "main"))
+            for (i in listOf(30L,50L,80L,110L,140L))
+                trace.stagedSwap(scene.sourceRevision,frame(i),frame(i).latchNs,atlas,scene)
+            assertFalse(trace.observedMovement())
+            trace.presented(atlas,scene,frame(155),frame(155).latchNs,textureSwap=true)
+            val evidence = trace.report("IN_PROGRESS").getJSONObject("stagedEgl")
+            assertEquals(id == 0, evidence.getBoolean("retainedMoving"))
+            if (id == 0) assertEquals(30.0,evidence.getDouble("maxBridgedSwapGapMs"),0.0)
+            else assertTrue(evidence.isNull("maxBridgedSwapGapMs"))
+            assertFalse(trace.observedMovement())
+        }
+    }
+
     @Test fun stagedTextureSubmissionsDoNotQualifyAnUnpublishedSwitch() {
         val atlas = InstalledAtlasDescriptor(Any(),listOf("main"),128,64,128,64,
             1,128,64,128,64,emptyList(),50.0,"new")

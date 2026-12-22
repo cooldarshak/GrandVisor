@@ -19,6 +19,7 @@ internal class AvcPhasedTransport(
     private val networkScope: () -> Any?,
     private val active: () -> Boolean,
     private val ownsProgrammeVideo: () -> Boolean = { false },
+    programmeOriginUs: Long? = null,
 ) : AutoCloseable {
     class Window internal constructor(
         val startUs: Long,
@@ -117,7 +118,7 @@ internal class AvcPhasedTransport(
 
     private val lanes = choices.map(::Lane)
     private val programmeIndex = choices.indexOfFirst { it.camera == programmeCamera }
-    private val originUs = choices.getOrNull(programmeIndex)?.playlist?.startTimeUs ?: -1L
+    private val originUs = programmeOriginUs ?: choices.getOrNull(programmeIndex)?.playlist?.startTimeUs ?: -1L
     private val epoch = networkScope()
     private var residentBytes = 0L
     private var expectedStart: Long? = null
@@ -140,6 +141,21 @@ internal class AvcPhasedTransport(
      * its final source access. No newly checked read can use a retired lease. */
     fun invalidate() { revoked = true }
 
+    /** Cold preflight only. Each worker owns one lane. Divide remaining bytes
+     * before launching either read so both demux copies fit even at peak. */
+    suspend fun preload(startUs: Long) {
+        check(isCurrent() && pending == null && expectedStart == null && lanes.all { it.parents.isEmpty() })
+        for (pair in lanes.chunked(2)) {
+            val allowance = (byteBudget - residentBytes) / pair.size
+            mapArchiveFeedsBounded(pair, concurrency = pair.size) { lane ->
+                kotlinx.coroutines.runInterruptible {
+                    provedParent(lane, startUs, allowance)
+                    Unit
+                }
+            }
+        }
+    }
+
     fun prepare(startUs: Long, stopUs: Long): Window {
         check(isCurrent() && pending == null && (expectedStart == null || expectedStart == startUs))
         require(startUs in 0 until stopUs)
@@ -151,7 +167,21 @@ internal class AvcPhasedTransport(
             }
             require(firstUs in startUs until stopUs)
             val parents = lanes.map { provedParent(it, firstUs) }
-            val frontier = parents.fold(stopUs) { end, parent -> minOf(end, parent.extent.endUs) }
+            val frontier = parents.fold(stopUs) { end, parent ->
+                // A parent may contain several independent GOPs. Keep each
+                // Rust row-planning packet within its per-lane picture cap.
+                var count = 0
+                var stop = minOf(end, parent.extent.endUs)
+                for (group in parent.groups) {
+                    if (group.endUs <= firstUs) continue
+                    count += group.pictures.size
+                    if (count > MAX_WINDOW_PICTURES) {
+                        stop = minOf(stop, group.startUs)
+                        break
+                    }
+                }
+                stop
+            }
             val programme = ArrayList<AvcPhasedRows.Picture>(MAX_ROWS)
             for (group in parents[programmeIndex].groups) {
                 for (picture in group.pictures) {
@@ -176,7 +206,7 @@ internal class AvcPhasedTransport(
                     ref.group.pictures.map { picture ->
                         picture.copy(decodeIndex = Math.addExact(picture.decodeIndex, decodeOffset))
                     }.also { decodeOffset += ref.group.pictures.size }
-                }.also { require(it.size in 1..MAX_PARENT_PICTURES) }
+                }.also { require(it.size in 1..MAX_WINDOW_PICTURES) }
             }
             val carryPictures = if (next >= stopUs) emptyList() else
                 pictures.flatten().filter { it.endUs > next && it.stamp.raceUs < stopUs }
@@ -266,7 +296,7 @@ internal class AvcPhasedTransport(
         return Extent(index, segment, start, Math.addExact(start, segment.durationUs))
     }
 
-    private fun provedParent(lane: Lane, timeUs: Long): Parent {
+    private fun provedParent(lane: Lane, timeUs: Long, allowance: Long? = null): Parent {
         val playlist = lane.choice.playlist
         val time = Math.subtractExact(Math.addExact(originUs, timeUs), playlist.startTimeUs)
         val found = playlist.segments.binarySearchBy(time) { it.relativeStartTimeUs }
@@ -280,8 +310,8 @@ internal class AvcPhasedTransport(
             retire(lane.parents.removeFirst())
         }
         require(lane.parents.isEmpty() || lane.parents.first().extent.index == index)
-        if (lane.parents.isEmpty()) lane.parents.addLast(load(lane.choice, primary))
-        if (lane.parents.size == 1) lane.parents.addLast(load(lane.choice, neighbour))
+        if (lane.parents.isEmpty()) lane.parents.addLast(load(lane.choice, primary, allowance))
+        if (lane.parents.size == 1) lane.parents.addLast(load(lane.choice, neighbour, allowance?.minus(lane.parents.first().bytes)))
         val first = lane.parents.first()
         val following = lane.parents.last()
         require(following.extent.index == index + 1)
@@ -291,7 +321,7 @@ internal class AvcPhasedTransport(
         return first
     }
 
-    private fun load(choice: AvcHlsSegments.Choice, extent: Extent): Parent {
+    private fun load(choice: AvcHlsSegments.Choice, extent: Extent, allowance: Long?): Parent {
         check(isCurrent())
         val segment = extent.segment
         val uri = UriUtil.resolveToUri(choice.playlist.baseUri, segment.url)
@@ -299,7 +329,7 @@ internal class AvcPhasedTransport(
         // Bounded CmafHttpReader can hold at most one chunked response and
         // its exact copy (+1 EOF probe). Demux can hold raw + equally sized
         // access-unit storage. Both peaks use the same exclusive allowance.
-        val available = byteBudget - residentBytes
+        val available = allowance ?: (byteBudget - residentBytes)
         val limit = minOf((available - 1) / 2, F1HlsFeedCapture.MAX_MEDIA_BYTES.toLong())
         require(limit > 0L && segment.byteRangeOffset >= 0L &&
             (segment.byteRangeLength == C.LENGTH_UNSET.toLong() || segment.byteRangeLength in 1..limit))
@@ -322,7 +352,7 @@ internal class AvcPhasedTransport(
             val groups = describeGroups(extent, choice.camera, opened, width, height, format)
             check(isCurrent())
             val size = response.bytes.size.toLong()
-            residentBytes = Math.addExact(residentBytes, size)
+            synchronized(this) { residentBytes = Math.addExact(residentBytes, size) }
             handedOff = true
             return Parent(extent, choice.camera, opened, size, groups)
         } finally {
@@ -383,9 +413,10 @@ internal class AvcPhasedTransport(
 
     private companion object {
         const val MAX_ROWS = 100
-        const val MAX_PARENT_PICTURES = 202
+        const val MAX_WINDOW_PICTURES = 202
         const val MIN_PARENT_US = 40_000L
-        const val MAX_PARENT_US = MAX_PARENT_PICTURES * 40_000L
+        const val MAX_PARENT_US = 8_080_000L
+        const val MAX_PARENT_PICTURES = (MAX_PARENT_US / 20_000L).toInt()
         const val GVAP_FIXED_BYTES = 16 + 12 + 8 + 4 // magic/count/end, camera/size, CSD lengths, samples count
     }
 }

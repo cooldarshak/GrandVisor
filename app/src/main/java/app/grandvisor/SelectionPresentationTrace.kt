@@ -85,15 +85,29 @@ internal class SelectionPresentationTrace(
         var frames = 0
         var largestGap = 0L
         var published: Long? = null
+        var retainedVerified = true
+        var firstPtsUs = -1L
+        var precedingNs: Long? = null
     }
     private var staged: Staged? = null
 
-    @Synchronized fun stagedSwap(revision: Long, frame: SceneCodecTimestampCorrelation.FrameIdentity, ns: Long) {
+    @Synchronized fun stagedSwap(revision: Long, frame: SceneCodecTimestampCorrelation.FrameIdentity, ns: Long,
+                                 target: InstalledAtlasDescriptor? = null, scene: VideoScene? = null) {
         if (revision <= 0L || frame.latchNs !in startNs..ns || frame.callbackNs > ns || frame.ptsUs < 0) return
         val entry = staged?.takeIf { it.revision == revision && it.epoch == frame.generation }
             ?: Staged(revision,frame.generation,ns).also { staged = it }
         if (ns <= entry.last || frame.ptsUs <= entry.ptsUs || entry.published != null) return
         if (entry.frames > 0) entry.largestGap = maxOf(entry.largestGap,ns-entry.last)
+        if (entry.frames == 0) {
+            entry.firstPtsUs = frame.ptsUs
+            entry.precedingNs = lastNs
+        }
+        entry.retainedVerified = entry.retainedVerified && retained.isNotEmpty() && target != null &&
+            scene != null && target.generation == scene.atlasGeneration && target.sourceRevision == revision &&
+            scene.sourceRevision == revision && target.codecFormatId == frame.formatId &&
+            retained.all { old -> scene.windows.any { window ->
+                window.id == old.id && target.sourceLabels.getOrNull(window.source) == old.label
+            } }
         entry.last = ns
         entry.ptsUs = frame.ptsUs
         entry.frames++
@@ -120,12 +134,18 @@ internal class SelectionPresentationTrace(
             .put("elapsedUs",(endNs-beginNs)/1000).put("budgetMs",budgetMs).put("outcome",outcome))
     }
     private var cameraQueue: JSONObject? = null
-    @Synchronized fun recordCameraQueue(timing: app.grandvisor.tiled.ArchiveVideoSplice.Timing?) {
+    @Synchronized fun recordCameraQueue(timing: app.grandvisor.tiled.ArchiveVideoSplice.Timing?, resumedNs: Long = 0L) {
         if (timing == null || timing.armed < startNs || cameraQueue != null) return
         cameraQueue = JSONObject().put("group",timing.group).put("submittedPtsUs",timing.ptsUs)
             .put("armedFromTapNs",timing.armed-startNs).put("claimFromTapNs",timing.claimed-startNs)
             .put("openedFromTapNs",timing.opened-startNs).put("submittedFromTapNs",timing.submitted-startNs)
+            .put("swapToResumeNs", if (timing.swapNs > 0 && resumedNs >= timing.swapNs)
+                resumedNs - timing.swapNs else JSONObject.NULL)
+            .put("verifiedFromTapNs", System.nanoTime() - startNs)
             .put("scope","MEDIA3_QUEUE_TO_CODEC_CALLBACK_NOT_DISPLAY")
+    }
+    @Synchronized fun publishedCameraQueue() {
+        cameraQueue?.put("publishedFromTapNs", System.nanoTime() - startNs)
     }
     private var warmedMetadataConsumption:JSONObject?=null
     private var pickerOutput:JSONObject?=null
@@ -382,6 +402,13 @@ internal class SelectionPresentationTrace(
             .put("stagedEgl", staged?.let { pending ->
                 JSONObject().put("scope","STAGED_TEXTURE_SWAPS_NOT_QUALIFICATION")
                     .put("sourceRevision",pending.revision).put("codecEpoch",pending.epoch)
+                    .put("retainedMoving",pending.retainedVerified && pending.frames >= 2)
+                    .put("ptsAdvanceUs",pending.ptsUs-pending.firstPtsUs)
+                    .put("maxBridgedSwapGapMs",pending.precedingNs?.let { prior ->
+                        pending.published?.takeIf { pending.retainedVerified && pending.frames >= 2 &&
+                            prior <= pending.first }?.let { published -> maxOf(pending.first - prior,
+                                pending.largestGap, published - pending.last) / 1e6 }
+                    } ?: JSONObject.NULL)
                     .put("uniqueFrames",pending.frames).put("firstMs",fromTap(pending.first))
                     .put("lastMs",fromTap(pending.last)).put("maxGapMs",
                         if (pending.frames > 1) pending.largestGap / 1e6 else JSONObject.NULL)

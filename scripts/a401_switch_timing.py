@@ -66,10 +66,10 @@ def codec_generation_windows(events, counts):
             when = datetime.strptime("2000 " + day + " " + clock, "%Y %m-%d %H:%M:%S.%f")
         except ValueError:
             continue
-        if "MediaCodec:" in line and "hevc" in line.lower():
+        if "MediaCodec:" in line and re.search(r"hevc|avc", line, re.I):
             match = re.search(r"setting surface generation to (\d+)", line)
             if match:
-                configured.setdefault((pid, match[1]), []).append(when)
+                configured.setdefault((pid, match[1]), []).append((when, "HEVC" if "hevc" in line.lower() else "AVC"))
         elif "Codec2-OutputBufferQueue:" in line:
             match = re.search(r"receiving stale buffer: generation (\d+)", line)
             stale.append((pid, when, match[1] if match else None, events[line]))
@@ -90,11 +90,15 @@ def codec_generation_windows(events, counts):
     for pid, when, generation, n in stale:
         counts["codecStaleBuffers"] += n
         transitions = configured.get((pid, generation), [])
-        if len(transitions) != 1 or transitions[0] > when:
+        if len(transitions) != 1 or transitions[0][0] > when:
             counts["staleUnknownGeneration"] += n
             continue
+        configured_at, family = transitions[0]
+        counts["staleCodec_" + family] += n
+        if (when - configured_at).total_seconds() <= .020:
+            counts["staleWithin20msOfSurfaceChange_" + family] += n
         windows = releases.get(pid, [])
-        matches = sum(start <= transitions[0] <= when <= end for start, end in windows)
+        matches = sum(start <= configured_at <= when <= end for start, end in windows)
         if matches == 1:
             counts["staleGenerationDuringRelease"] += n
         elif matches or not windows:
@@ -266,6 +270,38 @@ def matched_submission(row):
             math.isclose(update - elapsed, proof["textureMs"] - proof["firstMs"], abs_tol=1e-6))
 
 
+def switch_diagnostics(edit):
+    """Only internal timestamps. Never credit a staged swap as displayed motion."""
+    def valid(value):
+        return type(value) in (float, int) and 0 <= value < 2**63 and math.isfinite(value)
+
+    values = {}
+    queue = edit.get("cameraQueue")
+    if isinstance(queue, dict) and queue.get("scope") == "MEDIA3_QUEUE_TO_CODEC_CALLBACK_NOT_DISPLAY":
+        resume = queue.get("swapToResumeNs")
+        if valid(resume):
+            values["swapToResume"] = resume / 1e6
+        verified, published = queue.get("verifiedFromTapNs"), queue.get("publishedFromTapNs")
+        if valid(verified) and valid(published) and published >= verified:
+            values["verifyToPublish"] = (published - verified) / 1e6
+    staged = edit.get("stagedEgl")
+    if isinstance(staged, dict) and staged.get("scope") == "STAGED_TEXTURE_SWAPS_NOT_QUALIFICATION":
+        gap = staged.get("maxBridgedSwapGapMs")
+        frames, delta = staged.get("uniqueFrames"), staged.get("ptsAdvanceUs")
+        if (staged.get("retainedMoving") is True and type(frames) is int and frames >= 2 and
+                type(delta) is int and delta > 0 and valid(gap)):
+            values["retainedSwapGap"] = gap
+    timing = edit.get("switchTiming")
+    activation = timing.get("verifiedReadinessAtActivation") if isinstance(timing, dict) else None
+    if isinstance(activation, dict):
+        supply = activation.get("incomingSupply")
+        if isinstance(supply, list) and 1 <= len(supply) <= 8:
+            for key in ("MASTER", "PLAYLIST", "INIT", "VIDEO", "RESIDENT", "UNKNOWN"):
+                if key in supply:
+                    values["supply_" + key] = supply.count(key)
+    return values
+
+
 def runtime_evidence(path):
     """Count direct logcat records once across overlapping exports in one ZIP."""
     events = Counter()
@@ -287,6 +323,11 @@ def runtime_evidence(path):
                             continue
                         if not isinstance(edit,dict):
                             continue
+                        tap_id = edit.get("tapMonotonicNs")
+                        metrics = switch_diagnostics(edit)
+                        if type(tap_id) is int and tap_id > 0 and metrics:
+                            part[f"EDIT_TIMING tap={tap_id} " + " ".join(
+                                f"{key}={value:.6f}" for key, value in metrics.items())] = 1
                         receipt=edit.get("input")
                         source=receipt.get("source") if isinstance(receipt,dict) else None
                         if source in ("ANDROID_POINTER_DISPATCH","NON_POINTER_BUTTON_ACTIVATION",
@@ -394,7 +435,7 @@ def runtime_evidence(path):
                         "CAMERA_WINDOW ", "CAMERA_FEEDBACK ", "sending message to a Handler on a dead thread",
                         "CAMERA_STORE_DECLINED ", "CAMERA_SOURCE_STORE ", "VIEWER_FIRST_COMMIT ", "MAIN_THREAD_STALL ",
                         "SINGLE_DECODER_SCENE ", "PitwallFrames: role=player ", "CAMERA_GOP_INDEX ",
-                        "CAMERA_SOURCE_CUT_REJECT ", "SCENE_CODEC_RELEASE ", "event=avcTrackInventory ", "AVC_OWNER ", "AVC_WINDOW ", "AVC_SWAP ", "phase=REBUFFER ")):
+                        "CAMERA_SOURCE_CUT_REJECT ", "SCENE_CODEC_RELEASE ", "event=avcTrackInventory ", "AVC_OWNER ", "AVC_PROGRAMME_CLOCK ", "AVC_PHASE_COST ", "TERMINAL_OWNER_RELEASE ", "AVC_WINDOW ", "AVC_SWAP ", "phase=REBUFFER ")):
                         part[line] += 1
             events |= part
     counts = Counter()
@@ -405,7 +446,29 @@ def runtime_evidence(path):
     transfer_ms = {}
     for line in events.elements():
         fields = dict(re.findall(r"(\w+)=([\w.-]+)", line))
-        if line.startswith("MANUAL "):
+        if line.startswith("EDIT_TIMING "):
+            for key, value in fields.items():
+                if key.startswith("supply_"):
+                    counts[key] += int(float(value))
+                elif key != "tap":
+                    transfer_ms.setdefault(key, []).append(float(value))
+        elif "GrandVisorSingleDecoder: AVC_PROGRAMME_CLOCK " in line:
+            state = fields.get("result", "")
+            if re.fullmatch("[A-Z_]{1,40}", state):
+                counts["avcProgrammeClock_" + state] += 1
+            for key in ("startDeltaUs", "durationDeltaUs"):
+                delta = fields.get(key, "")
+                if re.fullmatch("-?[0-9]{1,19}", delta):
+                    counts["avcAbsMax_" + key] = max(counts["avcAbsMax_" + key], abs(int(delta)))
+        elif "GrandVisorSingleDecoder: AVC_PHASE_COST " in line:
+            for key in ("inputBytes", "heapBytes", "pictureBytes", "totalBytes", "codecRate"):
+                value = fields.get(key, "")
+                if re.fullmatch("[0-9]{1,19}", value):
+                    counts["avcProjectedPeak_" + key] = max(counts["avcProjectedPeak_" + key], int(value))
+        elif "PitwallPlayback: TERMINAL_OWNER_RELEASE " in line:
+            if re.fullmatch("[0-9]{1,19}", fields.get("elapsedUs", "")):
+                transfer_ms.setdefault("terminalOwnerRelease", []).append(int(fields["elapsedUs"]) / 1000)
+        elif line.startswith("MANUAL "):
             lane="manual_"+fields["source"]
             for key in ("handler","activation","down","feedback"):
                 if key in fields:
@@ -1434,6 +1497,33 @@ def revised_submission_counts(report):
     return dict(outcomes=dict(counts), verified=verified, planned=planned)
 
 
+def revised_cohorts(report):
+    """Keep missed, repeated and readiness-unknown attempts in each denominator."""
+    if revised_submission_counts(report) is None:
+        return {}
+    groups = {}
+    rows = report["switches"]
+    ids = Counter(r.get("traceId") for r in rows if type(r.get("traceId")) is int)
+    for row in rows:
+        timing = row["releaseTiming"]
+        prior = row.get("priorChannelIds")
+        direction = f"{len(prior) if isinstance(prior, list) else '?'}->{row.get('targetFeeds', '?')}"
+        key = (row.get("operation", "UNKNOWN"), direction, submission_route(row), timing["readiness"],
+               timing.get("limitMs"))
+        group = groups.setdefault(key, dict(attempts=0, within=0, times=[], outcomes=Counter()))
+        group["attempts"] += 1
+        outcome = timing["outcome"]
+        trace = row.get("traceId")
+        if outcome in ("WITHIN_SUBMISSION_LIMIT", "OVER_LIMIT", "READINESS_UNVERIFIED"):
+            if type(trace) is not int or trace <= 0 or ids[trace] != 1 or not matched_submission(row):
+                outcome = "UNVERIFIED"
+            else:
+                group["times"].append(timing["submissionMs"])
+        group["outcomes"][outcome] += 1
+        group["within"] += outcome == "WITHIN_SUBMISSION_LIMIT"
+    return groups
+
+
 def measured_edit_budget(row):
     """Split a verified edit at the matching group and arm. No modeled delay.
     Reads describe occupied wall time, not exclusive causes of the delay.
@@ -1599,6 +1689,10 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
             print("Revised A4-01 submission screen", report["run"],
                   f"{revised['verified']}/{revised['planned']} unique submissions within limits",
                   revised["outcomes"], "physical presentation unverified")
+            for key, group in revised_cohorts(report).items():
+                bound = "upper bound only" if key[3] == "UNVERIFIED" else "limit"
+                print("Revised cohort", report["run"], *key[:4], bound, key[4], "ms",
+                      f"within={group['within']}/{group['attempts']}", dict(group["outcomes"]), stats(group["times"]))
     if any(row.get("avcMotion") is not None for row in rows):
         print("Matched submission types", dict(Counter(
             ("AVC_RETAINED_PROJECTION" if row["avcMotion"].get("retainedProjection") else "AVC_MOVING_TEXTURE")
@@ -1608,9 +1702,9 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     for route, group in sorted(addition_readiness(rows).items()):
         print("Fully prepared additions at Apply", route, f"{group['ready']}/{group['attempts']}",
               "attempted, readiness unknown", group["unknown"])
-    for key, group in sorted(intent_cohorts(rows).items()):
+    for key, group in sorted(intent_cohorts([r for r in rows if not r.get("releaseTiming")]).items()):
         target = 100 if key[-1] in ("REMOVAL", "INSTALLED_AT_INTENT") else 500
-        print("At activation", *key, f"within {target}ms={group['within']}/{group['attempts']}",
+        print("Legacy activation diagnostic", *key, f"within {target}ms={group['within']}/{group['attempts']}",
               f"over={group['over']} failures={group['failures']} unknown={group['unverified']}",
               stats(group["times"]))
     for action in ("ADD", "READD", "REPLACE"):

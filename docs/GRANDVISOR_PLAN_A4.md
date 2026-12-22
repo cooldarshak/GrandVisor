@@ -1,5 +1,41 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
+### Build 56 device audit and follow-up
+
+The export for source `f01f3fd` contains 29,030 lines in two rotated phone logs and a separate A4-01 summary. Keep the observations below scoped to that capture. It predates the source and capture binding now required for standalone exports. There is no matching TV, physical display, power or sustained workload result.
+
+| Milestone | What the capture establishes | Remaining acceptance work |
+|---|---|---|
+| 01 | Twenty scripted edits reached moving atlas submission with one observed video decoder each. Ten removals took 19–46 ms and one installed reveal took 35 ms. Three measured returns to a single video source took 1.18–1.82 s. No audio underrun delta in the twenty windows. | 11/20 met internal limits. Nine additions or replacements took 1.20–3.79 s with unknown readiness. Two rapid edits were superseded. Feedback missed 100 ms on the last removal and both installed-probe actions. Preserve all attempts, verify physical audio, display continuity and comparable classes. |
+| 02 | No observed surface timestamp regressions or client lease violations. All seven stale buffers match AVC generations within 20 ms of surface changes. | Distinguish generation changes from terminal releases. The 19 callbacks after their scheduled presentation time do not establish callbacks after teardown. Recheck ordinary, protected, rotation, background and terminal paths. |
+| 03 | 287 source hits in benchmark network counters. All 323 requests closed, including 12 interrupted and three cancelled. Six of seven rewind reads used cache. Observed maximum cache residency was just under 64 MiB. | One of four picker promotions supplied video. Check exact prerequisite consumption, pressure, expiry, network changes and recovery. Post-activation hits cannot establish readiness at Apply. |
+| 04 | Imola 2021 declined single-decoder handoff three times for programme clock checks with five, four and four feeds. No single-owner picture was submitted. The log lacks the precise rejected clock field. | Verify original programme audio, correct camera time, one active video decoder and no hidden players on actual legacy starts, edits, seeks and teardown. Retain the compatible fallback on unsafe input. |
+| 05 | 2,623 sampled ownership records with zero reported findings. The source inventory is present. | Fourteen native routes have no runtime evidence, including all four AVC operations. Verify the exact signed binary, packaged exports, route coverage and no duplicate work. |
+| 06 | The scripted windows reported 285 of 1,615 UI frames over deadline. One manual edit spanned 155 ms between published layouts with five intermediate staged swaps. | Check actual retained picture continuity, map geometry, focus, visual parity and overlay costs on matched devices. |
+| 07 | Process PSS peaked at 839 MiB during a mixed workload. A player UI frame reached 741 ms. | Compare steady one, four and eight feed workloads, 100 cycles, sustained heat, energy, memory retirement and race-length playback. A transient peak is insufficient for the steady gates. |
+| 08 | All scripted edits attempted, rapid series settled, initial selection restored. | Physical acceptance remains unverified. Require signed identity, handset and TV parity, lifecycle, accessibility, protected and live routes and independent review. |
+
+#### Source follow-up by work item
+
+1. Resolve the programme clock against the playing Media3 HLS snapshot. Report which check failed before decoder transfer.
+2. Use explicit UTC origins across different variant timelines. Revalidate the playing clock immediately before handoff. Never guess offsets from a season or label.
+3. Search successive staggered transport boundaries for usable lead and verify a successor. Split long parents into bounded independent groups and reuse loaded parents when the clock advances.
+4. Keep incumbent playback during preflight. Reject unverified clocks, unsupported capacity and unaffordable inputs before taking decoder ownership.
+5. Record the first missing master, variant playlist, initialization or video per incoming camera at activation. Keep incomplete or unprovable evidence unverified.
+6. Track retained-source identity and advancing PTS across staged swaps. Measure callback, resume and publication separately. Preserve the published-layout continuity gate.
+7. Permit cache-only preparation with multiple incumbents under the same authorization, quality, ordering, budget and playback fences.
+8. Allow one bounded advancing render step near a known unread cut with fresh output. Continue normal feeding when the guard fails.
+9. Retain every unchanged installed prefix slot in a prepared splice. Keep projection separate from a transition that requires new video.
+10. Measure viewer response separately from moving video. The 104, 114 and 109 ms feedback misses remain open until remeasured.
+11. Request independent clear-player stops before blocking teardown. Keep protected and composition teardown under their existing owners.
+12. Correlate AVC and HEVC surface changes by process, codec generation and time. Avoid synchronous platform analytics on ordinary feed creation. Keep app evidence enabled.
+13. Count in-band transport headers once and retain demux, staging, picture, cap and low-memory checks. Export projected costs separately from observed memory.
+14. Reuse timing tower speed and gear results until the next sample or expiry. Recompute after a seek or input replacement. Preserve independent map and tower sampling.
+15. Bind standalone benchmark ownership evidence to consistent source, APK, manifest and capture IDs. Reject mixed captures. Older files cannot certify an APK.
+16. Exercise two original transport clocks, four six-second parents and 1,200 pictures. Candidate checks require the clock, readiness, retention, speed and scheduling regressions to run.
+17. Use the separate cycle, steady, endurance and full-race workloads. The short switching benchmark supplies none of these verdicts.
+18. Run phone and TV fixture checks separately from the authorized physical route matrix. No change to the release limits or automatic promotion based on fixture results.
+
 ### Camera restore, texture budget and TV review
 
 - Distinguish an authorized undo from a partial shrink that may have retired a lane, even when the picker returns the original list instance. Restore the current feed leases before publishing. If a claim fails, retire the attempt before returning any acquired leases.

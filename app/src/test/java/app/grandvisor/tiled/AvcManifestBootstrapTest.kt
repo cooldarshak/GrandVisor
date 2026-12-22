@@ -145,6 +145,40 @@ class AvcManifestBootstrapTest {
         assertEquals(listOf("1.m4s", "0.m4s"), common.lanes.map { it.segment.url })
     }
 
+    @Test fun bindActualProgrammeAcrossRenditionClockAndDurationChanges() {
+        val input = sources.take(4)
+        val legacy = reader { path, text ->
+            val plain = text.lineSequence().filterNot { it.startsWith("#EXT-X-MAP:") }.joinToString("\n") + "\n"
+            if (path == "/8/small") plain.replace("00:00:00Z", "00:00:00.931Z")
+                .replace("#EXTINF:2.0,", "#EXTINF:1.98,") else plain
+        }
+        fun load(request: List<Source>) = runBlocking {
+            AvcManifestBootstrap.load(request, legacy, allowTransportStream = true) { true }
+        }
+        val candidates = load(input)
+        val playing = load(input.map { it.copy(quality = VideoQuality.P540) }).first().playlist
+        val bound = AvcManifestBootstrap.bindProgramme(candidates, playing, input.first()) { true }
+        assertEquals("ACTIVE_TRANSPORT", bound.reason)
+        val tracker = AvcManifestBootstrap.bindProgramme(candidates, playing, input.first(),
+            decodedSize = 1920 to 1080) { true }
+        assertEquals("PRIMARY_CLOCK", tracker.reason)
+        assertSame(candidates, tracker.lanes)
+        val lanes = requireNotNull(bound.lanes)
+        assertSame(playing, lanes.first().playlist)
+        assertEquals(540, lanes.first().size.height)
+        assertEquals(3_980_000L, lanes.first().playlist.durationUs)
+        assertEquals(candidates.drop(1), lanes.drop(1))
+        val window = AvcArchiveWindow.locate(lanes.map { it.playlist }, 500_000L, true)
+        assertEquals(AvcArchiveWindow.Status.MISALIGNED, window.status)
+        assertEquals(-931_000L, window.startDeltaUs)
+        assertNull(AvcManifestBootstrap.bindProgramme(candidates.reversed(), playing, input.last()) { true }.lanes)
+        assertEquals("EXACT", AvcManifestBootstrap.bindProgramme(candidates,
+            candidates.first().playlist, input.first()) { true }.reason)
+        assertThrows(IllegalStateException::class.java) {
+            AvcManifestBootstrap.bindProgramme(candidates, playing, input.first()) { false }
+        }
+    }
+
     @Test fun reopeningSameFeedsReusesOnlyFreshNetworkAndAccountScopedPlaylists() {
         val reuse = FiniteArchiveMetadataReuse()
         val input = sources.take(2)

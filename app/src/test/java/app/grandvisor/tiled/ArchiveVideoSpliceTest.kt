@@ -147,9 +147,10 @@ class ArchiveVideoSpliceTest {
         assertSame(candidate,route.claimBoundary(8))
         route.opened(candidate,8,200)
         assertNull(route.timing(candidate))
+        clock = 520L
         assertTrue(route.submitted(8_050_000,500))
         assertNull(route.timing(Any()))
-        assertEquals(ArchiveVideoSplice.Timing(8,100,150,200,500,8_050_000),route.timing(candidate))
+        assertEquals(ArchiveVideoSplice.Timing(8,100,150,200,500,8_050_000,520),route.timing(candidate))
         route.publish(candidate)
         assertNull(route.timing(candidate))
     }

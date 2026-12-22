@@ -30,12 +30,12 @@ internal object AvcPlaybackAdmission {
     data class Cost(val width: Int, val height: Int, val fps: Int, val pictures: Long,
                     val input: Long, val heap: Long, val total: Long, val codecRate: Int)
 
-    fun inputAllowance(bitrates: List<Int>, secondsUs: Long): Long {
+    fun inputAllowance(bitrates: List<Int>, secondsUs: Long, embeddedInit: Boolean = false): Long {
         require(bitrates.size in 2..8 && bitrates.all { it > 0 } && secondsUs > 0)
         return bitrates.sumOf {
             val estimate = (it * (secondsUs / 8_000_000.0) * 2).toLong()
             minOf(estimate, app.grandvisor.tiled.F1HlsFeedCapture.MAX_MEDIA_BYTES.toLong()) +
-                app.grandvisor.tiled.F1HlsFeedCapture.MAX_INIT_BYTES
+                (if (embeddedInit) 0 else app.grandvisor.tiled.F1HlsFeedCapture.MAX_INIT_BYTES)
         }
     }
 
@@ -60,7 +60,9 @@ internal object AvcPlaybackAdmission {
         val pictures = textures * (first.count + 1)
         // The observed media rate sizes a bounded transfer allowance. A burst
         // above this allocation declines the attempt instead of growing the heap.
-        val input = inputAllowance(bitrates, secondsUs)
+        // TS carries parameter sets in-band. It never allocates a separate
+        // EXT-X-MAP per lane. Keep the same peak-rate and media byte caps.
+        val input = inputAllowance(bitrates, secondsUs, embeddedInit = usesTransportStream)
         // Java owns the staging area and both input windows. The Rust packet
         // builder and serialized output are native allocations in the OS budget.
         val staging = app.grandvisor.tiled.AvcArchiveSamples.stagingBytes(spans.size).toLong()

@@ -191,6 +191,26 @@ def phased_transport_playlists(root):
             playlist.extend(["#EXTINF:1.0,", name])
         playlist.append("#EXT-X-ENDLIST")
         (root / f"phase-{camera}.m3u8").write_text("\n".join(playlist) + "\n")
+        # A transport parent can contain several independent GOPs. Preserve
+        # original PTS across adjacent six-second parents at 50 Hz.
+        playlist[1] = "#EXT-X-TARGETDURATION:6"
+        del playlist[3:]
+        for group in range(2):
+            name = f"long-phase-{group}-{camera}.ts"
+            start = 1 + 6 * group
+            run(["ffmpeg", "-v", "error", "-y", "-stream_loop", "5", "-i", str(source),
+                 "-c:v", "copy", "-mpegts_copyts", "1", "-muxdelay", "0", "-output_ts_offset",
+                 f"{start}.{phase_ms:03d}", "-f", "mpegts", str(root / name)], check=True)
+            data = run(["ffprobe", "-v", "error", "-show_entries", "packet=pts_time,flags",
+                        "-of", "json", str(root / name)], capture_output=True, check=True)
+            packets = json.loads(data.stdout)["packets"]
+            assert [i for i, packet in enumerate(packets) if "K" in packet["flags"]] == list(range(0, 300, 50))
+            assert sorted(round(float(packet["pts_time"]) * 1_000_000) for packet in packets) == [
+                start * 1_000_000 + phase_ms * 1000 + i * 20_000 for i in range(300)]
+            playlist.extend(["#EXTINF:6.0,", name])
+        playlist.append("#EXT-X-ENDLIST")
+        (root / f"long-phase-{camera}.m3u8").write_text("\n".join(playlist) + "\n")
+    print("Verified four six-second phased transport parents, 1,200 pictures")
     print("Verified six phased AVC groups with independent 50 fps transport clocks")
 
 

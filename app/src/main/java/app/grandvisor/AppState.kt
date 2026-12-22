@@ -5941,7 +5941,11 @@ class AppState(
             !PlanRProduction.reuse || PlanRProduction.current != null ||
             archiveCompositionStarting || cameraPublication != null || isTclG09() ||
             settings.compactClearAtlasTrial || !settings.nativeRustStitching) return
-        val tile = tiles.singleOrNull()?.takeIf { it.contentId == warm.contentId && it.audible } ?: return
+        val existing = tiles.toList()
+        val tile = existing.firstOrNull()?.takeIf { it.contentId == warm.contentId && it.audible } ?: return
+        if (existing.any { it.contentId != warm.contentId } || existing.count { it.audible } != 1) return
+        val incumbents = existing.map { it.feed.sourceStream }
+        val incumbentLabels = incumbents.map { it.profileLabel }
         val owner = runningClearProgramme(warm.contentId)?.takeIf { it === tile.feed } ?: return
         val graph = owner.archiveVideoGraph?.takeIf {
             it === owner.archiveSceneSession && it.pickerPreparationEligible
@@ -5955,13 +5959,15 @@ class AppState(
         val group = graph.segmentAt(window.positionMs * 1_000L)
         val offer = sessions[warm.contentId] ?: return
         val main = tile.feed.sourceStream
-        if (runCatching { offer.channelStream(tile.channel, warm.contentId) }.getOrNull() != main) return
+        if (existing.indices.any { i ->
+                runCatching { offer.channelStream(existing[i].channel, warm.contentId) }.getOrNull() != incumbents[i]
+            }) return
         val incoming = channels.map { channel ->
             runCatching { offer.channelStream(channel, warm.contentId) }.getOrNull() ?: return
         }
-        val streams = listOf(main) + incoming
+        val streams = incumbents + incoming
         val labels = streams.map { it.profileLabel }
-        if (graph.sourceLabels.singleOrNull() != main.profileLabel || labels.distinct().size != labels.size ||
+        if (graph.sourceLabels != incumbentLabels || binding.atlas.sourceLabels != incumbentLabels || labels.distinct().size != labels.size ||
             incoming[channels.indexOf(warm.channel)].let { it.profileLabel != warm.label || it.url != warm.uri } ||
             streams.any { it.profileGroup != main.profileGroup } ||
             streams.any { it.licenseUrl != null || ManifestProtocol.fromUrl(it.url) != ManifestProtocol.HLS ||
@@ -5985,7 +5991,7 @@ class AppState(
         if (!plan.mayContainClearArchive ||
             plan.feeds.map { it.label to it.manifestUrl } != streams.map { it.profileLabel to it.url }) return
         val requests = incoming.associate { it.profileLabel to (it.url to heights.getValue(it.profileLabel)) }
-        val retained = mapOf(programme to heights.getValue(programme))
+        val retained = incumbentLabels.associateWith { heights.getValue(it) }
         val sourceScope = PlanRMediaTransport.metadataCacheScope() ?: return
         val principal = api
         val token = principal.ascendon ?: return
@@ -6018,6 +6024,9 @@ class AppState(
                 sessions[warm.contentId] === offer && pickerWarmStillOwned(warm.epoch) &&
                 DefaultNetworkEpoch.snapshot() == warm.network && PlanRMediaTransport.metadataCacheScope() == sourceScope &&
                 runningClearProgramme(warm.contentId) === owner && owner.archiveVideoGraph === graph &&
+                existing.size == tiles.size && existing.indices.all { i ->
+                    tiles[i] === existing[i] && tiles[i].feed.sourceStream == incumbents[i]
+                } &&
                 owner.archiveSceneSession === graph && owner.preparedArchiveOutputEpoch() == outputEpoch &&
                 installedAtlasFor(owner) === binding.atlas && clearSceneBinding === binding &&
                 player.isPlaying && player.playbackParameters.speed == 1f && !player.isCurrentMediaItemLive &&
@@ -6057,12 +6066,12 @@ class AppState(
                         expectedWarmReceipt = warm.receipt, reservedAtlasSlots = slots,
                         exactHeights = if (slots == null) heights else emptyMap(),
                         initialThermalStatus = archiveWorkThermalStatus, programmeReserveMs = programmeBufferMs,
-                        incumbentLabels = setOf(programme), startupClock = {
+                        incumbentLabels = retained.keys, startupClock = {
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                                 if (!authorized() || !requested())
                                     throw kotlinx.coroutines.CancellationException("Picker archive preparation superseded")
                                 ArchiveStartupClock(window.positionMs, 1f, advancing = false,
-                                    programmeBufferMs = programmeBufferMs, incumbentLabels = setOf(programme))
+                                    programmeBufferMs = programmeBufferMs, incumbentLabels = retained.keys)
                             }
                         })
                     val next = requireNotNull(session)
@@ -6382,28 +6391,31 @@ class AppState(
         warmPickedMetadata(sheet)
     }
 
-    private data class PickerReadiness(val cachedInputsAtActivation: Boolean, val candidateWaitMs: Double)
+    private data class PickerReadiness(val cachedInputsAtActivation: Boolean, val candidateWaitMs: Double,
+        val warmReady: Boolean, val supply: List<app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply>?)
 
     private fun pickerReadiness(sheet: FeedPicker, handlerNs: Long): PickerReadiness? {
-        val warm = pickerMetadataWarm ?: return null
+        val warm = pickerMetadataWarm?.takeIf { it.network == DefaultNetworkEpoch.snapshot() }
         val owner = benchmarkPlaybackOwner ?: return null
         val graph = owner.archiveVideoGraph ?: return null
         val player = owner.playerOrNull ?: return null
-        if (!graph.adaptiveVideoEligible || !player.isPlaying || owner.recoveringProgramme ||
-            warm.network != DefaultNetworkEpoch.snapshot() || sheet.selected.isEmpty()) return null
+        if (!graph.pickerPreparationEligible || !player.isPlaying || owner.recoveringProgramme ||
+            sheet.selected.isEmpty()) return null
         val dataScope = PlanRMediaTransport.metadataCacheScope() ?: return null
         val positionMs = player.currentPosition
         val speed = player.playbackParameters.speed
         val target = graph.nextPickerMediaWindow(positionMs, speed) ?: return null
-        if (target.queueBoundaryMs != target.positionMs || target.positionMs <= positionMs) return null
+        if (target.queueBoundaryMs <= positionMs) return null
         val offer = sessions[sheet.contentId] ?: return null
         val requests = sheet.selected.associate { channel ->
             val stream = runCatching { offer.channelStream(channel, sheet.contentId) }.getOrNull() ?: return null
             stream.profileLabel to ((stream.authorizedHlsCandidateUrl ?: stream.url) to
                 pickerMetadataHeight(sheet, stream.profileLabel))
         }
-        if (requests.size != sheet.selected.size || !warm.receipt.readyBefore(dataScope, handlerNs,
-                target.programmeStartUs, target.durationUs, requests)) return null
+        if (requests.size != sheet.selected.size) return null
+        val warmReady = warm != null && warm.receipt.readyBefore(dataScope, handlerNs,
+            target.programmeStartUs, target.durationUs, requests)
+        val supply = if (warmReady) null else graph.incomingSupply(target, requests, dataScope, handlerNs, warm?.receipt)
         val installed = installedAtlasFor(owner)?.takeIf { isInstalledClearSceneOwner(owner, it) }
         val retained = tiles.filter { it.contentId == sheet.contentId && it.channel !in sheet.removing }
             .associate { tile ->
@@ -6413,7 +6425,8 @@ class AppState(
         // This attests bytes for the chosen parent, not an armed joint cut.
         val cached = installed != null && retained.keys.all { it in installed.sourceLabels } &&
             graph.residentPickerIncumbents(target, retained, dataScope, handlerNs)
-        return PickerReadiness(cached, (target.queueBoundaryMs - positionMs) / speed.toDouble())
+        return PickerReadiness(cached, (target.queueBoundaryMs - positionMs) / speed.toDouble(),
+            warmReady, supply)
     }
 
     private class AvcPickerPrepared(val incoming: app.grandvisor.tiled.AvcHlsSegments.PickerGroup?,
@@ -6580,8 +6593,10 @@ class AppState(
         val actionTrace = traceSelection(sheet.contentId, tiles.filter { it !in freed && it.contentId == sheet.contentId }.map { it.channel } + adds,
             "PICKER_APPLY warmEpoch=$warmEpoch", inputReceipt)
         actionTrace?.switchTiming?.pickerPrepared(promoted && preparedBeforeApply > 0, if (promoted) preparedBeforeApply else 0, promoted,
-            parentsBeforeApply?.takeIf { promoted }, promoted && activationReadiness != null)
-        if (promoted && activationReadiness != null) actionTrace?.switchTiming?.pickerCacheAtActivation(
+            parentsBeforeApply?.takeIf { promoted }, promoted && activationReadiness?.warmReady == true)
+        if (activationReadiness != null) actionTrace?.switchTiming?.pickerSupplyAtActivation(
+            activationReadiness.supply?.takeIf { warmBeforeApply == null || promoted },
+            promoted && activationReadiness.warmReady,
             activationReadiness.cachedInputsAtActivation, activationReadiness.candidateWaitMs)
         if (actionTrace != null && avcStoredBeforeApply.isNotEmpty()) {
             actionTrace.switchTiming.avcPickerStored(avcStoredBeforeApply, handler, avcPrepared?.incoming)
@@ -8440,6 +8455,7 @@ class AppState(
                                                 true
                                             }
                                             if(ready==true){
+                                                val resumedNs = System.nanoTime()
                                                 val player = host.feed.player
                                                 val confirmed = app.grandvisor.tiled.ArchiveCameraChange.awaitDecoderReceipt(
                                                     current = {
@@ -8457,7 +8473,7 @@ class AppState(
                                                 if (!confirmed) throw IOException("Camera decoder receipt unavailable " +
                                                     "count=$observedActiveVideoDecoders state=${player.playbackState} " +
                                                     "frame=${host.feed.hasRenderedFirstFrame} reuse=${host.feed.archiveReuseResult}")
-                                                actionTrace?.recordCameraQueue(previousVideoGraph.localVideoSplice.timing(session))
+                                                actionTrace?.recordCameraQueue(previousVideoGraph.localVideoSplice.timing(session), resumedNs)
                                                 videoSpliceReady=true
                                                 return@release
                                             }
@@ -8680,6 +8696,7 @@ class AppState(
                             check(host.feed.publishArchiveVideoSplice(previousVideoGraph,session)) {
                                 "Camera frame or surface receipt changed before publication"
                             }
+                            actionTrace?.publishedCameraQueue()
                             val atlas=checkNotNull(host.feed.installedArchiveAtlas)
                             val visible=if (expansion?.mask?.changed==true) tiles.toList() else selected
                             val hidden=selected.filter { expansion?.mask?.isHidden(it.id)==true }
@@ -15390,7 +15407,13 @@ class AppState(
         timing = null
         radioDockArea = null
         combinedOverlayPlan = null
-        retirePlaybackOwners(tiles.map { it.feed }, { it.release() }) { error ->
+        val terminalOwners = tiles.map { it.feed }.distinct()
+        // Queue all independent decoder stops before the first blocking
+        // surface detach. Media3 ownership stays on its application looper.
+        if (terminalOwners.size > 1) retirePlaybackOwners(terminalOwners, { it.beginTerminalStop() }) { error ->
+            android.util.Log.w("PitwallPlayback", "TERMINAL_STOP_FAILED type=${error.javaClass.simpleName}")
+        }
+        retirePlaybackOwners(terminalOwners, { it.release() }) { error ->
             android.util.Log.w("PitwallPlayback", "TERMINAL_FEED_RELEASE_FAILED type=${error.javaClass.simpleName}")
         }
         tiles.clear()

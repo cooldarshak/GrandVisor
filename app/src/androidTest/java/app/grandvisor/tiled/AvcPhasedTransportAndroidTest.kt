@@ -28,7 +28,7 @@ class AvcPhasedTransportAndroidTest {
             }
             AvcHlsSegments.Choice(camera, playlist, size)
         }
-        val reads = mutableListOf<String>()
+        val reads = java.util.Collections.synchronizedList(mutableListOf<String>())
         val reader = CmafHttpReader {
             ByteArrayDataSource { uri ->
                 val name = requireNotNull(uri.lastPathSegment)
@@ -55,6 +55,31 @@ class AvcPhasedTransportAndroidTest {
             records.add(group.lane.camera to start)
             nextToken += 50
         }
+
+        // Six seconds at 50 Hz is 300 samples per camera. Only the current
+        // phased window enters the bounded Rust packet, never the full parent.
+        val longChoices = sizes.mapIndexed { camera, size ->
+            val name = "long-phase-$camera.m3u8"
+            val playlist = assets.open(name).use {
+                HlsPlaylistParser().parse(Uri.parse("https://fixture.invalid/$name"), it) as HlsMediaPlaylist
+            }
+            AvcHlsSegments.Choice(camera, playlist, size)
+        }
+        AvcPhasedTransport(reader, longChoices, 0, inputBudget, { network }, { true }).use { transport ->
+            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { transport.preload(2_500_000L) }
+            val window = transport.prepare(2_500_000L, 6_000_000L)
+            assertEquals(100, window.programmePts.size)
+            assertEquals(4_500_000L, window.nextProgrammeUs)
+            assertTrue(window.lanes.all { it.size == 150 })
+            assertEquals(100, requireNotNull(AvcPhasedRows.plan(0, window.programmePts,
+                window.lanes, detachedBudget)).rows.size)
+            val proofs = mutableListOf<Pair<Int, Long>>()
+            transport.probeGroups(window) { pack(it, proofs) }
+            assertEquals(6, proofs.size)
+            assertEquals(4, reads.size)
+        }
+        reads.clear()
+        nextToken = 0L
 
         val plans = mutableListOf<List<AvcFrameQueue.PhaseRow>>()
         AvcPhasedTransport(reader, choices, 0, inputBudget, { network }, { true }).use { transport ->

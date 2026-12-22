@@ -12,6 +12,7 @@ internal class ArchiveCameraReadAhead {
     private var positionUs = -1L
     private var queuedUs = -1L
     private var enabled = false
+    private var stepUs = 0L
     private var guardedCutUs = Long.MAX_VALUE
     private var deferredThisRender = false
     @Volatile var deferredRenders = 0L
@@ -35,6 +36,7 @@ internal class ArchiveCameraReadAhead {
         enabled = active && requestedUntilMs > nowUs / 1000L &&
             lastOutputUs >= 0 && nowUs - lastOutputUs in 0L..65_000L &&
             positionUs >= 0 && position - positionUs in 1L..80_000L
+        stepUs = if (enabled) (position - positionUs).coerceAtMost(20_000L) else 0L
         positionUs = position
         queuedUs = readUs
         guardedCutUs = cutUs ?: Long.MAX_VALUE
@@ -43,7 +45,12 @@ internal class ArchiveCameraReadAhead {
     fun queued(timeUs: Long) { if (timeUs > queuedUs) queuedUs = timeUs }
 
     fun deferInput(): Boolean {
-        if (!enabled || queuedUs - positionUs !in 300_000L..1_000_000L) return false
+        if (!enabled) return false
+        // Keep the last render quantum across a near, still-unread camera cut.
+        // Never extend the diagnostic arms, the cut fence or a depleted queue.
+        val grace = if (guardedCutUs != Long.MAX_VALUE && guardedCutUs - positionUs > 300_000L)
+            stepUs else 0L
+        if (queuedUs - positionUs !in (300_000L - grace)..1_000_000L) return false
         if (guardedCutUs != Long.MAX_VALUE &&
             !CameraPacing.nearUnreadCut(guardedCutUs, queuedUs)) return false
         if (!deferredThisRender) {

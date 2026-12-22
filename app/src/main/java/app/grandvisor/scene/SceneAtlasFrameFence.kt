@@ -344,13 +344,16 @@ internal class SceneAtlasFrameFence {
 
     // Diagnostic only. During adaptive changes the local EGL swap can
     // precede publication of the corresponding descriptor on the host.
-    @Synchronized fun stagedSubmission(owner: Any, scene: VideoScene, latchNs: Long, ptsUs: Long): Boolean {
-        val change = staged ?: return false
-        return surface === owner && outputAcknowledged && candidateFrame &&
+    fun stagedSubmission(owner: Any, scene: VideoScene, latchNs: Long, ptsUs: Long): Boolean =
+        submittedStage(owner, scene, latchNs, ptsUs) != null
+
+    @Synchronized fun submittedStage(owner: Any, scene: VideoScene, latchNs: Long, ptsUs: Long): InstalledAtlasDescriptor? {
+        val change = staged ?: return null
+        return change.target.takeIf { surface === owner && outputAcknowledged && candidateFrame &&
             change.scene === scene && scene.sourceRevision == change.target.sourceRevision &&
             surfaceGeneration == change.target.generation && change.submittedUs >= 0 &&
             ptsUs >= change.submittedUs && ptsUs == lastSubmittedPtsUs &&
-            latchNs > 0 && lastSubmittedLatch == latchNs && eligibleLatch == latchNs
+            latchNs > 0 && lastSubmittedLatch == latchNs && eligibleLatch == latchNs }
     }
 
     @Synchronized fun submittedFrameCount(): Long = uniqueSubmissions

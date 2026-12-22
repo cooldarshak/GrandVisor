@@ -47,7 +47,9 @@ internal class OverlayTowerSampler(
     private var last: TowerSample? = null
     private var lastMs = Long.MIN_VALUE
     private var lastSpeedSource: Map<String, SpeedLog>? = null
-    private var nativeSpeedsValidThrough=Long.MIN_VALUE
+    private var lastNativeSpeeds = false
+    private var speedsValidThrough=Long.MIN_VALUE
+    private var jvmSpeedsUntil = Long.MIN_VALUE
     private var jvmRowsUntil = Long.MIN_VALUE
 
     private fun TimingTimestamps.nextAfterFloor(index: Int): Long =
@@ -62,8 +64,9 @@ internal class OverlayTowerSampler(
         if (timing !== next) {
             timing = next
             lastMs = Long.MIN_VALUE
-            nativeSpeedsValidThrough = Long.MIN_VALUE
+            speedsValidThrough = Long.MIN_VALUE
             jvmRowsUntil = Long.MIN_VALUE
+            jvmSpeedsUntil = Long.MIN_VALUE
         }
         return true
     }
@@ -175,34 +178,49 @@ internal class OverlayTowerSampler(
                 old.compound == tyre.compound && old.laps == tyre.laps) old else tyre
         }
         val speeds = scratchSpeeds
-        val reuseSpeeds = nativeIndices && nativeLookup!!.reusedInterval && lastSpeedSource===speedSource &&
-            now>=lastMs && now<=nativeSpeedsValidThrough
+        val reuseSpeeds = last != null && lastSpeedSource === speedSource && now >= lastMs &&
+            now <= speedsValidThrough && if (nativeLookup == null) now < jvmSpeedsUntil
+            else nativeIndices && nativeLookup.reusedInterval && lastNativeSpeeds
         // Immutable source replacements can remove drivers. Keep matching scratch nodes.
         if (lastSpeedSource !== speedSource) speeds.keys.retainAll(speedSource.keys)
         if (reuseSpeeds) {
             retainedSpeedIntervalHits++
-            PlanA2ActivationEvidence.record(PlanA2ActivationEvidence.Metric.TOWER_SPEED_INTERVAL_REUSE)
+            if (nativeIndices) PlanA2ActivationEvidence.record(PlanA2ActivationEvidence.Metric.TOWER_SPEED_INTERVAL_REUSE)
         } else if (nativeIndices) {
-            nativeSpeedsValidThrough=Long.MAX_VALUE
+            speedsValidThrough=Long.MAX_VALUE
             nativeLookup!!.speedEntries.forEachIndexed { slot, (number, log) ->
                 val speedIndex=nativeLookup.speedIndex(slot)
                 val gearIndex=nativeLookup.gearIndex(slot)
                 val speed = log.kmhAtSnapshot(speedIndex, now)
                 val gear = log.gearAtSnapshot(gearIndex, now)
-                nativeSpeedsValidThrough=minOf(nativeSpeedsValidThrough,
+                speedsValidThrough=minOf(speedsValidThrough,
                     log.nativeSpeedAndGearValidThrough(speedIndex,gearIndex,now))
                 val old = last?.speeds?.get(number)
                 speeds[number] = if (old != null && old.first == speed && old.second == gear) old else (speed to gear)
             }
         } else {
-            nativeSpeedsValidThrough=Long.MIN_VALUE
+            // Stop at the first new value OR the inclusive stale deadline,
+            // whichever comes first. A partial native batch must never reuse
+            // these JVM cursors as if it had verified an unchanged interval.
+            speedsValidThrough = Long.MAX_VALUE
+            jvmSpeedsUntil = Long.MAX_VALUE
             speedSource.forEach { (number, log) ->
-                val speed = log.kmhAt(now)
-                val gear = log.gearAt(now)
+                val velocity = log.speedTimeline
+                val gears = log.gearTimeline
+                val speedIndex = velocity.floorIndex(now).coerceAtMost(log.speedCount - 1)
+                val gearIndex = (if (velocity === gears) speedIndex else gears.floorIndex(now))
+                    .coerceAtMost(log.validGearCount - 1)
+                if (speedIndex + 1 < log.speedCount) jvmSpeedsUntil = minOf(jvmSpeedsUntil, velocity[speedIndex + 1])
+                if (gearIndex + 1 < log.validGearCount) jvmSpeedsUntil = minOf(jvmSpeedsUntil, gears[gearIndex + 1])
+                speedsValidThrough = minOf(speedsValidThrough,
+                    log.nativeSpeedAndGearValidThrough(speedIndex, gearIndex, now))
+                val speed = log.kmhAtSnapshot(speedIndex, now)
+                val gear = log.gearAtSnapshot(gearIndex, now)
                 val old = last?.speeds?.get(number)
                 speeds[number] = if (old != null && old.first == speed && old.second == gear) old else (speed to gear)
             }
         }
+        lastNativeSpeeds = nativeIndices
         val header = towerSessionHeader(timing, now, nativeLookup != null,
             if (nativeIndices) nativeLookup!!.currentLap() else null,
             if (nativeIndices) nativeLookup!!.weather() else null, nativeIndices,headerText)

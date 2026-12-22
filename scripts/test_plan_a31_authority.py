@@ -314,6 +314,29 @@ class OwnershipManifestTest(unittest.TestCase):
         self.assertEqual("FAIL", invalid["status"])
         self.assertIn(route, invalid["coverage"]["missingNativeRoutes"])
 
+    def test_rotated_a4_capture_requires_matching_session_source_and_inventory(self):
+        digest = "a" * 64
+        source = "b" * 40
+        report = dict(kind="A4_01_SWITCHING", apkSha256=digest, sourceSha=source,
+                      captureId="123-456", authorityManifest=self.manifest)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.zip"
+            def audit(capture="123-456", sha=source, version=digest, second=2):
+                with ZipFile(path, "w") as archive:
+                    archive.writestr("Benchmark/PlanR/run-a401-summary.json", json.dumps(report))
+                    for name, value, segment in (("one", "123-456", 1), ("two", capture, second)):
+                        archive.writestr(name + ".log.txt",
+                            f"\n=== PITWALL_CAPTURE id={value} segment={segment} utc=test ===\nPITWALL_SOURCE sha={sha}\n")
+                return check_runtime(self.manifest, [path], apk_sha256=version)["packageBinding"]
+            self.assertEqual(audit(), "APK_HASH_MATCHES_EXPORTS")
+            self.assertEqual(audit(version=None), "UNVERIFIED")
+            self.assertEqual(audit(capture="123-457"), "FAIL")
+            self.assertEqual(audit(sha="c"*40), "FAIL")
+            self.assertEqual(audit(version="d"*64), "FAIL")
+            self.assertEqual(audit(second=1), "FAIL")
+            del report["captureId"]
+            self.assertEqual(audit(), "UNVERIFIED")
+
     def test_exported_receipts_are_bound_to_the_checked_apk(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

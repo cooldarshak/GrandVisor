@@ -33,7 +33,8 @@ internal class FiniteArchiveMetadataReuse(
                            val initDigest:String,val startUs:Long,val durationUs:Long,val discontinuity:Int)
     private data class PlaylistEntry(val value:HlsPlaylist,val expires:Long,val weight:Int,
                                      val raw:MetadataPayload? = null, val rawScope:Any? = null, var unusedWarmup:Boolean=false,
-                                     val receipt: WarmReceipt? = null, var receiptReported: Boolean = false)
+                                     val receipt: WarmReceipt? = null, var receiptReported: Boolean = false,
+                                     val storedAtNs: Long = System.nanoTime())
     data class PlaylistHit(val value:HlsPlaylist,val raw:ByteArray?,val expiresAtMs:Long,val rawScope:Any?)
     /** Opaque single-warm owner, independent of job completion. */
     class WarmReceipt internal constructor(internal val owner: FiniteArchiveMetadataReuse, internal val epoch: Long) {
@@ -237,7 +238,8 @@ internal class FiniteArchiveMetadataReuse(
     private data class InitEntry(val bytes:MetadataPayload,val expires:Long,var unusedWarmup:Boolean=false,
                                  var directProof:DirectInitProof?=null,
                                  val receipt:WarmReceipt?=null,val networkScope:Any?=null,
-                                 val scopedDigest:String?, var receiptReported:Boolean=false)
+                                 val scopedDigest:String?, var receiptReported:Boolean=false,
+                                 val storedAtNs:Long = System.nanoTime())
     class InitHit internal constructor(val bytes:ByteArray,private val confirm:((Any?)->Unit)?) {
         fun confirmValidated(currentNetworkScope:Any?) { confirm?.invoke(currentNetworkScope) }
     }
@@ -708,6 +710,9 @@ internal class FiniteArchiveMetadataReuse(
         if(auth?.contentEquals(key)!=true){clearLocked();auth=key}else key.fill(0)
         return Scope(this,generation)
     }
+    // First unavailable prerequisite per actual incoming lane, never an assumed miss.
+    internal enum class Supply { MASTER, PLAYLIST, INIT, VIDEO, RESIDENT, UNKNOWN }
+
     class Scope internal constructor(private val owner:FiniteArchiveMetadataReuse,private val epoch:Long,
                                      private val warmReceipt: WarmReceipt? = null,
                                      private val expectedReceipt: WarmReceipt? = null,
@@ -738,6 +743,58 @@ internal class FiniteArchiveMetadataReuse(
             }
             parent && variant
         }
+        /** Read-only evidence on Apply. Do not issue a read, move an LRU entry, copy a
+         * payload or use the later network outcome to infer a hit. The media lookup
+         * uses exactly the URI, range, init digest and programme interval of a lane. */
+        internal fun pickerSupply(requests: Map<String, Pair<String, Int>>, network: Any,
+                                  beforeNs: Long, startUs: Long, durationUs: Long,
+                                  promoted: WarmReceipt?): List<Supply>? = synchronized(owner) {
+            if (requests.isEmpty() || epoch != owner.generation || !owner.mediaAllowed ||
+                !snapshotsEnabled() || startUs <= 0 || durationUs <= 0) return null
+            val now = owner.nowMs()
+            fun playlist(uri: String, master: HlsMultivariantPlaylist?) =
+                owner.playlists.entries.firstOrNull { (key, entry) ->
+                    key.verifiedBody == null && key.uri == uri && key.master === master &&
+                        entry.rawScope == network && entry.expires > now && entry.storedAtNs <= beforeNs
+                }?.value?.value
+            requests.values.map { (url, height) ->
+                val master = playlist(url, null) as? HlsMultivariantPlaylist ?: return@map Supply.MASTER
+                val variant = master.variants.asSequence().filter {
+                    val format = it.format
+                    format.height == height && format.width > 0 &&
+                        format.roleFlags and androidx.media3.common.C.ROLE_FLAG_TRICK_PLAY == 0 &&
+                        androidx.media3.common.MimeTypes.containsCodecsCorrespondingToMimeType(
+                            format.codecs, androidx.media3.common.MimeTypes.VIDEO_H265)
+                }.maxByOrNull { it.format.bitrate } ?: return@map Supply.UNKNOWN
+                val media = playlist(variant.url.toString(), master) as? HlsMediaPlaylist
+                    ?: return@map Supply.PLAYLIST
+                if (!media.hasProgramDateTime || !media.hasEndTag || media.protectionSchemes != null)
+                    return@map Supply.UNKNOWN
+                val local = startUs - media.startTimeUs
+                val found = media.segments.binarySearchBy(local + 1_000L) { it.relativeStartTimeUs }
+                val segment = media.segments.getOrNull(if (found >= 0) found else -found - 2)
+                    ?: return@map Supply.UNKNOWN
+                if (kotlin.math.abs(segment.relativeStartTimeUs - local) > 1_000L ||
+                    kotlin.math.abs(segment.durationUs - durationUs) > 1_000L || segment.hasGapTag ||
+                    segment.drmInitData != null || segment.fullSegmentEncryptionKeyUri != null)
+                    return@map Supply.UNKNOWN
+                val map = segment.initializationSegment ?: return@map Supply.UNKNOWN
+                fun uri(path: String) = androidx.media3.common.util.UriUtil.resolve(media.baseUri, path)
+                val init = owner.currentInitEntry(InitKey(uri(map.url), map.byteRangeOffset, map.byteRangeLength))
+                    ?.takeIf { it.networkScope == network && it.expires > now && it.storedAtNs <= beforeNs }
+                    ?: return@map Supply.INIT
+                val digest = init.scopedDigest ?: return@map Supply.UNKNOWN
+                val key = FragmentKey(uri(segment.url), segment.byteRangeOffset, segment.byteRangeLength,
+                    digest, segment.relativeStartTimeUs, segment.durationUs,
+                    media.discontinuitySequence + segment.relativeDiscontinuitySequence)
+                val hit = owner.fragments.entries.any { (candidate, entry) ->
+                    key == candidate && entry.expires > now && entry.storedAtNs <= beforeNs &&
+                        entry.networkScope == network && (entry.warmReceipt == null || entry.warmReceipt === promoted)
+                }
+                if (hit) Supply.RESIDENT else Supply.VIDEO
+            }
+        }
+
         internal fun programmeVerified(request: ArchiveProgrammeProofs.Request, network: Any) = synchronized(owner) {
             snapshotsEnabled() && epoch == owner.generation && owner.programmeProofs.contains(request,network,owner.nowMs())
         }

@@ -1391,6 +1391,7 @@ internal object PlanRProductionBenchmark {
         var stageJournalMs = 0L
         var stageJournalFailures = 0
         var observerApkSha:String?=null
+        private var initialCaptureId: String? = null
         val trialProfile=if(progressive)PlanRProductionProfile.PROGRESSIVE_NATIVE else PlanRProductionProfile.STANDARD
         val initialTrial=if(a22==null)PlanRProduction.select(trialProfile)else null
         val trial by lazy { initialTrial ?: PlanRProduction.select(trialProfile) }
@@ -2442,6 +2443,14 @@ internal object PlanRProductionBenchmark {
             fun saveSummary() {
                 val suffix = if(resource!=null) "-a4-resources" else if(a401) "-a401-summary" else if(qualification) "-a31-summary" else if(a22!=null) "-a22-summary"
                     else if(a3) "-a3-summary" else if(a2) "-a2-summary" else ""
+                if (a401 && initialCaptureId != null && initialCaptureId == DiagnosticLogs.benchmarkCaptureId()) {
+                    // Standalone A4 exports may contain several rotated log files.
+                    // Only bind a continuous capture to the matching installed binary.
+                    val inventory = runCatching {
+                        context.assets.open("plan-a31-ownership.json").bufferedReader().use { JSONObject(it.readText()) }
+                    }.getOrNull()
+                    if (inventory != null) report.put("authorityManifest", inventory).put("captureId", initialCaptureId)
+                }
                 if(a401 && resource==null)report.put("readinessCohorts",A401EditEvidence.cohorts(switches))
                 val saved = runCatching { save(context,run,report,suffix) }.isSuccess
                 if(a401)a401Saved=saved
@@ -3675,6 +3684,7 @@ internal object PlanRProductionBenchmark {
                     report.put("deviceQualification",withContext(Dispatchers.IO){A3DeviceQualification.snapshot(context,tv)})
                     guard()
                 }
+                if (a401) initialCaptureId = DiagnosticLogs.benchmarkCaptureId()
                 observerApkSha=if(a401||overlay?.observerFeeds!=null||rendererExperiment)withContext(Dispatchers.IO){
                     if(!context.applicationInfo.splitSourceDirs.isNullOrEmpty())null else try{
                         val digest=java.security.MessageDigest.getInstance("SHA-256")

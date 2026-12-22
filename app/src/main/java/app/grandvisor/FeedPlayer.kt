@@ -1574,6 +1574,9 @@ class FeedPlayer(
             staged
         } else PitwallPlayerMemoryPolicy.build(
             ExoPlayer.Builder(context, renderers)
+                // Avoid one synchronous MediaMetrics service per feed during
+                // multiview teardown. Keep the app's analytics and codec listeners.
+                .setUsePlatformDiagnostics(false)
                 .setMediaSourceFactory(sources)
                 .setTrackSelector(sourceTrackSelector)
                 .setBandwidthMeter(bandwidth),
@@ -3544,6 +3547,14 @@ class FeedPlayer(
         status = statusText; problem = errorText; buffering = waiting
     }
 
+    internal fun beginTerminalStop() {
+        val current = playerOrNull ?: return
+        if (memoryOwnerRetired || terminalPlayerReleased || current.isReleased || archiveVodSession != null ||
+            protectedLiveDashSource != null || avcLease != null || sourceStream.licenseUrl != null ||
+            hasLoadedDrmKeys || current.playbackState == Player.STATE_IDLE) return
+        current.stop()
+    }
+
     fun release() {
         // The owner is terminal; repeated stop/remove/dispose must not release
         // Media3 (and its DRM session manager) a second time.
@@ -3633,6 +3644,8 @@ class FeedPlayer(
                 player.release()
                 playerReleased = true
                 playerReleaseConfirmed=true
+                if (!directTerminal && DiagnosticLogs.recording)
+                    Log.i("PitwallPlayback", "TERMINAL_OWNER_RELEASE feed=$diagnosticId elapsedUs=${(System.nanoTime()-started)/1000L}")
                 if (directTerminal && DiagnosticLogs.recording) Log.i("PitwallPlayback",
                     "SCENE_TERMINAL_RELEASE surfaceId=${System.identityHashCode(terminalSurface)} " +
                         "playerId=${System.identityHashCode(player)} mode=DIRECT elapsedUs=${(System.nanoTime()-started)/1000L}")

@@ -469,10 +469,47 @@ def reconcile(manifest, lines):
                 key: dict(counts[key]) if key in counts else {"status": "UNEXERCISED"} for key in operations}}
 
 
+def standalone_a4_binding(archive, manifest, apk_sha256):
+    """A manually zipped benchmark can mix unrelated runs. Require evidence in every log."""
+    unknown = {"status": "UNVERIFIED", "reason": "NO_EXPORTED_BUILD_IDENTITY"}
+    entries = archive.infolist()
+    summaries = [e for e in entries if e.filename.endswith(("-a401-summary.json", "-a4-resources.json"))]
+    logs = [e for e in entries if e.filename.endswith((".log", ".log.txt"))]
+    if len(summaries) != 1 or not logs or summaries[0].file_size > 32 * 1024 * 1024:
+        return unknown
+    try:
+        data = json.loads(archive.read(summaries[0]))
+    except (ValueError, RecursionError):
+        return unknown
+    if not isinstance(data, dict) or data.get("kind") not in ("A4_01_SWITCHING", "A4_RESOURCES"):
+        return unknown
+    capture, source, digest = (data.get(k) for k in ("captureId", "sourceSha", "apkSha256"))
+    if not all(isinstance(v, str) and re.fullmatch(pattern, v) for v, pattern in (
+            (capture, "[0-9]{1,10}-[0-9]{1,19}"), (source, "[a-f0-9]{40}"), (digest, "[a-f0-9]{64}"))):
+        return unknown
+    if data.get("authorityManifest") != manifest:
+        return {"status": "FAIL", "reason": "EXPORTED_OWNERSHIP_MANIFEST_MISMATCH"}
+    if apk_sha256 and digest != apk_sha256:
+        return {"status": "FAIL", "reason": "EXPORTED_APK_MISMATCH"}
+    segments = set()
+    for log in logs:
+        if log.file_size > 256 * 1024 * 1024:
+            return unknown
+        with archive.open(log) as stream:
+            header = stream.read(512).decode(errors="replace")
+        match = re.match(r"^\s*=== PITWALL_CAPTURE id=(\d+-\d+) segment=(\d+) [^\n]*===\r?\n"
+                         r"PITWALL_SOURCE sha=([0-9a-f]{40})\r?\n", header)
+        if not match or match[1] != capture or match[3] != source or match[2] in segments:
+            return {"status": "FAIL", "reason": "CAPTURE_SEGMENT_MISMATCH"}
+        segments.add(match[2])
+    return {"sourceSha": source, "apkSha256": digest, "captureId": capture,
+            "status": "APK_HASH_MATCHES_EXPORT" if apk_sha256 else "DECLARED_APK_ONLY"}
+
+
 def archive_binding(archive, manifest, apk_sha256):
     identities = [entry for entry in archive.infolist() if entry.filename == "build-identity.json"]
     if not identities:
-        return {"status": "UNVERIFIED", "reason": "NO_EXPORTED_BUILD_IDENTITY"}
+        return standalone_a4_binding(archive, manifest, apk_sha256)
     if len(identities) != 1 or identities[0].file_size > 4096:
         return {"status": "FAIL", "reason": "INVALID_EXPORTED_BUILD_IDENTITY"}
     try:

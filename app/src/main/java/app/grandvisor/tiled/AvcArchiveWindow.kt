@@ -56,6 +56,49 @@ internal object AvcArchiveWindow {
         return next
     }
 
+    /** Search only playlist headers. A short interval may be followed by several
+     * more camera boundaries before a usable window. The transport still verifies
+     * each actual pair of parents, IDRs and PTS before any decoder changes hands. */
+    internal fun phasedStart(playlists: List<HlsMediaPlaylist>, earliestUs: Long,
+                             horizonUs: Long, runwayUs: Long,
+                             programmeOriginUs: Long? = null): Long? {
+        if (playlists.size !in 2..8 || earliestUs < 0 || horizonUs <= earliestUs || runwayUs <= 0) return null
+        val origin = programmeOriginUs ?: playlists.first().startTimeUs
+        if (playlists.any { !it.hasProgramDateTime || !it.hasEndTag || it.protectionSchemes != null ||
+                it.startTimeUs <= 0 || it.segments.size < 2 || !AvcManifestBootstrap.usesTransportStream(it) }) return null
+        var cursor = earliestUs
+        try {
+            while (cursor < horizonUs) {
+                var frontier = Long.MAX_VALUE
+                var ready = true
+                for (playlist in playlists) {
+                    val offset = Math.subtractExact(playlist.startTimeUs, origin)
+                    val local = Math.subtractExact(cursor, offset)
+                    if (local < 0) {
+                        frontier = minOf(frontier, offset)
+                        ready = false
+                        continue
+                    }
+                    val hit = playlist.segments.binarySearchBy(local) { it.relativeStartTimeUs }
+                    val index = if (hit >= 0) hit else -hit - 2
+                    if (index !in 0 until playlist.segments.lastIndex) return null
+                    val segment = playlist.segments[index]
+                    if (segment.hasGapTag || protected(segment) || segment.relativeDiscontinuitySequence != 0 ||
+                        segment.initializationSegment != null || segment.durationUs <= 0L) return null
+                    val from = Math.addExact(offset, segment.relativeStartTimeUs)
+                    val stop = Math.addExact(from, segment.durationUs)
+                    if (cursor !in from until stop) return null
+                    if (from < 0) ready = false
+                    frontier = minOf(frontier, stop)
+                }
+                if (ready && frontier - cursor >= runwayUs) return cursor
+                if (frontier <= cursor) return null
+                cursor = frontier
+            }
+        } catch (_: ArithmeticException) { return null }
+        return null
+    }
+
     fun locate(playlists: List<HlsMediaPlaylist?>, positionUs: Long,
                allowTransportStream: Boolean = false): Result {
         if (playlists.size !in 2..8 || playlists.any { it == null }) return Result(Status.MISSING)

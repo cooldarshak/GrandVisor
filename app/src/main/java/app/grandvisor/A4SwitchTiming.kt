@@ -2,6 +2,7 @@ package app.grandvisor
 
 import org.json.JSONArray
 import org.json.JSONObject
+import app.grandvisor.tiled.FiniteArchiveMetadataReuse.Supply
 
 /** Bounded diagnostics for one selection. No URLs, headers, identifiers for the
  * account, response bodies or references to a player escape the read worker. */
@@ -88,12 +89,21 @@ internal class A4SwitchTiming(private val startNs: Long, private val now: () -> 
     private var avcPickerSnapshot: JSONObject? = null
     private var verifiedReadinessAtActivation: JSONObject? = null
 
-    @Synchronized fun pickerCacheAtActivation(allInputsResident: Boolean, candidateWaitMs: Double) {
-        if (!candidateWaitMs.isFinite() || candidateWaitMs <= 0) return
-        verifiedReadinessAtActivation = JSONObject()
-            .put("state", if (allInputsResident) "ALL_INPUTS_RESIDENT" else "INCOMING_INPUTS_RESIDENT")
-            .put("candidateWaitMs", candidateWaitMs)
+    @Synchronized fun pickerSupplyAtActivation(lanes: List<Supply>?,
+                                               warmReady: Boolean, retained: Boolean, waitMs: Double) {
+        if (!waitMs.isFinite() || waitMs <= 0 || verifiedReadinessAtActivation != null) return
+        val inputs = lanes.orEmpty()
+        val state = when {
+            warmReady || inputs.isNotEmpty() && inputs.all { it == Supply.RESIDENT } ->
+                if (retained) "ALL_INPUTS_RESIDENT" else "INCOMING_INPUTS_RESIDENT"
+            inputs.any { it != Supply.UNKNOWN && it != Supply.RESIDENT } -> "MISSING_INPUTS"
+            else -> "UNVERIFIED"
+        }
+        verifiedReadinessAtActivation = JSONObject().put("state", state).put("candidateWaitMs", waitMs)
+            .put("retainedVerified", retained).put("warmReady", warmReady)
+            .put("incomingSupply", JSONArray(inputs.map { it.name }))
     }
+
     @Synchronized fun pickerCutAtActivation(cutUs: Long, cutWaitMs: Double) {
         if (cutUs < 0 || !cutWaitMs.isFinite() || cutWaitMs !in 0.0..500.0) return
         verifiedReadinessAtActivation = JSONObject()

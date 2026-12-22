@@ -635,7 +635,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 val tile = cameras[i].tile
                 AvcManifestBootstrap.Source(ids[i], source.url, initial[i], tile.w.toInt(), tile.h.toInt())
             }
-            val manifests = withContext(Dispatchers.IO) {
+            val candidates = withContext(Dispatchers.IO) {
                 AvcManifestBootstrap.load(requests, reader, switchTiming, finiteReuse, networkScope,
                     allowTransportStream = true) {
                     parent.isActive && DefaultNetworkEpoch.snapshot() == network
@@ -650,12 +650,23 @@ private class AvcOutputView(context: Context, private val app: AppState,
             }
             val ready = current() && cameras.all { it.feed.canTransferDirectAvc }
             if (!ready) return report("DECLINED", "NO_PROGRAMME")
-            val playing = (player.currentManifest as? HlsManifest)?.mediaPlaylist
+            val manifest = player.currentManifest as? HlsManifest
                 ?: return report("DECLINED", "NO_HLS_PLAYLIST")
+            val playing = manifest.mediaPlaylist
+            val decodedSize = player.videoFormat?.takeIf { it.width > 0 && it.height > 0 }?.let { it.width to it.height }
+            val predicted = candidates.first().playlist
+            val binding = withContext(Dispatchers.Default) {
+                AvcManifestBootstrap.bindProgramme(candidates, playing, requests.first(), manifest.multivariantPlaylist, decodedSize) {
+                    parent.isActive && DefaultNetworkEpoch.snapshot() == network
+                }
+            }
+            if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                "AVC_PROGRAMME_CLOCK result=${binding.reason} dateTime=${playing.hasProgramDateTime} " +
+                    "ended=${playing.hasEndTag} sameVariant=${playing.baseUri == predicted.baseUri} " +
+                    "startDeltaUs=${playing.startTimeUs - predicted.startTimeUs} " +
+                    "durationDeltaUs=${playing.durationUs - predicted.durationUs}")
+            val manifests = binding.lanes ?: return report("DECLINED", "PROGRAMME_CLOCK_${binding.reason}")
             val first = manifests.first().playlist
-            if (!playing.hasProgramDateTime || playing.startTimeUs != first.startTimeUs ||
-                !playing.hasEndTag || playing.durationUs != first.durationUs)
-                return report("DECLINED", "PROGRAMME_CLOCK")
             programmePlaylist = first
             val start = player.currentPosition * 1000
             val playlists = manifests.map { it.playlist }
@@ -666,7 +677,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     AvcArchiveWindow.nextCommonTransportWindow(playlists, start, bufferedMs * 1000L) ?: currentWindow
                 else currentWindow
             } else currentWindow
-            val staggeredTransport = window.status == AvcArchiveWindow.Status.MISALIGNED &&
+            val staggeredTransport = (binding.reason == "PRIMARY_CLOCK" || window.status == AvcArchiveWindow.Status.MISALIGNED ||
+                window.status == AvcArchiveWindow.Status.OUTSIDE) &&
                 playlists.all(AvcManifestBootstrap::usesTransportStream)
             if (window.status != AvcArchiveWindow.Status.ALIGNED && !staggeredTransport)
                 return report("DECLINED", window.summary())
@@ -676,9 +688,9 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 report("PREFLIGHT", if (window.startUs > start) "MPEG_TS_NEXT_COMMON_WINDOW" else "MPEG_TS")
             val outputWidth = width
             val outputHeight = height
-            val end = playlists.minOf {
-                Math.subtractExact(Math.addExact(it.startTimeUs, it.durationUs), first.startTimeUs)
-            }
+            val end = minOf(playing.durationUs, playlists.minOf {
+                Math.subtractExact(Math.addExact(it.startTimeUs, it.durationUs), playing.startTimeUs)
+            })
             val pickerFence = AvcHlsSegments.PickerFence()
             val demandClock = AtomicReference<AvcPlaybackAdmission.ClockSample?>(null)
             coroutineScope {
@@ -775,6 +787,14 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             delay(AvcPlaybackAdmission.CLOCK_SAMPLE_MS)
                     }
                     check(current() && active() && cameras.all { it.feed.canTransferDirectAvc })
+                    // An adaptive track change while the probe ran can invalidate the
+                    // time mapping. Re-probe before releasing a single incumbent decoder.
+                    val currentMedia = (player.currentManifest as? HlsManifest)?.mediaPlaylist
+                    if (currentMedia == null || !currentMedia.hasProgramDateTime || !currentMedia.hasEndTag ||
+                        currentMedia.startTimeUs != playing.startTimeUs || currentMedia.durationUs != playing.durationUs) {
+                        report("PREFLIGHT_STALE", "PROGRAMME_CLOCK_CHANGED")
+                        throw StalePreflight()
+                    }
                     val remainingUs = firstWindowEndUs - player.currentPosition * 1000L
                     if (remainingUs <= 0L || remainingUs < minimumLeadUs) {
                         report("PREFLIGHT_STALE", "PROGRAMME_ADVANCED_PAST_WINDOW")
@@ -909,16 +929,19 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             val sizes = manifests.map { it.size }
                             val rates = sizes.map { it.rate }
                             val targetUs = playlists.maxOf { it.targetDurationUs }
-                            val sourceBudget = 3 * AvcPlaybackAdmission.inputAllowance(rates, targetUs)
+                            val sourceBudget = 3 * AvcPlaybackAdmission.inputAllowance(rates, targetUs, embeddedInit = true)
                             val stagingBytes = AvcArchiveSamples.stagingBytes(2).toLong()
                             val headroom = requireNotNull(NativeStitchingDeviceBudget.sample(context))
-                            check(AvcPlaybackAdmission.canInspectInput(sourceBudget + stagingBytes, headroom))
+                            if (!AvcPlaybackAdmission.canInspectInput(sourceBudget + stagingBytes, headroom)) {
+                                report("DECLINED", "TS_INPUT_BUDGET")
+                                return@withContext
+                            }
                             val choices = manifests.mapIndexed { i, m ->
                                 AvcHlsSegments.Choice(ids[i], m.playlist, m.size.width to m.size.height)
                             }
                             val phaseActive = { active() && authorized() }
                             val transport = AvcPhasedTransport(reader, choices, ids.first(), sourceBudget, networkScope,
-                                phaseActive, ownsProgrammeVideo = { installed })
+                                phaseActive, ownsProgrammeVideo = { installed }, programmeOriginUs = playing.startTimeUs)
                             val probeOwner = Any()
                             val probeKind = MediaMemoryAccounting.Kind.AVC_DIRECT
                             val timeoutMs = ((targetUs / (1000.0 * speed)).toLong() * 3)
@@ -930,13 +953,33 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 }
                             }.use { lookahead ->
                                 val minimumLeadUs = ArchiveCameraChange.queueLeadUs(speed)
-                                var initialWindow = transport.prepare(start, end)
-                                if (initialWindow.nextProgrammeUs - initialWindow.startUs < minimumLeadUs) {
-                                    val retryAt = initialWindow.nextProgrammeUs
-                                    transport.abandonPrepared(initialWindow)
-                                    initialWindow = transport.prepare(retryAt, end)
+                                // Keep the original programme running during I/O. Reuse loaded
+                                // parents when preflight crosses a boundary, instead of opening
+                                // every stream again from a stale position.
+                                val runwayUs = minimumLeadUs + (AvcPlaybackAdmission.CLOCK_SAMPLE_MS *
+                                    speed * 1000).toLong() + 40_000L
+                                val horizon = minOf(end, start + 2 * targetUs)
+                                var cursorUs = start
+                                val initialWindow: AvcPhasedTransport.Window
+                                while (true) {
+                                    val candidate = AvcArchiveWindow.phasedStart(playlists, cursorUs, horizon, runwayUs, playing.startTimeUs)
+                                    if (candidate == null) {
+                                        report("DECLINED", "NO_TRANSPORT_RUNWAY")
+                                        return@withContext
+                                    }
+                                    if (cursorUs == start) transport.preload(candidate)
+                                    val loaded = transport.prepare(candidate, end)
+                                    val atUs = withContext(Dispatchers.Main.immediate) {
+                                        check(current() && phaseActive())
+                                        player.currentPosition * 1000L
+                                    }
+                                    if (loaded.nextProgrammeUs - maxOf(loaded.startUs, atUs) >= minimumLeadUs) {
+                                        initialWindow = loaded
+                                        break
+                                    }
+                                    cursorUs = maxOf(atUs, loaded.nextProgrammeUs)
+                                    transport.abandonPrepared(loaded)
                                 }
-                                require(initialWindow.nextProgrammeUs - initialWindow.startUs >= minimumLeadUs)
                                 val period = initialWindow.nextProgrammeUs - initialWindow.programmePts.last()
                                 require(period == 20_000L || period == 40_000L)
                                 val initialPlan = requireNotNull(AvcPhasedRows.plan(0, initialWindow.programmePts,
@@ -956,9 +999,17 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 val extraHeap = (sourceBudget + 2 * stagingBytes - base.heap).coerceAtLeast(0L)
                                 val cost = base.copy(pictures = pictures, heap = base.heap + extraHeap,
                                     total = base.total + extraHeap + pictures - base.pictures)
-                                check(AvcPlaybackAdmission.fits(cost, headroom))
-                                val codec = requireNotNull(AvcPlaybackAdmission.hardwareSelection()(cost)) {
-                                    "Staggered AVC codec capacity"
+                                if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                                    "AVC_PHASE_COST feeds=${ids.size} inputBytes=$sourceBudget heapBytes=${cost.heap} " +
+                                        "pictureBytes=$pictures totalBytes=${cost.total} codecRate=${cost.codecRate}")
+                                if (!AvcPlaybackAdmission.fits(cost, headroom)) {
+                                    report("DECLINED", "TS_PICTURE_BUDGET")
+                                    return@withContext
+                                }
+                                val codec = AvcPlaybackAdmission.hardwareSelection()(cost)
+                                if (codec == null) {
+                                    report("DECLINED", "TS_CODEC_CAPACITY")
+                                    return@withContext
                                 }
                                 val lanes = manifests.mapIndexed { i, m ->
                                     AvcRenditions(ids[i], m.master, m.playlist, m.size, initial[i], period, finiteReuse, networkScope)
@@ -1033,7 +1084,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             return@withContext
                         }
                         val duration = window.endUs - window.startUs
-                        val allowance = AvcPlaybackAdmission.inputAllowance(manifests.map { it.size.rate }, duration)
+                        val allowance = AvcPlaybackAdmission.inputAllowance(manifests.map { it.size.rate }, duration,
+                            embeddedInit = window.transportStream)
                         val free = requireNotNull(NativeStitchingDeviceBudget.sample(context))
                         val inspectionBytes = if (window.transportStream) 2 * allowance else allowance
                         check(AvcPlaybackAdmission.canInspectInput(inspectionBytes, free))

@@ -1010,6 +1010,12 @@ internal class HevcArchiveVodSession(
         return reuse.hasFragments(keys, budget, fragmentNetworkScope())
     }
 
+    internal fun incomingSupply(window: F1HlsFeedCapture.PickerMediaWindow,
+                                requests: Map<String, Pair<String, Int>>, network: Any, handlerNs: Long,
+                                warm: FiniteArchiveMetadataReuse.WarmReceipt?) =
+        if (closed || fragmentNetworkScope() != network) null else
+            finiteReuse?.pickerSupply(requests, network, handlerNs, window.programmeStartUs, window.durationUs, warm)
+
     // Use the last admitted budget to avoid a system-memory query on Apply.
     internal fun residentPickerIncumbents(window: F1HlsFeedCapture.PickerMediaWindow,
                                           retainedHeights: Map<String, Int>, network: Any, handlerNs: Long): Boolean =
@@ -1554,17 +1560,19 @@ internal class HevcArchiveVodSession(
     internal fun preparedPickerSplice(next: HevcArchiveVodSession, number: Int,
                                       positionMs: Long, speed: Float): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
         if (positionMs < 0 || speed != 1f || !pickerPreparationEligible || !next.pickerPreparationEligible ||
-            sourceLabels.size != 1 || next.sourceLabels.size < 2 ||
-            next.sourceLabels.first() != sourceLabels.single() || next.reservedAtlasSlots != reservedAtlasSlots ||
+            sourceLabels.isEmpty() || next.sourceLabels.size <= sourceLabels.size ||
+            sourceLabels.indices.any { next.sourceLabels[it] != sourceLabels[it] } ||
+            next.reservedAtlasSlots != reservedAtlasSlots ||
             next.preparedMovingCameraGroup != number) return null
+        val retained = sourceLabels.indices.toSet()
         val group = groups.getOrNull(number) ?: return null
         if (!adaptiveVideoEligible) {
-            if (unopenedVideoGroup(positionMs, speed) != number || !spliceCompatible(next, sourceLabels.single()) ||
+            if (unopenedVideoGroup(positionMs, speed) != number || !spliceCompatible(next, sourceLabels.first()) ||
                 !next.hasRetainedHandoffAt((group.startUs + 999L) / 1_000L)) return null
-            return ArchiveVideoSplice.Spec(next, number, group.startUs, group.startUs + group.durationUs, setOf(0))
+            return ArchiveVideoSplice.Spec(next, number, group.startUs, group.startUs + group.durationUs, retained)
         }
         if (rendererReadUs < 0) return null
-        val spec = nextSplice(next, positionMs, setOf(0), speed, minimumGroup = number) ?: return null
+        val spec = nextSplice(next, positionMs, retained, speed, minimumGroup = number) ?: return null
         if (spec.group != number || !ArchiveCameraChange.canArmAt(spec, positionMs, speed) ||
             !ArchiveCameraChange.unread(spec.startUs, rendererReadUs)) return null
         val proved = if (spec.internalCut)
