@@ -28,6 +28,7 @@ import app.grandvisor.tiled.AvcPhasedLookahead
 import app.grandvisor.tiled.AvcRenditions
 import app.grandvisor.tiled.AvcSceneSink
 import app.grandvisor.tiled.AvcSequenceDecoder
+import app.grandvisor.tiled.AvcSurfaceFrames
 import app.grandvisor.tiled.AvcTransportInput
 import app.grandvisor.tiled.ArchiveCameraChange
 import app.grandvisor.tiled.ArchiveStartupClock
@@ -493,10 +494,14 @@ private class AvcOutputView(context: Context, private val app: AppState,
         private val output = Surface(texture)
         private val last = AtomicLong(-1L)
         private val late = AtomicLong()
+        private val lastDroppedUs = AtomicLong(-1L)
+        private val surfaceFrames = AvcSurfaceFrames()
+        private val awaitingTextureReceipt = AtomicLong(-1L)
         private val submitted = AtomicLong()
         private val token = Any()
         private var claimed = false
         private var observedAt = -1L
+        private var observedStampNs = -1L
         private var leased = false
         private var heldSinceNs = 0L
         @Volatile private var installed = false
@@ -560,6 +565,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 } catch (failure: FrameStall) {
                     if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                         "AVC_FRAME_STALL programmeMs=${failure.programmeMs} pictureUs=${failure.pictureUs} " +
+                            "lastLatchedUs=$observedAt lastDroppedUs=${lastDroppedUs.get()} " +
                             "attempt=${System.identityHashCode(token)}")
                     report("DECLINED", "FRAME_STALL")
                 } catch (e: Exception) {
@@ -580,7 +586,22 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         programme.playerOrNull?.playbackState != androidx.media3.common.Player.STATE_ENDED
                     commentaryPlaylists.close()
                     val clockTermination = clock?.termination?.name ?: if (clock != null) "OWNER_RETIRED" else "NO_CLOCK"
-                    try { restore() } finally {
+                    val preservePicture = fallback && leased && (installed || heldSinceNs != 0L)
+                    val recoverySerial = programme.planRFirstFrameSerial
+                    val recoverySelection = app.avcSelectionEpoch()
+                    try {
+                        restore(preservePicture)
+                        if (preservePicture) withTimeoutOrNull(1_000L) {
+                            // The composite codec is already released. Retain
+                            // its last latch until direct video renders again.
+                            while (session === this@Attempt && !released && epoch == app.avcPlaybackEpoch &&
+                                recoverySelection == app.avcSelectionEpoch() &&
+                                programme.sourceStream == sources.first() && !programme.hasLoadedDrmKeys &&
+                                app.tiles.any { it.audible && it.feed === programme } &&
+                                programme.planRFirstFrameSerial == recoverySerial) delay(16)
+                        }
+                    } finally {
+                        if (preservePicture) hidePicture("DIRECT_RESTORE")
                         if (claimed) {
                             report("RETIRED", clockTermination)
                             app.avcHandoff.finish(token)
@@ -606,9 +627,19 @@ private class AvcOutputView(context: Context, private val app: AppState,
 
         fun observed() {
             if (!job.isActive) return
+            val stamp = texture.timestamp
+            if (stamp <= observedStampNs) return
+            val time = surfaceFrames.positionAt(stamp) ?: run {
+                // TextureView may latch while eglSwapBuffers is returning.
+                // Recheck after publishing the wait so either order works.
+                awaitingTextureReceipt.set(stamp)
+                surfaceFrames.positionAt(stamp)?.also { awaitingTextureReceipt.compareAndSet(stamp, -1L) }
+            } ?: return
+            observedStampNs = stamp
             if (installed) {
                 val now = System.nanoTime()
-                app.avcHandoff.updated(token, texture.timestamp, last.get(), now, cadence)
+                observedAt = time
+                app.avcHandoff.updated(token, stamp, time, now, cadence)
                 val proof = visibleSwaps?.proof
                 if (!recordedMotion && proof != null && app.avcHandoff.phase == AvcHandoffEvidence.Phase.SINGLE_ACTIVE &&
                     app.avcHandoff.moving(channelIds, Long.MIN_VALUE, now) &&
@@ -618,12 +649,11 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 return
             }
             if (!current()) return
-            val time = last.get()
             if (time < 0 || time <= observedAt) return
             val position = programme.player.currentPosition * 1000
-            val moving = observedAt >= 0 && time - observedAt <= 2 * cadence
+            val moving = observedAt >= 0 && time - observedAt <= 3 * cadence
             observedAt = time
-            if (!moving || position - time !in 0..(2 * cadence) || !programme.player.isPlaying) return
+            if (!moving || position - time !in 0..minOf(3 * cadence, 100_000L) || !programme.player.isPlaying) return
             if (!leased || !app.avcCodecs.singleRunning() || app.observedActiveVideoDecoders != 1) return
             installed = true
             alpha = 1f
@@ -640,12 +670,16 @@ private class AvcOutputView(context: Context, private val app: AppState,
             holdFrame(null, null)
         }
 
-        private fun restore() {
+        private fun hidePicture(reason: String) {
+            clearHeldFrame(reason)
+            if (session === this || session == null) alpha = if (released) 0f else 1f / 255f
+        }
+
+        private fun restore(preservePicture: Boolean) {
             if (claimed) app.avcHandoff.move(token, AvcHandoffEvidence.Phase.RETIRING)
             clock?.close()
             clock = null
-            clearHeldFrame("RESTORE")
-            if (session === this || session == null) alpha = if (released) 0f else 1f / 255f
+            if (!preservePicture) hidePicture("RESTORE")
             if (!leased) return
             leased = false
             installed = false
@@ -804,6 +838,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             }
                             val now = player.currentPosition
                             val validPosition = now in 0L..(Long.MAX_VALUE / 1_000L)
+                            if (validPosition) clock?.observePlayingPosition(now * 1_000L)
                             demandClock.set(if (validPosition && installed && !programme.recoveringProgramme)
                                 AvcPlaybackAdmission.ClockSample(now * 1_000L,
                                     player.totalBufferedDuration, System.nanoTime()) else null)
@@ -915,7 +950,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         while (app.observedActiveVideoDecoders != 0 || cameras.indices.any {
                                 !cameras[it].feed.avcVideoRetired(this@Attempt, it == 0)
                             }) {
-                            check(current() && active())
+                            if (!current() || !active()) throw CancellationException("AVC release superseded")
                             delay(16)
                         }
                         true
@@ -964,7 +999,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     var lastPublishedScene: VideoScene? = null
                     AvcSceneSink.play(groups, ids, output, { requireNotNull(displayState).scene },
                         audio, reserved.cost.width, reserved.cost.height, reserved.cost.pictures,
-                        active, { late.incrementAndGet() }, codec,
+                        active, { time ->
+                            lastDroppedUs.accumulateAndGet(time) { previous, dropped -> maxOf(previous, dropped) }
+                            late.incrementAndGet()
+                        }, codec,
                         limits.map { it.width to it.height }, owners = app.avcCodecs,
                         swapped = { model, time, ns ->
                             visibleSwaps?.submitted(model, time, ns)
@@ -1000,7 +1038,11 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         }, codecRate = reserved.cost.codecRate, maxCameras = reserved.maxCameras, primed = firstInput,
                         allowProgrammeDrop = ::permitsProgrammeDrop,
                         onCodecGeneration = { codecGeneration = it },
-                        cpu = cpuCounters, phased = phased,
+                        cpu = cpuCounters, phased = phased, presentedStamp = { stamp, time ->
+                            surfaceFrames.commit(stamp, time)
+                            if (awaitingTextureReceipt.compareAndSet(stamp, -1L))
+                                post { if (session === this@Attempt && !released) observed() }
+                        },
                         rowProjection = { _, rowIds ->
                             val request = expansion
                             val oldDisplay = requireNotNull(displayState)

@@ -22,6 +22,8 @@ internal class AvcProgrammeClock(private val player: Player) : Player.Listener, 
     private var discontinuityReason: Int? = null
     private var targetUs = -1L
     private var observedUs = -1L
+    @Volatile var lastPlayingPositionUs = -1L
+        private set
     private val tick = Runnable { sample() }
 
     init {
@@ -58,10 +60,12 @@ internal class AvcProgrammeClock(private val player: Player) : Player.Listener, 
     private fun sample() {
         handler.removeCallbacks(tick)
         val target = lock.withLock { targetUs }
-        if (!valid || target < 0) return
+        if (!valid) return
         terminalPlayerState()?.let { return close(it) }
         if (player.playbackState != Player.STATE_READY) return
         val position = Math.multiplyExact(player.currentPosition, 1000L)
+        observePlayingPosition(position)
+        if (target < 0) return
         if (position >= target) {
             lock.withLock {
                 if (targetUs == target) {
@@ -77,8 +81,24 @@ internal class AvcProgrammeClock(private val player: Player) : Player.Listener, 
 
     /** Only the decoder worker waits. No codec output slot is held here. */
     fun awaitFrame(timeUs: Long, periodUs: Long, active: () -> Boolean): Boolean {
+        require(periodUs > 0)
+        return inFrame(awaitPosition(timeUs, active), timeUs, periodUs)
+    }
+
+    /** Called only on the Media3 owner thread, with a position from this epoch. */
+    fun observePlayingPosition(positionUs: Long) {
+        check(Looper.myLooper() == handler.looper)
+        if (valid && player.isPlaying && positionUs >= 0)
+            lastPlayingPositionUs = maxOf(lastPlayingPositionUs, positionUs)
+    }
+
+    fun awaitPosition(timeUs: Long, active: () -> Boolean): Long {
         check(Looper.myLooper() != handler.looper)
-        require(timeUs >= 0 && periodUs > 0)
+        require(timeUs >= 0)
+        check(active() && valid)
+        // A sampled position from the same epoch is a lower bound. Several
+        // queued rows may already be due; they should not each post to Main.
+        lastPlayingPositionUs.takeIf { it >= timeUs }?.let { return it }
         val position = lock.withLock {
             check(valid && targetUs == -1L)
             targetUs = timeUs
@@ -99,7 +119,7 @@ internal class AvcProgrammeClock(private val player: Player) : Player.Listener, 
             }
         }
         check(active() && valid)
-        return inFrame(position, timeUs, periodUs)
+        return position
     }
 
     override fun close() = close(Termination.OWNER_RETIRED)

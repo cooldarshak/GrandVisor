@@ -85,14 +85,40 @@ internal class AvcFrameQueue(private val budget: Long,
             check(storage[pixels] === frame)
             if (phasePlan) {
                 val lease = checkNotNull(phaseLeases[frame.stamp])
-                check(lease.frame === frame && lease.uses > 0)
-                if (--lease.uses > 0 || lease.endUs > phaseThroughUs) continue
-                phaseLeases.remove(frame.stamp)
-                phaseReserved -= frameBytes(frame.stamp)
+                check(lease.frame === frame)
+                releasePhaseUse(frame.stamp, lease)
+            } else {
+                returnFrame(frame)
             }
-            returnFrame(frame)
         }
         record()
+    }
+
+    private fun releasePhaseUse(stamp: AvcSequenceDecoder.Output, lease: PhaseLease) {
+        check(lease.uses > 0)
+        if (--lease.uses != 0 || lease.endUs > phaseThroughUs) return
+        phaseLeases.remove(stamp)
+        phaseReserved -= frameBytes(stamp)
+        lease.frame?.let(::returnFrame)
+    }
+
+    /** An expired incomplete row must not block later complete rows.
+     * A picture shared by a newer row retains that row's reference. */
+    fun dropExpiredPhaseRows(positionUs: Long, lagUs: Long, expired: (Long) -> Unit) {
+        check(phasePlan && lagUs > 0)
+        if (positionUs < lagUs) return
+        val cutoffUs = positionUs - lagUs
+        val iterator = rows.entries.iterator()
+        var changed = false
+        while (iterator.hasNext()) {
+            val (time, row) = iterator.next()
+            if (time > cutoffUs) break
+            for (stamp in row.expected) releasePhaseUse(stamp, phaseLeases.getValue(stamp))
+            iterator.remove()
+            changed = true
+            expired(time)
+        }
+        if (changed) record()
     }
 
     private fun returnFrame(frame: Frame) {

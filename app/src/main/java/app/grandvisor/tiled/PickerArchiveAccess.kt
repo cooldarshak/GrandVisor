@@ -39,7 +39,10 @@ internal class PickerArchiveAccess(
                priority: OriginRecoveryPriority? = null, programmeSegmentGroup: Boolean = false): DataSource {
         val source = (origin as? MediaOriginRecovery.Factory)
             ?.create(speculative, receipt, priority, programmeSegmentGroup) ?: origin.createDataSource()
-        return object : DataSource by source, PlanRHttpStatus {
+        return object : DataSource by source, PlanRHttpStatus, ArchiveRequestVariantEvidence {
+            override fun boundArchiveVariants() =
+                (source as? ArchiveRequestVariantEvidence)?.boundArchiveVariants().orEmpty()
+
             override fun getResponseHeaders(): Map<String, List<String>> = source.responseHeaders
 
             override fun open(dataSpec: DataSpec): Long {

@@ -54,7 +54,17 @@ internal class AvcPresentationPipe<T : Any>(private val active: () -> Boolean) {
         outstanding--
     }
 
-    fun run(produce: () -> Unit, present: (T) -> Unit) {
+    fun run(produce: () -> Unit, present: (T) -> Unit) =
+        consume(produce, null, null, null) { row, _ -> present(row) }
+
+    /** Catch up to one authoritative clock sample in one pass. The newest
+     * complete due row wins; future rows and terminal messages stay ordered. */
+    fun runLatest(produce: () -> Unit, timeUs: (T) -> Long, positionUs: (T) -> Long,
+                  superseded: (T) -> Unit, present: (T, Long) -> Unit) =
+        consume(produce, timeUs, positionUs, superseded, present)
+
+    private fun consume(produce: () -> Unit, timeUs: ((T) -> Long)?, positionUs: ((T) -> Long)?,
+                        superseded: ((T) -> Unit)?, present: (T, Long) -> Unit) {
         check(started.compareAndSet(false, true))
         val decoder = Thread({
             try {
@@ -66,14 +76,31 @@ internal class AvcPresentationPipe<T : Any>(private val active: () -> Boolean) {
         }, "GrandVisor-AVC")
         decoder.start()
         var producerTerminal = false
+        var deferred: Message<T>? = null
         try {
             while (running()) {
-                val message = ready.poll(50, TimeUnit.MILLISECONDS) ?: continue
+                val message = deferred ?: ready.poll(50, TimeUnit.MILLISECONDS) ?: continue
+                deferred = null
                 if (message.value == null) producerTerminal = true
                 message.failure?.let { throw it }
-                val row = message.value ?: break
+                var row = message.value ?: break
                 if (!running()) break
-                present(row)
+                val position = positionUs?.invoke(row) ?: -1
+                if (timeUs != null) {
+                    while (running()) {
+                        val next = ready.poll() ?: break
+                        val value = next.value
+                        if (value == null || timeUs(value) > position) {
+                            deferred = next
+                            break
+                        }
+                        superseded?.invoke(row)
+                        returned.add(row)
+                        row = value
+                    }
+                }
+                if (!running()) break
+                present(row, position)
                 returned.add(row)
             }
         } finally {

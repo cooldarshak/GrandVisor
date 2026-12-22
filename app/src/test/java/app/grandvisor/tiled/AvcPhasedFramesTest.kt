@@ -7,6 +7,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AvcPhasedFramesTest {
+    @Test fun expiredMissingPictureCannotBlockACompleteNewerRow() {
+        val first = AvcSequenceDecoder.Output(0, 0, 2, 2)
+        val second = first.copy(raceUs = 20_000)
+        val shared = first.copy(camera = 1)
+        val rows = listOf(AvcFrameQueue.PhaseRow(0, listOf(first, shared)),
+            AvcFrameQueue.PhaseRow(20_000, listOf(second, shared)))
+        val pictures = listOf(
+            AvcPhasedRows.Picture(first, 20_000, 0),
+            AvcPhasedRows.Picture(second, 40_000, 1),
+            AvcPhasedRows.Picture(shared, 40_000, 0),
+        )
+        val expired = mutableListOf<Long>()
+        AvcFrameQueue(18).use { queue ->
+            queue.registerPhases(rows, 18, pictures, 40_000, reserveOnCopy = true)
+            queue.receive(second) { }
+            queue.receive(shared) { }
+            queue.drain({ true }) { _, _ -> fail("Older row still waits for its picture") }
+            queue.dropExpiredPhaseRows(70_000, 60_000) { expired.add(it) }
+            assertFalse(queue.retainsPhasedPicture(first))
+            queue.drain({ true }) { time, frames ->
+                assertEquals(20_000L, time)
+                assertEquals(listOf(second, shared), frames.map { it.stamp })
+            }
+            assertEquals(listOf(0L), expired)
+            assertTrue(queue.empty)
+            assertFalse(queue.needsSpace(18))
+        }
+    }
+
     @Test fun streamingRegistrationKeepsEarlyPrerollOutOfTheResidentPool() {
         val first = List(2) { AvcSequenceDecoder.Output(0, it, 2, 2) }
         val second = first.map { it.copy(raceUs = 20_000) }

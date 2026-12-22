@@ -8,6 +8,38 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+    @Test fun reachedFirstGopStillProvesTheNextCutWhileTheOldTailIsLoading() {
+        val group = 331L
+        val firstGopEnd = 1_908_480_000L
+        fun match(complete: Boolean = true, prefixLast: Boolean = false,
+                  nextGroup: Long = group, nextStart: Long = firstGopEnd) =
+            ArchiveCameraChange.completedContinuation(group, firstGopEnd, complete,
+                prefixLast, nextGroup, nextStart)
+        assertTrue(match())
+        assertFalse(match(complete = false))
+        assertFalse(match(prefixLast = true))
+        assertFalse(match(nextGroup = group + 1))
+        assertFalse(match(nextStart = firstGopEnd + 20_000L))
+    }
+
+    @Test fun ownedParentDoesNotWaitForAnInternalCutWhenItsFirstIdrIsStillUnread() {
+        val parent = 1_918_080_000L // A4_ADD_14's parent, before its later measured cut.
+        val end = parent + 5_760_000L
+        fun retained(clock: Long, renderer: Long, parentQueued: Boolean = true, speed: Float = 1f) =
+            ArchiveCameraChange.retainedCut(clock, speed, renderer, parent, end,
+                if (parentQueued) listOf(parent) else emptyList(), listOf(parent + 1_920_000L), emptyList())
+        assertEquals(ArchiveCameraChange.RetainedCut(parent, internal = false, shortLead = false),
+            retained(parent - 500_000, parent - 180_000))
+        assertEquals(ArchiveCameraChange.RetainedCut(parent, internal = false, shortLead = true),
+            retained(parent - 280_000, parent - 100_000))
+        assertNull(retained(parent - 225_000, parent - 100_000))
+        // At 0.75× the ordinary 350 ms wall-time lead is 262.5 ms of media.
+        assertNull(retained(parent - 250_000, parent - 100_000, speed = 0.75f))
+        assertNull(retained(parent - 500_000, parent - 60_000))
+        assertNull(retained(parent - 500_000, -1L))
+        assertNull(retained(parent - 500_000, parent - 100_000, parentQueued = false)) // Unproved internal GOP.
+    }
+
     @Test fun mostlyResidentBuild70CutGetsOneIdleLaneProbe() {
         fun probe(reads: Int, reserve: Long, hits: Int) =
             ArchiveCameraChange.canProbePartlyCachedCut(512L, 794L, reserve, 1f, 5, hits, 4, reads)
@@ -24,6 +56,8 @@ class ArchiveCameraChangeTest {
         assertEquals(0, slots(1, busy = 1))
         assertEquals(0, slots(2, thermal = 3))
         assertEquals(0, slots(2, reserve = 11_999L))
+        assertEquals(1, ArchiveCameraChange.overlapSlots(4, 2, 1, 16_000L, 0, 1))
+        assertEquals(0, ArchiveCameraChange.overlapSlots(4, 2, 1, 16_000L, 1, 1))
         fun tryEarlier(workers: Int = 4, reads: Int = 0, available: Long = 2044L, hits: Int = 4) =
             ArchiveCameraChange.canProbePartlyCachedCut(available, 2639, 17_200, 1f, 8, hits, workers, reads)
         assertTrue(tryEarlier())

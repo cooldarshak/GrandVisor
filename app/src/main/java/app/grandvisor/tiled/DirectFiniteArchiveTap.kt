@@ -93,7 +93,8 @@ internal class DirectFiniteArchiveTap(
         if(known!=null && known.segment==null && size>64*1024)return null
         val receivedAtMs = now()
         val ttl = directResponseFreshness(source.responseHeaders, spec.position, spec.length, size,
-            responseDelayMs = receivedAtMs - startedAtMs)
+            responseDelayMs = receivedAtMs - startedAtMs,
+            boundRequestVariants = (source as? ArchiveRequestVariantEvidence)?.boundArchiveVariants().orEmpty())
         if(ttl<=0||size !in 1..MAX_CAPTURE)return null
         val ticket=scope.fragmentTicket()?:return null
         val headroom=NativeStitchingDeviceBudget.sample(context)?:return null
@@ -214,14 +215,16 @@ internal class DirectFiniteArchiveTap(
 
         /** Direct media requests do not have the capture factory's token
          * headers. Reject any response whose Vary depends on those headers,
-         * cookies, compression, or a different range/redirect. */
+         * cookies, uncontrolled compression, or a different range/redirect.
+         * Native CORS selectors may be proved absent on the actual request. */
         fun directResponseFreshness(headers: Map<String, List<String>>, position: Long, length: Long, size: Long,
-                                    responseDelayMs: Long = 0): Long {
+                                    responseDelayMs: Long = 0,
+                                    boundRequestVariants: Set<String> = emptySet()): Long {
             fun header(name:String)=headers.entries.filter{it.key.equals(name,true)}.flatMap{it.value}
             if(size<=0||position<0||header("Content-Length").singleOrNull()?.toLongOrNull()!=size||
                 header("Content-Encoding").any{!it.equals("identity",true)}||
-                header("Vary").flatMap{it.split(',')}.any{
-                    it.trim().lowercase(java.util.Locale.ROOT) !in setOf("accept-encoding","user-agent")
+                ArchiveResponseFreshness.varySelectors(header("Vary")).any {
+                    it in setOf("ascendontoken", "entitlementtoken")
                 })return 0L
             if(length==C.LENGTH_UNSET.toLong()){
                 if(position!=0L||header("Content-Range").isNotEmpty())return 0L
@@ -232,7 +235,8 @@ internal class DirectFiniteArchiveTap(
                 if(!range.startsWith(prefix)||range.removePrefix(prefix).toLongOrNull()
                     ?.let{it>=position+length}!=true)return 0L
             }
-            return ArchiveResponseFreshness.evaluate(headers, responseDelayMs = responseDelayMs).ttlMs
+            return ArchiveResponseFreshness.evaluate(headers, responseDelayMs = responseDelayMs,
+                boundRequestVariants = boundRequestVariants).ttlMs
         }
     }
 }

@@ -4,6 +4,7 @@ import app.grandvisor.AppState.Companion.MAX_AVC_FEEDS
 
 import android.media.MediaFormat
 import android.opengl.EGL14
+import android.opengl.EGLExt
 import android.opengl.GLES20.*
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -98,6 +99,18 @@ internal inline fun swapCurrentAvcRow(current: () -> Boolean, swap: () -> Boolea
     return returnedNs
 }
 
+/** Associate a TextureView latch with its own successfully swapped row. */
+internal class AvcSurfaceFrames {
+    private val submitted = LinkedHashMap<Long, Long>()
+
+    @Synchronized fun commit(stampNs: Long, programmeUs: Long) {
+        submitted[stampNs] = programmeUs
+        if (submitted.size > 16) submitted.remove(submitted.keys.first())
+    }
+
+    @Synchronized fun positionAt(stampNs: Long): Long? = submitted[stampNs]
+}
+
 /** One worker, one EGL context and a single swap for all visible cameras.
  * For admitted SDR limited-range BT.709 only. The platform owns the Surface.
  * Camera ids stay in encoded source order even when the user moves windows. */
@@ -149,6 +162,7 @@ internal object AvcSceneSink {
              onCodecGeneration: (Long) -> Unit = {},
              cpu: AvcCpuCounters? = null,
              phased: PhasedInput? = null,
+             presentedStamp: ((stampNs: Long, programmeUs: Long) -> Unit)? = null,
              submitted: (Long) -> Unit) {
         require(cameras.size in 2..MAX_AVC_FEEDS && cameras.distinct().size == cameras.size)
         require(maxCameras in cameras.size..MAX_AVC_FEEDS)
@@ -156,7 +170,7 @@ internal object AvcSceneSink {
         require(maximumSizes == null || maximumSizes.size == cameras.size)
         val ids = cameras.toList()
         withOutput(surface, active) { display, window, program ->
-            Renderer(program, maxCameras, cpu).use { renderer ->
+            Renderer(program, maxCameras, cpu, display, window).use { renderer ->
                 // Decoder order can advance ahead of visible rows. Gate a
                 // change against the last encoded group, never the UI projection.
                 var previous = ids
@@ -188,6 +202,7 @@ internal object AvcSceneSink {
                 var submittedIds = emptyList<Int>()
                 var submittedSizes = emptyList<Pair<Int, Int>>()
                 var rowIds = ids
+                var lastStampNs = 0L
                 val projected = AvcVisibleRow(maxCameras)
                 val present: (Long, List<AvcFrameQueue.Frame>) -> Unit = present@{ time, row ->
                     check(surface.isValid && active())
@@ -206,8 +221,13 @@ internal object AvcSceneSink {
                     projected.present(row, visible) { drawn ->
                         cpu.measureCpu(AvcCpuCounters.RENDER) { renderer.draw(model, drawn, row.size, projected) }
                         val returnedNs = swapCurrentAvcRow({ clock.valid && active() && surface.isValid }) {
+                            if (presentedStamp != null) {
+                                lastStampNs = maxOf(System.nanoTime(), lastStampNs + 1)
+                                check(EGLExt.eglPresentationTimeANDROID(display, window, lastStampNs))
+                            }
                             cpu.measureCpu(AvcCpuCounters.SWAP) { EGL14.eglSwapBuffers(display, window) }
                         }
+                        presentedStamp?.invoke(lastStampNs, time)
                         swapped?.invoke(model, time, returnedNs)
                         submitted(time)
                         if ((onSizeChange != null || onProjectedSize != null) &&
@@ -279,7 +299,8 @@ internal object AvcSceneSink {
         }
     }
 
-    private class Renderer(program: GlProgram, cameras: Int, private val counters: AvcCpuCounters?) : AutoCloseable {
+    private class Renderer(program: GlProgram, cameras: Int, private val counters: AvcCpuCounters?,
+                           private val display: EGLDisplay, private val surface: EGLSurface) : AutoCloseable {
         private var payload = 0L
         private fun record(bytes: Long) = app.grandvisor.MediaMemoryAccounting.process.record(
             this, app.grandvisor.MediaMemoryAccounting.Kind.AVC_TEXTURE_PAYLOAD, bytes)
@@ -293,6 +314,7 @@ internal object AvcSceneSink {
         private var model: VideoScene? = null
         private val windows = AvcWindowGeometry(cameras)
         private val sizes = LongArray(textures.size)
+        private val extent = IntArray(2)
         private val uploaded = arrayOfNulls<AvcSequenceDecoder.Output>(cameras)
         private val uv = buffer(floatArrayOf(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
 
@@ -341,7 +363,12 @@ internal object AvcSceneSink {
             textureSlots(encodedCameras)
             if (model !== scene) {
                 windows.update(scene)
-                glViewport(0, 0, scene.width.toInt(), scene.height.toInt())
+                check(EGL14.eglQuerySurface(display, surface, EGL14.EGL_WIDTH, extent, 0) &&
+                    EGL14.eglQuerySurface(display, surface, EGL14.EGL_HEIGHT, extent, 1))
+                check(extent.all { it > 0 })
+                // The scene quads are normalized. Use the EGL backing
+                // dimensions even when the logical canvas differs.
+                glViewport(0, 0, extent[0], extent[1])
                 model = scene
             }
             glClear(GL_COLOR_BUFFER_BIT)

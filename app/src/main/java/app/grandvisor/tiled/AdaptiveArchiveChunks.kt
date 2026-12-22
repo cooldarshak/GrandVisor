@@ -68,7 +68,8 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 val loading = queue.lastOrNull() as? ArchiveGopChunk
                 val tail = if (loading != null && !loading.isLoadCompleted)
                     (queue.getOrNull(queue.size-2) as? ArchiveGopChunk)?.takeIf {
-                        it.chunkIndex == loading.chunkIndex && it.endTimeUs == loading.startTimeUs && loading.internal
+                        ArchiveCameraChange.completedContinuation(it.chunkIndex, it.endTimeUs, it.isLoadCompleted,
+                            it.part.last, loading.chunkIndex, loading.startTimeUs)
                     } else loading
                 if (tail != null && tail.isLoadCompleted && !tail.part.last) cuts.add(tail.endTimeUs)
                 graph.publishQueue(expected,parents,cuts)
@@ -124,6 +125,9 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 // is full. No subsequent download is needed to prove eviction.
                 queue.firstOrNull()?.let { graph.localVideoSplice.observeQueueHead(active, it.chunkIndex, it.startTimeUs) }
                 val number = graph.localVideoSplice.discardFrom() ?: return queue.size
+                // The queue can change after the last getNextChunk callback.
+                // Keep the same renderer-side proof while reevaluating a cut.
+                refreshCuts(queue)
                 val cut = graph.localVideoSplice.discardTimeUs()
                 val first = queue.indexOfFirst { it.chunkIndex == number.toLong() &&
                     if (cut == null) (it as? ArchiveGopChunk)?.internal != true else it.startTimeUs == cut }

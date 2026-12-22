@@ -9,8 +9,6 @@ import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
 import android.graphics.ImageFormat
 import android.graphics.PixelFormat
 import android.hardware.HardwareBuffer
-import android.opengl.EGL14
-import android.opengl.EGLExt
 import android.opengl.GLES20
 import android.media.ImageReader
 import android.os.Looper
@@ -524,9 +522,10 @@ class AvcTemporalDecoderAndroidTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val position = AtomicLong(0)
         val clock = steppedClock(position)
-        val scene = VideoScene(320f, 144f, 320, 144, 2, listOf(
-            VideoWindow(1, 0, 0f, 0f, 160f, 144f, 0f),
-            VideoWindow(2, 1, 160f, 0f, 160f, 144f, 1f)))
+        // Keep both cameras visible when the backing buffer is half the canvas.
+        val scene = VideoScene(640f, 288f, 320, 144, 2, listOf(
+            VideoWindow(1, 0, 0f, 0f, 320f, 288f, 0f),
+            VideoWindow(2, 1, 320f, 0f, 320f, 288f, 1f)))
         val assets = instrumentation.context.assets
         val readerSource = CmafHttpReader {
             ByteArrayDataSource { uri -> assets.open(requireNotNull(uri.lastPathSegment)).use { it.readBytes() } }
@@ -576,17 +575,15 @@ class AvcTemporalDecoderAndroidTest {
                 segments.boundReads(readBudget, allowQualityOverlap = true)
                 segments.enableLookahead()
                 var presentationStamp = 0L
-                val stampScene = {
-                    val next = SystemClock.elapsedRealtimeNanos()
-                    presentationStamp = maxOf(next, presentationStamp + 1L)
-                    check(EGLExt.eglPresentationTimeANDROID(EGL14.eglGetCurrentDisplay(),
-                        EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW), presentationStamp))
-                    scene
-                }
-                AvcSceneSink.play(iterator.asSequence(), listOf(0, 1), reader.surface, stampScene, clock,
+                val receipts = AvcSurfaceFrames()
+                AvcSceneSink.play(iterator.asSequence(), listOf(0, 1), reader.surface, { scene }, clock,
                     640, 360, budget, active, { error("Unexpected late row at $it") },
                     decoderName = ClearEmulatorCodecProof.avcDecoder(), primed = primed, owners = owners, onSizeChange = { time, sizes ->
                         swaps.add(time to sizes.map { it.second })
+                    }, presentedStamp = { timestamp, time ->
+                        assertTrue(timestamp > presentationStamp)
+                        presentationStamp = timestamp
+                        receipts.commit(timestamp, time)
                     }) { time ->
                     assertEquals(position.get() * 1000, time)
                     GLES20.glFinish()
@@ -600,6 +597,7 @@ class AvcTemporalDecoderAndroidTest {
                     }
                     requireNotNull(picture) { "No image for AVC replay time $time at stamp $presentationStamp" }.use { image ->
                         assertEquals("Image matched to AVC replay time $time", presentationStamp, image.timestamp)
+                        assertEquals(time, receipts.positionAt(image.timestamp))
                         val plane = image.planes.single()
                         assertEquals(4, plane.pixelStride)
                         val data = plane.buffer

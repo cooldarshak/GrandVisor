@@ -12,7 +12,9 @@ class HevcArchiveTraceTest {
             .putInt(44).putInt(0x73696478).putInt(0).putInt(1).putInt(50_000)
             .putInt(100).putInt(0).putShort(0).putShort(1).putInt(20).putInt(96_000)
             .putInt(0x90000000.toInt()).array()
-        assertTrue(HevcArchiveTrace.segmentIndex(bytes).contains("44:20:100:96000:0:1:1:0:true"))
+        val receipt = HevcArchiveTrace.segmentIndex(bytes)
+        assertTrue(receipt.contains("44:20:100:96000:0:1:1:0:true"))
+        assertTrue(receipt.contains("boxStart=0 boxEnd=44 firstOffset=0 bodyBytes=64"))
         assertTrue(HevcArchiveTrace.segmentIndex(bytes.copyOf(58)).endsWith(":false"))
         assertTrue(HevcArchiveTrace.segmentIndex(bytes.copyOf(30)) == "INVALID")
     }

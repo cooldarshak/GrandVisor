@@ -100,6 +100,9 @@ internal object PlanRMediaTransport {
         @Volatile var responseEvidence="UNKNOWN"
         @Volatile var h3Advertised=false
         @Volatile var requestedH3=false
+        var attestArchiveSelectors = false
+        var expectedArchiveRange: String? = null
+        @Volatile var boundArchiveSelectors: Set<String> = emptySet()
     }
     private val diagnosticSequence=java.util.concurrent.atomic.AtomicLong(0L)
     private class OrdinaryPools {
@@ -213,7 +216,14 @@ internal object PlanRMediaTransport {
             if(!PlanRCronetGuard.sameHttpsOrigin(original.url.toString(),next.url.toString()))
                 throw IOException("Plan R cross-origin or insecure redirect refused")
             val response=chain.proceed(next)
-            next.tag(Marker::class.java)?.protocol=response.protocol.toString()
+            next.tag(Marker::class.java)?.let { marker ->
+                marker.protocol = response.protocol.toString()
+                marker.boundArchiveSelectors = if (marker.attestArchiveSelectors && response.isSuccessful &&
+                    response.header("Vary") != null && next.headers.values("Accept-Encoding") == listOf("identity")) {
+                    app.grandvisor.tiled.ArchiveResponseFreshness.attestNativeSelectors(
+                        next.headers::values, marker.expectedArchiveRange)
+                } else emptySet()
+            }
             response
         }.build()
 
@@ -335,12 +345,15 @@ internal object PlanRMediaTransport {
         fun trial()=PlanRProduction.mediaTrial(owner)?.takeIf{it.comparison?.acceptsSource(epoch)!=false}
     }
     fun factory(userAgent:String,headers:Map<String,String> = emptyMap(),session:SourceSession=SourceSession()):DataSource.Factory{
+        val fixedHeaders = headers.toMap()
         val baseline=DefaultHttpDataSource.Factory().setUserAgent(userAgent)
-            .setAllowCrossProtocolRedirects(false).setDefaultRequestProperties(headers)
-        return DataSource.Factory{Source(baseline,userAgent,headers,session)}
+            .setAllowCrossProtocolRedirects(false).setDefaultRequestProperties(fixedHeaders)
+        return DataSource.Factory{Source(baseline,userAgent,fixedHeaders,session)}
     }
     internal class Source(private val baseline:DataSource.Factory,private val userAgent:String,
-                         private val headers:Map<String,String>,private val session:SourceSession):DataSource,PlanRHttpStatus{
+                         private val headers:Map<String,String>,private val session:SourceSession):DataSource,PlanRHttpStatus,
+                         app.grandvisor.tiled.ArchiveRequestVariantEvidence {
+        override fun boundArchiveVariants() = marker.boundArchiveSelectors
         private var lastResponseCode = -1
         override fun planRResponseCode():Int =
             ((source as? PlanRHttpStatus)?.planRResponseCode()
@@ -410,8 +423,19 @@ internal object PlanRMediaTransport {
                 dataSpec.httpMethodString, dataSpec.position, dataSpec.length, role, receipt)
             if(comparison!=null && request==null)trial=null
             marker=Marker(if(trial!=null)PlanSConnectionEvents() else null,request,MediaRequestRole.requestId(),role,receipt)
-            started=SystemClock.elapsedRealtime();first=-1;expected=-1;bytes=0;eof=false;failed=false;failureKind="UNCLASSIFIED";responseRecorded=false
             val profile=trial?.transportProfile?:PlanRProductionProfile.STANDARD
+            // Archive reuse keys already include URI/extent and the finite
+            // owner's authorization, user agent and current network scope.
+            // Custom/default header overrides are outside that contract.
+            marker.attestArchiveSelectors = profile == PlanRProductionProfile.STANDARD &&
+                dataSpec.uri.scheme == "https" &&
+                dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET && dataSpec.httpBody == null &&
+                dataSpec.httpRequestHeaders.isEmpty() &&
+                headers.keys.all { it.equals("ascendontoken", true) || it.equals("entitlementtoken", true) }
+            if (marker.attestArchiveSelectors)
+                marker.expectedArchiveRange = androidx.media3.datasource.HttpUtil.buildRangeRequestHeader(
+                    dataSpec.position, dataSpec.length)
+            started=SystemClock.elapsedRealtime();first=-1;expected=-1;bytes=0;eof=false;failed=false;failureKind="UNCLASSIFIED";responseRecorded=false
             marker.requestedH3 = profile == PlanRProductionProfile.RUST_HTTP3 || profile == PlanRProductionProfile.HTTP3
             val eligible=dataSpec.uri.scheme=="https"&&dataSpec.httpBody==null&&
                 (dataSpec.httpMethod==DataSpec.HTTP_METHOD_GET||dataSpec.httpMethod==DataSpec.HTTP_METHOD_HEAD)

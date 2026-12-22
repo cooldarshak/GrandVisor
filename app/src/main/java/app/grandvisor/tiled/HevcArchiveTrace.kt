@@ -64,6 +64,7 @@ internal object HevcArchiveTrace {
                     "content-encoding", "transfer-encoding" -> value.split(',').map(String::trim)
                         .filter { it in setOf("identity", "gzip", "br", "deflate", "chunked", "zstd") }
                     "cache-control" -> value.split(',').map(String::trim).filter(cacheFlag::matches)
+                    "vary" -> ArchiveResponseFreshness.diagnosticVary(listOf(value))
                     "x-cache", "cf-cache-status" -> listOf(value).filter(cacheResult::matches)
                     "etag" -> listOf(if (value.startsWith("w/")) "weak" else "present")
                     else -> emptyList()
@@ -197,7 +198,8 @@ internal object HevcArchiveTrace {
                     position = following
                     time = Math.addExact(time, duration)
                 }
-                return@runCatching "id=$id scale=$scale count=$count offsets=${refs.joinToString("|")}"
+                return@runCatching "id=$id scale=$scale count=$count boxStart=$start boxEnd=$end " +
+                    "firstOffset=$offset bodyBytes=${bytes.size} offsets=${refs.joinToString("|")}"
             }
             input.position(end)
         }

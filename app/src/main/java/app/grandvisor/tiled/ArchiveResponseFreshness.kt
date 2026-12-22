@@ -5,6 +5,12 @@ import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.util.Locale
 
+/** A successful ordinary native-media request may attest fixed absent selectors.
+ * Only canonical GET loaders with the scoped identity and exact range get this proof. */
+internal interface ArchiveRequestVariantEvidence {
+    fun boundArchiveVariants(): Set<String>
+}
+
 /** Freshness for the private, session-scoped archive cache. Only explicit origin lifetimes apply. */
 internal object ArchiveResponseFreshness {
     enum class Outcome {
@@ -18,12 +24,37 @@ internal object ArchiveResponseFreshness {
 
     private val allowedVariants = setOf("accept-encoding", "user-agent", "ascendontoken", "entitlementtoken")
 
+    // These request selectors are absent on a canonical native-media GET.
+    // An actual request attests absence before a private cache may reuse it.
+    private val absentNativeSelectors = setOf("origin", "access-control-request-method",
+        "access-control-request-headers", "accept", "accept-language")
+    private val attestedSelectors = absentNativeSelectors + "range"
+
+    fun attestNativeSelectors(requestValues: (String) -> List<String>, expectedRange: String?): Set<String> =
+        buildSet {
+            absentNativeSelectors.filterTo(this) { requestValues(it).isEmpty() }
+            if (requestValues("range") == listOfNotNull(expectedRange)) add("range")
+        }
+
+    fun varySelectors(values: List<String>): List<String> = values.flatMap { value ->
+        value.split(',').map { it.trim().lowercase(Locale.ROOT) }
+    }
+
+    fun diagnosticVary(values: List<String>): List<String> {
+        val names = varySelectors(values).distinct()
+        val shown = names.filter { it in allowedVariants || it in attestedSelectors || it == "*" }
+        val otherCount = names.size - shown.size
+        return if (otherCount == 0) shown else shown + "other($otherCount)"
+    }
+
     fun evaluate(headers: Map<String, List<String>>, receivedWallTimeMs: Long = System.currentTimeMillis(),
-                 responseDelayMs: Long = 0): Decision {
+                 responseDelayMs: Long = 0, boundRequestVariants: Set<String> = emptySet()): Decision {
         fun header(name: String) = headers.entries.filter { it.key.equals(name, ignoreCase = true) }
             .flatMap { it.value }
         if (header("Set-Cookie").isNotEmpty()) return Decision(Outcome.COOKIE_SET)
-        if (header("Vary").flatMap { it.split(',') }.any { it.trim().lowercase(Locale.ROOT) !in allowedVariants }) {
+        if (varySelectors(header("Vary")).any {
+                it !in allowedVariants && (it !in attestedSelectors || it !in boundRequestVariants)
+            }) {
             return Decision(Outcome.UNSUPPORTED_VARIANT)
         }
         val directives = splitDirectives(header("Cache-Control").joinToString(","))

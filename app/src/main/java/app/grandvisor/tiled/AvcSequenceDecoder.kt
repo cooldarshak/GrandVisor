@@ -294,8 +294,9 @@ internal object AvcSequenceDecoder {
         require(AvcCadence.valid(cadenceUs))
         val account = app.grandvisor.MediaMemoryAccounting.process
         val pipe = AvcPresentationPipe<ReadyRow>(active)
+        val presentationLagUs = minOf(100_000L, cadenceUs * 3)
         AvcFrameQueue.mapped(budget, account).use { queue ->
-            pipe.run({
+            pipe.runLatest({
                 val ownership = PlanA31OwnerTrace.Owner()
                 val recycleRow: (ReadyRow) -> Unit = { queue.recycle(it.frames) }
                 var generation = 0L
@@ -317,6 +318,7 @@ internal object AvcSequenceDecoder {
                     window.groups.asSequence().map { it.startUs to it.batch }
                 }
                 decodeBuffers(emptySequence(), maxWidth, maxHeight, budget, pipe::running, {}, {
+                    queue.dropExpiredPhaseRows(clock.lastPlayingPositionUs, presentationLagUs, late)
                     queue.drain(pipe::running, transfer = true) { time, frames ->
                         pipe.submit(ReadyRow(time, cadenceUs, frames))
                     }
@@ -337,8 +339,9 @@ internal object AvcSequenceDecoder {
                 }
                 pipe.reclaim(1, { false }, recycleRow)
                 check(queue.empty)
-            }) { row ->
-                if (clock.awaitFrame(row.time, row.period, active)) present(row.time, row.frames)
+            }, timeUs = { it.time }, positionUs = { clock.awaitPosition(it.time, active) },
+                superseded = { late(it.time) }) { row, positionUs ->
+                if (AvcProgrammeClock.inFrame(positionUs, row.time, presentationLagUs)) present(row.time, row.frames)
                 else late(row.time)
             }
         }

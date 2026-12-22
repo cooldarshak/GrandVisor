@@ -490,6 +490,36 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val overlapOwner = this
             val unfinished = java.util.concurrent.atomic.AtomicInteger(feeds.size)
             val earlyReads = java.util.concurrent.ConcurrentLinkedQueue<kotlinx.coroutines.Job>()
+            fun overlapIncoming(exact: LoadedVod?, left: Int, workers: Int) {
+                val window = earlyWindow ?: return
+                val init = exact?.sharedInit ?: return
+                if (!editingReplay || exact.offer.feed.label in incumbentLabels) return
+                val now = android.os.SystemClock.elapsedRealtime()
+                val remaining = minOf(programmeReserveMs - (now - prepareStartedMs),
+                    overlapUntil.get() - now + ArchiveCameraChange.METADATA_OVERLAP_MS)
+                val slots = ArchiveCameraChange.overlapSlots(workers, left, incoming.size,
+                    remaining, app.grandvisor.MediaOriginRecovery.programmeReads.get(), initialThermalStatus)
+                if (slots == 0) return
+                val index = feeds.indexOfFirst { it.label == exact.offer.feed.label }
+                if (index < 0) return
+                synchronized(earlyReads) {
+                    if (earlyReads.size >= slots) return
+                    // The exact selected ladder can still fail geometry. Only
+                    // a matching scoped body key can ever consume this work.
+                    val digest = ClearCompositionCertificates.digest(init.bytes)
+                    earlyReads.add(overlapOwner.launch {
+                        val target = window() ?: return@launch
+                        try {
+                            runInterruptible { readEarlyCamera(exact, target, index, digest) }
+                        } catch (cancel: CancellationException) { throw cancel }
+                        catch (failure: Exception) {
+                            if (app.grandvisor.DiagnosticLogs.recording)
+                                android.util.Log.i("GrandVisorSingleDecoder",
+                                    "CAMERA_EARLY_INPUT result=DECLINED reason=${failure.javaClass.simpleName}")
+                        }
+                    })
+                }
+            }
             val ladders = mapArchiveFeedsBounded(feeds, concurrency = startupWorkers, priority = cached.ifEmpty { incoming },
                 refreshLimit = if (dynamic) ::mediaWorkers else null) { feed ->
                 val result = runInterruptible {
@@ -519,32 +549,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     ladder to media
                 }
                 val left = unfinished.decrementAndGet()
-                val exact = result.second ?: overlapped[feed.label]
-                if (editingReplay && earlyWindow != null && exact?.sharedInit != null &&
-                    feed.label !in incumbentLabels && left > 0 &&
-                    (independent || result.first.size == 1)) {
-                    val slots = ArchiveCameraChange.overlapSlots(startupWorkers, left, incoming.size,
-                        programmeReserveMs - (android.os.SystemClock.elapsedRealtime() - prepareStartedMs),
-                        app.grandvisor.MediaOriginRecovery.programmeReads.get(), initialThermalStatus)
-                    if (slots > 0) synchronized(earlyReads) {
-                        if (earlyReads.size < slots) {
-                            // The fitter can replace and clear a rejected init as
-                            // soon as the ladder returns. Snapshot its key now.
-                            val digest = ClearCompositionCertificates.digest(exact.sharedInit.bytes)
-                            earlyReads.add(overlapOwner.launch {
-                                val target = earlyWindow() ?: return@launch
-                                try {
-                                    runInterruptible { readEarlyCamera(exact, target, feeds.indexOf(feed), digest) }
-                                } catch (cancel: CancellationException) { throw cancel }
-                                catch (failure: Exception) {
-                                    if (app.grandvisor.DiagnosticLogs.recording)
-                                        android.util.Log.i("GrandVisorSingleDecoder",
-                                            "CAMERA_EARLY_INPUT result=DECLINED reason=${failure.javaClass.simpleName}")
-                                }
-                            })
-                        }
-                    }
-                }
+                if (independent || result.first.size == 1)
+                    overlapIncoming(result.second ?: overlapped[feed.label], left, startupWorkers)
                 result
             }
             var commonLadders = ladders.map { it.first }
@@ -572,7 +578,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             val offersReadyMs = offersReady.get()
             val (selected, playlists, inits, probeIndexes, fittedWidth) = loadFittingVod(commonLadders, preferredHeight, minimumHeight,
                 positionMs, clockLabel, preferredHeights, ::mediaWorkers, ladders.mapNotNull { it.second },
-                allowLocalCompatibleRung, exactHeights, incoming, overlapped, dynamic)
+                allowLocalCompatibleRung, exactHeights, incoming, overlapped, dynamic, ::overlapIncoming)
             val atlasSlots = if (expandReservedAtlas && reservedAtlasSlots == 2 && selected.size == 1)
                 expandedArchiveReservation(productionContext, selected.single().format, inits.single().report) ?: reservedAtlasSlots
             else reservedAtlasSlots
@@ -962,19 +968,30 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         incoming: Set<Int>,
         overlapped: Map<String,LoadedVod>,
         dynamic: Boolean,
+        onSelectedLaneReady: (LoadedVod, Int, Int) -> Unit,
     ): FittedVod {
         var offers = perFeed
+        var firstFit = true
         val independent = preparedIndividual.isNotEmpty()
         val manualHeight = preferredHeights.values.distinct().singleOrNull()?.takeIf { it > 0 }
         while (true) {
             val selected = if (independent) preparedIndividual.map { it.offer }
                 else chooseCommon(offers, preferredHeight, perFeed.size, minimumHeight, manualHeight, allowLocalCompatibleRung)
             val loaded = if (independent) preparedIndividual else {
-                mapArchiveFeedsBounded(selected, concurrency = mediaWorkers(), priority = incoming, refreshLimit = if (dynamic) mediaWorkers else null) { offer ->
-                    overlapped[offer.feed.label]?.takeIf { it.offer === offer }
-                        ?: runInterruptible { loadVodPlaylistAndSharedInit(offer) }
+                val workers = mediaWorkers()
+                val remaining = java.util.concurrent.atomic.AtomicInteger(selected.size)
+                mapArchiveFeedsBounded(selected, concurrency = workers, priority = incoming, refreshLimit = if (dynamic) mediaWorkers else null) { offer ->
+                    val resident = overlapped[offer.feed.label]?.takeIf { it.offer === offer }
+                    val lane = resident ?: runInterruptible { loadVodPlaylistAndSharedInit(offer) }
+                    val left = remaining.decrementAndGet()
+                    // The common fitter has now chosen the exact rendition.
+                    // Overlap only an unspent first-fit lane with remaining
+                    // reads; alternate-rendition retries cannot spend more.
+                    if (firstFit && resident == null) onSelectedLaneReady(lane, left, workers)
+                    lane
                 }
             }
+            firstFit = false
             val playlists = loaded.map { it.playlist }
             // A live or still-finalizing feed is not a malformed finite replay.
             // Preserve the finite contract; hand off only after the exact

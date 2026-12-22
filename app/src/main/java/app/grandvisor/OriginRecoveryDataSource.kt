@@ -72,7 +72,10 @@ internal class OriginRecoveryDataSource(
     private val nativeAdmission:Boolean=false,
     private val programmeSegmentGroup: Boolean = false,
     private val priorityOnOpen: (() -> OriginRecoveryPriority)? = null,
-) : DataSource by upstream, PlanRHttpStatus {
+) : DataSource by upstream, PlanRHttpStatus, app.grandvisor.tiled.ArchiveRequestVariantEvidence {
+    override fun boundArchiveVariants() =
+        (upstream as? app.grandvisor.tiled.ArchiveRequestVariantEvidence)?.boundArchiveVariants().orEmpty()
+
     // Kotlin delegation does not forward the Java DataSource default getter.
     override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
 

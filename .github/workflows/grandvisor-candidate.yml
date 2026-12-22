@@ -184,7 +184,7 @@ jobs:
             --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' --tests '*ArchiveFetchOrderTest' \
             --tests '*ArchivePreparedHandoffTest' --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
             --tests '*PlaybackTimingWorkCoordinatorTest' --tests '*ArchiveCompositionSourcePolicyTest' --tests '*PlaybackOffersTest' \
-            --tests '*ArchiveFragmentFlightsTest' --tests '*PickerWarmSelectionPolicyTest' --tests '*CmafHttpReaderTest' \
+            --tests '*ArchiveFragmentFlightsTest' --tests '*PickerWarmSelectionPolicyTest' --tests '*CmafHttpReaderTest' --tests '*ArchiveResponseFreshnessTest' \
             --tests '*AvcPhasedFramesTest' --tests '*AvcPhasedLookaheadTest' --tests '*HevcArchiveTraceTest' --tests '*ClearAtlasFillerAccountingTest' \
             --tests '*FiniteHlsTimelineTest' --tests '*HevcMixedArchiveAtlasPlanTest' \
             --tests '*MetadataIndexCandidateTest' --tests '*FiniteArchiveMetadataReuseTest' --tests '*PlanA4*' \

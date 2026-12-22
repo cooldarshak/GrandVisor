@@ -513,4 +513,49 @@ class CmafHttpReaderTest {
             assertEquals(ArchiveResponseFreshness.Outcome.URI_MISMATCH, unverified.metadataFreshness)
         }
     }
+
+    @Test fun provenNativeVaryTurnsAnExactSecondArchiveReadIntoScopedReuse() {
+        val first = byteArrayOf(1, 2, 3, 4)
+        val key = FiniteArchiveMetadataReuse.FragmentKey(
+            uri.toString(), 0, C.LENGTH_UNSET.toLong(), "fixture-init", 0, 5_760_000, 0)
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots = true)
+        val scope = cache.scope("fixture-ua", "fixture-token", "fixture-entitlement")
+        val network = "fixture-network"
+        var opens = 0
+        val transport = DataSource.Factory {
+            val source = BytesSource(first, first.size.toLong(), headers = mapOf(
+                "Vary" to listOf("Origin, Access-Control-Request-Headers, Accept-Encoding"),
+                "Cache-Control" to listOf("max-age=60")))
+            object : DataSource by source, ArchiveRequestVariantEvidence {
+                override fun open(dataSpec: DataSpec): Long {
+                    opens++
+                    return source.open(dataSpec)
+                }
+
+                override fun getResponseHeaders() = source.responseHeaders
+
+                override fun boundArchiveVariants() =
+                    ArchiveResponseFreshness.attestNativeSelectors({ emptyList() }, expectedRange = null)
+            }
+        }
+        val access = PickerArchiveAccess(transport)
+        access.activate()
+        fun load(): ByteArray {
+            scope.fragmentHit(key, 64, network, requireNetworkScope = true)?.let { return it.bytes }
+            val response = CmafHttpReader(access).read(uri, 64, cacheMetadata = true)
+            assertEquals(ArchiveResponseFreshness.Outcome.FRESH, response.metadataFreshness)
+            org.junit.Assert.assertTrue(scope.rememberReplayFragment(key, response.bytes, response.metadataTtlMs,
+                64, scope.fragmentTicket()!!, network, false, expiresAtMs = response.metadataExpiresAtMs))
+            return response.bytes
+        }
+        assertArrayEquals(first, load())
+        assertArrayEquals(first, load())
+        assertEquals(1, opens)
+        org.junit.Assert.assertNull(scope.fragmentHit(key, 64, "other-network", requireNetworkScope = true))
+        org.junit.Assert.assertNull(scope.fragmentHit(key.copy(initDigest = "other-rendition"),
+            64, network, requireNetworkScope = true))
+        cache.scope("fixture-ua", "other-token", "fixture-entitlement")
+        org.junit.Assert.assertNull(scope.fragmentHit(key, 64, network, requireNetworkScope = true))
+    }
+
 }

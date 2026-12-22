@@ -237,6 +237,29 @@ internal object ArchiveCameraChange {
         }
         return first.takeIf { it<endUs }
     }
+
+    /** A completed first GOP can prove the second just as a middle GOP
+     * proves the third. Neither its chunk index alone nor an incomplete
+     * prefix is evidence for a replaceable continuation. */
+    fun completedContinuation(prefixGroup: Long, prefixEndUs: Long, complete: Boolean,
+                              prefixLast: Boolean, loadingGroup: Long, loadingStartUs: Long): Boolean =
+        complete && !prefixLast && prefixGroup == loadingGroup && prefixEndUs == loadingStartUs
+
+    data class RetainedCut(val positionUs: Long, val internal: Boolean, val shortLead: Boolean)
+
+    /** Call with an owned parent, then recheck its lease and the renderer
+     * watermark at arm. Prefer its still-unread first IDR to a later GOP. */
+    fun retainedCut(positionUs: Long, speed: Float, readUs: Long, startUs: Long, endUs: Long,
+                    queuedParents: List<Long>, queuedCuts: List<Long>, proved: List<ArchiveGop>): RetainedCut? {
+        if (readUs < 0 || positionUs < 0 || !indexedCutsAllowed(speed)) return null
+        val standard = queueLeadUs(speed)
+        val lead = indexedLeadUs(speed, pinned = true)
+        if (startUs in queuedParents && startUs - positionUs > lead && unread(startUs, readUs))
+            return RetainedCut(startUs, internal = false, shortLead = startUs - positionUs <= standard)
+        val cut = indexedCut(queuedCuts, proved, positionUs, startUs, endUs, speed, pinned = true, readUs = readUs)
+            ?: return null
+        return RetainedCut(cut, internal = true, shortLead = cut - positionUs <= standard)
+    }
     /** Leave four seconds of wall-clock programme in reserve. This affects
      * only future speculative reads. Active reads and player demand continue. */
     fun optionalPauseMs(bufferedMs: Long, speed: Float): Long {
@@ -331,7 +354,7 @@ internal object ArchiveCameraChange {
     // becomes idle. The programme keeps priority and its own connections.
     fun overlapSlots(workers: Int, unfinished: Int, incoming: Int, reserveMs: Long,
                      programmeReads: Int, thermal: Int): Int {
-        if (workers < 2 || unfinished !in 1 until workers || incoming < 2 ||
+        if (workers < 2 || unfinished !in 1 until workers || incoming < 1 ||
             reserveMs < 12_000L || programmeReads != 0 || thermal !in 0..2) return 0
         return minOf(workers - unfinished, incoming, 2)
     }

@@ -1580,16 +1580,31 @@ internal class HevcArchiveVodSession(
     internal fun earliestRetainedSplice(next: HevcArchiveVodSession, positionMs: Long, speed: Float,
                                         retainedSlots: Set<Int>): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
         val prepared = next.preparedMovingCameraGroup ?: return null
-        if (!adaptiveVideoEligible || rendererReadUs < 0 || positionMs < 0 ||
+        val read = rendererReadUs
+        if (!adaptiveVideoEligible || read < 0 || positionMs < 0 ||
             !ArchiveCameraChange.indexedCutsAllowed(speed)) return null
-        val spec = nextSplice(next, positionMs, retainedSlots, speed, (prepared - 1).coerceAtLeast(0)) ?: return null
-        if (!ArchiveCameraChange.canArmAt(spec, positionMs, speed) ||
-            !ArchiveCameraChange.unread(spec.startUs, rendererReadUs)) return null
-        val proved = if (spec.internalCut)
-            spec.startUs in queuedCutsUs && next.holdsIndexedCut(spec.group, spec.startUs, spec.endUs)
-        else spec.pinnedParent && spec.startUs in queuedParentsUs &&
-            next.holdsIndexedParent(spec.group, spec.startUs, spec.endUs)
-        return spec.takeIf { proved }
+        val positionUs = ArchiveTimelineSearch.msToUs(positionMs)
+        val queue = currentQueue()
+        // Search the owned parent(s) directly. A plausible unowned candidate
+        // must not mask a later, already proved and retained boundary.
+        for (number in (prepared - 1).coerceAtLeast(0)..prepared) {
+            val group = groups.getOrNull(number) ?: continue
+            val endUs = group.startUs + group.durationUs
+            if (!next.holdsIndexedParent(number, group.startUs, endUs)) continue
+            val cut = ArchiveCameraChange.retainedCut(positionUs, speed, read, group.startUs, endUs,
+                queue.parents, queue.cuts, next.pieces(number)) ?: continue
+            val current = currentQueue()
+            val readNow = rendererReadUs
+            val queuedNow = if (cut.internal) current.cuts else current.parents
+            if (readNow < 0 || cut.positionUs !in queuedNow ||
+                !ArchiveCameraChange.unread(cut.positionUs, readNow)) continue
+            if (cut.internal && !next.holdsIndexedCut(number, cut.positionUs, endUs)) continue
+            if (!cut.internal && !next.holdsIndexedParent(number, group.startUs, endUs)) continue
+            return ArchiveVideoSplice.Spec(next, number, cut.positionUs, endUs, retainedSlots,
+                adaptive = true, internalCut = cut.internal, pinnedIdr = cut.internal && cut.shortLead,
+                pinnedParent = !cut.internal && cut.shortLead)
+        }
+        return null
     }
 
     internal fun preparedPickerSplice(next: HevcArchiveVodSession, number: Int,

@@ -199,7 +199,9 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
             }
             val freshnessStart = if (cacheMetadata) android.os.SystemClock.elapsedRealtime() else 0L
             val freshness = if (cacheMetadata) ArchiveResponseFreshness.evaluate(responseHeaders,
-                responseDelayMs = freshnessStart - requestStart) else null
+                responseDelayMs = freshnessStart - requestStart,
+                boundRequestVariants = (source as? ArchiveRequestVariantEvidence)?.boundArchiveVariants().orEmpty())
+            else null
             fun response(bytes: ByteArray, copied: Long = 0): Response {
                 check(owned.contains(bytes))
                 val finalUri = source.uri

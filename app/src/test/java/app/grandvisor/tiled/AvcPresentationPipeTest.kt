@@ -7,6 +7,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AvcPresentationPipeTest {
+    @Test(timeout = 5000) fun catchUpDrawsNewestDueRowAfterOneAudioSample() {
+        val pipe = AvcPresentationPipe<Long> { true }
+        val filled = CountDownLatch(1)
+        val dropped = mutableListOf<Long>()
+        val drawn = mutableListOf<Long>()
+        val sampled = mutableListOf<Long>()
+        val returned = mutableListOf<Long>()
+        pipe.runLatest({
+            (0L..260_000L step 20_000L).forEach(pipe::submit)
+            filled.countDown()
+            pipe.reclaim(1, { false }, returned::add)
+        }, timeUs = { it }, positionUs = {
+            assertTrue(filled.await(2, TimeUnit.SECONDS))
+            sampled.add(it)
+            if (it == 0L) 254_000L else it
+        }, superseded = { dropped.add(it) }) { row, position ->
+            assertTrue(AvcProgrammeClock.inFrame(position, row, 60_000L))
+            drawn.add(row)
+        }
+        assertEquals(listOf(0L, 260_000L), sampled)
+        assertEquals(listOf(240_000L, 260_000L), drawn)
+        assertEquals((0L..220_000L step 20_000L).toList(), dropped)
+        assertEquals((0L..260_000L step 20_000L).toList(), returned)
+    }
+
     @Test(timeout = 5000) fun producerDecodesAheadWithoutReusingThePresentedRow() {
         val pipe = AvcPresentationPipe<Int> { true }
         val second = CountDownLatch(1)
