@@ -4,7 +4,7 @@
 
 use crate::avc_sequence::MAX_CAMERAS;
 const MAX_ROWS: usize = 100;
-const MAX_PICTURES_PER_CAMERA: usize = 202;
+const MAX_PICTURES_PER_CAMERA: usize = MAX_ROWS + 2 * crate::avc_sequence::MAX_GROUP;
 const MAX_I420_BYTES: i64 = 1920 * 1080 * 3 / 2;
 const HEADER_WORDS: usize = 3;
 const PICTURE_WORDS: usize = 4;
@@ -36,7 +36,7 @@ impl<'a> Lane<'a> {
         for &[start, end, decode_index, bytes] in pictures {
             let decoded = usize::try_from(decode_index).ok()?;
             if start < 0
-                || !matches!(end.checked_sub(start)?, 20_000 | 40_000)
+                || !(8_320..=1_000_012).contains(&end.checked_sub(start)?)
                 || !(1..=MAX_I420_BYTES).contains(&bytes)
                 || previous_end.is_some_and(|previous| previous != start)
                 || decoded >= count
@@ -188,6 +188,34 @@ mod tests {
     }
 
     #[test]
+    fn mixed_clocks_use_each_original_picture_even_above_four_cameras() {
+        let rates = [30000, 24000, 25000, 29970, 50000, 59940, 60000, 120000];
+        let pictures: Vec<Vec<_>> = rates
+            .iter()
+            .enumerate()
+            .map(|(lane, &rate)| {
+                let pts = |i: i64| START - lane as i64 * 500 + i * 1_000_000_000 / rate;
+                (0..(rate / 500))
+                    .map(|i| [pts(i), pts(i + 1), i, 1536])
+                    .collect()
+            })
+            .collect();
+        let rows: Vec<_> = pictures[0].iter().map(|p| p[0]).collect();
+        let lanes: Vec<_> = pictures.iter().map(Vec::as_slice).collect();
+        let input = table(0, &rows, &lanes);
+        let receipt = plan(&input, i64::MAX).unwrap();
+        assert_eq!(receipt[..2], [8, 60]);
+        for (row, &time) in receipt[3..].chunks_exact(9).zip(&rows) {
+            assert_eq!(row[0], time);
+            for (lane, stamp) in lanes.iter().zip(&row[1..]) {
+                let picture = lane.iter().find(|p| p[0] <= time && time < p[1]).unwrap();
+                assert_eq!(*stamp, picture[0]);
+            }
+        }
+        assert!(plan(&input, receipt[2] - 1).is_none());
+    }
+
+    #[test]
     fn charges_a_slower_source_picture_once_per_window() {
         let programme = frames(START, PERIOD, 4);
         let slower = frames(START, PERIOD * 2, 2);
@@ -223,7 +251,9 @@ mod tests {
         for lane in [
             frames(START + 1, PERIOD, 4),
             frames(START - PERIOD - 1, PERIOD, 4),
-            frames(START, PERIOD - 1, 4),
+            frames(START, 0, 4),
+            frames(START, 8319, 4),
+            frames(START, 1000013, 4),
         ] {
             assert!(plan(&table(0, &rows, &[&programme, &lane]), i64::MAX).is_none());
         }
@@ -262,7 +292,7 @@ mod tests {
             (1, MAX_CAMERAS as i64 + 1),
             (2, 0),
             (2, 101),
-            (4, 203),
+            (4, MAX_PICTURES_PER_CAMERA as i64 + 1),
         ] {
             let mut malformed = input.clone();
             malformed[index] = replacement;

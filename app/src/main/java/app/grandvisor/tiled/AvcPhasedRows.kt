@@ -15,7 +15,7 @@ internal object AvcPhasedRows {
     fun plan(programmeCamera: Int, programmePts: List<Long>, lanes: List<List<Picture>>,
              maxDetachedBytes: Long): Plan? {
         require(lanes.size in 2..MAX_AVC_FEEDS && programmeCamera in lanes.indices)
-        require(programmePts.size in 1..100 && lanes.all { it.size in 1..202 } && maxDetachedBytes > 0)
+        require(programmePts.size in 1..100 && lanes.all { it.size in 1..AvcCadence.MAX_PHASE_PICTURES } && maxDetachedBytes > 0)
         val words = LongArray(3 + programmePts.size + lanes.sumOf { 1 + 4 * it.size })
         var cursor = 0
         words[cursor++] = programmeCamera.toLong()

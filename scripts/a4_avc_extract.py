@@ -193,46 +193,70 @@ def low_priority_parameters(target, groups):
 
 def verify_priority_sequence(root, tool):
     """Decode both 100-picture phase packets with one decoder, without scaling."""
+    cases = [(root / f"transport-{h}-nri1.ts", w, h, 100, 2_000_000)
+             for w, h in ((1920, 1080), (960, 540))]
+    verify_clock_sequence(cases, tool, low_priority=True)
+
+
+def verify_fractional_transport(root, tool):
+    cases = []
+    for name, rate, count, duration in [
+            ("30", "30", 60, 2_000_000), ("2997", "30000/1001", 60, 2_002_000),
+            ("60", "60", 120, 2_000_000), ("23976", "24000/1001", 48, 2_002_000),
+            ("5994", "60000/1001", 120, 2_002_000)]:
+        target = root / f"clock-{name}.ts"
+        run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+             f"testsrc2=size=640x360:rate={rate}", "-frames:v", str(count),
+             "-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast", "-threads", "2",
+             "-x264-params", f"keyint={count}:scenecut=0:bframes=2:b-adapt=0:open-gop=0",
+             "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0",
+             "-muxdelay", "0", "-output_ts_offset", "1.0", "-f", "mpegts", str(target)], check=True)
+        cases.append((target, 640, 360, count, duration))
+    verify_clock_sequence(cases, tool)
+
+
+def verify_clock_sequence(cases, tool, low_priority=False):
     stream = bytearray()
     checks = []
-    for camera, (width, height) in enumerate(((1920, 1080), (960, 540))):
-        target = root / f"transport-{height}-nri1.ts"
+    base = 500
+    for camera, (target, width, height, count, duration) in enumerate(cases):
         packets = json.loads(run(["ffprobe", "-v", "error", "-show_packets", "-show_data",
-            "-read_intervals", "%+#100", "-of", "json", str(target)],
+            "-read_intervals", f"%+#{count}", "-of", "json", str(target)],
             capture_output=True, check=True).stdout)["packets"]
-        assert len(packets) == 100
+        assert len(packets) == count
         units = []
         for packet in packets:
             rows = (line.split(": ", 1)[1].split("  ", 1)[0]
                     for line in packet["data"].splitlines() if line)
             unit = bytes.fromhex(" ".join(rows))
             assert len(unit) == int(packet["size"])
-            units.append((round(float(packet["pts_time"]) * 1_000_000), unit))
+            units.append((int(packet["pts"]) * 1_000_000 // 90_000, unit))
         start = units[0][0]
-        end = start + 2_000_000
+        end = start + duration
         wire = bytearray(b"GVAP" + pack(">IQIII", 1, end, camera, width, height))
         nals = re.split(b"\x00\x00+\x01", units[0][1])
         for header in (0x27, 0x28):
-            parameter, = [nal for nal in nals if nal and nal[0] == header]
+            parameter, = [nal for nal in nals if nal and nal[0] & 31 == header & 31]
+            assert not low_priority or parameter[0] == header
             wire.extend(field(b"\x00\x00\x01" + parameter))
         wire.extend(pack(">I", len(units)))
         for stamp, unit in units:
             wire.extend(pack(">Q", stamp) + field(unit))
         budget = width * height * 3 // 2 * len(units)
-        base = camera * len(units)
         result = run([tool, str(base), str(start), str(budget)], input=wire,
                      check=True, capture_output=True).stdout
-        assert unpack_from(">4sQIIIQ", result) == (b"GVP1", budget, 100, 20_000, 100, end)
+        assert unpack_from(">4sQIIIQ", result) == (b"GVP1", budget, count, (duration + count//2)//count, count, end)
         pos = 32
         for stamp, _ in units:
             token, race, lane, w, h, size = unpack_from(">QQIIII", result, pos)
-            assert (token, race, lane, w, h) == (base + (stamp-start)//20_000, stamp, camera, width, height)
+            assert (token, race, lane, w, h) == (base + ((stamp-start)*count + duration//2)//duration, stamp, camera, width, height)
             pos += 32
             stream.extend(result[pos:pos+size])
             pos += size
         assert pos == len(result)
+        base += count
         reference = run(["ffmpeg", "-v", "error", "-xerror", "-i", str(target),
-                         "-frames:v", "100", "-pix_fmt", "yuv420p", "-f", "hash", "-"],
+                         "-frames:v", str(count), "-pix_fmt", "yuv420p", "-f", "hash", "-"],
                         check=True, capture_output=True).stdout.decode().strip()
         checks.append((budget, reference))
     decoded = memoryview(pixels(stream))
@@ -240,7 +264,7 @@ def verify_priority_sequence(root, tool):
         assert len(decoded) >= size and "SHA256=" + sha256(decoded[:size]).hexdigest() == reference
         decoded = decoded[size:]
     assert not decoded
-    print("Verified 200 low-priority AVC pictures and timestamps at 1080p and 540p in a single stream")
+    print("Verified AVC pixels and timestamps in a single stream", [case[0].name for case in cases])
 
 
 def full_size_transport(root):
@@ -391,3 +415,4 @@ if __name__ == "__main__":
         phased_transport_playlists(assets)
         full_size_transport(assets)
         verify_priority_sequence(assets, tool)
+        verify_fractional_transport(assets, tool)

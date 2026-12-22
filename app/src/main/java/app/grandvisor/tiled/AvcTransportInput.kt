@@ -48,7 +48,7 @@ internal object AvcTransportInput {
         var handedOff = false
         var proof = Proof.SEGMENT_DURATION
         try {
-            val maximum = durationUs / 20_000L
+            val maximum = durationUs / AvcCadence.MIN_US
             require(maximum in 2..100_000) { "Unsupported transport segment duration" }
             proof = Proof.EXTRACTOR
             val extracted = AvcLegacyTsDemux.read(bytes, maximum.toInt(), trace, active)
@@ -69,9 +69,6 @@ internal object AvcTransportInput {
             val samples = extracted.samples.map {
                 AvcFragmentTiming.TransportSample(Math.subtractExact(it.ptsUs, extracted.firstPtsUs),
                     it.size.toLong(), it.sync)
-            }
-            require(durationUs % samples.size == 0L && durationUs / samples.size in setOf(20_000L, 40_000L)) {
-                "Transport duration $durationUs us disagrees with ${samples.size} video samples"
             }
             val table = AvcFragmentTiming.transportTable(durationUs, samples)
             // Let the Rust header reader distinguish omitted VUI fields from

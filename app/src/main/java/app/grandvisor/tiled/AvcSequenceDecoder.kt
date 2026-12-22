@@ -41,7 +41,27 @@ internal object AvcSequenceDecoder {
         val written = cpu.measureCpu(AvcCpuCounters.PACK) {
             NativeAvcSequence.packDirect(wire, wire.remaining(), base, start, budget)
         }
-        require(written in 1..wire.capacity())
+        if (written !in 1..wire.capacity()) {
+            // On failure the JNI call leaves the input untouched. Log metadata only.
+            val phased = wire.limit() >= 20 && wire.getInt(0) == 0x47564150
+            val camera = if (phased) wire.getInt(16) else -1
+            val code = -written
+            val stage = when (code / 1_000_000) {
+                1 -> "framing"
+                2 -> "sps"
+                3 -> "pps"
+                4 -> "annex_b"
+                5 -> "slice"
+                6 -> "picture_units"
+                7 -> "timeline_or_budget"
+                8 -> "output_capacity"
+                else -> "jni"
+            }
+            android.util.Log.w("GrandVisorSingleDecoder", "AVC_PACK_REJECT stage=$stage camera=$camera " +
+                "sample=${code % 1_000_000 / 100 - 1} nal=${code % 100} startUs=$start base=$base " +
+                "bytes=${wire.limit()} capacity=${wire.capacity()} budget=$budget")
+            throw IllegalArgumentException("AVC packing rejected at $stage")
+        }
         wire.limit(written)
     }
 
@@ -56,7 +76,7 @@ internal object AvcSequenceDecoder {
         if (!active() || scratch.hasRemaining() || input.size !in 2..MAX_AVC_FEEDS ||
             scratch.capacity() < AvcArchiveSamples.stagingBytes(input.size) ||
             expectedStartUs <= primed.start || expectedEndUs <= expectedStartUs ||
-            (cadenceUs != 20_000L && cadenceUs != 40_000L) ||
+            !AvcCadence.valid(cadenceUs) ||
             maxWidth !in 1..1920 || maxHeight !in 1..1080 || budget <= 0L) return false
         return try {
             val (start, wire) = cpu.measureCpu(AvcCpuCounters.EXTRACT) {
@@ -108,10 +128,11 @@ internal object AvcSequenceDecoder {
         val period = input.int.toLong()
         val frames = input.int
         val end = input.long
-        require(period == 20_000L || period == 40_000L)
+        require(AvcCadence.valid(period))
         val validLanes = if (independent) 1..1 else 2..MAX_AVC_FEEDS
-        require(frames in 2..100 && count % frames == 0 && count / frames in validLanes)
-        require(base in 0..Long.MAX_VALUE - count && start >= 0 && end >= start && end - start == period * frames)
+        require(frames in 2..AvcCadence.MAX_GROUP && count % frames == 0 && count / frames in validLanes)
+        require(base in 0..Long.MAX_VALUE - count && start >= 0 && end >= start && AvcCadence.nominal(end - start, frames) == period)
+        if (period == 20_000L || period == 40_000L) require(end - start == period * frames)
         val seen = BooleanArray(count)
         val cameras = IntArray(count / frames)
         var first: Output? = null
@@ -124,7 +145,7 @@ internal object AvcSequenceDecoder {
             require(!seen[slot] && slot / frames == lane)
             seen[slot] = true
             val output = Output(input.long, input.int, input.int, input.int)
-            require(output.raceUs == start + (slot % frames) * period)
+            require(output.raceUs >= start && AvcCadence.onGrid(output.raceUs - start, end - start, frames, slot % frames))
             if (index % frames == 0) {
                 require(slot == index && output.width in 1..maxWidth && output.height in 1..maxHeight)
                 for (prior in 0 until lane) require(cameras[prior] != output.camera)
@@ -256,7 +277,7 @@ internal object AvcSequenceDecoder {
                             late: (Long) -> Unit, decoderName: String, owners: AvcCodecOwners, codecRate: Int,
                             onCodecGeneration: (Long) -> Unit, cpu: AvcCpuCounters?, lookaheadReady: () -> Boolean,
                             present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
-        require(cadenceUs == 20_000L || cadenceUs == 40_000L)
+        require(AvcCadence.valid(cadenceUs))
         val account = app.grandvisor.MediaMemoryAccounting.process
         val pipe = AvcPresentationPipe<ReadyRow>(active)
         AvcFrameQueue.mapped(budget, account).use { queue ->
@@ -350,6 +371,7 @@ internal object AvcSequenceDecoder {
         require(maxWidth in 1..1920 && maxHeight in 1..1080 && budget > 0)
         var nextToken = 0L
         var expectedStart: Long? = null
+        var roundingUs = 0L
         var packetsInGroup = 0
         val laneEnds = if (independent) hashMapOf<Int, Long>() else null
         val pending = HashMap<Long, Output>()
@@ -358,7 +380,7 @@ internal object AvcSequenceDecoder {
             yieldAll(groups)
         }
         val packets = input.flatMap { (start, wire) ->
-            check(active() && (expectedStart == null || start == expectedStart))
+            check(active() && (expectedStart == null || kotlin.math.abs(start - requireNotNull(expectedStart)) <= roundingUs))
             check(wire.position() == 0 && wire.isDirect && !wire.isReadOnly)
             if (primed == null || nextToken != 0L) {
                 pack(wire, nextToken, start, budget, cpu)
@@ -368,6 +390,9 @@ internal object AvcSequenceDecoder {
             }
             if (laneEnds == null) {
                 expectedStart = group.nextRaceUs
+                // Only an inferred, fractional aligned end can round across a tick.
+                // Verified phase boundaries and explicit handoff probes stay exact.
+                roundingUs = if (group.periodUs == 20_000L || group.periodUs == 40_000L) 0L else 1L
             } else {
                 val lane = group.packets.first().output.camera
                 val previousEnd = laneEnds.put(lane, group.nextRaceUs)

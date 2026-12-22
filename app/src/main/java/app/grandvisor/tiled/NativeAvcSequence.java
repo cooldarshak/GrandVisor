@@ -20,6 +20,8 @@ final class NativeAvcSequence {
     static native long[] planFragment(long[] table, byte[] transportSps);
     /** Input and output are bounded camera presentation tables. See AvcPhasedRows. */
     static native long[] planPhasedRows(long[] table, long maxDetachedBytes);
+    /** Positive output length on success. Failure keeps input intact. A negative
+     * value encodes the rejection stage, picture index and NAL type. */
     static native int packDirect(java.nio.ByteBuffer scratch, int length, long baseToken, long raceUs, long yuvBudget);
     static native boolean copyPlane(java.nio.ByteBuffer src, java.nio.ByteBuffer dst,
             int x, int y, int width, int height, int rowStride, int pixelStride, int offset);

@@ -28,6 +28,7 @@ internal class AvcPhasedTransport(
         val startUs: Long,
         val nextProgrammeUs: Long,
         val programmePts: List<Long>,
+        val periodsUs: List<Long>,
         val lanes: List<List<AvcPhasedRows.Picture>>,
         val carry: List<AvcSequenceDecoder.Output>,
         val carryBytes: Long,
@@ -146,13 +147,21 @@ internal class AvcPhasedTransport(
      * its final source access. No newly checked read can use a retired lease. */
     fun invalidate() { revoked = true }
 
-    /** Cold preflight only. Each worker owns one lane. Divide remaining bytes
-     * before launching either read so both demux copies fit even at peak. */
-    suspend fun preload(startUs: Long) {
-        check(isCurrent() && pending == null && expectedStart == null && lanes.all { it.parents.isEmpty() })
-        for (pair in lanes.chunked(2)) {
-            val allowance = (byteBudget - residentBytes) / pair.size
-            mapArchiveFeedsBounded(pair, concurrency = pair.size) { lane ->
+    /** Preflight can advance while the programme plays. Keep every valid
+     * parent and successor. No decoder may have claimed these cursors yet. */
+    suspend fun preload(startUs: Long, workers: Int = 2) {
+        check(isCurrent() && pending == null && expectedStart == null)
+        require(workers in 1..4)
+        // Retire expired parents on the owner before sharing the remaining budget.
+        for (lane in lanes) {
+            while (lane.parents.isNotEmpty() && lane.parents.first().extent.endUs <= startUs)
+                retire(lane.parents.removeFirst())
+        }
+        // Concurrent readers each own a disjoint part of the existing byte
+        // budget. Do not grow the network or memory limits with grid size.
+        for (batch in lanes.filter { it.parents.size < 2 }.chunked(workers)) {
+            val allowance = (byteBudget - residentBytes) / batch.size
+            mapArchiveFeedsBounded(batch, concurrency = batch.size) { lane ->
                 kotlinx.coroutines.runInterruptible {
                     provedParent(lane, startUs, allowance)
                     Unit
@@ -217,7 +226,7 @@ internal class AvcPhasedTransport(
                 pictures.flatten().filter { it.endUs > next && it.stamp.raceUs < stopUs }
             val newGroups = groupRefs.filter { it.index >= it.parent.consumedGroups }
                 .sortedBy { it.cameraIndex == programmeIndex }
-            val window = Window(firstUs, next, programme.map { it.stamp.raceUs }, pictures,
+            val window = Window(firstUs, next, programme.map { it.stamp.raceUs }, parents.map { it.input.plan.cadenceUs }, pictures,
                 carryPictures.map { it.stamp }, carryPictures.sumOf { it.i420Bytes }, newGroups.size)
             check(isCurrent())
             pending = Pending(window, newGroups)
@@ -381,7 +390,6 @@ internal class AvcPhasedTransport(
     private fun describeGroups(extent: Extent, camera: Int, input: AvcTransportInput.Opened,
                                width: Int, height: Int, format: MediaFormat): List<Group> {
         val samples = input.relativePtsInDecodeOrder
-        val cadence = input.plan.cadenceUs
         require(samples.size in 2..MAX_PARENT_PICTURES)
         val configuration = requireNotNull(format.getByteBuffer("csd-0")).remaining() +
             requireNotNull(format.getByteBuffer("csd-1")).remaining()
@@ -389,15 +397,17 @@ internal class AvcPhasedTransport(
         var begin = 0
         val groups = input.plan.groups.map { group ->
             val stop = begin + group.frames
-            require(stop <= samples.size && samples[begin] == group.startUs && group.sampleWireBytes in 1..wireBudget.toLong())
-            val start = Math.addExact(extent.startUs, group.startUs)
-            val end = Math.addExact(start, group.frames * cadence)
+            require(stop <= samples.size && kotlin.math.abs(samples[begin] - group.startUs) <= AvcCadence.CLOCK_TOLERANCE_US && group.sampleWireBytes in 1..wireBudget.toLong())
+            val start = Math.addExact(extent.startUs, samples[begin])
+            val end = if (stop == samples.size) extent.endUs else Math.addExact(extent.startUs, samples[stop])
             val decodeOrder = (begin until stop).sortedBy { samples[it] }
             val pictures = decodeOrder.mapIndexed { index, coded ->
                 val pts = Math.addExact(extent.startUs, samples[coded])
-                require(pts == Math.addExact(start, index * cadence))
+                val next = if (index == decodeOrder.lastIndex) end else
+                    Math.addExact(extent.startUs, samples[decodeOrder[index + 1]])
+                require(next > pts)
                 val stamp = AvcSequenceDecoder.Output(pts, camera, width, height)
-                AvcPhasedRows.Picture(stamp, Math.addExact(pts, cadence), coded - begin)
+                AvcPhasedRows.Picture(stamp, next, coded - begin)
             }
             begin = stop
             Group(start, end, pictures)
@@ -408,7 +418,7 @@ internal class AvcPhasedTransport(
     }
 
     private fun retire(parent: Parent) {
-        try { parent.input.source.close() } finally { residentBytes -= parent.bytes }
+        try { parent.input.source.close() } finally { synchronized(this) { residentBytes -= parent.bytes } }
     }
 
     override fun close() {
@@ -429,10 +439,10 @@ internal class AvcPhasedTransport(
 
     private companion object {
         const val MAX_ROWS = 100
-        const val MAX_WINDOW_PICTURES = 202
-        const val MIN_PARENT_US = 40_000L
+        const val MAX_WINDOW_PICTURES = AvcCadence.MAX_PHASE_PICTURES
+        const val MIN_PARENT_US = 2 * AvcCadence.MIN_US
         const val MAX_PARENT_US = 8_080_000L
-        const val MAX_PARENT_PICTURES = (MAX_PARENT_US / 20_000L).toInt()
+        const val MAX_PARENT_PICTURES = (MAX_PARENT_US / AvcCadence.MIN_US).toInt()
         const val GVAP_FIXED_BYTES = 16 + 12 + 8 + 4 // magic/count/end, camera/size, CSD lengths, samples count
     }
 }

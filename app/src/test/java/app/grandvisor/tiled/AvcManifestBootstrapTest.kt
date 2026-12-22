@@ -293,22 +293,33 @@ class AvcManifestBootstrapTest {
         assertEquals(0, outstanding.get())
     }
 
+    @Test fun archiveRenditionsUseSourceCadence() {
+        for ((fps, period) in listOf(23.976f to 41_708L, 24f to 41_667L, 29.97f to 33_367L,
+            30f to 33_333L, 48f to 20_833L, 59.94f to 16_683L, 60f to 16_667L)) {
+            val fixture = reader { path, text ->
+                if (path.endsWith("/master")) master(",FRAME-RATE=$fps") else text
+            }
+            val lanes = runBlocking { AvcManifestBootstrap.load(sources.take(2), fixture) { true } }
+            assertEquals(listOf(period, period), lanes.map { it.cadenceUs })
+        }
+    }
+
     @Test fun distinguishesUnsupportedRatesFromMissingVideoAndPrefersCompatibleAlternatives() {
         val input = sources.take(2)
         for (hasAvc in listOf(true, false)) {
             val fixture = reader { _, _ ->
-                val video = master(",FRAME-RATE=30")
+                val video = master(",FRAME-RATE=240")
                 if (hasAvc) video else video.replace("avc1", "hvc1")
             }
             val failure = assertThrows(AvcManifestBootstrap.NoRendition::class.java) {
                 runBlocking { AvcManifestBootstrap.load(input, fixture) { true } }
             }
-            assertEquals(if (hasAvc) listOf(30f) else emptyList<Float>(), failure.unsupportedRates)
+            assertEquals(if (hasAvc) listOf(240f) else emptyList<Float>(), failure.unsupportedRates)
             assertEquals(3, failure.offers)
             assertFalse(failure.toString().contains("token"))
         }
         val mixed = reader { path, text ->
-            if (path.endsWith("/master")) master().replace("1080,FRAME-RATE=50", "1080,FRAME-RATE=30") else text
+            if (path.endsWith("/master")) master().replace("1080,FRAME-RATE=50", "1080,FRAME-RATE=240") else text
         }
         val lanes = runBlocking { AvcManifestBootstrap.load(input, mixed) { true } }
         assertEquals(listOf(540, 540), lanes.map { it.size.height })

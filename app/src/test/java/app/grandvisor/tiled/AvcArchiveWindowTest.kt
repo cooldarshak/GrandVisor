@@ -15,6 +15,8 @@ import org.robolectric.annotation.Config
 class AvcArchiveWindowTest {
     @Test fun transportClockChecksConsecutiveSegmentAnchorsAndCounterWrap() {
         val wrapUs = (1L shl 33) * 1_000_000L / 90_000L
+        assertTrue(AvcArchiveWindow.continuesTransportClock(0L, 0L, 41_708L, 41_700L))
+        assertFalse(AvcArchiveWindow.continuesTransportClock(0L, 0L, 41_708L, 41_750L))
         assertTrue(AvcArchiveWindow.continuesTransportClock(0L, 3_600_000L, 1_000_000L, 4_600_000L))
         assertTrue(AvcArchiveWindow.continuesTransportClock(0L, wrapUs - 500_000L, 1_000_000L, 500_001L))
         assertFalse(AvcArchiveWindow.continuesTransportClock(0L, 3_600_000L, 1_000_000L, 4_640_000L))

@@ -32,7 +32,7 @@ class AvcSampleWindowTest {
         fun compare(other: AvcSampleWindow) = AvcSampleWindow.describe(listOf(valid.recent,other.recent))
         assertTrue(compare(lane(640,360,1)).startsWith("sync=NO_COMMON_WINDOW"))
         assertTrue(compare(lane(640,360,duplicate=true)).startsWith("sync=UNSUPPORTED_WINDOW"))
-        assertNull(lane(640,360,count=101).recent.single().cadenceUs)
+        assertNull(lane(640,360,count=241).recent.single().cadenceUs)
         valid.reset()
         assertEquals("sync=INCOMPLETE", compare(valid))
     }

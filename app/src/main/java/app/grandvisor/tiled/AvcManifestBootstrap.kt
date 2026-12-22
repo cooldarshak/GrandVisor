@@ -81,8 +81,6 @@ internal object AvcManifestBootstrap {
             return ProgrammeBinding(lanes, "PRIMARY_CLOCK")
         }
         val period = period(variant.format)
-        if (period != 0L && lanes.drop(1).any { it.cadenceUs != 0L && it.cadenceUs != period })
-            return decline("CADENCE")
         val replacement = Lane(master, playing, AvcRenditions.Size(variant.format.width,
             variant.format.height, bitrate(variant.format)), period)
         return ProgrammeBinding(listOf(replacement) + lanes.drop(1), "ACTIVE_TRANSPORT")
@@ -114,7 +112,7 @@ internal object AvcManifestBootstrap {
         // issuing any of those requests, preferring the programme's cadence.
         val rates = initial.map { it.cadenceUs }.filter { it != 0L }.distinct()
         check(active())
-        if (rates.size <= 1) {
+        if (rates.size <= 1 || initial.all { usesTransportStream(it.playlist) }) {
             requireCompatibleTimelines(initial)
             return@withContext initial
         }
@@ -295,7 +293,7 @@ internal object AvcManifestBootstrap {
         speculative: Boolean, active: () -> Boolean, cadenceUs: Long = 0L,
         allowTransportStream: Boolean = false
     ): Lane {
-        require(cadenceUs == 0L || cadenceUs == 20_000L || cadenceUs == 40_000L)
+        require(cadenceUs == 0L || AvcCadence.valid(cadenceUs))
         val master = readMaster(source, reader, timing, finiteReuse, networkScope, speculative, active)
         val anchor = preferred(source, master.variants) ?: run {
             // Report only rates of otherwise admissible AVC offers. Do not
@@ -334,11 +332,7 @@ internal object AvcManifestBootstrap {
             ?: offers.maxWithOrNull(order)
     }
 
-    fun advertisedCadenceUs(frameRate: Float?) = when (frameRate) {
-        50f -> 20_000L
-        25f -> 40_000L
-        else -> 0L
-    }
+    fun advertisedCadenceUs(frameRate: Float?) = AvcCadence.advertised(frameRate)
 
     private fun period(format: Format) = advertisedCadenceUs(format.frameRate)
 

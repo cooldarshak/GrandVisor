@@ -20,22 +20,35 @@ internal object AvcFragmentTiming {
     // completeness, all presentation slots and sync boundaries as for CMAF.
     internal fun transportTable(durationUs: Long, samples: List<TransportSample>): LongArray {
         require(samples.size in 2..MAX_SAMPLES && durationUs > 0 &&
-            durationUs % samples.size == 0L && samples.first().ptsUs == 0L && samples.first().sync)
-        val cadence = durationUs / samples.size
-        require(cadence == 20_000L || cadence == 40_000L)
+            samples.first().ptsUs == 0L && samples.first().sync)
+        val count = samples.size
+        AvcCadence.nominal(durationUs, count)
+        // Reduce the rational step to integral ticks for the Rust planner.
+        // Convert each original PTS independently and reject off-grid input.
+        var divisor = count.toLong()
+        var remainder = durationUs % divisor
+        while (remainder != 0L) {
+            val next = divisor % remainder
+            divisor = remainder
+            remainder = next
+        }
+        val multiplier = count / divisor
+        val ticks = durationUs / divisor
+        require(multiplier <= 4294 && ticks <= 0xffff_ffffL)
         return LongArray(INPUT_HEADER + INPUT_FIELDS * samples.size).apply {
-            this[0] = 1_000_000L
+            this[0] = 1_000_000L * multiplier
             this[1] = 0L
-            this[2] = durationUs
+            this[2] = durationUs * multiplier
             this[3] = samples.size.toLong()
             samples.forEachIndexed { index, sample ->
                 require(sample.ptsUs in 0 until durationUs && sample.size > 0)
                 val at = INPUT_HEADER + INPUT_FIELDS * index
-                val decodeUs = index * cadence
-                this[at] = decodeUs
-                this[at + 1] = sample.ptsUs
-                this[at + 2] = cadence
-                this[at + 3] = sample.ptsUs - decodeUs
+                val slot = ((sample.ptsUs * count + durationUs / 2) / durationUs).toInt()
+                require(AvcCadence.onGrid(sample.ptsUs, durationUs, count, slot))
+                this[at] = index * ticks
+                this[at + 1] = slot * ticks
+                this[at + 2] = ticks
+                this[at + 3] = (slot - index) * ticks
                 this[at + 4] = if (sample.sync) 0L else 0x10000L
                 this[at + 5] = sample.size
             }
@@ -68,7 +81,7 @@ internal object AvcFragmentTiming {
             (receipt.size - RECEIPT_HEADER) % RECEIPT_FIELDS == 0)
         val cadence = receipt[0]
         val largest = receipt[1]
-        require((cadence == 20_000L || cadence == 40_000L) && largest in 2L..100L)
+        require(AvcCadence.valid(cadence) && largest in 2L..AvcCadence.MAX_GROUP.toLong())
         val groups = List((receipt.size - RECEIPT_HEADER) / RECEIPT_FIELDS) { index ->
             val at = RECEIPT_HEADER + index * RECEIPT_FIELDS
             val start = receipt[at]

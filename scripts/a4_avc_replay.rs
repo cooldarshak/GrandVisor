@@ -41,16 +41,15 @@ fn replay(line: &str) -> Option<String> {
         int("segment")?
     );
     let frames = int("frames")?;
-    if field("partial")? != "false" || !(2..=600).contains(&frames) || int("tableCount")? != frames
+    if field("partial")? != "false" || !(2..=1024).contains(&frames) || int("tableCount")? != frames
     {
         return Some(format!("{info} timing=INCOMPLETE"));
     }
     let duration = int("durationUs")?;
-    let step = duration.checked_div(frames)?;
-    if !matches!(step, 20000 | 40000) || step * frames != duration {
+    if !(8333 * frames..=1000000 * frames).contains(&duration) {
         return Some(format!("{info} timing=INVALID_CADENCE"));
     }
-    let mut table = vec![1_000_000, 0, duration, frames];
+    let mut table = vec![1_000_000 * frames, 0, duration * frames, frames];
     for (i, row) in field("table")?.split(',').enumerate() {
         if i >= frames as usize {
             return None;
@@ -66,8 +65,18 @@ fn replay(line: &str) -> Option<String> {
         if values.next().is_some() || size <= 0 || pts < 0 || pts >= duration {
             return None;
         }
-        let decode = i as i64 * step;
-        table.extend([decode, pts, step, pts - decode, flags, size]);
+        let slot = (pts * frames + duration / 2) / duration;
+        let tolerance = if duration == 20000 * frames || duration == 40000 * frames || slot == 0 {
+            0
+        } else {
+            13
+        };
+        if slot >= frames || (pts - (slot * duration + frames / 2) / frames).abs() > tolerance {
+            return Some(format!("{info} timing=INVALID_CADENCE"));
+        }
+        let decode = i as i64 * duration;
+        let stamp = slot * duration;
+        table.extend([decode, stamp, duration, stamp - decode, flags, size]);
     }
     if table.len() != 4 + 6 * frames as usize {
         return None;

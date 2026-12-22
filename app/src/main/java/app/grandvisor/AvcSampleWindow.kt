@@ -1,5 +1,6 @@
 package app.grandvisor
 
+import app.grandvisor.tiled.AvcCadence
 import app.grandvisor.AppState.Companion.MAX_AVC_FEEDS
 
 /** Renderer-thread metadata only. A sync flag is not proof of an IDR.
@@ -7,7 +8,7 @@ import app.grandvisor.AppState.Companion.MAX_AVC_FEEDS
 internal class AvcSampleWindow {
     data class Span(val start: Long, val end: Long, val count: Int, val width: Int, val height: Int,
                     val cadenceUs: Long?, val reordered: Boolean)
-    private val times = LongArray(100)
+    private val times = LongArray(AvcCadence.MAX_GROUP)
     private var start = -1L
     val collecting get() = start >= 0L
     private var count = 0
@@ -30,10 +31,9 @@ internal class AvcSampleWindow {
         if (sync) {
             if (start >= 0) {
                 val duration = pts - start
-                val interval = duration / count
-                val step = if (count in 2..times.size && duration % count == 0L && interval > 0) {
+                val step = if (count in 2..times.size && duration in AvcCadence.MIN_US * count..AvcCadence.MAX_US * count) {
                     java.util.Arrays.sort(times, 0, count)
-                    interval.takeIf { (0 until count).all { i -> times[i] == start + i * interval } }
+                    AvcCadence.nominal(duration, count).takeIf { (0 until count).all { i -> AvcCadence.onGrid(times[i] - start, duration, count, i) } }
                 } else null
                 recent = (recent.takeLast(3) + Span(start, pts, count, width, height, step, reordered))
             }
@@ -64,7 +64,7 @@ internal class AvcSampleWindow {
             } ?: return "sync=NO_COMMON_WINDOW samples=$latest"
             val aligned = lanes.map { lane -> lane.single { it.start == match.start && it.end == match.end } }
             if (aligned.any { it.count != match.count || it.cadenceUs != match.cadenceUs ||
-                    it.cadenceUs != 20_000L && it.cadenceUs != 40_000L })
+                    it.cadenceUs == null || !AvcCadence.valid(it.cadenceUs) })
                 return "sync=UNSUPPORTED_WINDOW samples=$latest"
             val bytes = aligned.sumOf { it.width.toLong() * it.height * it.count * 3 / 2 }
             return "sync=TIMESTAMPS_ONLY startUs=${match.start} durationUs=${match.end-match.start} " +

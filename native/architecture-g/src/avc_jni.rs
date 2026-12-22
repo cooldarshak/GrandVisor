@@ -216,10 +216,19 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeAvcSequence_packDirect(
         // SAFETY: the package-private caller fills exactly size bytes, keeps the
         // direct buffer alive and passes no concurrent aliases during this call.
         let input = unsafe { std::slice::from_raw_parts(ptr, size) };
-        let output = crate::avc_wire::pack(input, base as u64, race as u64, budget as u64)?;
+        let mut rejection = 0;
+        let Some(output) = crate::avc_wire::pack_traced(
+            input,
+            base as u64,
+            race as u64,
+            budget as u64,
+            &mut rejection,
+        ) else {
+            return Some(rejection);
+        };
         let written = i32::try_from(output.len()).ok()?;
         if output.len() > capacity {
-            return None;
+            return Some(-8_000_000);
         }
         // SAFETY: input is no longer borrowed. Output owns a distinct allocation.
         unsafe { std::ptr::copy_nonoverlapping(output.as_ptr(), ptr, output.len()) };

@@ -53,7 +53,7 @@ internal object AvcArchiveSamples {
     private const val MAX_INPUT_BYTES = 16 * 1024 * 1024
     // Each frame can add a packet header and 64 normalized NAL start codes.
     // Reuse only once every packet of the previous group has entered MediaCodec.
-    private const val LANE_OVERHEAD = 100 * (32 + 64 * 4) + 2 * 4104
+    private const val LANE_OVERHEAD = AvcCadence.MAX_GROUP * (32 + 64 * 4) + 2 * 4104
     const val QUEUE_HEADER_BYTES = 32 // GVQ1
     const val STAGING_BYTES = QUEUE_HEADER_BYTES + MAX_INPUT_BYTES + MAX_AVC_FEEDS * LANE_OVERHEAD
     fun stagingBytes(lanes: Int) = inputBytes(lanes) + QUEUE_HEADER_BYTES + lanes * LANE_OVERHEAD
@@ -106,7 +106,7 @@ internal object AvcArchiveSamples {
                     next = time
                     break
                 }
-                require(count < 100 && (count != 0 || sync))
+                require(count < AvcCadence.MAX_GROUP && (count != 0 || sync))
                 val size = source.sampleSize
                 require(size in 1L..(wire.remaining() - 12).toLong())
                 wire.putLong(time).putInt(size.toInt())

@@ -1,5 +1,6 @@
 package app.grandvisor
 
+import app.grandvisor.tiled.AvcCadence
 import app.grandvisor.AppState.Companion.MAX_AVC_FEEDS
 
 import android.media.MediaCodecInfo.CodecCapabilities
@@ -32,6 +33,15 @@ internal object AvcPlaybackAdmission {
     data class Cost(val width: Int, val height: Int, val fps: Int, val pictures: Long,
                     val input: Long, val heap: Long, val total: Long, val codecRate: Int)
 
+    // Allow one independently coded prediction chain to decode before
+    // presentation, bounded to keep the existing programme in control.
+    internal fun phaseLeadUs(pictures: List<Int>, periodsUs: List<Long>, speed: Float, minimumUs: Long): Long {
+        require(pictures.isNotEmpty() && pictures.size == periodsUs.size && speed.isFinite() && speed > 0f)
+        require(periodsUs.all(AvcCadence::valid) && pictures.all { it in 1..AvcCadence.MAX_PHASE_PICTURES })
+        val longest = pictures.indices.maxOf { pictures[it] * periodsUs[it] }
+        return (longest * speed.toDouble()).toLong().coerceIn(minimumUs, maxOf(minimumUs, 3_000_000L))
+    }
+
     fun inputAllowance(bitrates: List<Int>, secondsUs: Long, embeddedInit: Boolean = false): Long {
         require(bitrates.size in 2..MAX_AVC_FEEDS && bitrates.all { it > 0 } && secondsUs > 0)
         return bitrates.sumOf {
@@ -49,8 +59,9 @@ internal object AvcPlaybackAdmission {
             secondsUs <= 0 || outputWidth <= 0 || outputHeight <= 0) return null
         val first = spans.first()
         val step = first.cadenceUs ?: return null
-        if (step !in listOf(20_000L, 40_000L) || first.count !in 2..100 ||
-            first.start < 0 || first.end <= first.start || first.end - first.start != step * first.count ||
+        if (!AvcCadence.valid(step) || first.count !in 2..AvcCadence.MAX_GROUP ||
+            first.start < 0 || first.end <= first.start || kotlin.math.abs(first.end - first.start - step * first.count) > first.count / 2 ||
+            ((step == 20_000L || step == 40_000L) && first.end - first.start != step * first.count) ||
             spans.any { it.start != first.start || it.end != first.end || it.count != first.count ||
                 it.cadenceUs != step || it.width !in 2..1920 || it.height !in 2..1080 ||
                 it.width % 2 != 0 || it.height % 2 != 0 }) return null
@@ -148,7 +159,7 @@ internal object AvcPlaybackAdmission {
         val unchanged = ExpansionBudget(base, cameraCount, 0)
         if (cameraCount !in 2..MAX_AVC_FEEDS || existingRates.size != cameraCount || existingRates.any { it <= 0 } ||
             durationUs <= 0 || outputWidth <= 0 || outputHeight <= 0 || !speed.isFinite() || speed <= 0 ||
-            maxGroup !in 2..100 || cadenceUs !in listOf(20_000L, 40_000L)) return unchanged
+            maxGroup !in 2..AvcCadence.MAX_GROUP || !AvcCadence.valid(cadenceUs)) return unchanged
         if (memory.lowRam) {
             val replacement = base.withOverlap()
             return if (fits(replacement, memory)) ExpansionBudget(replacement, cameraCount, 0, canReplace = true)

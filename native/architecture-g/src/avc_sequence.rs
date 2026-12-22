@@ -8,6 +8,11 @@ use std::ops::Range;
 // Same selection envelope as AppState.MAX_SINGLE_DECODER_FEEDS. Admission
 // still prices the selected representations and checks hardware throughput.
 pub(crate) const MAX_CAMERAS: usize = 24;
+pub(crate) const MAX_GROUP: usize = 240;
+
+pub(crate) fn valid_period(us: u64) -> bool {
+    (8_333..=1_000_000).contains(&us)
+}
 
 pub struct Picture<'a> {
     pub pts_us: u64,
@@ -101,7 +106,7 @@ impl Writer {
         period_us: u64,
         yuv_budget: u64,
     ) -> Option<Batch> {
-        self.write_with_headers(generation, cameras, period_us, yuv_budget, [0, 0])
+        self.write_with_headers(generation, cameras, period_us, yuv_budget, [0, 0], None)
     }
 
     /// Reserve gaps for transport headers so the wire encoder can fill them
@@ -113,11 +118,12 @@ impl Writer {
         period_us: u64,
         yuv_budget: u64,
         headers: [usize; 2],
+        end_us: Option<u64>,
     ) -> Option<Batch> {
         if !(2..=MAX_CAMERAS).contains(&cameras.len()) {
             return None;
         }
-        self.write_batch(generation, cameras, period_us, yuv_budget, headers)
+        self.write_batch(generation, cameras, period_us, yuv_budget, headers, end_us)
     }
 
     pub(crate) fn write_independent_gop_with_headers(
@@ -127,6 +133,7 @@ impl Writer {
         period_us: u64,
         yuv_budget: u64,
         headers: [usize; 2],
+        end_us: Option<u64>,
     ) -> Option<Batch> {
         self.write_batch(
             generation,
@@ -134,6 +141,7 @@ impl Writer {
             period_us,
             yuv_budget,
             headers,
+            end_us,
         )
     }
 
@@ -144,19 +152,32 @@ impl Writer {
         period_us: u64,
         yuv_budget: u64,
         [batch_header, packet_header]: [usize; 2],
+        end_us: Option<u64>,
     ) -> Option<Batch> {
-        if !matches!(period_us, 20000 | 40000) || self.generation.is_some_and(|g| g > generation) {
+        if !valid_period(period_us) || self.generation.is_some_and(|g| g > generation) {
             return None;
         }
         let count = cameras[0].pictures.len();
-        if !(1..=100).contains(&count) {
+        if !(1..=MAX_GROUP).contains(&count) {
             return None;
         }
         let start = cameras[0].pictures[0].pts_us;
         if self.generation == Some(generation) && self.next_race_us != Some(start) {
             return None;
         }
-        let end = start.checked_add(count as u64 * period_us)?;
+        let end = end_us.unwrap_or(start.checked_add(count as u64 * period_us)?);
+        let span = end.checked_sub(start)?;
+        let n = count as u64;
+        if span.abs_diff(n * period_us) > n / 2 {
+            return None;
+        }
+        // A 90 kHz clock can straddle two microsecond ticks. Preserve PTS,
+        // but use the whole group interval to identify the display slot.
+        let tolerance = if span == n * period_us && matches!(period_us, 20_000 | 40_000) {
+            0
+        } else {
+            13
+        };
         let total = cameras.len() * count;
         let next = self.next_decoder_us.checked_add(total as u64)?;
         if next > i64::MAX as u64 || end > i64::MAX as u64 {
@@ -210,7 +231,10 @@ impl Writer {
             }
             for (decode, p) in c.pictures.iter().enumerate() {
                 let delta = p.pts_us.checked_sub(start)?;
-                if delta % period_us != 0
+                let scaled = delta.checked_mul(n)?;
+                let display = scaled.checked_add(span / 2)? / span;
+                if display >= n
+                    || scaled.abs_diff(display * span) > tolerance * n
                     || p.pts_us >= end
                     || (decode == 0 && delta != 0)
                     || p.nals.is_empty()
@@ -218,7 +242,7 @@ impl Writer {
                 {
                     return None;
                 }
-                let slot = lane * count + (delta / period_us) as usize;
+                let slot = lane * count + display as usize;
                 let stamp = Stamp {
                     generation,
                     camera: c.id,

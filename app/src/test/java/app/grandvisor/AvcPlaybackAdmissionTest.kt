@@ -5,6 +5,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AvcPlaybackAdmissionTest {
+    @Test fun staggeredStartupAccountsForDecodeWorkBeforeTheFirstVisibleFrame() {
+        val groups = List(4) { 100 }
+        assertEquals(2_000_000L, AvcPlaybackAdmission.phaseLeadUs(groups, List(4) { 20_000L }, 1f, 350_000L))
+        assertEquals(3_000_000L, AvcPlaybackAdmission.phaseLeadUs(groups, List(4) { 33_333L }, 2f, 350_000L))
+        assertEquals(350_000L, AvcPlaybackAdmission.phaseLeadUs(listOf(6), listOf(33_333L), 1f, 350_000L))
+    }
+
     @Test fun laterCutRequiresFreshClockAndRoomForTheNextProgrammeFetch() {
         val sample = AvcPlaybackAdmission.ClockSample(3_000_000L, 12_000L, 10_000_000_000L)
         fun admit(clock: AvcPlaybackAdmission.ClockSample = sample, ageNs: Long = 100_000_000L,

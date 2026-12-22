@@ -89,7 +89,7 @@ internal class AvcTransportTrace @androidx.annotation.VisibleForTesting internal
 
     companion object {
         private val serial = AtomicLong()
-        private const val MAX_ROWS = 600
+        private const val MAX_ROWS = 1024
         private const val HEX = "0123456789abcdef"
 
         fun begin(camera: Int, index: Int, playlist: androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist,

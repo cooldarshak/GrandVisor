@@ -865,8 +865,10 @@ internal class AvcHlsSegments(
     internal data class LaterCut(val startUs: Long, val endUs: Long, val cadenceUs: Long,
                                  val groupFrames: List<Int>, val prefixGroups: Int = 1) {
         val prefixFrames = (0 until prefixGroups).sumOf { groupFrames[it] }
-        val cutUs = startUs + cadenceUs * prefixFrames
-        val groupEndUs = cutUs + cadenceUs * groupFrames[prefixGroups]
+        fun boundary(groups: Int): Long = startUs + AvcCadence.boundary(endUs - startUs,
+            groupFrames.sum(), groupFrames.take(groups).sum())
+        val cutUs = boundary(prefixGroups)
+        val groupEndUs = boundary(prefixGroups + 1)
 
         // Forecast only. Recheck the live clock after each ordinary GOP.
         // Even if several are too close, never skip a producer observation.
@@ -874,7 +876,7 @@ internal class AvcHlsSegments(
             var sync = cutUs
             for (index in prefixGroups until groupFrames.size) {
                 if ((includeCurrent || index != prefixGroups) && runway(sync, endUs)) return sync
-                sync += cadenceUs * groupFrames[index]
+                sync = boundary(index + 1)
             }
             return null
         }
@@ -913,7 +915,7 @@ internal class AvcHlsSegments(
                     source.sampleFlags == (if (index == 0) MediaExtractor.SAMPLE_FLAG_SYNC else 0))
                 require(source.advance())
             }
-            expectedUs += cut.cadenceUs * cut.groupFrames[group]
+            expectedUs = cut.boundary(group + 1)
         }
         require(atCut(lane, cut))
     }
@@ -1586,18 +1588,23 @@ internal class AvcHlsSegments(
                 plans.size !in 2..MAX_AVC_FEEDS) return null
             val reference = plans.first()
             val period = reference.cadenceUs
-            if (period != 20_000L && period != 40_000L || reference.groups.size !in 2..MAX_PICKER_GROUPS)
+            if (!AvcCadence.valid(period) || reference.groups.size !in 2..MAX_PICKER_GROUPS)
                 return null
             val frames = reference.groups.map { it.frames }
             val largest = frames.max()
+            if (frames.any { it !in 2..AvcCadence.MAX_GROUP }) return null
+            val count = frames.sum()
+            val duration = endUs - startUs
+            if (kotlin.math.abs(duration - count * period) > count / 2 ||
+                ((period == 20_000L || period == 40_000L) && duration != count * period)) return null
             for (plan in plans) {
                 if (plan.cadenceUs != period || plan.groups.size != frames.size || plan.largestGroup != largest)
                     return null
                 var offset = 0L
                 for ((index, group) in plan.groups.withIndex()) {
-                    if (group.startUs != offset || group.frames !in 2..100 ||
+                    if (group.startUs != offset || group.frames !in 2..AvcCadence.MAX_GROUP ||
                         group.frames != frames[index] || group.sampleWireBytes <= 0) return null
-                    offset += period * group.frames
+                    offset = AvcCadence.boundary(duration, count, frames.take(index + 1).sum())
                 }
                 if (offset != endUs - startUs) return null
             }
@@ -1613,7 +1620,7 @@ internal class AvcHlsSegments(
                               handlerNs: Long, programmeStartUs: Long, durationUs: Long, targetCount: Int,
                               cadenceUs: Long): PickerGroup? {
             if (targetCount !in 2..MAX_AVC_FEEDS || proofs.size !in 1..targetCount || requests.size != proofs.size ||
-                programmeStartUs <= 0L || durationUs <= 0L || cadenceUs != 20_000L && cadenceUs != 40_000L ||
+                programmeStartUs <= 0L || durationUs <= 0L || !AvcCadence.valid(cadenceUs) ||
                 requests.values.toSet().size != requests.size || proofs.map { it.camera }.toSet() != requests.keys)
                 return null
             val first = proofs.first()
@@ -1628,11 +1635,16 @@ internal class AvcHlsSegments(
             }
             val limit = AvcArchiveSamples.inputBytes(targetCount).toLong()
             var cursor = 0L
+            val frameCounts = List(first.groupCount) { first.group(it).frames }
+            if (frameCounts.any { it !in 2..AvcCadence.MAX_GROUP }) return null
+            val count = frameCounts.sum()
+            if (kotlin.math.abs(durationUs - count * cadenceUs) > count / 2 ||
+                ((cadenceUs == 20_000L || cadenceUs == 40_000L) && durationUs != count * cadenceUs)) return null
             var largest = 0
             var peak = 0L
             for (i in 0 until first.groupCount) {
                 val expected = first.group(i)
-                if (expected.startUs != cursor || expected.frames !in 2..100) return null
+                if (expected.startUs != cursor || expected.frames !in 2..AvcCadence.MAX_GROUP) return null
                 var bytes = 8L
                 for (proof in proofs) {
                     val group = proof.group(i)
@@ -1642,7 +1654,7 @@ internal class AvcHlsSegments(
                 }
                 largest = maxOf(largest, expected.frames)
                 peak = maxOf(peak, bytes)
-                cursor += cadenceUs * expected.frames
+                cursor = AvcCadence.boundary(durationUs, count, frameCounts.take(i + 1).sum())
             }
             if (cursor != durationUs || proofs.any { !it.resident.current(requests.getValue(it.camera), network) })
                 return null
@@ -1664,7 +1676,8 @@ internal class AvcHlsSegments(
             fragment.sampleTimings.forEachIndexed { index, sample ->
                 val ticks = Math.subtractExact(requireNotNull(sample.presentationTimeTicks), first)
                 val micros = Math.multiplyExact(ticks, 1_000_000L)
-                require(micros % scale == 0L && Math.subtractExact(time(), origin) == micros / scale)
+                val relative = Math.subtractExact(time(), origin)
+                require(relative >= 0 && relative - micros / scale in 0L..(if (micros % scale == 0L) 0L else 1L))
                 val bytes = size()
                 val observed = flags()
                 val sync = observed == MediaExtractor.SAMPLE_FLAG_SYNC
@@ -1692,8 +1705,9 @@ internal class AvcHlsSegments(
             require(scale > 0 && scale == track.timescale)
             val first = requireNotNull(fragment.sampleTimings.first().presentationTimeTicks)
             val span = requireNotNull(fragment.totalDurationTicks)
-            require(first >= 0 && span > 0 && Math.multiplyExact(span, 1_000_000L) ==
-                Math.multiplyExact(durationUs, scale))
+            require(first >= 0 && span > 0 && durationUs > 0 &&
+                kotlin.math.abs(Math.subtractExact(Math.multiplyExact(span, 1_000_000L),
+                    Math.multiplyExact(durationUs, scale))) < scale)
             val end = Math.addExact(first, span)
             for (sample in fragment.sampleTimings) {
                 val at = requireNotNull(sample.presentationTimeTicks)

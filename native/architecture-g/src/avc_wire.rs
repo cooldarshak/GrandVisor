@@ -1,5 +1,5 @@
 //! Bounded clear AVC batch interface shared with the Android decoder.
-use crate::avc_sequence::{Camera, Picture, Writer, MAX_CAMERAS};
+use crate::avc_sequence::{Camera, Picture, Writer, MAX_CAMERAS, MAX_GROUP};
 
 // Keep the original four-camera allowance for smaller groups. Count all
 // framing bytes, including the input prefix, before parsing camera payloads.
@@ -73,8 +73,8 @@ fn picture_units<'a>(
 ) -> Option<Vec<&'a [u8]>> {
     // Count every unit against the scanner limit. A TS muxer can put SEI
     // between the access-unit delimiter and copies of the parameter sets.
-    // Preserve SEI and every unit from the first slice onwards. The writer
-    // still validates mismatched and unexpectedly placed parameter sets.
+    // Preserve SEI and VCL. Only identical configuration payloads may
+    // differ in reference priority. Changed parameter sets still fail.
     let mut units = annex_units(sample)?;
     let mut leading = true;
     units.retain(|unit| {
@@ -83,9 +83,15 @@ fn picture_units<'a>(
             leading = false;
         }
         let removable = match kind {
-            7 => first && *unit == sps,
-            8 => first && *unit == pps,
+            7 => first && unit[0] & 0x80 == 0 && unit[0] & 0x60 != 0 && unit[1..] == sps[1..],
+            8 => first && unit[0] & 0x80 == 0 && unit[0] & 0x60 != 0 && unit[1..] == pps[1..],
             9 => true,
+            // Annex B encoders may pad CBR access units anywhere with
+            // filler_data_rbsp. Only discard well-formed disposable padding.
+            12 if unit[0] == 12 => {
+                let end = unit.iter().rposition(|&b| b != 0).unwrap_or(0);
+                return !(end > 0 && unit[end] == 0x80 && unit[1..end].iter().all(|&b| b == 0xff));
+            }
             _ => false,
         };
         !leading || !removable
@@ -100,7 +106,8 @@ fn extracted<'a>(
     mut data: &'a [u8],
     race: u64,
     format: WireFormat,
-) -> Option<(u64, Vec<Camera<'a>>)> {
+    rejection: &mut i32,
+) -> Option<(u64, u64, Vec<Camera<'a>>)> {
     let bytes = data.len().checked_add(b"GVAS".len())?;
     let lanes = number(&mut data)?;
     let expected_end = match format {
@@ -111,19 +118,22 @@ fn extracted<'a>(
         _ => return None,
     };
     let mut cameras = Vec::new();
-    let mut period = None;
+    let mut boundary = expected_end;
     for _ in 0..lanes {
         let id = number(&mut data)?;
         let width = number(&mut data)?;
         let height = number(&mut data)?;
+        *rejection = -2_000_000;
         let sps = parameter(nal(&mut data)?)?;
+        *rejection = -3_000_000;
         let pps = parameter(nal(&mut data)?)?;
+        *rejection = -1_000_000;
         let count = number(&mut data)?;
-        if !(2..=100).contains(&count) {
+        if !(2..=MAX_GROUP as u32).contains(&count) {
             return None;
         }
         let mut pictures = Vec::new();
-        let mut step = u64::MAX;
+        let mut last = 0;
         for i in 0..count {
             let pts_us = u64::from_be_bytes(data.split_off(..8)?.try_into().ok()?);
             let delta = pts_us.checked_sub(race)?;
@@ -132,16 +142,17 @@ fn extracted<'a>(
                     return None;
                 }
             } else {
-                step = step.min(delta);
+                last = last.max(delta);
             }
+            *rejection = -4_000_000 - (i as i32 + 1) * 100;
             let nals = picture_units(nal(&mut data)?, i == 0, sps, pps)?;
+            *rejection = -7_000_000;
             pictures.push(Picture { pts_us, nals });
         }
-        if period
-            .replace(step)
-            .is_some_and(|previous| previous != step)
-        {
-            return None;
+        if boundary.is_none() {
+            let gaps = (count - 1) as u64;
+            let step = last.checked_add(gaps / 2)? / gaps;
+            boundary = Some(race.checked_add(last)?.checked_add(step)?);
         }
         cameras.push(Camera {
             id,
@@ -155,35 +166,64 @@ fn extracted<'a>(
     if !data.is_empty() {
         return None;
     }
-    let period = period?;
-    if let Some(end) = expected_end {
-        let duration = period.checked_mul(cameras[0].pictures.len() as u64)?;
-        if race.checked_add(duration)? != end {
-            return None;
-        }
+    let end = boundary?;
+    let count = cameras[0].pictures.len() as u64;
+    let span = end.checked_sub(race)?;
+    let period = span.checked_add(count / 2)? / count;
+    if matches!(period, 20_000 | 40_000) && span != period * count {
+        return None;
     }
-    Some((period, cameras))
+    Some((period, end, cameras))
 }
 
 /// One batch per JNI call, no persistent decoder state. Caller assigns a
 /// disjoint timestamp range for each batch and owns output invalidation.
-pub fn pack(mut data: &[u8], base_us: u64, race_us: u64, budget: u64) -> Option<Vec<u8>> {
+pub fn pack(data: &[u8], base_us: u64, race_us: u64, budget: u64) -> Option<Vec<u8>> {
+    pack_traced(data, base_us, race_us, budget, &mut 0)
+}
+
+/// JNI failure code encodes stage, one-based picture index and NAL type.
+/// Keep it local to this call because preflight and decode can run concurrently.
+pub fn pack_traced(
+    mut data: &[u8],
+    base_us: u64,
+    race_us: u64,
+    budget: u64,
+    rejection: &mut i32,
+) -> Option<Vec<u8>> {
+    *rejection = -1_000_000;
     let bytes = data.len();
-    if bytes > MAX_INPUT_BYTES || base_us > i64::MAX as u64 - (100 * MAX_CAMERAS) as u64 {
+    if bytes > MAX_INPUT_BYTES || base_us > i64::MAX as u64 - (MAX_GROUP * MAX_CAMERAS) as u64 {
         return None;
     }
     if let Some(samples) = data.strip_prefix(b"GVAS") {
-        let (period, cameras) = extracted(samples, race_us, WireFormat::Aligned)?;
-        return serialize(base_us, period, &cameras, budget, WireFormat::Aligned);
+        let (period, end, cameras) = extracted(samples, race_us, WireFormat::Aligned, rejection)?;
+        return serialize(
+            base_us,
+            period,
+            &cameras,
+            budget,
+            WireFormat::Aligned,
+            Some(end),
+            rejection,
+        );
     }
     if let Some(samples) = data.strip_prefix(b"GVAP") {
-        let (period, cameras) = extracted(samples, race_us, WireFormat::PhaseLane)?;
-        return serialize(base_us, period, &cameras, budget, WireFormat::PhaseLane);
+        let (period, end, cameras) = extracted(samples, race_us, WireFormat::PhaseLane, rejection)?;
+        return serialize(
+            base_us,
+            period,
+            &cameras,
+            budget,
+            WireFormat::PhaseLane,
+            Some(end),
+            rejection,
+        );
     }
     let period = u64::from(number(&mut data)?);
     let count = number(&mut data)?;
     let lanes = number(&mut data)?;
-    if !input_fits(lanes, bytes) || !(1..=100).contains(&count) {
+    if !input_fits(lanes, bytes) || !(1..=MAX_GROUP as u32).contains(&count) {
         return None;
     }
     let mut cameras = Vec::new();
@@ -222,7 +262,15 @@ pub fn pack(mut data: &[u8], base_us: u64, race_us: u64, budget: u64) -> Option<
     if !data.is_empty() {
         return None;
     }
-    serialize(base_us, period, &cameras, budget, WireFormat::Aligned)
+    serialize(
+        base_us,
+        period,
+        &cameras,
+        budget,
+        WireFormat::Aligned,
+        None,
+        rejection,
+    )
 }
 
 fn serialize(
@@ -231,34 +279,49 @@ fn serialize(
     cameras: &[Camera<'_>],
     budget: u64,
     format: WireFormat,
+    end_us: Option<u64>,
+    rejection: &mut i32,
 ) -> Option<Vec<u8>> {
     for lane in cameras {
+        *rejection = -2_000_000;
         let (visible, macroblocks) = crate::avc_interleave::sequence_geometry(lane.sps)?;
         if visible != (lane.width, lane.height) {
             return None;
         }
+        *rejection = -3_000_000;
         let id = crate::avc_interleave::sequence_parameter_id(lane.sps, lane.pps)?;
-        for picture in &lane.pictures {
+        for (index, picture) in lane.pictures.iter().enumerate() {
             let mut previous = None;
             for nal in &picture.nals {
-                if matches!(nal.first()? & 31, 1 | 5) {
-                    let address = crate::avc_interleave::sequence_slice(nal, id)?;
-                    if address >= macroblocks
-                        || previous.map_or(address != 0, |last| address <= last)
-                    {
-                        return None;
-                    }
-                    previous = Some(address);
+                let kind = nal.first()? & 31;
+                let detail = (index as i32 + 1) * 100 + i32::from(kind);
+                *rejection = -6_000_000 - detail;
+                match kind {
+                    5 if index == 0 && nal[0] & 0x60 != 0 => (),
+                    1 if index != 0 => (),
+                    6 | 9 if previous.is_none() => continue,
+                    _ => return None,
                 }
+                *rejection = -5_000_000 - detail;
+                let address = crate::avc_interleave::sequence_slice(nal, id)?;
+                if address >= macroblocks || previous.map_or(address != 0, |last| address <= last) {
+                    return None;
+                }
+                previous = Some(address);
+            }
+            if previous.is_none() {
+                *rejection = -6_000_000 - (index as i32 + 1) * 100;
+                return None;
             }
         }
     }
+    *rejection = -7_000_000;
     const PREFIX: usize = 32;
     const HEADER: usize = 32;
     let mut writer = Writer::default();
     let (batch, magic) = match (format, cameras) {
         (WireFormat::Aligned, _) => (
-            writer.write_with_headers(1, cameras, period, budget, [PREFIX, HEADER])?,
+            writer.write_with_headers(1, cameras, period, budget, [PREFIX, HEADER], end_us)?,
             b"GVQ1",
         ),
         (WireFormat::PhaseLane, [camera]) => (
@@ -268,6 +331,7 @@ fn serialize(
                 period,
                 budget,
                 [PREFIX, HEADER],
+                end_us,
             )?,
             b"GVP1",
         ),
@@ -311,6 +375,8 @@ mod tests {
         }
         let tail = [sei, idr, aud, sps];
         assert_eq!(picture_units(&sample, true, sps, pps).unwrap(), tail);
+        let priority = [0, 0, 1, 0x27, 77, 0, 0, 1, 0x48, 0xea, 0, 0, 1, 0x65, 0xb8];
+        assert_eq!(picture_units(&priority, true, sps, pps).unwrap(), [idr]);
         let retained = [sps, pps, sei, sps, pps, idr, aud, sps];
         assert_eq!(picture_units(&sample, false, sps, pps).unwrap(), retained);
         assert_eq!(
@@ -411,7 +477,16 @@ mod tests {
             expected.extend_from_slice(&plain.data[packet.bytes.clone()]);
         }
         assert_eq!(
-            serialize(10, 20_000, &cameras, 4608, WireFormat::Aligned).unwrap(),
+            serialize(
+                10,
+                20_000,
+                &cameras,
+                4608,
+                WireFormat::Aligned,
+                None,
+                &mut 0
+            )
+            .unwrap(),
             expected
         );
     }
@@ -471,6 +546,36 @@ mod tests {
                 assert!(packed.is_none());
             }
         }
+    }
+
+    #[test]
+    fn transport_filler_and_fractional_pts_survive_phase_packing() {
+        let mut padded = PHASE_INTER.to_vec();
+        padded.extend_from_slice(&[0, 0, 1, 12, 255, 255, 128]);
+        let time = PHASE_START;
+        let mut samples = [
+            (time, PHASE_IDR),
+            (time + 66667, &padded[..]),
+            (time + 33333, PHASE_INTER),
+        ];
+        let packed = pack(&phase_input(time + 100000, &samples), 500, time, 2304).unwrap();
+        assert_eq!(&packed[16..20], &33333u32.to_be_bytes());
+        assert_eq!(&packed[24..32], &(time + 100000).to_be_bytes());
+        samples[1].0 += 400;
+        assert!(pack(&phase_input(time + 100000, &samples), 500, time, 2304).is_none());
+        let bad = [0, 0, 1, 0x41, 0xe0, 0, 0, 1, 12, 0, 128];
+        samples[1] = (time + 66667, &bad);
+        let mut rejection = 0;
+        assert!(pack_traced(
+            &phase_input(time + 100000, &samples),
+            500,
+            time,
+            2304,
+            &mut rejection
+        )
+        .is_none());
+        assert_eq!(rejection, -6_000_212);
+        assert!(pack(&phase_input(time + 100000, &samples), 500, time, 2304).is_none());
     }
 
     #[test]

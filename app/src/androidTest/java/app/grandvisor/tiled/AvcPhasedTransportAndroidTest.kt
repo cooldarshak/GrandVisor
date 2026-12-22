@@ -74,6 +74,25 @@ class AvcPhasedTransportAndroidTest {
 
     @Test fun keepsStaggeredPicturesAndRetiresOnlyAfterTheNextOriginalIdr() {
         val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        val staging = ByteBuffer.allocateDirect(AvcArchiveSamples.stagingBytes(2))
+        for ((fps, count, duration) in listOf(Triple("30", 60, 2_000_000L),
+            Triple("2997", 60, 2_002_000L), Triple("60", 120, 2_000_000L),
+            Triple("23976", 48, 2_002_000L), Triple("5994", 120, 2_002_000L))) {
+            val body = assets.open("clock-$fps.ts").use { it.readBytes() }
+            val opened = AvcTransportInput.open(body, duration) { true }
+            opened.source.use { source ->
+                val lane = AvcArchiveSamples.Lane(1, source, 0, 0L)
+                val (start, wire) = AvcArchiveSamples.read(listOf(lane), { true }, staging, duration)
+                val budget = 96L * 1024 * 1024
+                val written = NativeAvcSequence.packDirect(wire, wire.limit(), 500L, start, budget)
+                assertTrue("pack $fps code $written", written > 32)
+                wire.limit(written)
+                val batch = AvcSequenceDecoder.unpack(wire, 500L, start, budget, 640, 360, independent = true)
+                assertEquals(count, batch.framesPerLane)
+                assertEquals(duration, batch.nextRaceUs)
+                assertEquals(opened.relativePtsInDecodeOrder.toList(), batch.packets.map { it.output.raceUs })
+            }
+        }
         // Independently demux six seconds at each observed Main Profile
         // resolution. Check B-frame reordering against FFprobe in decode
         // order, before the smaller fixtures exercise cross-camera packing.
@@ -159,6 +178,10 @@ class AvcPhasedTransportAndroidTest {
         }
         AvcPhasedTransport(reader, longChoices, 0, inputBudget, { network }, { true }).use { transport ->
             kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { transport.preload(2_500_000L) }
+            val expired = transport.prepare(2_000_000L, 6_000_000L)
+            transport.abandonPrepared(expired)
+            kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) { transport.preload(2_500_000L, 1) }
+            assertEquals(4, reads.size)
             val window = transport.prepare(2_500_000L, 6_000_000L)
             assertEquals(100, window.programmePts.size)
             assertEquals(4_500_000L, window.nextProgrammeUs)

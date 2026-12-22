@@ -229,6 +229,21 @@ class AvcFragmentTimingTest {
         }
     }
 
+    @Test fun transportReconstructsFractionalClockWithoutDrift() {
+        for (duration in listOf(2_000_000L, 2_002_000L)) {
+            val samples = List(60) { i -> AvcFragmentTiming.TransportSample(i * duration / 60, 8L, i == 0) }
+            val table = AvcFragmentTiming.transportTable(duration, samples)
+            assertEquals(3_000_000L, table[0])
+            assertEquals(duration * 3, table[2])
+            assertEquals(duration / 20, table[6])
+            assertEquals(table[2], table[4 + 59 * 6] + table[6])
+            assertThrows(IllegalArgumentException::class.java) {
+                AvcFragmentTiming.transportTable(duration, samples.dropLast(1) +
+                    samples.last().copy(ptsUs = samples.last().ptsUs + 100))
+            }
+        }
+    }
+
     @Test fun measuresReorderedFramesAndIncludesLastGroup() {
         val reordered = fragment(sync = setOf(0, 2), order = listOf(0, 1, 2, 5, 3, 4))
         assertEquals(20_000L to 4, ReferenceAvcFragmentTiming.measure(reordered))
@@ -239,13 +254,13 @@ class AvcFragmentTimingTest {
         val partial = fragment(sync = setOf(0, 3), missing = setOf(2))
         assertEquals(20_000L to 6, ReferenceAvcFragmentTiming.measure(partial))
         assertEquals(20_000L to 6, ReferenceAvcFragmentTiming.measure(fragment(missing = (0..5).toSet())))
-        reject(fragment(101, sync = setOf(0, 50), missing = setOf(1)))
+        reject(fragment(241, sync = setOf(0, 50), missing = setOf(1)))
     }
 
     @Test fun rejectsUnsupportedGroupsAndPresentationTimes() {
         reject(fragment(sync = setOf(1)))
         reject(fragment(sync = setOf(0, 5)))
-        reject(fragment(101))
+        reject(fragment(241))
         reject(fragment(order = listOf(0, 2, 2)))
         reject(fragment(sync = setOf(0, 3), order = listOf(0, 1, 4, 3, 2, 5)))
     }
@@ -256,9 +271,9 @@ class AvcFragmentTimingTest {
         reject(valid.copy(sampleCount = 5))
         reject(valid.copy(totalDurationTicks = 10_799))
         reject(valid.copy(timescale = 0))
-        reject(valid.copy(timescale = 89_999)) // Rounds down to 20,000 us.
+        reject(valid.copy(timescale = 1))
         reject(fragment(duration = 0))
-        reject(fragment(duration = 3_000))
+        assertEquals(33_333L to 6, ReferenceAvcFragmentTiming.measure(fragment(duration = 3_000)))
         val first = valid.sampleTimings.first()
         fun replace(sample: CmafBoxInspector.SampleTiming) =
             valid.copy(sampleTimings = listOf(sample) + valid.sampleTimings.drop(1))
@@ -284,8 +299,8 @@ private object ReferenceAvcFragmentTiming {
         val step = requireNotNull(samples.first().durationTicks)
         require(scale in 1..0xffff_ffffL && step in 1..0xffff_ffffL)
         val micros = Math.multiplyExact(step, 1_000_000L)
-        val cadenceUs = micros / scale
-        require(micros % scale == 0L && (cadenceUs == 20_000L || cadenceUs == 40_000L))
+        val cadenceUs = (micros + scale / 2) / scale
+        require(cadenceUs in 8_333L..1_000_000L)
         val span = Math.multiplyExact(step, samples.size.toLong())
         require(fragment.totalDurationTicks == span)
         var decode = requireNotNull(fragment.baseDecodeTimeTicks)
@@ -295,7 +310,7 @@ private object ReferenceAvcFragmentTiming {
 
         // Without complete flags reserve the entire fragment as one group.
         val complete = samples.all { it.sampleFlags != null }
-        val seen = BooleanArray(100) // AvcArchiveSamples.read group limit
+        val seen = BooleanArray(240) // AvcArchiveSamples.read group limit
         var largest = 0
         var start = 0
         while (start < samples.size) {

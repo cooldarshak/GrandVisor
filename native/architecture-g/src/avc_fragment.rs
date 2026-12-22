@@ -1,10 +1,10 @@
 //! Clear AVC fragment timing and per-group GVAS sample costs.
-//! All input times are track ticks. Output times are exact microseconds.
+//! All input times are track ticks. Round each boundary independently from source ticks.
 
 const HEADER: usize = 4;
 const ROW: usize = 6;
 const MAX_SAMPLES: usize = 100_000; // CmafBoxInspector.MAX_FRAGMENT_SAMPLES
-const MAX_GROUP: usize = 100; // AvcArchiveSamples.read
+const MAX_GROUP: usize = 240; // AvcArchiveSamples.read
 const NON_SYNC: i64 = 0x10000;
 const UNKNOWN: i64 = -1;
 
@@ -58,8 +58,8 @@ pub(crate) fn plan(table: &[i64]) -> Option<Vec<i64>> {
     }
     first.checked_add(duration)?;
     let micros = step.checked_mul(1_000_000)?;
-    let cadence = micros / scale;
-    if micros % scale != 0 || !matches!(cadence, 20_000 | 40_000) {
+    let cadence = (micros + scale / 2) / scale;
+    if !(8_333..=1_000_000).contains(&cadence) {
         return None;
     }
 
@@ -104,7 +104,8 @@ pub(crate) fn plan(table: &[i64]) -> Option<Vec<i64>> {
         }
         out[1] = out[1].max(frames as i64);
         out.extend_from_slice(&[
-            start as i64 * cadence,
+            i64::try_from((start as i128 * micros as i128 + scale as i128 / 2) / scale as i128)
+                .ok()?,
             frames as i64,
             if sizes_known { bytes } else { UNKNOWN },
         ]);
@@ -206,6 +207,21 @@ mod tests {
     }
 
     #[test]
+    fn fractional_boundaries_come_from_original_ticks() {
+        for (ticks, period, boundary) in [
+            (3000, 33333, 333333),
+            (3003, 33367, 333667),
+            (1500, 16667, 166667),
+            (3750, 41667, 416667),
+        ] {
+            let input = table(20, ticks, &[0, 10], &[]);
+            let plan = plan(&input).unwrap();
+            assert_eq!((plan[0], plan[5]), (period, boundary));
+        }
+        assert_eq!(plan(&table(120, 1500, &[0], &[])).unwrap()[1], 120);
+    }
+
+    #[test]
     fn incomplete_flags_reserve_the_entire_fragment() {
         let mut input = table(6, 1800, &[0, 3], &[]);
         input[HEADER + 2 * ROW + 4] = UNKNOWN;
@@ -214,7 +230,7 @@ mod tests {
             row[4] = UNKNOWN;
         }
         assert_eq!(plan(&input).unwrap(), [20_000, 6, 0, 6, 147]);
-        let mut large = table(101, 1800, &[0, 50], &[]);
+        let mut large = table(MAX_GROUP + 1, 1800, &[0, 50], &[]);
         large[HEADER + ROW + 4] = UNKNOWN;
         assert!(plan(&large).is_none());
     }
@@ -224,11 +240,11 @@ mod tests {
         for input in [
             table(6, 1800, &[1], &[]),
             table(6, 1800, &[0, 5], &[]),
-            table(101, 1800, &[0], &[]),
+            table(MAX_GROUP + 1, 1800, &[0], &[]),
             table(6, 1800, &[0], &[0, 2, 2]),
             table(6, 1800, &[0, 3], &[0, 1, 4, 3, 2, 5]),
             table(6, 1800, &[0, 3], &[0, 1, 2, 4, 3, 5]),
-            table(6, 3000, &[0], &[]),
+            table(6, 0, &[0], &[]),
         ] {
             assert!(plan(&input).is_none());
         }
@@ -244,7 +260,7 @@ mod tests {
         assert!(!valid_length(HEADER + ROW * 100_001));
         for (index, invalid) in [
             (0, 0),
-            (0, 89_999),
+            (0, 1),
             (1, -1),
             (2, 10_799),
             (3, 5),

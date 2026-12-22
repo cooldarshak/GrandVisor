@@ -29,7 +29,8 @@ internal object AvcArchiveWindow {
             segment.encryptionIV != null
 
     // Transport PTS is a 33-bit 90 kHz counter. Conversion at each end can
-    // lose one microsecond. No tolerance is granted to the programme cut.
+    // lose one microsecond. An interval between fractional ticks can also
+    // straddle one tick. Never move the programme cut to hide clock drift.
     internal fun continuesTransportClock(previousStartUs: Long, previousPtsUs: Long,
                                          startUs: Long, ptsUs: Long): Boolean {
         if (previousStartUs < 0L || startUs <= previousStartUs) return false
@@ -38,7 +39,8 @@ internal object AvcArchiveWindow {
         if (expectedUs >= wrapUs) return false
         val observedUs = Math.floorMod(Math.floorMod(ptsUs, wrapUs) -
             Math.floorMod(previousPtsUs, wrapUs), wrapUs)
-        return observedUs in expectedUs - 1..expectedUs + 1
+        val tolerance = if (expectedUs % 100L == 0L) 1L else AvcCadence.CLOCK_TOLERANCE_US
+        return observedUs in expectedUs - tolerance..expectedUs + tolerance
     }
 
     /** A mismatched current transport parent can be followed by matching

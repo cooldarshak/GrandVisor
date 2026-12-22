@@ -25,7 +25,7 @@ internal class AvcRenditions(
         return variant.videoGroupId == base.videoGroupId && variant.pathwayId == base.pathwayId &&
             variant.audioGroupId == base.audioGroupId && variant.subtitleGroupId == base.subtitleGroupId &&
             AvcManifestBootstrap.secure(variant.url) && AvcManifestBootstrap.eligible(format, VideoQuality.AUTO) &&
-            (format.frameRate < 0 || format.frameRate * cadenceUs == 1_000_000f)
+            (format.frameRate < 0 || AvcCadence.matches(AvcCadence.advertised(format.frameRate), cadenceUs))
     }
     private val offers = master.variants.filter { compatible(it, cadenceUs) }.map { variant ->
         val f = variant.format
