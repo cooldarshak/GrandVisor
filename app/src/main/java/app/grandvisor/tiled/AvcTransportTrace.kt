@@ -63,7 +63,7 @@ internal class AvcTransportTrace @androidx.annotation.VisibleForTesting internal
 
     fun finish(bytes: ByteArray, durationUs: Long, error: Throwable?) {
         if (!DiagnosticLogs.recording || epoch != DiagnosticLogs.benchmarkLogEpoch) return
-        DiagnosticLogs.appendAvc(epoch, record(bytes, durationUs, error))
+        DiagnosticLogs.appendMediaEvidence(epoch, record(bytes, durationUs, error))
     }
 
     @androidx.annotation.VisibleForTesting

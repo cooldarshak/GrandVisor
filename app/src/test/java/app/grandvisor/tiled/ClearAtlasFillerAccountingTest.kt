@@ -26,6 +26,10 @@ class ClearAtlasFillerAccountingTest {
             assertEquals(2L*(prefix+7),result.fillerBytes)
             assertEquals(2L*(2*prefix+14),result.uniqueBytes)
             assertEquals(18L,result.containerBytes)
+            assertArrayEquals(longArrayOf(2L * (prefix + 7), 2L * (prefix + 11), 2L * (prefix + 3)),
+                result.cellBytes)
+            assertEquals(6L, result.nalTypes[1])
+            assertEquals(6L, result.temporalLayers[0])
             assertEquals(bytes.size.toLong(),result.uniqueBytes+result.fillerBytes+result.containerBytes)
         }
     }

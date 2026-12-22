@@ -219,7 +219,8 @@ internal class HevcArchiveVodSession(
     }
     private val atlasDiagnosticSession = nextAtlasDiagnosticSession.incrementAndGet()
     internal val codecFormatId: String = ClearAtlasCodecIdentity.representationId(atlasDiagnosticSession)
-    private var fillerDiagnosticAttempted = false // serialized archive producer
+    private var fillerDiagnosticEpoch: Int? = null // serialized archive producer
+    private var tileMapReceipt: Pair<Int, String>? = null
     private var lastRapEvidenceMs = Long.MIN_VALUE // serialized archive producer
     private val archiveTrace = app.grandvisor.PlanA31OwnerTrace.Owner()
     private val nativeClear = NativeClearArchiveBridge(requireNativeOutput = requireNativeOutput && stitchVideo)
@@ -1227,7 +1228,7 @@ internal class HevcArchiveVodSession(
             compactDecisionMade = true
             ClearCompactAtlasTrial.retire(atlasDiagnosticSession)
             nativeClear.invalidateForSeek()
-            fillerDiagnosticAttempted = false
+            fillerDiagnosticEpoch = null
             android.util.Log.w("GrandVisorSingleDecoder","ARCHIVE_COMPACT_TRIAL_REJECTED retry=BASELINE_BEFORE_PUBLICATION")
             delivery.prove(probe)
         }
@@ -2536,14 +2537,31 @@ internal class HevcArchiveVodSession(
                 }
                 val last = produced.verifiedFragments?.single() ?: (nativeFragment?.inspect(report)
                     ?: CmafBoxInspector.inspect(requireNotNull(outputBytes), report)).fragments.single()
+                HevcArchiveTrace.emit("OUTPUT_FRAGMENT") {
+                    "atlas=$atlasDiagnosticSession epoch=$epoch group=$number native=${produced.nativeEpoch != null} " +
+                        "bytes=$outputSize mediaDataOffset=$mdat ${HevcArchiveTrace.fragment(last)}"
+                }
+                val traceEpoch = HevcArchiveTrace.captureEpoch()
+                if (traceEpoch != null) runCatching {
+                    val pps = config.pps.firstOrNull()
+                    val geometry = "coded=${composed.codedWidth}x${composed.codedHeight} " +
+                        "display=${composed.displayWidth}x${composed.displayHeight} " +
+                        "cols=${pps?.tileColumnWidthsInCtbs?.joinToString(",")} rows=${pps?.tileRowHeightsInCtbs?.joinToString(",")} " +
+                        "cells=${cells.joinToString("|") { "${it.feedIndex}:${it.sourceTileIndex}:${it.outputColumn}:${it.outputRow}" }}"
+                    val receipt = traceEpoch to geometry
+                    if (tileMapReceipt != receipt) {
+                        tileMapReceipt = receipt
+                        HevcArchiveTrace.write(traceEpoch, "TILE_MAP",
+                            "atlas=$atlasDiagnosticSession epoch=$epoch group=$number $geometry")
+                    }
+                }
                 // Diagnostic-only, one bounded observation per session. The
                 // existing verified clear writer emits moof + mdat, one VCL
                 // per raster cell. Never copy the payload or inspect protected
                 // or pass-through samples. Count exact filler slots, not the
                 // first occurrence of a repeated source tile.
-                val fillerDiagnostic = if (app.grandvisor.DiagnosticLogs.recording &&
-                    !fillerDiagnosticAttempted && stitchVideo) {
-                    fillerDiagnosticAttempted = true
+                val fillerDiagnostic = if (traceEpoch != null && fillerDiagnosticEpoch != traceEpoch && stitchVideo) {
+                    fillerDiagnosticEpoch = traceEpoch
                     val began = System.nanoTime()
                     val mask = if (mixedAtlas != null) BooleanArray(cells.size).apply {
                         mixedAtlas.fillerSlots.forEach { this[it] = true }
@@ -2565,6 +2583,14 @@ internal class HevcArchiveVodSession(
                             else requireNotNull(outputBytes).copyInto(target, 0, start, start + count)
                         }
                     }.getOrNull()
+                    HevcArchiveTrace.emit("TILE_PAYLOAD", traceEpoch) {
+                        "atlas=$atlasDiagnosticSession epoch=$epoch group=$number " +
+                            (counted?.let {
+                                "samples=${it.samples} perCellBytes=${it.cellBytes.joinToString(",")} " +
+                                    "fillerIndexes=${mask.indices.filter { index -> mask[index] }.joinToString(",")} " +
+                                    "nalTypes=${it.nalTypes.joinToString(",")} temporalLayers=${it.temporalLayers.joinToString(",")}"
+                            } ?: "result=UNAVAILABLE")
+                    }
                     "ARCHIVE_ATLAS_FILLER atlasSession=$atlasDiagnosticSession epoch=$epoch number=$number " +
                         "elapsedMs=${android.os.SystemClock.elapsedRealtime()} durationMs=${(System.nanoTime()-began)/1_000_000L} " +
                         (counted?.let { "scope=EXACT_CLEAR_EMITTED_VCL samples=${it.samples} cells=${mask.size} fillerCells=${it.fillerCells} " +
@@ -2768,6 +2794,12 @@ internal class HevcArchiveVodSession(
                 val mediaMs = groups[number].durationUs / 1000L
                 bufferProduction.record(producerMs, mediaMs, android.os.SystemClock.elapsedRealtime())
                 val memory = cache.memorySnapshot()
+                HevcArchiveTrace.emit("BUFFER_OWNERS") {
+                    val owners = app.grandvisor.MediaMemoryAccounting.process.snapshot()
+                    "atlas=$atlasDiagnosticSession epoch=$epoch group=$number cachedBytes=${memory.unique} " +
+                        "cachePinned=${memory.pinned} retiredPinned=${memory.retiredPinned} " +
+                        "processOwnedPinned=${owners.entries.joinToString("|") { "${it.key}:${it.value.owned}:${it.value.pinned}" }}"
+                }
                 android.util.Log.i("GrandVisorSingleDecoder", "ARCHIVE_VOD_SEGMENT number=$number fetchMs=$fetchMs epoch=$epoch atlasSession=$atlasDiagnosticSession " +
                     "segmentDiagnosticElapsedMs=${android.os.SystemClock.elapsedRealtime()} " +
                     "composeMs=$compositionMs verifyMs=$verificationMs totalMs=${(System.nanoTime() - started) / 1_000_000L} " +
@@ -3115,6 +3147,12 @@ internal class HevcArchiveVodSession(
                 val report=inspected.reportFor(bytes,validatedInitializations[i])
                 require(report.errors.isEmpty()&&report.fragments.size==1){"Invalid source CMAF fragment"}
                 val f=report.fragments.single()
+                HevcArchiveTrace.emit("SOURCE_FRAGMENT") {
+                    "atlas=$atlasDiagnosticSession epoch=$fetchEpoch group=$number lane=$i feed=${input.label.hashCode()} " +
+                        "readId=${response?.diagnosticReadId} cacheHit=${hit != null} joined=${joined != null} " +
+                        "startUs=${segment.relativeStartTimeUs} durationUs=${segment.durationUs} bytes=${bytes.size} " +
+                        "boxes=${HevcArchiveTrace.boxes(report)} ${HevcArchiveTrace.fragment(f)}"
+                }
                 // Cache bytes enter the progressive owner only after normal
                 // independent source inspection, and never count as a read.
                 if(cachedSource!=null)progressiveFeed?.cached(bytes)

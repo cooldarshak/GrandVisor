@@ -6,6 +6,7 @@ import app.grandvisor.AppState.Companion.MAX_AVC_FEEDS
  * The native planner chooses rows and counts the exact selected pixel storage.
  * Kotlin applies the receipt to the same frame stamps it supplied. */
 internal object AvcPhasedRows {
+    const val MAX_ROWS = 100
     data class Picture(val stamp: AvcSequenceDecoder.Output, val endUs: Long, val decodeIndex: Int) {
         val i420Bytes: Long get() = stamp.width.toLong() * stamp.height * 3 / 2
     }
@@ -15,7 +16,7 @@ internal object AvcPhasedRows {
     fun plan(programmeCamera: Int, programmePts: List<Long>, lanes: List<List<Picture>>,
              maxDetachedBytes: Long): Plan? {
         require(lanes.size in 2..MAX_AVC_FEEDS && programmeCamera in lanes.indices)
-        require(programmePts.size in 1..100 && lanes.all { it.size in 1..AvcCadence.MAX_PHASE_PICTURES } && maxDetachedBytes > 0)
+        require(programmePts.size in 1..MAX_ROWS && lanes.all { it.size in 1..AvcCadence.MAX_PHASE_PICTURES } && maxDetachedBytes > 0)
         val words = LongArray(3 + programmePts.size + lanes.sumOf { 1 + 4 * it.size })
         var cursor = 0
         words[cursor++] = programmeCamera.toLong()

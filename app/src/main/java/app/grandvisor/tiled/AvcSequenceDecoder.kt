@@ -287,6 +287,7 @@ internal object AvcSequenceDecoder {
                 val kind = app.grandvisor.MediaMemoryAccounting.Kind.AVC_DIRECT
                 account.record(charge, kind, scratch.capacity().toLong())
                 val ownership = PlanA31OwnerTrace.Owner()
+                val recycleRow: (ReadyRow) -> Unit = { queue.recycle(it.frames) }
                 var generation = 0L
                 var firstReceiptUs: Long? = null
                 fun recordPhase(programmeUs: Long) {
@@ -298,7 +299,9 @@ internal object AvcSequenceDecoder {
                         check(pipe.running())
                         val needed = window.plan.rows.flatMap { it.shown }.toMutableSet().apply { addAll(window.carry) }
                         queue.registerPhases(window.plan.rows, window.plan.detachedBytes,
-                            window.intervals.filter { it.stamp in needed }, window.nextProgrammeUs)
+                            window.intervals.filter { it.stamp in needed }, window.nextProgrammeUs) {
+                            pipe.reclaimOne(recycleRow)
+                        }
                         val time = window.plan.rows.first().programmeUs
                         if (generation == 0L) firstReceiptUs = time else recordPhase(time)
                         window.groups.map { gop ->
@@ -309,12 +312,14 @@ internal object AvcSequenceDecoder {
                             coded
                         }
                     }
-                    val reserveBytes = maxWidth.toLong() * maxHeight * 3 / 2
                     decodeBuffers(packets, maxWidth, maxHeight, budget, pipe::running, {}, {
                         queue.drain(pipe::running, transfer = true) { time, frames ->
                             pipe.submit(ReadyRow(time, cadenceUs, frames))
                         }
-                        pipe.reclaim(2, { queue.needsSpace(reserveBytes) }) { queue.recycle(it.frames) }
+                        // Hold up to one window of complete rows. Throttling to two
+                        // makes the next lane's GOP wait for the audio clock even
+                        // when its input and picture reservation are already ready.
+                        pipe.reclaim(AvcPhasedRows.MAX_ROWS, { false }, recycleRow)
                     }, decoderName, owners, codecRate, scenePlayback = true,
                         onCodecGeneration = {
                             generation = it
@@ -327,7 +332,7 @@ internal object AvcSequenceDecoder {
                             cpu.measureCpu(AvcCpuCounters.I420) { AvcFrameQueue.copyImage(image, pixels) }
                         }
                     }
-                    pipe.reclaim(1, { false }) { queue.recycle(it.frames) }
+                    pipe.reclaim(1, { false }, recycleRow)
                     check(queue.empty)
                 } finally {
                     account.record(charge, kind, 0L)

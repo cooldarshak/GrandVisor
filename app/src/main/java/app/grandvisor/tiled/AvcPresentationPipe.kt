@@ -34,9 +34,24 @@ internal class AvcPresentationPipe<T : Any>(private val active: () -> Boolean) {
             val row = returned.poll() ?: if (needsSpace() || outstanding >= maximumRows)
                 returned.poll(50, TimeUnit.MILLISECONDS) ?: continue
             else return
-            recycle(row)
-            outstanding--
+            releaseRow(row, recycle)
         }
+    }
+
+    /** Wait only for a row that has already been submitted to the renderer. */
+    fun reclaimOne(recycle: (T) -> Unit): Boolean {
+        if (outstanding == 0) return false
+        while (true) {
+            check(running())
+            val row = returned.poll(50, TimeUnit.MILLISECONDS) ?: continue
+            releaseRow(row, recycle)
+            return true
+        }
+    }
+
+    private fun releaseRow(row: T, recycle: (T) -> Unit) {
+        recycle(row)
+        outstanding--
     }
 
     fun run(produce: () -> Unit, present: (T) -> Unit) {

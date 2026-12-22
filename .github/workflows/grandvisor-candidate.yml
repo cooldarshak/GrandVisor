@@ -185,7 +185,7 @@ jobs:
             --tests '*ArchivePreparedHandoffTest' --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
             --tests '*PlaybackTimingWorkCoordinatorTest' --tests '*ArchiveCompositionSourcePolicyTest' --tests '*PlaybackOffersTest' \
             --tests '*ArchiveFragmentFlightsTest' --tests '*PickerWarmSelectionPolicyTest' --tests '*CmafHttpReaderTest' \
-            --tests '*AvcPhasedFramesTest' --tests '*AvcPhasedLookaheadTest' \
+            --tests '*AvcPhasedFramesTest' --tests '*AvcPhasedLookaheadTest' --tests '*HevcArchiveTraceTest' --tests '*ClearAtlasFillerAccountingTest' \
             --tests '*MetadataIndexCandidateTest' --tests '*FiniteArchiveMetadataReuseTest' --tests '*PlanA4*' \
             --tests '*OriginRecoveryGateTest' --tests '*OriginRecoveryDataSourceTest' \
             --tests '*PlanRProductionProfileTest' \
@@ -208,6 +208,10 @@ jobs:
               "phaseSearchSkipsSeveralShortCutsBeforeLoadingTheFirstParent",
               "phasedReplayStartWaitsForCompleteParentsOnBothSidesOfProgrammeOrigin",
               "bindActualProgrammeAcrossRenditionClockAndDurationChanges",
+              "staggeredRolloverDecodesAheadAndWaitsForBorrowedPicturesWithinBudget",
+              "transportEvidenceKeepsCacheAndRangeFactsWithoutRawCredentialsOrIdentifiers",
+              "playbackShapeFindsNestedFieldsWithoutLoggingValues",
+              "countsExactRasterFillerEvenWhenItPrecedesSelectedTile",
               "measuresReorderedFramesAndIncludesLastGroup",
               "missingFlagsRequireSpaceForTheEntireFragment",
               "rejectsUnsupportedGroupsAndPresentationTimes",

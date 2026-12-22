@@ -387,7 +387,7 @@ object DiagnosticLogs {
             appendQueue.offer("SELECTION_RESULT $snapshot")
     }
 
-    internal fun appendAvc(epoch: Int, record: String) {
+    internal fun appendMediaEvidence(epoch: Int, record: String) {
         if (recording) appendQueue.offerCurrent(epoch, record)
     }
 

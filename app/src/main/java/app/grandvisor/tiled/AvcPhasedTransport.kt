@@ -196,10 +196,10 @@ internal class AvcPhasedTransport(
                 }
                 stop
             }
-            val programme = ArrayList<AvcPhasedRows.Picture>(MAX_ROWS)
+            val programme = ArrayList<AvcPhasedRows.Picture>(AvcPhasedRows.MAX_ROWS)
             for (group in parents[programmeIndex].groups) {
                 for (picture in group.pictures) {
-                    if (picture.stamp.raceUs in firstUs until frontier && programme.size < MAX_ROWS)
+                    if (picture.stamp.raceUs in firstUs until frontier && programme.size < AvcPhasedRows.MAX_ROWS)
                         programme.add(picture)
                 }
             }
@@ -438,7 +438,6 @@ internal class AvcPhasedTransport(
     }
 
     private companion object {
-        const val MAX_ROWS = 100
         const val MAX_WINDOW_PICTURES = AvcCadence.MAX_PHASE_PICTURES
         const val MIN_PARENT_US = 2 * AvcCadence.MIN_US
         const val MAX_PARENT_US = 8_080_000L

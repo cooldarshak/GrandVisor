@@ -6,7 +6,8 @@ package app.grandvisor.tiled
  * A malformed, non-VCL or unsupported fragment returns unknown. */
 internal object ClearAtlasFillerAccounting {
     data class Result(val samples: Int, val fillerCells: Int, val uniqueBytes: Long,
-                      val fillerBytes: Long, val containerBytes: Long)
+                      val fillerBytes: Long, val containerBytes: Long, val cellBytes: LongArray,
+                      val nalTypes: LongArray, val temporalLayers: LongArray)
     fun measure(size: Int, prefix: Int, filler: BooleanArray, samples: Int,
                 sampleSize: (Int) -> Long, read: (ByteArray, Int, Int) -> Unit): Result? {
         if (size < 16 || prefix !in 1..4 || filler.isEmpty() || filler.size > 440 ||
@@ -29,12 +30,15 @@ internal object ClearAtlasFillerAccounting {
             val payload = cursor
             var useful = 0L
             var duplicate = 0L
+            val cellBytes = LongArray(filler.size)
+            val nalTypes = LongArray(32)
+            val temporalLayers = LongArray(7)
             repeat(samples) { frame ->
                 if (Thread.currentThread().isInterrupted) return null
                 val length = sampleSize(frame)
                 if (length <= 0 || length > size-cursor) return null
                 val end = cursor+length
-                for (isFiller in filler) {
+                for (cell in filler.indices) {
                     if (end-cursor < prefix+2L) return null
                     read(scratch,cursor.toInt(),prefix+2)
                     val nal = unsigned(prefix)
@@ -42,15 +46,20 @@ internal object ClearAtlasFillerAccounting {
                     // HEVC forbidden_zero_bit, nal_unit_type and temporal_id_plus1.
                     val b0 = scratch[prefix].toInt() and 255
                     val b1 = scratch[prefix+1].toInt() and 255
-                    if (b0 and 128 != 0 || (b0 ushr 1 and 63) > 31 || b1 and 7 == 0) return null
+                    val type = b0 ushr 1 and 63
+                    val temporalIdPlusOne = b1 and 7
+                    if (b0 and 128 != 0 || type > 31 || temporalIdPlusOne == 0) return null
                     val bytes = nal+prefix
-                    if (isFiller) duplicate += bytes else useful += bytes
+                    cellBytes[cell] += bytes
+                    nalTypes[type]++
+                    temporalLayers[temporalIdPlusOne - 1]++
+                    if (filler[cell]) duplicate += bytes else useful += bytes
                     cursor += bytes
                 }
                 if (cursor != end) return null
             }
             if (cursor != size.toLong() || useful+duplicate != size-payload) return null
-            return Result(samples,filler.count { it },useful,duplicate,payload)
+            return Result(samples, filler.count { it }, useful, duplicate, payload, cellBytes, nalTypes, temporalLayers)
         } finally { scratch.fill(0) }
     }
 }

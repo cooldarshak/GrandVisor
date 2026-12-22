@@ -128,7 +128,7 @@ internal class F1DashFeedCapture(
         app.grandvisor.PlanRMediaTransport.factory(userAgent,mapOf("ascendontoken" to ascendon,"entitlementtoken" to entitlement))
         )
 
-    private val reader = CmafHttpReader(httpFactory)
+    private val reader = CmafHttpReader(httpFactory, traceArchive = true)
     private val compositionDispatcher: ExecutorCoroutineDispatcher = Executors.newSingleThreadExecutor { task ->
         Thread({
             // Active rolling composition is playback-critical: prefer it over
@@ -611,6 +611,9 @@ internal class F1DashFeedCapture(
                     if(it.expires>android.os.SystemClock.elapsedRealtime())rememberManifest(feed.manifestUrl,it)
                 }
             }else null
+        }
+        HevcArchiveTrace.emit("DASH_MANIFEST") {
+            "feed=${feed.label.hashCode()} cached=${cached != null} ${HevcArchiveTrace.dash(manifest)}"
         }
         if (manifest.getPeriodCount() == 0) {
             throw PermanentCaptureException("${feed.label}: F1 DASH manifest contains no Period")

@@ -182,7 +182,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         }
         return stored
     }
-    private val reader = CmafHttpReader(factory)
+    private val reader = CmafHttpReader(factory, traceArchive = true)
     private val metadataSchedulerShadow=if(ArchiveSchedulerShadow.enabled)ArchiveMetadataSchedulerShadow() else null
     private inline fun <T> observeMetadataRead(kind:Int,key:Any,scope:Any?,cap:Int,read:()->T):T {
         val shadow=metadataSchedulerShadow
@@ -1916,6 +1916,7 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         android.util.Log.i("GrandVisorPlaybackOffer", "${feed.label}: actualManifest=HLS acquisition=NATIVE_HLS_CMAF")
         return when (playlist) {
             is HlsMultivariantPlaylist -> {
+                HevcArchiveTrace.emit("HLS_MASTER") { "feed=${feed.label.hashCode()} ${HevcArchiveTrace.master(playlist)}" }
                 val playable = playlist.variants.filter { it.format.roleFlags and C.ROLE_FLAG_TRICK_PLAY == 0 }
                 val videoCodecs = playable.mapNotNull { variant ->
                     val format = variant.format
@@ -2015,6 +2016,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             }
         }
         if (!emit) return
+        HevcArchiveTrace.emit("HLS_MEDIA") {
+            "feed=${offer.feed.label.hashCode()} ${HevcArchiveTrace.media(playlist, offer.format)}"
+        }
         // Sample both the beginning and end of finite media; rolling windows
         // are observed at their current edge. Never copy playlist bodies or URIs.
         // Scan the entire ordinary replay playlist when bounded. Larger
@@ -2103,6 +2107,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val bytes=reused?:requireNotNull(response).bytes
         try {
             val report = CmafBoxInspector.inspect(bytes)
+            HevcArchiveTrace.emit("HLS_INIT") {
+                "feed=${offer.feed.label.hashCode()} readId=${response?.diagnosticReadId} " +
+                    "cached=${hit != null} bytes=${bytes.size} ${HevcArchiveTrace.initialization(report)}"
+            }
             if (report.errors.isNotEmpty() || !report.initializationSegmentPresent) throw PermanentCaptureException("${offer.feed.label}: invalid HLS CMAF initialization")
             hit?.confirmValidated(metadataScope())
             if (hit != null) actionTrace?.switchTiming?.metadataHit(A4SwitchTiming.Role.INIT)

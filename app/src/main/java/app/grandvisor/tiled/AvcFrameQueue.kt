@@ -125,9 +125,10 @@ internal class AvcFrameQueue(private val budget: Long,
      * whose proved intervals can also serve the following window. */
     fun registerPhases(plan: List<PhaseRow>, maxUniqueBytes: Long,
                        available: List<AvcPhasedRows.Picture> = emptyList(),
-                       throughUs: Long = Long.MAX_VALUE) {
+                       throughUs: Long = Long.MAX_VALUE,
+                       releasePresented: (() -> Boolean)? = null) {
         check(phasePlan || rows.isEmpty() && last == -1L)
-        require(plan.size in 1..100 && maxUniqueBytes in 1..budget &&
+        require(plan.size in 1..AvcPhasedRows.MAX_ROWS && maxUniqueBytes in 1..budget &&
             throughUs > phaseThroughUs && (!phasePlan || plan.first().programmeUs == phaseThroughUs))
         val cameras = plan.first().shown.map { it.camera }
         require(cameras.size in 2..MAX_AVC_FEEDS && cameras.distinct().size == cameras.size)
@@ -158,18 +159,25 @@ internal class AvcFrameQueue(private val budget: Long,
         for ((stamp, endUs) in intervals) {
             if (endUs > throughUs) borrow(stamp, endUs)
         }
-        val expired = phaseLeases.entries.filter {
+        fun expiredLeases() = phaseLeases.entries.filter {
             it.value.uses == 0 && it.value.endUs <= throughUs && it.key !in addedUses
         }
-        val committedBytes = phaseReserved - expired.sumOf { frameBytes(it.key).toLong() } +
-            newLeases.keys.sumOf { frameBytes(it).toLong() }
-        require(committedBytes in 1..budget)
+        val additionalBytes = newLeases.keys.sumOf { frameBytes(it).toLong() }
+        require(additionalBytes <= budget)
+        var expired = expiredLeases()
+        fun committedBytes() = phaseReserved - expired.sumOf { frameBytes(it.key).toLong() } + additionalBytes
+        while (committedBytes() > budget) {
+            // A queued row can still pin pictures from the outgoing window.
+            // Returning it must precede both new input and any reuse of its storage.
+            require(releasePresented?.invoke() == true) { "AVC phase exceeds the admitted picture budget" }
+            expired = expiredLeases()
+        }
+        phaseReserved = committedBytes()
         for ((stamp, lease) in expired) {
             phaseLeases.remove(stamp)
             lease.frame?.let(::returnFrame)
         }
         phaseLeases.putAll(newLeases)
-        phaseReserved = committedBytes
         for ((stamp, uses) in addedUses) phaseLeases.getValue(stamp).uses += uses
         for ((time, stamps) in plan) rows[time] = Row(stamps)
         last = previousTime

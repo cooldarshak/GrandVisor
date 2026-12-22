@@ -158,6 +158,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
     }
 
     private class StalePreflight : IllegalStateException()
+    private class FrameStall(val programmeMs: Long, val pictureUs: Long) : IllegalStateException()
 
     private data class ReservedSlot(val priorId: Int?, val limit: AvcRenditions.Size)
     private data class ProgrammeDrop(val before: List<Int>, val after: List<Int>)
@@ -521,6 +522,11 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     report("DECLINED", "NO_MAP")
                 } catch (failure: AvcTransportInput.Unsupported) {
                     report("DECLINED", "MPEG_TS_${failure.proof.name}")
+                } catch (failure: FrameStall) {
+                    if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                        "AVC_FRAME_STALL programmeMs=${failure.programmeMs} pictureUs=${failure.pictureUs} " +
+                            "attempt=${System.identityHashCode(token)}")
+                    report("DECLINED", "FRAME_STALL")
                 } catch (e: Exception) {
                     if (DiagnosticLogs.recording) {
                         val site = e.stackTrace.firstOrNull { it.className.startsWith("app.grandvisor.") }
@@ -739,7 +745,12 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     try {
                         while (isActive) {
                             delay(AvcPlaybackAdmission.CLOCK_SAMPLE_MS)
-                            check(current() && clock?.valid != false)
+                            if (!current()) {
+                                report("SUPERSEDED", "PLAYBACK_OWNER_CHANGED")
+                                parent.cancel(CancellationException("AVC playback owner changed"))
+                                return@launch
+                            }
+                            check(clock?.valid != false)
                             cacheMayExpand.set(app.avcArchiveMayExpandCache)
                             if (!player.isPlaying) {
                                 demandClock.set(null)
@@ -759,7 +770,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 if (leased) check(now - baseline < 5000) else baseline = now
                                 continue
                             }
-                            check(time >= 0 && now - time / 1000 <= 250)
+                            if (time < 0 || now - time / 1000 > 250) throw FrameStall(now, time)
                             val requested = app.avcArchiveSelection(requireLayout = false).orEmpty()
                             if (app.avcCodecs.singleRunning() && app.observedActiveVideoDecoders == 1 &&
                                 cameras.all { camera ->

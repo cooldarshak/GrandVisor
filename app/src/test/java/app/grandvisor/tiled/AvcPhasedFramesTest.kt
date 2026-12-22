@@ -1,9 +1,70 @@
 package app.grandvisor.tiled
 
+import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 
 class AvcPhasedFramesTest {
+    @Test(timeout = 5000) fun staggeredRolloverDecodesAheadAndWaitsForBorrowedPicturesWithinBudget() {
+        val rowsPerWindow = 90
+        val rowBytes = 12L
+        val budget = (rowsPerWindow + 1) * rowBytes
+        val firstWindowDecoded = CountDownLatch(1)
+        val waitingForRoom = CountDownLatch(1)
+        val pipe = AvcPresentationPipe<List<AvcFrameQueue.Frame>> { true }
+        var allocations = 0L
+        var nextRow = 0L
+        AvcFrameQueue(budget, allocate = { size ->
+            allocations += size
+            assertTrue(allocations <= budget)
+            ByteBuffer.allocateDirect(size)
+        }).use { queue ->
+            pipe.run({
+                repeat(2) { window ->
+                    val rows = List(rowsPerWindow) { index ->
+                        val time = (window * rowsPerWindow + index) * 20_000L
+                        AvcFrameQueue.PhaseRow(time, List(2) { lane ->
+                            AvcSequenceDecoder.Output(time, lane, 2, 2)
+                        })
+                    }
+                    val pictures = rows.flatMap { row ->
+                        row.shown.map { AvcPhasedRows.Picture(it, row.programmeUs + 20_000L, 0) }
+                    }
+                    queue.registerPhases(rows, rowsPerWindow * rowBytes, pictures,
+                        rows.last().programmeUs + 20_000L) {
+                        waitingForRoom.countDown()
+                        pipe.reclaimOne(queue::recycle)
+                    }
+                    for (row in rows) {
+                        row.shown.forEach { stamp ->
+                            queue.receive(stamp) { it.put(0, (stamp.raceUs / 20_000L).toByte()) }
+                        }
+                        queue.drain(pipe::running, transfer = true) { _, frames -> pipe.submit(frames) }
+                        pipe.reclaim(AvcPhasedRows.MAX_ROWS, { false }, queue::recycle)
+                    }
+                    if (window == 0) firstWindowDecoded.countDown()
+                }
+                pipe.reclaim(1, { false }, queue::recycle)
+                assertTrue(queue.empty)
+                assertFalse(queue.needsSpace(budget))
+            }) { frames ->
+                if (nextRow == 0L) {
+                    // Hold the audio clock at the first visible row until the
+                    // producer reaches the successor. A two-row cap stalls here.
+                    assertTrue(firstWindowDecoded.await(2, TimeUnit.SECONDS))
+                    assertTrue(waitingForRoom.await(2, TimeUnit.SECONDS))
+                }
+                assertEquals(listOf(0, 1), frames.map { it.stamp.camera })
+                assertTrue(frames.all { it.stamp.raceUs == nextRow * 20_000L &&
+                    it.i420.get(0) == nextRow.toByte() })
+                nextRow++
+            }
+        }
+        assertEquals(2L * rowsPerWindow, nextRow)
+    }
+
     @Test fun retainedPictureCanServeNextProgrammeWindowWithoutDecodingAgain() {
         val first = AvcSequenceDecoder.Output(20_000, 1, 2, 2)
         val second = first.copy(raceUs = 40_000)

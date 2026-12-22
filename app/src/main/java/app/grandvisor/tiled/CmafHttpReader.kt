@@ -6,7 +6,9 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 
 /** Bounded authorised reads only. Does not request keys or interpret licence endpoints. */
-internal class CmafHttpReader(private val factory: DataSource.Factory) {
+internal class CmafHttpReader(private val factory: DataSource.Factory, private val traceArchive: Boolean) {
+    constructor(factory: DataSource.Factory) : this(factory, traceArchive = false)
+
     fun prioritizeProgramme() {
         when (factory) {
             is app.grandvisor.MediaOriginRecovery.Factory -> factory.prioritizeProgramme()
@@ -34,7 +36,8 @@ internal class CmafHttpReader(private val factory: DataSource.Factory) {
                    // Separate local window for already inspected, unencrypted
                    // end-listed source samples. Never used for a playlist,
                    // authorization, init data, HTTP freshness or picker offer.
-                   val clearMediaUntilMs: Long = 0L) {
+                   val clearMediaUntilMs: Long = 0L,
+                   val diagnosticReadId: Long? = null) {
         internal fun closeCharge() { charge?.close() }
         internal fun transferCharge(owner: Any): Boolean {
             charge ?: return false
@@ -77,11 +80,27 @@ internal class CmafHttpReader(private val factory: DataSource.Factory) {
             "CMAF byte range is invalid or exceeds its capture limit"
         }
         require(limit > 0) { "CMAF capture budget must be positive" }
+        val traceEpoch = if (traceArchive) HevcArchiveTrace.captureEpoch() else null
+        val traceId = traceEpoch?.let { HevcArchiveTrace.nextId() }
+        val startNs = if (traceId != null) System.nanoTime() else 0L
+        var openedNs = 0L
+        var firstBodyNs = 0L
+        var copiedBytes = 0L
+        var transferredBytes = 0L
+        var declaredBytes = -1L
+        var exactUri: Boolean? = null
+        var traceHeaders = ""
+        var traceFreshness: ArchiveResponseFreshness.Outcome? = null
         val planRTrial=app.grandvisor.PlanRProduction.current
         if(validateClearFraming&&!speculative&&planRTrial!=null && !trackClearMemory)
             PlanRRangeReader.tryRead(factory,spec,limit,cacheMetadata,planRTrial)?.let{
                 try{progressive?.decline()}catch(failure:Throwable){
                     it.bytes.fill(0);it.closeCharge();throw failure
+                }
+                HevcArchiveTrace.emit("READ_RANGE_AGGREGATE", traceEpoch) {
+                    "id=$traceId position=${spec.position} requestedBytes=$length bytes=${it.bytes.size} " +
+                        "copies=${it.coalescedCopyBytes} totalUs=${(System.nanoTime() - startNs) / 1000} " +
+                        "freshness=${it.metadataFreshness}"
                 }
                 return it
             }
@@ -155,6 +174,10 @@ internal class CmafHttpReader(private val factory: DataSource.Factory) {
             }
             fun observe(buffer:ByteArray,offset:Int,count:Int){
                 switchRead?.received(count)
+                if (traceId != null) {
+                    if (firstBodyNs == 0L) firstBodyNs = System.nanoTime()
+                    transferredBytes += count.toLong()
+                }
                 try{framing?.accept(buffer,offset,count)}
                 catch(error:IllegalArgumentException){throw PermanentCaptureException("Invalid clear CMAF framing")}
             }
@@ -164,6 +187,11 @@ internal class CmafHttpReader(private val factory: DataSource.Factory) {
             }
             val requestStart = if (cacheMetadata) android.os.SystemClock.elapsedRealtime() else 0L
             val size = source.open(spec)
+            if (traceId != null) {
+                openedNs = System.nanoTime()
+                declaredBytes = size
+                runCatching { traceHeaders = HevcArchiveTrace.headers(source.responseHeaders) }
+            }
             val freshnessStart = if (cacheMetadata) android.os.SystemClock.elapsedRealtime() else 0L
             val freshness = if (cacheMetadata) ArchiveResponseFreshness.evaluate(source.responseHeaders,
                 responseDelayMs = freshnessStart - requestStart) else null
@@ -186,8 +214,14 @@ internal class CmafHttpReader(private val factory: DataSource.Factory) {
                 // Keep media and explicit HTTP lifetimes on their own limits.
                 val snapshot = if (outcome == ArchiveResponseFreshness.Outcome.MISSING_LIFETIME)
                     freshnessStart + (if (validateClearFraming) 20_000L else FiniteArchiveMetadataReuse.REPLAY_METADATA_MS) else 0L
+                if (traceId != null) {
+                    copiedBytes = copied
+                    exactUri = exact
+                    traceFreshness = outcome
+                }
                 return Response(finalUri ?: uri, bytes, copied, remaining, charge, expiry, outcome, snapshot,
-                    if (snapshot > 0L) freshnessStart + FiniteArchiveMetadataReuse.PLAYBACK_WINDOW_MS else 0L)
+                    if (snapshot > 0L) freshnessStart + FiniteArchiveMetadataReuse.PLAYBACK_WINDOW_MS else 0L,
+                    traceId)
                     .also { returned = bytes }
             }
             if (size > limit) throw PermanentCaptureException("CMAF response exceeds its capture limit")
@@ -395,6 +429,17 @@ internal class CmafHttpReader(private val factory: DataSource.Factory) {
             // The original DataSource close policy is best effort and must
             // never prevent any media owner from being retired.
             runCatching { source.close() }
+            HevcArchiveTrace.emit("READ", traceEpoch) {
+                val failure = primary ?: cleanupFailure
+                val openUs = if (openedNs != 0L) (openedNs - startNs) / 1000 else -1
+                val bodyUs = if (firstBodyNs != 0L) (firstBodyNs - startNs) / 1000 else -1
+                "id=$traceId result=${failure?.javaClass?.simpleName ?: "OK"} position=${spec.position} " +
+                    "requestedBytes=$length limit=$limit declaredBytes=$declaredBytes bytes=$transferredBytes " +
+                    "copiedBytes=$copiedBytes openUs=$openUs firstBodyUs=$bodyUs totalUs=${(System.nanoTime() - startNs) / 1000} " +
+                    "speculative=$speculative priority=$recoveryPriority programme=$programmeSegmentGroup " +
+                    "progressive=${progressive != null} exactUri=$exactUri freshness=$traceFreshness " +
+                    "request{${HevcArchiveTrace.headers(spec.httpRequestHeaders.mapValues { listOf(it.value) })}} response{$traceHeaders}"
+            }
             if (switchRead != null) {
                 val bytes = result?.size?.takeIf { cleanupFailure == null }
                 if (source is app.grandvisor.OriginRecoveryDataSource) source.finishSelectionRead(switchRead,bytes)
