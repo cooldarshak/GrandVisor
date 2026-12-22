@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -111,6 +112,14 @@ private fun describe(channel: Channel): Pair<String, String?> = when (channel.ti
     else -> channel.title.lowercase().replaceFirstChar { it.uppercase() } to null
 }
 
+// These are event targets, not observable UI state. A recycled lazy row
+// must never leave a shortcut pointing at a detached camera.
+private class PickerFocus {
+    val apply = FocusRequester()
+    var returnTo: FocusRequester? = null
+    var entered = false
+}
+
 /** Broadcast, data and driver feeds in a single D-pad navigable grid. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -119,13 +128,16 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker, inlinePicker: Boolean = f
     PlayerOptionsPanel(app::closePicker, watching = app.tiles.isNotEmpty() && !app.browsing,
         preferredWidth = FeedPickerLayoutPolicy.panelWidthDp(fontScale).dp, inlinePicker = inlinePicker) {
         val firstAction = remember { FocusRequester() }
-        val apply = remember { FocusRequester() }
+        val focus = remember(picker) { PickerFocus() }
         val tv = app.isTv && !inlinePicker
-        val initialPick = remember(picker) { java.util.concurrent.atomic.AtomicBoolean(tv) }
         if (!inlinePicker && (app.isTv ||
                 androidx.compose.ui.platform.LocalInputModeManager.current.inputMode == androidx.compose.ui.input.InputMode.Keyboard)) {
-            LaunchedEffect(picker) {
-                if (!tv || picker.channels.isNullOrEmpty()) firstAction.requestFocus()
+            val unavailable = picker.channels.isNullOrEmpty() || picker.error != null
+            LaunchedEffect(picker, unavailable) {
+                if (!tv || unavailable) {
+                    focus.entered = false
+                    firstAction.requestFocus()
+                }
             }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
@@ -183,16 +195,22 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker, inlinePicker: Boolean = f
                                         val entry = remember { FocusRequester() }
                                         cell = cell.focusRequester(entry)
                                         LaunchedEffect(picker) {
-                                            if (initialPick.compareAndSet(true, false)) entry.requestFocus()
+                                            if (!focus.entered) focus.entered = entry.requestFocus()
                                         }
                                     }
                                     if (tv && column == row.lastIndex) {
-                                        cell = cell.onPreviewKeyEvent { event ->
+                                        val edge = remember(channel) { FocusRequester() }
+                                        DisposableEffect(edge, focus) {
+                                            onDispose { if (focus.returnTo === edge) focus.returnTo = null }
+                                        }
+                                        cell = cell.focusRequester(edge).onPreviewKeyEvent { event ->
                                             if (event.type != KeyEventType.KeyDown || event.key != Key.DirectionRight ||
                                                 picker.live && app.tiles.isEmpty()) false
                                             else if (app.layoutMode == LayoutMode.TILE_TEST && app.pickedCount(picker) != 2) false
                                             else if (picker.selected.isEmpty() && picker.removing.isEmpty()) false
-                                            else apply.requestFocus()
+                                            else focus.apply.requestFocus().also { moved ->
+                                                if (moved) focus.returnTo = edge
+                                            }
                                         }
                                     }
                                     PickCard(app, picker, channel, cell)
@@ -204,7 +222,7 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker, inlinePicker: Boolean = f
             }
         }
 
-        PickerActions(app, picker, apply)
+        PickerActions(app, picker, focus)
     }
 }
 
@@ -217,7 +235,7 @@ private fun PickerSelectionCount(app: AppState, picker: FeedPicker) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PickerActions(app: AppState, picker: FeedPicker, apply: FocusRequester) {
+private fun PickerActions(app: AppState, picker: FeedPicker, focus: PickerFocus) {
     val adds = picker.selected.size
     val drops = picker.removing.size
     val context = LocalContext.current
@@ -255,7 +273,12 @@ private fun PickerActions(app: AppState, picker: FeedPicker, apply: FocusRequest
         val tileTest = app.layoutMode == LayoutMode.TILE_TEST
         val picked = app.pickedCount(picker)
         val input = remember(picker, unaccepted) { PlanA31PickerInput(unaccepted) }
-        val applyModifier = Modifier.focusRequester(apply).fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
+        val shortcut = if (!app.isTv) Modifier else Modifier.onPreviewKeyEvent { event ->
+            event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft &&
+                focus.returnTo?.requestFocus() == true
+        }
+        val applyModifier = shortcut.focusRequester(focus.apply).fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 8.dp)
         PrimaryButton(
             when {
                 tileTest && picked == 2 -> "Test these 2 feeds"

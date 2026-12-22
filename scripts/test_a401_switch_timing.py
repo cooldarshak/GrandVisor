@@ -1292,6 +1292,41 @@ class A401SwitchTimingTest(unittest.TestCase):
 
 
 class PairedPickerLatencyTest(unittest.TestCase):
+    def test_stopped_and_failed_edits_cannot_supply_moving_latency(self):
+        manual = dict(input=dict(source="ANDROID_POINTER_DISPATCH", handlerNs=1000),
+                      hasMovingRequestedEglEdge=True, firstMovingRequestedAtlasEglMs=100)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"report.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("one.log.txt", "\n".join("SELECTION_RESULT "+json.dumps(
+                    dict(manual, tapMonotonicNs=2000+i, outcome=outcome))
+                    for i, outcome in enumerate(("PLAYBACK_STOPPED", "ARCHIVE_FAILED_SETUP"))))
+            counts, times = runtime_evidence(path)
+        self.assertEqual(1, counts["manual_ANDROID_POINTER_DISPATCH_PLAYBACK_STOPPED"])
+        self.assertEqual(1, counts["manual_ANDROID_POINTER_DISPATCH_ARCHIVE_FAILED"])
+        self.assertNotIn("manual_ANDROID_POINTER_DISPATCH_handler", times)
+
+    def test_matched_median_excludes_other_inputs_and_handles_single_pass_iterator(self):
+        from scripts.a401_switch_timing import PickerCohort, picker_comparison
+        cohort = PickerCohort(9, 1, 1, 1, "MISSING_INPUTS", ("main","a"), ("a",), ("MASTER",),
+                              (True, False, False), (720, 360), 2_000_000)
+        def timing(n):
+            return dict(handlerToArm=n, armToSubmission=10, handlerToSubmission=n+10)
+        rows = [(cohort, "ANDROID_POINTER_DISPATCH", timing(20)),
+                (cohort, "APP_SCRIPTED_HANDLER", timing(10)),
+                (cohort, "APP_SCRIPTED_HANDLER", timing(12)),
+                (cohort._replace(content=8), "APP_SCRIPTED_HANDLER", timing(100)),
+                (cohort._replace(queued_start_us=4_000_000), "APP_SCRIPTED_HANDLER", timing(110)),
+                (cohort._replace(heights=(1080, 540)), "APP_SCRIPTED_HANDLER", timing(120)),
+                (cohort._replace(heights=()), "APP_SCRIPTED_HANDLER", timing(150)),
+                (cohort._replace(heights=()), "ANDROID_POINTER_DISPATCH", timing(25))]
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            picker_comparison(iter(rows))
+        self.assertEqual(1, output.getvalue().count("Matched scripted edits"))
+        self.assertIn("Matched scripted edits 2", output.getvalue())
+        self.assertIn("manualMinusMedianMs {'handlerToArm': 9.0", output.getvalue())
+
     def test_only_matched_conditions_and_verified_motion_can_be_compared(self):
         from scripts.a401_switch_timing import picker_latency
         row = dict(contentId=9, requestedSources=["main", "a", "b"], addedSources=["a", "b"],

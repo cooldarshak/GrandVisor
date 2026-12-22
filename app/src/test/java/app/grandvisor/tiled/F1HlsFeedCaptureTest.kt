@@ -2440,6 +2440,20 @@ unsupported-video.m3u8
         assertFalse(progress.awaitSelectionChange())
     }
 
+    @Test fun secondChoiceAfterPrimaryCompletionWakesPickerUntilApply() = runBlocking<Unit> {
+        val progress = F1HlsFeedCapture.WarmProgress()
+        progress.published(true)
+        val primary = kotlinx.coroutines.Job().also { it.complete() }
+        progress.awaitMetadata(primary)
+        assertTrue(progress.published)
+        val waiter = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { progress.awaitSelectionChange() }
+        progress.selectionChanged()
+        assertTrue(waiter.await())
+        val after = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { progress.awaitSelectionChange() }
+        progress.promoted()
+        assertFalse(after.await())
+    }
+
     @Test fun sevenSelectedOnboardsUsesOneReceiptAndKeepsEachMediaIdentitySeparate() = runBlocking<Unit> {
         val dir=System.getenv("GRANDVISOR_HEVC_TILE_FIXTURE_DIR")?.let(::File)
         assumeTrue("Tiled VOD fixtures are not configured",dir!=null)

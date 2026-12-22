@@ -752,6 +752,33 @@ class FiniteArchiveMetadataReuseTest{
         assertNull(scope.fragment(later,8,"wifi"))
     }
 
+    @Test fun lookaheadCannotSpendAnInflightCameraReservationButDemandCan() {
+        val scope = FiniteArchiveMetadataReuse(replaySnapshots = true) { 100L }.scope("ua","auth","entitlement")
+        val ticket = scope.fragmentTicket()!!
+        val main = FiniteArchiveMetadataReuse.FragmentKey("main",0,4,"init",0,1000,0)
+        val later = main.copy(uri="later", startUs=4000L)
+        val camera = main.copy(uri="incoming")
+        val bytes = byteArrayOf(1,2,3,4)
+        assertTrue(scope.rememberReplayFragment(main,bytes,1000,8,ticket,"wifi",false,programme=true))
+        // A store alone must never authorize new reads. Only actual demand
+        // supplies the current cache tier.
+        assertNull(scope.reserveEarly(camera,ticket,"wifi",4))
+        assertArrayEquals(bytes,scope.fragment(main,8,"wifi"))
+        assertTrue(scope.canWarmDistant(4))
+        val lease = checkNotNull(scope.reserveEarly(camera,ticket,"wifi",4))
+        assertFalse(scope.canWarmDistant(1))
+        assertFalse(scope.rememberReplayFragment(later,bytes,1000,8,ticket,"wifi",true))
+        lease.close()
+        assertTrue(scope.canWarmDistant(4))
+        val next = checkNotNull(scope.reserveEarly(camera,ticket,"wifi",4))
+        lease.close()
+        assertFalse(scope.canWarmDistant(1))
+        assertTrue(scope.rememberReplayFragment(later,bytes,1000,8,ticket,"wifi",false,programme=true))
+        next.close()
+        assertArrayEquals(bytes,scope.fragment(later,8,"wifi"))
+        assertArrayEquals(bytes,scope.fragment(main,8,"wifi"))
+    }
+
     @Test fun companionMetadataCannotResetARetiredReceipt() {
         val scope = FiniteArchiveMetadataReuse(replaySnapshots = true) { 100L }.scope("ua","auth","entitlement")
         val receipt = scope.withWarmReceipt().second

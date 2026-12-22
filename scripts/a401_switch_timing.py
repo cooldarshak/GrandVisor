@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import statistics
 from collections import Counter
+from typing import NamedTuple
 import re
 import zipfile
 
@@ -302,6 +303,20 @@ def switch_diagnostics(edit):
     return values
 
 
+class PickerCohort(NamedTuple):
+    content: int
+    visible: int
+    installed: int
+    speed: float
+    readiness: str
+    requested: tuple
+    added: tuple
+    supply: tuple
+    flags: tuple
+    heights: tuple
+    queued_start_us: int | None
+
+
 def picker_latency(edit):
     """Decompose measured time. Keep failures and incomplete edges out of matched counts."""
     def valid(n):
@@ -335,10 +350,26 @@ def picker_latency(edit):
         return None
     # Match only within this export. A match still cannot control for network
     # timing, thermal state, or distance to the next safe cut.
-    cohort = (edit.get("contentId"), intent.get("visibleCount"), intent.get("installedCount"),
-              intent.get("playbackSpeed"), proof.get("state"), tuple(requested), tuple(added), tuple(supply))
-    if (not all(valid(v) for v in cohort[:4]) or not isinstance(cohort[4], str)
-            or cohort[4] in ("", "UNVERIFIED") or len(supply) != len(added) or "UNKNOWN" in supply):
+    if (not requested or len(set(requested)) != len(requested) or len(set(added)) != len(added)
+            or not set(added).issubset(requested) or not all(requested)
+            or any(type(n) is not int or n <= 0 for n in (
+                edit.get("contentId"), intent.get("visibleCount"), intent.get("installedCount")))):
+        return None
+    flags = intent.get("advancing"), proof.get("retainedVerified"), proof.get("warmReady")
+    if any(flag is not None and type(flag) is not bool for flag in flags):
+        return None
+    heights = edit.get("observedRenditionHeights")
+    quality = tuple(heights.get(name) for name in requested) if isinstance(heights, dict) else ()
+    if not all(type(h) is int and h > 0 for h in quality):
+        quality = ()
+    queued = intent.get("firstQueuedInternalStartUs")
+    cohort = PickerCohort(edit["contentId"], intent["visibleCount"], intent["installedCount"],
+                          intent.get("playbackSpeed"), proof.get("state"), tuple(requested),
+                          tuple(added), tuple(supply), flags, quality,
+                          queued if type(queued) is int and queued >= 0 else None)
+    if (not valid(cohort.speed) or cohort.speed == 0 or not isinstance(cohort.readiness, str)
+            or cohort.readiness in ("", "UNVERIFIED") or len(supply) != len(added)
+            or any(value in ("", "UNKNOWN", "UNVERIFIED") for value in supply)):
         return None
     dispatch = receipt.get("touchUpDispatchToHandlerMs")
     return cohort, source, {
@@ -350,13 +381,26 @@ def picker_latency(edit):
 
 
 def picker_comparison(rows):
-    scripted = {cohort for cohort, source, _ in rows if source == "APP_SCRIPTED_HANDLER"}
+    scripted, manual = {}, []
     for cohort, source, times in rows:
         if source == "APP_SCRIPTED_HANDLER":
-            continue
-        print("Picker observation", source, "visible", cohort[1], "added", len(cohort[6]),
-              "supply", list(cohort[7]), "matchedScriptedCohort", cohort in scripted,
+            if cohort.heights and None not in cohort.flags and cohort.queued_start_us is not None:
+                scripted.setdefault(cohort, []).append(times)
+        else:
+            manual.append((cohort, source, times))
+    for cohort, source, times in manual:
+        comparison = scripted.get(cohort, [])
+        print("Picker observation", source, "visible", cohort.visible, "added", len(cohort.added),
+              "supply", list(cohort.supply), "heights", list(cohort.heights) or "UNVERIFIED",
+              "queuedStartUs", cohort.queued_start_us,
+              "matchedScriptedCohort", bool(comparison),
               "ms", {key: round(n, 2) if n is not None else None for key, n in times.items()})
+        if comparison:
+            stages = ("handlerToArm", "armToSubmission", "handlerToSubmission")
+            baseline = {key: statistics.median(row[key] for row in comparison) for key in stages}
+            print("Matched scripted edits", len(comparison),
+                  "medianMs", {key: round(n, 2) for key, n in baseline.items()},
+                  "manualMinusMedianMs", {key: round(times[key] - baseline[key], 2) for key in stages})
 
 
 def runtime_evidence(path, picker_rows=None):
@@ -395,7 +439,8 @@ def runtime_evidence(path, picker_rows=None):
                                       "TILE_HANDLER","TILE_MENU","MAP_ADD","MAP_REPLACE","MAP_REMOVE"):
                             ms=edit.get("firstMovingRequestedAtlasEglMs")
                             measured=(type(ms) in (float,int) and math.isfinite(ms) and ms>=0 and
-                                      edit.get("hasMovingRequestedEglEdge") is True)
+                                      edit.get("hasMovingRequestedEglEdge") is True and
+                                      edit.get("outcome") in (None, "MOVING_REQUESTED_ATLAS"))
                             proof = edit.get("avcMotion")
                             if proof is not None:
                                 source = "AVC_" + source
@@ -422,8 +467,11 @@ def runtime_evidence(path, picker_rows=None):
                                         if isinstance(duration, int) and duration >= 0:
                                             details += f" {field}={duration}"
                                 outcome = edit.get("outcome")
-                                if outcome in ("SUPERSEDED","OUTPUT_CHANGED","LOGGING_STOPPED","TIMEOUT"):
+                                if outcome in ("SUPERSEDED", "OUTPUT_CHANGED", "LOGGING_STOPPED", "TIMEOUT",
+                                               "PLAYBACK_STOPPED", "PLAY_OFFER_UNAVAILABLE"):
                                     details += f" outcome={outcome}"
+                                elif isinstance(outcome, str) and outcome.startswith("ARCHIVE_FAILED_"):
+                                    details += " outcome=ARCHIVE_FAILED"
                                 candidate = avc_picker_candidate(edit)
                                 if candidate:
                                     details += " avcPicker=" + candidate["status"]
@@ -2179,11 +2227,14 @@ def analyze_exports(paths, cadence_ms=None, lead_ms=350):
 
     probes = [d for d in reports if d.get("kind") == "A4_01_PAIRED_PICKS"]
     for probe in probes:
-        print("Paired picks only, excluded from qualification", probe.get("run"), probe.get("result"))
+        print("Paired picks only, excluded from qualification", probe.get("run"), probe.get("result"),
+              "capturedChannelOrder", probe.get("capturedChannelOrder"))
         for row in probe.get("switches", []):
             print("Paired edit", row.get("traceId"), row.get("operation"), row.get("targetFeeds"),
                   "submissionMs", row.get("handlerToMovingLayoutSubmissionMs"),
-                  "feedbackMs", row.get("handlerToFeedbackSubmissionMs"), row.get("releaseTiming"))
+                  "feedbackMs", row.get("handlerToFeedbackSubmissionMs"),
+                  "positionDeltaMs", row.get("recordedPositionDeltaMs"),
+                  "qualityMatched", row.get("recordedQualityMatched"), row.get("releaseTiming"))
     manual = False
     for path in paths:
         if path.suffix.lower() == ".zip":

@@ -28,6 +28,30 @@ to input. Check the next safe cut, network, quality and starting heat separately
 | A4-07 | A mixed run cannot establish steady CPU, heap retention or heat. | Bound the concurrent picker work by playback reserve, memory admission, network, session and the existing deadline. Measure CPU, memory and battery for one, four and eight feeds, 100 edit cycles, 30-minute phone and TV runs and race-length playback. |
 | A4-08 | Full switch audit missed feedback and picker gates. All 128 physical inventory cases were unknown. | Use the quick paired check for the two-camera regression. Retain the full campaign and separate hardware qualification. No automatic upgrade of evidence. |
 
+### Decisions for the next A4 verification
+
+**The 40.5 ms result was a reveal.** The decoder already had that feed in the
+running picture. The cached single addition took 1,911 ms and a cached replacement
+took 1,853 ms. Cached input still has to be brought into the playing picture at a
+synchronized boundary. These are individual observations. Use the installed path
+when the current scene, authorization, clock and quality allow it. Keeping every
+driver running just in case would charge ongoing bandwidth, decoder time and memory.
+
+| Check | Action and evidence still needed |
+|---|---|
+| 1. Legacy transport | Check segment 216 on channels 1025 and 1015, and segment 221 on 1025 and 1016. All four failed before decoder admission. Confirm the packet header evidence and one active AVC decoder with moving output. Never count fallback as success. |
+| 2. Repeated reads | Compare media identity, generation, receipt and transfer owner for both group 313 requests. Confirm exact matches join and changed requests stay isolated. |
+| 3. Capacity | Exercise a pending camera while a distant transfer finishes. Require storage refusal for the optional copy and continued foreground demand. Retain the 64 MiB ceiling. |
+| 4. Picker reuse | Cover second taps during and after the first read. Verify actual fragment consumption after Apply, including a changed cut and an expired offer. |
+| 5. Transition time | Compare the same cameras and timeline boundary. Report activation, preparation and submission separately. Reject lost motion or interrupted audio even on fast edits. |
+| 6. Feedback | Check accepted and refused actions independently at 100 ms. Keep application frame submission and visible feedback separate. |
+| 7. Decoder lifetime | Inspect late events against generation and surface lifetimes including teardown, rotation and seeks. Unattributed warnings remain unresolved. |
+| 8. UI and TV | Exercise focus entry, shortcut, return, dynamic list removal and re-entry. Profile startup and interaction with map and tower separately and together. |
+| 9. Memory | Check listener cancellation on Apply, pressure and exit. Compare retained bytes after repeated edits, including low-RAM TV and trim notifications. |
+| 10. Rust ownership | The unobserved operations were archive.avc.phase_rows, archive.avc.planes, archive.avc.stitch, archive.avc.timing, origin.admit, selection.cancel, selection.restore, session.claim and session.reserve. Require actual eligible consumption, or record ineligibility by route. |
+| 11. Focused comparison | Match manual use before running a full campaign. Keep failed, stopped, unmatched and superseded edits visible. Do not promote a short probe to a release verdict. |
+| 12. Endurance | Keep real phone and TV power, heat, memory, continuity and presentation outstanding until measured. Holding the Rust NDK player does not block Media3 tests. |
+
 **Focused verification.** Start with F1 Live alone on an eligible replay. In Layout diagnostics, open **A4 resource tests** and
 choose **Quick check · add two onboards at a time**. The test uses real picker toggles for
 two onboards, repeats when four onboards are available and returns to one. Only the test
@@ -37,8 +61,37 @@ use `A4_01_PAIRED_PICKS` and `FOCUSED_ONLY`. Run
 release ladder and print the measured manual phases. Imola has a different entry route
 and cannot be qualified by an F1 Live ladder.
 
+**Manual switching follow-up.** In this capture the two successful presses lasted
+67 and 75 ms. One other manual trace ended with PLAYBACK_STOPPED. It has no verified
+moving result. The audit records stopped, unavailable and failed attempts separately.
+When the export supplies a matching scripted group, compare each manual stage to
+its scripted median. Match the next queued media boundary, observed source heights,
+advancing, retained and warm readiness flags. The next queued boundary is a comparison
+key, not proof of the actual cut. Network conditions and the time left to reach a cut
+can still differ. Missing heights in earlier exports leave comparisons unverified.
+
+With diagnostics active at 1×, a completed manual 1 → 3 or 1 → 3 → 5 edit supplies
+camera IDs and target positions to the quick check within the same session. Start the
+check from F1 Live alone. The check resolves the IDs against the current replay, skips
+unavailable sequences and uses the catalogue for any unmatched step. It reports
+position error and observed height matches, leaving unmeasured quality unknown.
+Only the diagnostic script seeks to reproduce the manual position.
+
+For a direct replay, the first camera can finish before the user chooses a second.
+Keep the listener active within the original 2.5 s budget, leaving at least 500 ms
+for another read. Apply closes the listener immediately. Release the primary memory
+reservation before waiting and recheck headroom and the programme window on wake.
+A low-RAM device can fetch metadata after an explicit choice when memory allows.
+It skips focus-only preparation and speculative video on this path. Cache admission
+counts pending camera bytes and slots before opening distant work and again before
+storing optional copies. Programme demand keeps priority. Use the byte range or
+bitrate estimate when available, otherwise reserve the bounded read limit.
+No post-change device times are available yet.
+
 **TV and startup checks.** The picker focus test opens the actual two-column dialog,
-sends Right twice, checks focus on Apply and confirms no implicit selection change.
+checks Close during loading, sends Right twice, then uses Left from Apply to return
+to the camera. It also removes that camera and reloads the grid to check focus recovery
+without an implicit selection change.
 The diagnostics controls test opens and closes the resource section at 800 × 600 dp.
 A system that rejects thermal listener registration now samples the available thermal
 service on a worker while tiles are active. Stop the fallback job during teardown.

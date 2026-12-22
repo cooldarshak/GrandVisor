@@ -4,6 +4,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PickerWarmSelectionPolicyTest {
+    @Test fun pendingBytesUseExactRangeOrBoundedBitrateAndFailSafeOnUnknownLengths() {
+        val policy = PickerWarmSelectionPolicy
+        val limit = policy.videoLimit(720)
+        assertEquals(86L, policy.earlyBytes(86L, -1, -1L, limit))
+        assertEquals(1_000_001L, policy.earlyBytes(-1, 2_000_000, 4_000_001L, limit))
+        assertEquals(limit.toLong(), policy.earlyBytes(-1, -1, 4_000_000, limit))
+        assertEquals(limit.toLong(), policy.earlyBytes(-1, Int.MAX_VALUE, Long.MAX_VALUE, limit))
+    }
+
+    @Test fun fastDirectWarmupLeavesTimeForTheSecondTapWithoutExtendingTheDeadline() {
+        val policy = PickerWarmSelectionPolicy
+        assertEquals(1_850L, policy.companionWaitMs(150L))
+        assertEquals(1L, policy.companionWaitMs(1_999L))
+        for (elapsed in listOf(-1L, 2_000L, 2_500L, Long.MAX_VALUE))
+            assertEquals(0L, policy.companionWaitMs(elapsed))
+    }
+
+    @Test fun lowRamAndBufferPressureKeepVideoOutOfThePicker() {
+        val policy = PickerWarmSelectionPolicy
+        assertTrue(policy.metadataOnly(30_000L, 0, true))
+        assertTrue(policy.metadataOnly(5_999L, 0, false))
+        assertTrue(policy.metadataOnly(11_999L, 2, false))
+        assertFalse(policy.metadataOnly(12_000L, 2, false))
+        assertTrue(policy.metadataOnly(12_000L, 3, false))
+    }
+
     @Test fun preparedBodyRemainsEligibleForALaterCutInTheSameParent() {
         val window = app.grandvisor.tiled.F1HlsFeedCapture.PickerMediaWindow(240, 12_000_000, 5_760_000, 2_160)
         assertTrue(PickerWarmSelectionPolicy.sameParent(window, window.copy(queueBoundaryMs = 4_080)))

@@ -840,9 +840,8 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             app.grandvisor.MediaOriginRecovery.programmeReads.get() != 0) return
         val publisher = flights.publish(ArchiveFragmentFlights.Key(key, network, lane.offer.feed.label,
             target.programmeStartUs)) ?: return
-        val estimate = segment.byteRangeLength.takeIf { it > 0 } ?:
-            (lane.offer.format.bitrate.coerceAtLeast(1).toLong() * (segment.durationUs / 1000L) / 8000L)
-                .coerceIn(1L, limit.toLong())
+        val estimate = app.grandvisor.PickerWarmSelectionPolicy.earlyBytes(
+            segment.byteRangeLength, lane.offer.format.bitrate, segment.durationUs, limit)
         val reservation = reuse.reserveEarly(key, ticket, network, estimate)
         try {
             if (reservation == null || !current()) return

@@ -3076,8 +3076,9 @@ internal object PlanRProductionBenchmark {
                 .put("selectionLimit",app.feedSelectionLimit)
                 .put("skippedFeedCounts",JSONArray(listOf(2,3,4,5,8).filter { it>capacity }))
             if (capacity<2) throw Stopped("F1 Live and at least one driver onboard are required")
-            val capture=if (pairedPicks) null else app.manualCameraOrder.capturedOrder(contentId,catalog)?.takeIf {
-                capacity>=5 && app.durationMs-it.positions.last()>120_000
+            val capture = (if (pairedPicks) app.manualCameraOrder.pairedOrder(contentId, catalog, capacity)
+                else app.manualCameraOrder.capturedOrder(contentId, catalog))?.takeIf {
+                it.channels.size <= capacity && app.durationMs - it.positions.last() > 120_000
             }
             val channels=if(capture==null) catalog else capture.channels+catalog.filterNot { it in capture.channels }
             val capturedStart=capture?.positions?.first()?.minus(2_000L)?.coerceAtLeast(0L)
@@ -3304,9 +3305,7 @@ internal object PlanRProductionBenchmark {
                         val actual=row.optLong("selectionPositionMs",-1)
                         if(actual>=0)row.put("recordedPositionDeltaMs",actual-target)
                         val heights=row.getJSONObject("renditionHeights")
-                        row.put("recordedQualityMatched",chosen.all { channel ->
-                            heights.optInt("channel-${channel.channelId}",-1)==if(channel.racingNumber==null)1080 else 540
-                        })
+                        row.put("recordedQualityMatched", capture?.qualityMatch(index, heights) ?: JSONObject.NULL)
                     }
                     switches.put(row)
                 }

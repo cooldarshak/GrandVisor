@@ -140,7 +140,18 @@ internal object PlanA401 {
     /** Main-thread, session-local manual observations. Never persist stream
      * addresses or borrow channel IDs from a different replay. */
     class ManualOrder {
-        data class Capture(val channels: List<Channel>, val positions: List<Long>)
+        data class Capture(val channels: List<Channel>, val positions: List<Long>,
+                           val heights: List<Map<String, Int>> = emptyList()) {
+            fun qualityMatch(index: Int, actual: JSONObject): Boolean? {
+                val expected = heights.getOrNull(index)?.takeIf { it.isNotEmpty() } ?: return null
+                if (actual.length() != expected.size || expected.keys.any { actual.optInt(it, 0) <= 0 }) return null
+                return expected.all { (name, size) -> actual.optInt(name) == size }
+            }
+        }
+        private data class Pick(val ids: List<Int>, val position: Long, val heights: Map<String, Int>)
+        private var firstPair: Pick? = null
+        private var pendingPredecessor: Pick? = null
+        private var paired = emptyList<Pick>()
         private var replay: Long? = null
         private val sequence = mutableListOf<Pair<List<Int>, Long>>()
         private var completed: List<Pair<List<Int>, Long>>? = null
@@ -151,6 +162,9 @@ internal object PlanA401 {
             sequence.clear()
             completed = null
             burst = null
+            firstPair = null
+            pendingPredecessor = null
+            paired = emptyList()
         }
 
         fun record(content: Long, channels: List<Channel>, atMs: Long) {
@@ -158,6 +172,9 @@ internal object PlanA401 {
                 clear()
                 replay = content
             }
+            // Only an uninterrupted 1→3→5 sequence can supply both targets.
+            pendingPredecessor = firstPair.takeIf { channels.size == 5 }
+            firstPair = null
             if (channels.size !in 2..6 || atMs < 0 || eligible(channels) != channels) {
                 sequence.clear()
                 return
@@ -183,6 +200,41 @@ internal object PlanA401 {
             val sample = completed ?: return null
             val channels = resolve(content, catalog, sample.last().first) ?: return null
             return Capture(channels, sample.map { it.second })
+        }
+
+        // Observe only completed ordinary picker edits. Keep the last good
+        // example through the user's return to F1 Live. No stream URLs or
+        // credentials are needed to resolve the next run's current catalogue.
+        fun observePair(content: Long, prior: List<Channel>, requested: List<Channel>,
+                        atMs: Long, sizes: Map<String, Int>) {
+            if (content != replay) return
+            val previous = pendingPredecessor
+            pendingPredecessor = null
+            if (atMs < 0 || (requested.size != 3 && requested.size != 5) || prior != requested.dropLast(2) ||
+                eligible(requested) != requested) return
+            val ids = requested.map { it.channelId ?: return }
+            val heights = sizes.takeIf { map ->
+                map.size == ids.size && ids.all { (map["channel-$it"] ?: 0) > 0 }
+            }?.toMap().orEmpty()
+            val pick = Pick(ids, atMs, heights)
+            if (ids.size == 3) {
+                firstPair = pick
+                paired = listOf(pick)
+            } else if (previous != null && ids.dropLast(2) == previous.ids &&
+                atMs - previous.position in 1 until MAX_INPUT_GAP_MS) {
+                paired = listOf(previous, pick)
+            }
+        }
+
+        fun pairedOrder(content: Long?, catalog: List<Channel>, capacity: Int): Capture? {
+            for (count in paired.size downTo 1) {
+                val ids = paired[count - 1].ids
+                if (ids.size > capacity) continue
+                val channels = resolve(content, catalog, ids) ?: continue
+                val steps = paired.take(count)
+                return Capture(channels, steps.map { it.position }, steps.map { it.heights })
+            }
+            return null
         }
 
         fun rapidOrder(content: Long?, catalog: List<Channel>): List<Channel>? =

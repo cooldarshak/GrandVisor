@@ -421,6 +421,50 @@ class PlanA401Test {
         assertEquals("UNVERIFIED",PlanA401.measure(remove,6,trace(10.0),setOf("main"),false).getString("verdict"))
     }
 
+    @Test fun pairedProbeUsesTheObservedDriverOrderClockAndActualQualityOnlyForThatReplay() {
+        val channels = listOf(Channel("F1 LIVE", 33)) +
+            (1..4).map { Channel("Driver", it, racingNumber = it) }
+        val catalog = channels.take(1) + channels.drop(1).reversed()
+        val order = PlanA401.ManualOrder()
+        val heights = mapOf("channel-33" to 720, "channel-1" to 360, "channel-2" to 360)
+        val first = channels.take(3)
+        order.record(42, first, 1_000)
+        assertNull(order.pairedOrder(42, catalog, 5))
+        order.observePair(42, channels.take(1), first, 1_000, heights)
+        order.record(42, channels, 9_000)
+        order.observePair(42, first, channels, 9_000, emptyMap())
+        order.record(42, channels.take(1), 15_000)
+        val captured = checkNotNull(order.pairedOrder(42, catalog, 5))
+        assertEquals(channels, captured.channels)
+        assertEquals(listOf(1_000L, 9_000L), captured.positions)
+        assertEquals(true, captured.qualityMatch(0, JSONObject(heights)))
+        assertEquals(false, captured.qualityMatch(0, JSONObject(heights).put("channel-1", 720)))
+        assertNull(captured.qualityMatch(0, JSONObject()))
+        assertNull(captured.qualityMatch(1, JSONObject(heights)))
+        assertEquals(first, order.pairedOrder(42, catalog, 3)?.channels)
+        assertEquals(first, order.pairedOrder(42, channels.take(4), 5)?.channels)
+        assertNull(order.pairedOrder(41, catalog, 5))
+        assertNull(order.pairedOrder(42, catalog.dropLast(1), 5))
+        order.clear()
+        assertNull(order.pairedOrder(42, catalog, 5))
+    }
+
+    @Test fun pairedProbeDoesNotJoinDistantPicksOrReplacements() {
+        val channels = listOf(Channel("F1 LIVE", 33)) +
+            (1..4).map { Channel("Driver", it, racingNumber = it) }
+        val order = PlanA401.ManualOrder()
+        val first = channels.take(3)
+        order.record(42, first, 1_000)
+        order.observePair(42, channels.take(2), first, 1_000, emptyMap())
+        assertNull(order.pairedOrder(42, channels, 5))
+        order.record(42, first, 2_000)
+        order.observePair(42, channels.take(1), first, 2_000, emptyMap())
+        val later = 2_000 + PlanA401.MAX_INPUT_GAP_MS
+        order.record(42, channels, later)
+        order.observePair(42, first, channels, later, emptyMap())
+        assertEquals(first, order.pairedOrder(42, channels, 5)?.channels)
+    }
+
     @Test fun s22OrderAndClosingCadenceAreScopedToTheRightReplay() {
         val ids=listOf(1033,1009,1016,1011,1005)
         val channels=ids.mapIndexed { index,id ->

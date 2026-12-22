@@ -642,6 +642,13 @@ internal class FiniteArchiveMetadataReuse(
     // Only estimates are held here. Foreground reads can always take priority.
     private val pendingCameraBytes = mutableMapOf<FragmentKey, Long>()
 
+    // Caller owns the cache monitor. An optional transfer can finish after
+    // another lane has claimed the last slot. Check both before opening it
+    // and before storing its copy. This never gates a foreground request.
+    private fun roomForLookahead(bytes: Long, cap: Long): Boolean =
+        bytes <= cap - fragmentBytes - pendingCameraBytes.values.sum() &&
+            fragments.size + pendingCameraBytes.size < entryLimit(cap)
+
     private fun clearFragmentsLocked(){
         pendingCameraBytes.clear()
         lastDemandBudget=0L
@@ -1101,7 +1108,7 @@ internal class FiniteArchiveMetadataReuse(
                 // Do not let a stale higher tier immediately authorize another
                 // speculative group. Demand and committed seeks skip this gate.
                 val fits=distantBypassAt?.let { now-it in 0L..2_000L }!=true &&
-                    estimate<=lastDemandBudget-fragmentBytes && fragments.size<entryLimit(lastDemandBudget)
+                    roomForLookahead(estimate, lastDemandBudget)
                 if (!fits) {
                     deferredGroups++
                     fullDeferrals++
@@ -1640,6 +1647,10 @@ internal class FiniteArchiveMetadataReuse(
         if (warmReceipt != null || optional) {
             val prior=fragments[key]
             if(prior!=null && (optional || prior.warmReceipt==null))return reject("DUPLICATE")
+            if (optional && early == null && warmReceipt == null && pendingCameraBytes.isNotEmpty() &&
+                (key in pendingCameraBytes || !roomForLookahead(bytes.size.toLong(), cap))) {
+                return reject("CAMERA_RESERVED")
+            }
             if ((warmReceipt != null || early != null) && (fragmentBytes+bytes.size>cap || fragments.size>=slots)) {
                 val now=nowMs()
                 val at=retentionCursor(now)

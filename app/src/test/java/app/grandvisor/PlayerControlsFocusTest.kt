@@ -57,17 +57,29 @@ class PlayerControlsFocusTest {
         try {
             val first = Channel("Driver A", 1, racingNumber = 1, tla = "AAA")
             val second = Channel("Driver B", 2, racingNumber = 2, tla = "BBB")
-            val picker = FeedPicker(1L, "Replay", false).apply {
-                channels = listOf(first, second)
-                selected.add(first)
-            }
+            val picker = FeedPicker(1L, "Replay", false)
             rule.setContent { AppTheme { FeedPickerSheet(owner, picker) } }
+            rule.onNodeWithContentDescription("Close camera picker").assertIsFocused()
+            rule.runOnIdle {
+                picker.channels = listOf(first, second)
+                picker.selected.add(first)
+            }
             val left = rule.onNodeWithContentDescription("AAA", substring = true)
             left.assertIsDisplayed().assertIsFocused()
             left.performKeyInput { pressKey(Key.DirectionRight) }
             val right = rule.onNodeWithContentDescription("BBB", substring = true)
             right.assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
-            rule.onNodeWithText("Watch 1 feed").assertIsDisplayed().assertIsFocused()
+            val apply = rule.onNodeWithText("Watch 1 feed")
+            apply.assertIsDisplayed().assertIsFocused().performKeyInput { pressKey(Key.DirectionLeft) }
+            right.assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
+            apply.assertIsFocused()
+            rule.runOnIdle { picker.channels = listOf(first) }
+            // The old row-end target has been recycled. Left must not call it.
+            apply.performKeyInput { pressKey(Key.DirectionLeft) }
+            rule.runOnIdle { picker.channels = emptyList() }
+            rule.onNodeWithContentDescription("Close camera picker").assertIsFocused()
+            rule.runOnIdle { picker.channels = listOf(first, second) }
+            left.assertIsFocused()
             assertEquals(listOf(first), picker.selected.toList())
         } finally {
             owner.close()

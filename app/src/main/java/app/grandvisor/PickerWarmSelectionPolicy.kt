@@ -10,6 +10,18 @@ internal object PickerWarmSelectionPolicy {
     // clock from its own finite playlist only prerequisites can be warmed.
     const val PICKER_BUDGET_MS = 2_500L
     private const val PLAYBACK_FLOOR_MS = 6_000L
+    private const val MIN_COMPANION_MS = 500L
+
+    /** Leave time for an actual read. A closed picker always wakes the
+     * listener sooner. The timeout is measured from the original choice. */
+    fun companionWaitMs(elapsedMs: Long): Long =
+        if (elapsedMs in 0 until PICKER_BUDGET_MS - MIN_COMPANION_MS)
+            PICKER_BUDGET_MS - MIN_COMPANION_MS - elapsedMs else 0L
+
+    // A low-RAM device with enough headroom may fetch the manifests and
+    // init for an explicit pick. Never warm a video on that route.
+    fun metadataOnly(reserveMs: Long, programmeReads: Int, lowRam: Boolean): Boolean =
+        lowRam || reserveMs < PLAYBACK_FLOOR_MS || programmeReads > (if (reserveMs >= 12_000L) 2 else 1)
 
     // Media3 reports buffered media time, while the I/O budget is wall time.
     // A press can prepare metadata sooner than a speculative video read.
@@ -33,7 +45,7 @@ internal object PickerWarmSelectionPolicy {
                               remainingMs: Long): PickerMediaWindow? =
         current?.takeIf {
             it == primary && speed == 1f && reserveMs >= 12_000L &&
-                programmeReads == 0 && remainingMs in 500L..PICKER_BUDGET_MS
+                programmeReads == 0 && remainingMs in MIN_COMPANION_MS..PICKER_BUDGET_MS
         }
 
     /** Inspect the current Media3 snapshot only. This is an I/O hint,
@@ -70,6 +82,15 @@ internal object PickerWarmSelectionPolicy {
     fun forecastMs(positionMs:Long,speed:Float,moving:Boolean,recentReadMs:Long=0L):Long {
         val lead = recentReadMs.coerceIn(600L,1_600L)
         return if (moving && speed==1f && positionMs in 0..Long.MAX_VALUE-lead) positionMs+lead else positionMs
+    }
+
+    // Missing HLS lengths and bitrates must not turn a multi-MiB read
+    // into a one-byte reservation. Publication still checks actual size.
+    fun earlyBytes(length: Long, bitrate: Int, durationUs: Long, limit: Int): Long {
+        if (length > 0L) return length
+        if (bitrate <= 0 || durationUs <= 0L || durationUs > Long.MAX_VALUE / bitrate)
+            return limit.toLong()
+        return ((durationUs * bitrate - 1L) / 8_000_000L + 1L).coerceAtMost(limit.toLong())
     }
 
     // Observed full-HD VOD groups reached 4,429,962 bytes. Keep smaller
