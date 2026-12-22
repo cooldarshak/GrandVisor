@@ -62,19 +62,33 @@ fn annex_units(sample: &[u8]) -> Option<Vec<&[u8]>> {
 
 fn parameter(data: &[u8]) -> Option<&[u8]> {
     let units = annex_units(data)?;
-    (units.len() == 1).then(|| units[0])
+    let unit = without_annex_padding(units[0]);
+    (units.len() == 1 && unit.len() >= 2).then_some(unit)
 }
 
-fn picture_units<'a>(
-    sample: &'a [u8],
-    first: bool,
-    sps: &[u8],
-    pps: &[u8],
-) -> Option<Vec<&'a [u8]>> {
+// SPS and PPS RBSPs end with a stop bit. Zero bytes at the end of an
+// Annex B parameter NAL are transport padding, outside its payload.
+fn without_annex_padding(unit: &[u8]) -> &[u8] {
+    let end = unit
+        .iter()
+        .rposition(|&byte| byte != 0)
+        .map_or(0, |last| last + 1);
+    &unit[..end]
+}
+
+fn repeats_parameter(unit: &[u8], parameter: &[u8]) -> bool {
+    unit[0] & 0x80 == 0
+        && unit[0] & 0x60 != 0
+        && unit[0] & 31 == parameter[0] & 31
+        && without_annex_padding(&unit[1..]) == &parameter[1..]
+}
+
+fn picture_units<'a>(sample: &'a [u8], sps: &[u8], pps: &[u8]) -> Option<Vec<&'a [u8]>> {
     // Count every unit against the scanner limit. A TS muxer can put SEI
     // between the access-unit delimiter and copies of the parameter sets.
-    // Preserve SEI and VCL. Only identical configuration payloads may
-    // differ in reference priority. Changed parameter sets still fail.
+    // The writer installs this lane's SPS and PPS at its IDR. Identical
+    // copies can also occur by a later picture or at an extractor boundary.
+    // Keep mismatches for validation, and leave all picture bytes intact.
     let mut units = annex_units(sample)?;
     let mut leading = true;
     units.retain(|unit| {
@@ -83,8 +97,8 @@ fn picture_units<'a>(
             leading = false;
         }
         let removable = match kind {
-            7 => first && unit[0] & 0x80 == 0 && unit[0] & 0x60 != 0 && unit[1..] == sps[1..],
-            8 => first && unit[0] & 0x80 == 0 && unit[0] & 0x60 != 0 && unit[1..] == pps[1..],
+            7 => return !repeats_parameter(unit, sps),
+            8 => return !repeats_parameter(unit, pps),
             9 => true,
             // Annex B encoders may pad CBR access units anywhere with
             // filler_data_rbsp. Only discard well-formed disposable padding.
@@ -145,7 +159,7 @@ fn extracted<'a>(
                 last = last.max(delta);
             }
             *rejection = -4_000_000 - (i as i32 + 1) * 100;
-            let nals = picture_units(nal(&mut data)?, i == 0, sps, pps)?;
+            let nals = picture_units(nal(&mut data)?, sps, pps)?;
             *rejection = -7_000_000;
             pictures.push(Picture { pts_us, nals });
         }
@@ -362,7 +376,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_redundant_prefix_is_removed_after_bounded_scanning() {
+    fn scanning_stays_bounded_and_preserves_unknown_parameters_and_picture_units() {
         let aud = &[9, 0xf0][..];
         let sps = &[0x67, 77][..];
         let pps = &[0x68, 0xea][..];
@@ -373,23 +387,21 @@ mod tests {
             sample.extend_from_slice(&[0, 0, 1]);
             sample.extend_from_slice(unit);
         }
-        let tail = [sei, idr, aud, sps];
-        assert_eq!(picture_units(&sample, true, sps, pps).unwrap(), tail);
+        let tail = [sei, idr, aud];
+        assert_eq!(picture_units(&sample, sps, pps).unwrap(), tail);
         let priority = [0, 0, 1, 0x27, 77, 0, 0, 1, 0x48, 0xea, 0, 0, 1, 0x65, 0xb8];
-        assert_eq!(picture_units(&priority, true, sps, pps).unwrap(), [idr]);
-        let retained = [sps, pps, sei, sps, pps, idr, aud, sps];
-        assert_eq!(picture_units(&sample, false, sps, pps).unwrap(), retained);
+        assert_eq!(picture_units(&priority, sps, pps).unwrap(), [idr]);
         assert_eq!(
-            picture_units(&sample, true, &[0x67, 78], pps).unwrap(),
+            picture_units(&sample, &[0x67, 78], pps).unwrap(),
             [sps, sei, sps, idr, aud, sps]
         );
 
         let prefix = [0, 0, 1, 9, 0xf0];
         let mut many = prefix.repeat(63);
         many.extend_from_slice(&[0, 0, 1, 0x65, 0xb8]);
-        assert_eq!(picture_units(&many, true, sps, pps).unwrap(), [idr]);
+        assert_eq!(picture_units(&many, sps, pps).unwrap(), [idr]);
         many.extend_from_slice(&prefix);
-        assert!(picture_units(&many, true, sps, pps).is_none());
+        assert!(picture_units(&many, sps, pps).is_none());
     }
 
     #[test]
@@ -576,6 +588,45 @@ mod tests {
         .is_none());
         assert_eq!(rejection, -6_000_212);
         assert!(pack(&phase_input(time + 100000, &samples), 500, time, 2304).is_none());
+    }
+
+    #[test]
+    fn phased_packing_preserves_pictures_with_repeated_in_band_parameters() {
+        let original = phase_samples();
+        let expected = pack(&phase_input(PHASE_END, &original), 100, PHASE_START, 2304).unwrap();
+        // TS may repeat the lane's configuration before a non-IDR picture,
+        // or leave the following prefix attached to the previous picture.
+        let mut prefix = PHASE_SPS.to_vec();
+        prefix[4] = 0x27;
+        prefix.extend_from_slice(PHASE_PPS);
+        prefix.extend_from_slice(PHASE_INTER);
+        let mut suffix = PHASE_INTER.to_vec();
+        suffix.extend_from_slice(PHASE_SPS);
+        suffix.extend_from_slice(PHASE_PPS);
+        suffix.extend_from_slice(&[0, 0, 0]);
+        let repeated = [
+            original[0],
+            (original[1].0, &prefix),
+            (original[2].0, &suffix),
+        ];
+        let input = phase_input(PHASE_END, &repeated);
+        assert_eq!(pack(&input, 100, PHASE_START, 2304), Some(expected));
+
+        for (at, value, kind) in [(4, 0x07, 7), (7, 31, 7), (PHASE_SPS.len() + 5, 0xeb, 8)] {
+            let mut changed = prefix.clone();
+            changed[at] = value;
+            let samples = [original[0], (original[1].0, &changed), original[2]];
+            let mut rejection = 0;
+            assert!(pack_traced(
+                &phase_input(PHASE_END, &samples),
+                100,
+                PHASE_START,
+                2304,
+                &mut rejection
+            )
+            .is_none());
+            assert_eq!(rejection, -6_000_200 - kind);
+        }
     }
 
     #[test]

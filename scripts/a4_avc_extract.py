@@ -235,12 +235,18 @@ def verify_clock_sequence(cases, tool, low_priority=False):
         end = start + duration
         wire = bytearray(b"GVAP" + pack(">IQIII", 1, end, camera, width, height))
         nals = re.split(b"\x00\x00+\x01", units[0][1])
+        repeated_parameters = bytearray()
         for header in (0x27, 0x28):
             parameter, = [nal for nal in nals if nal and nal[0] & 31 == header & 31]
             assert not low_priority or parameter[0] == header
             wire.extend(field(b"\x00\x00\x01" + parameter))
+            repeated_parameters.extend(b"\x00\x00\x01" + bytes([0x40 | (header & 31)]) + parameter[1:])
         wire.extend(pack(">I", len(units)))
-        for stamp, unit in units:
+        for index, (stamp, unit) in enumerate(units):
+            if low_priority and index == 58:
+                unit = repeated_parameters + unit
+            if low_priority and index == 59:
+                unit = unit + repeated_parameters + b"\x00\x00"
             wire.extend(pack(">Q", stamp) + field(unit))
         budget = width * height * 3 // 2 * len(units)
         result = run([tool, str(base), str(start), str(budget)], input=wire,
