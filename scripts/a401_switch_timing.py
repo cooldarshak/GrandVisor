@@ -1450,6 +1450,33 @@ def verified_internal_hits(report):
     return hits
 
 
+def receipt_budget_v1(row):
+    """Independently reconstruct the A4_01_READINESS_V1 gate at Apply."""
+    timing = row.get("switchTiming") or {}
+    intent = timing.get("atIntent") or {}
+    evidence = timing.get("verifiedReadinessAtActivation") or {}
+    incoming, installed, missing = (intent.get(k) for k in
+        ("incomingCount", "incomingAlreadyInstalled", "requestedMissingFromAtlas"))
+    known = (all(type(n) is int for n in (incoming, installed, missing))
+             and 0 <= installed <= incoming and missing >= incoming - installed)
+    if row.get("operation") == "REMOVE":
+        return "REMOVAL", 100
+    if known and incoming > 0 and installed == incoming and missing == 0 and row.get("installedProjectionVerified") is True:
+        return "INSTALLED", 100
+    target = row.get("targetFeeds")
+    large = type(target) is int and target > 4 and (not known or missing >= 2)
+    limit = 4500 if large else 3500
+    state = evidence.get("state")
+    wait = evidence.get("cutWaitMs")
+    if state == "VERIFIED_CUT" and type(wait) in (float, int) and 0 <= wait <= 500:
+        return "PREPARED", 500
+    if state == "ALL_INPUTS_RESIDENT":
+        return "CACHED", 2500 if known and missing == 1 else limit
+    if state == "MISSING_INPUTS":
+        return "COLD_OR_PARTIAL", limit
+    return "UNVERIFIED", limit
+
+
 def revised_submission_counts(report):
     """Check the versioned release screen without changing legacy scores."""
     summary = report.get("releaseTiming")
@@ -1477,6 +1504,9 @@ def revised_submission_counts(report):
             raise ValueError("Invalid revised A4-01 timing row")
         if outcome in {"WITHIN_SUBMISSION_LIMIT", "OVER_LIMIT", "READINESS_UNVERIFIED"}:
             elapsed, limit = timing.get("submissionMs"), timing.get("limitMs")
+            if ((state, limit) != receipt_budget_v1(row) or row.get("failureReason") is not None
+                    or row.get("reason") == "ACTION_FAILED" or row.get("verdict") not in ("SLOW", "WITHIN_INTERNAL_LIMIT")):
+                raise ValueError("Revised timing conflicts with the original activation receipt")
             if (type(elapsed) not in (float, int) or not math.isfinite(elapsed) or elapsed < 0
                     or elapsed != row.get("handlerToMovingLayoutSubmissionMs")
                     or type(limit) is not int or limit <= 0 or row.get("allRequestedFramesVerified") is not True
@@ -1524,6 +1554,23 @@ def revised_cohorts(report):
     return groups
 
 
+def revised_settlements(rows):
+    """A removed tile may disappear long before the old source retires."""
+    counts = Counter()
+    for row in rows:
+        if row.get("retirementCheck") != "SETTLE":
+            if row.get("retirementOutcome") == "SUPERSEDED_STILL_INSTALLED":
+                counts["superseded"] += 1
+            continue
+        bound = row.get("handlerToSingleObservationUpperBoundMs")
+        if (row.get("singleSourceObserved") is not True or row.get("targetFeeds") != 1
+                or type(bound) not in (float, int) or not math.isfinite(bound) or bound < 0):
+            counts["unverified"] += 1
+        else:
+            counts["within" if bound <= 2500 else "over"] += 1
+    return counts
+
+
 def measured_edit_budget(row):
     """Split a verified edit at the matching group and arm. No modeled delay.
     Reads describe occupied wall time, not exclusive causes of the delay.
@@ -1546,7 +1593,8 @@ def measured_edit_budget(row):
     if len(done) != 1:
         return None
     ready, armed = done[0].get("readyMs"), arm.get("atMs")
-    limit = row.get("internalLimitMs")
+    revised = (row.get("releaseTiming") or {}).get("policy") == "A4_01_READINESS_V1"
+    readiness, limit = receipt_budget_v1(row) if revised else ("LEGACY", row.get("internalLimitMs"))
     tap_arm = row.get("handlerToArmMs")
     motion = row.get("handlerToMovingLayoutSubmissionMs")
     if not all(map(valid, (ready, armed, limit, tap_arm, motion))) or not limit:
@@ -1577,11 +1625,13 @@ def measured_edit_budget(row):
 
     meta, video = intervals["prerequisite"], intervals["video"]
     both = union(meta + video)
-    inclusive = legacy_intent_class(row) in ("ALL_READY", "INSTALLED_AT_INTENT")
+    inclusive = revised or legacy_intent_class(row) in ("ALL_READY", "INSTALLED_AT_INTENT")
     def missed(value):
         return value > limit if inclusive else value >= limit
     phase = "BEFORE_ARM" if missed(tap_arm) else "AFTER_ARM" if missed(motion) else "WITHIN"
-    return dict(group=group, limitMs=limit, phase=phase,
+    if readiness == "UNVERIFIED" and phase == "WITHIN":
+        phase = "READINESS_UNVERIFIED"
+    return dict(group=group, limitMs=limit, readiness=readiness, phase=phase,
                 handlerToArmMs=round(tap_arm, 2), armToMotionMs=round(motion-tap_arm, 2),
                 readyToArmMs=round(armed-ready, 2), prerequisiteReadMs=round(union(meta), 2),
                 videoReadMs=round(union(video), 2),
@@ -1679,16 +1729,18 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
                   row.get("bufferBeforeMs"), row.get("bufferAfterMs"), "thermal", row.get("thermalBefore"))
 
     met = sum(row.get("verdict") == "WITHIN_INTERNAL_LIMIT" for row in rows)
-    print(f"{len(unique)} runs, {len(rows)}/{planned} recorded, {met}/{planned} within app limits")
+    print(f"Legacy comparison only — {len(unique)} runs, {len(rows)}/{planned} recorded, {met}/{planned} within app limits")
     verified = sum(verified_internal_hits(report) for report in unique.values())
     if planned:
-        print(f"Unique matched submissions within corrected limits {verified}/{planned} ({verified/planned:.1%})")
+        print(f"Legacy matched submissions within historical limits {verified}/{planned} ({verified/planned:.1%})")
     for report in unique.values():
         revised = revised_submission_counts(report)
         if revised is not None:
             print("Revised A4-01 submission screen", report["run"],
                   f"{revised['verified']}/{revised['planned']} unique submissions within limits",
                   revised["outcomes"], "physical presentation unverified")
+            print("Revised single-source observations within 2500 ms", report["run"],
+                  dict(revised_settlements(report["switches"])))
             for key, group in revised_cohorts(report).items():
                 bound = "upper bound only" if key[3] == "UNVERIFIED" else "limit"
                 print("Revised cohort", report["run"], *key[:4], bound, key[4], "ms",
@@ -1728,7 +1780,7 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
             if missed:
                 exceptions.append((report.get("run"),row.get("action"),round(elapsed,1)))
     if exceptions:
-        print(f"Corrected single-add and installed limits {met-len(exceptions)}/{planned}, affected rows",exceptions)
+        print(f"Legacy single-add and installed limits {met-len(exceptions)}/{planned}, affected rows",exceptions)
     windows = [row["uiWindow"] for row in rows if isinstance(row.get("uiWindow"),dict)]
     if windows:
         print("Sampled edit window frames",sum(w.get("frames",0) for w in windows),
@@ -1752,7 +1804,7 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
         counts = Counter(r.get("verdict") or "UNKNOWN" for r in recorded)
         good = counts["WITHIN_INTERNAL_LIMIT"]
         denominator = max(declared, len(recorded))
-        print("Run outcomes", report["run"], f"within={good}/{denominator}",
+        print("Legacy run outcomes", report["run"], f"within={good}/{denominator}",
               f"missing={denominator-len(recorded)}", dict(counts))
         for key in ("FRAGMENT_STORE_BYTES", "FRAGMENT_COPY_OUT_BYTES", "FRAGMENT_TRANSFER_BYTES",
                     "FRAGMENT_FOREGROUND_READ_BYTES", "METADATA_COPY_OUT_BYTES"):
@@ -1773,7 +1825,7 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
         sampled = [row["uiWindow"] for row in cohort if (row.get("uiWindow") or {}).get("frames")]
         ui_total = sum(w["frames"] for w in sampled)
         ui_late = sum(w.get("overDeadline", 0) for w in sampled)
-        print("Cohort", *key, f"within={good}/{len(cohort)} failed={failed}",
+        print("Legacy cohort", *key, f"within={good}/{len(cohort)} failed={failed}",
               stats(r.get("handlerToMovingLayoutSubmissionMs") for r in cohort),
               f"UI late={ui_late}/{ui_total}" if ui_total else "UI unknown")
     for path in sorted({r["prerequisiteReadPath"] for r in rows if r.get("prerequisiteReadPath")}):
@@ -1843,7 +1895,7 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
                                if r.get("operation") == operation))
     singles = [r for r in rows if r.get("targetFeeds") == 1]
     checked = [r for r in singles if r.get("singleObservedWithin650ms") is not None]
-    print("Single-source observations within 650 ms", sum(
+    print("Legacy single-source observations within 650 ms", sum(
         r["singleObservedWithin650ms"] is True for r in checked), "of",len(checked),
         "timed observations, unresolved",len(singles)-len(checked))
     for report in unique.values():

@@ -19,13 +19,23 @@ class A401SwitchTimingTest(unittest.TestCase):
         row = dict(traceId=1, operation="ADD", verdict="SLOW", handlerToMovingLayoutSubmissionMs=1830,
                    releaseTiming=timing, allRequestedFramesVerified=True, observedVideoDecoders=1,
                    eglMotionEvidence="MATCHED_ATLAS_MOTION",
-                   switchTiming=dict(pickerAllReadyBeforeApply=True, pickerPromoted=True, pickerFragmentBeforeApply=True))
+                   switchTiming=dict(pickerAllReadyBeforeApply=True, pickerPromoted=True, pickerFragmentBeforeApply=True,
+                       atIntent=dict(incomingCount=1, incomingAlreadyInstalled=0, requestedMissingFromAtlas=1),
+                       verifiedReadinessAtActivation=dict(state="ALL_INPUTS_RESIDENT")))
         report = dict(plannedSwitches=2, switches=[row])
         self.assertIsNone(revised_submission_counts(report))
         report["releaseTiming"] = dict(policy=policy, scope=scope, planned=2, attempted=1, notRun=1,
                                       outcomes={"WITHIN_SUBMISSION_LIMIT": 1}, physicalAcceptance="UNVERIFIED")
         self.assertEqual(1, revised_submission_counts(report)["verified"])
         key, cohort = next(iter(revised_cohorts(report).items()))
+        timing["limitMs"] = 4500
+        with self.assertRaisesRegex(ValueError, "activation receipt"):
+            revised_submission_counts(report)
+        timing["limitMs"] = 2500
+        evidence = row["switchTiming"].pop("verifiedReadinessAtActivation")
+        with self.assertRaisesRegex(ValueError, "activation receipt"):
+            revised_submission_counts(report)
+        row["switchTiming"]["verifiedReadinessAtActivation"] = evidence
         self.assertEqual(("CACHED", 2500), key[-2:])
         self.assertEqual([1830], cohort["times"])
         self.assertEqual(1, cohort["within"])
@@ -170,6 +180,15 @@ class A401SwitchTimingTest(unittest.TestCase):
             self.assertEqual(1, counts[k], k)
         self.assertEqual([500], times["avcKeyframeInterval"])
 
+    def test_settlement_uses_observation_bound_and_separates_interrupted_edits(self):
+        from scripts.a401_switch_timing import revised_settlements
+        row = dict(targetFeeds=1, retirementCheck="SETTLE", singleSourceObserved=True,
+                   handlerToSingleVideoRetirementMs=1200, handlerToSingleObservationUpperBoundMs=2500)
+        outcomes = revised_settlements([row, dict(row, handlerToSingleObservationUpperBoundMs=2501),
+            dict(row, handlerToSingleObservationUpperBoundMs=None), dict(row, singleSourceObserved=False),
+            dict(row, retirementCheck="INTERMEDIATE", retirementOutcome="SUPERSEDED_STILL_INSTALLED")])
+        self.assertEqual(dict(within=1, over=1, unverified=2, superseded=1), outcomes)
+
     def test_edit_budget_uses_unions_separate_clocks_and_actual_deadline(self):
         from scripts.a401_switch_timing import measured_edit_budget
         timing = dict(dropped=0, arms=[dict(group=9, atMs=200)],
@@ -188,6 +207,12 @@ class A401SwitchTimingTest(unittest.TestCase):
         prepared = dict(timing, pickerAllReadyBeforeApply=True, pickerPromoted=True, pickerFragmentBeforeApply=True)
         self.assertEqual("WITHIN", measured_edit_budget(dict(row, internalLimitMs=500, switchTiming=prepared))["phase"])
         self.assertEqual("AFTER_ARM", measured_edit_budget(dict(row, internalLimitMs=500))["phase"])
+        revised = dict(row, releaseTiming=dict(policy="A4_01_READINESS_V1"))
+        self.assertEqual("READINESS_UNVERIFIED", measured_edit_budget(revised)["phase"])
+        receipt = dict(timing, verifiedReadinessAtActivation=dict(state="VERIFIED_CUT", cutWaitMs=500))
+        revised["switchTiming"] = receipt
+        self.assertEqual("WITHIN", measured_edit_budget(revised)["phase"])
+        self.assertEqual("AFTER_ARM", measured_edit_budget(dict(revised,handlerToMovingLayoutSubmissionMs=501))["phase"])
         self.assertIsNone(measured_edit_budget(dict(row,allRequestedFramesVerified=False)))
         for update in (dict(dropped=1),dict(groups=[]),dict(groups=timing["groups"]*2),
                        dict(reads=[dict(role="VIDEO",endMs=2)])):

@@ -15,6 +15,39 @@ The export for source `f01f3fd` contains 29,030 lines in two rotated phone logs 
 | 07 | Process PSS peaked at 839 MiB during a mixed workload. A player UI frame reached 741 ms. | Compare steady one, four and eight feed workloads, 100 cycles, sustained heat, energy, memory retirement and race-length playback. A transient peak is insufficient for the steady gates. |
 | 08 | All scripted edits attempted, rapid series settled, initial selection restored. | Physical acceptance remains unverified. Require signed identity, handset and TV parity, lifecycle, accessibility, protected and live routes and independent review. |
 
+#### Comparison with the preceding phone export
+
+The two exports have one scripted sequence each. They cannot establish a population p95 or isolate a code change from network conditions and the race position. Compare like actions under the historical score. Only the newer capture supplies the revised screen.
+
+| Observation | Earlier `c311e98` | Build 56 `f01f3fd` |
+|---|---:|---:|
+| Historical submission score | 14/20 | 14/20 |
+| Revised submission score | Unavailable | 11/20 verified, 9 unknown |
+| Median across the nine edits requiring a new cut | 1,923 ms | 1,887 ms |
+| Three to four feeds | 3,185 ms | 1,259 ms |
+| One to four feeds | 631 ms | 2,574 ms |
+| Four to eight feeds | 3,788 ms | 3,788 ms |
+| Late UI frames inside scripted edits | 385/1,581 | 285/1,615 |
+| Legacy single-decoder refusals | 3 missing initialization maps | 3 programme clock checks |
+
+In the cached one-to-two example the player armed the change in 145 ms and took another 1,737 ms to submit moving output. The cached replacement took 168 ms plus 1,717 ms. No upstream video read was timed in either interval before readiness. The four-to-eight change spent 2,006 ms before arming and 1,782 ms afterwards. This includes 941 ms of prerequisite reads and 686 ms of video reads before readiness. Time after arming includes the wait for the chosen media boundary. It cannot all be assigned to decoder execution or the network.
+
+The analyzer reconstructs each revised limit from the activation receipt. The two historical 1.5 s and 2 s comparisons and the other old deadlines are diagnostics. An unknown preparation state can prove a miss above the largest applicable limit, but cannot earn a pass. No timing threshold changed in this follow-up.
+
+The selected boundary was over 500 ms away at arm time for eight of the nine cuts. This is the priority for further switch profiling. A larger cache alone cannot remove that wait. Immediate tile dismissal and eventual source retirement have separate clocks. All three uninterrupted single-source observations were within the current 2,500 ms limit (upper bounds 1,225, 1,669 and 1,827 ms). Another selection superseded two intermediate removals. Neither earns settlement credit.
+
+#### Why Imola used multiple decoders
+
+In the second rotated log, lines 4,752, 5,410 and 7,455 report `DECLINED PROGRAMME_CLOCK`. Each has zero owned decoders, zero submitted frames and generation zero for the shared AVC owner. The playing programme failed the check against the proposed playlist before the Rust sequence processor received video. The old check combined a missing programme date, an unfinished playlist, a different origin and a different duration. No field identifies which comparison failed. Separate track observations found nine nonmatching windows and two incomplete inventories. None of these rows proves hardware incapacity.
+
+For the next authorized replay use the `AVC_PROGRAMME_CLOCK` result, origin and duration deltas alongside the actual owner events. Require sustained, advancing rows for the requested feeds against programme audio with one active video decoder, no hidden secondary playback, correct channel identity and balanced release. A decline, rollback, unsupported source, or a fixture pass cannot prove that outcome. Keep compatibility playback available.
+
+#### Verification of the source follow-up
+
+[Emulator run 57](https://github.com/cooldarshak/GrandVisor/actions/runs/50956931546) tested `bae7490`. The API 31 phone and low-memory Android TV profiles passed 43 tests each, including the two-camera staggered transport fixture, temporal AVC decode, HEVC playback, overlays and input. The workflow used generated media and no signing keys. It did not exercise customer accounts, device hardware throughput or the release APK.
+
+The desktop JNI check exercises the Rust timing planner for two through eight feeds, with 100 rows per case, staggered source timestamps and a rejection just below the required memory budget. The host media checks covered 1,200 AVC pictures and compared both versions of the HEVC cut index against 144 decoded reference pictures per lane. These verify specific transformations. The paired sustained tests and the signed device matrix remain open.
+
 #### Source follow-up by work item
 
 1. Resolve the programme clock against the playing Media3 HLS snapshot. Report which check failed before decoder transfer.

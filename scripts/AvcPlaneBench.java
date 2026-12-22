@@ -61,7 +61,49 @@ final class AvcPlaneBench {
         dst.clear();
     }
 
+    // Exercise the production Java/JNI/Rust contract independently of Android
+    // decoding. Every output row must refer to an original picture in its interval.
+    private static void checkPhasedRows(int cameras) {
+        final int frames = 150, rows = 100;
+        long[] packet = new long[3 + rows + cameras * (1 + 4 * frames)];
+        packet[0] = 0;
+        packet[1] = cameras;
+        packet[2] = rows;
+        int at = 3;
+        for (int row = 0; row < rows; row++) packet[at++] = 2_500_000L + 20_000L * row;
+        long budget = 0;
+        for (int lane = 0; lane < cameras; lane++) {
+            packet[at++] = frames;
+            long bytes = lane == 0 ? 1920L * 1080 * 3 / 2 : 960L * 540 * 3 / 2;
+            budget += rows * bytes;
+            for (int frame = 0; frame < frames; frame++) {
+                long pts = 2_000_000L + lane * 1000L + frame * 20_000L;
+                packet[at++] = pts;
+                packet[at++] = pts + 20_000L;
+                packet[at++] = frame;
+                packet[at++] = bytes;
+            }
+        }
+        long[] result = NativeAvcSequence.planPhasedRows(packet, budget);
+        if (result == null || result.length != 3 + rows * (cameras + 1)
+                || result[0] != cameras || result[1] != rows || result[2] != budget)
+            throw new AssertionError("Unexpected phased AVC plan");
+        at = 3;
+        for (int row = 0; row < rows; row++) {
+            long pts = packet[3 + row];
+            if (result[at++] != pts) throw new AssertionError("Programme clock moved");
+            for (int lane = 0; lane < cameras; lane++) {
+                long expected = lane == 0 ? pts : pts - 20_000L + lane * 1000L;
+                if (result[at++] != expected) throw new AssertionError("Wrong picture for lane " + lane);
+            }
+        }
+        if (NativeAvcSequence.planPhasedRows(packet, budget - 1) != null)
+            throw new AssertionError("Phased plan exceeded its memory allowance");
+    }
+
     public static void main(String[] args) {
+        for (int cameras = 2; cameras <= 8; cameras++) checkPhasedRows(cameras);
+        System.out.println("Verified phased JNI plans for 2–8 cameras, 100 rows per window");
         long[] fragment = {90000, 0, 3600, 2, 0, 0, 1800, 0, 0, 90, 1800, 1800, 1800, 0, 65536, 10};
         if (!Arrays.equals(NativeAvcSequence.planFragment(fragment), new long[]{20000, 2, 0, 2, 124}))
             throw new AssertionError("Unexpected AVC fragment schedule");
