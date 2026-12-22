@@ -55,6 +55,7 @@ internal object PlanRProductionBenchmark {
     private var resourceSuite:A4ResourceRun?=null
     internal val collectAvcCpu get() = running && resourceSuite != null
     private var a401Suite=false
+    private var pairedPickerSuite=false
     internal val runningPickerReplay get() = a401Suite && running
     var lastA401 by mutableStateOf<String?>(null)
         private set
@@ -174,10 +175,10 @@ internal object PlanRProductionBenchmark {
         lastA401=if(running)null else status
     }
 
-    fun startA401(app:AppState) {
+    fun startA401(app:AppState, pairedPicks:Boolean=false) {
         val busy=campaignBusyReason()
         if(busy!=null){lastA401=busy;return}
-        startScenarios(app,false,picker=true,a401=true)
+        startScenarios(app,false,picker=true,a401=true,pairedPicks=pairedPicks)
         lastA401=if(running) null else status
     }
     fun startPickerComparison(app:AppState)=startScenarios(app,false,picker=true)
@@ -250,7 +251,7 @@ internal object PlanRProductionBenchmark {
     private fun startScenarios(app:AppState,progressive:Boolean,deviceWindows:Boolean=false,
                                overlay:PlanVOverlayConfig?=null,picker:Boolean=false,a401:Boolean=false,a2:Boolean=false,a3:Boolean=false,
                                a3Pair:PlanA2AutomaticSchedule.Factor?=null,a3Count:Int=4,a22:PlanA22CampaignMode?=null,
-                               a22Prior:JSONObject?=null,launch:PlanA22Launch.Attempt?=null,resource:A4ResourceRun?=null){
+                               a22Prior:JSONObject?=null,launch:PlanA22Launch.Attempt?=null,resource:A4ResourceRun?=null,pairedPicks:Boolean=false){
         val busy = if (launch != null) campaignBusyReason() else if (running) return else null
         if (busy != null && launch != null) {
             PlanA22Launch.record(launch,PlanA22Launch.Phase.BLOCKED,busy,!readingCampaignCheckpoint)
@@ -289,6 +290,7 @@ internal object PlanRProductionBenchmark {
         stopRequested=false;running=true
         observeOnly=false;observeWithTrace=false;scenariosOnly=true;progressiveScenarios=progressive;deviceWindowsOnly=deviceWindows
         resourceSuite=resource
+        pairedPickerSuite=pairedPicks
         overlaySuite=overlay;pickerSuite=picker;a401Suite=a401;a2Suite=a2;a3Suite=a3;a3Target=a3Pair;a3TargetCount=a3Count;a22Suite=a22;a22Resume=a22Prior
         campaignExit = a22?.let { CampaignExit() }
         campaignLaunch = launch
@@ -348,6 +350,7 @@ internal object PlanRProductionBenchmark {
 
     private fun clearScenarioRequests() {
         resourceSuite=null
+        pairedPickerSuite=false
         overlaySuite=null;pickerSuite=false;a401Suite=false;a2Suite=false;a3Suite=false;a3Target=null;a3TargetCount=4
         a22Suite=null;a22Resume=null;campaignLaunch=null;PlanRBenchmarkRequest.overlayComparisonSpeed=null
         scenariosOnly=false;progressiveScenarios=false;deviceWindowsOnly=false
@@ -1318,6 +1321,7 @@ internal object PlanRProductionBenchmark {
         var expectedRendererEpoch=app.settings.planJRequestEpoch
         val resource=resourceSuite
         val a401=a401Suite
+        private val pairedPicks=pairedPickerSuite
         fun configurationNow()=listOf(if(rendererExperiment){if(a3)"A3_RENDERER_SCREEN" else "A2_RENDERER_PAIR"} else app.settings.planJSelection.canonicalized().id,app.settings.softwareDrm,
             app.settings.videoQuality,app.settings.subtitles,app.settings.captionLanguage,app.settings.commentary,
             app.settings.platform,app.settings.independentTextureLatch,app.mutedAll,
@@ -1355,6 +1359,7 @@ internal object PlanRProductionBenchmark {
             overlay?.observerFeeds!=null->"A2_OBSERVER_AA"
             overlay!=null->"MATCHED_OVERLAY_CPU"
             resource!=null->"A4_RESOURCES"
+            pairedPicks->"A4_01_PAIRED_PICKS"
             a401->"A4_01_SWITCHING"
             picker->"ORDINARY_PICKER_TIMING"
             progressive->"REAL_PROGRESSIVE_PLAYBACK_SUITE"
@@ -1779,7 +1784,8 @@ internal object PlanRProductionBenchmark {
                         }
                     } else if(pickerRequest==null)app.planRScenarioSelect(checkNotNull(contentId),channels,
                         allowClearProjection=a22!=null && PlanA22CampaignMode.productionSelection(name))
-                        else app.planVScenarioPickerSelect(checkNotNull(contentId),channels,pickerRequest.dwellMs,pickerRequest.warm,pickerRequest.invalidate)
+                        else app.planVScenarioPickerSelect(checkNotNull(contentId),channels,pickerRequest.dwellMs,
+                            pickerRequest.warm,pickerRequest.invalidate, sequentialPicks=pairedPicks && pickerRequest.warm)
                     if(!admitted) {
                         explicitActionFailure="SELECTION_NOT_ADMITTED"
                     } else {
@@ -2314,6 +2320,11 @@ internal object PlanRProductionBenchmark {
                     revisedTiming=true)
                 report.put("releaseTiming",releaseTiming)
                 report.put("legacySwitchAudit",PlanA401.audit(switches,plannedSwitches,actions,restored,rapidStatus,rapidEdits,report))
+                if (pairedPicks) {
+                    gates.put("status", "FOCUSED_ONLY")
+                    report.getJSONObject("legacySwitchAudit").put("status", "FOCUSED_ONLY")
+                    report.put("qualificationEligible", false)
+                }
                 report.put("switchAudit",gates)
                 val breakdown=A401EditEvidence.operationSummary(switches)
                 report.put("operationSummary",breakdown)
@@ -2325,7 +2336,7 @@ internal object PlanRProductionBenchmark {
                 if(result=="COMPLETE"){
                     val skipped=report.optJSONArray("skippedFeedCounts")
                     val scope=if(skipped!=null && skipped.length()>0) " · skipped feed counts $skipped" else ""
-                    val rapid=when(report.optString("rapidCameraStatus")){
+                    val rapid=if (pairedPicks) " · paired picks only" else when(report.optString("rapidCameraStatus")){
                         "SETTLED" -> " · rapid edits settled"
                         "INSUFFICIENT_ONBOARDS" -> " · rapid edits unavailable"
                         else -> " · rapid edits incomplete"
@@ -3065,7 +3076,7 @@ internal object PlanRProductionBenchmark {
                 .put("selectionLimit",app.feedSelectionLimit)
                 .put("skippedFeedCounts",JSONArray(listOf(2,3,4,5,8).filter { it>capacity }))
             if (capacity<2) throw Stopped("F1 Live and at least one driver onboard are required")
-            val capture=app.manualCameraOrder.capturedOrder(contentId,catalog)?.takeIf {
+            val capture=if (pairedPicks) null else app.manualCameraOrder.capturedOrder(contentId,catalog)?.takeIf {
                 capacity>=5 && app.durationMs-it.positions.last()>120_000
             }
             val channels=if(capture==null) catalog else capture.channels+catalog.filterNot { it in capture.channels }
@@ -3076,8 +3087,9 @@ internal object PlanRProductionBenchmark {
                     .put("javaUsedBytes",vm.totalMemory()-vm.freeMemory())
                     .put("nativeAllocatedBytes",android.os.Debug.getNativeHeapAllocatedSize())
             }
-            val ladder=PlanA401.ladder(capacity)
-            val steps=ladder+PlanA401.steps(capacity)
+            val ladder=if (pairedPicks) emptyList() else PlanA401.ladder(capacity)
+            val steps=if (pairedPicks) PlanA401.pairedPicks(capacity) else ladder+PlanA401.steps(capacity)
+            if (pairedPicks && steps.isEmpty()) throw Stopped("Two driver onboards and F1 Live are required")
             plannedSwitches=steps.size
             if(steps.isEmpty())throw Stopped("A4-01 needs at least two available feeds")
             report.put("capturedChannelOrder",capture!=null)
@@ -3314,6 +3326,7 @@ internal object PlanRProductionBenchmark {
                 }
             }
             firstFailure?.let { throw it }
+            if (pairedPicks) return
             if(capacity>=6) {
                 val captured=app.manualCameraOrder.rapidOrder(contentId,catalog)
                 report.put("rapidCapturedOrder",captured!=null)

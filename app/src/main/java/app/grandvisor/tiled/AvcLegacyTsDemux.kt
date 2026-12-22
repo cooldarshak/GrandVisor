@@ -50,7 +50,23 @@ internal object AvcLegacyTsDemux {
                 header and 0xc0 == 0 && header and 0x30 != 0, Proof.PACKET_HEADER)
             if (header and 0x20 != 0) {
                 val length = bytes.u8(at + 4)
-                verify(if (header and 0x10 != 0) length <= 182 else length == 183, Proof.ADAPTATION_LENGTH)
+                val payload = header and 0x10 != 0
+                if (if (payload) length <= 182 else length == 183) continue
+                val pid = ((bytes.u8(at + 1) and 31) shl 8) or bytes.u8(at + 2)
+                val starts = bytes.u8(at + 1) and 0x40 != 0
+                // Null PID is never routed to a track. Some older muxers also
+                // count only the flags/clock of an adaptation-only packet and
+                // leave the remaining 0xff stuffing outside its length.
+                if (pid == 0x1fff && !payload) continue
+                if (!starts && !payload && length < 183 &&
+                    (at + 5 + length until at + PACKET_BYTES).all { bytes.u8(it) == 0xff } &&
+                    (length == 0 || adaptationFits(bytes, at + 5, at + 5 + length))) continue
+                // An empty payload must still consume its continuity counter,
+                // but cannot start a PES or prove the end of a picture.
+                if (!starts && payload && length == 183 &&
+                    adaptationFits(bytes, at + 5, at + PACKET_BYTES)) continue
+                throw AvcTransportInput.Unsupported(Proof.ADAPTATION_LENGTH, packetInfo =
+                    " packet=${at / PACKET_BYTES} pid=$pid payload=$payload start=$starts length=$length cc=${header and 15}")
             }
         }
     }
@@ -265,6 +281,11 @@ internal object AvcLegacyTsDemux {
                 }
                 verify(counter == ((previous + 1) and 0x0f), Proof.TS_CONTINUITY)
             }
+            if (header and 0x20 != 0 && bytes.u8(at + 4) == 183) {
+                verify(last >= 0 && high and 0x40 == 0, Proof.TS_CONTINUITY)
+                last = at
+                continue
+            }
             if (high and 0x40 != 0) {
                 if (last >= 0) finishPes(false)
                 received = 0
@@ -293,7 +314,11 @@ internal object AvcLegacyTsDemux {
         finishPes(true)
     }
 
-    private fun hasTrailingStuffing(bytes: ByteArray, flagOffset: Int, payloadOffset: Int): Boolean {
+    private fun hasTrailingStuffing(bytes: ByteArray, flagOffset: Int, payloadOffset: Int) =
+        adaptationFits(bytes, flagOffset, payloadOffset, requireStuffing = true)
+
+    private fun adaptationFits(bytes: ByteArray, flagOffset: Int, payloadOffset: Int,
+                               requireStuffing: Boolean = false): Boolean {
         val flags = bytes.u8(flagOffset)
         // An empty flags byte alone consumes two bytes of padding. When
         // metadata is present, its bytes are not evidence of a shorter PES.
@@ -312,7 +337,7 @@ internal object AvcLegacyTsDemux {
             if (from >= payloadOffset) return false
             from += 1 + bytes.u8(from)
         }
-        return from < payloadOffset && (from until payloadOffset).all { bytes.u8(it) == 0xff }
+        return (from < payloadOffset || !requireStuffing && from == payloadOffset) && (from until payloadOffset).all { bytes.u8(it) == 0xff }
     }
 
     private fun ByteArray.u8(at: Int) = this[at].toInt() and 0xff

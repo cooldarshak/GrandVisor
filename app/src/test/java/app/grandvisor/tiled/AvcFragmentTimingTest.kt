@@ -57,6 +57,20 @@ class AvcFragmentTimingTest {
         fun rejected(bytes: ByteArray) = assertThrows(AvcTransportInput.Unsupported::class.java) {
             verify(bytes)
         }.proof
+        val clock = packet(15, false, byteArrayOf()).apply {
+            this[3] = 0x2f
+            this[4] = 7
+            this[5] = 0x10
+        }
+        verify(first + clock + second)
+        val empty = packet(0, false, byteArrayOf())
+        verify(first + empty + second.copyOf().apply { this[3] = 0x31 })
+        assertEquals(AvcTransportInput.Proof.TS_CONTINUITY, rejected(first + empty + second))
+        for (bad in listOf(clock.copyOf().apply { this[12] = 1 },
+            clock.copyOf().apply { this[4] = 5 }, empty.copyOf().apply { this[1] = 0x41 },
+            empty.copyOf().apply { this[4] = 184.toByte() })) {
+            assertEquals(AvcTransportInput.Proof.ADAPTATION_LENGTH, rejected(first + bad + second))
+        }
         val changed = first.copyOf().apply { this[lastIndex] = 42 }
         assertEquals(AvcTransportInput.Proof.TS_CONTINUITY, rejected(first + changed + second))
         assertEquals(AvcTransportInput.Proof.PES_LENGTH,

@@ -87,6 +87,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
@@ -112,10 +118,15 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker, inlinePicker: Boolean = f
     val fontScale = LocalDensity.current.fontScale
     PlayerOptionsPanel(app::closePicker, watching = app.tiles.isNotEmpty() && !app.browsing,
         preferredWidth = FeedPickerLayoutPolicy.panelWidthDp(fontScale).dp, inlinePicker = inlinePicker) {
-        val firstAction = remember { androidx.compose.ui.focus.FocusRequester() }
+        val firstAction = remember { FocusRequester() }
+        val apply = remember { FocusRequester() }
+        val tv = app.isTv && !inlinePicker
+        val initialPick = remember(picker) { java.util.concurrent.atomic.AtomicBoolean(tv) }
         if (!inlinePicker && (app.isTv ||
                 androidx.compose.ui.platform.LocalInputModeManager.current.inputMode == androidx.compose.ui.input.InputMode.Keyboard)) {
-            LaunchedEffect(picker.contentId) { firstAction.requestFocus() }
+            LaunchedEffect(picker) {
+                if (!tv || picker.channels.isNullOrEmpty()) firstAction.requestFocus()
+            }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -164,8 +175,27 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker, inlinePicker: Boolean = f
                                 Modifier.width(tileSize * columns + spacing * (columns - 1)),
                                 horizontalArrangement = Arrangement.spacedBy(spacing),
                             ) {
-                                for (channel in rows[index]) {
-                                    PickCard(app, picker, channel, Modifier.size(tileSize))
+                                val row = rows[index]
+                                for ((column, channel) in row.withIndex()) {
+                                    var cell = Modifier.size(tileSize)
+                                    if (tv && index == 0 && column == 0) {
+                                        // The lazy item must be attached before requesting focus.
+                                        val entry = remember { FocusRequester() }
+                                        cell = cell.focusRequester(entry)
+                                        LaunchedEffect(picker) {
+                                            if (initialPick.compareAndSet(true, false)) entry.requestFocus()
+                                        }
+                                    }
+                                    if (tv && column == row.lastIndex) {
+                                        cell = cell.onPreviewKeyEvent { event ->
+                                            if (event.type != KeyEventType.KeyDown || event.key != Key.DirectionRight ||
+                                                picker.live && app.tiles.isEmpty()) false
+                                            else if (app.layoutMode == LayoutMode.TILE_TEST && app.pickedCount(picker) != 2) false
+                                            else if (picker.selected.isEmpty() && picker.removing.isEmpty()) false
+                                            else apply.requestFocus()
+                                        }
+                                    }
+                                    PickCard(app, picker, channel, cell)
                                 }
                             }
                         }
@@ -174,7 +204,7 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker, inlinePicker: Boolean = f
             }
         }
 
-        PickerActions(app, picker)
+        PickerActions(app, picker, apply)
     }
 }
 
@@ -187,7 +217,7 @@ private fun PickerSelectionCount(app: AppState, picker: FeedPicker) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PickerActions(app: AppState, picker: FeedPicker) {
+private fun PickerActions(app: AppState, picker: FeedPicker, apply: FocusRequester) {
     val adds = picker.selected.size
     val drops = picker.removing.size
     val context = LocalContext.current
@@ -225,7 +255,7 @@ private fun PickerActions(app: AppState, picker: FeedPicker) {
         val tileTest = app.layoutMode == LayoutMode.TILE_TEST
         val picked = app.pickedCount(picker)
         val input = remember(picker, unaccepted) { PlanA31PickerInput(unaccepted) }
-        val applyModifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
+        val applyModifier = Modifier.focusRequester(apply).fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
         PrimaryButton(
             when {
                 tileTest && picked == 2 -> "Test these 2 feeds"
@@ -268,9 +298,11 @@ private fun PickCard(app: AppState, picker: FeedPicker, channel: Channel, modifi
         label to description
     }
     val reducedMotion = LocalReduceMotion.current
-    val background by animateColorAsState(
-        if (picked) UiInk.selectedSurface else UiInk.surfaceHigh,
-        tween(if (reducedMotion) 0 else Motion.PRESS_MS * 2, easing = EaseOut), label = "pick",
+    val target = if (picked) UiInk.selectedSurface else UiInk.surfaceHigh
+    // Remote input keeps its focus ring and activation feedback without a
+    // separate colour animation coroutine for every prefetched lazy item.
+    val background = if (reducedMotion || app.isTv) null else animateColorAsState(
+        target, tween(Motion.PRESS_MS * 2, easing = EaseOut), label = "pick",
     )
     val shape = controlShape(12.dp)
     Box(
@@ -288,7 +320,7 @@ private fun PickCard(app: AppState, picker: FeedPicker, channel: Channel, modifi
             .pressable(scaleTo = 1f, selection = true,
                 onPressIntent = { app.pickerPressIntent(picker, channel, it) }) { app.togglePick(channel) }
             .clip(shape)
-            .drawBehind { drawRect(background) }.finish(14.dp)
+            .drawBehind { drawRect(background?.value ?: target) }.finish(14.dp)
             .border(1.dp, if (picked) UiInk.selection else UiInk.outline, shape),
         contentAlignment = Alignment.Center,
     ) {

@@ -1255,6 +1255,7 @@ class FeedPlayer(
             "media3InUseBytes=${playbackAllocator.totalBytesAllocated} parkedForArchive=$parkedForArchive mediaItems=${player.mediaItemCount} " +
             "videoDecoders=$activeVideoDecoderCount audioDecoders=$activeAudioDecoders audioHardwareClock=NOT_MEASURED")
     }
+    private val videoOwners = VideoCodecOwners()
     private val decoderReleaseRevision=kotlinx.coroutines.flow.MutableStateFlow(0L)
     var activeVideoDecoderCount by mutableStateOf(0)
         private set
@@ -1985,9 +1986,12 @@ class FeedPlayer(
                     firstFrameRendered = false
                     archiveVodSession?.startupStage("DECODER_INITIALIZED")
                 }
-                activeVideoDecoderCount++
+                val owner = videoOwners.start(decoderName, initializedTimestampMs)
+                activeVideoDecoderCount = videoOwners.size
                 decoderReleaseRevision.value++
-                playbackEvent("codec-owner-init", "decoder=$decoderName count=$activeVideoDecoderCount actualCodecBytes=NOT_MEASURED")
+                playbackEvent("codec-owner-init", "decoder=$decoderName count=$activeVideoDecoderCount actualCodecBytes=NOT_MEASURED " +
+                    "codecGeneration=${owner.generation} startedMs=$initializedTimestampMs terminal=$memoryOwnerRetired")
+                if (memoryOwnerRetired) return
                 updateMemoryOwner()
                 if (stream.allowHevcProfileProbe) {
                     HevcFeedProfileCapture.updateVideoDecoder(
@@ -1998,13 +2002,27 @@ class FeedPlayer(
             }
 
             override fun onVideoDecoderReleased(eventTime: AnalyticsListener.EventTime, decoderName: String) {
-                sceneCodecCorrelation.reset()
-                codecReleaseTiming.resetEpoch()
-                directLifecycle.recovery.resetProgress()
-                lastSampleRendered=-1;lastSampleDropped=-1
-                activeVideoDecoderCount = (activeVideoDecoderCount - 1).coerceAtLeast(0)
+                val latest = videoOwners.latest
+                val retired = videoOwners.retire(decoderName)
+                if (retired == null) {
+                    playbackEvent("codec-owner-unmatched", "decoder=$decoderName count=$activeVideoDecoderCount terminal=$memoryOwnerRetired")
+                    return
+                }
+                // A delayed release of a previous decoder must not clear the
+                // current frame fence or its monotonic timestamp history.
+                if (retired === latest && !memoryOwnerRetired) {
+                    sceneCodecCorrelation.reset()
+                    codecReleaseTiming.resetEpoch()
+                    directLifecycle.recovery.resetProgress()
+                    lastSampleRendered=-1;lastSampleDropped=-1
+                    decoder = videoOwners.latest?.name.orEmpty()
+                }
+                activeVideoDecoderCount = videoOwners.size
                 decoderReleaseRevision.value++
-                playbackEvent("codec-owner-release", "decoder=$decoderName count=$activeVideoDecoderCount actualCodecBytes=NOT_MEASURED")
+                playbackEvent("codec-owner-release", "decoder=$decoderName count=$activeVideoDecoderCount actualCodecBytes=NOT_MEASURED " +
+                    "codecGeneration=${retired.generation} surfaceId=${retired.surfaceId} outputRevision=${retired.outputRevision} " +
+                    "sameNameOverlap=${videoOwners.latest?.name == decoderName} terminal=$memoryOwnerRetired")
+                if (memoryOwnerRetired) return
                 if (activeVideoDecoderCount == 0) { decoder = ""; nativeSourceRendition = null }
                 trimInactivePool()
                 updateMemoryOwner()
@@ -2016,6 +2034,12 @@ class FeedPlayer(
                 output: Any,
                 renderTimeMs: Long,
             ) {
+                if (memoryOwnerRetired) return
+                val frameOwner = videoOwners.latest
+                if (frameOwner != null && renderTimeMs >= 0 && renderTimeMs < frameOwner.startedMs) {
+                    playbackEvent("codec-output-rejected", "codecGeneration=${frameOwner.generation} reason=PREVIOUS_DECODER")
+                    return
+                }
                 // Qualify period/representation before giving the actual
                 // output surface permission to show a replacement frame.
                 val installedAtlas = sceneCodecCorrelation.atlasFence.installedDescriptor()
@@ -2048,6 +2072,10 @@ class FeedPlayer(
                     !directLifecycle.acknowledge(output, renderTimeMs)) return
                 if (!remotePlaybackSuspended && activeVideoDecoderCount > 0 &&
                     (!outputCadence.composedSingle || atlasOutput)) {
+                    frameOwner?.rendered(System.identityHashCode(output))
+                    if (DiagnosticLogs.recording) playbackEvent("codec-owner-output",
+                        "codecGeneration=${frameOwner?.generation} surfaceId=${frameOwner?.surfaceId} " +
+                            "outputRevision=${frameOwner?.outputRevision} renderTimeMs=$renderTimeMs")
                     mediaTrace.mediaFrame(installedAtlas?.generation ?: if (outputCadence.composedSingle)
                         archiveStartupSequence else directLifecycle.generation, renderTimeMs, outputCadence.composedSingle)
                 }

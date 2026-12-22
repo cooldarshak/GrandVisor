@@ -5796,47 +5796,109 @@ class AppState(
                             DefaultNetworkEpoch.snapshot()==networkEpoch && PlanRProduction.current === trial &&
                             PlanSProgressiveNetwork.observe(context)==network
                         var refreshed = upcoming
+                        val primaryStored = java.util.concurrent.atomic.AtomicBoolean()
                         val warmed = kotlinx.coroutines.withTimeoutOrNull(PickerWarmSelectionPolicy.PICKER_BUDGET_MS) {
-                            capture.warmMetadata(F1DashFeedCapture.Feed(stream.profileLabel,url,height,
-                                stream.hlsAlternatives?.forSource(stream,url).orEmpty()),position,height,
-                                upcoming, progress, refreshWindow = { initial ->
-                                    // Apply owns a promoted read. Never wait for UI work or
-                                    // change the target of an already joined foreground read.
-                                    if (promotedPickerEpoch.get()==epoch) initial else
-                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
-                                            if (promotedPickerEpoch.get()==epoch) return@withContext initial
-                                            if (picker !== sheet || owner !== benchmarkPlaybackOwner ||
-                                                sessions[sheet.contentId] !== offer || pickerWarmupEpoch.get()!=epoch ||
-                                                owner.recoveringProgramme || owner.buffering || owner.player.totalBufferedDuration < 6_000L ||
-                                                benchmarkSeekPending) return@withContext null
-                                            if (direct) {
-                                                val next = directWindow() ?: return@withContext null
-                                                if (next.durationUs != initial.durationUs ||
-                                                    next.programmeStartUs != initial.programmeStartUs &&
+                            val primary = async {
+                                capture.warmMetadata(F1DashFeedCapture.Feed(stream.profileLabel,url,height,
+                                    stream.hlsAlternatives?.forSource(stream,url).orEmpty()),position,height,
+                                    upcoming, progress, refreshWindow = { initial ->
+                                        // Apply owns a promoted read. Never wait for UI work or
+                                        // change the target of an already joined foreground read.
+                                        if (promotedPickerEpoch.get()==epoch) initial else
+                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                                                if (promotedPickerEpoch.get()==epoch) return@withContext initial
+                                                if (picker !== sheet || owner !== benchmarkPlaybackOwner ||
+                                                    sessions[sheet.contentId] !== offer || pickerWarmupEpoch.get()!=epoch ||
+                                                    owner.recoveringProgramme || owner.buffering || owner.player.totalBufferedDuration < 6_000L ||
+                                                    benchmarkSeekPending) return@withContext null
+                                                if (direct) {
+                                                    val next = directWindow() ?: return@withContext null
+                                                    if (next.durationUs != initial.durationUs ||
+                                                        next.programmeStartUs != initial.programmeStartUs &&
+                                                        !PickerWarmSelectionPolicy.advanceWindow(initial.programmeStartUs,
+                                                            initial.durationUs,next.programmeStartUs)) return@withContext null
+                                                    pickerMetadataWarm?.takeIf { it.epoch==epoch }?.upcoming=next
+                                                    refreshed=next
+                                                    return@withContext next
+                                                }
+                                                val graph=owner.archiveVideoGraph ?: return@withContext null
+                                                val player=owner.player
+                                                val speed=player.playbackParameters.speed
+                                                val at=player.currentPosition
+                                                val forecast=PickerWarmSelectionPolicy.forecastMs(at,speed,
+                                                    graph.adaptiveVideoEligible && player.isPlaying,
+                                                    owner.archiveSceneSession?.recentCameraReadMs() ?: 0L)
+                                                val next=graph.nextPickerMediaWindow(forecast,speed) ?: return@withContext null
+                                                if (next.durationUs!=initial.durationUs ||
+                                                    next.programmeStartUs!=initial.programmeStartUs &&
                                                     !PickerWarmSelectionPolicy.advanceWindow(initial.programmeStartUs,
                                                         initial.durationUs,next.programmeStartUs)) return@withContext null
                                                 pickerMetadataWarm?.takeIf { it.epoch==epoch }?.upcoming=next
                                                 refreshed=next
-                                                return@withContext next
+                                                next
                                             }
-                                            val graph=owner.archiveVideoGraph ?: return@withContext null
-                                            val player=owner.player
-                                            val speed=player.playbackParameters.speed
-                                            val at=player.currentPosition
-                                            val forecast=PickerWarmSelectionPolicy.forecastMs(at,speed,
-                                                graph.adaptiveVideoEligible && player.isPlaying,
-                                                owner.archiveSceneSession?.recentCameraReadMs() ?: 0L)
-                                            val next=graph.nextPickerMediaWindow(forecast,speed) ?: return@withContext null
-                                            if (next.durationUs!=initial.durationUs ||
-                                                next.programmeStartUs!=initial.programmeStartUs &&
-                                                !PickerWarmSelectionPolicy.advanceWindow(initial.programmeStartUs,
-                                                    initial.durationUs,next.programmeStartUs)) return@withContext null
-                                            pickerMetadataWarm?.takeIf { it.epoch==epoch }?.upcoming=next
-                                            refreshed=next
-                                            next
-                                        }
-                                }, stillCurrent = ::currentOffer)
-                        }
+                                    }, stillCurrent = ::currentOffer).also { primaryStored.set(it) }
+                            }
+                            if (upcoming != null) {
+                                primary.invokeOnCompletion { progress.selectionChanged() }
+                                progress.awaitMetadata(primary)
+                                // While the primary video is in flight, one additional
+                                // explicit pick can resolve metadata. Never queue another
+                                // video, create a PLAY request or extend the picker budget.
+                                while (primary.isActive && (progress.published || progress.reusedPrerequisites) &&
+                                    promotedPickerEpoch.get() != epoch && currentOffer()) {
+                                    val request = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                                        val other = sheet.selected.lastOrNull { it != candidate } ?: return@withContext null
+                                        if (picker !== sheet || pickerWarmupEpoch.get() != epoch ||
+                                            owner !== benchmarkPlaybackOwner || sessions[sheet.contentId] !== offer ||
+                                            candidate !in sheet.selected || pickerWarmupAttempts >= 8 ||
+                                            owner.buffering || owner.recoveringProgramme || !owner.player.isPlaying ||
+                                            owner.player.totalBufferedDuration < 12_000L || benchmarkSeekPending ||
+                                            MediaOriginRecovery.programmeReads.get() != 0 ||
+                                            thermal >= 4 || playbackThermalStatus !in 0..2 ||
+                                            pickerMetadataHeight(sheet, stream.profileLabel) != height) return@withContext null
+                                        val next = runCatching { offer.channelStream(other, sheet.contentId) }.getOrNull()
+                                            ?: return@withContext null
+                                        val uri = next.authorizedHlsCandidateUrl ?: next.url
+                                        if (next.licenseUrl != null && (direct || next.authorizedHlsCandidateUrl == null) ||
+                                            next.profileLabel == stream.profileLabel || next.profileLabel == owner.sourceStream.profileLabel ||
+                                            next.profileLabel in owner.archiveSceneSession?.sourceLabels.orEmpty() ||
+                                            Uri.parse(uri).scheme != "https" || ManifestProtocol.fromUrl(uri) != ManifestProtocol.HLS)
+                                            return@withContext null
+                                        pickerWarmupAttempts++
+                                        other to F1DashFeedCapture.Feed(next.profileLabel, uri,
+                                            pickerMetadataHeight(sheet, next.profileLabel),
+                                            next.hlsAlternatives?.forSource(next, uri).orEmpty())
+                                    }
+                                    if (request == null) {
+                                        if (!progress.awaitSelectionChange()) break
+                                        continue
+                                    }
+                                    if (promotedPickerEpoch.get() == epoch || !currentOffer()) break
+                                    val charge = app.grandvisor.tiled.SpeculativeMemoryAdmission.process.tryReserve(
+                                        2L * PickerWarmSelectionPolicy.videoLimit(0),
+                                        app.grandvisor.tiled.SpeculativeMemoryAdmission.limit(headroom)) ?: break
+                                    charge.use metadata@{
+                                        if (!warmReceipt.nextMetadataLane()) return@metadata
+                                        val other = app.grandvisor.tiled.F1HlsFeedCapture(factory, finiteReuse = warmScope,
+                                            speculativeMetadata = true)
+                                        try {
+                                            val stored = other.warmMetadata(request.second, position,
+                                                checkNotNull(request.second.preferredHeight)) {
+                                                currentOffer() && request.first in sheet.selected && candidate in sheet.selected
+                                            }
+                                            result("PARALLEL_METADATA channelId=${request.first.channelId} stored=$stored")
+                                        } catch (cancel: kotlinx.coroutines.CancellationException) {
+                                            throw cancel
+                                        } catch (failure: Exception) {
+                                            result("PARALLEL_METADATA_DECLINED type=${failure.javaClass.simpleName}")
+                                        } finally { other.reset() }
+                                    }
+                                    break
+                                }
+                            }
+                            primary.await()
+                        } ?: true.takeIf { primaryStored.get() }
                         if (warmed == true && warmReceipt.hasPreparedFragment && currentOffer()) {
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                                 pickerMetadataWarm?.takeIf { it.epoch == epoch }?.let { stagePickerArchive(sheet, it) }
@@ -6421,7 +6483,9 @@ class AppState(
      * Feeds already on screen start out picked; tapping one unpicks it to make room. New feeds
      * can be picked until the screen would hold four.
      */
-    fun togglePick(channel: Channel) {
+    fun togglePick(channel: Channel) = togglePick(channel, allowDiagnosticWarm = false)
+
+    private fun togglePick(channel: Channel, allowDiagnosticWarm: Boolean) {
         val sheet = picker ?: return
         val selectionLimit = if (layoutMode == LayoutMode.TILE_TEST) 2 else feedSelectionLimit
         val full = pickedCount(sheet) >= selectionLimit
@@ -6435,7 +6499,7 @@ class AppState(
             else -> sheet.selected.add(channel)
         }
         sheet.undoReservation=reservePickerUndo(sheet)
-        warmPickedMetadata(sheet)
+        warmPickedMetadata(sheet, allowDiagnosticWarm)
     }
 
     private data class PickerReadiness(val cachedInputsAtActivation: Boolean, val candidateWaitMs: Double,
@@ -6617,7 +6681,7 @@ class AppState(
             avcPickerPrepared(sheet, avcStoredBeforeApply, avcNetwork, handler) else null
         val activationReadiness = if (inputReceipt != null && !fromStart) pickerReadiness(sheet, handler) else null
         val warmBeforeApply = pickerMetadataWarm
-        val dataScope = if (warmBeforeApply != null) PlanRMediaTransport.metadataCacheScope() else null
+        val dataScope = if (inputReceipt != null && warmBeforeApply != null) PlanRMediaTransport.metadataCacheScope() else null
         val parentsBeforeApply = if (warmBeforeApply != null && dataScope != null)
             warmBeforeApply.receipt.residentMetadata(dataScope) else null
         val preparedBeforeApply = if (warmBeforeApply != null && dataScope != null && warmBeforeApply.receipt.hasPreparedFragment)
@@ -16962,7 +17026,7 @@ class AppState(
      * batch-only scenario route. Cold vs bounded warm dwell retains the
      * same requested selection and owner. No additional authorization. */
     internal suspend fun planVScenarioPickerSelect(contentId:Long,channels:List<Channel>,
-        dwellMs:Long,warm:Boolean,expirePrepared:Boolean=false):Boolean {
+        dwellMs:Long,warm:Boolean,expirePrepared:Boolean=false,sequentialPicks:Boolean=false):Boolean {
         fun reject(reason: String): Boolean {
             android.util.Log.i("PitwallPlanT", "PICKER_ADMISSION result=REJECTED reason=$reason")
             return false
@@ -16992,13 +17056,29 @@ class AppState(
         val sheet=FeedPicker(contentId,titles[contentId].orEmpty(),false)
         sheet.channels=catalogue
         sheet.removing.addAll(removed.map{it.channel})
-        sheet.selected.addAll(channels.filter{it !in current})
+        val additions = channels.filter { it !in current }
+        if (sequentialPicks && (!warm || additions.size != 2 || removed.isNotEmpty()))
+            return reject("PAIRED_PICK_SCOPE")
+        if (!sequentialPicks) sheet.selected.addAll(additions)
         picker=sheet
         sheet.undoReservation=reservePickerUndo(sheet)
         prioritizeCameraEdit(contentId)
         try {
-            if(warm)warmPickedMetadata(sheet,allowDiagnosticWarm=true)
-            if(dwellMs>0)kotlinx.coroutines.delay(dwellMs)
+            if (sequentialPicks) {
+                val opened = android.os.SystemClock.elapsedRealtime()
+                for ((index, channel) in additions.withIndex()) {
+                    if (picker !== sheet || tiles.map { it.id to it.feed } != original || blocked() != null)
+                        return reject("STALE_PAIRED_PICK")
+                    togglePick(channel, allowDiagnosticWarm = true)
+                    val deadline = opened + dwellMs * (index + 1) / additions.size
+                    kotlinx.coroutines.delay((deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+                }
+                if (sheet.selected.toList() != additions || sheet.removing.isNotEmpty())
+                    return reject("PAIRED_PICK_CHANGED")
+            } else {
+                if(warm)warmPickedMetadata(sheet,allowDiagnosticWarm=true)
+                if(dwellMs>0)kotlinx.coroutines.delay(dwellMs)
+            }
             if(expirePrepared){
                 if(!warm)return reject("NO_WARMUP")
                 val obsolete=pickerWarmupJob

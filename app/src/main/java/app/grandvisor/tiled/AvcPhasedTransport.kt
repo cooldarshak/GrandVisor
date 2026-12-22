@@ -359,7 +359,7 @@ internal class AvcPhasedTransport(
             android.util.Log.i("GrandVisorSingleDecoder",
                 "AVC_TRANSPORT_REJECT camera=${choice.camera} segment=${extent.index} " +
                     "proof=${error.proof.name} bytes=${response.bytes.size} " +
-                    "durationUs=${extent.endUs - extent.startUs} startUs=${extent.startUs}")
+                    "durationUs=${extent.endUs - extent.startUs} startUs=${extent.startUs}${error.packetInfo}")
             throw error
         } finally {
             response.bytes.fill(0)

@@ -45,7 +45,10 @@ class TestAutomaticProgressive(unittest.TestCase):
         callback=f.split("override fun onRenderedFirstFrame(",1)[1].split("if (!firstFrameLogged)",1)[0]
         init=f.split("override fun onVideoDecoderInitialized(",1)[1].split("override fun onVideoDecoderReleased(",1)[0]
         self.assertIn("archiveVodSession != null || protectedLiveDashSource != null",init)
-        self.assertLess(init.index("firstFrameRendered = false"),init.index("activeVideoDecoderCount++"))
+        self.assertLess(init.index("firstFrameRendered = false"), init.index("videoOwners.start("))
+        self.assertLess(init.index("videoOwners.start("), init.index("activeVideoDecoderCount = videoOwners.size"))
+        self.assertLess(callback.index("if (memoryOwnerRetired) return"), callback.index("acknowledgeOutput("))
+        self.assertLess(callback.index("renderTimeMs < frameOwner.startedMs"), callback.index("acknowledgeOutput("))
         self.assertIn("?: protectedLiveDashSource?.codecFormatId",callback)
         rolling=src("tiled/ProtectedHevcLiveDashSource.kt")
         self.assertIn("representationId = codecFormatId",rolling)

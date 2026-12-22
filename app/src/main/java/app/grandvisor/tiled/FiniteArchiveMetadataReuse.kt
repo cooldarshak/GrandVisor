@@ -40,9 +40,12 @@ internal class FiniteArchiveMetadataReuse(
     class WarmReceipt internal constructor(internal val owner: FiniteArchiveMetadataReuse, internal val epoch: Long) {
         companion object { private val ids=java.util.concurrent.atomic.AtomicLong() }
         internal val id=ids.incrementAndGet()
-        internal val masterRead = PickerMasterRead()
-        internal val variantRead = PickerMasterRead()
-        internal val initRead = PickerMasterRead()
+        @Volatile internal var masterRead = PickerMasterRead()
+            private set
+        @Volatile internal var variantRead = PickerMasterRead()
+            private set
+        @Volatile internal var initRead = PickerMasterRead()
+            private set
         private val joined = java.util.concurrent.atomic.AtomicInteger()
         internal fun joinedRead() { joined.incrementAndGet() }
         fun joinedReads() = joined.get()
@@ -73,7 +76,21 @@ internal class FiniteArchiveMetadataReuse(
             media?.retire()
             media = null
         }
-        internal fun promoteActive() = masterRead.promoteActive() ||
+        // The first source has published its parents and is reading video.
+        // Reset only the single-use metadata handles. Never detach a reader
+        // already adopted by Apply, or the independent media transfer.
+        @Synchronized internal fun nextMetadataLane(): Boolean {
+            if (closed || !isCurrent() || masterRead.promoted || variantRead.promoted || initRead.promoted) return false
+            parents.clear()
+            masterRead.retire()
+            variantRead.retire()
+            initRead.retire()
+            masterRead = PickerMasterRead()
+            variantRead = PickerMasterRead()
+            initRead = PickerMasterRead()
+            return true
+        }
+        @Synchronized internal fun promoteActive() = masterRead.promoteActive() ||
             variantRead.promoteActive() || initRead.promoteActive()
         // A receipt may prepare several onboards serially. Each transfer
         // has its own completion signal and carries its original media epoch.
@@ -622,7 +639,11 @@ internal class FiniteArchiveMetadataReuse(
     private fun retentionCursor(now:Long):Long? = playbackCursor?.takeIf {
         it.generation == generation && it.media == mediaEpoch && it.positionUs>=0 && now-it.observedAt in 0L..8_000L
     }?.positionUs
+    // Only estimates are held here. Foreground reads can always take priority.
+    private val pendingCameraBytes = mutableMapOf<FragmentKey, Long>()
+
     private fun clearFragmentsLocked(){
+        pendingCameraBytes.clear()
         lastDemandBudget=0L
         removalHistory.clear()
         removalSerial=0L
@@ -1001,6 +1022,42 @@ internal class FiniteArchiveMetadataReuse(
         }
         // Skip known duplicates and oversized ranges before issuing a picker
         // request. Unknown lengths still undergo exact admission on publication.
+        /** Reserve against the same eligible victims used at publication. A
+         * concurrent edit cannot count those bytes twice. Never evict on a
+         * forecast or hold the cache monitor during a network read. */
+        fun reserveEarly(key: FragmentKey, ticket: Long, network: Any, estimate: Long): AutoCloseable? =
+            synchronized(owner) {
+                with(owner) {
+                    if (epoch != generation || ticket != mediaEpoch || !mediaAllowed || estimate <= 0 ||
+                        key in pendingCameraBytes || !replaySnapshots) return null
+                    prune()
+                    if (key in fragments) return null
+                    val cap = lastDemandBudget.coerceIn(0L, MAX_FRAGMENT_BYTES)
+                    if (estimate > cap) return null
+                    val now = nowMs()
+                    val at = retentionCursor(now)
+                    var free = cap - fragmentBytes - pendingCameraBytes.values.sum()
+                    var slots = entryLimit(cap) - fragments.size - pendingCameraBytes.size
+                    for ((old, entry) in fragments) {
+                        if (free >= estimate && slots > 0) break
+                        if (!cameraVictim(old, entry, key, network, now, at)) continue
+                        free += entry.bytes.size
+                        slots++
+                    }
+                    if (free < estimate || slots <= 0) {
+                        deferredGroups++
+                        return null
+                    }
+                    pendingCameraBytes[key] = estimate
+                    val closed = java.util.concurrent.atomic.AtomicBoolean()
+                    AutoCloseable {
+                        if (closed.compareAndSet(false, true)) synchronized(owner) {
+                            if (ticket == mediaEpoch && epoch == generation) pendingCameraBytes.remove(key)
+                        }
+                    }
+                }
+            }
+
         fun canPreparePicker(key:FragmentKey,limit:Long,network:Any?=null):Boolean = synchronized(owner) {
             with(owner) {
                 if(epoch!=generation || !mediaAllowed || warmReceipt==null)return false
@@ -1505,6 +1562,12 @@ internal class FiniteArchiveMetadataReuse(
             (old.startUs-at)/old.durationUs>=2L
     }
 
+    private fun cameraVictim(old: FragmentKey, entry: FragmentEntry, target: FragmentKey,
+                             network: Any?, now: Long, at: Long?) =
+        old != target && !entry.reserved(now) && entry.networkScope == network &&
+            old.discontinuity == target.discontinuity && !protectedProgramme(old, entry, at) &&
+            (entry.optional || pickerVictim(old, entry, target, network, now))
+
     // Drop the undo preference before exceeding a hard byte or entry cap.
     private fun evictDemand(room:Long, slots:Int, keep:FragmentKey) {
         val now=nowMs()
@@ -1559,7 +1622,8 @@ internal class FiniteArchiveMetadataReuse(
                 "CAMERA_STORE_DECLINED reason=$reason optional=$optional entries=${fragments.size} bytes=$fragmentBytes budget=$budget")
             return false
         }
-        if(epoch!=generation||ticket!=mediaEpoch)return reject("STALE")
+        if(epoch!=generation||ticket!=mediaEpoch || early != null &&
+            (early.ticket != ticket || early.size != bytes.size)) return reject("STALE")
         if(!mediaAllowed)return reject("PRESSURE")
         if(ttl<=0||bytes.isEmpty())return reject("EXPIRED_OR_EMPTY")
         val lifetime=ttl.coerceAtMost(when {
@@ -1576,12 +1640,11 @@ internal class FiniteArchiveMetadataReuse(
         if (warmReceipt != null || optional) {
             val prior=fragments[key]
             if(prior!=null && (optional || prior.warmReceipt==null))return reject("DUPLICATE")
-            if (warmReceipt != null && (fragmentBytes+bytes.size>cap || fragments.size>=slots)) {
+            if ((warmReceipt != null || early != null) && (fragmentBytes+bytes.size>cap || fragments.size>=slots)) {
                 val now=nowMs()
+                val at=retentionCursor(now)
                 val victims=fragments.entries.filter { (old,entry) ->
-                    !entry.reserved(now) && entry.networkScope==networkScope &&
-                        (!protectedProgramme(old,entry,retentionCursor(now)) &&
-                            (entry.optional || pickerVictim(old,entry,key,networkScope,now)))
+                    cameraVictim(old,entry,key,networkScope,now,at)
                 }.sortedByDescending { it.key.startUs }.map { it.key to it.value.bytes.size }
                 val needed=fragmentBytes-(prior?.bytes?.size?:0)+bytes.size-cap
                 if (victims.sumOf { it.second.toLong() } >= needed &&
@@ -1590,7 +1653,7 @@ internal class FiniteArchiveMetadataReuse(
                         if (fragmentBytes-(prior?.bytes?.size?:0)+bytes.size<=cap &&
                             (prior!=null || fragments.size<slots)) break
                         val victim=fragments.remove(old) ?: continue
-                        removed(old,"PICKER_RESERVATION")
+                        removed(old,if (early != null) "EARLY_RESERVATION" else "PICKER_RESERVATION")
                         if (!victim.optional) distantReclaimed+=victim.bytes.size
                         fragmentBytes-=victim.bytes.size
                         victim.bytes.fill(0)
@@ -1744,7 +1807,8 @@ internal class FiniteArchiveMetadataReuse(
         lookups.addAndGet(Lookup.FRAGMENT_STORE_BYTES.ordinal,stored.size.toLong())
         val prefetched = optional || warmReceipt != null
         fragments[key]=FragmentEntry(stored,expires,warmReceipt,networkScope,optional,programme=programme || replaced?.programme == true,
-            usage=FragmentUsage(mediaEpoch,stored.size,prefetched,early))
+            usage=FragmentUsage(mediaEpoch,stored.size,prefetched,early),
+            cameraUntil=if (early != null) minOf(now+2_500L,expires) else 0L)
         storedBytes+=bytes.size
         if (prefetched) prefetchedStoredBytes+=stored.size
         if (app.grandvisor.DiagnosticLogs.recording) {

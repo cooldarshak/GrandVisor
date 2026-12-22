@@ -7,6 +7,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanA401Test {
+    @Test fun pairedPickerIsIndependentOfTheFullLadderAndAlwaysRestoresTheProgramme() {
+        assertTrue(PlanA401.pairedPicks(2).isEmpty())
+        for (limit in 3..8) {
+            val steps = PlanA401.pairedPicks(limit)
+            assertEquals(if (limit >= 5) listOf(3, 5, 1) else listOf(3, 1), steps.map { it.slots.size })
+            var prior = listOf(0)
+            for (step in steps.dropLast(1)) {
+                assertEquals(prior, step.slots.dropLast(2))
+                assertTrue(step.slots.all { it < limit })
+                assertTrue(step.dwellMs in 1L..2500L)
+                prior = step.slots
+            }
+            assertEquals(listOf(0), steps.last().slots)
+        }
+    }
+
     @Test fun negativeEvidenceIsDistinguishedFromMissingInstrumentationAndLateHits() {
         fun capture(lanes: List<Supply>, retained: Boolean = true): JSONObject {
             val timing = A4SwitchTiming(100)

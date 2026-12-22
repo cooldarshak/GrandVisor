@@ -191,6 +191,17 @@ internal object PlanA401 {
 
     const val MAX_INPUT_GAP_MS = 25_000L
 
+    /** Short probe for a picker that stays open across two explicit choices.
+     * Dwell is test input only. No delay is applied to a user's selection. */
+    fun pairedPicks(available: Int): List<Step> {
+        if (available < 3) return emptyList()
+        return buildList {
+            add(Step("ADD", listOf(0, 1, 2), 1_000L))
+            if (available >= 5) add(Step("ADD", listOf(0, 1, 2, 3, 4), 1_000L))
+            add(Step("REMOVE", listOf(0)))
+        }
+    }
+
     fun ladder(available:Int):List<Step> = buildList {
         val count = minOf(5,available)
         if (count < 2) return@buildList

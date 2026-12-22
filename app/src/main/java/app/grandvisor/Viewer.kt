@@ -3167,6 +3167,9 @@ internal fun CampaignDiagnosticsControls(app: AppState) {
         return
     }
     Text("Installed GrandVisor ${BuildConfig.VERSION_NAME} · ${BuildConfig.SOURCE_SHA.take(7)}",style=Type.footnote)
+    PlayerSecondaryButton("Quick check · add two onboards at a time") {
+        PlanRProductionBenchmark.startA401(app, pairedPicks = true)
+    }
     PlayerSecondaryButton("Run A4-01 feed switching test") {
         PlanRProductionBenchmark.startA401(app)
     }

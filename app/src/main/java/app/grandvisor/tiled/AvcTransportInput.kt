@@ -23,7 +23,7 @@ internal object AvcTransportInput {
         COLOUR, CADENCE_AND_GROUPS, CLOCK_CONTINUITY, CAMERA_GROUPS
     }
 
-    class Unsupported(val proof: Proof, cause: Exception? = null) :
+    class Unsupported(val proof: Proof, cause: Exception? = null, val packetInfo: String = "") :
         IllegalArgumentException("Legacy AVC transport proof failed at ${proof.name}", cause)
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)

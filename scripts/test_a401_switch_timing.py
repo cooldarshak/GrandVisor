@@ -1289,3 +1289,28 @@ class A401SwitchTimingTest(unittest.TestCase):
                 analyze([self.report,dict(self.report,run=2,**{field:value})])
         with self.assertRaises(ValueError):
             analyze([self.report,dict(self.report,plannedSwitches=3)])
+
+
+class PairedPickerLatencyTest(unittest.TestCase):
+    def test_only_matched_conditions_and_verified_motion_can_be_compared(self):
+        from scripts.a401_switch_timing import picker_latency
+        row = dict(contentId=9, requestedSources=["main", "a", "b"], addedSources=["a", "b"],
+                   outcome="MOVING_REQUESTED_ATLAS", hasMovingRequestedEglEdge=True,
+                   tapMonotonicNs=5000000, firstMovingRequestedAtlasEglMs=2500,
+                   input=dict(source="ANDROID_POINTER_DISPATCH", handlerNs=2000000,
+                              touchUpDispatchToHandlerMs=1),
+                   switchTiming=dict(arms=[dict(atMs=1600)],
+                                     atIntent=dict(visibleCount=1, installedCount=1, playbackSpeed=1),
+                                     verifiedReadinessAtActivation=dict(state="MISSING_INPUTS",
+                                                                       incomingSupply=["VIDEO", "MASTER"])))
+        cohort, _, times = picker_latency(row)
+        self.assertEqual(times, dict(upToHandler=1, handlerToArm=1603,
+                                     armToSubmission=900, handlerToSubmission=2503))
+        row["input"]["source"] = "APP_SCRIPTED_HANDLER"
+        self.assertEqual(cohort, picker_latency(row)[0])
+        self.assertNotEqual(cohort, picker_latency(dict(row, contentId=10))[0])
+        self.assertIsNone(picker_latency(dict(row, hasMovingRequestedEglEdge=False)))
+        row["switchTiming"]["verifiedReadinessAtActivation"]["incomingSupply"] = ["RESIDENT", "RESIDENT"]
+        self.assertNotEqual(cohort, picker_latency(row)[0])
+        row["switchTiming"]["arms"] = [dict(atMs=3000)]
+        self.assertIsNone(picker_latency(row))

@@ -47,7 +47,16 @@ class AvcPhasedTransportAndroidTest {
             val i = at - start + 3
             rest[i] = ((rest[i].toInt() and 0xf0) or ((byte(at + 3) + 1) and 15)).toByte()
         }
-        val split = original.copyOfRange(0, start) + prefix + prefix + rest
+        val clock = ByteArray(188) { 0xff.toByte() }.apply {
+            this[0] = 0x47
+            this[1] = (pid(start) shr 8).toByte()
+            this[2] = pid(start).toByte()
+            this[3] = (0x20 or (byte(start + 3) and 15)).toByte()
+            this[4] = 7
+            this[5] = 0x10
+            fill(0, 6, 12)
+        }
+        val split = original.copyOfRange(0, start) + prefix + prefix + clock + rest
         val expected = AvcLegacyTsDemux.read(original, 50) { true }
         val actual = AvcLegacyTsDemux.read(split, 50) { true }
         assertEquals(50, actual.samples.size)

@@ -559,16 +559,22 @@ internal fun carTargetAt(
     point: Offset,
     halfSizePx: Float,
 ): String? {
-    if (halfSizePx <= 0f) return null
-    return positions.asSequence()
-        .map { (number, at) ->
-            val dx = point.x - at.x
-            val dy = point.y - at.y
-            Triple(number, dx, dy)
+    if (!(halfSizePx > 0f)) return null
+    var nearest: String? = null
+    var distance = Float.POSITIVE_INFINITY
+    for (i in positions.indices) {
+        val (number, at) = positions[i]
+        val dx = point.x - at.x
+        val dy = point.y - at.y
+        if (kotlin.math.abs(dx) <= halfSizePx && kotlin.math.abs(dy) <= halfSizePx) {
+            val squared = dx * dx + dy * dy
+            if (nearest == null || squared < distance) {
+                nearest = number
+                distance = squared
+            }
         }
-        .filter { (_, dx, dy) -> kotlin.math.abs(dx) <= halfSizePx && kotlin.math.abs(dy) <= halfSizePx }
-        .minByOrNull { (_, dx, dy) -> dx * dx + dy * dy }
-        ?.first
+    }
+    return nearest
 }
 
 private val MAP_MARGIN = 22.dp

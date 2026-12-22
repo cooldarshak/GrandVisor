@@ -728,6 +728,40 @@ class FiniteArchiveMetadataReuseTest{
         cache.clear()
     }
 
+    @Test fun imminentCamerasShareSpaceAndDoNotDisplacePlaybackOrOneAnother() {
+        val scope = FiniteArchiveMetadataReuse(replaySnapshots = true) { 100L }.scope("ua","auth","entitlement")
+        val ticket = scope.fragmentTicket()!!
+        val key = FiniteArchiveMetadataReuse.FragmentKey("main",0,4,"init",0,1000,0)
+        val bytes = byteArrayOf(1,2,3,4)
+        val later = key.copy(uri="later", startUs=4000L)
+        val incoming = key.copy(uri="incoming")
+        val other = key.copy(uri="other")
+        assertTrue(scope.rememberReplayFragment(key,bytes,1000,8,ticket,"wifi",false,programme=true))
+        assertTrue(scope.rememberReplayFragment(later,bytes,1000,8,ticket,"wifi",true))
+        assertArrayEquals(bytes,scope.fragment(key,8,"wifi"))
+        assertNull(scope.reserveEarly(incoming,ticket,"cell",4))
+        assertNull(scope.reserveEarly(incoming,ticket,"wifi",5))
+        val lease = checkNotNull(scope.reserveEarly(incoming,ticket,"wifi",4))
+        assertNull(scope.reserveEarly(other,ticket,"wifi",4))
+        assertTrue(scope.rememberReplayFragment(incoming,bytes,1000,8,ticket,"wifi",true,
+            early=FiniteArchiveMetadataReuse.EarlyInput(ticket,bytes.size)))
+        lease.close()
+        assertNull(scope.reserveEarly(other,ticket,"wifi",4))
+        assertArrayEquals(bytes,scope.fragment(key,8,"wifi"))
+        assertArrayEquals(bytes,scope.fragment(incoming,8,"wifi"))
+        assertNull(scope.fragment(later,8,"wifi"))
+    }
+
+    @Test fun companionMetadataCannotResetARetiredReceipt() {
+        val scope = FiniteArchiveMetadataReuse(replaySnapshots = true) { 100L }.scope("ua","auth","entitlement")
+        val receipt = scope.withWarmReceipt().second
+        val first = receipt.masterRead
+        assertTrue(receipt.nextMetadataLane())
+        assertFalse(first === receipt.masterRead)
+        receipt.retireReads()
+        assertFalse(receipt.nextMetadataLane())
+    }
+
     @Test fun pickerCanReplaceDistantLookaheadAndOnlyExactForegroundCanJoin() {
         val cache=FiniteArchiveMetadataReuse(replaySnapshots=true) { 100L }
         val scope=cache.scope("ua","auth","entitlement")

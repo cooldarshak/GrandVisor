@@ -251,9 +251,12 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                              refreshWindow: (suspend (PickerMediaWindow) -> PickerMediaWindow?)? = null,
                              stillCurrent: () -> Boolean): Boolean = withContext(Dispatchers.IO) {
         require(speculativeMetadata && finiteReuse != null && height > 0)
+        // A later camera may adopt its own metadata while this camera's
+        // fragment is still arriving. Only this lane's promotion may stop it.
+        val masterRead = finiteReuse.pickerMaster
+        val variantRead = finiteReuse.pickerReads?.variantRead
         fun admitted() = stillCurrent() && !Thread.currentThread().isInterrupted &&
-            finiteReuse.pickerMaster?.promoted != true &&
-            finiteReuse.pickerReads?.variantRead?.promoted != true
+            masterRead?.promoted != true && variantRead?.promoted != true
         if (!admitted()) return@withContext false
         val candidates = PickerReadCancellation.read { authorizedOffers(feed, height..height) }
         coroutineContext.ensureActive()
@@ -837,7 +840,12 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             app.grandvisor.MediaOriginRecovery.programmeReads.get() != 0) return
         val publisher = flights.publish(ArchiveFragmentFlights.Key(key, network, lane.offer.feed.label,
             target.programmeStartUs)) ?: return
+        val estimate = segment.byteRangeLength.takeIf { it > 0 } ?:
+            (lane.offer.format.bitrate.coerceAtLeast(1).toLong() * (segment.durationUs / 1000L) / 8000L)
+                .coerceIn(1L, limit.toLong())
+        val reservation = reuse.reserveEarly(key, ticket, network, estimate)
         try {
+            if (reservation == null || !current()) return
             val response = reader.read(uri, limit, segment.byteRangeOffset, segment.byteRangeLength,
                 speculative = true, cacheMetadata = true, validateClearFraming = true, trackClearMemory = true,
                 recoveryPriority = app.grandvisor.OriginRecoveryPriority.PREPARATION,
@@ -865,7 +873,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                 response.bytes.fill(0)
                 response.closeCharge()
             }
-        } finally { publisher.close() }
+        } finally {
+            reservation?.close()
+            publisher.close()
+        }
     }
 
     private fun loadVodPlaylistAndSharedInit(offer: Offer): LoadedVod {

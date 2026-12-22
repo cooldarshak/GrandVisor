@@ -3010,7 +3010,6 @@ internal class HevcArchiveVodSession(
             // A proof-only subscriber gets a bounded head start. The producer
             // remains independently owned by the playing graph. A miss cannot
             // open a network read until regular foreground demand takes over.
-            if (reuseOnly && candidate && hit==null) throw IOException("Earlier camera input evicted")
             var earlyFlight: FiniteArchiveMetadataReuse.FragmentUsage? = null
             val joined = pickerDelivery?.bytes ?: if (key != null && hit == null && (candidate || reuseOnly))
                 transfers?.join(key, fragmentBudget)?.take(if (reuseOnly) 1_200L else 5_760L) { earlyFlight = it }
@@ -3024,7 +3023,10 @@ internal class HevcArchiveVodSession(
                     optional = seek == null && speculativeOpen(), rewindFromUs = seek?.rewindFromUs,
                     requireNetworkScope = true)
             }
-            if (reuseOnly && hit == null && joined == null) throw ArchiveWarmupCancelledException()
+            if (reuseOnly && hit == null && joined == null) {
+                if (candidate) throw IOException("Earlier camera input evicted")
+                throw ArchiveWarmupCancelledException()
+            }
             if (joined != null && app.grandvisor.DiagnosticLogs.recording)
                 android.util.Log.i("GrandVisorSingleDecoder", "CAMERA_JOINED_TRANSFER group=$number lane=$i bytes=${joined.size}")
             if ((reuseOnly || pickerDelivery != null || (key != null && candidate)) &&

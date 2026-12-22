@@ -302,7 +302,64 @@ def switch_diagnostics(edit):
     return values
 
 
-def runtime_evidence(path):
+def picker_latency(edit):
+    """Decompose measured time. Keep failures and incomplete edges out of matched counts."""
+    def valid(n):
+        return type(n) in (int, float) and math.isfinite(n) and n >= 0
+    receipt = edit.get("input")
+    timing = edit.get("switchTiming")
+    if not isinstance(receipt, dict) or not isinstance(timing, dict):
+        return None
+    source = receipt.get("source")
+    if source not in ("ANDROID_POINTER_DISPATCH", "APP_SCRIPTED_HANDLER", "NON_POINTER_BUTTON_ACTIVATION"):
+        return None
+    intent = timing.get("atIntent")
+    proof = timing.get("verifiedReadinessAtActivation")
+    if not isinstance(intent, dict) or not isinstance(proof, dict):
+        return None
+    requested, added = edit.get("requestedSources"), edit.get("addedSources")
+    if not isinstance(requested, list) or not isinstance(added, list) or not added or not all(
+            isinstance(name, str) for name in requested + added):
+        return None
+    supply = proof.get("incomingSupply")
+    if not isinstance(supply, list) or not all(isinstance(item, str) for item in supply):
+        return None
+    tap, handler = edit.get("tapMonotonicNs"), receipt.get("handlerNs")
+    motion, arms = edit.get("firstMovingRequestedAtlasEglMs"), timing.get("arms")
+    if (edit.get("outcome") != "MOVING_REQUESTED_ATLAS" or edit.get("hasMovingRequestedEglEdge") is not True
+            or type(handler) is not int or type(tap) is not int or not 0 < handler <= tap
+            or not valid(motion) or not isinstance(arms, list) or not arms or not isinstance(arms[-1], dict)):
+        return None
+    arm = arms[-1].get("atMs")
+    if not valid(arm) or arm > motion:
+        return None
+    # Match only within this export. A match still cannot control for network
+    # timing, thermal state, or distance to the next safe cut.
+    cohort = (edit.get("contentId"), intent.get("visibleCount"), intent.get("installedCount"),
+              intent.get("playbackSpeed"), proof.get("state"), tuple(requested), tuple(added), tuple(supply))
+    if (not all(valid(v) for v in cohort[:4]) or not isinstance(cohort[4], str)
+            or cohort[4] in ("", "UNVERIFIED") or len(supply) != len(added) or "UNKNOWN" in supply):
+        return None
+    dispatch = receipt.get("touchUpDispatchToHandlerMs")
+    return cohort, source, {
+        "upToHandler": dispatch if valid(dispatch) else None,
+        "handlerToArm": (tap - handler) / 1e6 + arm,
+        "armToSubmission": motion - arm,
+        "handlerToSubmission": (tap - handler) / 1e6 + motion,
+    }
+
+
+def picker_comparison(rows):
+    scripted = {cohort for cohort, source, _ in rows if source == "APP_SCRIPTED_HANDLER"}
+    for cohort, source, times in rows:
+        if source == "APP_SCRIPTED_HANDLER":
+            continue
+        print("Picker observation", source, "visible", cohort[1], "added", len(cohort[6]),
+              "supply", list(cohort[7]), "matchedScriptedCohort", cohort in scripted,
+              "ms", {key: round(n, 2) if n is not None else None for key, n in times.items()})
+
+
+def runtime_evidence(path, picker_rows=None):
     """Count direct logcat records once across overlapping exports in one ZIP."""
     events = Counter()
     pattern = re.compile(r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+ +\d+ +\d+ [A-Z] "
@@ -324,6 +381,10 @@ def runtime_evidence(path):
                         if not isinstance(edit,dict):
                             continue
                         tap_id = edit.get("tapMonotonicNs")
+                        if picker_rows is not None and type(tap_id) is int and tap_id not in picker_rows:
+                            observed = picker_latency(edit)
+                            if observed is not None:
+                                picker_rows[tap_id] = observed
                         metrics = switch_diagnostics(edit)
                         if type(tap_id) is int and tap_id > 0 and metrics:
                             part[f"EDIT_TIMING tap={tap_id} " + " ".join(
@@ -2116,10 +2177,19 @@ def analyze_exports(paths, cadence_ms=None, lead_ms=350):
     if scripted or cadence_ms is not None:
         analyze(reports, cadence_ms, lead_ms)
 
+    probes = [d for d in reports if d.get("kind") == "A4_01_PAIRED_PICKS"]
+    for probe in probes:
+        print("Paired picks only, excluded from qualification", probe.get("run"), probe.get("result"))
+        for row in probe.get("switches", []):
+            print("Paired edit", row.get("traceId"), row.get("operation"), row.get("targetFeeds"),
+                  "submissionMs", row.get("handlerToMovingLayoutSubmissionMs"),
+                  "feedbackMs", row.get("handlerToFeedbackSubmissionMs"), row.get("releaseTiming"))
     manual = False
     for path in paths:
         if path.suffix.lower() == ".zip":
-            counts, times = runtime_evidence(path)
+            picked = {}
+            counts, times = runtime_evidence(path, picked)
+            picker_comparison(picked.values())
             manual |= any(key.startswith("manual_") for key in (*counts, *times))
             if counts or times:
                 print("Device export", path.name)
@@ -2127,7 +2197,7 @@ def analyze_exports(paths, cadence_ms=None, lead_ms=350):
                 print("Device log events (entire export)", dict(sorted(counts.items())))
             for lane, values in sorted(times.items()):
                 print("Device timing", lane, stats(values))
-    if not scripted:
+    if not scripted and not probes:
         if not manual:
             raise ValueError("No A4-01 summary or manual edit traces")
         print("Manual observations only. No A4-01 summary or qualification verdict.")

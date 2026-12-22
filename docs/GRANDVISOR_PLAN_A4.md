@@ -1,5 +1,42 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
+### Build 62 · Two onboard selections and legacy replay
+
+The capture used source `2d9d2d78b563bffaedf323814be288227336b60a`. The scripted replay
+was 1000010453, the two pointer edits were on 1000010464, and Imola was 1000003917.
+The timing below ends at submission of moving frames. Panel presentation was unmeasured.
+
+| Pointer edit | Release to handler | Handler to armed layout | Armed to submission | Total after handler |
+|---|---:|---:|---:|---:|
+| 1 → 3 | 1.06 ms | 1,683 ms | 737 ms | 2,420 ms |
+| 3 → 5 | 0.69 ms | 1,747 ms | 987 ms | 2,734 ms |
+
+Both picked two incoming cameras. The first picker receipt supplied two playlists, one
+initialization and one fragment in each case. The other source still needed prerequisites
+at Apply. Neither observation has a matched scripted cohort. Compare incoming cameras,
+replay, installed count, visible count, speed and readiness before attributing a difference
+to input. Check the next safe cut, network, quality and starting heat separately.
+
+| Work | Build 62 evidence | Intervention and remaining decision |
+|---|---|---|
+| A4-01 | All 20 scripted edits met revised submission limits on one video decoder with zero audio underrun deltas. Ten removals took 21.8–54.1 ms. Three feedback misses. Four picker promotions, zero prepared or consumed video receipts in the scripted rows. | Overlap a second explicitly selected camera's metadata with the first media read when safe. Keep a separate handoff for each metadata lane. Preserve the primary transfer when another lane is promoted. Verify useful bytes and both feedback and motion on the same edit. The cut must remain synchronized with the programme. |
+| A4-02 | Nine late releases, 15 callback gaps and 23 display gaps. The 2,100 zero-wait dequeue observations do not count stalls. | Track decoder starts, releases and qualified output revisions by feed. Ignore retired callbacks and preserve a newer clock through an older release. Same-name instances use oldest matching callback order because Media3 supplies names. Check against codec and Surface traces before assigning platform warnings. |
+| A4-03 | Six byte-limit declines. Group 313 lanes 7 and 5 read twice. Five rewind hits supplied 20,115,305 bytes and one read used the network. | Reserve incoming bytes before a speculative camera read, protect imminent inputs, validate actual size on publication and let cache-only readers join live transfers. Retain the 64 MiB maximum. Check pressure, changed networks, the remaining rewind read and useful bytes per stored byte. |
+| A4-04 | Four transport adaptation-length rejections preceded AVC composition. Zero submitted AVC rows. | Accept bounded stuffing and empty packets with continuity checks, and report the failing packet header fields without stream data. Synthetic AVC proof cannot identify the exact missing header bytes from the original capture. Imola needs submitted AVC movement on one decoder, seek, removal, restoration and clean release before closure. |
+| A4-05 | 2,713 sampled ownership records, zero reported findings. 14 of 23 operations observed. | Keep Android responsible for Media3 and input. Require production consumption evidence for the missing routes including AVC. Generated JNI tests and source checks only establish their own scope. |
+| A4-06 | 3,038 of 9,893 sampled frames were slow. Two exceeded 700 ms, with a maximum of 1,426 ms. | Read ordinary focus during drawing, avoid per-card TV colour animators and unnecessary capture lists, and remove per-car hit-test allocations. TV opens on the first camera. Right at a row end can focus enabled Apply. Verify focus return, accessibility, freeze frequency and per-overlay frame costs under matched loads. |
+| A4-07 | A mixed run cannot establish steady CPU, heap retention or heat. | Bound the concurrent picker work by playback reserve, memory admission, network, session and the existing deadline. Measure CPU, memory and battery for one, four and eight feeds, 100 edit cycles, 30-minute phone and TV runs and race-length playback. |
+| A4-08 | Full switch audit missed feedback and picker gates. All 128 physical inventory cases were unknown. | Use the quick paired check for the two-camera regression. Retain the full campaign and separate hardware qualification. No automatic upgrade of evidence. |
+
+**Focused verification.** Start with F1 Live alone on an eligible replay. In Layout diagnostics,
+choose **Quick check · add two onboards at a time**. The test uses real picker toggles for
+two onboards, repeats when four onboards are available and returns to one. Only the test
+schedules the choices over one second. It never inserts a sleep into manual Apply. Reports
+use `A4_01_PAIRED_PICKS` and `FOCUSED_ONLY`. Run
+`python3 scripts/a401_switch_timing.py <export.zip>` to separate these probes from the
+release ladder and print the measured manual phases. Imola has a different entry route
+and cannot be qualified by an F1 Live ladder.
+
 ### Build 59 audit and corrections under verification
 
 The phone export has 32,968 lines across two rotated logs. Its A4-01 report identifies source

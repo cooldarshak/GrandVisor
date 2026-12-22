@@ -271,7 +271,9 @@ fun Modifier.pressable(
     } else remember { MutableInteractionSource() }
     var focused by remember { mutableStateOf(false) }
     val isTv = rememberControlTv()
-    val ringed = focused && (isTv || LocalInputModeManager.current.inputMode == InputMode.Keyboard)
+    // Read transient focus in the draw phase for ordinary playback. The
+    // capture path additionally keys it for the separate recorded display.
+    val showFocus = isTv || LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val reducedMotion = LocalReduceMotion.current
     val feedback = if (enabled) rememberControlFeedback() else null
     // Picker cells already clip their background. An identity scale does
@@ -287,11 +289,14 @@ fun Modifier.pressable(
     val visualRole=rememberBakedRole("press-feedback")
     val focusColor = if (LocalAppStyle.current.cornerLimit == null) Color(0xFF168BFF) else UiInk.selection
     val scaled = if (scale == null) this else graphicsLayer { scaleX = scale.value; scaleY = scale.value }
-    scaled.bakedVisual(visualRole,listOf(enabled,scaleTo,ringed,focusColor),read={listOf(scale?.value ?: 1f,ringed)})
+    val observed = if (visualRole == null) scaled else scaled.bakedVisual(
+        visualRole, listOf(enabled,scaleTo,showFocus && focused,focusColor),
+        read={listOf(scale?.value ?: 1f,showFocus && focused)})
+    observed
         .onFocusChanged { focused = it.isFocused }
         .drawWithContent {
             drawContent()
-            if (ringed) {
+            if (showFocus && focused) {
                 val out = 3.dp.toPx()
                 drawRoundRect(
                     focusColor,
@@ -314,15 +319,16 @@ fun Modifier.tvFocusRing(): Modifier = composed {
     val isTv = rememberControlTv()
     var focused by remember { mutableStateOf(false) }
     val keyboard = LocalInputModeManager.current.inputMode == InputMode.Keyboard
-    val ringed = focused && (isTv || keyboard)
+    val showFocus = isTv || keyboard
     val visualRole=rememberBakedRole("focus-ring")
     val focusColor = if (LocalAppStyle.current.cornerLimit == null) Color(0xFF168BFF) else UiInk.selection
-    this
-        .bakedVisual(visualRole,listOf(ringed,focusColor),read={listOf(ringed)})
+    val observed = if (visualRole == null) this else bakedVisual(
+        visualRole,listOf(showFocus && focused,focusColor),read={listOf(showFocus && focused)})
+    observed
         .onFocusChanged { focused = it.isFocused }
         .drawWithContent {
             drawContent()
-            if (ringed) {
+            if (showFocus && focused) {
                 val out = 3.dp.toPx()
                 drawRoundRect(
                     focusColor,
