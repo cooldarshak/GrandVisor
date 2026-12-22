@@ -792,6 +792,25 @@ class A401SwitchTimingTest(unittest.TestCase):
         for change in [dict(group=5),dict(rendererReadUs=None),dict(rendererReadUs=1300000)]:
             self.assertIsNone(sample([dict(arm,**change)]))
 
+    def test_rearm_reports_the_selected_cut_and_miss_without_guessing_from_position(self):
+        from scripts.a401_switch_timing import renderer_rearm
+        handoff = dict(stage="HANDOFF", selectedUs=2_000_000, rendererReadUs=1_880_000, atMs=246.28)
+        retry = dict(stage="REARM", selectedUs=3_920_000, rendererReadUs=1_980_000,
+                     atMs=253, reason="RENDERER_FENCE")
+        intent = dict(stage="INTENT", positionUs=1_336_000, firstUnreadUs=2_000_000,
+                      rendererReadUs=1_820_000, minimumWaitMs=664)
+        miss = dict(reason="RENDERER_ADVANCED", cutUs=2_000_000, rendererReadUs=1_940_000, atMs=248.4)
+        arm = dict(group=7, cutUs=3_920_000, rendererReadUs=1_980_000, atMs=255)
+        def sample(**update):
+            timing = dict(boundaries=[intent, handoff, retry], missedCuts=[miss], arms=[arm], dropped=0)
+            return renderer_rearm(dict(switchTiming=dict(timing, **update), cameraQueue=dict(group=7)))
+        self.assertEqual(dict(handoffToMissMs=2.12, headroomAtHandoffMs=120,
+                              headroomAtMissMs=60, movedInMediaMs=1920), sample())
+        self.assertIsNone(sample(missedCuts=[dict(miss, atMs=255)]))
+        self.assertIsNone(sample(missedCuts=[dict(miss, cutUs=1_900_000)]))
+        self.assertIsNone(sample(dropped=1))
+        self.assertIsNone(sample(boundaries=[intent, handoff, retry, retry]))
+
     def test_signed_phases_preserve_early_events_and_handler_origin(self):
         from scripts.a401_switch_timing import client_phases, stats
         row = dict(cameraQueue=dict(group=1,armedFromTapNs=100000000,claimFromTapNs=120000000,
@@ -929,6 +948,8 @@ class A401SwitchTimingTest(unittest.TestCase):
             "12-22 07:23:33.586 19166 21 I MediaCodec: [c2.qti.avc.decoder] setting surface generation to 19626002",
             "12-22 07:23:33.587 19166 22 W Codec2-OutputBufferQueue: receiving stale buffer: generation 19626002 , diff 3 : slot 21",
             "12-22 07:23:33.589 19166 23 I GrandVisorSingleDecoder: AVC_PROGRAMME_CLOCK result=PRIMARY_CLOCK startDeltaUs=-1234 durationDeltaUs=200",
+            "12-22 07:23:33.590 19166 23 I GrandVisorSingleDecoder: AVC_PHASE_INPUT fullBytes=123450 admittedBytes=98880",
+            "12-22 07:23:33.591 19166 23 I GrandVisorSingleDecoder: CAMERA_REFILL inputPacedRenders=8 guardedBurstRenders=2",
             "12-22 07:23:33.593 19166 23 I GrandVisorSingleDecoder: AVC_PHASE_COST totalBytes=123456",
             "12-22 07:23:33.599 19166 23 I PitwallPlayback: TERMINAL_OWNER_RELEASE feed=1 elapsedUs=5000",
             "SELECTION_RESULT " + json.dumps(edit), "SELECTION_RESULT " + json.dumps(other),
@@ -943,6 +964,8 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertEqual(counts["avcProgrammeClock_PRIMARY_CLOCK"], 1)
         self.assertEqual(counts["avcAbsMax_startDeltaUs"], 1234)
         self.assertEqual(counts["avcProjectedPeak_totalBytes"], 123456)
+        self.assertEqual(counts["avcPhaseInput_BOUNDED"], 1)
+        self.assertEqual(counts["max_guardedBurstRenders"], 2)
         self.assertEqual(counts["supply_MASTER"], 2)
         self.assertEqual(timings["retainedSwapGap"], [41])
         self.assertEqual(timings["swapToResume"], [.4])

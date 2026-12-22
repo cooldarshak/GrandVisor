@@ -553,6 +553,7 @@ class FeedPlayer(
         }
     }
 
+    internal val cameraGuardedBursts get() = archiveRenderer.readAhead.guardedBursts
     internal val cameraReadAheadDeferrals get() = archiveRenderer.readAhead.deferredRenders
 
     internal fun spliceVisibleSlots(): Set<Int>? = archiveVodSession?.localVideoSplice?.visibleOldSlots()

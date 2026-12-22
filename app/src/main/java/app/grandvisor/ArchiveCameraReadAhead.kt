@@ -8,6 +8,10 @@ import app.grandvisor.tiled.ArchiveCameraChange
  * keeps draining. Never sleep, flush, drop a frame or hold an input index.
  */
 internal class ArchiveCameraReadAhead {
+    private companion object {
+        const val RESERVE_US = 300_000L
+        const val MAX_GRACE_US = 20_000L
+    }
     private var lastOutputUs = -1L
     private var positionUs = -1L
     private var queuedUs = -1L
@@ -15,6 +19,10 @@ internal class ArchiveCameraReadAhead {
     private var stepUs = 0L
     private var guardedCutUs = Long.MAX_VALUE
     private var deferredThisRender = false
+    private var previousRenderUs = -1L
+    private var protectedThroughUs = -1L
+    @Volatile var guardedBursts = 0L
+        private set
     @Volatile var deferredRenders = 0L
         private set
 
@@ -23,6 +31,9 @@ internal class ArchiveCameraReadAhead {
         positionUs = -1L
         queuedUs = -1L
         enabled = false
+        previousRenderUs = -1L
+        protectedThroughUs = -1L
+        deferredThisRender = false
         guardedCutUs = Long.MAX_VALUE
     }
 
@@ -30,13 +41,19 @@ internal class ArchiveCameraReadAhead {
 
     fun begin(position: Long, nowUs: Long, requestedUntilMs: Long, active: Boolean, readUs: Long,
               cutUs: Long? = null) {
+        // A codec can dequeue several inputs between two application callbacks.
+        // A subsequent render must not renew the original protection deadline.
+        val continued = deferredThisRender && cutUs != null && cutUs == guardedCutUs &&
+            readUs == queuedUs && previousRenderUs >= 0 && nowUs >= previousRenderUs
+        previousRenderUs = nowUs
         deferredThisRender = false
         // Require advancing playback and recent decoded output. Pauses,
         // decoder joins, starvation and discontinuities restore normal feeding.
         enabled = active && requestedUntilMs > nowUs / 1000L &&
             lastOutputUs >= 0 && nowUs - lastOutputUs in 0L..65_000L &&
             positionUs >= 0 && position - positionUs in 1L..80_000L
-        stepUs = if (enabled) (position - positionUs).coerceAtMost(20_000L) else 0L
+        if (!enabled || !continued) protectedThroughUs = -1L
+        stepUs = if (enabled) (position - positionUs).coerceAtMost(MAX_GRACE_US) else 0L
         positionUs = position
         queuedUs = readUs
         guardedCutUs = cutUs ?: Long.MAX_VALUE
@@ -46,14 +63,28 @@ internal class ArchiveCameraReadAhead {
 
     fun deferInput(): Boolean {
         if (!enabled) return false
-        // Keep the last render quantum across a near, still-unread camera cut.
-        // Never extend the diagnostic arms, the cut fence or a depleted queue.
-        val grace = if (guardedCutUs != Long.MAX_VALUE && guardedCutUs - positionUs > 300_000L)
-            stepUs else 0L
-        if (queuedUs - positionUs !in (300_000L - grace)..1_000_000L) return false
+        // Preserve a near cut over several fast render callbacks for at most
+        // one 50 Hz frame in both clocks. Keep the 300 ms nominal reserve
+        // and the existing 280 ms hard floor. Never extend the probe arms.
+        val near = guardedCutUs != Long.MAX_VALUE && guardedCutUs - positionUs > RESERVE_US
+        val continuing = near && previousRenderUs <= protectedThroughUs
+        val grace = when {
+            continuing -> MAX_GRACE_US
+            near && protectedThroughUs < 0L -> stepUs
+            else -> 0L
+        }
+        val reserve = queuedUs - positionUs
+        if (reserve !in (RESERVE_US - grace)..1_000_000L) return false
         if (guardedCutUs != Long.MAX_VALUE &&
             !CameraPacing.nearUnreadCut(guardedCutUs, queuedUs)) return false
         if (!deferredThisRender) {
+            if (near && reserve >= RESERVE_US && protectedThroughUs < 0L) {
+                // The deadline is relative to when this exact watermark
+                // falls below reserve. Neither clock can stretch the hold.
+                protectedThroughUs = previousRenderUs + (reserve - RESERVE_US) + MAX_GRACE_US
+            } else if (continuing && reserve < RESERVE_US - stepUs) {
+                guardedBursts++
+            }
             deferredThisRender = true
             deferredRenders++
             CameraPacing.recordDeferral()

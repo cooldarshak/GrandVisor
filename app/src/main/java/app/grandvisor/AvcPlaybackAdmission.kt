@@ -89,6 +89,19 @@ internal object AvcPlaybackAdmission {
         bytes > 0L && !memory.lowMemory && bytes <= memory.jvmHeadroom / 4 &&
             (!memory.lowRam || bytes <= NativeStitchingDeviceBudget.fragmentHeadroom(memory))
 
+    /** Each lane needs its current parent and an independent successor.
+     * Keep both full transfer allowances. The third allowance is workspace
+     * for transient raw/demux overlap, bounded again at every reader call.
+     * The decoder and full picture queue still pass the separate fits check. */
+    fun phasedInputBudget(input: Long, staging: Long, memory: NativeStitchingDeviceBudget.Headroom): Long? {
+        if (input !in 1L..Long.MAX_VALUE / 3 || staging <= 0L || memory.jvmHeadroom <= 0L ||
+            memory.lowMemory || memory.threshold < 0 || memory.available <= memory.threshold) return null
+        val limit = minOf(memory.jvmHeadroom / 4, NativeStitchingDeviceBudget.fragmentHeadroom(memory))
+        if (staging >= limit) return null
+        val bytes = minOf(input * 3, limit - staging)
+        return bytes.takeIf { it >= input * 2 && canInspectInput(it + staging, memory) }
+    }
+
     fun fits(cost: Cost, memory: NativeStitchingDeviceBudget.Headroom): Boolean {
         if (memory.lowMemory || memory.threshold < 0 || memory.available <= memory.threshold) return false
         val osBudget = if (memory.lowRam) NativeStitchingDeviceBudget.fragmentHeadroom(memory)

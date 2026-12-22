@@ -435,7 +435,7 @@ def runtime_evidence(path):
                         "CAMERA_WINDOW ", "CAMERA_FEEDBACK ", "sending message to a Handler on a dead thread",
                         "CAMERA_STORE_DECLINED ", "CAMERA_SOURCE_STORE ", "VIEWER_FIRST_COMMIT ", "MAIN_THREAD_STALL ",
                         "SINGLE_DECODER_SCENE ", "PitwallFrames: role=player ", "CAMERA_GOP_INDEX ",
-                        "CAMERA_SOURCE_CUT_REJECT ", "SCENE_CODEC_RELEASE ", "event=avcTrackInventory ", "AVC_OWNER ", "AVC_PROGRAMME_CLOCK ", "AVC_PHASE_COST ", "TERMINAL_OWNER_RELEASE ", "AVC_WINDOW ", "AVC_SWAP ", "phase=REBUFFER ")):
+                        "CAMERA_SOURCE_CUT_REJECT ", "SCENE_CODEC_RELEASE ", "event=avcTrackInventory ", "AVC_OWNER ", "AVC_PROGRAMME_CLOCK ", "AVC_PHASE_INPUT ", "AVC_PHASE_COST ", "TERMINAL_OWNER_RELEASE ", "AVC_WINDOW ", "AVC_SWAP ", "phase=REBUFFER ")):
                         part[line] += 1
             events |= part
     counts = Counter()
@@ -460,6 +460,11 @@ def runtime_evidence(path):
                 delta = fields.get(key, "")
                 if re.fullmatch("-?[0-9]{1,19}", delta):
                     counts["avcAbsMax_" + key] = max(counts["avcAbsMax_" + key], abs(int(delta)))
+        elif "GrandVisorSingleDecoder: AVC_PHASE_INPUT " in line:
+            full, admitted = (fields.get(k, "") for k in ("fullBytes", "admittedBytes"))
+            if all(re.fullmatch("[0-9]{1,19}", v) for v in (full, admitted)) and 0 <= int(admitted) <= int(full) and int(full):
+                mode = "DECLINED" if not int(admitted) else "FULL" if int(admitted) == int(full) else "BOUNDED"
+                counts["avcPhaseInput_" + mode] += 1
         elif "GrandVisorSingleDecoder: AVC_PHASE_COST " in line:
             for key in ("inputBytes", "heapBytes", "pictureBytes", "totalBytes", "codecRate"):
                 value = fields.get(key, "")
@@ -719,7 +724,9 @@ def runtime_evidence(path):
         elif "CAMERA_CUT_MISSED " in line:
             counts["missedCut_" + fields.get("reason", "unknown")] += 1
         elif "CAMERA_REFILL " in line and "inputPacedRenders" in fields:
-            counts["max_inputPacedRenders"] = max(counts["max_inputPacedRenders"], int(fields["inputPacedRenders"]))
+            for key in ("inputPacedRenders", "guardedBurstRenders"):
+                if re.fullmatch("[0-9]{1,19}", fields.get(key, "")):
+                    counts["max_" + key] = max(counts["max_" + key], int(fields[key]))
         elif "CAMERA_STORE_DECLINED " in line:
             counts["storeDeclined_" + fields.get("reason", "unknown")] += 1
         elif "CAMERA_SOURCE_STORE " in line:
@@ -1042,6 +1049,32 @@ def boundary_progress(row):
     # could have used it. Keep the sign for a shorter pinned handoff.
     return dict(firstWaitMs=wait, shiftMediaMs=(cut-first)/1000,
                 crossedAtArm=later >= first)
+
+
+def renderer_rearm(row):
+    """A selected handoff crossed the renderer fence before the actual arm."""
+    timing = row.get("switchTiming") or {}
+    if boundary_progress(row) is None:
+        return None
+    points = timing.get("boundaries") or []
+    handoffs = [p for p in points if p.get("stage") == "HANDOFF"]
+    retries = [p for p in points if p.get("stage") == "REARM"]
+    misses = timing.get("missedCuts") or []
+    if len(handoffs) != 1 or len(retries) != 1 or len(misses) != 1:
+        return None
+    handoff, retry, miss, arm = handoffs[0], retries[0], misses[0], timing["arms"][0]
+    before, after = handoff.get("selectedUs"), retry.get("selectedUs")
+    reads = [p.get("rendererReadUs") for p in (handoff, miss, retry, arm)]
+    times = [p.get("atMs") for p in (handoff, miss, retry, arm)]
+    if (any(type(v) is not int or v < 0 for v in [before, after, *reads])
+            or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in times)
+            or times != sorted(times) or reads != sorted(reads) or before <= reads[0] or after <= before
+            or miss.get("cutUs") != before or miss.get("reason") != "RENDERER_ADVANCED"
+            or retry.get("reason") != "RENDERER_FENCE" or arm.get("cutUs") != after):
+        return None
+    return dict(handoffToMissMs=round(times[1]-times[0], 3),
+                headroomAtHandoffMs=(before-reads[0])/1000,
+                headroomAtMissMs=(before-reads[1])/1000, movedInMediaMs=(after-before)/1000)
 
 
 def picker_record(row, receipt, *, per_camera):
@@ -1796,6 +1829,9 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
         declared = report["plannedSwitches"]
         recorded = report["switches"]
         for row in recorded:
+            rearm = renderer_rearm(row)
+            if rearm:
+                print("Selected cut lost at renderer", report["run"], row.get("action"), rearm)
             measured = measured_edit_budget(row)
             if measured:
                 print("Measured edit budget", report["run"], row.get("action"), measured)

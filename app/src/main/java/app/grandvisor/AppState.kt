@@ -8134,7 +8134,8 @@ class AppState(
                 if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                     "CAMERA_REFILL stage=$stage bufferedMs=${player.totalBufferedDuration} " +
                         "waitMs=0 recentReadMs=${previousScene.recentCameraReadMs()} " +
-                        "inputPacedRenders=${host.feed.cameraReadAheadDeferrals}")
+                        "inputPacedRenders=${host.feed.cameraReadAheadDeferrals} " +
+                        "guardedBurstRenders=${host.feed.cameraGuardedBursts}")
                 if (player.isPlaying && host.feed.archiveSceneSession === previousScene) {
                     host.feed.anticipateArchiveEdit()
                     optionalPause = previousScene.deferOptionalForCameraChange(player.totalBufferedDuration)

@@ -4,6 +4,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanA401Candidate27Test {
+    @Test fun repeatedRendererBurstsKeepTheSameUnreadBoundaryForAtMostOneFrame() {
+        val gate = ArchiveCameraReadAhead()
+        fun step(time: Long, wall: Long = time, cut: Long = 1_420_000L, read: Long = 1_300_000L): Boolean {
+            gate.output(1_000_000L + wall)
+            gate.begin(1_000_000L + time, 1_000_000L + wall, 2_000L, true, read, cut)
+            return gate.deferInput()
+        }
+        assertFalse(step(-4_000L))
+        assertTrue(step(0))
+        assertTrue(step(4_000))
+        assertTrue(step(8_000))
+        assertEquals(1L, gate.guardedBursts)
+        assertTrue(step(20_000))
+        assertFalse(step(20_001))
+        gate.reset()
+        assertFalse(step(-4_000))
+        assertTrue(step(0))
+        assertTrue(step(4_000))
+        assertFalse(step(8_000, wall = 20_001))
+        gate.reset()
+        assertFalse(step(-4_000))
+        assertTrue(step(0))
+        assertTrue(step(4_000))
+        assertFalse(step(8_000, cut = 1_440_000L))
+    }
+
     @Test fun guardOnlyOneRenderQuantumWhileNearAnUnreadCut() {
         fun guard(cut: Long?, advance: Long, read: Long): Boolean {
             val pacing = ArchiveCameraReadAhead()

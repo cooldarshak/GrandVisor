@@ -30,6 +30,21 @@ class AvcPlaybackAdmissionTest {
     private fun span(w: Int, h: Int) = AvcSampleWindow.Span(0, 500000, 25, w, h, 20000, true)
     private val mixed = listOf(span(1920,1080), span(1280,720), span(960,540), span(1280,720))
     private val rates = listOf(8000000, 4000000, 2000000, 4000000)
+    @Test fun phasedTransportBoundsScratchWithoutDroppingTheSuccessorOrBypassingAdmission() {
+        val input = AvcPlaybackAdmission.inputAllowance(rates, 6_000_000L, embeddedInit = true)
+        val staging = app.grandvisor.tiled.AvcArchiveSamples.stagingBytes(2).toLong()
+        val full = Headroom(false, false, 4_000_000_000L, 500_000_000L, (3 * input + staging) * 4)
+        fun budget(h: Headroom) = AvcPlaybackAdmission.phasedInputBudget(input, staging, h)
+        assertEquals(input * 3, budget(full))
+        assertEquals(input * 3 - 1, budget(full.copy(jvmHeadroom = full.jvmHeadroom - 1)))
+        val bounded = full.copy(jvmHeadroom = (2 * input + staging) * 4)
+        assertEquals(input * 2, budget(bounded))
+        assertNull(budget(bounded.copy(jvmHeadroom = bounded.jvmHeadroom - 1)))
+        assertNull(budget(full.copy(lowMemory = true)))
+        assertNull(budget(full.copy(available = full.threshold + staging)))
+        assertNull(AvcPlaybackAdmission.phasedInputBudget(Long.MAX_VALUE, staging, full))
+    }
+
     @Test fun transportChargesInBandHeadersOnceAndKeepsTheDemuxCopy() {
         val mp4 = requireNotNull(AvcPlaybackAdmission.cost(mixed, 6_000_000, rates, 1920, 1080))
         val ts = requireNotNull(AvcPlaybackAdmission.cost(mixed, 6_000_000, rates, 1920, 1080,

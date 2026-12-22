@@ -196,6 +196,8 @@ jobs:
               "transportChargesInBandHeadersOnceAndKeepsTheDemuxCopy",
               "speedIntervalStopsAtIndependentGearSpeedExpiryAndSeekBoundaries",
               "guardOnlyOneRenderQuantumWhileNearAnUnreadCut",
+              "repeatedRendererBurstsKeepTheSameUnreadBoundaryForAtMostOneFrame",
+              "phasedTransportBoundsScratchWithoutDroppingTheSuccessorOrBypassingAdmission",
               "negativeEvidenceIsDistinguishedFromMissingInstrumentationAndLateHits",
               "distinguishStagedRetainedVideoFromDelayedPublicationWithoutCountingItAsMotion",
               "phaseSearchSkipsSeveralShortCutsBeforeLoadingTheFirstParent",

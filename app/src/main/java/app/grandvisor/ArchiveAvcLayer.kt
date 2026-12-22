@@ -929,10 +929,14 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             val sizes = manifests.map { it.size }
                             val rates = sizes.map { it.rate }
                             val targetUs = playlists.maxOf { it.targetDurationUs }
-                            val sourceBudget = 3 * AvcPlaybackAdmission.inputAllowance(rates, targetUs, embeddedInit = true)
+                            val input = AvcPlaybackAdmission.inputAllowance(rates, targetUs, embeddedInit = true)
                             val stagingBytes = AvcArchiveSamples.stagingBytes(2).toLong()
                             val headroom = requireNotNull(NativeStitchingDeviceBudget.sample(context))
-                            if (!AvcPlaybackAdmission.canInspectInput(sourceBudget + stagingBytes, headroom)) {
+                            val sourceBudget = AvcPlaybackAdmission.phasedInputBudget(input, stagingBytes, headroom)
+                            if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                                "AVC_PHASE_INPUT feeds=${ids.size} fullBytes=${input * 3} admittedBytes=${sourceBudget ?: 0} " +
+                                    "stagingBytes=$stagingBytes jvmHeadroom=${headroom.jvmHeadroom}")
+                            if (sourceBudget == null) {
                                 report("DECLINED", "TS_INPUT_BUDGET")
                                 return@withContext
                             }

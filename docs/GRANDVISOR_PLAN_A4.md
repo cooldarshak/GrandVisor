@@ -36,11 +36,21 @@ The analyzer reconstructs each revised limit from the activation receipt. The tw
 
 The selected boundary was over 500 ms away at arm time for eight of the nine cuts. This is the priority for further switch profiling. A larger cache alone cannot remove that wait. Immediate tile dismissal and eventual source retirement have separate clocks. All three uninterrupted single-source observations were within the current 2,500 ms limit (upper bounds 1,225, 1,669 and 1,827 ms). Another selection superseded two intermediate removals. Neither earns settlement credit.
 
+#### Distinguishing an unavailable cut from a lost handoff
+
+For `A4_ADD_13`, the 1→4 action, the player selected a cut at 1,752,960 ms in the replay with 120 ms of unread video before it. After 2.115 ms of wall time the renderer had reduced that margin to 60 ms, so the queue correctly rejected the handoff. The new selection was 1,754,880 ms. The difference of 1,920 ms is measured in media time. It is not a measured improvement.
+
+The follow-up protects an unchanged unread cut over multiple fast input callbacks. The extra protection below the 300 ms reserve ends after at most 20 ms, with a hard floor of 280 ms. It requires advancing playback and fresh output, respects the original unread margin, and does not apply to the pacing comparison. `guardedBurstRenders` counts extra deferrals. Check these with the same selection's handoff, miss and re-arm timestamps, UI frames, audio and retained motion.
+
+Across 45 distinct historical run IDs, 51 edits supplied comparable intent and arm queue snapshots. In 23 of those the armed cut was later than the first unread candidate. In 19 the renderer had reached or crossed that candidate by arm time. Only one edit supplied the full selected-cut, renderer-miss and re-arm chain above. Earlier unread candidates do not establish safe decoding of an incoming camera.
+
 #### Why Imola used multiple decoders
 
 In the second rotated log, lines 4,752, 5,410 and 7,455 report `DECLINED PROGRAMME_CLOCK`. Each has zero owned decoders, zero submitted frames and generation zero for the shared AVC owner. The playing programme failed the check against the proposed playlist before the Rust sequence processor received video. The old check combined a missing programme date, an unfinished playlist, a different origin and a different duration. No field identifies which comparison failed. Separate track observations found nine nonmatching windows and two incomplete inventories. None of these rows proves hardware incapacity.
 
 For the next authorized replay use the `AVC_PROGRAMME_CLOCK` result, origin and duration deltas alongside the actual owner events. Require sustained, advancing rows for the requested feeds against programme audio with one active video decoder, no hidden secondary playback, correct channel identity and balanced release. A decline, rollback, unsupported source, or a fixture pass cannot prove that outcome. Keep compatibility playback available.
+
+The phased AVC reader now bounds temporary demux workspace by current JVM and OS headroom before opening the first parent. It reserves two complete encoded transfer allowances and declines if either cannot fit. The reader enforces actual byte limits for both overlapping responses, and picture and codec admission still use the full safety checks. Compare `AVC_PHASE_INPUT` with `AVC_PHASE_COST` and the owner decision. This later memory check was never reached in the three Build 56 declines.
 
 #### Verification of the source follow-up
 
