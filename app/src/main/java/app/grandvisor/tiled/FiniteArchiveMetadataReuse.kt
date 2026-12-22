@@ -1055,34 +1055,52 @@ internal class FiniteArchiveMetadataReuse(
                         deferredGroups++
                         return null
                     }
-                    pendingCameraBytes[key] = estimate
-                    val closed = java.util.concurrent.atomic.AtomicBoolean()
-                    AutoCloseable {
-                        if (closed.compareAndSet(false, true)) synchronized(owner) {
-                            if (ticket == mediaEpoch && epoch == generation) pendingCameraBytes.remove(key)
-                        }
-                    }
+                    claimCamera(key, ticket, estimate)
                 }
             }
 
-        fun canPreparePicker(key:FragmentKey,limit:Long,network:Any?=null):Boolean = synchronized(owner) {
-            with(owner) {
-                if(epoch!=generation || !mediaAllowed || warmReceipt==null)return false
-                prune()
-                val cap=maxOf(lastDemandBudget,limit).coerceAtMost(MAX_FRAGMENT_BYTES)
-                val prior=fragments.entries.firstOrNull { it.key==key }?.value
-                val estimate=key.length.coerceAtLeast(1L)
-                val now=nowMs()
-                val reclaimable=fragments.entries.filter { (old,entry) ->
-                    !entry.reserved(now) &&
-                        (network==null || entry.networkScope==network) &&
-                        (!protectedProgramme(old,entry,retentionCursor(now)) &&
-                            (entry.optional || pickerVictim(old,entry,key,network,now)))
+        // Called only under the owner monitor. The UI picker and composition
+        // preparation share the same claims even when the UI wins the race.
+        private fun claimCamera(key: FragmentKey, ticket: Long, estimate: Long): AutoCloseable {
+            owner.pendingCameraBytes[key] = estimate
+            val closed = java.util.concurrent.atomic.AtomicBoolean()
+            return AutoCloseable {
+                if (closed.compareAndSet(false, true)) synchronized(owner) {
+                    if (ticket == owner.mediaEpoch && epoch == owner.generation) owner.pendingCameraBytes.remove(key)
                 }
-                val fits=(prior==null || prior.warmReceipt!=null) &&
-                    (prior!=null || fragments.size-reclaimable.size<entryLimit(cap)) && estimate<=limit &&
-                    fragmentBytes-(prior?.bytes?.size?:0)-reclaimable.sumOf { it.value.bytes.size.toLong() }+estimate<=cap
-                if(!fits) deferredGroups++
+            }
+        }
+
+        fun reservePicker(key: FragmentKey, ticket: Long, network: Any, limit: Long, estimate: Long): AutoCloseable? =
+            synchronized(owner) {
+                if (warmReceipt?.mediaCurrent(ticket) != true ||
+                    !canPreparePicker(key, limit, network, estimate)) return null
+                claimCamera(key, ticket, estimate)
+            }
+
+        fun canPreparePicker(key: FragmentKey, limit: Long, network: Any? = null,
+                             estimate: Long = key.length.takeIf { it > 0 } ?: limit): Boolean = synchronized(owner) {
+            with(owner) {
+                if (epoch != generation || !mediaAllowed || warmReceipt == null ||
+                    estimate !in 1L..limit || key.length > limit || key in pendingCameraBytes) return false
+                prune()
+                val cap = maxOf(lastDemandBudget, limit).coerceAtMost(MAX_FRAGMENT_BYTES)
+                val now = nowMs()
+                val at = retentionCursor(now)
+                var free = cap - fragmentBytes - pendingCameraBytes.values.sum()
+                var slots = entryLimit(cap) - fragments.size - pendingCameraBytes.size
+                for ((old, entry) in fragments) {
+                    if (old == key) {
+                        // Never redownload a body already prepared by this
+                        // receipt, or overwrite a demand or foreign network copy.
+                        if (entry.warmReceipt == null || entry.warmReceipt === warmReceipt ||
+                            network != null && entry.networkScope != network) return false
+                    } else if (!cameraVictim(old, entry, key, network, now, at)) continue
+                    free += entry.bytes.size
+                    slots++
+                }
+                val fits = free >= estimate && slots > 0
+                if (!fits) deferredGroups++
                 fits
             }
         }

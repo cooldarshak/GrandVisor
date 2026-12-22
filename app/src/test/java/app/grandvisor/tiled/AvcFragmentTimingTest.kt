@@ -63,6 +63,17 @@ class AvcFragmentTimingTest {
             this[5] = 0x10
         }
         verify(first + clock + second)
+        val zeroPadded = clock.copyOf().apply { fill(0, 12) }
+        verify(first + zeroPadded + second)
+        verify(first + zeroPadded.copyOf().apply { this[4] = 1; this[5] = 0x40; fill(0, 6) } + second)
+        assertEquals(AvcTransportInput.Proof.ADAPTATION_LENGTH,
+            rejected(first + zeroPadded.copyOf().apply { this[15] = 1 } + second))
+        val nullPacket = ByteArray(188) { -1 }.apply {
+            this[0] = 0x47; this[1] = 0x1f; this[3] = 0x30
+        }
+        verify(first + nullPacket + second)
+        assertEquals(AvcTransportInput.Proof.ADAPTATION_LENGTH,
+            rejected(first + nullPacket.copyOf().apply { this[1] = 1; this[2] = 0 } + second))
         val empty = packet(0, false, byteArrayOf())
         verify(first + empty + second.copyOf().apply { this[3] = 0x31 })
         assertEquals(AvcTransportInput.Proof.TS_CONTINUITY, rejected(first + empty + second))

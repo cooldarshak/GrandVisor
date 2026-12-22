@@ -56,7 +56,13 @@ class AvcPhasedTransportAndroidTest {
             this[5] = 0x10
             fill(0, 6, 12)
         }
-        val split = original.copyOfRange(0, start) + prefix + prefix + clock + rest
+        val unused = ByteArray(188) { -1 }.apply {
+            this[0] = 0x47
+            this[1] = 0x1f
+            this[3] = 0x30
+        }
+        val split = original.copyOfRange(0, start) + prefix + prefix + clock +
+            unused + clock.copyOf().apply { fill(0, 12) } + rest
         val expected = AvcLegacyTsDemux.read(original, 50) { true }
         val actual = AvcLegacyTsDemux.read(split, 50) { true }
         assertEquals(50, actual.samples.size)

@@ -8,6 +8,7 @@ import android.content.pm.ProviderInfo
 import android.database.Cursor
 import app.grandvisor.PlanA31OwnerTrace.Effect
 import app.grandvisor.tiled.ArchiveBufferPolicy
+import app.grandvisor.tiled.AvcHlsSegments
 import android.net.Uri
 import org.robolectric.Shadows.shadowOf
 import android.os.SystemClock
@@ -33,6 +34,30 @@ class PlanA31PublicationTest {
         generation: Long = 3L, ticket: Long = 7L) {
         record(owner, "archive.admit", generation, ticket, true, native, native, !native,
             lane + if (enter) "_ENTER" else "_TRY_CLAIM", if (native) "NONE" else "NATIVE_REFUSED", effect)
+    }
+
+    @Test fun transportTimingRequiresDistinctConsumedNativePlans() {
+        val capture = checkNotNull(PlanA31OwnerTrace.beginOperations())
+        val receipt = AvcHlsSegments.TimingReceipts()
+        val summary: JSONObject
+        try {
+            receipt.consumed(null)
+            receipt.consumed(null)
+        } finally { summary = capture.finish() }
+        assertEquals(0, summary.getInt("findings"))
+        assertEquals(2, summary.getJSONObject("operations").getJSONObject("archive.avc.timing")
+            .getJSONObject("AVC_GOP_PLAN").getInt("consumed"))
+        val invalid = PlanA31OwnerTrace.OperationCapture()
+        for ((op, route) in listOf("timing" to "AVC_GOP_PLAN", "phase_rows" to "AVC_PHASE_ROWS",
+            "stitch" to "AVC_VIDEO_QUEUE", "planes" to "AVC_I420_POOL")) {
+            fun record(ticket: Long, path: String, used: Boolean) =
+                invalid.record(1, "archive.avc.$op", 2, ticket, true, true, used, false, path, "NONE")
+            record(1, route, true)
+            record(1, route, true)
+            record(2, route, false)
+            record(3, "UNRELATED", true)
+        }
+        assertEquals(12, invalid.finish().getInt("findings"))
     }
 
     @Test fun archiveWaitsRetainTheirQueueAndCannotReattachNativeAuthority() {

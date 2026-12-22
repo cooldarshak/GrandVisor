@@ -544,6 +544,18 @@ class Resources(unittest.TestCase):
                 row["memoryOwners"]=dict.fromkeys(OWNER_COUNTERS,0)
         report.update(workload="CYCLES",cycleEvidenceVersion=1,completedCycles=100,resourceWindows=rows)
         self.assertEqual("OBSERVED",audit(report)["cycleOwnership"])
+        self.assertIsNone(audit(report)["admissionForecastBytes"])
+        for index, row in enumerate(rows[::5]):
+            row["memoryOwners"].update(optionalReservedBytes=2 if index == 2 else 0,
+                mandatoryReservedBytes=1, optionalPeakReservedBytes=index, mandatoryPeakReservedBytes=1)
+        result = audit(report)
+        self.assertEqual("OBSERVED", result["cycleOwnership"])
+        self.assertEqual(1, result["admissionForecastBytes"]["optional"]["activeSamples"])
+        self.assertNotIn("optionalPeakReservedBytes", result["ownerSeries"])
+        rows[10]["memoryOwners"]["optionalReservedBytes"] = 3
+        with self.assertRaisesRegex(ValueError, "Inconsistent reservation peak"):
+            audit(report)
+        rows[10]["memoryOwners"]["optionalReservedBytes"] = 2
         owners["selection"]=True
         self.assertEqual("REVIEW",audit(report)["cycleOwnership"])
         owners["rustSelectionEnabled"]=True

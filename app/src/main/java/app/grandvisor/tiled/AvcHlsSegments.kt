@@ -318,8 +318,19 @@ internal class AvcHlsSegments(
     }
     private class PlannedFragment(val firstSampleSize: Long?, val timing: AvcFragmentTiming.Plan)
     private val fragments = mutableListOf<PlannedFragment>()
-    private val timingOwner by lazy(LazyThreadSafetyMode.NONE) { PlanA31OwnerTrace.Owner() }
-    private var timingReceipt = 0L
+    // One receipt per successfully consumed native timing table. A fork
+    // reuses its parent's plan and must not claim another JNI operation.
+    internal class TimingReceipts {
+        private val owner = PlanA31OwnerTrace.Owner()
+        private val serial = java.util.concurrent.atomic.AtomicLong()
+        fun consumed(network: Any?) {
+            if (!PlanA31OwnerTrace.observingOperations) return
+            val generation = (network as? DefaultNetworkEpochReducer.Snapshot)?.generation ?: 0L
+            owner.decision("archive.avc.timing", generation, serial.incrementAndGet(), invoked = true,
+                accepted = true, consumed = true, reference = false, route = "AVC_GOP_PLAN")
+        }
+    }
+    private val timingReceipts = TimingReceipts()
     // Omitted maps still back extractors until releaseSegment finishes.
     private val retiring = mutableListOf<Init>()
     private var compareGroups = false
@@ -478,6 +489,7 @@ internal class AvcHlsSegments(
             transportAnchors[camera] = anchor
             timing?.invoke(camera, opened.plan.cadenceUs, opened.plan.largestGroup)
             fragments += PlannedFragment(opened.source.sampleSize, opened.plan)
+            timingReceipts.consumed(networkScope())
             return AvcArchiveSamples.Lane(camera, samples, 0, startUs)
         }
         val init = ensureInit(mapKey(camera, lane))
@@ -544,11 +556,7 @@ internal class AvcHlsSegments(
         timing?.let { observe ->
             val plan = AvcFragmentTiming.plan(fragment)
             observe(camera, plan.cadenceUs, plan.largestGroup)
-            if ((!initialWindowOpened && switchTiming != null) || choice.switchTrace != null) {
-                val generation = (networkScope() as? DefaultNetworkEpochReducer.Snapshot)?.generation ?: 0L
-                timingOwner.decision("archive.avc.timing", generation, ++timingReceipt, invoked = true,
-                    accepted = true, consumed = true, reference = false, route = "AVC_GOP_PLAN")
-            }
+            timingReceipts.consumed(networkScope())
             if (compareGroups) fragments += PlannedFragment(fragment.sampleTimings.first().sampleSizeBytes, plan)
         }
         return AvcArchiveSamples.Lane(camera, samples, 0, Math.subtractExact(startUs, origin))

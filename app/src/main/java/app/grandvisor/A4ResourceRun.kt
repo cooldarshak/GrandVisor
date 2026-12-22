@@ -25,6 +25,13 @@ internal enum class A4ResourceRun(val label:String, val budgetMs:Long) {
             val counters = JSONObject()
             Media3MemoryOwners.cycleCounters().forEach { (name,value) -> counters.put(name,value) }
             app.grandvisor.scene.SceneGraphicsOwners.process.cycleCounters().forEach { (name,value) -> counters.put(name,value) }
+            // Foreground and speculative charges are forecasts. They must
+            // never be summed with measured allocation counters or PSS.
+            val reservations = app.grandvisor.tiled.SpeculativeMemoryAdmission.process.budgetSnapshot()
+            counters.put("optionalReservedBytes", reservations.optional)
+                .put("optionalPeakReservedBytes", reservations.optionalPeak)
+                .put("mandatoryReservedBytes", reservations.mandatory)
+                .put("mandatoryPeakReservedBytes", reservations.mandatoryPeak)
             val media = MediaMemoryAccounting.process.snapshot()
             for (kind in MediaMemoryAccounting.Kind.entries) {
                 counters.put("${kind.name}OwnedBytes",media[kind]?.owned ?: 0L)

@@ -281,6 +281,23 @@ def cycle_ownership(report, rows, pss):
               "Pinned exceeds owned")
         samples.append(owners)
     series = {k: [sample[k] for sample in samples] for k in counters}
+    # These charges describe admission control. Never add them to resident
+    # memory. Historical high-water marks can grow without a leak.
+    reserved = {}
+    fields = ("optionalReservedBytes", "optionalPeakReservedBytes",
+              "mandatoryReservedBytes", "mandatoryPeakReservedBytes")
+    if any(k in sample for sample in samples for k in fields):
+        for k in fields:
+            check(all(type(sample.get(k)) is int and sample[k] >= 0 for sample in samples),
+                  "Missing or invalid reservation counter")
+        for lane in ("optional", "mandatory"):
+            held = [sample[lane + "ReservedBytes"] for sample in samples]
+            peak = [sample[lane + "PeakReservedBytes"] for sample in samples]
+            check(peak == sorted(peak) and all(a <= b for a, b in zip(held, peak)),
+                  "Inconsistent reservation peak")
+            reserved[lane] = dict(first=held[0], last=held[-1], processPeak=peak[-1],
+                                  activeSamples=sum(v > 0 for v in held),
+                                  allLastThreeActive=all(held[-3:]))
     series["pssKiB"] = pss
     for k in ("graphicsFailures", "allocatorFailures"):
         check(series[k] == sorted(series[k]), "Retirement failure counter reset")
@@ -297,7 +314,8 @@ def cycle_ownership(report, rows, pss):
         if delta > 0 and slope > 0 and tail > 0:
             rising.append(k)
     return dict(cycleOwnership="REVIEW" if issues or rising else "OBSERVED",
-                retirementFlags=issues, risingSeries=rising, ownerSeries=details)
+                retirementFlags=issues, risingSeries=rising, ownerSeries=details,
+                admissionForecastBytes=reserved or None)
 
 
 def overlay_evidence(report):

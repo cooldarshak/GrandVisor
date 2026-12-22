@@ -43,6 +43,7 @@ internal object PlanA31OwnerTrace {
         private val publications = mutableSetOf<Key>()
         private val controlOutcomes = mutableSetOf<Key>()
         private val metadataLookups = mutableSetOf<Key>()
+        private val avcDecisions = mutableSetOf<Key>()
         private var metadataPayloadMismatches = 0
         private data class Admission(val lane: String, val queued: Boolean, val native: Boolean, val unmatched: Boolean)
         private val archiveAdmissions = mutableMapOf<Key, Admission>()
@@ -224,6 +225,18 @@ internal object PlanA31OwnerTrace {
                             else -> false // Payload mismatches fail closed and invalidate qualification.
                         }
                     !valid || ticket <= 0 || !metadataLookups.add(key)
+                }
+                "archive.avc.timing", "archive.avc.phase_rows", "archive.avc.stitch", "archive.avc.planes" -> {
+                    val expected = when (operation) {
+                        "archive.avc.timing" -> "AVC_GOP_PLAN"
+                        "archive.avc.phase_rows" -> "AVC_PHASE_ROWS"
+                        "archive.avc.stitch" -> "AVC_VIDEO_QUEUE"
+                        else -> "AVC_I420_POOL"
+                    }
+                    val validIdentity = if (operation == "archive.avc.timing") generation >= 0 && ticket > 0
+                        else generation > 0 && ticket >= 0
+                    !validIdentity || owner <= 0 || !invoked || !accepted || !consumed || reference ||
+                        route != expected || reason != "NONE" || effect != null || !avcDecisions.add(key)
                 }
                 "session.control" -> !controlOutcomes.add(key)
                 else -> false

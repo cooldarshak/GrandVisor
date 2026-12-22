@@ -10,7 +10,18 @@ class A4ResourceRunTest {
         assertFalse(A4ResourceRun.completedPair(2,2,3))
         assertFalse(A4ResourceRun.completedPair(2,3,3))
         assertFalse(A4ResourceRun.completedPair(2,4,3))
+        val budget = app.grandvisor.tiled.SpeculativeMemoryAdmission.process
+        val baseline = budget.budgetSnapshot()
+        budget.beginForeground(15).use {
+            checkNotNull(budget.tryReserve(21, Long.MAX_VALUE)).use {
+                val active = A4ResourceRun.cycleMemory()
+                assertEquals(baseline.optional + 21, active.getLong("optionalReservedBytes"))
+                assertEquals(baseline.mandatory + 15, active.getLong("mandatoryReservedBytes"))
+            }
+        }
         val counters=A4ResourceRun.cycleMemory()
+        assertEquals(baseline.optional, counters.getLong("optionalReservedBytes"))
+        assertEquals(baseline.mandatory, counters.getLong("mandatoryReservedBytes"))
         for (field in listOf("graphicsPending","allocatorUsedBytes","allocatorFreeBytes",
                 "ARCHIVE_CACHEOwnedBytes","SHARED_FRAGMENTPinnedBytes"))
             assertTrue(counters.getLong(field)>=0L)

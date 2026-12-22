@@ -57,9 +57,10 @@ internal object AvcLegacyTsDemux {
                 // Null PID is never routed to a track. Some older muxers also
                 // count only the flags/clock of an adaptation-only packet and
                 // leave the remaining 0xff stuffing outside its length.
-                if (pid == 0x1fff && !payload) continue
+                if (pid == 0x1fff && (!payload || !starts &&
+                        paddingOnly(bytes, at + 4, at + PACKET_BYTES))) continue
                 if (!starts && !payload && length < 183 &&
-                    (at + 5 + length until at + PACKET_BYTES).all { bytes.u8(it) == 0xff } &&
+                    paddingOnly(bytes, at + 5 + length, at + PACKET_BYTES) &&
                     (length == 0 || adaptationFits(bytes, at + 5, at + 5 + length))) continue
                 // An empty payload must still consume its continuity counter,
                 // but cannot start a PES or prove the end of a picture.
@@ -314,6 +315,15 @@ internal object AvcLegacyTsDemux {
         finishPes(true)
     }
 
+    // Only for transport padding outside the declared fields of a
+    // no-payload packet or a null PID. Some encoders zero the unused tail.
+    // Never count padding here as a video PES boundary or as a sample.
+    private fun paddingOnly(bytes: ByteArray, from: Int, end: Int): Boolean {
+        if (from >= end) return false
+        val value = bytes.u8(from)
+        return (value == 0 || value == 0xff) && (from + 1 until end).all { bytes.u8(it) == value }
+    }
+
     private fun hasTrailingStuffing(bytes: ByteArray, flagOffset: Int, payloadOffset: Int) =
         adaptationFits(bytes, flagOffset, payloadOffset, requireStuffing = true)
 
@@ -325,7 +335,9 @@ internal object AvcLegacyTsDemux {
         // Walk fields in ISO 13818-1 order and require real 0xff stuffing
         // after them. Never search the picture bytes for a padding pattern.
         var from = flagOffset + 1
-        if (from == payloadOffset) return flags == 0
+        // Discontinuity, random access and ES priority do not carry
+        // extra fields. They are not evidence that a video PES is complete.
+        if (from == payloadOffset) return flags == 0 || (!requireStuffing && flags and 0x1f == 0)
         if (flags and 0x10 != 0) from += 6 // PCR
         if (flags and 0x08 != 0) from += 6 // OPCR
         if (flags and 0x04 != 0) from++ // splice countdown

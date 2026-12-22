@@ -936,6 +936,25 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertEqual(counts["selectedLane_PICKER"],1)
         self.assertEqual(counts["deadMediaCodecHandler"],1)
 
+    def test_ownership_isolates_reference_unused_and_platform_work(self):
+        from scripts.a401_switch_timing import ownership_coverage
+        native = dict(records=2, invoked=1, accepted=1, consumed=0, reference=1)
+        platform = dict(records=1, invoked=0, accepted=0, consumed=0, reference=0)
+        report = dict(authorityManifest=dict(operations=[dict(ids=["selection.publish", "platform.media"])]),
+                      operationOwnership=dict(operations={"selection.publish": {"ordinary": native},
+                          "platform.media": {"direct": platform}}, recorded=3))
+        result = ownership_coverage(report)
+        self.assertEqual(["platform.media"], result["platformObserved"])
+        self.assertEqual(["selection.publish"], result["observedWithoutNativeConsumption"])
+        self.assertEqual({"selection.publish/ordinary": 1}, result["acceptedWithoutConsumption"])
+        self.assertEqual({"selection.publish/ordinary": 1}, result["referenceRecords"])
+        platform.update(invoked=1, accepted=1, consumed=1)
+        native.update(reference=2)
+        result = ownership_coverage(report)
+        self.assertIn("platform.media/direct", result["invalid"])
+        self.assertIn("selection.publish/ordinary", result["invalid"])
+        self.assertFalse(result["nativeConsumed"])
+
     def test_missing_operations_are_not_silent_native_passes(self):
         from scripts.a401_switch_timing import ownership_coverage
         row = dict(records=5, invoked=2, accepted=2, consumed=2, reference=0)

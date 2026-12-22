@@ -332,41 +332,46 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
         val key = FiniteArchiveMetadataReuse.FragmentKey(uri.toString(),segment.byteRangeOffset,segment.byteRangeLength,
             ClearCompositionCertificates.digest(init.bytes),segment.relativeStartTimeUs,segment.durationUs,
             playlist.discontinuitySequence+segment.relativeDiscontinuitySequence)
-        if (!reuse.canPreparePicker(key,limit.toLong(),network)) return false
+        val estimate = app.grandvisor.PickerWarmSelectionPolicy.earlyBytes(
+            key.length, offer.format?.bitrate ?: -1, segment.durationUs, limit)
         val source = PickerFragmentTransfer.Source(key,network,label,height,playlist.baseUri,
             playlist.startTimeUs + segment.relativeStartTimeUs)
-        val transfer = reuse.beginPicker(source,ticket,mediaUntil) ?: return false
-        var handedOff = false
-        try {
-            val response = reader.read(uri,limit,segment.byteRangeOffset,segment.byteRangeLength,
-                speculative=true,cacheMetadata=true,validateClearFraming=true,trackClearMemory=true)
+        val lease = reuse.reservePicker(key, ticket, network, limit.toLong(), estimate) ?: return false
+        lease.use {
+            if (!admitted()) return false
+            val transfer = reuse.beginPicker(source,ticket,mediaUntil) ?: return false
+            var handedOff = false
             try {
-                val deadline = if (reuse.pickerSnapshotsEnabled() && response.snapshotUntilMs>0L)
-                    response.snapshotUntilMs else response.metadataExpiresAtMs
-                if (!admitted() || response.uri != uri || deadline <= android.os.SystemClock.elapsedRealtime()) return false
-                val inspected = HevcClearCmafGridComposer.InspectedMedia.inspect(response.bytes,init.report)
-                val report = inspected.reportFor(response.bytes,init.report)
-                val fragment = report.fragments.singleOrNull() ?: return false
-                if (report.errors.isNotEmpty() || report.tracks.any { it.encrypted } ||
-                    fragment.sampleEncryptionBoxPresent || fragment.sampleAuxiliarySizesPresent ||
-                    fragment.sampleAuxiliaryOffsetsPresent || fragment.sampleGroupEncryptionPresent ||
-                    !fragment.timingComplete || fragment.sampleTimings.firstOrNull()?.sampleFlags?.let { it and 0x10000L == 0L } != true ||
-                    !admitted()) return false
-                handedOff = transfer.offer(response.bytes,deadline)
-                if (handedOff) return true
-                if (android.os.SystemClock.elapsedRealtime() >= mediaUntil ||
-                    reuse.pickerReads?.mediaCurrent(ticket) != true) return false
-                return reuse.rememberPickerFragment(key,response.bytes,deadline-android.os.SystemClock.elapsedRealtime(),
-                    maxOf(limit.toLong(),reuse.pickerBudget()),ticket,network).also { stored ->
-                        if (stored && offer.master != null) reuse.pickerReads?.noteStored(source,
-                            offer.feed.manifestUrl, offer.master, playlist,
-                            FiniteArchiveMetadataReuse.InitKey(init.uri.toString(), init.offset, init.length))
-                    }
-            } finally {
-                if (!handedOff) response.bytes.fill(0)
-                response.closeCharge()
-            }
-        } finally { transfer.finish() }
+                val response = reader.read(uri,limit,segment.byteRangeOffset,segment.byteRangeLength,
+                    speculative=true,cacheMetadata=true,validateClearFraming=true,trackClearMemory=true)
+                try {
+                    val deadline = if (reuse.pickerSnapshotsEnabled() && response.snapshotUntilMs>0L)
+                        response.snapshotUntilMs else response.metadataExpiresAtMs
+                    if (!admitted() || response.uri != uri || deadline <= android.os.SystemClock.elapsedRealtime()) return false
+                    val inspected = HevcClearCmafGridComposer.InspectedMedia.inspect(response.bytes,init.report)
+                    val report = inspected.reportFor(response.bytes,init.report)
+                    val fragment = report.fragments.singleOrNull() ?: return false
+                    if (report.errors.isNotEmpty() || report.tracks.any { it.encrypted } ||
+                        fragment.sampleEncryptionBoxPresent || fragment.sampleAuxiliarySizesPresent ||
+                        fragment.sampleAuxiliaryOffsetsPresent || fragment.sampleGroupEncryptionPresent ||
+                        !fragment.timingComplete || fragment.sampleTimings.firstOrNull()?.sampleFlags?.let { it and 0x10000L == 0L } != true ||
+                        !admitted()) return false
+                    handedOff = transfer.offer(response.bytes,deadline)
+                    if (handedOff) return true
+                    if (android.os.SystemClock.elapsedRealtime() >= mediaUntil ||
+                        reuse.pickerReads?.mediaCurrent(ticket) != true) return false
+                    return reuse.rememberPickerFragment(key,response.bytes,deadline-android.os.SystemClock.elapsedRealtime(),
+                        maxOf(limit.toLong(),reuse.pickerBudget()),ticket,network).also { stored ->
+                            if (stored && offer.master != null) reuse.pickerReads?.noteStored(source,
+                                offer.feed.manifestUrl, offer.master, playlist,
+                                FiniteArchiveMetadataReuse.InitKey(init.uri.toString(), init.offset, init.length))
+                        }
+                } finally {
+                    if (!handedOff) response.bytes.fill(0)
+                    response.closeCharge()
+                }
+            } finally { transfer.finish() }
+        }
     }
 
     private fun expandedArchiveReservation(context: android.content.Context?, format: Format?,

@@ -6,6 +6,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlaySampleScheduleTest {
+    @Test fun metadataOnlyFallbackSleepsUntilTheNextUsefulDisplayInterval() {
+        assertEquals(83L, hudMetadataRearmMs(0L, 0L))
+        assertEquals(53L, hudMetadataRearmMs(0L, 30_000_000L))
+        assertEquals(0L, hudMetadataRearmMs(0L, 88_000_000L))
+        assertEquals(0L, hudMetadataRearmMs(0L, 200_000_000L))
+        assertEquals(0L, hudMetadataRearmMs(Long.MIN_VALUE, 15L))
+        assertEquals(0L, hudMetadataRearmMs(15L, 10L))
+        assertTrue(hudMediaSampleDue(32_000_000L, 0L, false, true))
+    }
+
     @Test fun nestedOverlayWakeAndReparkDeliverEachCallbackOnce() {
         val clock=HudMediaClock(0L,androidx.compose.runtime.mutableLongStateOf(0L),
             androidx.compose.runtime.mutableLongStateOf(0L))

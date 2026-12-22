@@ -1796,6 +1796,8 @@ class FeedPlayer(
                     archiveForwardBuffers.reset()
                 }
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    seekSequence++
+                    directSelectionReceipt = null
                     bufferEpisodes.onSeek(android.os.SystemClock.elapsedRealtime())
                     trimAfterSeek = true
                 }
@@ -1803,7 +1805,6 @@ class FeedPlayer(
                     pendingSeekAtMs = android.os.SystemClock.elapsedRealtime()
                     pendingSeekTargetMs = newPosition.positionMs
                     pendingSeekReadyAtMs = null
-                    seekSequence++
                 }
                 playbackEvent("discontinuity", "fromMs=${oldPosition.positionMs} toMs=${newPosition.positionMs} " +
                     "reason=$reason seek=$seekSequence")
@@ -1883,7 +1884,9 @@ class FeedPlayer(
                 format: Format,
                 decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?,
             ) {
-                codecReleaseTiming.resetEpoch()
+                if (memoryOwnerRetired) return
+                // Format changes can be seamless. Only a seek, rate change
+                // or decoder replacement starts another scheduling clock.
                 archiveReuseResult = decoderReuseEvaluation?.result
                 archiveReuseFormat = format.id
                 archiveVodSession?.takeIf { format.id==it.codecFormatId && eventTime.mediaPeriodId!=null &&
@@ -1986,6 +1989,7 @@ class FeedPlayer(
                     firstFrameRendered = false
                     archiveVodSession?.startupStage("DECODER_INITIALIZED")
                 }
+                directSelectionReceipt = null
                 val owner = videoOwners.start(decoderName, initializedTimestampMs)
                 activeVideoDecoderCount = videoOwners.size
                 decoderReleaseRevision.value++
@@ -2003,6 +2007,7 @@ class FeedPlayer(
 
             override fun onVideoDecoderReleased(eventTime: AnalyticsListener.EventTime, decoderName: String) {
                 val latest = videoOwners.latest
+                val overlap = videoOwners.overlapping(decoderName)
                 val retired = videoOwners.retire(decoderName)
                 if (retired == null) {
                     playbackEvent("codec-owner-unmatched", "decoder=$decoderName count=$activeVideoDecoderCount terminal=$memoryOwnerRetired")
@@ -2015,13 +2020,15 @@ class FeedPlayer(
                     codecReleaseTiming.resetEpoch()
                     directLifecycle.recovery.resetProgress()
                     lastSampleRendered=-1;lastSampleDropped=-1
+                    directSelectionReceipt = null
+                    firstFrameRendered = false
                     decoder = videoOwners.latest?.name.orEmpty()
                 }
                 activeVideoDecoderCount = videoOwners.size
                 decoderReleaseRevision.value++
                 playbackEvent("codec-owner-release", "decoder=$decoderName count=$activeVideoDecoderCount actualCodecBytes=NOT_MEASURED " +
                     "codecGeneration=${retired.generation} surfaceId=${retired.surfaceId} outputRevision=${retired.outputRevision} " +
-                    "sameNameOverlap=${videoOwners.latest?.name == decoderName} terminal=$memoryOwnerRetired")
+                    "sameNameOverlap=$overlap terminal=$memoryOwnerRetired")
                 if (memoryOwnerRetired) return
                 if (activeVideoDecoderCount == 0) { decoder = ""; nativeSourceRendition = null }
                 trimInactivePool()
@@ -2035,9 +2042,11 @@ class FeedPlayer(
                 renderTimeMs: Long,
             ) {
                 if (memoryOwnerRetired) return
-                val frameOwner = videoOwners.latest
-                if (frameOwner != null && renderTimeMs >= 0 && renderTimeMs < frameOwner.startedMs) {
-                    playbackEvent("codec-output-rejected", "codecGeneration=${frameOwner.generation} reason=PREVIOUS_DECODER")
+                val frameOwner = videoOwners.outputCandidate(renderTimeMs)
+                if (frameOwner == null) {
+                    val latest = videoOwners.latest
+                    val reason = if (latest == null) "NO_CURRENT_DECODER" else "PREVIOUS_OUTPUT"
+                    playbackEvent("codec-output-rejected", "codecGeneration=${latest?.generation} reason=$reason")
                     return
                 }
                 // Qualify period/representation before giving the actual
@@ -2072,10 +2081,10 @@ class FeedPlayer(
                     !directLifecycle.acknowledge(output, renderTimeMs)) return
                 if (!remotePlaybackSuspended && activeVideoDecoderCount > 0 &&
                     (!outputCadence.composedSingle || atlasOutput)) {
-                    frameOwner?.rendered(System.identityHashCode(output))
+                    frameOwner.rendered(System.identityHashCode(output), renderTimeMs)
                     if (DiagnosticLogs.recording) playbackEvent("codec-owner-output",
-                        "codecGeneration=${frameOwner?.generation} surfaceId=${frameOwner?.surfaceId} " +
-                            "outputRevision=${frameOwner?.outputRevision} renderTimeMs=$renderTimeMs")
+                        "codecGeneration=${frameOwner.generation} surfaceId=${frameOwner.surfaceId} " +
+                            "outputRevision=${frameOwner.outputRevision} renderTimeMs=$renderTimeMs")
                     mediaTrace.mediaFrame(installedAtlas?.generation ?: if (outputCadence.composedSingle)
                         archiveStartupSequence else directLifecycle.generation, renderTimeMs, outputCadence.composedSingle)
                 }

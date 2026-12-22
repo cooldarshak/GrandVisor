@@ -779,6 +779,35 @@ class FiniteArchiveMetadataReuseTest{
         assertArrayEquals(bytes,scope.fragment(main,8,"wifi"))
     }
 
+    @Test fun pickerAndEarlyDownloadCompeteForOneReservationAndReleaseOnCancellation() {
+        val scope = FiniteArchiveMetadataReuse(replaySnapshots = true) { 100L }.scope("ua","auth","entitlement")
+        val ticket = scope.fragmentTicket()!!
+        val main = FiniteArchiveMetadataReuse.FragmentKey("main",0,4,"init",0,1000,0)
+        val camera = main.copy(uri="incoming", length=-1)
+        val other = camera.copy(uri="other")
+        val bytes = byteArrayOf(1,2,3,4)
+        assertTrue(scope.rememberReplayFragment(main,bytes,1000,8,ticket,"wifi",false,programme=true))
+        assertArrayEquals(bytes,scope.fragment(main,8,"wifi"))
+        val (picker, receipt) = scope.withWarmReceipt()
+        assertNull(picker.reservePicker(camera,ticket,"wifi",8,5))
+        val lease = checkNotNull(picker.reservePicker(camera,ticket,"wifi",8,4))
+        assertNull(scope.reserveEarly(camera,ticket,"wifi",1))
+        assertNull(scope.reserveEarly(other,ticket,"wifi",1))
+        assertNull(picker.reservePicker(other,ticket,"wifi",8,1))
+        assertFalse(scope.canWarmDistant(1))
+        lease.close()
+        checkNotNull(scope.reserveEarly(other,ticket,"wifi",4)).use {
+            assertNull(picker.reservePicker(camera,ticket,"wifi",8,4))
+        }
+        checkNotNull(picker.reservePicker(camera,ticket,"wifi",8,4)).use {
+            assertTrue(picker.rememberPickerFragment(camera,bytes,1000,8,ticket,"wifi"))
+        }
+        assertNull(picker.reservePicker(camera,ticket,"wifi",8,4))
+        assertArrayEquals(bytes,scope.expectingReceipt(receipt).fragment(camera,8,"wifi"))
+        receipt.retireReads()
+        assertNull(picker.reservePicker(other,ticket,"wifi",8,1))
+    }
+
     @Test fun companionMetadataCannotResetARetiredReceipt() {
         val scope = FiniteArchiveMetadataReuse(replaySnapshots = true) { 100L }.scope("ua","auth","entitlement")
         val receipt = scope.withWarmReceipt().second

@@ -10,7 +10,10 @@ internal class VideoCodecOwners {
     class Owner(val generation: Long, val name: String, val startedMs: Long) {
         var surfaceId: Int? = null
         var outputRevision = 0L
-        fun rendered(id: Int) {
+        var lastOutputMs = -1L
+            private set
+        fun rendered(id: Int, timeMs: Long) {
+            lastOutputMs = timeMs
             if (surfaceId != id) {
                 surfaceId = id
                 outputRevision++
@@ -20,7 +23,14 @@ internal class VideoCodecOwners {
     private val active = ArrayDeque<Owner>()
     private var serial = 0L
     val size get() = active.size
-    val latest get() = active.lastOrNull()
+    // Keep older owners until their release callback, but never re-elect
+    // one of them when a newer decoder releases first.
+    val latest get() = active.lastOrNull()?.takeIf { it.generation == serial }
+    // Only a callback that subsequently passes period and surface checks
+    // can advance the watermark. Render times are elapsed time, not media PTS.
+    fun outputCandidate(timeMs: Long): Owner? =
+        latest?.takeIf { timeMs >= it.startedMs && timeMs >= it.lastOutputMs }
+    fun overlapping(name: String) = active.count { it.name == name } > 1
     fun start(name: String, startedMs: Long) =
         Owner(++serial, name, startedMs).also { active.addLast(it) }
 

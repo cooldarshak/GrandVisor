@@ -120,6 +120,7 @@ internal class AvcPhasedTransport(
     private val programmeIndex = choices.indexOfFirst { it.camera == programmeCamera }
     private val originUs = programmeOriginUs ?: choices.getOrNull(programmeIndex)?.playlist?.startTimeUs ?: -1L
     private val epoch = networkScope()
+    private val timingReceipts = AvcHlsSegments.TimingReceipts()
     private var residentBytes = 0L
     private var expectedStart: Long? = null
     private var pending: Pending? = null
@@ -351,6 +352,7 @@ internal class AvcPhasedTransport(
             choice.size?.let { require(it.first == width && it.second == height) }
             val groups = describeGroups(extent, choice.camera, opened, width, height, format)
             check(isCurrent())
+            timingReceipts.consumed(epoch)
             val size = response.bytes.size.toLong()
             synchronized(this) { residentBytes = Math.addExact(residentBytes, size) }
             handedOff = true

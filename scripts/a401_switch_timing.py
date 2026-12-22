@@ -1844,6 +1844,8 @@ def ownership_coverage(report):
     ids = [i for group in groups for i in group["ids"]]
     invalid = [k for k, n in Counter(ids).items() if n > 1]
     sampled, consumed, skipped, total = set(), set(), {}, 0
+    unused, references = {}, {}
+    platforms = set()
     for name, routes in operations.items():
         if not isinstance(routes, dict) or not routes:
             invalid.append(name)
@@ -1852,7 +1854,8 @@ def ownership_coverage(report):
             keys = ("records", "invoked", "accepted", "consumed", "reference")
             if (not isinstance(row, dict) or any(type(row.get(k)) is not int or row[k] < 0 for k in keys)
                     or not row["records"] >= row["invoked"] >= row["accepted"] >= row["consumed"]
-                    or row["reference"] > row["records"]):
+                    or row["accepted"] + row["reference"] > row["records"]
+                    or name == "platform.media" and any(row[k] for k in keys[1:])):
                 invalid.append(f"{name}/{route}")
                 continue
             total += row["records"]
@@ -1860,13 +1863,26 @@ def ownership_coverage(report):
                 sampled.add(name)
             if row["consumed"]:
                 consumed.add(name)
+            if name == "platform.media" and row["records"]:
+                platforms.add(name)
+            if row["reference"]:
+                references[f"{name}/{route}"] = row["reference"]
+            if row["accepted"] > row["consumed"]:
+                unused[f"{name}/{route}"] = row["accepted"] - row["consumed"]
             if row["records"] > row["invoked"] and name != "platform.media":
                 skipped[f"{name}/{route}"] = row["records"] - row["invoked"]
-    if total != evidence.get("recorded"):
+    if type(evidence.get("recorded")) is not int or total != evidence.get("recorded"):
         invalid.append("record count")
+    for key in ("discarded", "findings", "unfinishedNativeSelections", "unmatchedOriginProbes",
+                "unmatchedArchiveClaims", "unmatchedPermissions", "metadataPayloadMismatches"):
+        if key in evidence and (type(evidence[key]) is not int or evidence[key] < 0):
+            invalid.append(key)
     return dict(scope="SAMPLED_ONLY", declared=len(set(ids)), sampled=len(sampled.intersection(ids)),
                 missing=sorted(set(ids) - sampled), undeclared=sorted(set(operations) - set(ids)),
-                nativeConsumed=sorted(consumed.intersection(ids)), skipped=skipped, invalid=sorted(invalid),
+                nativeConsumed=sorted(consumed.intersection(ids)), platformObserved=sorted(platforms),
+                observedWithoutNativeConsumption=sorted(sampled.intersection(ids) - consumed - platforms),
+                acceptedWithoutConsumption=unused, referenceRecords=references,
+                skipped=skipped, invalid=sorted(invalid),
                 discarded=evidence.get("discarded"), findings=evidence.get("findings"))
 
 

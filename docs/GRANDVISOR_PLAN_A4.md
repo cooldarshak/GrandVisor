@@ -1,5 +1,23 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
+### Candidate after build 62 · implementation and verification boundaries
+
+The signed candidate uses the production player for both pointer and scripted changes.
+Compare from the same input milestone, with the same number of incoming cameras,
+readiness and replay position. Keep feedback, submitted motion and visible motion
+separate. The existing thresholds, 64 MiB ceiling and guarded fallback still apply.
+
+| Milestone | Code and repeatable check | Evidence to collect on the candidate |
+|---|---|---|
+| A4-01 · Camera edits | The picker starts a transfer only after reserving the incoming fragment. Concurrent taps and composition work compete for the same claim. Cancellation, stale tickets and failed publication release it. Exercise simultaneous reservations in `FiniteArchiveMetadataReuseTest` and the paired picker replay. | Match two additions under touch and automation. Record preparation, consumed media, correct motion, audio and surviving playback. |
+| A4-02 · Output ownership | `VideoCodecOwnersTest` covers out-of-order releases and callback time moving backwards. Only a qualified output advances the watermark. A seek invalidates direct selection evidence even with recording off. | Correlate codec generations with frame and audio traces. Same-name releases remain ambiguous without platform evidence. |
+| A4-03 · Reuse | Account for concurrent bytes and slots before speculative reads. Use the byte range or a bounded estimate from rendition and duration, then validate actual size at publication. Protect current playback and reject duplicate or cross-network work. | Compare repeated network reads, rewind consumption, entry pressure and useful bytes in real edits. |
+| A4-04 · Legacy AVC | `AvcFragmentTimingTest` and `AvcPhasedTransportAndroidTest` exercise split headers, null packets, clock padding and malformed payloads. Only bounded padding may be ignored. Demand complete pictures and valid timing before composition. | Recheck the failing Imola inputs. Require one decoder with advancing feeds and working seek, removal and restoration. No original packet bodies were available in the log. |
+| A4-05 · Execution ownership | Count native timing plans for aligned and phased TS as well as CMAF. Reject duplicate, wrongly routed or unused native claims in `PlanA31PublicationTest` and the switch report. Android retains Media3, scalar controls and surface ownership. | Collect the unobserved operations separately. No credit for an unexercised replay or fallback. |
+| A4-06 · Map, tower and TV | When only metadata is needed the shared clock waits until the next metadata deadline less a frame. Preserve motion and epoch updates. Check with `OverlaySampleScheduleTest` and the TV remote fixture. | Profile overlay cost, focus, freezes and visibility on a physical TV and phone. |
+| A4-07 · Resources | `A4ResourceRunTest` and `test_a4_resources.py` separate outstanding and peak reservations from allocations and process memory. Missing counters stay unknown. | Compare matched one, four and eight feed runs, 100 cycles, 30-minute and race-length windows with energy and heat measurements. |
+| A4-08 · Evidence and delivery | Check consumer counts, native routes and reservation accounting independently of speed. Run the phone and TV fixtures, verify the packaged candidate and reconcile both signed smoke results for one APK. | Keep real-provider, physical parity, independent review and release decisions separate from automated checks. |
+
 ### Build 62 · Two onboard selections and legacy replay
 
 The capture used source `2d9d2d78b563bffaedf323814be288227336b60a`. The scripted replay
