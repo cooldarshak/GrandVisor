@@ -47,6 +47,35 @@ import org.robolectric.annotation.Config
 class PlayerControlsFocusTest {
     @get:Rule val rule = createComposeRule()
 
+    @Test fun tvPickerEntersFirstCameraAndJumpsFromRowEdgeToApply() {
+        val context = RuntimeEnvironment.getApplication()
+        val pm = org.robolectric.Shadows.shadowOf(context.packageManager)
+        pm.setSystemFeature("android.software.leanback", true)
+        val job = kotlinx.coroutines.SupervisorJob()
+        val owner = AppState(context, kotlinx.coroutines.CoroutineScope(job + kotlinx.coroutines.Dispatchers.Main.immediate),
+            "OfflinePicker", "0") {}
+        try {
+            val first = Channel("Driver A", 1, racingNumber = 1, tla = "AAA")
+            val second = Channel("Driver B", 2, racingNumber = 2, tla = "BBB")
+            val picker = FeedPicker(1L, "Replay", false).apply {
+                channels = listOf(first, second)
+                selected.add(first)
+            }
+            rule.setContent { AppTheme { FeedPickerSheet(owner, picker) } }
+            val left = rule.onNodeWithContentDescription("AAA", substring = true)
+            left.assertIsDisplayed().assertIsFocused()
+            left.performKeyInput { pressKey(Key.DirectionRight) }
+            val right = rule.onNodeWithContentDescription("BBB", substring = true)
+            right.assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
+            rule.onNodeWithText("Watch 1 feed").assertIsDisplayed().assertIsFocused()
+            assertEquals(listOf(first), picker.selected.toList())
+        } finally {
+            owner.close()
+            job.cancel()
+            pm.setSystemFeature("android.software.leanback", false)
+        }
+    }
+
     @Test fun styleSelectionKeepsRemoteFocusAndIndependentColorMode() {
         val context = RuntimeEnvironment.getApplication()
         val settings = Settings(context)

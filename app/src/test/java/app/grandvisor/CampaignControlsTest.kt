@@ -51,6 +51,11 @@ class CampaignControlsTest {
                     Column { CampaignDiagnosticsControls(owner) }
                 } }
             }
+            rule.onNodeWithText("A4 resource tests").assertIsDisplayed().performClick()
+            rule.onNodeWithText("Quick check · add two onboards at a time").assertIsDisplayed().performClick()
+            rule.onNodeWithText("Enable diagnostic logging first").assertIsDisplayed()
+            assertFalse(PlanRBenchmarkRequest.running)
+            rule.onNodeWithText("Hide resource tests").assertIsDisplayed().performClick()
             rule.onNodeWithText("Run A4-01 feed switching test").assertIsDisplayed().performClick()
             rule.onNodeWithText("Enable diagnostic logging first").assertIsDisplayed()
             assertFalse(PlanRBenchmarkRequest.running)

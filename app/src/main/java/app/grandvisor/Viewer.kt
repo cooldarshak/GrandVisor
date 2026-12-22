@@ -3167,9 +3167,6 @@ internal fun CampaignDiagnosticsControls(app: AppState) {
         return
     }
     Text("Installed GrandVisor ${BuildConfig.VERSION_NAME} · ${BuildConfig.SOURCE_SHA.take(7)}",style=Type.footnote)
-    PlayerSecondaryButton("Quick check · add two onboards at a time") {
-        PlanRProductionBenchmark.startA401(app, pairedPicks = true)
-    }
     PlayerSecondaryButton("Run A4-01 feed switching test") {
         PlanRProductionBenchmark.startA401(app)
     }
@@ -3180,6 +3177,9 @@ internal fun CampaignDiagnosticsControls(app: AppState) {
         showResources = !showResources
     }
     if(showResources) {
+        PlayerSecondaryButton("Quick check · add two onboards at a time") {
+            PlanRProductionBenchmark.startA401(app, pairedPicks = true)
+        }
         Text("Start with F1 Live alone. These tests stream real onboards and can use substantial data. Race length runs to the final five seconds.",style=Type.footnote)
         for(mode in A4ResourceRun.entries) PlayerSecondaryButton(mode.label) {
             PlanRProductionBenchmark.startResources(app,mode)

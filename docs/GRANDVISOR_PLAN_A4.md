@@ -28,7 +28,7 @@ to input. Check the next safe cut, network, quality and starting heat separately
 | A4-07 | A mixed run cannot establish steady CPU, heap retention or heat. | Bound the concurrent picker work by playback reserve, memory admission, network, session and the existing deadline. Measure CPU, memory and battery for one, four and eight feeds, 100 edit cycles, 30-minute phone and TV runs and race-length playback. |
 | A4-08 | Full switch audit missed feedback and picker gates. All 128 physical inventory cases were unknown. | Use the quick paired check for the two-camera regression. Retain the full campaign and separate hardware qualification. No automatic upgrade of evidence. |
 
-**Focused verification.** Start with F1 Live alone on an eligible replay. In Layout diagnostics,
+**Focused verification.** Start with F1 Live alone on an eligible replay. In Layout diagnostics, open **A4 resource tests** and
 choose **Quick check · add two onboards at a time**. The test uses real picker toggles for
 two onboards, repeats when four onboards are available and returns to one. Only the test
 schedules the choices over one second. It never inserts a sleep into manual Apply. Reports
@@ -36,6 +36,13 @@ use `A4_01_PAIRED_PICKS` and `FOCUSED_ONLY`. Run
 `python3 scripts/a401_switch_timing.py <export.zip>` to separate these probes from the
 release ladder and print the measured manual phases. Imola has a different entry route
 and cannot be qualified by an F1 Live ladder.
+
+**TV and startup checks.** The picker focus test opens the actual two-column dialog,
+sends Right twice, checks focus on Apply and confirms no implicit selection change.
+The diagnostics controls test opens and closes the resource section at 800 × 600 dp.
+A system that rejects thermal listener registration now samples the available thermal
+service on a worker while tiles are active. Stop the fallback job during teardown.
+A missing reading cannot prove that a hardware run stayed cool.
 
 ### Build 59 audit and corrections under verification
 

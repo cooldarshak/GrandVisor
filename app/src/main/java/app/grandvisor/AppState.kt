@@ -3502,8 +3502,15 @@ class AppState(
             "GC_AUTO_BANDWIDTH feeds=${qualities.size} budgetBps=$budget speed=$playbackSpeed preparationOnly=true")
         return budget
     }
-    /** The phone's thermal status (PowerManager.THERMAL_STATUS_*). */
-    var thermal by mutableIntStateOf(power?.currentThermalStatus ?: android.os.PowerManager.THERMAL_STATUS_NONE)
+    private fun readThermalStatus(): Int? = try {
+        power?.currentThermalStatus
+    } catch (_: RuntimeException) {
+        null // Optional system service. Preserve the last reading if a poll fails.
+    }
+
+    private var thermalRegistered = false
+    private var thermalPolling: kotlinx.coroutines.Job? = null
+    var thermal by mutableIntStateOf(readThermalStatus() ?: android.os.PowerManager.THERMAL_STATUS_NONE)
         private set
     private val archiveWorkThermalStatus: Int get() = VideoThermalBudget.archiveStatus(thermal, settings.thermalPlaybackAdaptation)
     internal val avcArchiveMayExpandCache: Boolean get() =
@@ -3546,7 +3553,24 @@ class AppState(
             compositionConnectivity?.registerDefaultNetworkCallback(compositionNetworkCallback, mainHandler)
             compositionConnectivity != null
         }.getOrDefault(false)
-        power?.addThermalStatusListener(context.mainExecutor, thermalListener)
+        // A TV may expose PowerManager but reject listener registration.
+        // Keep playback available and sample only while there are active tiles.
+        try {
+            power?.addThermalStatusListener(context.mainExecutor, thermalListener)
+            thermalRegistered = power != null
+        } catch (failure: RuntimeException) {
+            android.util.Log.w("PitwallThermal", "THERMAL_LISTENER_UNAVAILABLE type=${failure.javaClass.simpleName}")
+            thermalPolling = scope.launch {
+                kotlinx.coroutines.yield()
+                androidx.compose.runtime.snapshotFlow { tiles.isNotEmpty() }.collectLatest { active ->
+                    if (active) while (true) {
+                        val reading = kotlinx.coroutines.withContext(archiveTemperatureLane) { readThermalStatus() }
+                        if (reading != null && reading != thermal) thermalListener.onThermalStatusChanged(reading)
+                        kotlinx.coroutines.delay(5_000L)
+                    }
+                }
+            }
+        }
         if (settings.thermalPlaybackAdaptation) VideoThermalBudget.startupNotice(thermal)?.let { message = it }
         // No periodic work while the catalogue has no playback owners.
         // Keep the established visibility/animation watchdog only while a
@@ -3601,7 +3625,16 @@ class AppState(
             compositionNetworkRegistered = false
         }
         cleanup.run { compositionBandwidthEvidence.clear() }
-        cleanup.run { power?.removeThermalStatusListener(thermalListener) }
+        thermalPolling?.cancel()
+        thermalPolling = null
+        if (thermalRegistered) {
+            thermalRegistered = false
+            try {
+                power?.removeThermalStatusListener(thermalListener)
+            } catch (failure: RuntimeException) {
+                android.util.Log.w("PitwallThermal", "THERMAL_LISTENER_REMOVE_FAILED type=${failure.javaClass.simpleName}")
+            }
+        }
         cleanup.run { updater.close() }
         cleanup.finish()
     }
