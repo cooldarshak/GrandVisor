@@ -115,6 +115,25 @@ class AvcFrameQueueTest {
         assertTrue(accounting.snapshot().isEmpty())
     }
 
+    @Test fun obsoleteRenditionMappingsRetireWithoutDiscardingThePreviousPhase() {
+        val freed = mutableListOf<Int>()
+        AvcFrameQueue(96, unmap = { freed += it.capacity() }).use { queue ->
+            fun phase(time: Long, width: Int) {
+                val pair = listOf(frame(time, 1, width), frame(time, 2, width))
+                queue.registerPhases(listOf(AvcFrameQueue.PhaseRow(time, pair)),
+                    width.toLong() * 6, throughUs = time + 1, reserveOnCopy = true)
+                pair.forEach { stamp -> queue.receive(stamp) {} }
+                queue.drain({ true }) { _, row -> assertEquals(pair, row.map { it.stamp }) }
+            }
+            phase(0, 4)
+            phase(1, 2)
+            assertTrue(freed.isEmpty())
+            phase(2, 2)
+            assertEquals(listOf(12, 12), freed)
+        }
+        assertEquals(listOf(12, 12, 6, 6), freed)
+    }
+
     @Test fun retiringOneRowTwiceCannotAliasAnotherRowsPlanes() {
         val queue = AvcFrameQueue(48)
         val stamps = listOf(frame(0, 1), frame(0, 2), frame(1, 1), frame(1, 2))

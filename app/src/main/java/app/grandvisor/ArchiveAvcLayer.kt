@@ -29,6 +29,9 @@ import app.grandvisor.tiled.AvcRenditions
 import app.grandvisor.tiled.AvcSceneSink
 import app.grandvisor.tiled.AvcSequenceDecoder
 import app.grandvisor.tiled.AvcSurfaceFrames
+import app.grandvisor.tiled.AvcOutputFailure
+import app.grandvisor.tiled.AvcPictureHealth
+import app.grandvisor.tiled.AvcTexturePixels
 import app.grandvisor.tiled.AvcTransportInput
 import app.grandvisor.tiled.ArchiveCameraChange
 import app.grandvisor.tiled.ArchiveStartupClock
@@ -158,6 +161,11 @@ private class AvcOutputView(context: Context, private val app: AppState,
     }
     private var session: Attempt? = null
     private var released = false
+    private val viewportRevision = AtomicLong()
+    private companion object {
+        const val HANDOFF_TIMEOUT_MS = 5_000L
+        const val MAX_LATCH_LAG_MS = 750L
+    }
 
     init {
         isOpaque = false
@@ -174,7 +182,9 @@ private class AvcOutputView(context: Context, private val app: AppState,
         next.start()
     }
 
-    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = Unit
+    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
+        if (session?.texture === texture) viewportRevision.incrementAndGet()
+    }
     override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
         session?.takeIf { it.texture === texture }?.observed()
     }
@@ -193,6 +203,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
     }
 
     private class StalePreflight : IllegalStateException()
+    private class OutputFault(val reason: AvcOutputFailure) : IllegalStateException()
     private class FrameStall(val programmeMs: Long, val pictureUs: Long) : IllegalStateException()
 
     private data class ReservedSlot(val priorId: Int?, val limit: AvcRenditions.Size)
@@ -502,6 +513,13 @@ private class AvcOutputView(context: Context, private val app: AppState,
         private var claimed = false
         private var observedAt = -1L
         private var observedStampNs = -1L
+        private val pictureHealth = AvcPictureHealth()
+        private val texturePixels = AvcTexturePixels()
+        private var lastPixelSample = -1L
+        private var pictureReady = false
+        private var verifiedScene: VideoScene? = null
+        private var blackOutput = false
+        private var retriedVideoUpload = false
         private var leased = false
         private var heldSinceNs = 0L
         @Volatile private var installed = false
@@ -562,6 +580,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     report("DECLINED", "NO_MAP")
                 } catch (failure: AvcTransportInput.Unsupported) {
                     report("DECLINED", "MPEG_TS_${failure.proof.name}")
+                } catch (failure: OutputFault) {
+                    report("DECLINED", failure.reason.name)
                 } catch (failure: FrameStall) {
                     if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                         "AVC_FRAME_STALL programmeMs=${failure.programmeMs} pictureUs=${failure.pictureUs} " +
@@ -569,6 +589,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             "attempt=${System.identityHashCode(token)}")
                     report("DECLINED", "FRAME_STALL")
                 } catch (e: Exception) {
+                    if (!current()) {
+                        report("SUPERSEDED", "PLAYBACK_OWNER_CHANGED")
+                        throw CancellationException("AVC selection changed", e)
+                    }
                     if (DiagnosticLogs.recording) {
                         val site = e.stackTrace.firstOrNull { it.className.startsWith("app.grandvisor.") }
                         android.util.Log.i("GrandVisorSingleDecoder",
@@ -586,7 +610,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         programme.playerOrNull?.playbackState != androidx.media3.common.Player.STATE_ENDED
                     commentaryPlaylists.close()
                     val clockTermination = clock?.termination?.name ?: if (clock != null) "OWNER_RETIRED" else "NO_CLOCK"
-                    val preservePicture = fallback && leased && (installed || heldSinceNs != 0L)
+                    val preservePicture = fallback && leased && (heldSinceNs != 0L || installed && pictureReady)
                     val recoverySerial = programme.planRFirstFrameSerial
                     val recoverySelection = app.avcSelectionEpoch()
                     try {
@@ -613,7 +637,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     }
                 }
             }
-            job.invokeOnCompletion { output.release() }
+            job.invokeOnCompletion {
+                output.release()
+                texturePixels.close()
+            }
             job.start()
         }
 
@@ -629,19 +656,67 @@ private class AvcOutputView(context: Context, private val app: AppState,
             if (!job.isActive) return
             val stamp = texture.timestamp
             if (stamp <= observedStampNs) return
-            val time = surfaceFrames.positionAt(stamp) ?: run {
+            val receipt = surfaceFrames.lookup(stamp) ?: run {
                 // TextureView may latch while eglSwapBuffers is returning.
                 // Recheck after publishing the wait so either order works.
                 awaitingTextureReceipt.set(stamp)
-                surfaceFrames.positionAt(stamp)?.also { awaitingTextureReceipt.compareAndSet(stamp, -1L) }
+                surfaceFrames.lookup(stamp)?.also { awaitingTextureReceipt.compareAndSet(stamp, -1L) }
             } ?: return
             observedStampNs = stamp
+            val time = receipt.programmeUs
+            val expectedScene = expansion?.takeIf { it.accepted && it.selectionEpoch == app.avcSelectionEpoch() }
+                ?.display?.scene ?: displayState?.scene
+            receipt.pixels?.takeIf {
+                it.id != lastPixelSample && !blackOutput && it.scene === expectedScene && current()
+            }?.let { sample ->
+                // TextureView copies the consumer image, including the path omitted
+                // by a successful EGL swap. A stalled/retired view cannot certify it.
+                lastPixelSample = sample.id
+                val copyStartedNs = System.nanoTime()
+                val output = try {
+                    texturePixels.read(this@AvcOutputView, sample.grid)
+                } catch (failure: IllegalStateException) {
+                    null
+                }
+                if (output != null && texture.timestamp == stamp) {
+                    val result = pictureHealth.observe(sample.decoded, output, System.nanoTime() / 1_000_000)
+                    if (DiagnosticLogs.recording && (pictureReady != (result == AvcPictureHealth.Verdict.READY) ||
+                            result == AvcPictureHealth.Verdict.BLACK)) {
+                        android.util.Log.i("GrandVisorSingleDecoder", "AVC_PICTURE attempt=${System.identityHashCode(token)} " +
+                            "programmeUs=$time decodedTiles=${sample.decoded} consumerTiles=$output verdict=$result " +
+                            "copyUs=${(System.nanoTime() - copyStartedNs) / 1000}")
+                    }
+                    pictureReady = result == AvcPictureHealth.Verdict.READY
+                    blackOutput = result == AvcPictureHealth.Verdict.BLACK
+                    if (pictureReady) retriedVideoUpload = false
+                    else if (!blackOutput && !retriedVideoUpload && sample.decoded and output.inv() != 0) {
+                        // Rebind the viewport and upload fresh planes once on this same decoder.
+                        // An empty result after that must still go through normal recovery.
+                        retriedVideoUpload = true
+                        viewportRevision.incrementAndGet()
+                    }
+                    if (pictureReady && current()) {
+                        val request = expansion?.takeIf { it.accepted && it.display.scene === sample.scene }
+                        if (request != null) presentExpansion(request)
+                        val drawn = displayState?.takeIf { it.scene === sample.scene }
+                        if (drawn != null && drawn.ids == channelIds) {
+                            if (verifiedScene !== drawn.scene) {
+                                app.avcHandoff.presented(token, drawn.scene,
+                                    drawn.cameras.map { it.feed.sourceStream.profileLabel })
+                                verifiedScene = drawn.scene
+                            }
+                            if (request != null) app.avcHandoff.swapped(token,
+                                drawn.cameras.map { it.feed.sourceStream.profileLabel }, sample.sizes)
+                        }
+                    }
+                }
+            }
             if (installed) {
                 val now = System.nanoTime()
                 observedAt = time
                 app.avcHandoff.updated(token, stamp, time, now, cadence)
                 val proof = visibleSwaps?.proof
-                if (!recordedMotion && proof != null && app.avcHandoff.phase == AvcHandoffEvidence.Phase.SINGLE_ACTIVE &&
+                if (pictureReady && !recordedMotion && proof != null && app.avcHandoff.phase == AvcHandoffEvidence.Phase.SINGLE_ACTIVE &&
                     app.avcHandoff.moving(channelIds, Long.MIN_VALUE, now) &&
                     current() && sourceLabels.size == cameras.size && app.planRScenarioLayoutReady) {
                     recordedMotion = app.recordAvcMotion(cameras.first().tile.contentId, sourceLabels, proof, programme)
@@ -654,7 +729,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
             val moving = observedAt >= 0 && time - observedAt <= 3 * cadence
             observedAt = time
             if (!moving || position - time !in 0..minOf(3 * cadence, 100_000L) || !programme.player.isPlaying) return
-            if (!leased || !app.avcCodecs.singleRunning() || app.observedActiveVideoDecoders != 1) return
+            if (!pictureReady || verifiedScene !== expectedScene || blackOutput || !leased ||
+                !app.avcCodecs.singleRunning() || app.observedActiveVideoDecoders != 1) return
             installed = true
             alpha = 1f
             clearHeldFrame("MOTION")
@@ -847,11 +923,16 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 cachePosition = now
                             }
                             val time = last.get()
+                            if (blackOutput) throw OutputFault(AvcOutputFailure.BLACK_PICTURE)
                             if (!installed) {
-                                if (leased) check(now - baseline < 5000) else baseline = now
+                                if (!leased) baseline = now
+                                else if (now - baseline >= HANDOFF_TIMEOUT_MS)
+                                    throw OutputFault(AvcOutputFailure.NO_VERIFIED_PICTURE)
                                 continue
                             }
                             if (time < 0 || now - time / 1000 > 250) throw FrameStall(now, time)
+                            if (observedAt < 0 || now - observedAt / 1000 > MAX_LATCH_LAG_MS)
+                                throw OutputFault(AvcOutputFailure.OUTPUT_NOT_LATCHING)
                             val requested = app.avcArchiveSelection(requireLayout = false).orEmpty()
                             if (app.avcCodecs.singleRunning() && app.observedActiveVideoDecoders == 1 &&
                                 cameras.all { camera ->
@@ -996,7 +1077,6 @@ private class AvcOutputView(context: Context, private val app: AppState,
                            active: () -> Boolean, codec: String, limits: List<AvcRenditions.Size>,
                            firstInput: AvcSequenceDecoder.PrimedInput? = null,
                            phased: AvcSceneSink.PhasedInput? = null) {
-                    var lastPublishedScene: VideoScene? = null
                     AvcSceneSink.play(groups, ids, output, { requireNotNull(displayState).scene },
                         audio, reserved.cost.width, reserved.cost.height, reserved.cost.pictures,
                         active, { time ->
@@ -1007,17 +1087,6 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         swapped = { model, time, ns ->
                             visibleSwaps?.submitted(model, time, ns)
                             lastSwapNs = ns
-                            if (model !== lastPublishedScene) {
-                                lastPublishedScene = model
-                                val request = expansion?.takeIf { it.accepted && it.display.scene === model }
-                                val drawn = request?.display ?: displayState?.takeIf { it.scene === model }
-                                if (drawn != null) scope.launch {
-                                    if (request != null && request === expansion) presentExpansion(request)
-                                    if (drawn.ids == channelIds && current())
-                                        app.avcHandoff.presented(token, model,
-                                            drawn.cameras.map { it.feed.sourceStream.profileLabel })
-                                }
-                            }
                         },
                         projection = {
                             val display = requireNotNull(displayState)
@@ -1025,9 +1094,6 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         },
                         onProjectedSize = { time, selectedIds, sizes ->
                             scope.launch {
-                                val request = expansion
-                                if (request != null && request.accepted && selectedIds == request.display.ids)
-                                    presentExpansion(request)
                                 if (selectedIds == channelIds) {
                                     val selectedLabels = cameras.map { it.feed.sourceStream.profileLabel }
                                     app.avcHandoff.swapped(token, selectedLabels, sizes)
@@ -1038,8 +1104,9 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         }, codecRate = reserved.cost.codecRate, maxCameras = reserved.maxCameras, primed = firstInput,
                         allowProgrammeDrop = ::permitsProgrammeDrop,
                         onCodecGeneration = { codecGeneration = it },
-                        cpu = cpuCounters, phased = phased, presentedStamp = { stamp, time ->
-                            surfaceFrames.commit(stamp, time)
+                        cpu = cpuCounters, phased = phased, checkPixels = true,
+                        viewportRevision = viewportRevision::get, presentedStamp = { stamp, time, pixels ->
+                            surfaceFrames.commit(stamp, time, pixels)
                             if (awaitingTextureReceipt.compareAndSet(stamp, -1L))
                                 post { if (session === this@Attempt && !released) observed() }
                         },

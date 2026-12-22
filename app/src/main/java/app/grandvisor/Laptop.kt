@@ -62,6 +62,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.unit.Density
@@ -439,7 +441,9 @@ internal fun TimingTowerContents(
     onDriver: (String) -> Unit,
 ) {
     val television = rememberControlTv()
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    // Sort driver controls within their panel. Map updates and the video
+    // chrome no longer share the same accessibility traversal group.
+    BoxWithConstraints(Modifier.fillMaxSize().semantics { isTraversalGroup = true }) {
         // The table is 361dp wide, plus its 18dp side padding. Scale its layout with the panel
         // so S1/S2/S3 and the tyre column remain inside the visible window when it is narrowed.
         // Let the 1/3 landscape sidebar shrink the complete table rather than clip its last columns.

@@ -96,6 +96,23 @@ class QueueOwnershipTest(unittest.TestCase):
         self.assertEqual(0, result["owners_at_end"])
         self.assertEqual(0, result["unmatched_releases"])
 
+    def test_dead_vsync_warning_and_exception_are_one_post(self):
+        handler = "Handler (android.view.Choreographer$FrameHandler) {cafe} sending message to a Handler on a dead thread"
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.log"
+            path.write_text("\n".join([
+                "12-22 23:13:26.145 31591 32542 I PitwallPlayback: CODEC_OWNER_RETIRED generation=6 role=audio",
+                f"12-22 23:13:26.162 31591 32542 W LegacyMessageQueue: {handler}",
+                f"12-22 23:13:26.162 31591 32542 W LegacyMessageQueue: java.lang.IllegalStateException: {handler}",
+                f"12-22 23:13:26.162 31591 32577 W LegacyMessageQueue: {handler}",
+            ]))
+            same, other = analyze(capture_lines([path]))["dead_handler_posts"]
+        self.assertEqual(2, same["lines"])
+        self.assertEqual("android.view.Choreographer$FrameHandler", same["handler_class"])
+        self.assertEqual({"generation": "6", "role": "audio", "elapsed_ms": 17},
+                         same["nearby_retirement_on_posting_thread"])
+        self.assertIsNone(other["nearby_retirement_on_posting_thread"])
+
     def test_empty_zip_is_not_clean_evidence(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "empty.zip"

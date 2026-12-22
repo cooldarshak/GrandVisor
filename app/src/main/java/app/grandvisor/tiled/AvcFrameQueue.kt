@@ -53,6 +53,7 @@ internal class AvcFrameQueue(private val budget: Long,
     private var phasePlan = false
     private var phaseThroughUs = -1L
     private var phaseReserved = 0L
+    private var previousPhaseSizes = emptySet<Int>()
     private val pool = LinkedHashMap<Int, ArrayDeque<ByteBuffer>>()
     // Identity is required because ByteBuffer equality includes its content
     // and current limits. A returned mapping cannot enter the pool twice.
@@ -214,6 +215,19 @@ internal class AvcFrameQueue(private val budget: Long,
         for ((time, stamps) in plan) rows[time] = Row(stamps)
         last = previousTime
         phaseThroughUs = throughUs
+        if (reserveOnCopy) {
+            // Keep a preceding window's size classes for a staggered return to the
+            // same rendition. Retire idle mappings after two windows without reuse.
+            val currentSizes = (addedUses.keys + intervals.keys).mapTo(hashSetOf(), ::frameBytes)
+            val idle = pool.entries.iterator()
+            while (idle.hasNext()) {
+                val (size, buffers) = idle.next()
+                if (size in currentSizes || size in previousPhaseSizes) continue
+                while (buffers.isNotEmpty()) release(buffers.removeFirst())
+                idle.remove()
+            }
+            previousPhaseSizes = currentSizes
+        }
         phasePlan = true
         record()
     }

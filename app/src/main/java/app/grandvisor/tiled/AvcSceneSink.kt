@@ -101,14 +101,17 @@ internal inline fun swapCurrentAvcRow(current: () -> Boolean, swap: () -> Boolea
 
 /** Associate a TextureView latch with its own successfully swapped row. */
 internal class AvcSurfaceFrames {
-    private val submitted = LinkedHashMap<Long, Long>()
+    data class Receipt(val programmeUs: Long, val pixels: AvcPictureGrid.Sample?)
+    private val submitted = LinkedHashMap<Long, Receipt>()
 
-    @Synchronized fun commit(stampNs: Long, programmeUs: Long) {
-        submitted[stampNs] = programmeUs
+    @Synchronized fun commit(stampNs: Long, programmeUs: Long, pixels: AvcPictureGrid.Sample? = null) {
+        submitted[stampNs] = Receipt(programmeUs, pixels)
         if (submitted.size > 16) submitted.remove(submitted.keys.first())
     }
 
-    @Synchronized fun positionAt(stampNs: Long): Long? = submitted[stampNs]
+    @Synchronized fun lookup(stampNs: Long): Receipt? = submitted[stampNs]
+
+    fun positionAt(stampNs: Long): Long? = lookup(stampNs)?.programmeUs
 }
 
 /** One worker, one EGL context and a single swap for all visible cameras.
@@ -118,6 +121,7 @@ internal class AvcSurfaceFrames {
 internal object AvcSceneSink {
     internal data class PhasedInput(val windows: Sequence<AvcSequenceDecoder.PhasedWindow>, val cadenceUs: Long,
                                     val lookaheadReady: () -> Boolean)
+    private const val PIXEL_SAMPLE_NS = 400_000_000L
     private const val VERTEX = """
         attribute vec2 position;
         attribute vec2 uv;
@@ -162,7 +166,9 @@ internal object AvcSceneSink {
              onCodecGeneration: (Long) -> Unit = {},
              cpu: AvcCpuCounters? = null,
              phased: PhasedInput? = null,
-             presentedStamp: ((stampNs: Long, programmeUs: Long) -> Unit)? = null,
+             presentedStamp: ((stampNs: Long, programmeUs: Long, pixels: AvcPictureGrid.Sample?) -> Unit)? = null,
+             checkPixels: Boolean = false,
+             viewportRevision: () -> Long = { 0L },
              submitted: (Long) -> Unit) {
         require(cameras.size in 2..MAX_AVC_FEEDS && cameras.distinct().size == cameras.size)
         require(maxCameras in cameras.size..MAX_AVC_FEEDS)
@@ -170,7 +176,7 @@ internal object AvcSceneSink {
         require(maximumSizes == null || maximumSizes.size == cameras.size)
         val ids = cameras.toList()
         withOutput(surface, active) { display, window, program ->
-            Renderer(program, maxCameras, cpu, display, window).use { renderer ->
+            Renderer(program, maxCameras, cpu, display, window, viewportRevision).use { renderer ->
                 // Decoder order can advance ahead of visible rows. Gate a
                 // change against the last encoded group, never the UI projection.
                 var previous = ids
@@ -203,6 +209,8 @@ internal object AvcSceneSink {
                 var submittedSizes = emptyList<Pair<Int, Int>>()
                 var rowIds = ids
                 var lastStampNs = 0L
+                var sampledScene: VideoScene? = null
+                var pixels: AvcPictureGrid.Sample? = null
                 val projected = AvcVisibleRow(maxCameras)
                 val present: (Long, List<AvcFrameQueue.Frame>) -> Unit = present@{ time, row ->
                     check(surface.isValid && active())
@@ -220,6 +228,16 @@ internal object AvcSceneSink {
                     // Map by authorized channel identity, never compacted row index.
                     projected.present(row, visible) { drawn ->
                         cpu.measureCpu(AvcCpuCounters.RENDER) { renderer.draw(model, drawn, row.size, projected) }
+                        if (checkPixels) {
+                            val now = System.nanoTime()
+                            val prior = pixels
+                            if (prior == null || now - prior.id >= PIXEL_SAMPLE_NS) {
+                                val grid = prior?.grid?.takeIf { sampledScene === model } ?: AvcPictureGrid(model)
+                                sampledScene = model
+                                pixels = AvcPictureGrid.Sample(now, model, grid, grid.decodedSignal(drawn),
+                                    drawn.map { it.stamp.width to it.stamp.height })
+                            }
+                        }
                         val returnedNs = swapCurrentAvcRow({ clock.valid && active() && surface.isValid }) {
                             if (presentedStamp != null) {
                                 lastStampNs = maxOf(System.nanoTime(), lastStampNs + 1)
@@ -227,7 +245,7 @@ internal object AvcSceneSink {
                             }
                             cpu.measureCpu(AvcCpuCounters.SWAP) { EGL14.eglSwapBuffers(display, window) }
                         }
-                        presentedStamp?.invoke(lastStampNs, time)
+                        presentedStamp?.invoke(lastStampNs, time, pixels.takeIf { sampledScene === model })
                         swapped?.invoke(model, time, returnedNs)
                         submitted(time)
                         if ((onSizeChange != null || onProjectedSize != null) &&
@@ -300,7 +318,8 @@ internal object AvcSceneSink {
     }
 
     private class Renderer(program: GlProgram, cameras: Int, private val counters: AvcCpuCounters?,
-                           private val display: EGLDisplay, private val surface: EGLSurface) : AutoCloseable {
+                           private val display: EGLDisplay, private val surface: EGLSurface,
+                           private val viewportRevision: () -> Long) : AutoCloseable {
         private var payload = 0L
         private fun record(bytes: Long) = app.grandvisor.MediaMemoryAccounting.process.record(
             this, app.grandvisor.MediaMemoryAccounting.Kind.AVC_TEXTURE_PAYLOAD, bytes)
@@ -312,6 +331,7 @@ internal object AvcSceneSink {
         private var allocated = 0
         private val position = program.getAttributeArrayLocationAndEnable("position")
         private var model: VideoScene? = null
+        private var viewport = Long.MIN_VALUE
         private val windows = AvcWindowGeometry(cameras)
         private val sizes = LongArray(textures.size)
         private val extent = IntArray(2)
@@ -330,7 +350,9 @@ internal object AvcSceneSink {
             for ((i, name) in listOf("planeY", "planeU", "planeV").withIndex()) {
                 glUniform1i(program.getUniformLocation(name), i)
             }
-            glClearColor(0f, 0f, 0f, 1f)
+            // Leave video outside the current windows to the underlying viewer.
+            // A stale or smaller projection must not blank an incumbent surface.
+            glClearColor(0f, 0f, 0f, 0f)
             GlUtil.checkGlError()
         }
 
@@ -363,13 +385,18 @@ internal object AvcSceneSink {
             textureSlots(encodedCameras)
             if (model !== scene) {
                 windows.update(scene)
+                model = scene
+            }
+            val revision = viewportRevision()
+            if (viewport != revision) {
                 check(EGL14.eglQuerySurface(display, surface, EGL14.EGL_WIDTH, extent, 0) &&
                     EGL14.eglQuerySurface(display, surface, EGL14.EGL_HEIGHT, extent, 1))
                 check(extent.all { it > 0 })
                 // The scene quads are normalized. Use the EGL backing
                 // dimensions even when the logical canvas differs.
                 glViewport(0, 0, extent[0], extent[1])
-                model = scene
+                uploaded.fill(null)
+                viewport = revision
             }
             glClear(GL_COLOR_BUFFER_BIT)
             var uploadedBytes = 0L

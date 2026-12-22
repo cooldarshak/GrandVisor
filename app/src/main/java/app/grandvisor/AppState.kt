@@ -648,11 +648,14 @@ class AppState(
         return singleDecoderDiagnostic
     }
 
+    private fun avcDeclinedCurrentSelection(): Boolean = tiles.size == avcDeclined.size &&
+        tiles.indices.all { tiles[it].feed === avcDeclined[it].get() }
+
     private fun directAvcRoute(): Boolean = ordinaryAvcArchive != null &&
         (tiles.size in 2..MAX_AVC_FEEDS ||
             tiles.size == 1 && detachedAvcProgramme?.attachment?.let { it === attachedAvcCommentary() } == true) &&
         matchesOrdinaryAvcArchive() &&
-        (tiles.size != avcDeclined.size || tiles.indices.any { tiles[it].feed !== avcDeclined[it].get() }) && protectedCompositionHost == null &&
+        !avcDeclinedCurrentSelection() && protectedCompositionHost == null &&
         !inPip && !browsing && tiles.count { it.audible } == 1
 
     internal fun avcAuthorization(contentId: Long): () -> Boolean {
@@ -774,7 +777,12 @@ class AppState(
         invalidateCompositionDiagnostic()
         avcDeclineReason = reason
         avcDeclined = tiles.map { java.lang.ref.WeakReference(it.feed) }
-        if (tiles.size <= MAX_FEEDS && tiles.none { it.feed.deferredClearOrdinarySource }) {
+        if (app.grandvisor.tiled.AvcOutputFailure.keepsSingleDecoder(reason)) {
+            avcPreflightSurvivors = emptyList()
+            resumeLocalSingleFallback(tiles.toList(), avcProgramme())
+            singleDecoderFailure = "MultiView video could not be displayed. Returning to the main feed. Retry to add the other feeds."
+            message = singleDecoderFailure
+        } else if (tiles.size <= MAX_FEEDS && tiles.none { it.feed.deferredClearOrdinarySource }) {
             val position = avcProgramme().feed.player.currentPosition
             tiles.filterNot { it.audible }.forEach { tile ->
                 val kept = avcPreflightSurvivors.any { it.get() === tile.feed }
@@ -870,7 +878,9 @@ class AppState(
         MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent), OriginRecoveryPriority.PREPARATION))
 
     internal val playbackDecoderPreference: DecoderMode
-        get() = if (tiles.size in 2..MAX_FEEDS && matchesOrdinaryAvcArchive() && !directAvcRoute()) DecoderMode.MULTIPLE else settings.decoderMode
+        get() = if (tiles.size in 2..MAX_FEEDS && matchesOrdinaryAvcArchive() && !directAvcRoute() &&
+            !(avcDeclinedCurrentSelection() && app.grandvisor.tiled.AvcOutputFailure.keepsSingleDecoder(avcDeclineReason)))
+            DecoderMode.MULTIPLE else settings.decoderMode
     private var archiveCompositionStarting by mutableStateOf(false)
     private var compactTrialPreparationOwner: Any? = null
     private val compactTrialPreparing: Boolean get() =

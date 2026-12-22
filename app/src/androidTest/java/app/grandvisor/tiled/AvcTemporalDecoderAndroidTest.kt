@@ -580,7 +580,8 @@ class AvcTemporalDecoderAndroidTest {
                     640, 360, budget, active, { error("Unexpected late row at $it") },
                     decoderName = ClearEmulatorCodecProof.avcDecoder(), primed = primed, owners = owners, onSizeChange = { time, sizes ->
                         swaps.add(time to sizes.map { it.second })
-                    }, presentedStamp = { timestamp, time ->
+                    }, checkPixels = true, presentedStamp = { timestamp, time, pixels ->
+                        assertEquals(3, requireNotNull(pixels).decoded)
                         assertTrue(timestamp > presentationStamp)
                         presentationStamp = timestamp
                         receipts.commit(timestamp, time)
@@ -630,6 +631,76 @@ class AvcTemporalDecoderAndroidTest {
             primed?.close()
             clock.close()
             segments.close()
+        }
+        verifyTextureConsumerDetectsBlackOnboard(scene)
+    }
+
+    private fun verifyTextureConsumerDetectsBlackOnboard(scene: VideoScene) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val activity = instrumentation.startActivitySync(android.content.Intent(
+            instrumentation.targetContext, app.grandvisor.scene.SingleDecoderSceneTestActivity::class.java
+        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            as app.grandvisor.scene.SingleDecoderSceneTestActivity
+        val available = java.util.concurrent.CountDownLatch(1)
+        val updates = java.util.concurrent.Semaphore(0)
+        lateinit var texture: android.view.TextureView
+        val pixels = AvcTexturePixels()
+        try {
+            instrumentation.runOnMainSync {
+                texture = android.view.TextureView(activity).apply {
+                    isOpaque = false
+                    // The production probe must work while the incumbent covers incoming video.
+                    alpha = 1f / 255f
+                    surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(t: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                            available.countDown()
+                        }
+                        override fun onSurfaceTextureSizeChanged(t: android.graphics.SurfaceTexture, w: Int, h: Int) = Unit
+                        override fun onSurfaceTextureDestroyed(t: android.graphics.SurfaceTexture) = true
+                        override fun onSurfaceTextureUpdated(t: android.graphics.SurfaceTexture) { updates.release() }
+                    }
+                }
+                activity.root.addView(texture, android.widget.FrameLayout.LayoutParams(320, 144))
+            }
+            assertTrue(available.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            val grid = AvcPictureGrid(scene)
+            val surface = android.view.Surface(requireNotNull(texture.surfaceTexture))
+            try {
+                fun drawAndCopy(right: Int, expected: Int): Int {
+                    updates.drainPermits()
+                    val canvas = surface.lockCanvas(null)
+                    try {
+                        canvas.drawColor(android.graphics.Color.RED)
+                        val paint = android.graphics.Paint().apply { color = right }
+                        canvas.drawRect(canvas.width / 2f, 0f, canvas.width.toFloat(), canvas.height.toFloat(), paint)
+                    } finally {
+                        surface.unlockCanvasAndPost(canvas)
+                    }
+                    val deadline = SystemClock.elapsedRealtime() + 5_000L
+                    var mask: Int? = null
+                    while (SystemClock.elapsedRealtime() < deadline &&
+                        updates.tryAcquire((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0),
+                            java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                        instrumentation.runOnMainSync { mask = pixels.read(texture, grid) }
+                        if (mask == expected) return expected
+                    }
+                    error("The updated TextureView did not produce tile mask $expected (last $mask)")
+                }
+                assertEquals(3, drawAndCopy(android.graphics.Color.GREEN, 3))
+                val black = drawAndCopy(android.graphics.Color.BLACK, 1)
+                assertEquals(1, black)
+                val health = AvcPictureHealth()
+                assertEquals(AvcPictureHealth.Verdict.SUSPECT, health.observe(3, black, 10))
+                assertEquals(AvcPictureHealth.Verdict.BLACK, health.observe(3, black, 1_010))
+            } finally {
+                surface.release()
+            }
+        } finally {
+            instrumentation.runOnMainSync {
+                pixels.close()
+                activity.finish()
+            }
+            assertTrue(activity.awaitDestroyed())
         }
     }
 

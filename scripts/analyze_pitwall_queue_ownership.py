@@ -2,6 +2,7 @@
 """M51/M52: summarize actual queue refusals and graphics ownership, not inferred allocation bytes."""
 import argparse
 from collections import Counter
+from datetime import datetime
 from io import TextIOWrapper
 import zipfile
 import json
@@ -21,6 +22,12 @@ REPEAT = re.compile(
 THREADTIME = re.compile(r"(?:^|last=)\s*(?:\d{4}-)?\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+(\d+)\s+\d+\s+")
 ENDPOINTS = re.compile(r"\bp:\s*(-?\d+),\s*c:\s*(-?\d+)")
 FIELDS = re.compile(r"(\w+)=([^\s]+)")
+LIFECYCLE_HEADER = re.compile(
+    r"^(?P<date>(?:\d{4}-)?\d{2}-\d{2})\s+(?P<time>\d{2}:\d{2}:\d{2}\.\d+)"
+    r"\s+(?P<pid>\d+)\s+(?P<thread>\d+)\s+"
+)
+DEAD_POST = re.compile(r"Handler \(([^)]+)\) \{([^}]+)\} sending message to a Handler on a dead thread")
+
 
 def _parts(paths):
     for path in paths:
@@ -45,7 +52,7 @@ def capture_lines(paths):
         for raw in lines:
             if not any(marker in raw for marker in ("BufferQueueProducer:", "GRAPHICS_OWNER_EVENT ",
                        "codecBackwardPts=", "SCENE_ASYNC_FENCE_WAIT ", "SCENE_DECODER_INGRESS ",
-                       "platformGraphicsKiB=")):
+                       "platformGraphicsKiB=", "CODEC_OWNER_RETIRED ", "sending message to a Handler on a dead thread")):
                 continue
             line = raw.rstrip("\r\n")
             # A timestamp, PID and thread identify replayed logcat records.
@@ -76,7 +83,35 @@ def analyze(lines, active_seconds=None):
     samples = []
     duplicates = unmatched = missing_creates = 0
     timestamps = []
+    retired_on_thread = {}
+    dead_posts = {}
     for line in lines:
+        header = LIFECYCLE_HEADER.match(line)
+        post = DEAD_POST.search(line) if header and "dead thread" in line else None
+        if header and (post or "CODEC_OWNER_RETIRED " in line):
+            date, time = header.group("date", "time")
+            stamp = datetime.fromisoformat(f"{'2000-' if len(date) == 5 else ''}{date}T{time}")
+            origin = (int(header["pid"]), int(header["thread"]))
+            if post:
+                kind, handler = post.groups()
+                key = (date, time, *origin, handler)
+                row = dead_posts.get(key)
+                if row is None:
+                    row = {"timestamp": f"{date} {time}", "posting_pid": origin[0], "posting_thread": origin[1],
+                           "handler_class": kind, "lines": 0, "nearby_retirement_on_posting_thread": None}
+                    previous = retired_on_thread.get(origin)
+                    if previous:
+                        retired_at, generation, role = previous
+                        delay_ms = int((stamp - retired_at).total_seconds() * 1000)
+                        if 0 <= delay_ms <= 250:
+                            row["nearby_retirement_on_posting_thread"] = {
+                                "generation": generation, "role": role, "elapsed_ms": delay_ms}
+                    dead_posts[key] = row
+                row["lines"] += 1
+            else:
+                fields = dict(FIELDS.findall(line))
+                retired_on_thread[origin] = (stamp, fields.get("generation"), fields.get("role"))
+
         thread = THREADTIME.search(line)
         pid = int(thread[1]) if thread else None
         q = QUEUE.search(line)
@@ -148,6 +183,7 @@ def analyze(lines, active_seconds=None):
         row["actual_stall_duration_ns"] = "NOT_MEASURED"
     return {"active_seconds": active_seconds,
         "slot_ownership_messages": list(slot_events.values()),
+        "dead_handler_posts": list(dead_posts.values()),
         "queues": sorted(queues.values(), key=lambda q: -q["events"]),
         "duplicate_creates": duplicates, "unmatched_releases": unmatched,
         "changes_without_create": missing_creates, "timestamp_windows": timestamps,
