@@ -187,13 +187,18 @@ internal class CmafHttpReader(private val factory: DataSource.Factory, private v
             }
             val requestStart = if (cacheMetadata) android.os.SystemClock.elapsedRealtime() else 0L
             val size = source.open(spec)
+            val responseHeaders = if (traceId != null || cacheMetadata) source.responseHeaders else emptyMap()
             if (traceId != null) {
                 openedNs = System.nanoTime()
                 declaredBytes = size
-                runCatching { traceHeaders = HevcArchiveTrace.headers(source.responseHeaders) }
+                runCatching {
+                    val status = (source as? app.grandvisor.PlanRHttpStatus)?.planRResponseCode()
+                        ?: (source as? androidx.media3.datasource.HttpDataSource)?.responseCode
+                    traceHeaders = HevcArchiveTrace.headers(responseHeaders, status?.takeIf { it > 0 })
+                }
             }
             val freshnessStart = if (cacheMetadata) android.os.SystemClock.elapsedRealtime() else 0L
-            val freshness = if (cacheMetadata) ArchiveResponseFreshness.evaluate(source.responseHeaders,
+            val freshness = if (cacheMetadata) ArchiveResponseFreshness.evaluate(responseHeaders,
                 responseDelayMs = freshnessStart - requestStart) else null
             fun response(bytes: ByteArray, copied: Long = 0): Response {
                 check(owned.contains(bytes))

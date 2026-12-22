@@ -64,6 +64,24 @@ class OriginRecoveryDataSourceTest {
     private fun wrap(source: Source, gate: OriginRecoveryGate, speculative: Boolean = false) =
         OriginRecoveryDataSource(source, gate, ::observe, speculative)
 
+    @Test fun forwardsOpenedHeadersThroughBothArchiveWrappers() {
+        val headers = mapOf("Cache-Control" to listOf("max-age=120"), "Accept-Ranges" to listOf("bytes"))
+        val transport = object : DataSource by Source(uri) {
+            override fun getResponseHeaders() = headers
+        }
+        val recovery = OriginRecoveryDataSource(transport, OriginRecoveryGate(), ::observe)
+        val access = app.grandvisor.tiled.PickerArchiveAccess(DataSource.Factory { recovery })
+        access.activate()
+        val active = access.createDataSource()
+        active.open(spec)
+        try {
+            assertEquals(headers, recovery.responseHeaders)
+            assertEquals(headers, active.responseHeaders)
+        } finally {
+            active.close()
+        }
+    }
+
     @Test fun cameraOpenRetriesTheSameRangeAfterClosingTheTimedOutRequest() {
         val gate = OriginRecoveryGate(cooldownMs = 0L)
         val attempted = mutableListOf<DataSpec>()

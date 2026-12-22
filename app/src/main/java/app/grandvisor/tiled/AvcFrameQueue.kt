@@ -126,6 +126,7 @@ internal class AvcFrameQueue(private val budget: Long,
     fun registerPhases(plan: List<PhaseRow>, maxUniqueBytes: Long,
                        available: List<AvcPhasedRows.Picture> = emptyList(),
                        throughUs: Long = Long.MAX_VALUE,
+                       reserveOnCopy: Boolean = false,
                        releasePresented: (() -> Boolean)? = null) {
         check(phasePlan || rows.isEmpty() && last == -1L)
         require(plan.size in 1..AvcPhasedRows.MAX_ROWS && maxUniqueBytes in 1..budget &&
@@ -163,10 +164,15 @@ internal class AvcFrameQueue(private val budget: Long,
             it.value.uses == 0 && it.value.endUs <= throughUs && it.key !in addedUses
         }
         val additionalBytes = newLeases.keys.sumOf { frameBytes(it).toLong() }
-        require(additionalBytes <= budget)
+        val phaseBytes = (addedUses.keys + intervals.filterValues { it > throughUs }.keys)
+            .sumOf { frameBytes(it).toLong() }
+        require(phaseBytes <= budget)
         var expired = expiredLeases()
         fun committedBytes() = phaseReserved - expired.sumOf { frameBytes(it.key).toLong() } + additionalBytes
-        while (committedBytes() > budget) {
+        // The streaming decoder only charges resident planes, reclaiming
+        // returned rows before it acquires another codec output. Requiring
+        // the full next lease here can idle the codec until its cut is due.
+        while (!reserveOnCopy && committedBytes() > budget) {
             // A queued row can still pin pictures from the outgoing window.
             // Returning it must precede both new input and any reuse of its storage.
             require(releasePresented?.invoke() == true) { "AVC phase exceeds the admitted picture budget" }
@@ -198,6 +204,8 @@ internal class AvcFrameQueue(private val budget: Long,
         require(index >= 0 && row.frames[index] == null)
         row.frames[index] = allocateFrame(stamp, copy)
     }
+
+    fun retainsPhasedPicture(stamp: AvcSequenceDecoder.Output): Boolean = phaseLeases.containsKey(stamp)
 
     private fun frameBytes(stamp: AvcSequenceDecoder.Output): Int {
         require(stamp.width in 2..1920 && stamp.height in 2..1080 &&

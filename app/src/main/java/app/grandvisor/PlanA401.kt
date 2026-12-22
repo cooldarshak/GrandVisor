@@ -23,7 +23,7 @@ internal object PlanA401 {
         val incoming = intent?.optInt("incomingCount", -1) ?: -1
         val installed = intent?.optInt("incomingAlreadyInstalled", -1) ?: -1
         val missing = intent?.optInt("requestedMissingFromAtlas", -1) ?: -1
-        val removal = row.optString("operation") == "REMOVE"
+        val removal = row.optString("operation") == "REMOVE" && missing <= 0
         val projected = incoming > 0 && incoming == installed && missing == 0 &&
             row.optBoolean("installedProjectionVerified")
         val activeEvidence = timing?.optJSONObject("verifiedReadinessAtActivation")
@@ -338,6 +338,11 @@ internal object PlanA401 {
         event.put("requestedMissingFromAtlas",intent?.opt("requestedMissingFromAtlas"))
             .put("incomingRelativeToUi",intent?.opt("incomingCount"))
             .put("installedCount",intent?.opt("installedCount"))
+            .put("atlasEdit", when (intent?.optInt("requestedMissingFromAtlas", -1)) {
+                null, -1 -> "UNKNOWN"
+                0 -> "INSTALLED_PROJECTION"
+                else -> "REQUIRES_MEDIA_CUT"
+            })
             .put("projectionDeclines",timing?.optJSONArray("projectionDeclines"))
             .put("projectionCommit",timing?.optJSONObject("projectionCommit"))
             .put("uiWindow",exact?.optJSONObject("uiWindow"))

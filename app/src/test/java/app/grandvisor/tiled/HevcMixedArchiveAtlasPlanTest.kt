@@ -71,6 +71,24 @@ class HevcMixedArchiveAtlasPlanTest {
         assertNull(rejected)
     }
 
+    @Test fun knownRatesOnlyChangeFillerSourcesInAnAlreadyLegalAtlas() {
+        val sample = source("feed_aligned.hevc")
+        val width = sample.sps.width * 3
+        val height = sample.sps.height * 2
+        val sources = List(5) { i -> sample.copy(advertisedAverageBitrate = if (i == 4) 10_000 else 20_000) }
+        val ranked = requireNotNull(HevcMixedArchiveAtlasPlan.choose(sources, width, height))
+        val baseline = requireNotNull(HevcMixedArchiveAtlasPlan.choose(
+            sources.map { it.copy(advertisedAverageBitrate = null) }, width, height))
+        assertEquals(baseline.grid, ranked.grid)
+        assertEquals(baseline.sourceRects, ranked.sourceRects)
+        assertEquals(baseline.fillerSlots, ranked.fillerSlots)
+        val filler = ranked.fillerSlots.single()
+        assertEquals(0, baseline.cells[filler].feedIndex)
+        assertEquals(4, ranked.cells[filler].feedIndex)
+        assertEquals(baseline.cells.filterIndexed { i, _ -> i != filler },
+            ranked.cells.filterIndexed { i, _ -> i != filler })
+    }
+
     @Test fun differentSourceWidthCannotInventATileOrExceedBoundaries() {
         val first = source()
         val ctb = first.sps.ctbSize

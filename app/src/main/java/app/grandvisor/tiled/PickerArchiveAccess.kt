@@ -40,6 +40,8 @@ internal class PickerArchiveAccess(
         val source = (origin as? MediaOriginRecovery.Factory)
             ?.create(speculative, receipt, priority, programmeSegmentGroup) ?: origin.createDataSource()
         return object : DataSource by source, PlanRHttpStatus {
+            override fun getResponseHeaders(): Map<String, List<String>> = source.responseHeaders
+
             override fun open(dataSpec: DataSpec): Long {
                 if (staging) throw IOException("Picker archive input is unavailable in the local cache")
                 return source.open(dataSpec)

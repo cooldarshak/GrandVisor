@@ -43,8 +43,9 @@ internal object HevcArchiveTrace {
 
     /** Header names and values useful for media transfers. Only recognized values
      * and structures are logged. For example, an ETag is presence-only. */
-    fun headers(headers: Map<out String?, List<String>>): String {
-        val status = headers[null]?.firstOrNull()?.takeIf { it.length <= 90 }
+    fun headers(headers: Map<out String?, List<String>>, responseCode: Int? = null): String {
+        val status = responseCode?.takeIf { it in 100..599 }?.toString()
+            ?: headers[null]?.firstOrNull()?.takeIf { it.length <= 90 }
             ?.let { Regex("HTTP/[0-9.]+ ([1-5][0-9][0-9])(?: .*|$)").matchEntire(it) }
             ?.groupValues?.get(1)
         val names = mutableSetOf<String>()
@@ -64,6 +65,7 @@ internal object HevcArchiveTrace {
                         .filter { it in setOf("identity", "gzip", "br", "deflate", "chunked", "zstd") }
                     "cache-control" -> value.split(',').map(String::trim).filter(cacheFlag::matches)
                     "x-cache", "cf-cache-status" -> listOf(value).filter(cacheResult::matches)
+                    "etag" -> listOf(if (value.startsWith("w/")) "weak" else "present")
                     else -> emptyList()
                 }
             }
@@ -150,6 +152,57 @@ internal object HevcArchiveTrace {
     fun boxes(report: CmafBoxInspector.Report): String = report.topLevelBoxes.take(32)
         .joinToString(",") { type -> type.takeIf { it.length == 4 && it.all { c -> c in '0'..'9' ||
             c in 'a'..'z' || c in 'A'..'Z' || c == ' ' } } ?: "other" }
+
+    /** Evidence only. A valid in-object reference does not establish CDN range support. */
+    fun segmentIndex(bytes: ByteArray): String = runCatching {
+        val input = java.nio.ByteBuffer.wrap(bytes)
+        fun u32() = input.int.toLong() and 0xffff_ffffL
+        repeat(32) {
+            if (input.remaining() < 8) return@runCatching "ABSENT"
+            val start = input.position()
+            val length = u32()
+            val type = input.int
+            val size = when (length) {
+                0L -> (bytes.size - start).toLong()
+                1L -> input.long
+                else -> length
+            }
+            require(size in (input.position() - start).toLong()..(bytes.size - start).toLong())
+            val end = start + size.toInt()
+            if (type == 0x73696478) { // sidx
+                input.limit(end)
+                val version = input.int ushr 24
+                require(version in 0..1)
+                val id = u32()
+                val scale = u32()
+                require(scale > 0)
+                var time = if (version == 0) u32() else input.long
+                val offset = if (version == 0) u32() else input.long
+                require(time >= 0 && offset >= 0)
+                var position = Math.addExact(end.toLong(), offset)
+                input.short // reserved
+                val count = input.short.toInt() and 0xffff
+                require(input.remaining() == count * 12)
+                val refs = ArrayList<String>(minOf(count, 16))
+                repeat(minOf(count, 16)) {
+                    val ref = u32()
+                    val lengthBytes = ref and 0x7fff_ffff
+                    val duration = u32()
+                    val sap = u32()
+                    val following = Math.addExact(position, lengthBytes)
+                    refs.add(
+                        "$position:$lengthBytes:$time:$duration:${ref ushr 31}:" +
+                            "${sap ushr 31}:${(sap ushr 28) and 7}:${sap and 0x0fff_ffff}:${following <= bytes.size}"
+                    )
+                    position = following
+                    time = Math.addExact(time, duration)
+                }
+                return@runCatching "id=$id scale=$scale count=$count offsets=${refs.joinToString("|")}"
+            }
+            input.position(end)
+        }
+        "SCAN_LIMIT"
+    }.getOrDefault("INVALID")
 
     fun initialization(report: CmafBoxInspector.Report): String =
         "boxes=${boxes(report)} tracks=${report.tracks.size} errors=${report.errors.size} " +

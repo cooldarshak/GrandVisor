@@ -226,13 +226,7 @@ internal object AvcSceneSink {
                     AvcSequenceDecoder.play(checked, maxWidth, maxHeight, budget, active, clock,
                         decoderName, late, owners, codecRate, maxCameras, primed, onCodecGeneration, cpu, present)
                 } else {
-                    val windows = phased.windows.map { window ->
-                        window.copy(groups = window.groups.onEach {
-                            require(it.lane.camera in ids)
-                            checkFormat(it.lane)
-                        })
-                    }
-                    AvcSequenceDecoder.playPhased(windows, maxWidth, maxHeight, budget, clock, phased.cadenceUs,
+                    AvcSequenceDecoder.playPhased(phased.windows, maxWidth, maxHeight, budget, clock, phased.cadenceUs,
                         active, late, requireNotNull(decoderName), owners, requireNotNull(codecRate),
                         onCodecGeneration, cpu, phased.lookaheadReady, present)
                 }

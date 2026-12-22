@@ -635,9 +635,10 @@ internal class HevcArchiveVodSession(
     // Keep the immutable geometry once; each fragment still independently
     // validates its HEVC initialization, sync picture and sample timing.
     private val sourceTiles by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        validatedInitializations.map { report ->
+        validatedInitializations.mapIndexed { index, report ->
             val cfg = requireNotNull(report.tracks.single { it.handler == "vide" }.hevcConfiguration)
-            HevcMixedArchiveAtlasPlan.Source(cfg.vps.single(), cfg.sps.single(), cfg.pps.single())
+            HevcMixedArchiveAtlasPlan.Source(cfg.vps.single(), cfg.sps.single(), cfg.pps.single(),
+                sourceInputs[index].format?.averageBitrate?.takeIf { it > 0 })
         }
     }
     private val uniformAtlasPlan: HevcArchiveAtlasPlan? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -1571,6 +1572,26 @@ internal class HevcArchiveVodSession(
             preparedHandoff.holds(number,productionEpoch,index.first.get())
     }
 
+    /**
+     * Startup success in a later parent is a probe result, not an arming floor.
+     * A preceding exact retained parent can still win if its cut is unread.
+     * This never starts I/O or permits retrying a displaced cut.
+     */
+    internal fun earliestRetainedSplice(next: HevcArchiveVodSession, positionMs: Long, speed: Float,
+                                        retainedSlots: Set<Int>): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
+        val prepared = next.preparedMovingCameraGroup ?: return null
+        if (!adaptiveVideoEligible || rendererReadUs < 0 || positionMs < 0 ||
+            !ArchiveCameraChange.indexedCutsAllowed(speed)) return null
+        val spec = nextSplice(next, positionMs, retainedSlots, speed, (prepared - 1).coerceAtLeast(0)) ?: return null
+        if (!ArchiveCameraChange.canArmAt(spec, positionMs, speed) ||
+            !ArchiveCameraChange.unread(spec.startUs, rendererReadUs)) return null
+        val proved = if (spec.internalCut)
+            spec.startUs in queuedCutsUs && next.holdsIndexedCut(spec.group, spec.startUs, spec.endUs)
+        else spec.pinnedParent && spec.startUs in queuedParentsUs &&
+            next.holdsIndexedParent(spec.group, spec.startUs, spec.endUs)
+        return spec.takeIf { proved }
+    }
+
     internal fun preparedPickerSplice(next: HevcArchiveVodSession, number: Int,
                                       positionMs: Long, speed: Float): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
         if (positionMs < 0 || speed != 1f || !pickerPreparationEligible || !next.pickerPreparationEligible ||
@@ -1654,7 +1675,7 @@ internal class HevcArchiveVodSession(
         val position = positionMs()
         val first = hint(queue.cuts, position) ?: return null
         val group = first.group
-        if (next.pieces(group).isNotEmpty() || next.failedCameraProbe==group) return null
+        if (next.failedCameraProbe == group) return null
         val epoch = next.productionEpoch
         if (!first.internalCut) {
             // The cold forecast skipped this parent. One resident-only probe
@@ -1729,9 +1750,19 @@ internal class HevcArchiveVodSession(
                 if (number < current && !pinned) continue
                 val verified = if (startupCuts==null || pinned) next.pieces(number) else null
                 val cut = ArchiveCameraChange.indexedCut(options,verified,positionUs,group.startUs,end,speed,pinned,readUs)
-                if (cut != null) return ArchiveVideoSplice.Spec(next,number,cut,end,retainedSlots,
-                    adaptive=true,internalCut=true,
-                    pinnedIdr=pinned && cut-positionUs<=ArchiveCameraChange.queueLeadUs(speed))
+                if (cut != null) {
+                    val short = pinned && cut-positionUs <= ArchiveCameraChange.queueLeadUs(speed)
+                    if (!short || next.holdsIndexedCut(number, cut, end)) {
+                        return ArchiveVideoSplice.Spec(next,number,cut,end,retainedSlots,
+                            adaptive=true,internalCut=true,pinnedIdr=short)
+                    }
+                    // Pin churn can invalidate a shortened cut while a normal
+                    // later IDR in the same verified index is still usable.
+                    val later = ArchiveCameraChange.indexedCut(options, verified, positionUs,
+                        group.startUs, end, speed, pinned = false, readUs = readUs)
+                    if (later != null) return ArchiveVideoSplice.Spec(next,number,later,end,retainedSlots,
+                        adaptive=true,internalCut=true)
+                }
             }
         }
         val first = unopenedVideoGroup(positionMs, speed, readUs) ?: return null
@@ -2543,10 +2574,22 @@ internal class HevcArchiveVodSession(
                 }
                 val traceEpoch = HevcArchiveTrace.captureEpoch()
                 if (traceEpoch != null) runCatching {
-                    val pps = config.pps.firstOrNull()
+                    val inputPps = config.pps.singleOrNull()
+                    val outputConfig = outputTrack.hevcConfiguration
+                    val pps = outputConfig?.pps?.singleOrNull()
+                    val sps = outputConfig?.sps?.singleOrNull { it.spsId == pps?.spsId }
+                    val cols = pps?.tileColumnWidthsInCtbs
+                    val rows = pps?.tileRowHeightsInCtbs
+                    val gridMatches = cols != null && rows != null && sps != null &&
+                        cols.sum() == sps.picWidthInCtbs && rows.sum() == sps.picHeightInCtbs &&
+                        sps.width == composed.codedWidth && sps.height == composed.codedHeight &&
+                        (cells.isEmpty() || cells.size == cols.size * rows.size &&
+                            cells.all { it.outputColumn in cols.indices && it.outputRow in rows.indices })
                     val geometry = "coded=${composed.codedWidth}x${composed.codedHeight} " +
                         "display=${composed.displayWidth}x${composed.displayHeight} " +
-                        "cols=${pps?.tileColumnWidthsInCtbs?.joinToString(",")} rows=${pps?.tileRowHeightsInCtbs?.joinToString(",")} " +
+                        "cols=${cols?.joinToString(",")} rows=${rows?.joinToString(",")} ctb=${sps?.ctbSize} " +
+                        "sourceCols=${inputPps?.tileColumnWidthsInCtbs?.joinToString(",")} " +
+                        "sourceRows=${inputPps?.tileRowHeightsInCtbs?.joinToString(",")} gridMatches=$gridMatches " +
                         "cells=${cells.joinToString("|") { "${it.feedIndex}:${it.sourceTileIndex}:${it.outputColumn}:${it.outputRow}" }}"
                     val receipt = traceEpoch to geometry
                     if (tileMapReceipt != receipt) {
@@ -3153,6 +3196,14 @@ internal class HevcArchiveVodSession(
                         "startUs=${segment.relativeStartTimeUs} durationUs=${segment.durationUs} bytes=${bytes.size} " +
                         "boxes=${HevcArchiveTrace.boxes(report)} ${HevcArchiveTrace.fragment(f)}"
                 }
+                if (response != null && "sidx" in report.topLevelBoxes && report.tracks.none { it.encrypted } &&
+                    !f.sampleEncryptionBoxPresent && !f.sampleAuxiliarySizesPresent &&
+                    !f.sampleAuxiliaryOffsetsPresent && !f.sampleGroupEncryptionPresent) {
+                    HevcArchiveTrace.emit("SIDX") {
+                        "atlas=$atlasDiagnosticSession epoch=$fetchEpoch group=$number lane=$i " +
+                            "readId=${response.diagnosticReadId} ${HevcArchiveTrace.segmentIndex(bytes)}"
+                    }
+                }
                 // Cache bytes enter the progressive owner only after normal
                 // independent source inspection, and never count as a read.
                 if(cachedSource!=null)progressiveFeed?.cached(bytes)
@@ -3662,32 +3713,49 @@ $segments
             val clock = inputs.firstOrNull { it.label == clockLabel } ?: inputs.first()
             val usePdt = inputs.all { it.playlist.hasProgramDateTime }
             val offsets = inputs.map { if (usePdt) it.playlist.startTimeUs - clock.playlist.startTimeUs else 0L }
-            val starts = inputs.mapIndexed { i, input -> LongArray(input.playlist.segments.size) { j -> input.playlist.segments[j].relativeStartTimeUs + offsets[i] } }
-            val parents = clock.playlist.segments.mapNotNull { reference ->
-                val indexes = inputs.indices.map { i ->
-                    val found = starts[i].binarySearch(reference.relativeStartTimeUs)
-                    if (found >= 0) found else {
-                        val at = -found - 1
-                        val left=at-1
-                        val source=starts[i]
-                        when {
-                            left !in source.indices -> at.takeIf { it in source.indices } ?: -1
-                            at !in source.indices -> left
-                            abs(source[left]-reference.relativeStartTimeUs)<=abs(source[at]-reference.relativeStartTimeUs)->left
-                            else->at
+            val shared = FiniteHlsTimeline.canShareIndexes(clock.playlist, inputs.map { it.playlist })
+            val parents = if (shared) {
+                clock.playlist.segments.mapIndexed { index, reference ->
+                    Group(reference.relativeStartTimeUs, reference.durationUs,
+                        java.util.Collections.nCopies(inputs.size, index))
+                }
+            } else {
+                val starts = inputs.mapIndexed { i, input ->
+                    LongArray(input.playlist.segments.size) { j -> input.playlist.segments[j].relativeStartTimeUs + offsets[i] }
+                }
+                clock.playlist.segments.mapNotNull { reference ->
+                    val indexes = inputs.indices.map { i ->
+                        val found = starts[i].binarySearch(reference.relativeStartTimeUs)
+                        if (found >= 0) found else {
+                            val at = -found - 1
+                            val left = at - 1
+                            val source = starts[i]
+                            when {
+                                left !in source.indices -> at.takeIf { it in source.indices } ?: -1
+                                at !in source.indices -> left
+                                abs(source[left] - reference.relativeStartTimeUs) <= abs(source[at] - reference.relativeStartTimeUs) -> left
+                                else -> at
+                            }
                         }
                     }
+                    if (indexes.indices.any { i ->
+                        indexes[i] < 0 || abs(starts[i][indexes[i]] - reference.relativeStartTimeUs) > 250_000
+                    }) null else {
+                        // Check a future fragment's validity only when that fragment is requested.
+                        Group(reference.relativeStartTimeUs, reference.durationUs, indexes)
+                    }
                 }
-                if (indexes.indices.any { i -> indexes[i] < 0 || abs(starts[i][indexes[i]] - reference.relativeStartTimeUs) > 250_000 }) null else {
-                    // Preserve the finite timeline even if a future chunk is unavailable or
-                    // has an incompatible duration. Fetch validates each requested chunk;
-                    // an unrelated later bad chunk must not block a valid replay start.
-                    Group(reference.relativeStartTimeUs, reference.durationUs, indexes)
+            }
+            require(parents.isNotEmpty()) { "Archive feeds have no aligned segments" }
+            require(parents.first().startUs == 0L) { "Archive feeds do not share the audio timeline's beginning" }
+            for (i in 1 until parents.size) {
+                val previous = parents[i - 1]
+                require(abs(previous.startUs + previous.durationUs - parents[i].startUs) <= 1_000L) {
+                    "Archive timeline has a feed coverage gap"
                 }
-            }.also { groups ->
-                require(groups.isNotEmpty()) { "Archive feeds have no aligned segments" }
-                require(groups.first().startUs == 0L) { "Archive feeds do not share the audio timeline's beginning" }
-                groups.zipWithNext().forEach { (a, b) -> require(abs(a.startUs + a.durationUs - b.startUs) <= 1_000L) { "Archive timeline has a feed coverage gap" } }
+            }
+            HevcArchiveTrace.emit("TIMELINE_INDEX") {
+                "feeds=${inputs.size} parents=${parents.size} shared=$shared programmeDateTime=$usePdt"
             }
             if (!allowParts || inputs.any { !it.playlist.hasEndTag || it.playlist.protectionSchemes != null } ||
                 parents.size > 8192) return parents

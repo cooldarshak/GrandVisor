@@ -388,6 +388,45 @@ class FeedPlayer(
         }
     }
 
+    /** Hold a clear frame during a serial decoder swap. Never capture protected output
+     * or copy the Activity window, which also contains UI and other surfaces. */
+    internal suspend fun copyAvcHandoffFrame(): android.graphics.Bitmap? {
+        val view = directView?.takeIf { directPresentation.owns(it) && it.isAttachedToWindow } ?: return null
+        val output = view.videoSurfaceView ?: return null
+        if (!firstFrameRendered || hasLoadedDrmKeys || sourceStream.licenseUrl != null ||
+            player.videoFormat?.cryptoType != C.CRYPTO_TYPE_NONE || output.width <= 0 || output.height <= 0) return null
+        val factor = minOf(1.0, 960.0 / maxOf(output.width, output.height))
+        return kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+            val holder = (output as? android.view.SurfaceView)?.holder?.surface
+            val texture = (output as? android.view.TextureView)?.surfaceTexture?.let { android.view.Surface(it) }
+            val surface = holder ?: texture
+            if (surface?.isValid != true) {
+                texture?.release()
+                continuation.resumeWith(Result.success(null))
+                return@suspendCancellableCoroutine
+            }
+            val bitmap = android.graphics.Bitmap.createBitmap(
+                (output.width * factor).toInt().coerceAtLeast(1),
+                (output.height * factor).toInt().coerceAtLeast(1), android.graphics.Bitmap.Config.ARGB_8888)
+            try {
+                android.view.PixelCopy.request(surface, bitmap, { status ->
+                    texture?.release()
+                    val valid = continuation.isActive && status == android.view.PixelCopy.SUCCESS &&
+                        directPresentation.owns(view) && !hasLoadedDrmKeys && sourceStream.licenseUrl == null
+                    if (valid) continuation.resumeWith(Result.success(bitmap))
+                    else {
+                        bitmap.recycle()
+                        if (continuation.isActive) continuation.resumeWith(Result.success(null))
+                    }
+                }, android.os.Handler(android.os.Looper.getMainLooper()))
+            } catch (_: IllegalArgumentException) {
+                texture?.release()
+                bitmap.recycle()
+                continuation.resumeWith(Result.success(null))
+            }
+        }
+    }
+
     internal fun planSOutputDisplayId(): Int? =
         if (outputCadence.composedSingle) outputCadence.activeDisplayId.takeIf { outputDisplayOwner != null && it >= 0 }
         else directView?.takeIf { directPresentation.owns(it) && it.isAttachedToWindow &&

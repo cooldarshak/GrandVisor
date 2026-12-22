@@ -255,10 +255,11 @@ internal class AvcPhasedTransport(
     /** A group is issued once, in coded order within each camera. The optional
      * notification gives the next worker ownership once the last source has
      * entered decoder scratch. Otherwise the caller finishes after iteration. */
-    fun groups(window: Window, onFullyCopied: (() -> Unit)? = null): Sequence<AvcSequenceDecoder.IndependentGroup> = sequence {
+    fun groups(window: Window, requireSeparateProbe: Boolean = true,
+               onFullyCopied: (() -> Unit)? = null): Sequence<AvcSequenceDecoder.IndependentGroup> = sequence {
         val plan = checkNotNull(pending)
         check(isCurrent() && plan.window === window && !plan.started)
-        if (expectedStart == null) check(plan.groups.all { it.group.proved })
+        if (expectedStart == null && requireSeparateProbe) check(plan.groups.all { it.group.proved })
         plan.started = true
         fun notifyCopied() {
             if (onFullyCopied == null) return

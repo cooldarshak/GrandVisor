@@ -186,6 +186,7 @@ jobs:
             --tests '*PlaybackTimingWorkCoordinatorTest' --tests '*ArchiveCompositionSourcePolicyTest' --tests '*PlaybackOffersTest' \
             --tests '*ArchiveFragmentFlightsTest' --tests '*PickerWarmSelectionPolicyTest' --tests '*CmafHttpReaderTest' \
             --tests '*AvcPhasedFramesTest' --tests '*AvcPhasedLookaheadTest' --tests '*HevcArchiveTraceTest' --tests '*ClearAtlasFillerAccountingTest' \
+            --tests '*FiniteHlsTimelineTest' --tests '*HevcMixedArchiveAtlasPlanTest' \
             --tests '*MetadataIndexCandidateTest' --tests '*FiniteArchiveMetadataReuseTest' --tests '*PlanA4*' \
             --tests '*OriginRecoveryGateTest' --tests '*OriginRecoveryDataSourceTest' \
             --tests '*PlanRProductionProfileTest' \

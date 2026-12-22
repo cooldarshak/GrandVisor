@@ -76,6 +76,8 @@ class PlanA401Test {
             .put("handlerToMovingLayoutSubmissionMs", 4000.0)
         assertEquals(3500, PlanA401.releaseTiming(row).getInt("limitMs"))
         assertEquals("OVER_LIMIT", PlanA401.releaseTiming(row).getString("outcome"))
+        row.put("operation", "REMOVE")
+        assertEquals("COLD_OR_PARTIAL", PlanA401.releaseTiming(row).getString("readiness"))
         oneIncoming.put("requestedMissingFromAtlas", 2)
         val report = PlanA401.releaseTimingSummary(JSONArray().put(row).put(JSONObject()), 3)
         assertEquals(4500, row.getJSONObject("releaseTiming").getInt("limitMs"))

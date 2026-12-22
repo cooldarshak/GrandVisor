@@ -8,6 +8,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+    @Test fun mostlyResidentBuild70CutGetsOneIdleLaneProbe() {
+        fun probe(reads: Int, reserve: Long, hits: Int) =
+            ArchiveCameraChange.canProbePartlyCachedCut(512L, 794L, reserve, 1f, 5, hits, 4, reads)
+        assertTrue(probe(0, 15_000L, 3))
+        assertFalse(probe(1, 15_000L, 3))
+        assertFalse(probe(0, 5_000L, 3))
+        assertFalse(probe(0, 15_000L, 2))
+    }
+
     @Test fun wideExpansionSpendsOnlyIdleWorkersAndProtectsProgrammeReads() {
         fun slots(remaining: Int, reserve: Long = 17_200L, busy: Int = 0, thermal: Int = 0) =
             ArchiveCameraChange.overlapSlots(4, remaining, 4, reserve, busy, thermal)

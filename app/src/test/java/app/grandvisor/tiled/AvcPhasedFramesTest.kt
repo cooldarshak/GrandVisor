@@ -7,6 +7,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AvcPhasedFramesTest {
+    @Test fun streamingRegistrationKeepsEarlyPrerollOutOfTheResidentPool() {
+        val first = List(2) { AvcSequenceDecoder.Output(0, it, 2, 2) }
+        val second = first.map { it.copy(raceUs = 20_000) }
+        val neverPresented = first[0].copy(raceUs = 10_000)
+        fun pictures(stamps: List<AvcSequenceDecoder.Output>, end: Long) =
+            stamps.map { AvcPhasedRows.Picture(it, end, 0) }
+        var firstFrames: List<AvcFrameQueue.Frame> = emptyList()
+        var allocated = 0
+        AvcFrameQueue(12, allocate = { size -> allocated += size; ByteBuffer.allocateDirect(size) }).use { queue ->
+            queue.registerPhases(listOf(AvcFrameQueue.PhaseRow(0, first)), 12,
+                pictures(first, 20_000), 20_000, reserveOnCopy = true)
+            first.forEach { queue.receive(it) { } }
+            queue.drain({ true }, transfer = true) { _, frames -> firstFrames = frames }
+            queue.registerPhases(listOf(AvcFrameQueue.PhaseRow(20_000, second)), 12,
+                pictures(second, 40_000), 40_000, reserveOnCopy = true)
+            assertFalse(queue.retainsPhasedPicture(neverPresented))
+            assertTrue(queue.needsSpace(6))
+            queue.recycle(firstFrames)
+            second.forEach { queue.receive(it) { } }
+            queue.drain({ true }) { time, frames ->
+                assertEquals(20_000L, time)
+                assertEquals(second, frames.map { it.stamp })
+            }
+            assertEquals(12, allocated)
+            assertTrue(queue.empty)
+        }
+    }
+
     @Test(timeout = 5000) fun staggeredRolloverDecodesAheadAndWaitsForBorrowedPicturesWithinBudget() {
         val rowsPerWindow = 90
         val rowBytes = 12L

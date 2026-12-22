@@ -7,6 +7,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HevcArchiveTraceTest {
+    @Test fun sidxRecordsExactExtentsAndSapWithoutOverreadingTruncatedInput() {
+        val bytes = java.nio.ByteBuffer.allocate(64)
+            .putInt(44).putInt(0x73696478).putInt(0).putInt(1).putInt(50_000)
+            .putInt(100).putInt(0).putShort(0).putShort(1).putInt(20).putInt(96_000)
+            .putInt(0x90000000.toInt()).array()
+        assertTrue(HevcArchiveTrace.segmentIndex(bytes).contains("44:20:100:96000:0:1:1:0:true"))
+        assertTrue(HevcArchiveTrace.segmentIndex(bytes.copyOf(58)).endsWith(":false"))
+        assertTrue(HevcArchiveTrace.segmentIndex(bytes.copyOf(30)) == "INVALID")
+    }
+
     @Test fun transportEvidenceKeepsCacheAndRangeFactsWithoutRawCredentialsOrIdentifiers() {
         val line = HevcArchiveTrace.headers(mapOf(
             null to listOf("HTTP/2 206"),

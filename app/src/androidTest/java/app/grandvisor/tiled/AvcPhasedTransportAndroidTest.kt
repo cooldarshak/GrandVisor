@@ -192,6 +192,14 @@ class AvcPhasedTransportAndroidTest {
             transport.probeGroups(window) { pack(it, proofs) }
             assertEquals(6, proofs.size)
             assertEquals(4, reads.size)
+            val packed = transport.groups(window, requireSeparateProbe = false).map {
+                AvcSequenceDecoder.packIndependent(it, scratch, 1920, 1080, detachedBudget,
+                    inputBudget, { true }, cpu = null)
+            }.toList()
+            transport.finish(window)
+            assertEquals(proofs, packed.map { it.batch.packets.first().output.camera to it.startUs })
+            assertTrue(packed.all { it.bytes > 0 && it.batch.packets.first().token == 0L })
+            assertEquals(4, reads.size)
         }
         reads.clear()
         nextToken = 0L

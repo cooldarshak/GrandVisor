@@ -7743,6 +7743,15 @@ class AppState(
                 return staged
             }
         }
+        if (discarded == null) {
+            current()
+            val position = host.player.currentPosition
+            val earliest = graph.earliestRetainedSplice(candidate, position, speed, retained)
+            if (earliest != null) {
+                graph.recordCameraBoundary("EARLIEST_RETAINED", position, speed, trace?.switchTiming, earliest)
+                return earliest
+            }
+        }
         if (discarded != null && discarded.source === candidate && retained == discarded.retainedSlots) {
             current()
             val pinStarted = System.nanoTime()

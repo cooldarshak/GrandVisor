@@ -348,9 +348,16 @@ internal object ArchiveCameraChange {
         val narrow = missing in 1..2 && programmeReads in 0..1
         val wide = missing in 3..4 && programmeReads == 0 &&
             forecastMs in 1..(reserveMs - 4_000L) / 2 && availableMs >= 1_500L
+        val excess = forecastMs - availableMs
+        // An incumbent transfer is a weak estimate for two small onboard
+        // misses. Try one bounded wave on otherwise idle lanes when the
+        // exact target is mostly resident. The live cut watcher still owns
+        // cancellation and publication requires an independent proof.
+        val measuredNearCut = availableMs in QUEUE_LEAD_MS until 550L &&
+            programmeReads == 0 && excess in 1L..QUEUE_LEAD_MS
         return speed == 1f && reserveMs >= 12_000L && (narrow || wide) &&
             feeds in 2..8 && hits >= (feeds + 1) / 2 && missing <= workers &&
-            availableMs in 550L..6_000L && forecastMs - availableMs in 1L..(availableMs / 3)
+            (measuredNearCut || availableMs in 550L..6_000L && excess in 1L..(availableMs / 3))
     }
 
     // Startup lookahead is optional. An edit should not open another

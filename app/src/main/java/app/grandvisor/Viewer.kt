@@ -659,12 +659,7 @@ fun ViewerScreen(app: AppState) {
 
         if (!controllerOnly) ViewerLayers(app, width, height, videoTransform, 0f, band, edgeInset,
             cornerRadius, screenMotionMs, chromeMotionMs, cutouts, compactWidth, false, null, false, viewerOutput = output, liftState = liftState)
-        if (PlanRBenchmarkRequest.running && !app.layoutSheetOpen) {
-            Text(PlanRProductionBenchmark.status, Modifier.align(Alignment.TopCenter)
-                .zIndex(CHROME_Z + 1).background(Color.Black.copy(alpha = .75f)).padding(6.dp)
-                .semantics { liveRegion = LiveRegionMode.Polite }, color = Color.White,
-                style = Type.footnote, maxLines = 2)
-        }
+        PlaybackBenchmarkBanner(app, Modifier.align(Alignment.TopCenter))
         // Sibling of the retained Cast overlay; never recorded into TV output.
         if (controllerOnly) {
             Box(Modifier.fillMaxSize().zIndex(CHROME_Z + 10).background(Ink.background)
@@ -3150,6 +3145,15 @@ private fun VideoQualitySheet(app: AppState) {
             }
         }
     }
+}
+
+@Composable
+private fun PlaybackBenchmarkBanner(app: AppState, modifier: Modifier) {
+    if (!PlanRBenchmarkRequest.running || app.layoutSheetOpen) return
+    Text(PlanRProductionBenchmark.status,
+        modifier.zIndex(CHROME_Z + 1).background(Color.Black.copy(alpha = .75f)).padding(6.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite }, color = Color.White,
+        style = Type.footnote, maxLines = 2)
 }
 
 @Composable

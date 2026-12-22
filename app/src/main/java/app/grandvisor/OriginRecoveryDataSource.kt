@@ -73,6 +73,9 @@ internal class OriginRecoveryDataSource(
     private val programmeSegmentGroup: Boolean = false,
     private val priorityOnOpen: (() -> OriginRecoveryPriority)? = null,
 ) : DataSource by upstream, PlanRHttpStatus {
+    // Kotlin delegation does not forward the Java DataSource default getter.
+    override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
+
     private val initialPriority = priority
     private var priority = initialPriority
     override fun planRResponseCode():Int=(upstream as? PlanRHttpStatus)?.planRResponseCode()
@@ -252,7 +255,9 @@ internal class OriginRecoveryDataSource(
             if (count > 0 && permit?.probe == true) permit = permit?.let { owned ->
                 val next = gate.progressed(owned, observation())
                 if (owned.probe && !next.probe && DiagnosticLogs.recording)
-                    android.util.Log.i("PitwallPlayback", "ORIGIN_RECOVERY_PROGRESS bodyWaitMs=${(android.os.SystemClock.elapsedRealtime() - probeStartedMs).coerceAtLeast(0L)}")
+                    android.util.Log.i("PitwallPlayback", "ORIGIN_RECOVERY_PROGRESS requestId=$requestId " +
+                        "permitId=${owned.id} generation=${owned.generation} firstBodyBytes=$count " +
+                        "bodyWaitMs=${(now() - probeStartedMs).coerceAtLeast(0L)}")
                 next
             }
             return count

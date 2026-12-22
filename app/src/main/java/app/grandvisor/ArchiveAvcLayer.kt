@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.SurfaceTexture
 import android.view.Surface
 import android.view.TextureView
+import android.widget.FrameLayout
+import android.widget.ImageView
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
@@ -54,17 +56,47 @@ internal fun ArchiveAvcLayer(app: AppState, cameras: List<AvcCamera>, width: Flo
     androidx.compose.runtime.SideEffect { owner.commit(cameras, serial) }
     key(surface, serial, epoch, app.playbackSpeed) {
         AndroidView(
-            factory = { context -> AvcOutputView(context, app, cameras, scope, epoch) },
+            factory = { context -> AvcOutputContainer(context, app, cameras, scope, epoch) },
             modifier = Modifier.fillMaxSize(),
-            onRelease = { it.detach() },
-            update = { view ->
-                view.update(cameras, VideoScene(width, height, 2 * cameras.size, 2, cameras.size,
+            onRelease = { it.output.detach() },
+            update = { container ->
+                container.output.update(cameras, VideoScene(width, height, 2 * cameras.size, 2, cameras.size,
                     cameras.mapIndexed { index, camera ->
                         val t = camera.tile
                         VideoWindow(t.id, index, t.x, t.y, t.w, t.h, t.z)
                     }))
             }
         )
+    }
+}
+
+@android.annotation.SuppressLint("ViewConstructor")
+private class AvcOutputContainer(context: Context, app: AppState, cameras: List<AvcCamera>,
+                                 scope: CoroutineScope, epoch: Long) : FrameLayout(context) {
+    private val retained = ImageView(context).apply {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        visibility = GONE
+    }
+    val output = AvcOutputView(context, app, cameras, scope, epoch, ::hold)
+
+    init {
+        addView(retained)
+        addView(output, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    private fun hold(frame: android.graphics.Bitmap?, window: VideoWindow?) {
+        retained.setImageBitmap(frame)
+        if (frame == null || window == null) {
+            retained.visibility = GONE
+            return
+        }
+        retained.layoutParams = LayoutParams(window.width.toInt().coerceAtLeast(1),
+            window.height.toInt().coerceAtLeast(1)).apply {
+            leftMargin = window.x.toInt()
+            topMargin = window.y.toInt()
+        }
+        retained.visibility = VISIBLE
     }
 }
 
@@ -85,7 +117,9 @@ internal class AvcSurfaceIdentity {
 @android.annotation.SuppressLint("ViewConstructor")
 private class AvcOutputView(context: Context, private val app: AppState,
                             private var cameras: List<AvcCamera>, private val scope: CoroutineScope,
-                            private val epoch: Long) : TextureView(context), TextureView.SurfaceTextureListener {
+                            private val epoch: Long,
+                            private val holdFrame: (android.graphics.Bitmap?, VideoWindow?) -> Unit,
+) : TextureView(context), TextureView.SurfaceTextureListener {
     private class Display(val cameras: List<AvcCamera>, val qualities: List<VideoQuality>, val scene: VideoScene) {
         val ids = cameras.map { it.channel }
         val projection = ids to scene
@@ -464,6 +498,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
         private var claimed = false
         private var observedAt = -1L
         private var leased = false
+        private var heldSinceNs = 0L
         @Volatile private var installed = false
         @Volatile private var clock: AvcProgrammeClock? = null
         private var cadence = 0L
@@ -592,13 +627,24 @@ private class AvcOutputView(context: Context, private val app: AppState,
             if (!leased || !app.avcCodecs.singleRunning() || app.observedActiveVideoDecoders != 1) return
             installed = true
             alpha = 1f
+            clearHeldFrame("MOTION")
             report("HANDOFF")
+        }
+
+        private fun clearHeldFrame(reason: String) {
+            if (heldSinceNs == 0L) return
+            if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                "AVC_HANDOFF_HOLD attempt=${System.identityHashCode(token)} outcome=$reason " +
+                    "heldMs=${(System.nanoTime() - heldSinceNs) / 1_000_000L}")
+            heldSinceNs = 0L
+            holdFrame(null, null)
         }
 
         private fun restore() {
             if (claimed) app.avcHandoff.move(token, AvcHandoffEvidence.Phase.RETIRING)
             clock?.close()
             clock = null
+            clearHeldFrame("RESTORE")
             if (session === this || session == null) alpha = if (released) 0f else 1f / 255f
             if (!leased) return
             leased = false
@@ -836,6 +882,22 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         report("PREFLIGHT_STALE", "PROGRAMME_ADVANCED_PAST_WINDOW")
                         throw StalePreflight()
                     }
+                    val programmeWindow = displayState?.scene?.windows?.firstOrNull { it.source == 0 }
+                    val held = if (programmeWindow != null)
+                        withTimeoutOrNull(250L) { programme.copyAvcHandoffFrame() } else null
+                    if (!current() || !active() || !readyToClaim() ||
+                        firstWindowEndUs - player.currentPosition * 1000L <= minimumLeadUs) {
+                        held?.recycle()
+                        throw StalePreflight()
+                    }
+                    if (preRollUs > minimumLeadUs && held == null) {
+                        report("PREFLIGHT_STALE", "NO_INCUMBENT_FRAME")
+                        throw StalePreflight()
+                    }
+                    if (held != null) {
+                        holdFrame(held, programmeWindow)
+                        heldSinceNs = System.nanoTime()
+                    }
                     check(app.avcHandoff.move(token, AvcHandoffEvidence.Phase.OVERLAP))
                     // HWUI can skip a fully transparent warm surface.
                     alpha = 1f / 255f
@@ -987,7 +1049,11 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             val probeKind = MediaMemoryAccounting.Kind.AVC_DIRECT
                             val timeoutMs = ((targetUs / (1000.0 * speed)).toLong() * 3)
                                 .coerceIn(1_000L, ArchiveFetchDeadline.GROUP_TIMEOUT_MS)
-                            data class PreparedPhase(val window: AvcPhasedTransport.Window, val plan: AvcPhasedRows.Plan)
+                            data class PreparedPhase(
+                                val window: AvcPhasedTransport.Window,
+                                val plan: AvcPhasedRows.Plan,
+                                val groups: List<AvcSequenceDecoder.PackedGroup>,
+                            )
                             AvcPhasedLookahead<List<PreparedPhase>>(timeoutMs, transport::invalidate) {
                                 try { transport.close() } finally {
                                     MediaMemoryAccounting.process.record(probeOwner, probeKind, 0L)
@@ -1069,9 +1135,16 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 }
                                 val base = requireNotNull(AvcPlaybackAdmission.cost(spans, targetUs, rates,
                                     outputWidth, outputHeight, speed, usesTransportStream = true))
+                                val rowBytes = sizes.sumOf { it.width.toLong() * it.height * 3 / 2 }
+                                val refillRows = ((minimumLeadUs + fastestUs - 1) / fastestUs)
+                                    .coerceIn(2L, nominalRows.toLong())
+                                // Account one full ready phase plus carry and a short refill lead.
+                                // A second complete phase need not be resident while rows drain.
                                 val pictures = maxOf(base.pictures, initialPlan.detachedBytes) +
-                                    base.pictures + initialWindow.carryBytes
-                                val extraHeap = (sourceBudget + 2 * stagingBytes - base.heap).coerceAtLeast(0L)
+                                    initialWindow.carryBytes + rowBytes * refillRows
+                                val packedLimit = sourceBudget / 2
+                                val extraHeap = (sourceBudget + 2 * packedLimit + stagingBytes - base.heap)
+                                    .coerceAtLeast(0L)
                                 val cost = base.copy(pictures = pictures, heap = base.heap + extraHeap,
                                     total = base.total + extraHeap + pictures - base.pictures)
                                 if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
@@ -1095,20 +1168,31 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 }
                                 val probe = java.nio.ByteBuffer.allocateDirect(stagingBytes.toInt())
                                 MediaMemoryAccounting.process.record(probeOwner, probeKind, stagingBytes)
-                                fun prove(window: AvcPhasedTransport.Window) {
-                                    require(window.newGroupCount > 0) { "No new independent phased group" }
-                                    transport.probeGroups(window) { group ->
-                                        AvcSequenceDecoder.verifyIndependent(group, probe, cost.width, cost.height,
-                                            cost.pictures, phaseActive, cpuCounters)
-                                    }
+                                fun stage(window: AvcPhasedTransport.Window, plan: AvcPhasedRows.Plan): PreparedPhase {
+                                    val began = System.nanoTime()
+                                    var bytes = 0L
+                                    val groups = transport.groups(window, requireSeparateProbe = false).map { group ->
+                                        val format = group.lane.source.getTrackFormat(group.lane.track)
+                                        val limit = sizes[ids.indexOf(group.lane.camera)]
+                                        require(format.getInteger(android.media.MediaFormat.KEY_WIDTH) <= limit.width &&
+                                            format.getInteger(android.media.MediaFormat.KEY_HEIGHT) <= limit.height &&
+                                            group.lane.hasLimitedBt709(format))
+                                        AvcSequenceDecoder.packIndependent(group, probe, cost.width, cost.height,
+                                            cost.pictures, packedLimit - bytes, phaseActive, cpuCounters).also {
+                                            bytes += it.bytes
+                                        }
+                                    }.toList()
+                                    transport.finish(window)
+                                    if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                                        "AVC_PHASE_PACKED attempt=${System.identityHashCode(token)} startUs=${window.startUs} " +
+                                            "nextUs=${window.nextProgrammeUs} groups=${groups.size} bytes=$bytes " +
+                                            "rowBytes=${plan.detachedBytes} carryBytes=${window.carryBytes} " +
+                                            "prepareUs=${(System.nanoTime() - began) / 1000}")
+                                    return PreparedPhase(window, plan, groups)
                                 }
-                                prove(initialWindow)
-                                maximumGroupFrames = nominalRows
-                                val reserved = AvcPlaybackAdmission.ExpansionBudget(cost, ids.size, 0)
-                                val audio = takeProgramme(initialWindow.startUs, initialWindow.nextProgrammeUs, period,
-                                    lanes, sizes, reserved, phaseActive, minimumLeadUs, preRollUs)
+                                var firstPhase: PreparedPhase? = stage(initialWindow, initialPlan)
                                 fun prepareNext(startUs: Long): List<PreparedPhase> {
-                                    val prepared = ArrayList<PreparedPhase>()
+                                    val ready = ArrayList<PreparedPhase>()
                                     var cursor = startUs
                                     while (cursor < end) {
                                         val next = try {
@@ -1119,39 +1203,40 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                         }
                                         val plan = requireNotNull(AvcPhasedRows.plan(0, next.programmePts,
                                             next.lanes, cost.pictures))
-                                        prepared.add(PreparedPhase(next, plan))
-                                        if (next.newGroupCount > 0) {
-                                            prove(next)
-                                            break
-                                        }
-                                        // This window uses only pictures already in the
-                                        // carry queue. Finish its source work here so
-                                        // the decoder can consume the rows without I/O.
-                                        check(transport.groups(next).none())
-                                        transport.finish(next)
+                                        ready.add(stage(next, plan))
+                                        if (next.newGroupCount > 0) break
                                         cursor = next.nextProgrammeUs
                                     }
-                                    return prepared
+                                    return ready
                                 }
+                                maximumGroupFrames = nominalRows
+                                // Start one successor before the video lease changes. It shares the
+                                // bounded source window and yields to programme network demand.
+                                fun prefetch(window: AvcPhasedTransport.Window) {
+                                    val successor = window.nextProgrammeUs
+                                    if (successor < end)
+                                        lookahead.schedule(successor) { prepareNext(successor) }
+                                }
+                                prefetch(initialWindow)
+                                val reserved = AvcPlaybackAdmission.ExpansionBudget(cost, ids.size, 0)
+                                val audio = takeProgramme(initialWindow.startUs, initialWindow.nextProgrammeUs, period,
+                                    lanes, sizes, reserved, phaseActive, minimumLeadUs, preRollUs)
                                 val windows = sequence {
                                     val ready = ArrayDeque<PreparedPhase>()
-                                    ready.addLast(PreparedPhase(initialWindow, initialPlan))
+                                    ready.addLast(requireNotNull(firstPhase))
+                                    firstPhase = null
                                     while (phaseActive() && ready.isNotEmpty()) {
                                         val phase = ready.removeFirst()
-                                        val current = phase.window
-                                        check(current.periodsUs.indices.all { i ->
-                                            AvcCadence.matches(initialWindow.periodsUs[i], current.periodsUs[i])
+                                        val window = phase.window
+                                        check(window.periodsUs.indices.all { i ->
+                                            AvcCadence.matches(initialWindow.periodsUs[i], window.periodsUs[i])
                                         })
-                                        val groups = if (current.newGroupCount == 0) emptySequence()
-                                            else transport.groups(current) {
-                                                val successor = current.nextProgrammeUs
-                                                if (successor < end)
-                                                    lookahead.schedule(successor) { prepareNext(successor) }
-                                            }
-                                        yield(AvcSequenceDecoder.PhasedWindow(phase.plan, current.lanes.flatten(),
-                                            current.carry, current.nextProgrammeUs, groups))
-                                        if (ready.isEmpty() && current.newGroupCount > 0 && current.nextProgrammeUs < end)
-                                            ready.addAll(lookahead.take(current.nextProgrammeUs, phaseActive))
+                                        yield(AvcSequenceDecoder.PhasedWindow(phase.plan, window.lanes.flatten(),
+                                            window.carry, window.nextProgrammeUs, phase.groups))
+                                        if (ready.isEmpty() && window.newGroupCount > 0 && window.nextProgrammeUs < end) {
+                                            ready.addAll(lookahead.take(window.nextProgrammeUs, phaseActive))
+                                            ready.lastOrNull()?.window?.takeIf { it.newGroupCount > 0 }?.let(::prefetch)
+                                        }
                                     }
                                 }
                                 phasedTransportActive = true
