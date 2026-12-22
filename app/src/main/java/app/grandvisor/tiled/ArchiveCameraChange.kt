@@ -327,14 +327,29 @@ internal object ArchiveCameraChange {
         hasInternalCut && indexedCutsAllowed(speed) && recentMs in 1L until availableMs &&
             reserveMs / maxOf(1.0, speed.toDouble()) - availableMs >= 4_000.0
 
+    // Admit an exact incoming camera only as its metadata worker
+    // becomes idle. The programme keeps priority and its own connections.
+    fun overlapSlots(workers: Int, unfinished: Int, incoming: Int, reserveMs: Long,
+                     programmeReads: Int, thermal: Int): Int {
+        if (workers < 2 || unfinished !in 1 until workers || incoming < 2 ||
+            reserveMs < 12_000L || programmeReads != 0 || thermal !in 0..2) return 0
+        return minOf(workers - unfinished, incoming, 2)
+    }
+
     // A transfer from another graph can overestimate a mostly cached
     // candidate by one dispatch or cache lookup. Use one foreground probe
     // when missing lanes fit a single wave and the programme has reserve.
     fun canProbePartlyCachedCut(availableMs: Long, forecastMs: Long, reserveMs: Long, speed: Float,
                               feeds: Int, hits: Int, workers: Int, programmeReads: Int): Boolean {
         val missing = feeds - hits
-        return speed == 1f && reserveMs >= 12_000L && programmeReads in 0..1 &&
-            feeds in 2..8 && hits >= (feeds + 1) / 2 && missing in 1..minOf(workers, 2) &&
+        // A half-resident expansion can also be one wave. A wider
+        // attempt may spend only idle lanes, with enough headroom for
+        // another complete transfer before reaching the playback floor.
+        val narrow = missing in 1..2 && programmeReads in 0..1
+        val wide = missing in 3..4 && programmeReads == 0 &&
+            forecastMs in 1..(reserveMs - 4_000L) / 2 && availableMs >= 1_500L
+        return speed == 1f && reserveMs >= 12_000L && (narrow || wide) &&
+            feeds in 2..8 && hits >= (feeds + 1) / 2 && missing <= workers &&
             availableMs in 550L..6_000L && forecastMs - availableMs in 1L..(availableMs / 3)
     }
 

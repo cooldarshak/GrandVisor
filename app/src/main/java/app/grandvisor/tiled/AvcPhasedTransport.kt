@@ -355,6 +355,12 @@ internal class AvcPhasedTransport(
             synchronized(this) { residentBytes = Math.addExact(residentBytes, size) }
             handedOff = true
             return Parent(extent, choice.camera, opened, size, groups)
+        } catch (error: AvcTransportInput.Unsupported) {
+            android.util.Log.i("GrandVisorSingleDecoder",
+                "AVC_TRANSPORT_REJECT camera=${choice.camera} segment=${extent.index} " +
+                    "proof=${error.proof.name} bytes=${response.bytes.size} " +
+                    "durationUs=${extent.endUs - extent.startUs} startUs=${extent.startUs}")
+            throw error
         } finally {
             response.bytes.fill(0)
             response.closeCharge()

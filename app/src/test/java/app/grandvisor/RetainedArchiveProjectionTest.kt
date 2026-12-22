@@ -8,6 +8,8 @@ class RetainedArchiveProjectionTest {
     @Test fun doNotSleepAcrossNearRetirementCut() {
         assertEquals(0L,RetainedArchiveProjection.dispatchGraceMs(20,1,10000,false,1f,false,450))
         assertEquals(130L,RetainedArchiveProjection.dispatchGraceMs(20,1,10000,false,1f,false,1800))
+        assertEquals(0L, RetainedArchiveProjection.dispatchGraceMs(20,1,18485,false,1f,false,1364,560))
+        assertEquals(130L, RetainedArchiveProjection.dispatchGraceMs(20,1,18485,false,1f,false,1364,100))
     }
 
     @Test fun everyHostAndAudioRemovalKeepsOnlyARealSurvivor() {

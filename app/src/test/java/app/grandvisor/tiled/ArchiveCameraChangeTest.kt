@@ -8,6 +8,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ArchiveCameraChangeTest {
+    @Test fun wideExpansionSpendsOnlyIdleWorkersAndProtectsProgrammeReads() {
+        fun slots(remaining: Int, reserve: Long = 17_200L, busy: Int = 0, thermal: Int = 0) =
+            ArchiveCameraChange.overlapSlots(4, remaining, 4, reserve, busy, thermal)
+        assertEquals(listOf(0, 0, 1, 2, 2, 0), (5 downTo 0).map { slots(it) })
+        assertEquals(0, slots(1, busy = 1))
+        assertEquals(0, slots(2, thermal = 3))
+        assertEquals(0, slots(2, reserve = 11_999L))
+        fun tryEarlier(workers: Int = 4, reads: Int = 0, available: Long = 2044L, hits: Int = 4) =
+            ArchiveCameraChange.canProbePartlyCachedCut(available, 2639, 17_200, 1f, 8, hits, workers, reads)
+        assertTrue(tryEarlier())
+        assertFalse(tryEarlier(workers = 3))
+        assertFalse(tryEarlier(reads = 1))
+        assertFalse(tryEarlier(available = 1700L))
+        assertFalse(tryEarlier(hits = 3))
+    }
+
     @Test fun televisionRejectsPadded720AndRepacksThree540FeedsForFullHd() {
         fun hd(w:Int,h:Int) = w<=1920 && h<=1088
         assertNull(HevcArchiveAtlasPlan.televisionWidth(3,1920,1088,32,4096,::hd))

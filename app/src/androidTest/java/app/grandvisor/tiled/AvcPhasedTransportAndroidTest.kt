@@ -18,8 +18,48 @@ import org.junit.runner.RunWith
 @OptIn(UnstableApi::class)
 @RunWith(AndroidJUnit4::class)
 class AvcPhasedTransportAndroidTest {
+    private fun verifySplitHeader(original: ByteArray) {
+        // Preserve the encoded pictures, PCR and PTS. Split the first video
+        // PES header across a counter increment and retransmit its prefix.
+        fun byte(at: Int) = original[at].toInt() and 255
+        fun pid(at: Int) = ((byte(at + 1) and 31) shl 8) or byte(at + 2)
+        fun payload(at: Int) = at + 4 + if (byte(at + 3) and 32 != 0) byte(at + 4) + 1 else 0
+        val start = (original.indices step 188).first { at ->
+            val p = payload(at)
+            byte(at + 1) and 64 != 0 && p + 9 < at + 188 &&
+                byte(p) == 0 && byte(p + 1) == 0 && byte(p + 2) == 1 && byte(p + 3) in 224..239
+        }
+        val p = payload(start)
+        val prefix = original.copyOfRange(start, start + 188)
+        prefix[3] = (byte(start + 3) or 32).toByte()
+        prefix[4] = 179.toByte()
+        if (p <= start + 5) prefix[5] = 0
+        prefix.fill(0xff.toByte(), maxOf(6, p - start), 184)
+        original.copyInto(prefix, 184, p, p + 4)
+        val rest = original.copyOfRange(start, original.size)
+        rest[1] = (byte(start + 1) and 0xbf).toByte()
+        rest[3] = (byte(start + 3) or 32).toByte()
+        rest[4] = (p - start - 1).toByte()
+        rest[5] = 0
+        rest.fill(0xff.toByte(), 6, p - start + 4)
+        for (at in start until original.size step 188) {
+            if (pid(at) != pid(start)) continue
+            val i = at - start + 3
+            rest[i] = ((rest[i].toInt() and 0xf0) or ((byte(at + 3) + 1) and 15)).toByte()
+        }
+        val split = original.copyOfRange(0, start) + prefix + prefix + rest
+        val expected = AvcLegacyTsDemux.read(original, 50) { true }
+        val actual = AvcLegacyTsDemux.read(split, 50) { true }
+        assertEquals(50, actual.samples.size)
+        assertEquals(expected.samples, actual.samples)
+        val end = expected.samples.last().let { it.offset + it.size }
+        assertTrue(expected.storage.copyOf(end).contentEquals(actual.storage.copyOf(end)))
+        assertEquals(expected.firstAudioPtsUs, actual.firstAudioPtsUs)
+    }
+
     @Test fun keepsStaggeredPicturesAndRetiresOnlyAfterTheNextOriginalIdr() {
         val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        verifySplitHeader(assets.open("phase-0-0.ts").use { it.readBytes() })
         val sizes = listOf(352 to 288, 640 to 360)
         val choices = sizes.mapIndexed { camera, size ->
             val name = "phase-$camera.m3u8"

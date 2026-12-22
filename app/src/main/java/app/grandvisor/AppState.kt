@@ -615,6 +615,39 @@ class AppState(
 
     private var avcDeclined by mutableStateOf<List<java.lang.ref.WeakReference<FeedPlayer>>>(emptyList())
 
+    // Weak identities, never a second owner. Preserve only the survivors of
+    // an ordinary AVC selection until the handoff actually needs the codecs.
+    private var avcPreflightSurvivors by mutableStateOf<List<java.lang.ref.WeakReference<FeedPlayer>>>(emptyList())
+    private fun preserveAvcSurvivors(): Boolean = avcPreflightSurvivors.isNotEmpty() &&
+        tiles.size in 2..MAX_FEEDS && tiles.all { tile -> avcPreflightSurvivors.any { it.get() === tile.feed } } &&
+        avcHandoff.phase.let { it == null || it == AvcHandoffEvidence.Phase.PREPARING ||
+            it == AvcHandoffEvidence.Phase.OVERLAP }
+
+    private var avcDeclineReason by mutableStateOf<String?>(null)
+
+    // Read at display time. An AVC decision can outlive the HEVC startup
+    // attempt and its snapshot can describe a completely different route.
+    internal fun viewerDecoderDiagnostic(): String? {
+        if (ordinaryAvcArchive != null && tiles.size > 1 && matchesOrdinaryAvcArchive()) {
+            val phase = avcHandoff.phase
+            val declined = !directAvcRoute() && avcDeclined.isNotEmpty()
+            return buildString {
+                append("Source: F1 Archive · HLS / AVC\n")
+                when {
+                    declined -> {
+                        append("Playback: ")
+                        append(if (decoderMode == DecoderMode.MULTIPLE) "Multiple decoders" else "Programme only")
+                        append("\nSingle decoder declined: ").append(avcDeclineReason)
+                    }
+                    phase == AvcHandoffEvidence.Phase.SINGLE_ACTIVE ->
+                        append("Playback: AVC single decoder · Rust composition")
+                    else -> append("AVC admission: ").append(phase?.name ?: "Preparing")
+                }
+            }
+        }
+        return singleDecoderDiagnostic
+    }
+
     private fun directAvcRoute(): Boolean = ordinaryAvcArchive != null &&
         (tiles.size in 2..MAX_AVC_FEEDS ||
             tiles.size == 1 && detachedAvcProgramme?.attachment?.let { it === attachedAvcCommentary() } == true) &&
@@ -736,12 +769,18 @@ class AppState(
         avcPlaybackEpoch++
     }
 
-    internal fun declineAvc(cameras: List<AvcCamera>, missingInitialization: Boolean) {
+    internal fun declineAvc(cameras: List<AvcCamera>, missingInitialization: Boolean, reason: String) {
         if (avcArchiveSelection() != cameras) return
+        invalidateCompositionDiagnostic()
+        avcDeclineReason = reason
         avcDeclined = tiles.map { java.lang.ref.WeakReference(it.feed) }
         if (tiles.size <= MAX_FEEDS && tiles.none { it.feed.deferredClearOrdinarySource }) {
             val position = avcProgramme().feed.player.currentPosition
-            tiles.filterNot { it.audible }.forEach { it.feed.seekFromControls(position) }
+            tiles.filterNot { it.audible }.forEach { tile ->
+                val kept = avcPreflightSurvivors.any { it.get() === tile.feed }
+                if (!kept || !tile.feed.playingAvcSecondary) tile.feed.seekFromControls(position)
+            }
+            avcPreflightSurvivors = emptyList()
             finishMultipleDecoderMode()
             message = if (missingInitialization) "This replay’s AVC feeds need multiple decoders."
                 else "Using multiple decoders for this replay’s AVC feeds."
@@ -758,7 +797,12 @@ class AppState(
         rememberDirectPreviewGeometry(null)
         decoderMode = DecoderMode.SINGLE
         singleDecoderFailure = null
+        avcPreflightSurvivors = avcDeclined.takeIf { prior ->
+            prior.size > tiles.size && tiles.all { tile -> prior.any { it.get() === tile.feed } &&
+                (tile.audible || tile.feed.playingAvcSecondary) }
+        }.orEmpty()
         avcDeclined = emptyList()
+        avcDeclineReason = null
         singleDecoderFallbackTileId = avcProgramme().id
         applyVideoBudget()
         layoutRequest++
@@ -855,7 +899,7 @@ class AppState(
         get() = archiveCompositionStarting && settings.decoderMode == DecoderMode.SINGLE &&
             !castingActive && !castPlaybackHandedOff && !externalDisplayActive && !externalDisplayRequested
     internal val awaitingLocalMultiview: Boolean
-        get() = avcHandoff.phase != AvcHandoffEvidence.Phase.SINGLE_ACTIVE && playbackDecoderPreference == DecoderMode.SINGLE && tiles.size > 1 &&
+        get() = !preserveAvcSurvivors() && avcHandoff.phase != AvcHandoffEvidence.Phase.SINGLE_ACTIVE && playbackDecoderPreference == DecoderMode.SINGLE && tiles.size > 1 &&
             protectedCompositionHost == null && !castingActive && !castPlaybackHandedOff &&
             !externalDisplayActive && !externalDisplayRequested
     // Preserve the exact ordinary output geometry while its sole rendered
@@ -3593,6 +3637,7 @@ class AppState(
         if (directAvcRoute()) {
             val programme = avcProgramme()
             singleDecoderFallbackTileId = if (programme in tiles) programme.id else tiles.firstOrNull { it.audible }?.id
+            val keepSurvivors = preserveAvcSurvivors()
             val transferring = avcHandoff.phase == AvcHandoffEvidence.Phase.HANDOFF ||
                 avcHandoff.phase == AvcHandoffEvidence.Phase.SINGLE_ACTIVE
             tiles.forEach { tile ->
@@ -3600,11 +3645,11 @@ class AppState(
                 tile.heldForDecoder = false
                 tile.heldForSpeed = false
                 val primary = tile === programme
-                tile.feed.setProtectedCompositionVideoRole(primary && !transferring,
+                tile.feed.setProtectedCompositionVideoRole((primary || keepSurvivors) && !transferring,
                     tile.w.toInt().coerceAtLeast(1), tile.h.toInt().coerceAtLeast(1))
                 tile.feed.setAudible(primary)
                 if (primary && mutedAll) tile.feed.playerOrNull?.volume = 0f
-                tile.feed.playerOrNull?.playWhenReady = primary && playing
+                tile.feed.playerOrNull?.playWhenReady = (primary || keepSurvivors) && playing
             }
             if (programme !in tiles) {
                 programme.feed.setAudible(true)
@@ -4247,6 +4292,8 @@ class AppState(
         manualCameraOrder.clear()
         sharedArchiveMiss.clear()
         avcDeclined = emptyList()
+        avcPreflightSurvivors = emptyList()
+        avcDeclineReason = null
         ordinaryAvcArchive = null
         sessions.clear()
         singleSessionOnly.clear()
@@ -6982,7 +7029,7 @@ class AppState(
                         owner.player.playbackParameters.speed, now<retentionPressureUntilMs || !owner.player.isPlaying,
                         if (now-projection.installedAtMs in 0L until 150L)
                             owner.archiveVideoGraph?.unreadCuts()?.firstOrNull()?.let { it/1000L-owner.player.currentPosition }
-                        else null)
+                        else null, graph.recentCameraReadMs())
                     if (grace>0L) {
                         kotlinx.coroutines.delay(grace)
                         continue
@@ -8230,6 +8277,19 @@ class AppState(
                                 initialThermalStatus = archiveWorkThermalStatus,
                                 programmeReserveMs = programmeReserveMs,
                                 tvReplaySpeed = tvReplaySpeed,
+                                earlyWindow = if (!preserveProgramme || previousVideoGraph?.adaptiveVideoEligible != true ||
+                                    reserveAtStartup || castingActive || castPlaybackHandedOff || diagnosticAnchorMs != null) null
+                                else ({
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                                        validateSelection()
+                                        val player = programmeClockFeed.player
+                                        if (!player.isPlaying || !playing || playbackSpeed != 1f || host.feed.recoveringProgramme ||
+                                            player.totalBufferedDuration < 12_000L || host.feed.archiveVideoGraph !== previousVideoGraph)
+                                            null
+                                        else previousVideoGraph.nextPickerMediaWindow(PickerWarmSelectionPolicy.forecastMs(
+                                            player.currentPosition, playbackSpeed, true, previousScene?.recentCameraReadMs() ?: 0L), playbackSpeed)
+                                    }
+                                }),
                                 currentReserve = {
                                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
                                         validateSelection()
@@ -8899,7 +8959,7 @@ class AppState(
                     // A splice keeps the player but can replace its active source.
                     // Retire passed lookahead against the scene being played.
                     host.feed.archiveSceneSession?.updateNativePlaybackDemand(host.feed.player.currentPosition,
-                        host.feed.player.totalBufferedDuration, playbackSpeed, playing && !host.feed.buffering,
+                        host.feed.player.totalBufferedDuration, playbackSpeed, host.feed.player.isPlaying,
                         optionalDemand.first, optionalDemand.second, optionalDemand.third)
                     host.feed.problem?.let { throw IOException("Composed playback failed: $it") }
                     if (host.feed.hasRenderedFirstFrame && observedActiveVideoDecoders > 1) throw IOException("Expected one active video decoder; callbacks report $observedActiveVideoDecoders")
@@ -15379,6 +15439,8 @@ class AppState(
         rollingRouteHint.clear()
         previousAvcInventory = null
         avcDeclined = emptyList()
+        avcPreflightSurvivors = emptyList()
+        avcDeclineReason = null
         ordinaryAvcArchive = null
         finishSelectionTrace("PLAYBACK_STOPPED")
         lastCompositionFailure = null

@@ -435,7 +435,7 @@ def runtime_evidence(path):
                         "CAMERA_WINDOW ", "CAMERA_FEEDBACK ", "sending message to a Handler on a dead thread",
                         "CAMERA_STORE_DECLINED ", "CAMERA_SOURCE_STORE ", "VIEWER_FIRST_COMMIT ", "MAIN_THREAD_STALL ",
                         "SINGLE_DECODER_SCENE ", "PitwallFrames: role=player ", "CAMERA_GOP_INDEX ",
-                        "CAMERA_SOURCE_CUT_REJECT ", "SCENE_CODEC_RELEASE ", "event=avcTrackInventory ", "AVC_OWNER ", "AVC_PROGRAMME_CLOCK ", "AVC_PHASE_INPUT ", "AVC_PHASE_COST ", "TERMINAL_OWNER_RELEASE ", "AVC_WINDOW ", "AVC_SWAP ", "phase=REBUFFER ")):
+                        "CAMERA_SOURCE_CUT_REJECT ", "SCENE_CODEC_RELEASE ", "event=avcTrackInventory ", "AVC_OWNER ", "AVC_PROGRAMME_CLOCK ", "AVC_TRANSPORT_REJECT ", "CAMERA_EARLY_INPUT ", "AVC_PHASE_INPUT ", "AVC_PHASE_COST ", "TERMINAL_OWNER_RELEASE ", "AVC_WINDOW ", "AVC_SWAP ", "phase=REBUFFER ")):
                         part[line] += 1
             events |= part
     counts = Counter()
@@ -460,6 +460,22 @@ def runtime_evidence(path):
                 delta = fields.get(key, "")
                 if re.fullmatch("-?[0-9]{1,19}", delta):
                     counts["avcAbsMax_" + key] = max(counts["avcAbsMax_" + key], abs(int(delta)))
+        elif "GrandVisorSingleDecoder: AVC_TRANSPORT_REJECT " in line:
+            proof, camera, segment = (fields.get(k, "") for k in ("proof", "camera", "segment"))
+            if re.fullmatch("[A-Z_]{1,48}", proof) and all(
+                    re.fullmatch("[0-9]{1,10}", n) for n in (camera, segment)):
+                counts[f"avcTransport_{proof}_camera{camera}_segment{segment}"] += 1
+            else:
+                counts["avcTransportIncomplete"] += 1
+        elif "GrandVisorSingleDecoder: CAMERA_EARLY_INPUT " in line:
+            if fields.get("result") == "DECLINED":
+                counts["earlyInputDeclined"] += 1
+            elif fields.get("stored") in ("true", "false") and re.fullmatch("[0-9]{1,9}", fields.get("bytes", "")):
+                counts["earlyInputReads"] += 1
+                counts["earlyInputBytes"] += int(fields["bytes"])
+                counts["earlyInputStored"] += fields["stored"] == "true"
+            else:
+                counts["earlyInputIncomplete"] += 1
         elif "GrandVisorSingleDecoder: AVC_PHASE_INPUT " in line:
             full, admitted = (fields.get(k, "") for k in ("fullBytes", "admittedBytes"))
             if all(re.fullmatch("[0-9]{1,19}", v) for v in (full, admitted)) and 0 <= int(admitted) <= int(full) and int(full):
@@ -1697,6 +1713,49 @@ def observed_preparation(rows):
             yield result
 
 
+def ownership_coverage(report):
+    """Keep platform receipts and skipped policies distinct from consumed Rust results."""
+    manifest = report.get("authorityManifest")
+    evidence = report.get("operationOwnership")
+    if manifest is None and evidence is None:
+        return None
+    if not isinstance(manifest, dict) or not isinstance(evidence, dict):
+        return {"invalid": ["missing manifest or evidence"]}
+    operations = evidence.get("operations")
+    groups = manifest.get("operations")
+    if (not isinstance(operations, dict) or not isinstance(groups, list) or not groups or
+            any(not isinstance(group, dict) or not isinstance(group.get("ids"), list) or
+                not group["ids"] or any(not isinstance(i, str) or not i for i in group["ids"]) for group in groups)):
+        return {"invalid": ["invalid manifest or evidence"]}
+    ids = [i for group in groups for i in group["ids"]]
+    invalid = [k for k, n in Counter(ids).items() if n > 1]
+    sampled, consumed, skipped, total = set(), set(), {}, 0
+    for name, routes in operations.items():
+        if not isinstance(routes, dict) or not routes:
+            invalid.append(name)
+            continue
+        for route, row in routes.items():
+            keys = ("records", "invoked", "accepted", "consumed", "reference")
+            if (not isinstance(row, dict) or any(type(row.get(k)) is not int or row[k] < 0 for k in keys)
+                    or not row["records"] >= row["invoked"] >= row["accepted"] >= row["consumed"]
+                    or row["reference"] > row["records"]):
+                invalid.append(f"{name}/{route}")
+                continue
+            total += row["records"]
+            if row["records"]:
+                sampled.add(name)
+            if row["consumed"]:
+                consumed.add(name)
+            if row["records"] > row["invoked"] and name != "platform.media":
+                skipped[f"{name}/{route}"] = row["records"] - row["invoked"]
+    if total != evidence.get("recorded"):
+        invalid.append("record count")
+    return dict(scope="SAMPLED_ONLY", declared=len(set(ids)), sampled=len(sampled.intersection(ids)),
+                missing=sorted(set(ids) - sampled), undeclared=sorted(set(operations) - set(ids)),
+                nativeConsumed=sorted(consumed.intersection(ids)), skipped=skipped, invalid=sorted(invalid),
+                discarded=evidence.get("discarded"), findings=evidence.get("findings"))
+
+
 def analyze(reports, cadence_ms=None, lead_ms=350):
     unique = {}
     for report in reports:
@@ -1724,6 +1783,9 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     rows = [row for d in unique.values() for row in d["switches"]]
     planned = sum(d["plannedSwitches"] for d in unique.values())
     for report in unique.values():
+        coverage = ownership_coverage(report)
+        if coverage is not None:
+            print("Operation coverage", report["run"], json.dumps(coverage, sort_keys=True))
         for row in report["switches"]:
             if row.get("switchTiming"):
                 print("Edit breakdown", report["run"], edit_breakdown(row))

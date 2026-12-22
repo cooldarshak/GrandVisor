@@ -1,5 +1,42 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
+### Build 59 audit and corrections under verification
+
+The phone export has 32,968 lines across two rotated logs. Its A4-01 report identifies source
+`38e4faf96bc87a8b3dfa9e7abf5cd070da30c112`, run 1126187749, replay 1000010453.
+The separate Imola playback in the same logs used 1000003917. Never carry the HEVC
+benchmark verdict over to the AVC replay. No physical case was credited in the report.
+
+| Milestone | Evidence that can be accepted for this capture | Outstanding proof |
+|---|---|---|
+| 01 | All 20 edited layouts reached submission on one decoder. All ten removals took 18.6–41.2 ms. No audio underrun callback was recorded in those windows. | One cold or partial expansion missed the revised limit. Two ordinary feedback receipts and both installed feedback receipts exceeded 100 ms. Two rapid edits were superseded. An installed return to one exceeded 2.5 s. No fully prepared picker selection was proved before Apply. |
+| 02 | All 17 stale buffers matched AVC surface generations within 20 ms of reassignment. | Review 15 late release callbacks, 21 callback gaps and 25 display gaps against the playback generation. The 5,800 nonblocking dequeue observations do not establish 5,800 frozen frames. Confirm the old host stops receiving new work. |
+| 03 | 298 source hits. Six of seven rewind reads reused 23,408,133 bytes. All 338 provider requests closed, including 20 interrupted and five cancelled. | One rewind network read. Check expiry, overlap and useful consumption on the new code. The 64 MiB ceiling remains in force. Provider requests and cache lookups have different denominators. |
+| 04 | Four programme clock checks accepted a 38 ms start offset. All four attempts admitted the full input budget. | All four failed during MPEG-TS packet or picture validation before ownership transfer. No submitted AVC row. A camera count of four with four active decoder callbacks was compatibility playback. |
+| 05 | 2,776 recorded ownership observations, zero discarded, zero reported findings. Fourteen of 23 operation IDs sampled, 13 with native consumption and one platform operation. | No sample for selection cancel or restore, session reserve or claim, origin admission or any of the four AVC operations. Check 977 warm and 542 memory scheduling skips due to missing clocks. |
+| 06 | 472 of 1,618 sampled UI frames missed their deadline. The earlier capture had 285 of 1,615. | Repeat matched overlay and accessibility workloads. Check phone and D-pad focus order, render costs and frame pacing. These are different captures, so this comparison cannot establish causation. |
+| 07 | The mixed session revealed stalls, including during AVC startup. | Steady one, four and eight camera measurements, retained memory over 100 cycles, battery, matched phone and TV endurance and race-length tests remain separate requirements. |
+| 08 | The automated run finished, with 19/20 inside revised motion submission limits. | The aggregate checklist is MISSED. All 128 physical inventory cases are UNKNOWN. Device submission, actual display, sound and input latency are different measurements. |
+
+**Changes to verify against the sixteen findings**
+
+1. Validate video PES headers across packet boundaries, including continuity wrap and exact retransmission. Reject changed duplicates, incomplete bounded packets and ambiguous final payloads.
+2. Identify the failing transport check, camera, segment and duration. Keep paths, signed URLs, payloads and credentials out of the report. The old aggregate failure cannot identify the failing condition.
+3. Preserve eligible playing secondary feeds on a compatibility removal while retrying admission. Recheck each role before taking ownership. Keep the zero-old-decoder fence before a single AVC decoder can start.
+4. Derive diagnostics from the AVC attempt or the final fallback. Compare the encoded original and repacketized access units. For production, require moving output for Imola International plus onboards through add, removal, seek and teardown, with a single confirmed decoder.
+5. Start a bounded clear incoming video transfer when its own prerequisites finish and metadata workers become idle. Protect programme reads. Join through the existing exact flight or revalidate a scoped cache entry. Discard incompatible inputs.
+6. Test the earlier partially cached boundary when all missing cameras fit one wave and adequate measured reserve remains. Keep the live deadline and independent frame proofs. Step index 14 took 5,709 ms against 4,500 ms. It spent 4,027 ms before arming and 1,683 ms afterward, rounded separately. The four slowest incoming lanes could not have been assumed ready at the earlier boundary.
+7. Preserve installed reuse for matching source identities. Hide and reveal took 39.9 and 82.7 ms, but feedback took 123.3 and 143.9 ms. A new camera still requires validated bytes and a safe cut.
+8. Report early transfers, stores and consumption separately. Four picker promotions and two later fragment uses do not prove readiness at Apply. Do not extend the benchmark dwell to count late arrivals.
+9. Allow the retirement dispatch to skip undo grace when the measured read runway threatens the next cut. Verify actual retirement independently of immediate visible removal.
+10. Group controls and overlays for accessibility traversal without hiding actions. Check every remote destination and TalkBack label.
+11. Retain compatible video owners through rechecks. Reconcile surface changes with stale callbacks instead of treating a timestamp match as proof of safety.
+12. Refresh optional scheduling from observed Media3 transitions and the verified camera clock. Keep cache retirement off event callbacks. Measure CPU and memory with the same workload and playback rate.
+13. Reuse the output bounds for an unchanged scene while respecting capture, arrangement and PiP changes. Compare map-only, tower-only and combined redraw cost with overlays disabled.
+14. Compare declared operation IDs with recorded runtime receipts in the timing analyzer. Separate uncalled, skipped, accepted and consumed work. Do not change scalar Kotlin ownership or add equivalent JNI calls.
+15. Exercise the original and split-header AVC inputs, earlier-boundary and undo decisions, receipt validation and rotating-log deduplication. Run the candidate phone and TV fixture jobs separately from signing.
+16. Keep the physical evidence inventory open until matched recordings and sustained runs are bound to the candidate. The generated fixtures cannot substitute for the provider stream or physical measurements.
+
 ### Build 56 device audit and follow-up
 
 The export for source `f01f3fd` contains 29,030 lines in two rotated phone logs and a separate A4-01 summary. Keep the observations below scoped to that capture. It predates the source and capture binding now required for standalone exports. There is no matching TV, physical display, power or sustained workload result.

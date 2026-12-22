@@ -976,13 +976,24 @@ class FeedPlayer(
             activeVideoDecoderCount == 0 && activeAudioDecoders == 0 && !audioTrackEnabled)
             return AvcRole.PAUSED_SECONDARY
         val format = local.videoFormat ?: return null
-        return if (videoOn && !videoSuppressedByProtectedComposition && local.isPlaying &&
-            local.audioFormat != null && activeVideoDecoderCount == 1 &&
-            format.sampleMimeType == MimeTypes.VIDEO_H264 && format.drmInitData == null &&
-            format.cryptoType == C.CRYPTO_TYPE_NONE) AvcRole.PROGRAMME else null
+        if (!videoOn || videoSuppressedByProtectedComposition || !local.isPlaying ||
+            activeVideoDecoderCount != 1 || format.sampleMimeType != MimeTypes.VIDEO_H264 ||
+            format.drmInitData != null || format.cryptoType != C.CRYPTO_TYPE_NONE) return null
+        // An already running compatibility feed can stay visible during
+        // preflight. Only the audible player may provide the clock.
+        return when {
+            !audioTrackEnabled && activeAudioDecoders == 0 -> AvcRole.PLAYING_SECONDARY
+            audioTrackEnabled && local.audioFormat != null -> AvcRole.PROGRAMME
+            else -> null
+        }
     }
 
     internal val canTransferDirectAvc get() = directAvcRole() != null
+    internal val playingAvcSecondary get() = directAvcRole() == AvcRole.PLAYING_SECONDARY
+    internal fun canClaimDirectAvc(programme: Boolean): Boolean {
+        val role = directAvcRole() ?: return false
+        return programme == (role == AvcRole.PROGRAMME)
+    }
 
     /** Only the programme contributes a running clock. Never construct or
      * prepare a deferred player to claim a secondary camera. */
@@ -1803,6 +1814,17 @@ class FeedPlayer(
                 codecReleaseTiming.resetEpoch()
                 directLifecycle.recovery.resetProgress()
                 playbackEvent("playback-rate", "speed=${playbackParameters.speed}")
+            }
+
+            override fun onEvents(player: Player, events: Player.Events) {
+                val active = archiveSceneSession ?: return
+                if (player !== playerOrNull || playerOrNull?.isReleased != false || memoryOwnerRetired || remotePlaybackSuspended ||
+                    !events.containsAny(Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_IS_PLAYING_CHANGED,
+                        Player.EVENT_PLAYBACK_PARAMETERS_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED)) return
+                val speed = player.playbackParameters.speed
+                val (allocated, soft, high) = archiveOptionalDemand(speed)
+                active.observePlaybackClock(player.currentPosition, player.totalBufferedDuration, speed, player.isPlaying,
+                    allocated, soft, high)
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {

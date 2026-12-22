@@ -936,6 +936,20 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertEqual(counts["selectedLane_PICKER"],1)
         self.assertEqual(counts["deadMediaCodecHandler"],1)
 
+    def test_missing_operations_are_not_silent_native_passes(self):
+        from scripts.a401_switch_timing import ownership_coverage
+        row = dict(records=5, invoked=2, accepted=2, consumed=2, reference=0)
+        report = dict(authorityManifest=dict(operations=[dict(ids=["session.seek", "archive.avc.stitch"])]),
+                      operationOwnership=dict(operations={"session.seek": {"eligible": row}}, recorded=5))
+        result = ownership_coverage(report)
+        self.assertEqual(["archive.avc.stitch"], result["missing"])
+        self.assertEqual(["session.seek"], result["nativeConsumed"])
+        self.assertEqual({"session.seek/eligible": 3}, result["skipped"])
+        self.assertFalse(result["invalid"])
+        row["consumed"] = 4
+        self.assertIn("session.seek/eligible", ownership_coverage(report)["invalid"])
+        self.assertFalse(ownership_coverage(report)["nativeConsumed"])
+
     def test_avc_clock_cost_and_staged_swaps_are_scoped_and_deduplicated(self):
         edit = dict(tapMonotonicNs=123,
                     cameraQueue=dict(scope="MEDIA3_QUEUE_TO_CODEC_CALLBACK_NOT_DISPLAY", swapToResumeNs=400000,
@@ -948,6 +962,8 @@ class A401SwitchTimingTest(unittest.TestCase):
             "12-22 07:23:33.586 19166 21 I MediaCodec: [c2.qti.avc.decoder] setting surface generation to 19626002",
             "12-22 07:23:33.587 19166 22 W Codec2-OutputBufferQueue: receiving stale buffer: generation 19626002 , diff 3 : slot 21",
             "12-22 07:23:33.589 19166 23 I GrandVisorSingleDecoder: AVC_PROGRAMME_CLOCK result=PRIMARY_CLOCK startDeltaUs=-1234 durationDeltaUs=200",
+            "12-22 07:23:33.590 19166 23 I GrandVisorSingleDecoder: AVC_TRANSPORT_REJECT camera=1025 segment=75 proof=PES_END",
+            "12-22 07:23:33.590 19166 23 I GrandVisorSingleDecoder: CAMERA_EARLY_INPUT lane=4 group=15 bytes=400 stored=true",
             "12-22 07:23:33.590 19166 23 I GrandVisorSingleDecoder: AVC_PHASE_INPUT fullBytes=123450 admittedBytes=98880",
             "12-22 07:23:33.591 19166 23 I GrandVisorSingleDecoder: CAMERA_REFILL inputPacedRenders=8 guardedBurstRenders=2",
             "12-22 07:23:33.593 19166 23 I GrandVisorSingleDecoder: AVC_PHASE_COST totalBytes=123456",
@@ -963,6 +979,9 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertEqual(counts["staleWithin20msOfSurfaceChange_AVC"], 1)
         self.assertEqual(counts["avcProgrammeClock_PRIMARY_CLOCK"], 1)
         self.assertEqual(counts["avcAbsMax_startDeltaUs"], 1234)
+        self.assertEqual(counts["avcTransport_PES_END_camera1025_segment75"], 1)
+        self.assertEqual(counts["earlyInputStored"], 1)
+        self.assertEqual(counts["earlyInputBytes"], 400)
         self.assertEqual(counts["avcProjectedPeak_totalBytes"], 123456)
         self.assertEqual(counts["avcPhaseInput_BOUNDED"], 1)
         self.assertEqual(counts["max_guardedBurstRenders"], 2)

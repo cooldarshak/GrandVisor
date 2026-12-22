@@ -237,10 +237,20 @@ internal class HevcArchiveVodSession(
     private val media3DeliveredBytes = java.util.concurrent.atomic.AtomicLong()
     @Volatile private var nativeDemand: ArchiveBufferPolicy.NativeDemand? = null
 
+    // Clock-only update. A real Media3 transition can happen between two
+    // monitor samples. Do not touch cache eviction or rewind ownership
+    // from player callbacks or while a candidate is still being verified.
+    internal fun observePlaybackClock(positionMs: Long, bufferedMs: Long, speed: Float, advancing: Boolean,
+                                      allocatorBytes: Long = 0L, softBudgetBytes: Long = 0L,
+                                      qualifiedHighMs: Long = 0L) {
+        if (closed || positionMs < 0L || bufferedMs < 0L || !speed.isFinite() || speed <= 0f) return
+        nativeDemand = ArchiveBufferPolicy.NativeDemand(positionMs, bufferedMs, speed, advancing,
+            android.os.SystemClock.elapsedRealtime(), allocatorBytes, softBudgetBytes, qualifiedHighMs)
+    }
+
     fun updateNativePlaybackDemand(positionMs: Long, bufferedMs: Long, speed: Float, advancing: Boolean,
                                    allocatorBytes: Long = 0L, softBudgetBytes: Long = 0L, qualifiedHighMs: Long = 0L) {
-        nativeDemand = ArchiveBufferPolicy.NativeDemand(positionMs.coerceAtLeast(0L), bufferedMs.coerceAtLeast(0L),
-            speed, advancing, android.os.SystemClock.elapsedRealtime(), allocatorBytes, softBudgetBytes, qualifiedHighMs)
+        observePlaybackClock(positionMs, bufferedMs, speed, advancing, allocatorBytes, softBudgetBytes, qualifiedHighMs)
         if (advancing && positionMs >= 0) finiteReuse?.playbackPosition(ArchiveTimelineSearch.msToUs(positionMs))
         synchronized(cacheLock) { preparedHandoff.expire() }
         if (advancing && positionMs >= 0L) synchronized(cacheLock) {
@@ -1080,6 +1090,9 @@ internal class HevcArchiveVodSession(
                 if (firstObservation) firstObservation = false else currentClock = observeClock()
                 if (!currentClock.upcomingCameraChange || currentClock.speed != clock.speed)
                     throw CancellationException("Camera probe clock changed")
+                currentClock.programmeBufferMs?.let { reserve ->
+                    observePlaybackClock(currentClock.positionMs, reserve, currentClock.speed, currentClock.advancing)
+                }
                 // Reuse the existing deadline watcher's clock. Queued lanes
                 // can use a refill immediately or back off if audio is at risk.
                 cameraDemand.get()?.let { old ->

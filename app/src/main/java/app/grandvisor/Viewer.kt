@@ -139,6 +139,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
@@ -270,6 +271,10 @@ private fun isPopOutSized(view: android.view.View, width: Float, height: Float):
 
 /** Room a row of controls between [top] and [bottom] leaves at its start and end for the camera. */
 private data class Clearance(val start: Float, val end: Float)
+
+// Keep independent control clusters out of each other's spatial sort.
+// Do not merge or hide any actions, or intercept keyboard / remote focus.
+private val ControlCluster = Modifier.semantics { isTraversalGroup = true }
 
 private fun clearOf(cutouts: List<android.graphics.Rect>, width: Float, top: Float, bottom: Float): Clearance {
     var start = 0f
@@ -1054,13 +1059,13 @@ internal fun ViewerLayers(
             }
             if (app.trackLogoAnchored && app.towerOpen) app.timing?.takeIf { it.laps.isNotEmpty() }?.let { timing ->
                 // Keep the tracker visible and movable over the sidebar as well as over video.
-                Box(Modifier.zIndex(5e8f)) {
+                Box(ControlCluster.zIndex(5e8f)) {
                     ScaledTowerPanel(app, timing, width, height, lift, band)
                 }
             }
             // Above every tile (their z grows by one per touch), below the controls.
             app.timing?.let { timing ->
-                AnimatedVisibility(!laptop && combinedGeometry==null, Modifier.fillMaxSize().zIndex(1e9f), enter = showMap, exit = hideMap) {
+                AnimatedVisibility(!laptop && combinedGeometry==null, ControlCluster.fillMaxSize().zIndex(1e9f), enter = showMap, exit = hideMap) {
                     if(transition.isRunning)BakedUnknownLayer()
                     if(combinedGeometry==null)when (app.mapMode) {
                         MapMode.TRACK -> Box(Modifier.fillMaxSize()) { MapPanelView(app, timing) }
@@ -1199,18 +1204,18 @@ private fun androidx.compose.foundation.layout.BoxScope.ViewerChrome(
     }
     AnimatedVisibility(
         app.chromeVisible && !controllerOnly,
-        Modifier.zIndex(CHROME_Z).align(Alignment.TopCenter),
+        ControlCluster.zIndex(CHROME_Z).align(Alignment.TopCenter),
         enter = showChrome, exit = hideChrome,
     ) { TopChrome(app, top) }
     AnimatedVisibility(
         app.chromeVisible && !controllerOnly,
-        Modifier.zIndex(CHROME_Z).align(Alignment.CenterEnd),
+        ControlCluster.zIndex(CHROME_Z).align(Alignment.CenterEnd),
         enter = showChrome, exit = hideChrome,
     ) { PlayerRail(app, entryFocus = railFocus, returnFocus = (if (app.isTv) playFocus else audioFocus).takeUnless { app.arranging }) }
     // The playback controls step aside while arranging, so the bottom feeds can be seen.
     AnimatedVisibility(
         app.chromeVisible && !app.arranging && !controllerOnly,
-        Modifier.zIndex(CHROME_Z).align(Alignment.BottomCenter),
+        ControlCluster.zIndex(CHROME_Z).align(Alignment.BottomCenter),
         enter = showChrome, exit = hideChrome,
     ) { BottomChrome(app, bottom, railFocus, audioFocus, playFocus) }
 }
@@ -1842,9 +1847,10 @@ internal fun PlaybackVideoCanvas(
         // A pending resize uses the next scene's full-canvas coordinates on
         // the first new texture, before Compose can negotiate another region.
         val adaptiveOutput = host.archiveVideoGraph?.adaptiveVideoEligible == true
-        val bounds = scene.boundedOutput(!adaptiveOutput && host.archiveVideoGraph?.reservedAtlasSlots == null &&
+        val canBound = !adaptiveOutput && host.archiveVideoGraph?.reservedAtlasSlots == null &&
             (app.isTv || app.layoutMode == LayoutMode.TV) &&
-            !windowCaptureRequired && !app.arranging && !app.inPip)
+            !windowCaptureRequired && !app.arranging && !app.inPip
+        val bounds = remember(scene, canBound) { scene.boundedOutput(canBound) }
         val outputScene = remember(scene, bounds) { bounds?.let(scene::translatedTo) ?: scene }
         val outputModifier = if (bounds == null) Modifier.fillMaxSize() else Modifier.fillMaxSize()
             .layout { measurable, constraints ->
@@ -3356,7 +3362,7 @@ private fun LayoutSheet(app: AppState) {
                 }
                 app.lastPlaybackActionError?.let { Text("Last playback error · $it", style = UiType.footnote) }
                 app.lastCompositionFailure?.takeIf { app.lastPlaybackActionError == null }?.let { Text("Last replay composition error · $it", style = UiType.footnote) }
-                app.singleDecoderDiagnostic?.let { diagnostic ->
+                app.viewerDecoderDiagnostic()?.let { diagnostic ->
                     Text(diagnostic, style = UiType.footnote)
                 }
                 Text("Active video decoders (app callbacks): ${app.observedActiveVideoDecoders}", style = UiType.footnote)

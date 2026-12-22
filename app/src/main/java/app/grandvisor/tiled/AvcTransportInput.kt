@@ -15,7 +15,13 @@ internal object AvcTransportInput {
         fun fork(): AvcArchiveSamples.SampleSource = forkSource()
     }
 
-    enum class Proof { PACKETS_AND_SAMPLES, AUDIO_CLOCK, COLOUR, CADENCE_AND_GROUPS, CLOCK_CONTINUITY, CAMERA_GROUPS }
+    enum class Proof {
+        SEGMENT_DURATION, PACKET_ALIGNMENT, PACKET_HEADER, ADAPTATION_LENGTH, TS_CONTINUITY,
+        TRACK_COUNT, TRACK_FORMAT, FORMAT_CHANGE, PES_HEADER, PES_LENGTH, PES_END, PES_PREFIX,
+        SAMPLE_STORAGE, SAMPLE_METADATA, SAMPLE_GAP, PREFIX_TIMESTAMP, SAMPLE_COUNT, SYNC_FLAG,
+        NAL_PREFIX, NAL_TYPE, INCOMPLETE_PICTURE, INITIAL_IDR, EXTRACTOR, AUDIO_CLOCK,
+        COLOUR, CADENCE_AND_GROUPS, CLOCK_CONTINUITY, CAMERA_GROUPS
+    }
 
     class Unsupported(val proof: Proof, cause: Exception? = null) :
         IllegalArgumentException("Legacy AVC transport proof failed at ${proof.name}", cause)
@@ -27,10 +33,11 @@ internal object AvcTransportInput {
         accounting.record(owner, MediaMemoryAccounting.Kind.CLEAR_SOURCE, bytes.size.toLong())
         var video: AvcLegacyTsDemux.Video? = null
         var handedOff = false
-        var proof = Proof.PACKETS_AND_SAMPLES
+        var proof = Proof.SEGMENT_DURATION
         try {
             val maximum = durationUs / 20_000L
             require(maximum in 2..100_000) { "Unsupported transport segment duration" }
+            proof = Proof.EXTRACTOR
             val extracted = AvcLegacyTsDemux.read(bytes, maximum.toInt(), active)
             video = extracted
             // PDT anchors the first programme sample. A muxed segment with
@@ -65,6 +72,8 @@ internal object AvcTransportInput {
             return Opened(cursor, plan, extracted.firstPtsUs, LongArray(samples.size) { samples[it].ptsUs },
                 cursor::fork)
                 .also { handedOff = true }
+        } catch (failure: Unsupported) {
+            throw failure
         } catch (failure: IllegalArgumentException) {
             throw Unsupported(proof, failure)
         } catch (failure: java.io.IOException) {

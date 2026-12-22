@@ -476,7 +476,9 @@ class LiveOverlayWiringTest(unittest.TestCase):
         self.assertIn("viewerOutput?.invalidate(presentationOwner)",viewer)
         self.assertIn("it.release()",viewer)
         self.assertIn("app.isInstalledClearSceneOwner(host, atlas)",viewer)
-        self.assertIn("!windowCaptureRequired && !app.arranging && !app.inPip)", viewer)
+        bounds = viewer.split("val canBound =", 1)[1].split("val outputScene =", 1)[0]
+        self.assertIn("!windowCaptureRequired && !app.arranging && !app.inPip", bounds)
+        self.assertIn("remember(scene, canBound) { scene.boundedOutput(canBound) }", bounds)
         self.assertIn("if (bounds == null) Modifier.fillMaxSize()", viewer)
         self.assertIn("Constraints.fixed(w, h)", viewer)
         self.assertIn("child.place(bounds.left, bounds.top)", viewer)

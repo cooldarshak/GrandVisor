@@ -531,7 +531,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             report("RETIRED", clockTermination)
                             app.avcHandoff.finish(token)
                         }
-                        if (fallback && current()) app.declineAvc(cameras, missingInitialization)
+                        if (fallback && current()) app.declineAvc(cameras, missingInitialization, rejection)
                     }
                 }
             }
@@ -604,7 +604,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
             if (retiredDetachedProgramme || rolledBackStandby) app.resumeAvcSurvivorAfterDetach()
         }
 
+        private var rejection = "PLAYBACK_ENDED_BEFORE_HANDOFF"
+
         private fun report(state: String, reason: String = "NONE") {
+            if (state == "DECLINED") rejection = reason
             android.util.Log.i("GrandVisorSingleDecoder",
                 "AVC_OWNER state=$state feeds=${cameras.size} reason=$reason submitted=${submitted.get()} late=${late.get()} ${app.avcCodecs.report(codecGeneration)} ${app.avcHandoff.motionReport()}")
         }
@@ -641,15 +644,17 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     parent.isActive && DefaultNetworkEpoch.snapshot() == network
                 }
             }
-            // No video track is enabled on a secondary to measure its cadence.
-            // Check the actual programme's timeline before using playlist offsets.
+            // A compatibility survivor can still be rendering here. Check
+            // every role before mutating even the first player.
+            fun readyToClaim() = current() && cameras.indices.all {
+                cameras[it].feed.canClaimDirectAvc(programme = it == 0)
+            }
             var waitedMs = 0L
-            while (current() && !cameras.all { it.feed.canTransferDirectAvc } && waitedMs < 15_000L) {
+            while (current() && !readyToClaim() && waitedMs < 15_000L) {
                 delay(50)
                 if (player.playWhenReady) waitedMs += 50
             }
-            val ready = current() && cameras.all { it.feed.canTransferDirectAvc }
-            if (!ready) return report("DECLINED", "NO_PROGRAMME")
+            if (!readyToClaim()) return report("DECLINED", "NO_PROGRAMME")
             val manifest = player.currentManifest as? HlsManifest
                 ?: return report("DECLINED", "NO_HLS_PLAYLIST")
             val playing = manifest.mediaPlaylist
@@ -786,7 +791,7 @@ private class AvcOutputView(context: Context, private val app: AppState,
                         while (current() && active() && !player.playWhenReady)
                             delay(AvcPlaybackAdmission.CLOCK_SAMPLE_MS)
                     }
-                    check(current() && active() && cameras.all { it.feed.canTransferDirectAvc })
+                    check(active() && readyToClaim())
                     // An adaptive track change while the probe ran can invalidate the
                     // time mapping. Re-probe before releasing a single incumbent decoder.
                     val currentMedia = (player.currentManifest as? HlsManifest)?.mediaPlaylist

@@ -33,6 +33,37 @@ class AvcFragmentTimingTest {
         }
     }
 
+    @Test fun splitPesHeadersAndExactDuplicatesPreserveContinuity() {
+        // One video PES split after four bytes, with a counter wrap and
+        // identical retransmission. Only the last payload completes it.
+        fun packet(counter: Int, start: Boolean, payload: ByteArray) = ByteArray(188) {
+            0xff.toByte()
+        }.apply {
+            this[0] = 0x47
+            this[1] = if (start) 0x41 else 1
+            this[2] = 0
+            this[3] = (0x30 or counter).toByte()
+            this[4] = (183 - payload.size).toByte()
+            this[5] = 0
+            payload.copyInto(this, size - payload.size)
+        }
+        val first = packet(15, true, byteArrayOf(0, 0, 1, 0xe0.toByte()))
+        val second = packet(0, false, byteArrayOf(0, 8, 0x80.toByte(), 0, 0, 0, 0, 1, 0x65, 1))
+        fun verify(bytes: ByteArray) {
+            AvcLegacyTsDemux.validatePackets(bytes) { true }
+            AvcLegacyTsDemux.verifyVideoEnd(bytes, 256) { true }
+        }
+        verify(first + first + second)
+        fun rejected(bytes: ByteArray) = assertThrows(AvcTransportInput.Unsupported::class.java) {
+            verify(bytes)
+        }.proof
+        val changed = first.copyOf().apply { this[lastIndex] = 42 }
+        assertEquals(AvcTransportInput.Proof.TS_CONTINUITY, rejected(first + changed + second))
+        assertEquals(AvcTransportInput.Proof.PES_LENGTH,
+            rejected(first + first + second.copyOf().apply { this[179] = 9 }))
+        assertEquals(AvcTransportInput.Proof.PES_HEADER, rejected(first + first + first))
+    }
+
     private fun fragment(
         count: Int = 6,
         duration: Long = 1_800L,
