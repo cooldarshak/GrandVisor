@@ -1,5 +1,7 @@
 package app.grandvisor.tiled
 
+import app.grandvisor.AppState.Companion.MAX_AVC_FEEDS
+
 import android.media.MediaFormat
 import android.opengl.EGL14
 import android.opengl.GLES20.*
@@ -20,7 +22,7 @@ import java.nio.FloatBuffer
 /** Worker-owned GL client arrays. Slots follow painter order, while the row
  * index is resolved anew by window ID on every layout revision. */
 internal class AvcWindowGeometry(capacity: Int) {
-    init { require(capacity in 1..8) }
+    init { require(capacity in 1..MAX_AVC_FEEDS) }
     private val positions = Array(capacity) {
         ByteBuffer.allocateDirect(8 * Float.SIZE_BYTES).order(ByteOrder.nativeOrder()).asFloatBuffer()
     }
@@ -49,7 +51,7 @@ internal class AvcWindowGeometry(capacity: Int) {
 /** Synchronous projection only. The decoder can recycle the entire row when
  * the callback returns, including on failed swaps and partial projections. */
 internal class AvcVisibleRow(private val capacity: Int) {
-    init { require(capacity in 1..8) }
+    init { require(capacity in 1..MAX_AVC_FEEDS) }
     private val scratch = ArrayList<AvcFrameQueue.Frame>(capacity)
     private val encodedSlots = IntArray(capacity)
 
@@ -148,8 +150,8 @@ internal object AvcSceneSink {
              cpu: AvcCpuCounters? = null,
              phased: PhasedInput? = null,
              submitted: (Long) -> Unit) {
-        require(cameras.size in 2..8 && cameras.distinct().size == cameras.size)
-        require(maxCameras in cameras.size..8)
+        require(cameras.size in 2..MAX_AVC_FEEDS && cameras.distinct().size == cameras.size)
+        require(maxCameras in cameras.size..MAX_AVC_FEEDS)
         require(maxWidth in 2..1920 && maxHeight in 2..1080)
         require(maximumSizes == null || maximumSizes.size == cameras.size)
         val ids = cameras.toList()

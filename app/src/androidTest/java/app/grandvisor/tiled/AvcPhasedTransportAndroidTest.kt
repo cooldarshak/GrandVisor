@@ -78,7 +78,8 @@ class AvcPhasedTransportAndroidTest {
         // resolution. Check B-frame reordering against FFprobe in decode
         // order, before the smaller fixtures exercise cross-camera packing.
         val variants = listOf(Triple(1920, 1080, ""), Triple(960, 540, ""),
-            Triple(1920, 1080, "-untagged"), Triple(960, 540, "-untagged"), Triple(960, 540, "-matrix"))
+            Triple(1920, 1080, "-untagged"), Triple(960, 540, "-untagged"), Triple(960, 540, "-matrix"),
+            Triple(1920, 1080, "-nri1"), Triple(960, 540, "-nri1"))
         for ((width, height, suffix) in variants) {
             val times = assets.open("transport-$height$suffix.pts").bufferedReader().useLines { lines ->
                 lines.map { it.toLong() }.toList()
@@ -100,7 +101,12 @@ class AvcPhasedTransportAndroidTest {
                 assertEquals(width, format.getInteger(android.media.MediaFormat.KEY_WIDTH))
                 assertEquals(height, format.getInteger(android.media.MediaFormat.KEY_HEIGHT))
                 assertEquals(20_000L, opened.plan.cadenceUs)
-                assertEquals(List(6) { 50 }, opened.plan.groups.map { it.frames })
+                val gop = if (suffix == "-nri1") {
+                    assertTrue(Regex(" sps=0000(?:00)?0127").containsMatchIn(line))
+                    assertTrue(Regex(" pps=0000(?:00)?0128").containsMatchIn(line))
+                    100
+                } else 50
+                assertEquals(List(300 / gop) { gop }, opened.plan.groups.map { it.frames })
                 assertEquals(300, times.size)
                 assertEquals(times, opened.relativePtsInDecodeOrder.map { it + opened.firstPtsUs })
             }

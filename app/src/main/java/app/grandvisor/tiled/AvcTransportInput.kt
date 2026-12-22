@@ -19,7 +19,7 @@ internal object AvcTransportInput {
         TRACK_COUNT, TRACK_FORMAT, FORMAT_CHANGE, PES_HEADER, PES_LENGTH, PES_END, PES_PREFIX,
         SAMPLE_STORAGE, SAMPLE_METADATA, SAMPLE_GAP, PREFIX_TIMESTAMP, SAMPLE_COUNT, SYNC_FLAG,
         NAL_PREFIX, NAL_TYPE, INCOMPLETE_PICTURE, INITIAL_IDR, EXTRACTOR, AUDIO_CLOCK,
-        COLOUR, CADENCE_AND_GROUPS, CLOCK_CONTINUITY, CAMERA_GROUPS
+        SPS, COLOUR, CADENCE_AND_GROUPS, CLOCK_CONTINUITY, CAMERA_GROUPS
     }
 
     class Unsupported(val proof: Proof, cause: Exception? = null, val packetInfo: String = "") :
@@ -79,7 +79,7 @@ internal object AvcTransportInput {
             val receipt = NativeAvcSequence.planFragment(table, extracted.format.initializationData.first())
                 ?: throw Unsupported(proof, packetInfo = " samples=${samples.size} stage=TIMING")
             if (receipt.size == 1 && receipt[0] == -1L)
-                throw Unsupported(Proof.COLOUR, packetInfo = " stage=SPS")
+                throw Unsupported(Proof.SPS, packetInfo = " stage=SPS")
             if (receipt.size == 7 && receipt[0] == -2L)
                 throw Unsupported(Proof.COLOUR, packetInfo = " stage=VUI spsWidth=${receipt[1]} spsHeight=${receipt[2]}" +
                     " full=${receipt[3]} primaries=${receipt[4]} transfer=${receipt[5]} matrix=${receipt[6]}")

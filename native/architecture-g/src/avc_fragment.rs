@@ -122,7 +122,11 @@ mod tests {
         for i in 0..count {
             let decode = 90_000 + i as i64 * step;
             let pts = 90_000 + order.get(i).copied().unwrap_or(i as i64) * step;
-            let flags = if sync.contains(&i) { 0x0200_0000 } else { 0x0101_0000 };
+            let flags = if sync.contains(&i) {
+                0x0200_0000
+            } else {
+                0x0101_0000
+            };
             input.extend_from_slice(&[decode, pts, step, pts - decode, flags, 10 + i as i64]);
         }
         input
@@ -154,6 +158,18 @@ mod tests {
             0x00, 0x00, 0x00, 0x01, 0x67, 0x4d, 0x40, 0x1f, 0xf6, 0x07, 0x80, 0x8b, 0xf7, 0x80,
             0xb6, 0x40, 0x00, 0x00, 0x03, 0x00, 0x40, 0x00, 0x00, 0x19, 0x03, 0xc6, 0x0c, 0x4e,
         ];
+        for header in 0..=u8::MAX {
+            let mut candidate = untagged;
+            candidate[4] = header;
+            for sps in [&candidate[..], &candidate[1..]] {
+                let receipt = plan_transport(&input, sps).unwrap();
+                if matches!(header, 0x27 | 0x47 | 0x67) {
+                    assert_eq!(receipt, [20_000, 2, 0, 2, 45, 1]);
+                } else {
+                    assert_eq!(receipt, [-1], "header {header:#x}");
+                }
+            }
+        }
         let explicit = plan_transport(&input, &tagged).unwrap();
         assert_eq!(explicit, [20_000, 2, 0, 2, 45, 0]);
         let mut partial = tagged;
@@ -183,7 +199,10 @@ mod tests {
         input[HEADER + 2 * ROW + 5] = UNKNOWN;
         assert_eq!(plan(&input).unwrap(), [20_000, 4, 0, 2, 45, 40_000, 4, -1]);
         let long = table(102, 3600, &[0, 100], &[]);
-        assert_eq!(plan(&long).unwrap(), [40_000, 100, 0, 100, 7150, 4_000_000, 2, 245]);
+        assert_eq!(
+            plan(&long).unwrap(),
+            [40_000, 100, 0, 100, 7150, 4_000_000, 2, 245]
+        );
     }
 
     #[test]
@@ -224,10 +243,20 @@ mod tests {
         assert!(valid_length(HEADER + ROW * 100_000));
         assert!(!valid_length(HEADER + ROW * 100_001));
         for (index, invalid) in [
-            (0, 0), (0, 89_999), (1, -1), (2, 10_799), (3, 5),
-            (HEADER, 90_001), (HEADER + 1, i64::MAX), (HEADER + 2, 0),
-            (HEADER + 3, 1), (HEADER + 3, i64::MAX), (HEADER + 4, -2),
-            (HEADER + 4, 0x1000_0000), (HEADER + 5, 0), (HEADER + 5, -2),
+            (0, 0),
+            (0, 89_999),
+            (1, -1),
+            (2, 10_799),
+            (3, 5),
+            (HEADER, 90_001),
+            (HEADER + 1, i64::MAX),
+            (HEADER + 2, 0),
+            (HEADER + 3, 1),
+            (HEADER + 3, i64::MAX),
+            (HEADER + 4, -2),
+            (HEADER + 4, 0x1000_0000),
+            (HEADER + 5, 0),
+            (HEADER + 5, -2),
             (HEADER + 5, i64::MAX),
         ] {
             let mut broken = input.clone();

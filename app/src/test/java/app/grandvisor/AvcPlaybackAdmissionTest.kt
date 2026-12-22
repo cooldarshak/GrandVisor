@@ -169,6 +169,22 @@ class AvcPlaybackAdmissionTest {
         assertEquals(fromLargest.cost.input, fromMixed.cost.input)
     }
 
+    @Test fun selectionBeyondEightStillPricesEveryLaneAndRespectsHeadroom() {
+        val limit = AppState.MAX_SINGLE_DECODER_FEEDS
+        for (count in 5..limit) {
+            val sizes = List(count) { span(320, 180) }
+            val bits = List(count) { 400_000 }
+            val cost = requireNotNull(AvcPlaybackAdmission.cost(sizes, 2_000_000, bits, 1920, 1080))
+            assertEquals(50 * count, cost.codecRate)
+            assertFalse(AvcPlaybackAdmission.fits(cost, ample.copy(jvmHeadroom = cost.heap)))
+            val reserve = AvcPlaybackAdmission.reserveExpansion(cost, count, 25, 20_000, 2_000_000,
+                bits, 1920, 1080, 1f, ample) { true }
+            assertEquals(minOf(limit, maxOf(8, count + 1)), reserve.maxCameras)
+        }
+        assertNull(AvcPlaybackAdmission.cost(List(limit + 1) { span(320, 180) },
+            2_000_000, List(limit + 1) { 400_000 }, 1920, 1080))
+    }
+
     @Test fun fullGenerationCanReplaceWithoutAnotherCodec() {
         val eight = requireNotNull(AvcPlaybackAdmission.cost(mixed + mixed, 2_000_000, rates + rates, 1920, 1080))
         val reserve = AvcPlaybackAdmission.reserveExpansion(eight, 8, 25, 20_000, 2_000_000,

@@ -285,6 +285,35 @@ class AvcManifestBootstrapTest {
         assertEquals(0, outstanding.get())
     }
 
+    @Test fun fullSingleDecoderSelectionLoadsAllManifestsInOrder() {
+        val limit = app.grandvisor.AppState.MAX_SINGLE_DECODER_FEEDS
+        val input = List(limit) { i -> Source(i, "https://fixture.invalid/$i/master", VideoQuality.P540) }
+        val lanes = runBlocking { AvcManifestBootstrap.load(input, reader()) { true } }
+        assertEquals(input.map { "/${it.camera}/small" }, lanes.map { Uri.parse(it.playlist.baseUri).path })
+        assertEquals(0, outstanding.get())
+    }
+
+    @Test fun distinguishesUnsupportedRatesFromMissingVideoAndPrefersCompatibleAlternatives() {
+        val input = sources.take(2)
+        for (hasAvc in listOf(true, false)) {
+            val fixture = reader { _, _ ->
+                val video = master(",FRAME-RATE=30")
+                if (hasAvc) video else video.replace("avc1", "hvc1")
+            }
+            val failure = assertThrows(AvcManifestBootstrap.NoRendition::class.java) {
+                runBlocking { AvcManifestBootstrap.load(input, fixture) { true } }
+            }
+            assertEquals(if (hasAvc) listOf(30f) else emptyList<Float>(), failure.unsupportedRates)
+            assertEquals(3, failure.offers)
+            assertFalse(failure.toString().contains("token"))
+        }
+        val mixed = reader { path, text ->
+            if (path.endsWith("/master")) master().replace("1080,FRAME-RATE=50", "1080,FRAME-RATE=30") else text
+        }
+        val lanes = runBlocking { AvcManifestBootstrap.load(input, mixed) { true } }
+        assertEquals(listOf(540, 540), lanes.map { it.size.height })
+    }
+
     @Test fun rejectsUnsafeOrIncompleteReplayEvenIfFirstSegmentMatches() {
         val bad = listOf(
             media.replace("#EXT-X-ENDLIST", ""),

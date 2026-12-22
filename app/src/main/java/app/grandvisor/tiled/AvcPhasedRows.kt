@@ -1,5 +1,7 @@
 package app.grandvisor.tiled
 
+import app.grandvisor.AppState.Companion.MAX_AVC_FEEDS
+
 /** One decoded picture is visible only on its verified programme interval.
  * The native planner chooses rows and counts the exact selected pixel storage.
  * Kotlin applies the receipt to the same frame stamps it supplied. */
@@ -12,7 +14,7 @@ internal object AvcPhasedRows {
 
     fun plan(programmeCamera: Int, programmePts: List<Long>, lanes: List<List<Picture>>,
              maxDetachedBytes: Long): Plan? {
-        require(lanes.size in 2..8 && programmeCamera in lanes.indices)
+        require(lanes.size in 2..MAX_AVC_FEEDS && programmeCamera in lanes.indices)
         require(programmePts.size in 1..100 && lanes.all { it.size in 1..202 } && maxDetachedBytes > 0)
         val words = LongArray(3 + programmePts.size + lanes.sumOf { 1 + 4 * it.size })
         var cursor = 0

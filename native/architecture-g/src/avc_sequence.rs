@@ -5,6 +5,10 @@
 //! writer also requires a shared presentation grid.
 use std::ops::Range;
 
+// Same selection envelope as AppState.MAX_SINGLE_DECODER_FEEDS. Admission
+// still prices the selected representations and checks hardware throughput.
+pub(crate) const MAX_CAMERAS: usize = 24;
+
 pub struct Picture<'a> {
     pub pts_us: u64,
     /// One access unit without the container length prefixes.
@@ -110,7 +114,7 @@ impl Writer {
         yuv_budget: u64,
         headers: [usize; 2],
     ) -> Option<Batch> {
-        if !(2..=8).contains(&cameras.len()) {
+        if !(2..=MAX_CAMERAS).contains(&cameras.len()) {
             return None;
         }
         self.write_batch(generation, cameras, period_us, yuv_budget, headers)

@@ -11002,15 +11002,8 @@ class AppState(
     }
 
     /** Single-decoder selections are still checked against actual renditions and decoder capacity. */
-    // A channel removal can discard the exact player whose manifest proved AVC.
-    // Keep the count restriction for that replay even when its URL rotates.
-    // This hint cannot authorize a source or select a decoder.
-    val feedSelectionLimit: Int get() {
-        if (settings.decoderMode != DecoderMode.SINGLE) return MAX_FEEDS
-        val replay = ordinaryAvcArchive?.contentId ?: return MAX_SINGLE_DECODER_FEEDS
-        return if (tiles.isNotEmpty() && tiles.all { it.contentId == replay } &&
-            localAvcArchiveEligible(replay)) MAX_AVC_FEEDS else MAX_SINGLE_DECODER_FEEDS
-    }
+    val feedSelectionLimit: Int get() =
+        if (settings.decoderMode == DecoderMode.SINGLE) MAX_SINGLE_DECODER_FEEDS else MAX_FEEDS
     private fun feedLimitNote(limit: Int) = "Up to $limit feeds can be selected in this mode. Unpick one to make room."
     val roomForFeeds get() = (feedSelectionLimit - tiles.size).coerceAtLeast(0)
 
@@ -17642,9 +17635,9 @@ class AppState(
 
     companion object {
         private const val SINGLE_DECODER_AUTO_RETRIES = 2
-        const val MAX_AVC_FEEDS = 8
         const val MAX_FEEDS = 4
         const val MAX_SINGLE_DECODER_FEEDS = 24
+        const val MAX_AVC_FEEDS = MAX_SINGLE_DECODER_FEEDS
         private const val MAX_RECENTS = 4
         /** F1 TV's race weekends start with 2018; before that, a season is a set of videos. */
         const val FIRST_WEEKEND_SEASON = 2018

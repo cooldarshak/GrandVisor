@@ -1,5 +1,7 @@
 package app.grandvisor.tiled
 
+import app.grandvisor.AppState.Companion.MAX_AVC_FEEDS
+
 import android.media.MediaDataSource
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -80,13 +82,13 @@ internal class AvcHlsSegments(
 
         internal fun markPublished() { publishedNs = System.nanoTime() }
         internal fun current(network: Any) = epoch.current(network)
-        internal fun publishable() = cameras.size in 2..8 && bodyBytes.size == cameras.size &&
+        internal fun publishable() = cameras.size in 2..MAX_AVC_FEEDS && bodyBytes.size == cameras.size &&
             identities.size == cameras.size && bodyBytes.all { it > 0 } && epoch.current()
 
         // Use alongside attestPickerGroup, which independently checks the
         // incoming requests, authorization, residency and compressed costs.
         fun matches(proofs: List<PickerProof>): Boolean =
-            proofs.size in 1..8 && proofs.all {
+            proofs.size in 1..MAX_AVC_FEEDS && proofs.all {
                 it.camera !in cameras && it.programmeStartUs == programmeStartUs &&
                     it.durationUs == durationUs && it.resident.independentOf(epoch, identities)
             } && epoch.current()
@@ -754,7 +756,7 @@ internal class AvcHlsSegments(
             try {
                 val incumbent = base.associateBy { it.camera }
                 val choices = if (changes.isEmpty()) {
-                    require(requested.size in 2..8 && requested.first() === base.first() && requested != base &&
+                    require(requested.size in 2..MAX_AVC_FEEDS && requested.first() === base.first() && requested != base &&
                         requested.all { it.camera !in incumbent || incumbent[it.camera] === it })
                     requested
                 } else {
@@ -1139,7 +1141,7 @@ internal class AvcHlsSegments(
         val groups = mutableListOf<Group>()
         val fragment = fragments.singleOrNull()
         if (fragment != null) {
-            visitGroups(inputs.single(), fragment, AvcArchiveSamples.inputBytes(8).toLong()) {
+            visitGroups(inputs.single(), fragment, AvcArchiveSamples.inputBytes(MAX_AVC_FEEDS).toLong()) {
                 if (groups.size <= MAX_PICKER_GROUPS) groups += it
             }
         }
@@ -1370,7 +1372,7 @@ internal class AvcHlsSegments(
                 }
                 var selected = prepared?.choices ?: select(cursor)
                 val cameras = selected.map { it.camera }
-                require(cameras.size in 2..8 && cameras.distinct().size == cameras.size)
+                require(cameras.size in 2..MAX_AVC_FEEDS && cameras.distinct().size == cameras.size)
                 val previous = ids
                 val first = selected.first().playlist
                 if (previous == null) {
@@ -1581,7 +1583,7 @@ internal class AvcHlsSegments(
 
         internal fun laterCut(startUs: Long, endUs: Long, plans: List<AvcFragmentTiming.Plan>): LaterCut? {
             if (startUs < 0 || endUs <= startUs || endUs - startUs > MAX_LATER_PARENT_US ||
-                plans.size !in 2..8) return null
+                plans.size !in 2..MAX_AVC_FEEDS) return null
             val reference = plans.first()
             val period = reference.cadenceUs
             if (period != 20_000L && period != 40_000L || reference.groups.size !in 2..MAX_PICKER_GROUPS)
@@ -1610,7 +1612,7 @@ internal class AvcHlsSegments(
         fun attestPickerGroup(proofs: List<PickerProof>, requests: Map<Int, String>, network: Any,
                               handlerNs: Long, programmeStartUs: Long, durationUs: Long, targetCount: Int,
                               cadenceUs: Long): PickerGroup? {
-            if (targetCount !in 2..8 || proofs.size !in 1..targetCount || requests.size != proofs.size ||
+            if (targetCount !in 2..MAX_AVC_FEEDS || proofs.size !in 1..targetCount || requests.size != proofs.size ||
                 programmeStartUs <= 0L || durationUs <= 0L || cadenceUs != 20_000L && cadenceUs != 40_000L ||
                 requests.values.toSet().size != requests.size || proofs.map { it.camera }.toSet() != requests.keys)
                 return null

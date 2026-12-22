@@ -119,7 +119,7 @@ class AvcLaterCutTest {
             original.copy(largestGroup = 49)
         )) assertNull(AvcHlsSegments.laterCut(0L, 1_960_000L, listOf(original, invalid)))
         assertNull(AvcHlsSegments.laterCut(0L, 1_960_000L, listOf(original)))
-        assertNull(AvcHlsSegments.laterCut(0L, 1_960_000L, List(9) { original }))
+        assertNull(AvcHlsSegments.laterCut(0L, 1_960_000L, List(app.grandvisor.AppState.MAX_SINGLE_DECODER_FEEDS + 1) { original }))
         assertNull(AvcHlsSegments.laterCut(-1L, 1_959_999L, List(2) { original }))
         assertNull(AvcHlsSegments.laterCut(0L, 1_960_001L, List(2) { original }))
         assertNull(AvcHlsSegments.laterCut(Long.MAX_VALUE - 1, Long.MAX_VALUE, List(2) { original }))

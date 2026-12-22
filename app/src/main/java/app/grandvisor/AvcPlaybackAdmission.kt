@@ -1,5 +1,7 @@
 package app.grandvisor
 
+import app.grandvisor.AppState.Companion.MAX_AVC_FEEDS
+
 import android.media.MediaCodecInfo.CodecCapabilities
 import android.media.MediaCodecList
 import android.media.MediaFormat
@@ -31,7 +33,7 @@ internal object AvcPlaybackAdmission {
                     val input: Long, val heap: Long, val total: Long, val codecRate: Int)
 
     fun inputAllowance(bitrates: List<Int>, secondsUs: Long, embeddedInit: Boolean = false): Long {
-        require(bitrates.size in 2..8 && bitrates.all { it > 0 } && secondsUs > 0)
+        require(bitrates.size in 2..MAX_AVC_FEEDS && bitrates.all { it > 0 } && secondsUs > 0)
         return bitrates.sumOf {
             val estimate = (it * (secondsUs / 8_000_000.0) * 2).toLong()
             minOf(estimate, app.grandvisor.tiled.F1HlsFeedCapture.MAX_MEDIA_BYTES.toLong()) +
@@ -43,7 +45,7 @@ internal object AvcPlaybackAdmission {
              outputWidth: Int, outputHeight: Int, speed: Float = 1f,
              usesTransportStream: Boolean = false): Cost? {
         if (!speed.isFinite() || speed <= 0f) return null
-        if (spans.size !in 2..8 || spans.size != bitrates.size || bitrates.any { it <= 0 } ||
+        if (spans.size !in 2..MAX_AVC_FEEDS || spans.size != bitrates.size || bitrates.any { it <= 0 } ||
             secondsUs <= 0 || outputWidth <= 0 || outputHeight <= 0) return null
         val first = spans.first()
         val step = first.cadenceUs ?: return null
@@ -144,7 +146,7 @@ internal object AvcPlaybackAdmission {
         supportsRate: (Cost) -> Boolean,
     ): ExpansionBudget {
         val unchanged = ExpansionBudget(base, cameraCount, 0)
-        if (cameraCount !in 2..8 || existingRates.size != cameraCount || existingRates.any { it <= 0 } ||
+        if (cameraCount !in 2..MAX_AVC_FEEDS || existingRates.size != cameraCount || existingRates.any { it <= 0 } ||
             durationUs <= 0 || outputWidth <= 0 || outputHeight <= 0 || !speed.isFinite() || speed <= 0 ||
             maxGroup !in 2..100 || cadenceUs !in listOf(20_000L, 40_000L)) return unchanged
         if (memory.lowRam) {
@@ -165,7 +167,10 @@ internal object AvcPlaybackAdmission {
                     }) return unchanged
                 existingSizes.map { span.copy(width = it.width, height = it.height) }
             }
-        for (count in 8 downTo cameraCount + 1) {
+        // Keep the small-grid reserve bounded. Larger selections can add
+        // one lane in place without reserving a full grid for every session.
+        val reserveLimit = minOf(MAX_AVC_FEEDS, maxOf(8, cameraCount + 1))
+        for (count in reserveLimit downTo cameraCount + 1) {
             val rates = existingRates + List(count - cameraCount) { rate }
             val expanded = cost(retained + List(count - cameraCount) { span }, durationUs, rates,
                 outputWidth, outputHeight, speed)?.withOverlap() ?: continue
@@ -173,7 +178,7 @@ internal object AvcPlaybackAdmission {
                 return ExpansionBudget(expanded, count, rate, canReplace = true)
         }
         // Replacing a freed lane within its original limits uses the already
-        // admitted decoder rate, even at eight cameras. Only the read overlaps.
+        // admitted decoder rate, even at capacity. Only the read overlaps.
         val replacement = base.withOverlap()
         return if (fits(replacement, memory)) ExpansionBudget(replacement, cameraCount, 0, canReplace = true)
             else unchanged

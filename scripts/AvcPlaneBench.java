@@ -77,7 +77,7 @@ final class AvcPlaneBench {
             long bytes = lane == 0 ? 1920L * 1080 * 3 / 2 : 960L * 540 * 3 / 2;
             budget += rows * bytes;
             for (int frame = 0; frame < frames; frame++) {
-                long pts = 2_000_000L + lane * 1000L + frame * 20_000L;
+                long pts = 2_000_000L + lane * 500L + frame * 20_000L;
                 packet[at++] = pts;
                 packet[at++] = pts + 20_000L;
                 packet[at++] = frame;
@@ -93,7 +93,7 @@ final class AvcPlaneBench {
             long pts = packet[3 + row];
             if (result[at++] != pts) throw new AssertionError("Programme clock moved");
             for (int lane = 0; lane < cameras; lane++) {
-                long expected = lane == 0 ? pts : pts - 20_000L + lane * 1000L;
+                long expected = lane == 0 ? pts : pts - 20_000L + lane * 500L;
                 if (result[at++] != expected) throw new AssertionError("Wrong picture for lane " + lane);
             }
         }
@@ -102,15 +102,18 @@ final class AvcPlaneBench {
     }
 
     public static void main(String[] args) {
-        for (int cameras = 2; cameras <= 8; cameras++) checkPhasedRows(cameras);
-        System.out.println("Verified phased JNI plans for 2–8 cameras, 100 rows per window");
+        for (int cameras = 2; cameras <= 24; cameras++) checkPhasedRows(cameras);
+        System.out.println("Verified phased JNI plans for 2–24 cameras, 100 rows per window");
         long[] fragment = {90000, 0, 3600, 2, 0, 0, 1800, 0, 0, 90, 1800, 1800, 1800, 0, 65536, 10};
         if (!Arrays.equals(NativeAvcSequence.planFragment(fragment, null), new long[]{20000, 2, 0, 2, 124}))
             throw new AssertionError("Unexpected AVC fragment schedule");
         // Synthetic Main profile, 960 x 540 with no colour description.
         byte[] untagged = java.util.HexFormat.of().parseHex("00000001674d401ff607808bf780880000030008000003032078c189c0");
-        if (!Arrays.equals(NativeAvcSequence.planFragment(fragment, untagged), new long[]{20000, 2, 0, 2, 124, 1}))
-            throw new AssertionError("Untagged transport timing or colour changed");
+        for (int header : new int[]{0x27, 0x47, 0x67}) {
+            untagged[4] = (byte) header;
+            if (!Arrays.equals(NativeAvcSequence.planFragment(fragment, untagged), new long[]{20000, 2, 0, 2, 124, 1}))
+                throw new AssertionError("Untagged transport timing or colour changed for " + header);
+        }
         byte[] pq = java.util.HexFormat.of().parseHex("00000001674d401ff607808bf780b501100140000003004000001903c60c4e");
         if (!Arrays.equals(NativeAvcSequence.planFragment(fragment, pq), new long[]{-2, 960, 540, 0, 1, 16, 1}))
             throw new AssertionError("Expected HDR rejection");

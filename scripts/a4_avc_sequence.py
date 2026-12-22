@@ -102,6 +102,9 @@ if __name__ == "__main__":
         tool = Path(directory) / "sequence"
         run(["rustc", "--edition=2021", "-O", Path(__file__).with_suffix(".rs"), "-o", tool], check=True)
         exercise(tool, [(128, 96), (320, 180)] * 4, assets)
+        if assets is None:
+            # Exercise the full selectable grid without adding it to device APK assets.
+            exercise(tool, [(128, 96), (320, 180)] * 12)
         exercise(tool, [(1920, 1080), (1280, 720), (960, 540), (1280, 720)], assets,
                  wide=True, prefix="avc-sequence-mixed-hd")
         exercise(tool, [(1280, 720)] * 2, wide=True, next_sizes=[(1920, 1080)] * 2)

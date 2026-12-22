@@ -8,6 +8,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AvcSceneSinkTest {
+    @Test fun fullGridKeepsAllSlotsWhenCameraOrderIsReversed() {
+        val count = app.grandvisor.AppState.MAX_SINGLE_DECODER_FEEDS
+        val geometry = AvcWindowGeometry(count)
+        val windows = List(count) { VideoWindow(it, it, it * 2f, 0f, 2f, 2f, it.toFloat()) }
+        geometry.update(VideoScene(count * 2f, 2f, count * 2, 2, count, windows))
+        assertEquals(count, geometry.size)
+        assertEquals(windows.indices.toSet(), windows.indices.map { geometry.source(it) }.toSet())
+        val projection = AvcVisibleRow(count)
+        val frames = List(count) {
+            AvcFrameQueue.Frame(AvcSequenceDecoder.Output(0L, it, 2, 2), ByteBuffer.allocateDirect(6))
+        }
+        val visible = windows.indices.reversed().toList()
+        projection.present(frames, visible) { row ->
+            assertEquals(visible, row.map { it.stamp.camera })
+            assertEquals(visible, row.indices.map { projection.textureSlot(it) })
+        }
+    }
+
     @Test fun retiredFrameCannotPublishEvenWhenThePlatformSwapSucceeded() {
         var current = true
         var swaps = 0

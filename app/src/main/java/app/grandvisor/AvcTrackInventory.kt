@@ -1,5 +1,7 @@
 package app.grandvisor
 
+import app.grandvisor.AppState.Companion.MAX_AVC_FEEDS
+
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
@@ -41,7 +43,7 @@ internal object AvcTrackInventory {
     }
 
     fun describe(lanes: List<Lane>): String {
-        if (lanes.size !in 2..4 || lanes.any { it.channel == null || it.current == null } ||
+        if (lanes.size !in 2..MAX_AVC_FEEDS || lanes.any { it.channel == null || it.current == null } ||
             lanes.distinctBy { it.channel }.size != lanes.size) return "result=INCOMPLETE"
         val common = lanes.map { it.known }.reduce { a, b -> a intersect b }
         val possible = lanes.map { it.known + it.unknownRate }.reduce { a, b -> a intersect b }

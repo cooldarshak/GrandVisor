@@ -1,5 +1,7 @@
 package app.grandvisor.tiled
 
+import app.grandvisor.AppState.Companion.MAX_AVC_FEEDS
+
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -19,6 +21,9 @@ import kotlinx.coroutines.withContext
 /** Only the current PLAY owner's clear offers. Never synthesize a URL or request a key.
  * Manifest admission leaves actual track, cadence and sync proof to the fragment reader. */
 internal object AvcManifestBootstrap {
+    class NoRendition(val camera: Int, val offers: Int, val unsupportedRates: List<Float>) :
+        IllegalStateException("No compatible AVC rendition")
+
     class MissingVideoInitialization : IllegalArgumentException("AVC playlist has no segment initialization map")
 
     data class Source(val camera: Int, val url: String, val quality: VideoQuality, val viewportWidth: Int = 0, val viewportHeight: Int = 0) {
@@ -92,7 +97,7 @@ internal object AvcManifestBootstrap {
         allowTransportStream: Boolean = false,
         active: () -> Boolean
     ): List<Lane> = withContext(Dispatchers.IO) {
-        require(sources.size in 2..8)
+        require(sources.size in 2..MAX_AVC_FEEDS)
         val selected = sources.toList()
         require(selected.distinctBy { it.camera }.size == selected.size &&
             selected.distinctBy { it.url }.size == selected.size && selected.all { secure(Uri.parse(it.url)) })
@@ -190,7 +195,7 @@ internal object AvcManifestBootstrap {
         reader: CmafHttpReader, finiteReuse: FiniteArchiveMetadataReuse.Scope,
         networkScope: () -> Any?, prepared: PreparedArchivePlaylistStore, active: () -> Boolean
     ): Map<Int, Uri> = withContext(Dispatchers.IO) {
-        require(ids.size in 1..8 && ids.size == lanes.size && ids.distinct().size == ids.size)
+        require(ids.size in 1..MAX_AVC_FEEDS && ids.size == lanes.size && ids.distinct().size == ids.size)
         val network = networkScope() ?: return@withContext emptyMap()
         val current = { active() && networkScope() == network }
         val programme = lanes.first().playlist
@@ -292,7 +297,13 @@ internal object AvcManifestBootstrap {
     ): Lane {
         require(cadenceUs == 0L || cadenceUs == 20_000L || cadenceUs == 40_000L)
         val master = readMaster(source, reader, timing, finiteReuse, networkScope, speculative, active)
-        val anchor = preferred(source, master.variants) ?: error("No compatible AVC rendition")
+        val anchor = preferred(source, master.variants) ?: run {
+            // Report only rates of otherwise admissible AVC offers. Do not
+            // log signed URLs or classify incompatible codecs as rate failures.
+            val rates = master.variants.filter { secure(it.url) && compatibleVideo(it.format, source.quality) }
+                .map { it.format.frameRate }.distinct().sorted().take(8)
+            throw NoRendition(source.camera, master.variants.size, rates)
+        }
         val step = period(anchor.format)
         // A missing rate still needs measured fragment proof. Never replace
         // an explicitly conflicting rate with an unknown one.
@@ -357,11 +368,14 @@ internal object AvcManifestBootstrap {
         read(reader, url, master, active, null, A4SwitchTiming.Role.VIDEO_PLAYLIST, camera, finiteReuse,
             networkScope, speculative, freshness = expires) as? HlsMediaPlaylist ?: error("Expected a video playlist")
 
-    fun eligible(f: Format, quality: VideoQuality): Boolean {
+    fun eligible(f: Format, quality: VideoQuality): Boolean =
+        (f.frameRate == Format.NO_VALUE.toFloat() || period(f) != 0L) && compatibleVideo(f, quality)
+
+    private fun compatibleVideo(f: Format, quality: VideoQuality): Boolean {
         if (f.drmInitData != null || f.roleFlags and C.ROLE_FLAG_TRICK_PLAY != 0 ||
             f.width !in 2..minOf(1920, quality.maxWidth) || f.width % 2 != 0 ||
             f.height !in 2..minOf(1080, quality.maxHeight) || f.height % 2 != 0 ||
-            bitrate(f) <= 0 || (f.frameRate != Format.NO_VALUE.toFloat() && f.frameRate != 25f && f.frameRate != 50f))
+            bitrate(f) <= 0)
             return false
         val video = f.codecs?.split(',')?.map { it.trim() }
             ?.singleOrNull { MimeTypes.isVideo(MimeTypes.getMediaMimeType(it)) } ?: return false

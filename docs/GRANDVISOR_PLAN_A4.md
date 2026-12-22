@@ -1,5 +1,35 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
+### Build 65 evidence and AVC single-decoder changes
+
+The Imola three- and four-feed attempts both failed before decoder startup. The
+Rust SPS reader accepted only 0x67. The log captured 0x27 on the programme and
+onboard. Both are legal nonzero AVC reference priorities. The shared colour and
+geometry reader now accepts 0x27, 0x47 and 0x67, preserves the original bytes
+and still rejects forbidden headers, zero priority and incompatible colour.
+Report an invalid sequence header separately from a colour conflict.
+
+Replaying the unmodified records now plans both 300-frame onboard segments at
+50 fps with three 100-frame groups each. The programme SPS parses at 1920×1080,
+but its interrupted record contains only 92 samples. Keep it incomplete. A
+different two-feed archive failed rendition selection. Both fallback tracks
+reported 30 fps. Their master offers were absent. Record otherwise compatible
+rates on future declines and keep 30 fps outside the 25/50 fps planner.
+
+Clear AVC and HEVC now share the 24-feed selection ceiling in single-decoder
+mode. Four remains the independent-decoder fallback limit. Validate actual
+playlist coverage, input bytes, decoded memory, hardware throughput and
+authorization before admitting a scene. Compressed groups retain their 16 MiB
+maximum. Large grids can reserve one additional lane when budget permits.
+A declined selection must never start a separate decoder per camera above four.
+
+Host regression coverage includes all header bytes, both Annex B prefix lengths,
+reordered 100-frame transport groups at 1080p and 540p, Rust packing and JNI
+timing through 24 lanes, and pixel comparisons after one software decode of a
+24-camera low-resolution sequence. These are synthetic inputs. Device closure
+requires a single active video owner, advancing programme and onboards, audio
+continuity and successful camera edits and seek on the actual replay.
+
 ### Build 64 · legacy AVC preflight and reproducible diagnostics
 
 The recording matches signed APK 1.0.2600 at `5d2414c`. Both attempts on replay

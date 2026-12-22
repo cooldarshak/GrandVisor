@@ -2,7 +2,7 @@
 //! Source authorization, full independent GOPs and the clocks that produced
 //! these intervals are checked by the archive reader.
 
-const MAX_CAMERAS: usize = 8;
+use crate::avc_sequence::MAX_CAMERAS;
 const MAX_ROWS: usize = 100;
 const MAX_PICTURES_PER_CAMERA: usize = 202;
 const MAX_I420_BYTES: i64 = 1920 * 1080 * 3 / 2;
@@ -256,7 +256,14 @@ mod tests {
         let mut trailing = input.clone();
         trailing.push(0);
         assert!(plan(&trailing, 3072).is_none());
-        for (index, replacement) in [(0, -1), (1, 1), (1, 9), (2, 0), (2, 101), (4, 203)] {
+        for (index, replacement) in [
+            (0, -1),
+            (1, 1),
+            (1, MAX_CAMERAS as i64 + 1),
+            (2, 0),
+            (2, 101),
+            (4, 203),
+        ] {
             let mut malformed = input.clone();
             malformed[index] = replacement;
             assert!(plan(&malformed, 3072).is_none());

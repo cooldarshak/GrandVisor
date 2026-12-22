@@ -1,5 +1,7 @@
 package app.grandvisor
 
+import app.grandvisor.AppState.Companion.MAX_AVC_FEEDS
+
 /** Renderer-thread metadata only. A sync flag is not proof of an IDR.
  * Never hold a Media3 buffer, sample payload, or stream address. */
 internal class AvcSampleWindow {
@@ -52,7 +54,7 @@ internal class AvcSampleWindow {
 
     companion object {
         fun describe(lanes: List<List<Span>>): String {
-            if (lanes.size !in 2..8 || lanes.any { it.isEmpty() }) return "sync=INCOMPLETE"
+            if (lanes.size !in 2..MAX_AVC_FEEDS || lanes.any { it.isEmpty() }) return "sync=INCOMPLETE"
             val latest = lanes.joinToString("|") {
                 val s = it.last()
                 "${s.start}-${s.end}/${s.count}/${s.cadenceUs ?: -1}/${s.reordered}"

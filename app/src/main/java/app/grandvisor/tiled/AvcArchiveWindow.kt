@@ -1,5 +1,7 @@
 package app.grandvisor.tiled
 
+import app.grandvisor.AppState.Companion.MAX_AVC_FEEDS
+
 import androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
 
 /** A video playlist can only nominate bytes. It cannot prove decoder admission.
@@ -62,7 +64,7 @@ internal object AvcArchiveWindow {
     internal fun phasedStart(playlists: List<HlsMediaPlaylist>, earliestUs: Long,
                              horizonUs: Long, runwayUs: Long,
                              programmeOriginUs: Long? = null): Long? {
-        if (playlists.size !in 2..8 || earliestUs < 0 || horizonUs <= earliestUs || runwayUs <= 0) return null
+        if (playlists.size !in 2..MAX_AVC_FEEDS || earliestUs < 0 || horizonUs <= earliestUs || runwayUs <= 0) return null
         val origin = programmeOriginUs ?: playlists.first().startTimeUs
         if (playlists.any { !it.hasProgramDateTime || !it.hasEndTag || it.protectionSchemes != null ||
                 it.startTimeUs <= 0 || it.segments.size < 2 || !AvcManifestBootstrap.usesTransportStream(it) }) return null
@@ -101,7 +103,7 @@ internal object AvcArchiveWindow {
 
     fun locate(playlists: List<HlsMediaPlaylist?>, positionUs: Long,
                allowTransportStream: Boolean = false): Result {
-        if (playlists.size !in 2..8 || playlists.any { it == null }) return Result(Status.MISSING)
+        if (playlists.size !in 2..MAX_AVC_FEEDS || playlists.any { it == null }) return Result(Status.MISSING)
         if (positionUs < 0) return Result(Status.OUTSIDE)
         val origin = requireNotNull(playlists.first()).startTimeUs
         val lanes = ArrayList<Lane>(playlists.size)

@@ -1,5 +1,7 @@
 package app.grandvisor.tiled
 
+import app.grandvisor.AppState.Companion.MAX_AVC_FEEDS
+
 import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -51,7 +53,7 @@ internal object AvcSequenceDecoder {
                           maxWidth: Int, maxHeight: Int, budget: Long,
                           active: () -> Boolean, cpu: AvcCpuCounters? = null): Boolean {
         val scratch = primed.wire
-        if (!active() || scratch.hasRemaining() || input.size !in 2..8 ||
+        if (!active() || scratch.hasRemaining() || input.size !in 2..MAX_AVC_FEEDS ||
             scratch.capacity() < AvcArchiveSamples.stagingBytes(input.size) ||
             expectedStartUs <= primed.start || expectedEndUs <= expectedStartUs ||
             (cadenceUs != 20_000L && cadenceUs != 40_000L) ||
@@ -107,7 +109,7 @@ internal object AvcSequenceDecoder {
         val frames = input.int
         val end = input.long
         require(period == 20_000L || period == 40_000L)
-        val validLanes = if (independent) 1..1 else 2..8
+        val validLanes = if (independent) 1..1 else 2..MAX_AVC_FEEDS
         require(frames in 2..100 && count % frames == 0 && count / frames in validLanes)
         require(base in 0..Long.MAX_VALUE - count && start >= 0 && end >= start && end - start == period * frames)
         val seen = BooleanArray(count)
@@ -148,7 +150,7 @@ internal object AvcSequenceDecoder {
              budget: Long, active: () -> Boolean,
              clock: AvcProgrammeClock? = null, decoderName: String? = null, late: (Long) -> Unit = {},
              owners: AvcCodecOwners = AvcCodecOwners(), codecRate: Int? = null,
-             lanes: Int = 8, primed: PrimedInput? = null, onCodecGeneration: (Long) -> Unit = {},
+             lanes: Int = MAX_AVC_FEEDS, primed: PrimedInput? = null, onCodecGeneration: (Long) -> Unit = {},
              cpu: AvcCpuCounters? = null,
              present: (Long, List<AvcFrameQueue.Frame>) -> Unit) {
         val queue = AvcFrameQueue.mapped(budget, app.grandvisor.MediaMemoryAccounting.process)
@@ -369,7 +371,7 @@ internal object AvcSequenceDecoder {
             } else {
                 val lane = group.packets.first().output.camera
                 val previousEnd = laneEnds.put(lane, group.nextRaceUs)
-                require(laneEnds.size <= 8 && (previousEnd == null || previousEnd == start))
+                require(laneEnds.size <= MAX_AVC_FEEDS && (previousEnd == null || previousEnd == start))
             }
             register(group)
             nextToken += group.packets.size

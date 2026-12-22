@@ -452,7 +452,12 @@ fn sequence_header<T>(
     nal: &[u8],
     finish: impl FnOnce((u32, u32), usize, &mut Reader<'_>) -> Option<T>,
 ) -> Option<T> {
-    if nal.len() > 4096 || nal.first() != Some(&0x67) || !matches!(*nal.get(1)?, 66 | 77 | 100) {
+    // H.264 7.4.1: an SPS must have nonzero nal_ref_idc. The priority
+    // need not be 3. Keep forbidden_zero_bit clear and require type 7.
+    if nal.len() > 4096
+        || !matches!(nal.first(), Some(0x27 | 0x47 | 0x67))
+        || !matches!(*nal.get(1)?, 66 | 77 | 100)
+    {
         return None;
     }
     let bytes = unescape(nal)?;

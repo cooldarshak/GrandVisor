@@ -16,7 +16,7 @@ fn main() {
         &input,
         args.next().unwrap(),
         args.next().unwrap(),
-        256 * 1024 * 1024,
+        args.next().unwrap_or(256 * 1024 * 1024),
     ) else { std::process::exit(2) };
     std::io::stdout().write_all(&batch).unwrap();
 }

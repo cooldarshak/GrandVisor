@@ -1,5 +1,7 @@
 package app.grandvisor.tiled
 
+import app.grandvisor.AppState.Companion.MAX_AVC_FEEDS
+
 import android.media.MediaFormat
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -129,7 +131,7 @@ internal class AvcPhasedTransport(
     @Volatile private var revoked = false
 
     init {
-        require(lanes.size in 2..8 && choices.map { it.camera }.distinct().size == lanes.size)
+        require(lanes.size in 2..MAX_AVC_FEEDS && choices.map { it.camera }.distinct().size == lanes.size)
         require(programmeIndex >= 0 && originUs > 0 && epoch != null && byteBudget > 1L)
         require(choices.all {
             val playlist = it.playlist

@@ -11,8 +11,14 @@ class AvcArchiveSamplesTest {
             val overhead = 32 + lanes * (100 * (32 + 64 * 4) + 2 * 4104)
             assertEquals(mib * 1024 * 1024 + overhead, AvcArchiveSamples.stagingBytes(lanes))
         }
-        assertEquals(AvcArchiveSamples.STAGING_BYTES, AvcArchiveSamples.stagingBytes(8))
-        for (invalid in listOf(1, 9, Int.MAX_VALUE)) {
+        val limit = app.grandvisor.AppState.MAX_SINGLE_DECODER_FEEDS
+        for (count in 9..limit) {
+            assertEquals(16 * 1024 * 1024, AvcArchiveSamples.inputBytes(count))
+            assertEquals(16 * 1024 * 1024 + 32 + count * (100 * (32 + 64 * 4) + 2 * 4104),
+                AvcArchiveSamples.stagingBytes(count))
+        }
+        assertEquals(AvcArchiveSamples.STAGING_BYTES, AvcArchiveSamples.stagingBytes(limit))
+        for (invalid in listOf(1, limit + 1, Int.MAX_VALUE)) {
             assertThrows(IllegalArgumentException::class.java) { AvcArchiveSamples.stagingBytes(invalid) }
         }
     }

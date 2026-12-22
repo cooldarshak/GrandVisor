@@ -1,5 +1,7 @@
 package app.grandvisor.tiled
 
+import app.grandvisor.AppState.Companion.MAX_AVC_FEEDS
+
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import java.nio.ByteBuffer
@@ -43,21 +45,23 @@ internal object AvcArchiveSamples {
     // The Rust wire reader checks the same aggregate, including framing.
     private const val LANE_BYTES = 2 * 1024 * 1024
     internal fun inputBytes(lanes: Int): Int {
-        require(lanes in 2..8)
-        return maxOf(4, lanes) * LANE_BYTES
+        require(lanes in 2..MAX_AVC_FEEDS)
+        return minOf(MAX_INPUT_BYTES, maxOf(4, lanes) * LANE_BYTES)
     }
 
-    // Up to 800 packets with a 32-byte header and 64 normalized NAL start codes.
+    // Keep the same aggregate compressed limit even for large grids.
+    private const val MAX_INPUT_BYTES = 16 * 1024 * 1024
+    // Each frame can add a packet header and 64 normalized NAL start codes.
     // Reuse only once every packet of the previous group has entered MediaCodec.
     private const val LANE_OVERHEAD = 100 * (32 + 64 * 4) + 2 * 4104
     const val QUEUE_HEADER_BYTES = 32 // GVQ1
-    const val STAGING_BYTES = QUEUE_HEADER_BYTES + 8 * (LANE_BYTES + LANE_OVERHEAD)
+    const val STAGING_BYTES = QUEUE_HEADER_BYTES + MAX_INPUT_BYTES + MAX_AVC_FEEDS * LANE_OVERHEAD
     fun stagingBytes(lanes: Int) = inputBytes(lanes) + QUEUE_HEADER_BYTES + lanes * LANE_OVERHEAD
 
     fun read(lanes: List<Lane>, active: () -> Boolean, wire: ByteBuffer,
              independentEndUs: Long? = null): Pair<Long, ByteBuffer> {
         val independent = independentEndUs != null
-        val validLanes = if (independent) 1..1 else 2..8
+        val validLanes = if (independent) 1..1 else 2..MAX_AVC_FEEDS
         require(lanes.size in validLanes && lanes.distinctBy { it.camera }.size == lanes.size)
         require(wire.isDirect && !wire.isReadOnly)
         wire.clear()

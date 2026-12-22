@@ -1,5 +1,5 @@
 //! Bounded clear AVC batch interface shared with the Android decoder.
-use crate::avc_sequence::{Camera, Picture, Writer};
+use crate::avc_sequence::{Camera, Picture, Writer, MAX_CAMERAS};
 
 // Keep the original four-camera allowance for smaller groups. Count all
 // framing bytes, including the input prefix, before parsing camera payloads.
@@ -7,7 +7,8 @@ const LANE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_INPUT_BYTES: usize = 8 * LANE_BYTES;
 
 fn input_fits(lanes: u32, bytes: usize) -> bool {
-    (2..=8).contains(&lanes) && bytes <= lanes.max(4) as usize * LANE_BYTES
+    (2..=MAX_CAMERAS as u32).contains(&lanes)
+        && bytes <= MAX_INPUT_BYTES.min(lanes.max(4) as usize * LANE_BYTES)
 }
 
 #[derive(Clone, Copy)]
@@ -168,7 +169,7 @@ fn extracted<'a>(
 /// disjoint timestamp range for each batch and owns output invalidation.
 pub fn pack(mut data: &[u8], base_us: u64, race_us: u64, budget: u64) -> Option<Vec<u8>> {
     let bytes = data.len();
-    if bytes > MAX_INPUT_BYTES || base_us > i64::MAX as u64 - 800 {
+    if bytes > MAX_INPUT_BYTES || base_us > i64::MAX as u64 - (100 * MAX_CAMERAS) as u64 {
         return None;
     }
     if let Some(samples) = data.strip_prefix(b"GVAS") {
@@ -333,6 +334,11 @@ mod tests {
             assert!(!input_fits(lanes, bytes + 1));
         }
         assert_eq!(MAX_INPUT_BYTES, 16 * 1024 * 1024);
+        for count in 9..=MAX_CAMERAS as u32 {
+            assert!(input_fits(count, MAX_INPUT_BYTES));
+            assert!(!input_fits(count, MAX_INPUT_BYTES + 1));
+        }
+        assert!(!input_fits(MAX_CAMERAS as u32 + 1, 1));
         assert!(!input_fits(1, 1));
         assert!(!input_fits(u32::MAX, 1));
     }
@@ -443,6 +449,45 @@ mod tests {
             (PHASE_START + 40_000, PHASE_INTER),
             (PHASE_START + 20_000, PHASE_INTER),
         ]
+    }
+
+    #[test]
+    fn pack_all_selectable_lane_counts_without_raising_the_memory_limit() {
+        let fixture = phase_input(PHASE_END, &phase_samples());
+        let mut aligned = b"GVAS".to_vec();
+        aligned.extend_from_slice(&0u32.to_be_bytes());
+        for lanes in 1..=MAX_CAMERAS + 1 {
+            let count = (lanes as u32).to_be_bytes();
+            aligned[4..8].copy_from_slice(&count);
+            aligned.extend_from_slice(&count);
+            aligned.extend_from_slice(&fixture[20..]);
+            let budget = lanes as u64 * 2304;
+            let packed = pack(&aligned, 0, PHASE_START, budget);
+            if (2..=MAX_CAMERAS).contains(&lanes) {
+                let packed = packed.unwrap();
+                assert_eq!(&packed[12..16], &(3 * lanes as u32).to_be_bytes());
+                assert!(pack(&aligned, 0, PHASE_START, budget - 1).is_none());
+            } else {
+                assert!(packed.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn phased_packing_preserves_all_legal_parameter_priorities() {
+        let bytes = phase_input(PHASE_END, &phase_samples());
+        let reference = pack(&bytes, 100, PHASE_START, 2304).unwrap();
+        for priority in [0x20, 0x40, 0x60] {
+            let mut input = bytes.clone();
+            let mut expected = reference.clone();
+            for buffer in [&mut input, &mut expected] {
+                for (nal, kind) in [(PHASE_SPS, 7), (PHASE_PPS, 8)] {
+                    let offset = buffer.windows(nal.len()).position(|w| w == nal).unwrap();
+                    buffer[offset + 4] = priority | kind;
+                }
+            }
+            assert_eq!(pack(&input, 100, PHASE_START, 2304).unwrap(), expected);
+        }
     }
 
     #[test]

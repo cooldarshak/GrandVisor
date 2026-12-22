@@ -509,6 +509,11 @@ private class AvcOutputView(context: Context, private val app: AppState,
                     }
                 } catch (cancel: CancellationException) {
                     throw cancel
+                } catch (failure: AvcManifestBootstrap.NoRendition) {
+                    if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                        "AVC_RENDITION_REJECT camera=${failure.camera} offers=${failure.offers} " +
+                            "unsupportedRates=${failure.unsupportedRates.joinToString(",")}")
+                    report("DECLINED", if (failure.unsupportedRates.isEmpty()) "NO_AVC_RENDITION" else "AVC_MANIFEST_RATE")
                 } catch (_: AvcManifestBootstrap.MissingVideoInitialization) {
                     missingInitialization = true
                     report("DECLINED", "NO_MAP")

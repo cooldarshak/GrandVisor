@@ -2,6 +2,7 @@
 import argparse
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 from struct import pack, unpack_from
 from subprocess import run
@@ -167,6 +168,81 @@ def exercise(tool, root, rate):
         print(f"{len(expected)} original MPEG-TS pictures packed identically across consecutive windows")
 
 
+def low_priority_parameters(target, groups):
+    """Change only the synthetic video parameter NAL priorities, before probing."""
+    ts = bytearray(target.read_bytes())
+    assert len(ts) % 188 == 0
+    for kind in (7, 8):
+        marker = bytes([0, 0, 1, 0x60 | kind])
+        count = 0
+        for start in range(0, len(ts), 188):
+            assert ts[start] == 0x47
+            # ffmpeg's synthetic single-video TS, default video PID 0x100.
+            if (ts[start + 1] & 31, ts[start + 2]) != (1, 0) or not ts[start + 3] & 16:
+                continue
+            payload = start + 4
+            if ts[start + 3] & 32:
+                payload += 1 + ts[payload]
+            match = ts.find(marker, payload, start + 188)
+            if match >= 0:
+                ts[match + 3] = 0x20 | kind
+                count += 1
+        assert count == groups, (kind, count)
+    target.write_bytes(ts)
+
+
+def verify_priority_sequence(root, tool):
+    """Decode both 100-picture phase packets with one decoder, without scaling."""
+    stream = bytearray()
+    checks = []
+    for camera, (width, height) in enumerate(((1920, 1080), (960, 540))):
+        target = root / f"transport-{height}-nri1.ts"
+        packets = json.loads(run(["ffprobe", "-v", "error", "-show_packets", "-show_data",
+            "-read_intervals", "%+#100", "-of", "json", str(target)],
+            capture_output=True, check=True).stdout)["packets"]
+        assert len(packets) == 100
+        units = []
+        for packet in packets:
+            rows = (line.split(": ", 1)[1].split("  ", 1)[0]
+                    for line in packet["data"].splitlines() if line)
+            unit = bytes.fromhex(" ".join(rows))
+            assert len(unit) == int(packet["size"])
+            units.append((round(float(packet["pts_time"]) * 1_000_000), unit))
+        start = units[0][0]
+        end = start + 2_000_000
+        wire = bytearray(b"GVAP" + pack(">IQIII", 1, end, camera, width, height))
+        nals = re.split(b"\x00\x00+\x01", units[0][1])
+        for header in (0x27, 0x28):
+            parameter, = [nal for nal in nals if nal and nal[0] == header]
+            wire.extend(field(b"\x00\x00\x01" + parameter))
+        wire.extend(pack(">I", len(units)))
+        for stamp, unit in units:
+            wire.extend(pack(">Q", stamp) + field(unit))
+        budget = width * height * 3 // 2 * len(units)
+        base = camera * len(units)
+        result = run([tool, str(base), str(start), str(budget)], input=wire,
+                     check=True, capture_output=True).stdout
+        assert unpack_from(">4sQIIIQ", result) == (b"GVP1", budget, 100, 20_000, 100, end)
+        pos = 32
+        for stamp, _ in units:
+            token, race, lane, w, h, size = unpack_from(">QQIIII", result, pos)
+            assert (token, race, lane, w, h) == (base + (stamp-start)//20_000, stamp, camera, width, height)
+            pos += 32
+            stream.extend(result[pos:pos+size])
+            pos += size
+        assert pos == len(result)
+        reference = run(["ffmpeg", "-v", "error", "-xerror", "-i", str(target),
+                         "-frames:v", "100", "-pix_fmt", "yuv420p", "-f", "hash", "-"],
+                        check=True, capture_output=True).stdout.decode().strip()
+        checks.append((budget, reference))
+    decoded = memoryview(pixels(stream))
+    for size, reference in checks:
+        assert len(decoded) >= size and "SHA256=" + sha256(decoded[:size]).hexdigest() == reference
+        decoded = decoded[size:]
+    assert not decoded
+    print("Verified 200 low-priority AVC pictures and timestamps at 1080p and 540p in a single stream")
+
+
 def full_size_transport(root):
     """Synthetic Main Profile inputs, matching the observed resolutions and rate.
     The packetization and pictures are independent of the provider stream.
@@ -174,20 +250,27 @@ def full_size_transport(root):
     for width, height, level, bounded, suffix in (
             (1920, 1080, "4.2", False, ""), (960, 540, "3.1", True, ""),
             (1920, 1080, "4.2", False, "-untagged"), (960, 540, "3.1", True, "-untagged"),
+            (1920, 1080, "4.2", False, "-nri1"), (960, 540, "3.1", True, "-nri1"),
             (960, 540, "3.1", True, "-matrix")):
+        low_priority = suffix == "-nri1"
+        gop = 100 if low_priority else 50
+        untagged = low_priority or suffix == "-untagged"
         target = root / f"transport-{height}{suffix}.ts"
         # Verify the actual SPS. ffmpeg defaults vary across hosted runners.
         primaries = 1 if not suffix else 2
-        matrix = 2 if suffix == "-untagged" else 1
+        matrix = 2 if untagged else 1
         colour = ["-bsf:v", f"h264_metadata=colour_primaries={primaries}:transfer_characteristics={primaries}"
-                  f":matrix_coefficients={matrix}:video_full_range_flag=0"] if suffix != "-untagged" else []
+                  f":matrix_coefficients={matrix}:video_full_range_flag=0"] if not untagged else []
         run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
              f"testsrc2=size={width}x{height}:rate=50", "-frames:v", "300", "-pix_fmt", "yuv420p",
              "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-threads", "2",
              "-profile:v", "main", "-level:v", level, *colour,
-             "-x264-params", "keyint=50:scenecut=0:bframes=1:b-adapt=0:ref=2:slices=4:open-gop=0",
+             "-x264-params", f"keyint={gop}:scenecut=0:bframes={2 if low_priority else 1}:b-adapt=0:ref=2:slices=4:open-gop=0",
              "-omit_video_pes_length", "0" if bounded else "1", "-muxdelay", "0",
              "-output_ts_offset", "1.038" if bounded else "1.0", "-f", "mpegts", str(target)], check=True)
+        if low_priority:
+            low_priority_parameters(target, 300 // gop)
+            run(["ffmpeg", "-v", "error", "-xerror", "-i", str(target), "-f", "null", "-"], check=True)
         probe = json.loads(run(["ffprobe", "-v", "error", "-select_streams", "v:0",
                                 "-show_entries", "packet=pts_time,flags:stream=profile,width,height,color_space,color_transfer,color_primaries",
                                 "-of", "json", str(target)], capture_output=True, check=True).stdout)
@@ -199,7 +282,7 @@ def full_size_transport(root):
         packets = probe["packets"]
         pts = [round(float(packet["pts_time"]) * 1_000_000) for packet in packets]
         assert pts != sorted(pts) and sorted(pts) == [pts[0] + i * 20_000 for i in range(300)]
-        assert [i for i, packet in enumerate(packets) if "K" in packet["flags"]] == list(range(0, 300, 50))
+        assert [i for i, packet in enumerate(packets) if "K" in packet["flags"]] == list(range(0, 300, gop))
         target.with_suffix(".pts").write_text("".join(f"{stamp}\n" for stamp in pts))
 
 
@@ -307,3 +390,4 @@ if __name__ == "__main__":
             exercise(tool, assets, fps)
         phased_transport_playlists(assets)
         full_size_transport(assets)
+        verify_priority_sequence(assets, tool)

@@ -1,5 +1,7 @@
 package app.grandvisor.tiled
 
+import app.grandvisor.AppState.Companion.MAX_AVC_FEEDS
+
 import android.graphics.ImageFormat
 import android.media.Image
 import android.os.SharedMemory
@@ -109,7 +111,7 @@ internal class AvcFrameQueue(private val budget: Long,
         check(!phasePlan)
         val groups = stamps.groupBy { it.raceUs }.toSortedMap()
         val cameras = groups.values.first().map { it.camera }
-        require(cameras.size in 2..8 && cameras.toSet().size == cameras.size)
+        require(cameras.size in 2..MAX_AVC_FEEDS && cameras.toSet().size == cameras.size)
         require(groups.firstKey() > last && groups.values.all { row ->
             row.size == cameras.size && row.indices.all { row[it].camera == cameras[it] }
         })
@@ -128,7 +130,7 @@ internal class AvcFrameQueue(private val budget: Long,
         require(plan.size in 1..100 && maxUniqueBytes in 1..budget &&
             throughUs > phaseThroughUs && (!phasePlan || plan.first().programmeUs == phaseThroughUs))
         val cameras = plan.first().shown.map { it.camera }
-        require(cameras.size in 2..8 && cameras.distinct().size == cameras.size)
+        require(cameras.size in 2..MAX_AVC_FEEDS && cameras.distinct().size == cameras.size)
         val intervals = available.associate { it.stamp to it.endUs }
         require(intervals.size == available.size)
         val newLeases = hashMapOf<AvcSequenceDecoder.Output, PhaseLease>()
