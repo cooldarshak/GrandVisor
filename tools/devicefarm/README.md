@@ -12,7 +12,7 @@ The first check lists free trial minutes and available public Samsung phones in 
 
 ## Operator checks
 
-Use the candidate workflow with an explicit device_farm input. The regular candidate path is disabled for either lab mode. For the read-only inventory check use the following command on the desired development branch.
+Use the candidate workflow with an explicit device_farm input. Choose **verify** to assemble ARM64 debug packages and check the Rust library, test class descriptors and generated media on GitHub without AWS access. This does not run Android tests on a phone. All three lab modes skip release signing and GitHub APK publication. For the read-only inventory check use the following command on the desired development branch.
 
 ```sh
 gh workflow run grandvisor-candidate.yml --ref "$(git branch --show-current)" -f emulator_proof_only=true -f device_farm=inventory

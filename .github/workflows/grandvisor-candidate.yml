@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       device_farm:
-        description: AWS hardware testing (inventory reads only, fixtures may consume billable device minutes)
+        description: Device Farm (verify builds locally on GitHub, inventory reads AWS, fixtures may incur charges)
         type: choice
-        options: [disabled, inventory, fixtures]
+        options: [disabled, verify, inventory, fixtures]
         default: disabled
       emulator_proof_only:
         description: Run the A4 phone and TV fixtures without signing or uploading an APK
@@ -691,6 +691,7 @@ jobs:
           ./gradlew --daemon :app:testDebugUnitTest --tests '*HevcClearCmafGridComposerTest.composesTwoTimedClearCmafFeedsIntoOneGridTrack'
           export GRANDVISOR_HEVC_TILE_FIXTURE_DIR="$RUNNER_TEMP/media-assets"
           mkdir -p "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
+          echo "GRANDVISOR_HEVC_TILE_FIXTURE_DIR=$GRANDVISOR_HEVC_TILE_FIXTURE_DIR" >> "$GITHUB_ENV"
           python3 scripts/a4_avc_sequence.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
           python3 scripts/a4_avc_extract.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
           python3 scripts/a4_avc_ipb.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
@@ -778,6 +779,32 @@ jobs:
             ${{ runner.temp }}/smoke-status.txt
             ${{ runner.temp }}/smoke-result.json
           if-no-files-found: error
+
+  farm-package-check:
+    if: github.ref == 'refs/heads/rustnativev2' && inputs.device_farm == 'verify'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - {device: samsung, arch: arm64-v8a}
+    env:
+      PITWALL_ENABLE_HUD_SWAPPY: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - *a4-build-0
+      - *a4-build-1
+      - *a4-build-2
+      - *a4-build-3
+      - *a4-build-4
+      - *a4-build-5
+      - *a4-build-6
+      - *a4-build-7
+      - *a4-build-8
+      - name: Check ARM64 packages without connecting to AWS
+        run: python3 scripts/a4_device_farm.py verify
 
   farm-inventory:
     if: >-

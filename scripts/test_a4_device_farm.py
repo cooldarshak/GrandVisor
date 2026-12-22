@@ -17,7 +17,48 @@ SUCCESS = dict(arn="run", status="COMPLETED", result="PASSED", totalJobs=1, comp
                counters=dict(passed=16, total=16))
 
 
+def make_packages(root, machine=183, classes=lab.TESTS):
+    media = root / "media"
+    media.mkdir(exist_ok=True)
+    os.environ["GRANDVISOR_HEVC_TILE_FIXTURE_DIR"] = str(media)
+    with zipfile.ZipFile(lab.APP, "w") as apk:
+        header = b"\x7fELF\x02\x01" + bytes(10) + b"\x03\x00" + machine.to_bytes(2, "little")
+        apk.writestr("lib/arm64-v8a/libpitwall_g0.so", header.ljust(64, b"\0"))
+    with zipfile.ZipFile(lab.TEST, "w") as apk:
+        apk.writestr("classes2.dex", b"".join(f"Lapp/grandvisor/tiled/{cls};".encode() for cls in classes))
+        names = ["hevc_tizen_cmaf_grid.mp4", "long-phase-0.m3u8", "long-phase-1.m3u8"]
+        names.extend(f"long-phase-{group}-{camera}.ts" for group in range(2) for camera in range(2))
+        for name in names:
+            (media / name).write_bytes(b"fixture")
+            apk.writestr("assets/"+name, b"fixture")
+
+
 class Farm(unittest.TestCase):
+    def test_verify_requires_complete_arm64_packages_without_aws(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, clear=True), \
+                patch.object(lab, "call") as aws, patch.object(lab, "upload") as upload, \
+                patch.object(lab, "APP", Path(tmp)/"app.apk"), patch.object(lab, "TEST", Path(tmp)/"tests.apk"):
+            root = Path(tmp)
+            make_packages(root)
+            lab.main("verify")
+            (root / "media/long-phase-1-0.ts").write_bytes(b"changed")
+            with self.assertRaisesRegex(lab.LabError, "asset"):
+                lab.main("verify")
+            make_packages(root, machine=62)
+            with self.assertRaisesRegex(lab.LabError, "architecture"):
+                lab.main("verify")
+            make_packages(root, classes=list(lab.TESTS)[1:])
+            with self.assertRaisesRegex(lab.LabError, "test classes"):
+                lab.main("verify")
+            aws.assert_not_called()
+            upload.assert_not_called()
+
+    def test_selected_android_test_counts(self):
+        src = Path(__file__).resolve().parents[1] / "app/src/androidTest/java/app/grandvisor/tiled"
+        for name, count in lab.TESTS.items():
+            self.assertEqual(count, (src / (name + ".kt")).read_text().count("@Test"), name)
+
+
     def test_only_public_physical_phones_and_prefer_ultra(self):
         phones = [dict(PHONE, **c) for c in (dict(name="Samsung Galaxy S23"), dict(os="11"),
                   dict(fleetType="PRIVATE"), dict(type="VIRTUAL"), dict(availability="BUSY"),
@@ -75,11 +116,7 @@ class Farm(unittest.TestCase):
             balance = iter([100])
             lab.main("inventory")
             self.assertEqual(["get-project","get-account-settings","list-devices"], events)
-            with zipfile.ZipFile(lab.APP, "w") as apk:
-                apk.writestr("lib/arm64-v8a/libpitwall_g0.so", b"fixture")
-            with zipfile.ZipFile(lab.TEST, "w") as apk:
-                for name in ["hevc_tizen_cmaf_grid.mp4", "long-phase-0.m3u8", "long-phase-1.m3u8"]:
-                    apk.writestr("assets/"+name, b"fixture")
+            make_packages(Path(tmp))
             balance = iter([100, 100, 0])
             with self.assertRaises(lab.LabError):
                 lab.main("fixtures")

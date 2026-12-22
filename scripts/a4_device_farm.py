@@ -110,9 +110,43 @@ def verify(run):
     print("All 16 generated media checks passed on one physical phone. F1 playback is unverified.")
 
 
+def check_packages():
+    library = "lib/arm64-v8a/libpitwall_g0.so"
+    with zipfile.ZipFile(APP) as apk:
+        if library not in apk.namelist():
+            raise LabError("ARM64 Rust engine missing.")
+        with apk.open(library) as stream:
+            header = stream.read(64)
+        # Little-endian ELF64 shared object, EM_AARCH64.
+        if len(header) != 64 or header[:6] != b"\x7fELF\x02\x01" or header[16:20] != b"\x03\x00\xb7\x00":
+            raise LabError("Incorrect Rust engine architecture.")
+    media = Path(os.environ["GRANDVISOR_HEVC_TILE_FIXTURE_DIR"])
+    files = {f.relative_to(media).as_posix(): f for f in media.rglob("*") if f.is_file()}
+    required = {"hevc_tizen_cmaf_grid.mp4", "long-phase-0.m3u8", "long-phase-1.m3u8"}
+    required.update(f"long-phase-{group}-{camera}.ts" for group in range(2) for camera in range(2))
+    if not required.issubset(files):
+        raise LabError("Missing generated media.")
+    with zipfile.ZipFile(TEST) as apk:
+        entries = set(apk.namelist())
+        for name, path in files.items():
+            asset = "assets/" + name
+            if asset not in entries or not path.stat().st_size or apk.read(asset) != path.read_bytes():
+                raise LabError("Missing or changed test asset " + name)
+        missing = set(TESTS)
+        for dex in entries:
+            if re.fullmatch(r"classes[0-9]*\.dex", dex):
+                data = apk.read(dex)
+                missing = {cls for cls in missing if f"Lapp/grandvisor/tiled/{cls};".encode() not in data}
+        if missing:
+            raise LabError("Missing test classes " + ", ".join(sorted(missing)))
+    print(f"Verified ARM64 engine, {len(files)} generated files and {len(TESTS)} test class descriptors.")
+
+
 def main(mode):
+    if mode == "verify":
+        return check_packages()
     if mode not in ("inventory", "fixtures"):
-        raise LabError("Use inventory or fixtures.")
+        raise LabError("Use verify, inventory or fixtures.")
     project = os.environ["GV_FARM_PROJECT"]
     if not re.fullmatch(r"arn:aws:devicefarm:us-west-2:\d{12}:project:[\w-]+", project):
         raise LabError("Invalid Device Farm project.")
@@ -127,12 +161,7 @@ def main(mode):
         return
     if not phones or os.environ.get("GITHUB_RUN_ATTEMPT") != "1":
         raise LabError("No available phone or duplicate run attempt. Start a fresh dispatch.")
-    with zipfile.ZipFile(APP) as apk:
-        if "lib/arm64-v8a/libpitwall_g0.so" not in apk.namelist():
-            raise LabError("ARM64 Rust engine missing.")
-    with zipfile.ZipFile(TEST) as apk:
-        if not {"assets/hevc_tizen_cmaf_grid.mp4", "assets/long-phase-0.m3u8", "assets/long-phase-1.m3u8"}.issubset(apk.namelist()):
-            raise LabError("Missing generated media.")
+    check_packages()
     check_trial(project)
     uploads = []
     try:
