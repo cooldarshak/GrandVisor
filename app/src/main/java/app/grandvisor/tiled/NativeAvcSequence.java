@@ -13,8 +13,11 @@ final class NativeAvcSequence {
      * Returns [periodUs, largestGroup] then [relativeStartUs, frames, sampleBytes]
      * per group, or null on rejection. Sample bytes include 12 per GVAS sample
      * and exclude lane headers. Any missing size gives -1 for that group.
+     * Pass null for CMAF. For transport pass the Annex B SPS. A valid
+     * transport plan appends 0 for signalled or 1 for inferred SDR colour.
+     * [-1] rejects the SPS, [-2,w,h,full,primaries,transfer,matrix] rejects colour.
      */
-    static native long[] planFragment(long[] table);
+    static native long[] planFragment(long[] table, byte[] transportSps);
     /** Input and output are bounded camera presentation tables. See AvcPhasedRows. */
     static native long[] planPhasedRows(long[] table, long maxDetachedBytes);
     static native int packDirect(java.nio.ByteBuffer scratch, int length, long baseToken, long raceUs, long yuvBudget);

@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DiagnosticAppendQueueTest {
+    @Test fun parameterSetsAreNotTruncatedOrTransferredBetweenRecordings() {
+        val queue = DiagnosticAppendQueue()
+        queue.start(10)
+        val record = "AVC_TS_V1 sps=" + "a".repeat(8200) + " table=" + "2/1/0,".repeat(600)
+        assertTrue(queue.offerCurrent(10, record))
+        assertEquals(record, queue.drain(10, true).lines.single())
+        queue.start(11)
+        assertFalse(queue.offerCurrent(10, record))
+        assertTrue(queue.drain(11).lines.isEmpty())
+    }
+
     @Test fun completedSelectionDefersEncodingWithinCapacityAndCaptureLifetime() {
         val q = DiagnosticAppendQueue(maxChars=65538)
         q.start(2)

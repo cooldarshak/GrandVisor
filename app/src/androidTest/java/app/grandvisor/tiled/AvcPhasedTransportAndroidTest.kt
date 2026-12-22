@@ -77,14 +77,26 @@ class AvcPhasedTransportAndroidTest {
         // Independently demux six seconds at each observed Main Profile
         // resolution. Check B-frame reordering against FFprobe in decode
         // order, before the smaller fixtures exercise cross-camera packing.
-        for ((width, height) in listOf(1920 to 1080, 960 to 540)) {
-            val times = assets.open("transport-$height.pts").bufferedReader().useLines { lines ->
+        val variants = listOf(Triple(1920, 1080, ""), Triple(960, 540, ""),
+            Triple(1920, 1080, "-untagged"), Triple(960, 540, "-untagged"), Triple(960, 540, "-matrix"))
+        for ((width, height, suffix) in variants) {
+            val times = assets.open("transport-$height$suffix.pts").bufferedReader().useLines { lines ->
                 lines.map { it.toLong() }.toList()
             }
-            val body = assets.open("transport-$height.ts").use { it.readBytes() }
-            val opened = AvcTransportInput.open(body, 6_000_000L) { true }
+            val body = assets.open("transport-$height$suffix.ts").use { it.readBytes() }
+            val trace = AvcTransportTrace(0, "id=1 camera=3 segment=42")
+            val opened = AvcTransportInput.open(body, 6_000_000L, trace) { true }
             opened.source.use { source ->
+                val line = trace.record(body, 6_000_000L, null)
+                assertTrue(line.startsWith("AVC_TS_V1 "))
+                assertTrue(line.contains(" result=PLANNED "))
+                assertTrue(line.contains(" frames=300 "))
+                assertTrue(line.contains(" sps=0000") && line.contains(" pps=0000"))
+                assertEquals(300, line.substringAfter(" table=").split(',').size)
+                assertTrue(line.length < 64 * 1024)
                 val format = source.getTrackFormat(0)
+                assertEquals(suffix.isNotEmpty(), opened.inferredColour)
+                assertTrue(AvcArchiveSamples.Lane(1, source, 0, 0L).hasLimitedBt709(format))
                 assertEquals(width, format.getInteger(android.media.MediaFormat.KEY_WIDTH))
                 assertEquals(height, format.getInteger(android.media.MediaFormat.KEY_HEIGHT))
                 assertEquals(20_000L, opened.plan.cadenceUs)

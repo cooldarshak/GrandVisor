@@ -105,10 +105,17 @@ final class AvcPlaneBench {
         for (int cameras = 2; cameras <= 8; cameras++) checkPhasedRows(cameras);
         System.out.println("Verified phased JNI plans for 2–8 cameras, 100 rows per window");
         long[] fragment = {90000, 0, 3600, 2, 0, 0, 1800, 0, 0, 90, 1800, 1800, 1800, 0, 65536, 10};
-        if (!Arrays.equals(NativeAvcSequence.planFragment(fragment), new long[]{20000, 2, 0, 2, 124}))
+        if (!Arrays.equals(NativeAvcSequence.planFragment(fragment, null), new long[]{20000, 2, 0, 2, 124}))
             throw new AssertionError("Unexpected AVC fragment schedule");
+        // Synthetic Main profile, 960 x 540 with no colour description.
+        byte[] untagged = java.util.HexFormat.of().parseHex("00000001674d401ff607808bf780880000030008000003032078c189c0");
+        if (!Arrays.equals(NativeAvcSequence.planFragment(fragment, untagged), new long[]{20000, 2, 0, 2, 124, 1}))
+            throw new AssertionError("Untagged transport timing or colour changed");
+        byte[] pq = java.util.HexFormat.of().parseHex("00000001674d401ff607808bf780b501100140000003004000001903c60c4e");
+        if (!Arrays.equals(NativeAvcSequence.planFragment(fragment, pq), new long[]{-2, 960, 540, 0, 1, 16, 1}))
+            throw new AssertionError("Expected HDR rejection");
         fragment[3] = 3;
-        if (NativeAvcSequence.planFragment(fragment) != null)
+        if (NativeAvcSequence.planFragment(fragment, null) != null)
             throw new AssertionError("Truncated AVC fragment was accepted");
         Random random = new Random(41);
         AvcPlaneBench[] frames = {

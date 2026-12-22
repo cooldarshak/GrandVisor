@@ -13,7 +13,7 @@ internal object AvcFragmentTiming {
     internal data class TransportSample(val ptsUs: Long, val size: Long, val sync: Boolean)
 
     fun plan(fragment: CmafBoxInspector.FragmentMetadata): Plan =
-        readReceipt(requireNotNull(NativeAvcSequence.planFragment(inputTable(fragment))))
+        readReceipt(requireNotNull(NativeAvcSequence.planFragment(inputTable(fragment), null)))
 
     // The TS reader supplies decode order and original presentation times.
     // Give the common planner an exact nominal decode grid so it can check

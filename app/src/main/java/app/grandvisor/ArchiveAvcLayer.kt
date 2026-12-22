@@ -515,6 +515,12 @@ private class AvcOutputView(context: Context, private val app: AppState,
                 } catch (failure: AvcTransportInput.Unsupported) {
                     report("DECLINED", "MPEG_TS_${failure.proof.name}")
                 } catch (e: Exception) {
+                    if (DiagnosticLogs.recording) {
+                        val site = e.stackTrace.firstOrNull { it.className.startsWith("app.grandvisor.") }
+                        android.util.Log.i("GrandVisorSingleDecoder",
+                            "AVC_FAILURE type=${e.javaClass.simpleName} cause=${e.cause?.javaClass?.simpleName} " +
+                            "site=${site?.className}.${site?.methodName} line=${site?.lineNumber}")
+                    }
                     report("DECLINED", e.javaClass.simpleName)
                 } catch (e: LinkageError) {
                     report("DECLINED", e.javaClass.simpleName)
@@ -531,7 +537,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             report("RETIRED", clockTermination)
                             app.avcHandoff.finish(token)
                         }
-                        if (fallback && current()) app.declineAvc(cameras, missingInitialization, rejection)
+                        if (fallback && current()) {
+                            report("FALLBACK", rejection)
+                            app.declineAvc(cameras, missingInitialization, rejection)
+                        }
                     }
                 }
             }
@@ -609,7 +618,9 @@ private class AvcOutputView(context: Context, private val app: AppState,
         private fun report(state: String, reason: String = "NONE") {
             if (state == "DECLINED") rejection = reason
             android.util.Log.i("GrandVisorSingleDecoder",
-                "AVC_OWNER state=$state feeds=${cameras.size} reason=$reason submitted=${submitted.get()} late=${late.get()} ${app.avcCodecs.report(codecGeneration)} ${app.avcHandoff.motionReport()}")
+                "AVC_OWNER state=$state feeds=${cameras.size} reason=$reason submitted=${submitted.get()} late=${late.get()} ${app.avcCodecs.report(codecGeneration)} ${app.avcHandoff.motionReport()}" +
+                    " content=${cameras.first().tile.contentId} channels=${cameras.joinToString(",") { it.channel.toString() }} " +
+                    "attempt=${System.identityHashCode(token)} elapsedNs=${System.nanoTime()}")
         }
 
         private suspend fun runPlayback() {
@@ -950,7 +961,8 @@ private class AvcOutputView(context: Context, private val app: AppState,
                             }
                             val phaseActive = { active() && authorized() }
                             val transport = AvcPhasedTransport(reader, choices, ids.first(), sourceBudget, networkScope,
-                                phaseActive, ownsProgrammeVideo = { installed }, programmeOriginUs = playing.startTimeUs)
+                                phaseActive, ownsProgrammeVideo = { installed }, programmeOriginUs = playing.startTimeUs,
+                                attemptId = System.identityHashCode(token))
                             val probeOwner = Any()
                             val probeKind = MediaMemoryAccounting.Kind.AVC_DIRECT
                             val timeoutMs = ((targetUs / (1000.0 * speed)).toLong() * 3)
@@ -972,6 +984,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                 val initialWindow: AvcPhasedTransport.Window
                                 while (true) {
                                     val candidate = AvcArchiveWindow.phasedStart(playlists, cursorUs, horizon, runwayUs, playing.startTimeUs)
+                                    if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                                        "AVC_PHASE_CUT attempt=${System.identityHashCode(token)} cursorUs=$cursorUs " +
+                                            "candidateUs=$candidate endUs=$end horizonUs=$horizon runwayUs=$runwayUs " +
+                                            "minimumLeadUs=$minimumLeadUs speed=$speed")
                                     if (candidate == null) {
                                         report("DECLINED", "NO_TRANSPORT_RUNWAY")
                                         return@withContext
@@ -982,7 +998,13 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                         check(current() && phaseActive())
                                         player.currentPosition * 1000L
                                     }
-                                    if (loaded.nextProgrammeUs - maxOf(loaded.startUs, atUs) >= minimumLeadUs) {
+                                    val availableUs = loaded.nextProgrammeUs - maxOf(loaded.startUs, atUs)
+                                    if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                                        "AVC_PHASE_READY attempt=${System.identityHashCode(token)} atUs=$atUs " +
+                                            "startUs=${loaded.startUs} nextUs=${loaded.nextProgrammeUs} remainingUs=$availableUs " +
+                                            "newGroups=${loaded.newGroupCount} carryBytes=${loaded.carryBytes} " +
+                                            "pictures=${loaded.lanes.joinToString(",") { it.size.toString() }}")
+                                    if (availableUs >= minimumLeadUs) {
                                         initialWindow = loaded
                                         break
                                     }
@@ -1016,6 +1038,10 @@ private class AvcOutputView(context: Context, private val app: AppState,
                                     return@withContext
                                 }
                                 val codec = AvcPlaybackAdmission.hardwareSelection()(cost)
+                                if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                                    "AVC_PHASE_CODEC attempt=${System.identityHashCode(token)} name=$codec " +
+                                        "width=${cost.width} height=${cost.height} fps=${cost.fps} rate=${cost.codecRate} " +
+                                        "rows=${initialPlan.rows.size} detachedBytes=${initialPlan.detachedBytes}")
                                 if (codec == null) {
                                     report("DECLINED", "TS_CODEC_CAPACITY")
                                     return@withContext

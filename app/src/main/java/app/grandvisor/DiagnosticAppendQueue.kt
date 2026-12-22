@@ -16,6 +16,9 @@ internal class DiagnosticAppendQueue(
     @Synchronized fun start(token: Int) {
         lines.clear(); chars = 0; rejected = 0; generation = token
     }
+    @Synchronized fun offerCurrent(epoch: Int, text: String): Boolean =
+        epoch == generation && offer(text)
+
     @Synchronized fun offer(text: String): Boolean {
         if (generation == null) return false
         val bounded = text.take(64 * 1024)

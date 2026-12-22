@@ -13,6 +13,30 @@ pub(crate) fn valid_length(words: usize) -> bool {
         && (words - HEADER).is_multiple_of(ROW)
 }
 
+/// The scene shader converts limited-range BT.709 SDR. Only infer missing
+/// colour fields for HD and half-HD archive inputs. Never override explicit
+/// incompatible signalling (including full range, HDR or a 601 matrix).
+/// A failed colour check is distinct from a missing timing plan.
+pub(crate) fn plan_transport(table: &[i64], csd: &[u8]) -> Option<Vec<i64>> {
+    let Some([width, height, full, primaries, transfer, matrix]) =
+        crate::avc_interleave::transport_colour(csd)
+    else {
+        return Some(vec![-1]);
+    };
+    let unspecified = [primaries, transfer, matrix].contains(&2);
+    if full != 0
+        || !matches!(primaries, 1 | 2)
+        || !matches!(transfer, 1 | 2 | 6)
+        || !matches!(matrix, 1 | 2)
+        || (unspecified && (width < 960 || height < 540))
+    {
+        return Some(vec![-2, width, height, full, primaries, transfer, matrix]);
+    }
+    let mut receipt = plan(table)?;
+    receipt.push(i64::from(unspecified));
+    Some(receipt)
+}
+
 /// See NativeAvcSequence.planFragment for the table layout. Caller checks
 /// container completeness and represents absent flags or sizes with -1.
 pub(crate) fn plan(table: &[i64]) -> Option<Vec<i64>> {
@@ -102,6 +126,54 @@ mod tests {
             input.extend_from_slice(&[decode, pts, step, pts - decode, flags, 10 + i as i64]);
         }
         input
+    }
+
+    // Main-profile headers from synthetic 50 Hz libx264 colour bars.
+    #[test]
+    fn transport_infers_only_missing_hd_sdr_fields() {
+        let input = table(2, 1800, &[0], &[]);
+        let untagged = [
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x4d, 0x40, 0x1f, 0xf6, 0x07, 0x80, 0x8b, 0xf7, 0x80,
+            0x88, 0x00, 0x00, 0x03, 0x00, 0x08, 0x00, 0x00, 0x03, 0x03, 0x20, 0x78, 0xc1, 0x89,
+            0xc0,
+        ];
+        let full_hd = [
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x4d, 0x40, 0x2a, 0xf6, 0x03, 0xc0, 0x11, 0x3f, 0x2e,
+            0x02, 0x20, 0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x0c, 0x81, 0xe3, 0x06, 0x27,
+        ];
+        let sd = [
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x4d, 0x40, 0x15, 0xf6, 0x0b, 0x04, 0xb6, 0x02, 0x20,
+            0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x0c, 0x81, 0xe2, 0xc5, 0xa7,
+        ];
+        let tagged = [
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x4d, 0x40, 0x1f, 0xf6, 0x07, 0x80, 0x8b, 0xf7, 0x80,
+            0xb5, 0x01, 0x01, 0x01, 0x40, 0x00, 0x00, 0x03, 0x00, 0x40, 0x00, 0x00, 0x19, 0x03,
+            0xc6, 0x0c, 0x4e,
+        ];
+        let full_range = [
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x4d, 0x40, 0x1f, 0xf6, 0x07, 0x80, 0x8b, 0xf7, 0x80,
+            0xb6, 0x40, 0x00, 0x00, 0x03, 0x00, 0x40, 0x00, 0x00, 0x19, 0x03, 0xc6, 0x0c, 0x4e,
+        ];
+        let explicit = plan_transport(&input, &tagged).unwrap();
+        assert_eq!(explicit, [20_000, 2, 0, 2, 45, 0]);
+        let mut partial = tagged;
+        partial[17] = 2;
+        for sps in [&untagged[..], &full_hd, &partial, &untagged[1..]] {
+            assert_eq!(
+                plan_transport(&input, sps).unwrap(),
+                [20_000, 2, 0, 2, 45, 1]
+            );
+        }
+        for sps in [&full_range[..], &sd] {
+            assert_eq!(plan_transport(&input, sps).unwrap()[0], -2);
+        }
+        for (index, code) in [(15, 9), (16, 16), (16, 18), (16, 255), (17, 6), (17, 9)] {
+            let mut incompatible = tagged;
+            incompatible[index] = code;
+            assert_eq!(plan_transport(&input, &incompatible).unwrap()[0], -2);
+        }
+        assert_eq!(plan_transport(&input, &tagged[..16]).unwrap(), [-1]);
+        assert!(plan_transport(&input[..8], &untagged).is_none());
     }
 
     #[test]

@@ -20,6 +20,7 @@ internal class AvcPhasedTransport(
     private val active: () -> Boolean,
     private val ownsProgrammeVideo: () -> Boolean = { false },
     programmeOriginUs: Long? = null,
+    private val attemptId: Int? = null,
 ) : AutoCloseable {
     class Window internal constructor(
         val startUs: Long,
@@ -121,6 +122,7 @@ internal class AvcPhasedTransport(
     private val originUs = programmeOriginUs ?: choices.getOrNull(programmeIndex)?.playlist?.startTimeUs ?: -1L
     private val epoch = networkScope()
     private val timingReceipts = AvcHlsSegments.TimingReceipts()
+    private val loggedInference = java.util.concurrent.atomic.AtomicBoolean()
     private var residentBytes = 0L
     private var expectedStart: Long? = null
     private var pending: Pending? = null
@@ -343,7 +345,8 @@ internal class AvcPhasedTransport(
         try {
             check(isCurrent())
             require(response.uri == uri && response.bytes.isNotEmpty())
-            val opened = AvcTransportInput.open(response.bytes, extent.endUs - extent.startUs, ::isCurrent)
+            val trace = AvcTransportTrace.begin(choice.camera, extent.index, choice.playlist, extent.startUs, true, attemptId)
+            val opened = AvcTransportInput.open(response.bytes, extent.endUs - extent.startUs, trace, ::isCurrent)
             input = opened
             val format = opened.source.getTrackFormat(0)
             val width = format.getInteger(MediaFormat.KEY_WIDTH)
@@ -352,6 +355,9 @@ internal class AvcPhasedTransport(
             choice.size?.let { require(it.first == width && it.second == height) }
             val groups = describeGroups(extent, choice.camera, opened, width, height, format)
             check(isCurrent())
+            if (opened.inferredColour && loggedInference.compareAndSet(false, true))
+                android.util.Log.i("GrandVisorSingleDecoder",
+                    "AVC_TRANSPORT_COLOUR mode=HD_SDR_DEFAULT width=$width height=$height")
             timingReceipts.consumed(epoch)
             val size = response.bytes.size.toLong()
             synchronized(this) { residentBytes = Math.addExact(residentBytes, size) }

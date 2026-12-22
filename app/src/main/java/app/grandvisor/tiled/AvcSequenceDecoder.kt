@@ -201,7 +201,7 @@ internal object AvcSequenceDecoder {
                         else pipe.submit(ReadyRow(time, period, frames))
                     }
                     pipe?.reclaim(if (eos) 1 else maximumRows, { queue.needsSpace(largestImage) }) { queue.recycle(it.frames) }
-                }, decoderName, owners, codecRate, primed, recordNativeOwnership = pipe != null,
+                }, decoderName, owners, codecRate, primed, scenePlayback = pipe != null,
                 onCodecGeneration = onCodecGeneration, cpu = cpu) { stamp, image ->
                 queue.receive(stamp) { pixels ->
                     cpu.measureCpu(AvcCpuCounters.I420) { AvcFrameQueue.copyImage(image, pixels) }
@@ -292,7 +292,7 @@ internal object AvcSequenceDecoder {
                             pipe.submit(ReadyRow(time, cadenceUs, frames))
                         }
                         pipe.reclaim(2, { queue.needsSpace(reserveBytes) }) { queue.recycle(it.frames) }
-                    }, decoderName, owners, codecRate, recordNativeOwnership = true,
+                    }, decoderName, owners, codecRate, scenePlayback = true,
                         onCodecGeneration = {
                             generation = it
                             firstReceiptUs?.let(::recordPhase)
@@ -339,7 +339,7 @@ internal object AvcSequenceDecoder {
                budget: Long, active: () -> Boolean, register: (Batch) -> Unit,
                afterRelease: (Boolean) -> Unit, decoderName: String?, owners: AvcCodecOwners, codecRate: Int?,
                primed: PrimedInput? = null,
-               recordNativeOwnership: Boolean = false,
+               scenePlayback: Boolean = false,
                onCodecGeneration: (Long) -> Unit = {}, cpu: AvcCpuCounters? = null,
                independent: Boolean = false,
                groupReady: () -> Boolean = { true },
@@ -384,12 +384,19 @@ internal object AvcSequenceDecoder {
             codecRate?.let { setFloat(MediaFormat.KEY_OPERATING_RATE, it.toFloat()) }
             setInteger(MediaFormat.KEY_MAX_WIDTH, maxWidth)
             setInteger(MediaFormat.KEY_MAX_HEIGHT, maxHeight)
+            // Production scenes have already checked every source. Give the
+            // codec the same defaults as the shader for unspecified AVC VUI.
+            if (scenePlayback) {
+                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+                setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            }
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
         }
         val codec = decoderName?.let { MediaCodec.createByCodecName(it) }
             ?: MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         val generation = owners.created()
-        val ownership = if (recordNativeOwnership) PlanA31OwnerTrace.Owner() else null
+        val ownership = if (scenePlayback) PlanA31OwnerTrace.Owner() else null
         val slots = AvcCodecOwners.Slots()
         var completed = false
         var failure: Throwable? = null

@@ -6,6 +6,27 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class AvcFragmentTimingTest {
+    @Test fun transportTraceOnlyAcceptsOneParameterSetAndNoPicturePayload() {
+        val sps = byteArrayOf(0, 0, 1, 0x67, 0x4d, 0x40, 0x1f)
+        val pps = byteArrayOf(0, 0, 0, 1, 0x68, 0x33)
+        assertEquals("000001674d401f", AvcTransportTrace.parameter(sps, 7))
+        assertEquals("000000016833", AvcTransportTrace.parameter(pps, 8))
+        assertEquals("INVALID_TYPE", AvcTransportTrace.parameter(pps, 7))
+        assertEquals("MULTIPLE_NALS", AvcTransportTrace.parameter(sps + byteArrayOf(0,0,1,0x65,0x33), 7))
+        assertEquals("UNAVAILABLE", AvcTransportTrace.parameter(sps + ByteArray(4100), 7))
+        assertEquals("UNAVAILABLE", AvcTransportTrace.parameter(byteArrayOf(0,0,1,0x65,0x22), 5))
+        val packet = ByteArray(188) { 0x33 }
+        byteArrayOf(0x47, 0x41, 0, 0x10).copyInto(packet)
+        assertEquals("47410010", AvcTransportTrace.transportHeader(packet, 0))
+        packet[3] = 0x30
+        packet[4] = 1
+        packet[5] = 0
+        assertEquals("474100300100", AvcTransportTrace.transportHeader(packet, 0))
+        packet[3] = 0xb0.toByte()
+        assertEquals("UNAVAILABLE", AvcTransportTrace.transportHeader(packet, 0))
+        assertEquals("UNAVAILABLE", AvcTransportTrace.transportHeader(packet, 1))
+    }
+
     @Test fun transportSamplesKeepReorderedPresentationTimeAndRejectShiftedOrigin() {
         val samples = listOf(0L, 40_000L, 20_000L, 60_000L).mapIndexed { index, time ->
             AvcFragmentTiming.TransportSample(time, 10L + index, index == 0)

@@ -1,5 +1,5 @@
 use jni::{
-    objects::{JByteBuffer, JClass, JLongArray},
+    objects::{JByteArray, JByteBuffer, JClass, JLongArray},
     sys::{jlong, jlongArray},
     JNIEnv,
 };
@@ -35,13 +35,25 @@ pub extern "system" fn Java_app_grandvisor_tiled_NativeAvcSequence_planFragment(
     env: JNIEnv,
     _class: JClass,
     table: JLongArray,
+    transport_sps: JByteArray,
 ) -> jlongArray {
-    plan_longs(
-        env,
-        table,
-        crate::avc_fragment::valid_length,
-        crate::avc_fragment::plan,
-    )
+    if transport_sps.is_null() {
+        return plan_longs(
+            env,
+            table,
+            crate::avc_fragment::valid_length,
+            crate::avc_fragment::plan,
+        );
+    }
+    if !matches!(env.get_array_length(&transport_sps), Ok(5..=4100)) {
+        return std::ptr::null_mut();
+    }
+    let Ok(csd) = env.convert_byte_array(&transport_sps) else {
+        return std::ptr::null_mut();
+    };
+    plan_longs(env, table, crate::avc_fragment::valid_length, |input| {
+        crate::avc_fragment::plan_transport(input, &csd)
+    })
 }
 
 #[no_mangle]

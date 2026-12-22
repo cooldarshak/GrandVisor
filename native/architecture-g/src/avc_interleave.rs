@@ -445,6 +445,13 @@ pub fn sequence_dimensions(nal: &[u8]) -> Option<(u32, u32)> {
 /// Display crop controls the I420 allocation. Slice addresses still refer
 /// to the complete coded picture, including cropped macroblocks.
 pub(crate) fn sequence_geometry(nal: &[u8]) -> Option<((u32, u32), usize)> {
+    sequence_header(nal, |size, blocks, _| Some((size, blocks)))
+}
+
+fn sequence_header<T>(
+    nal: &[u8],
+    finish: impl FnOnce((u32, u32), usize, &mut Reader<'_>) -> Option<T>,
+) -> Option<T> {
     if nal.len() > 4096 || nal.first() != Some(&0x67) || !matches!(*nal.get(1)?, 66 | 77 | 100) {
         return None;
     }
@@ -499,7 +506,44 @@ pub(crate) fn sequence_geometry(nal: &[u8]) -> Option<((u32, u32), usize)> {
     }
     r.read(1)?;
     let (width, height, cols, rows) = picture_geometry(&mut r, true)?;
-    Some(((width as u32, height as u32), cols * rows))
+    finish((width as u32, height as u32), cols * rows, &mut r)
+}
+
+/// Read H.264 VUI codes before Media3 maps unknown and unsupported values
+/// to the same sentinel. Absent video_signal_type implies limited range,
+/// with code 2 (unspecified) for primaries, transfer and matrix.
+pub fn transport_colour(csd: &[u8]) -> Option<[i64; 6]> {
+    let nal = csd
+        .strip_prefix(&[0, 0, 0, 1])
+        .or_else(|| csd.strip_prefix(&[0, 0, 1]))?;
+    sequence_header(nal, |(w, h), _, r| {
+        let mut fields = [i64::from(w), i64::from(h), 0, 2, 2, 2];
+        if r.read(1)? == 0 {
+            // The end of the SPS must have a trailing stop bit.
+            return (r.read(1)? == 1).then_some(fields);
+        }
+        if r.read(1)? == 1 && r.read(8)? == 255 {
+            r.read(16)?;
+            r.read(16)?;
+        }
+        if r.read(1)? == 1 {
+            r.read(1)?;
+        }
+        if r.read(1)? == 1 {
+            r.read(3)?;
+            fields[2] = r.read(1)? as i64;
+            if r.read(1)? == 1 {
+                for field in &mut fields[3..] {
+                    *field = r.read(8)? as i64;
+                }
+            }
+        }
+        // Require space for the six remaining VUI flags and rbsp stop bit.
+        if r.bytes.len() * 8 < r.pos + 7 {
+            return None;
+        }
+        Some(fields)
+    })
 }
 
 fn normalize_sps(nal: &[u8], lanes: usize) -> Option<(Vec<u8>, usize, usize, usize)> {

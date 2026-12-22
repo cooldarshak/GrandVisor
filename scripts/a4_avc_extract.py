@@ -171,21 +171,31 @@ def full_size_transport(root):
     """Synthetic Main Profile inputs, matching the observed resolutions and rate.
     The packetization and pictures are independent of the provider stream.
     """
-    for width, height, level, bounded in ((1920, 1080, "4.2", False), (960, 540, "3.1", True)):
-        target = root / f"transport-{height}.ts"
+    for width, height, level, bounded, suffix in (
+            (1920, 1080, "4.2", False, ""), (960, 540, "3.1", True, ""),
+            (1920, 1080, "4.2", False, "-untagged"), (960, 540, "3.1", True, "-untagged"),
+            (960, 540, "3.1", True, "-matrix")):
+        target = root / f"transport-{height}{suffix}.ts"
+        # Verify the actual SPS. ffmpeg defaults vary across hosted runners.
+        primaries = 1 if not suffix else 2
+        matrix = 2 if suffix == "-untagged" else 1
+        colour = ["-bsf:v", f"h264_metadata=colour_primaries={primaries}:transfer_characteristics={primaries}"
+                  f":matrix_coefficients={matrix}:video_full_range_flag=0"] if suffix != "-untagged" else []
         run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
              f"testsrc2=size={width}x{height}:rate=50", "-frames:v", "300", "-pix_fmt", "yuv420p",
              "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-threads", "2",
-             "-profile:v", "main", "-level:v", level, "-colorspace", "bt709",
-             "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+             "-profile:v", "main", "-level:v", level, *colour,
              "-x264-params", "keyint=50:scenecut=0:bframes=1:b-adapt=0:ref=2:slices=4:open-gop=0",
              "-omit_video_pes_length", "0" if bounded else "1", "-muxdelay", "0",
              "-output_ts_offset", "1.038" if bounded else "1.0", "-f", "mpegts", str(target)], check=True)
         probe = json.loads(run(["ffprobe", "-v", "error", "-select_streams", "v:0",
-                                "-show_entries", "packet=pts_time,flags:stream=profile,width,height",
+                                "-show_entries", "packet=pts_time,flags:stream=profile,width,height,color_space,color_transfer,color_primaries",
                                 "-of", "json", str(target)], capture_output=True, check=True).stdout)
         stream = probe["streams"][0]
         assert (stream["profile"], stream["width"], stream["height"]) == ("Main", width, height)
+        for key in ("color_space", "color_transfer", "color_primaries"):
+            code = matrix if key == "color_space" else primaries
+            assert stream.get(key, "unknown") == ("bt709" if code == 1 else "unknown"), (target, stream)
         packets = probe["packets"]
         pts = [round(float(packet["pts_time"]) * 1_000_000) for packet in packets]
         assert pts != sorted(pts) and sorted(pts) == [pts[0] + i * 20_000 for i in range(300)]

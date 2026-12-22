@@ -478,7 +478,10 @@ internal class AvcHlsSegments(
         if (lane.segment.initializationSegment == null) {
             check(allowTransportStream && prepared.request == null && active())
             require(prepared.body.uri == UriUtil.resolveToUri(lane.playlist.baseUri, lane.segment.url))
-            val opened = AvcTransportInput.open(prepared.bytes, durationUs, active)
+            val trace = if (app.grandvisor.DiagnosticLogs.recording)
+                AvcTransportTrace.begin(camera, lane.playlist.segments.indexOf(lane.segment), lane.playlist, startUs, false)
+            else null
+            val opened = AvcTransportInput.open(prepared.bytes, durationUs, trace, active)
             val samples = opened.source
             sources.add(samples)
             val anchor = TransportAnchor(startUs, opened.firstPtsUs)

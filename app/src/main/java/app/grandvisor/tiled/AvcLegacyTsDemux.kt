@@ -40,12 +40,13 @@ internal object AvcLegacyTsDemux {
     class Video(val format: Format, val firstPtsUs: Long, val storage: ByteArray,
                 val samples: List<Sample>, val firstAudioPtsUs: List<Long>)
 
-    fun validatePackets(bytes: ByteArray, active: () -> Boolean) {
+    fun validatePackets(bytes: ByteArray, trace: AvcTransportTrace? = null, active: () -> Boolean) {
         verify(bytes.size >= PACKET_BYTES * 3 &&
             bytes.size % PACKET_BYTES == 0 && bytes.size <= F1HlsFeedCapture.MAX_MEDIA_BYTES, Proof.PACKET_ALIGNMENT)
         for (at in bytes.indices step PACKET_BYTES) {
             if (at % (PACKET_BYTES * 256) == 0) check(active())
             val header = bytes.u8(at + 3)
+            trace?.packetAt(at / PACKET_BYTES)
             verify(bytes.u8(at) == 0x47 && bytes.u8(at + 1) and 0x80 == 0 &&
                 header and 0xc0 == 0 && header and 0x30 != 0, Proof.PACKET_HEADER)
             if (header and 0x20 != 0) {
@@ -72,9 +73,9 @@ internal object AvcLegacyTsDemux {
         }
     }
 
-    fun read(bytes: ByteArray, maxSamples: Int, active: () -> Boolean): Video {
+    fun read(bytes: ByteArray, maxSamples: Int, trace: AvcTransportTrace? = null, active: () -> Boolean): Video {
         require(maxSamples in 2..100_000)
-        validatePackets(bytes, active)
+        validatePackets(bytes, trace, active)
         var position = 0
         val reader = DataReader { target, offset, requested ->
             if (requested == 0) 0 else if (position == bytes.size) C.RESULT_END_OF_INPUT else {
@@ -85,7 +86,7 @@ internal object AvcLegacyTsDemux {
                 count
             }
         }
-        val output = VideoOutput(ByteArray(bytes.size), maxSamples)
+        val output = VideoOutput(ByteArray(bytes.size), maxSamples, trace)
         val tracks = SegmentReaders()
         val extractor = TsExtractor(TsExtractor.MODE_SINGLE_PMT,
             TimestampAdjuster(TimestampAdjuster.MODE_NO_OFFSET), tracks)
@@ -98,6 +99,7 @@ internal object AvcLegacyTsDemux {
             extractor.init(output)
             while (true) {
                 check(active())
+                trace?.extracting(input.position)
                 when (extractor.read(input, holder)) {
                     Extractor.RESULT_CONTINUE -> Unit
                     Extractor.RESULT_END_OF_INPUT -> break
@@ -105,10 +107,14 @@ internal object AvcLegacyTsDemux {
                 }
             }
             verify(position == bytes.size && input.position == bytes.size.toLong(), Proof.PACKET_ALIGNMENT)
-            verifyVideoEnd(bytes, output.pid, active)
+            trace?.videoEnd()
+            verifyVideoEnd(bytes, output.pid, trace, active)
             tracks.finish()
             check(active())
             return output.finish(tracks.firstAudioTimes()).also { transferred = true }
+        } catch (failure: Exception) {
+            if (trace != null) output.partialTimeline()
+            throw failure
         } finally {
             extractor.release()
             if (!transferred) output.storage.fill(0)
@@ -162,7 +168,8 @@ internal object AvcLegacyTsDemux {
         override fun seek(): Nothing = throw AvcTransportInput.Unsupported(Proof.TS_CONTINUITY)
     }
 
-    private class VideoOutput(val storage: ByteArray, private val maxSamples: Int) : ExtractorOutput, TrackOutput {
+    private class VideoOutput(val storage: ByteArray, private val maxSamples: Int,
+                              private val trace: AvcTransportTrace?) : ExtractorOutput, TrackOutput {
         private var format: Format? = null
         private val samples = ArrayList<Sample>()
         private var written = 0
@@ -180,11 +187,13 @@ internal object AvcLegacyTsDemux {
         }
         override fun endTracks() = Unit
         override fun seekMap(seekMap: SeekMap) = Unit
+        fun partialTimeline() { trace?.timeline(samples, emptyList(), partial = true) }
         override fun format(format: Format) {
             verify(format.sampleMimeType == MimeTypes.VIDEO_H264 && format.drmInitData == null &&
                 format.cryptoType == C.CRYPTO_TYPE_NONE &&
                 format.width > 0 && format.height > 0 && format.initializationData.size == 2 &&
                 format.initializationData.all { it.size in 5..4100 }, Proof.TRACK_FORMAT)
+            trace?.format(pid, format)
             val previous = this.format
             verify(previous == null || (previous.width == format.width && previous.height == format.height &&
                 previous.initializationData.zip(format.initializationData).all { (left, right) -> left.contentEquals(right) }), Proof.FORMAT_CHANGE)
@@ -250,7 +259,7 @@ internal object AvcLegacyTsDemux {
     /** Check original video packets before asking the H.264 reader to close
      * its final access unit. A shortened final packet is required when PES
      * length is unbounded. An unknown ending is left to ordinary playback. */
-    internal fun verifyVideoEnd(bytes: ByteArray, pid: Int, active: () -> Boolean) {
+    internal fun verifyVideoEnd(bytes: ByteArray, pid: Int, trace: AvcTransportTrace? = null, active: () -> Boolean) {
         verify(pid in 1..0x1ffe, Proof.TRACK_COUNT)
         // A PES header may cross TS packet boundaries. Retain only its fixed
         // nine bytes and count the optional fields against actual payload.
@@ -269,6 +278,7 @@ internal object AvcLegacyTsDemux {
             if (at % (PACKET_BYTES * 256) == 0) check(active())
             val high = bytes.u8(at + 1)
             if (((high and 0x1f) shl 8) or bytes.u8(at + 2) != pid) continue
+            trace?.packetAt(at / PACKET_BYTES)
             val header = bytes.u8(at + 3)
             if (header and 0x10 == 0) continue
             if (last >= 0) {

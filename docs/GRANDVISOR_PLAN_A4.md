@@ -1,5 +1,49 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
+### Build 64 · legacy AVC preflight and reproducible diagnostics
+
+The recording matches signed APK 1.0.2600 at `5d2414c`. Both attempts on replay
+1000003917 stopped before the AVC scene opened its first decoder. The two-camera
+attempt rejected channel 1016 segment 222 at COLOUR. The three-camera attempt
+rejected channel 1025 segment 224 at COLOUR. Channel 1016 segment 224 also reported
+EXTRACTOR 15 ms later. The original exception type and header were absent, so the
+capture cannot resolve interruption versus malformed input or the exact VUI values.
+The packet-length rejection from build 62 did not recur. A fallback codec reported
+limited BT.709 SDR output. Its derived output cannot establish the source SPS.
+
+The Rust timing planner now reads raw AVC colour signalling on the transport path.
+Use limited BT.709 SDR defaults for missing fields on compatible progressive
+8-bit 4:2:0 feeds of at least 960×540. Reject conflicting declarations, HDR, full
+range, unsupported syntax and underspecified smaller frames. No changes to
+protected playback or the CMAF colour policy. Keep the original NAL units.
+
+With diagnostic recording on, `AVC_TS_V1` records the clear Annex B SPS/PPS
+returned by the demuxer, programme and segment clocks, audio anchors, decoder-order
+relative PTS, sizes and sync bits. The table caps at 600 frames. Incomplete data
+is marked. At a packet rejection the record includes the four-byte TS header and
+up to two adaptation header bytes when safe. A read-ahead offset is not a packet
+index. The capture excludes media samples, URLs, credentials and protected streams.
+Join phased records to `AVC_OWNER` by attempt, then inspect `AVC_PHASE_CUT`,
+`AVC_PHASE_READY`, `AVC_PHASE_COST`, `AVC_PHASE_CODEC` and fallback or retirement.
+A planned segment alone cannot prove that the scene started or displayed motion.
+
+Run the offline check from the repository root with an exported log or ZIP.
+
+```sh
+rustc --edition=2021 scripts/a4_avc_replay.rs -o /tmp/a4-avc-replay
+unzip -p Benchmark.zip '*.txt' | /tmp/a4-avc-replay
+```
+
+The VUI fields are width, height, full-range flag, primaries, transfer and matrix.
+Code 2 in the last three fields means unspecified. The tool replays the production
+header and timing checks. Payload-dependent validation, device admission, visible
+output and audio require separate evidence.
+
+For the separate 1000010453 switching benchmark, all 20 standard edits met
+submission limits. The installed reveal took 140.5 ms. The rapid cases, two
+standard feedback checks and both installed feedback checks missed. Picker
+preparation before Apply was unverified. Keep these device checks open.
+
 ### Candidate after build 62 · implementation and verification boundaries
 
 The signed candidate uses the production player for both pointer and scripted changes.

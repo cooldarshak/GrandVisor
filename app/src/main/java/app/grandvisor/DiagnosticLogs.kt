@@ -387,6 +387,10 @@ object DiagnosticLogs {
             appendQueue.offer("SELECTION_RESULT $snapshot")
     }
 
+    internal fun appendAvc(epoch: Int, record: String) {
+        if (recording) appendQueue.offerCurrent(epoch, record)
+    }
+
     /** Normal producers never take the disk writer lock. Fatal crash capture is durable best effort. */
     fun append(context: Context, text: String) {
         if (!text.startsWith("FATAL EXCEPTION")) {
