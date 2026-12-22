@@ -28,6 +28,7 @@ def make_packages(root, machine=183, classes=lab.TESTS):
         apk.writestr("classes2.dex", b"".join(f"Lapp/grandvisor/tiled/{cls};".encode() for cls in classes))
         names = ["hevc_tizen_cmaf_grid.mp4", "long-phase-0.m3u8", "long-phase-1.m3u8"]
         names.extend(f"long-phase-{group}-{camera}.ts" for group in range(2) for camera in range(2))
+        names.extend(f"transport-{h}.{ext}" for h in (1080, 540) for ext in ("ts", "pts"))
         for name in names:
             (media / name).write_bytes(b"fixture")
             apk.writestr("assets/"+name, b"fixture")

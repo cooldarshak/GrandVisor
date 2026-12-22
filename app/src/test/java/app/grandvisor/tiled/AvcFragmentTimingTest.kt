@@ -64,6 +64,39 @@ class AvcFragmentTimingTest {
         assertEquals(AvcTransportInput.Proof.PES_HEADER, rejected(first + first + first))
     }
 
+    @Test fun unboundedVideoEndsOnlyWithProvedPaddingAfterAdaptationFields() {
+        val prefix = ByteArray(188).apply {
+            this[0] = 0x47
+            this[1] = 0x41
+            this[3] = 0x1e
+            byteArrayOf(0, 0, 1, 0xe0.toByte(), 0, 0, 0x80.toByte(), 0, 0).copyInto(this, 4)
+        }
+        val middle = prefix.copyOf().apply { this[1] = 1; this[3] = 0x1f }
+        fun packet(fields: ByteArray): ByteArray {
+            val tail = ByteArray(188) { 0xff.toByte() }
+            tail[0] = 0x47
+            tail[1] = 1
+            tail[2] = 0
+            tail[3] = 0x30
+            tail[4] = fields.size.toByte()
+            fields.copyInto(tail, 5)
+            return prefix + middle + tail
+        }
+        fun verify(fields: ByteArray) {
+            val bytes = packet(fields)
+            AvcLegacyTsDemux.validatePackets(bytes) { true }
+            AvcLegacyTsDemux.verifyVideoEnd(bytes, 256) { true }
+        }
+        verify(byteArrayOf(0))
+        val metadata = byteArrayOf(0x1f) + ByteArray(13) + byteArrayOf(2, 8, 9, 1, 0)
+        verify(metadata + byteArrayOf(-1, -1))
+        for (bad in listOf(metadata, metadata + byteArrayOf(-1, 0), byteArrayOf(2, -1),
+            byteArrayOf(0x10), byteArrayOf(3, 1, -1))) {
+            assertEquals(AvcTransportInput.Proof.PES_END,
+                assertThrows(AvcTransportInput.Unsupported::class.java) { verify(bad) }.proof)
+        }
+    }
+
     private fun fragment(
         count: Int = 6,
         duration: Long = 1_800L,

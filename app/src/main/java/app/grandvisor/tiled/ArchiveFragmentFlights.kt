@@ -23,7 +23,8 @@ internal class ArchiveFragmentFlights {
 
     inner class Publisher internal constructor(private val key: Key) : AutoCloseable {
         internal var receiver: Receiver? = null
-        fun finish(bytes: ByteArray?, freshness: ArchiveResponseFreshness.Outcome, network: Any?) {
+        fun finish(bytes: ByteArray?, freshness: ArchiveResponseFreshness.Outcome, network: Any?,
+                   early: FiniteArchiveMetadataReuse.EarlyInput? = null) {
             synchronized(this@ArchiveFragmentFlights) {
                 if (active[key] !== this) return
                 active.remove(key)
@@ -31,7 +32,7 @@ internal class ArchiveFragmentFlights {
                     freshness == ArchiveResponseFreshness.Outcome.MISSING_LIFETIME)
                 val waiting = receiver
                 receiver = null
-                waiting?.deliver(if (eligible) bytes else null)
+                waiting?.deliver(if (eligible) bytes else null, early)
             }
         }
         override fun close() = finish(null, ArchiveResponseFreshness.Outcome.NOT_REQUESTED, null)
@@ -41,22 +42,32 @@ internal class ArchiveFragmentFlights {
         private val ready = CountDownLatch(1)
         private var pending: ByteArray? = null
 
-        internal fun deliver(bytes: ByteArray?) {
+        private var earlyInput: FiniteArchiveMetadataReuse.EarlyInput? = null
+
+        internal fun deliver(bytes: ByteArray?, early: FiniteArchiveMetadataReuse.EarlyInput?) {
             try {
-                if (bytes != null && bytes.isNotEmpty() && bytes.size <= limit) pending = bytes.copyOf()
+                if (bytes != null && bytes.isNotEmpty() && bytes.size <= limit) {
+                    pending = bytes.copyOf()
+                    earlyInput = early?.takeIf { it.size == bytes.size }
+                }
             } finally { ready.countDown() }
         }
 
         internal fun retire() {
             pending?.fill(0)
             pending = null
+            earlyInput = null
             ready.countDown()
         }
 
-        fun take(timeoutMs: Long): ByteArray? {
+        fun take(timeoutMs: Long, onEarly: ((FiniteArchiveMetadataReuse.FragmentUsage) -> Unit)? = null): ByteArray? {
             try {
                 if (!ready.await(timeoutMs, TimeUnit.MILLISECONDS)) return null
                 synchronized(this@ArchiveFragmentFlights) {
+                    earlyInput?.let {
+                        onEarly?.invoke(FiniteArchiveMetadataReuse.FragmentUsage(it.ticket, it.size,
+                            prefetched = true, early = it, direct = true))
+                    }
                     return pending.also { pending = null }
                 }
             } finally {

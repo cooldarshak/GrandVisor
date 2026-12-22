@@ -167,6 +167,32 @@ def exercise(tool, root, rate):
         print(f"{len(expected)} original MPEG-TS pictures packed identically across consecutive windows")
 
 
+def full_size_transport(root):
+    """Synthetic Main Profile inputs, matching the observed resolutions and rate.
+    The packetization and pictures are independent of the provider stream.
+    """
+    for width, height, level, bounded in ((1920, 1080, "4.2", False), (960, 540, "3.1", True)):
+        target = root / f"transport-{height}.ts"
+        run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+             f"testsrc2=size={width}x{height}:rate=50", "-frames:v", "300", "-pix_fmt", "yuv420p",
+             "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-threads", "2",
+             "-profile:v", "main", "-level:v", level, "-colorspace", "bt709",
+             "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+             "-x264-params", "keyint=50:scenecut=0:bframes=1:b-adapt=0:ref=2:slices=4:open-gop=0",
+             "-omit_video_pes_length", "0" if bounded else "1", "-muxdelay", "0",
+             "-output_ts_offset", "1.038" if bounded else "1.0", "-f", "mpegts", str(target)], check=True)
+        probe = json.loads(run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                                "-show_entries", "packet=pts_time,flags:stream=profile,width,height",
+                                "-of", "json", str(target)], capture_output=True, check=True).stdout)
+        stream = probe["streams"][0]
+        assert (stream["profile"], stream["width"], stream["height"]) == ("Main", width, height)
+        packets = probe["packets"]
+        pts = [round(float(packet["pts_time"]) * 1_000_000) for packet in packets]
+        assert pts != sorted(pts) and sorted(pts) == [pts[0] + i * 20_000 for i in range(300)]
+        assert [i for i, packet in enumerate(packets) if "K" in packet["flags"]] == list(range(0, 300, 50))
+        target.with_suffix(".pts").write_text("".join(f"{stamp}\n" for stamp in pts))
+
+
 def phased_transport_playlists(root):
     """Fixed renditions and original source clocks, 7 ms apart."""
     for camera in range(2):
@@ -270,3 +296,4 @@ if __name__ == "__main__":
         for fps in (25, 50):
             exercise(tool, assets, fps)
         phased_transport_playlists(assets)
+        full_size_transport(assets)

@@ -124,6 +124,7 @@ def check_packages():
     files = {f.relative_to(media).as_posix(): f for f in media.rglob("*") if f.is_file()}
     required = {"hevc_tizen_cmaf_grid.mp4", "long-phase-0.m3u8", "long-phase-1.m3u8"}
     required.update(f"long-phase-{group}-{camera}.ts" for group in range(2) for camera in range(2))
+    required.update(f"transport-{h}.{ext}" for h in (1080, 540) for ext in ("ts", "pts"))
     if not required.issubset(files):
         raise LabError("Missing generated media.")
     with zipfile.ZipFile(TEST) as apk:

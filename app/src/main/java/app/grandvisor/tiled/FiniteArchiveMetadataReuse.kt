@@ -172,8 +172,15 @@ internal class FiniteArchiveMetadataReuse(
     // with the result, never the authority, URL or payload in diagnostics.
     // Detached usage token, no backing bytes, URI, or authority. A canceled
     // group cannot count as useful, and rereads count only once in usefulBytes.
+    // One read can race both a direct subscriber and a cache lookup. They
+    // share a scalar receipt, never a reference to the video or its session.
+    class EarlyInput(val ticket: Long, val size: Int) {
+        internal var inspected = false
+    }
+
     class FragmentUsage internal constructor(
         internal val ticket: Long, internal val size: Int, internal val prefetched: Boolean,
+        internal val early: EarlyInput? = null, internal val direct: Boolean = false,
     ) {
         internal var used = false
     }
@@ -599,6 +606,8 @@ internal class FiniteArchiveMetadataReuse(
     private var reusedBytes = 0L
     private var prefetchedStoredBytes = 0L
     private var prefetchedInspectedBytes = 0L
+    private var earlyCacheBytes = 0L
+    private var earlyFlightBytes = 0L
     private var distantBypassBytes = 0L
     private var deferredForecastBytes = 0L
     private var deferredByClock = 0L
@@ -624,6 +633,8 @@ internal class FiniteArchiveMetadataReuse(
         reusedBytes=0L
         prefetchedStoredBytes=0L
         prefetchedInspectedBytes=0L
+        earlyCacheBytes=0L
+        earlyFlightBytes=0L
         distantBypassBytes=0L
         deferredForecastBytes=0L
         deferredByClock=0L
@@ -864,6 +875,16 @@ internal class FiniteArchiveMetadataReuse(
                 if (epoch!=generation || !mediaAllowed || pickerArchiveAccess?.staging == true) return
                 for (usage in receipts) {
                     if (usage==null || usage.ticket!=mediaEpoch) continue
+                    val early = usage.early
+                    if (early != null && early.ticket == mediaEpoch && early.size == usage.size && !early.inspected) {
+                        early.inspected = true
+                        if (usage.direct) earlyFlightBytes += usage.size else earlyCacheBytes += usage.size
+                        if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                            "CAMERA_EARLY_INPUT result=INSPECTED origin=${if (usage.direct) "FLIGHT" else "CACHE"} bytes=${usage.size}")
+                    }
+                    // Joined bytes are never a cache hit, even when a copy
+                    // of the same read was independently admitted to storage.
+                    if (usage.direct) continue
                     reusedBytes+=usage.size
                     if (!usage.used) {
                         usefulBytes+=usage.size
@@ -972,6 +993,7 @@ internal class FiniteArchiveMetadataReuse(
                     "undoHits=$undoHits reclaimedPlayedBytes=$playedReclaimed fullDeferrals=$fullDeferrals " +
                     "distantReclaimedBytes=$distantReclaimed rewindProtected=$rewindKept rewindHits=$rewindHits " +
                     "storedBytes=$storedBytes usefulBytes=$usefulBytes reusedBytes=$reusedBytes " +
+                    "earlyCacheBytes=$earlyCacheBytes earlyFlightBytes=$earlyFlightBytes " +
                     "prefetchedStoredBytes=$prefetchedStoredBytes prefetchedInspectedBytes=$prefetchedInspectedBytes " +
                     "distantBypassBytes=$distantBypassBytes clockDeferrals=$deferredByClock " +
                     "deferredForecastBytes=$deferredForecastBytes usageScope=INSPECTED_INPUTS"
@@ -1052,9 +1074,9 @@ internal class FiniteArchiveMetadataReuse(
             owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket)
         fun rememberReplayFragment(key:FragmentKey,bytes:ByteArray,ttl:Long,budget:Long,ticket:Long,
                                    network:Any,optional:Boolean,positionUs:Long?=null,programme:Boolean=false,
-                                   expiresAtMs:Long=Long.MAX_VALUE):Boolean =
+                                   expiresAtMs:Long=Long.MAX_VALUE,early:EarlyInput?=null):Boolean =
             snapshotsEnabled() && owner.rememberFragment(epoch,key,bytes,ttl,budget,ticket,
-                networkScope=network,optional=optional,positionUs=positionUs,programme=programme,expiresAtMs=expiresAtMs)
+                networkScope=network,optional=optional,positionUs=positionUs,programme=programme,expiresAtMs=expiresAtMs,early=early)
         // Capture the exact new holder and its parents in the store's
         // critical section. A missing or stale prerequisite loses evidence,
         // without changing normal retention or later demand validation.
@@ -1530,7 +1552,8 @@ internal class FiniteArchiveMetadataReuse(
                                                 warmReceipt:WarmReceipt?=null,networkScope:Any?=null,optional:Boolean=false,
                                                 positionUs:Long?=null,programme:Boolean=false,
                                                 // Default arguments run before this synchronized method acquires the lock.
-                                                receivedAt:Long=nowMs(),expiresAtMs:Long=Long.MAX_VALUE):Boolean{
+                                                receivedAt:Long=nowMs(),expiresAtMs:Long=Long.MAX_VALUE,
+                                                early:EarlyInput?=null):Boolean{
         fun reject(reason:String):Boolean {
             if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                 "CAMERA_STORE_DECLINED reason=$reason optional=$optional entries=${fragments.size} bytes=$fragmentBytes budget=$budget")
@@ -1721,7 +1744,7 @@ internal class FiniteArchiveMetadataReuse(
         lookups.addAndGet(Lookup.FRAGMENT_STORE_BYTES.ordinal,stored.size.toLong())
         val prefetched = optional || warmReceipt != null
         fragments[key]=FragmentEntry(stored,expires,warmReceipt,networkScope,optional,programme=programme || replaced?.programme == true,
-            usage=FragmentUsage(mediaEpoch,stored.size,prefetched))
+            usage=FragmentUsage(mediaEpoch,stored.size,prefetched,early))
         storedBytes+=bytes.size
         if (prefetched) prefetchedStoredBytes+=stored.size
         if (app.grandvisor.DiagnosticLogs.recording) {

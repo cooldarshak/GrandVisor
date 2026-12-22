@@ -821,7 +821,9 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
             init.report.tracks.any { it.encrypted }) return
         val number = indexedStarts(playlist, playlist.startTimeUs).lastAtOrBefore(target.programmeStartUs)
         val segment = playlist.segments.getOrNull(number) ?: return
-        if (playlist.startTimeUs + segment.relativeStartTimeUs != target.programmeStartUs ||
+        if (segment.hasGapTag || segment.fullSegmentEncryptionKeyUri != null || segment.drmInitData != null ||
+            segment.initializationSegment?.drmInitData != null ||
+            playlist.startTimeUs + segment.relativeStartTimeUs != target.programmeStartUs ||
             segment.durationUs != target.durationUs) return
         val limit = app.grandvisor.PickerWarmSelectionPolicy.videoLimit(height)
         if (segment.byteRangeLength > limit || budget < limit * 2L) return
@@ -853,9 +855,10 @@ internal class F1HlsFeedCapture(factory: DataSource.Factory, private val maximum
                     !current()) return
                 val expiry = if (response.metadataTtlMs > 0L) response.metadataExpiresAtMs else response.clearMediaUntilMs
                 val now = android.os.SystemClock.elapsedRealtime()
+                val early = FiniteArchiveMetadataReuse.EarlyInput(ticket, body.size)
                 val stored = expiry > now && reuse.rememberReplayFragment(key, body, expiry - now, budget, ticket,
-                    network, optional = true, expiresAtMs = expiry)
-                if (current()) publisher.finish(body, response.metadataFreshness, network)
+                    network, optional = true, expiresAtMs = expiry, early = early)
+                if (current()) publisher.finish(body, response.metadataFreshness, network, early)
                 if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                     "CAMERA_EARLY_INPUT lane=$index group=$number bytes=${body.size} stored=$stored")
             } finally {

@@ -59,6 +59,25 @@ class AvcPhasedTransportAndroidTest {
 
     @Test fun keepsStaggeredPicturesAndRetiresOnlyAfterTheNextOriginalIdr() {
         val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        // Independently demux six seconds at each observed Main Profile
+        // resolution. Check B-frame reordering against FFprobe in decode
+        // order, before the smaller fixtures exercise cross-camera packing.
+        for ((width, height) in listOf(1920 to 1080, 960 to 540)) {
+            val times = assets.open("transport-$height.pts").bufferedReader().useLines { lines ->
+                lines.map { it.toLong() }.toList()
+            }
+            val body = assets.open("transport-$height.ts").use { it.readBytes() }
+            val opened = AvcTransportInput.open(body, 6_000_000L) { true }
+            opened.source.use { source ->
+                val format = source.getTrackFormat(0)
+                assertEquals(width, format.getInteger(android.media.MediaFormat.KEY_WIDTH))
+                assertEquals(height, format.getInteger(android.media.MediaFormat.KEY_HEIGHT))
+                assertEquals(20_000L, opened.plan.cadenceUs)
+                assertEquals(List(6) { 50 }, opened.plan.groups.map { it.frames })
+                assertEquals(300, times.size)
+                assertEquals(times, opened.relativePtsInDecodeOrder.map { it + opened.firstPtsUs })
+            }
+        }
         verifySplitHeader(assets.open("phase-0-0.ts").use { it.readBytes() })
         val sizes = listOf(352 to 288, 640 to 360)
         val choices = sizes.mapIndexed { camera, size ->

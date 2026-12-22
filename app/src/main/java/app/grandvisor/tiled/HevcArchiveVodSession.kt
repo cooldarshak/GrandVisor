@@ -3011,9 +3011,19 @@ internal class HevcArchiveVodSession(
             // remains independently owned by the playing graph. A miss cannot
             // open a network read until regular foreground demand takes over.
             if (reuseOnly && candidate && hit==null) throw IOException("Earlier camera input evicted")
+            var earlyFlight: FiniteArchiveMetadataReuse.FragmentUsage? = null
             val joined = pickerDelivery?.bytes ?: if (key != null && hit == null && (candidate || reuseOnly))
-                transfers?.join(key, fragmentBudget)?.take(if (reuseOnly) 1_200L else 5_760L)
+                transfers?.join(key, fragmentBudget)?.take(if (reuseOnly) 1_200L else 5_760L) { earlyFlight = it }
                 else null
+            // The producer stores before withdrawing its flight. If it
+            // finished between lookup and subscription, recover that exact
+            // entry before starting a second transfer for the same segment.
+            if (candidate && key != null && hit == null && joined == null &&
+                finiteReuse?.hasFragments(listOf(key.media), fragmentBudget, key.network) == true) {
+                hit = finiteReuse.fragmentHit(key.media, fragmentBudget, key.network,
+                    optional = seek == null && speculativeOpen(), rewindFromUs = seek?.rewindFromUs,
+                    requireNetworkScope = true)
+            }
             if (reuseOnly && hit == null && joined == null) throw ArchiveWarmupCancelledException()
             if (joined != null && app.grandvisor.DiagnosticLogs.recording)
                 android.util.Log.i("GrandVisorSingleDecoder", "CAMERA_JOINED_TRANSFER group=$number lane=$i bytes=${joined.size}")
@@ -3033,7 +3043,7 @@ internal class HevcArchiveVodSession(
             val cachedSource=hit?.bytes ?: joined
             // A superseding selection may subscribe while this exact candidate
             // is still downloading. Only the validated producer publishes.
-            val publisher = if (key != null && joined == null) transfers?.publish(key) else null
+            val publisher = if (key != null && joined == null && hit == null) transfers?.publish(key) else null
             val progressiveFeed=networkCapture?.feed(i)
             val timing = if (candidate) actionTrace?.switchTiming else null
             val response = try {
@@ -3084,7 +3094,7 @@ internal class HevcArchiveVodSession(
                     app.grandvisor.MediaMemoryAccounting.Kind.CLEAR_SOURCE,bytes.size.toLong())
             val freshUntil=response?.metadataExpiresAtMs?:0L
             cacheHits[i]=hit!=null
-            if (receipts!=null) receipts[i]=hit?.usage
+            if (receipts!=null) receipts[i]=hit?.usage ?: earlyFlight
             readMs[i] = (System.nanoTime() - readStarted) / 1_000_000L
             readBytes[i] = bytes.size
             if (cachedSource != null) timing?.reused(number,i,queueMs[i],readMs[i],bytes.size,joined != null)
@@ -3176,10 +3186,10 @@ internal class HevcArchiveVodSession(
                 throw timeout
             }
             checkOpen()
-            if (productionEpoch==fetchEpoch && deferUsage!=null && receipts!=null && cacheHits.any { it }) {
+            if (productionEpoch==fetchEpoch && deferUsage!=null && receipts!=null && receipts.any { it != null }) {
                 deferUsage(receipts)
             } else if (productionEpoch==fetchEpoch && (seek!=null || !speculativeOpen())) {
-                if (receipts!=null && cacheHits.any { it }) finiteReuse?.consumedSources(receipts)
+                if (receipts!=null && receipts.any { it != null }) finiteReuse?.consumedSources(receipts)
                 if (seek!=null && app.grandvisor.DiagnosticLogs.recording) {
                     val hits=cacheHits.count { it }
                     val joined=sharedReads.count { it }

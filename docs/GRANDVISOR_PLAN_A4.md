@@ -37,6 +37,14 @@ benchmark verdict over to the AVC replay. No physical case was credited in the r
 15. Exercise the original and split-header AVC inputs, earlier-boundary and undo decisions, receipt validation and rotating-log deduplication. Run the candidate phone and TV fixture jobs separately from signing.
 16. Keep the physical evidence inventory open until matched recordings and sustained runs are bound to the candidate. The generated fixtures cannot substitute for the provider stream or physical measurements.
 
+#### Follow-up verification of the build 59 findings
+
+* **Legacy video.** Check the terminal video packet after the optional clock, splice, private data and extension fields. A field length alone cannot prove a complete picture. A flags-only padding field must be empty. Keep rejecting truncated fields, non-stuffing bytes and ambiguous ends. The old log cannot distinguish this case from the other packet and sample checks.
+* **Reference clips.** In the phone and TV transport test, compare all 600 decode-order timestamps against FFprobe and check the Rust group plan for two six-second, 50 fps AVC Main Profile clips. International and onboard dimensions are 1920 × 1080 and 960 × 540. The synthetic clips have four slices per picture, B-frame reordering, different PES length modes and a 38 ms offset. The smaller tests separately exercise cross-camera packing and decoding. Only a provider replay can establish compatibility with the actual programme.
+* **Miss during handoff.** A clear input can finish between the first lookup and joining its transfer. Check the exact network-scoped entry again before a candidate starts a redundant read. Exclude gaps and protected inputs from early fetch.
+* **Useful work.** An early read and its stored copy share a detached receipt. Count the first successful foreground source inspection once across both paths. Direct joins do not increment cache bytes. Report `earlyInputInspectedBytes_CACHE` and `earlyInputInspectedBytes_FLIGHT` separately from fetched and stored bytes. These are source inspections, not proof of readiness at Apply, decoder output or visible frames. A rotated log can start after the associated read.
+* **Outstanding hardware evidence.** The two failed rapid edits, four late feedback submissions, one slow expansion, one late retirement and unknown prepared-at-Apply case remain on the checklist. Keep the A4-01 F1 Live and onboard benchmark separate from A4-04 International and onboard playback. Do not promote historical captures to a newer binary.
+
 ### Build 56 device audit and follow-up
 
 The export for source `f01f3fd` contains 29,030 lines in two rotated phone logs and a separate A4-01 summary. Keep the observations below scoped to that capture. It predates the source and capture binding now required for standalone exports. There is no matching TV, physical display, power or sustained workload result.

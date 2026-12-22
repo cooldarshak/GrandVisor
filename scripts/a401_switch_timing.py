@@ -470,6 +470,11 @@ def runtime_evidence(path):
         elif "GrandVisorSingleDecoder: CAMERA_EARLY_INPUT " in line:
             if fields.get("result") == "DECLINED":
                 counts["earlyInputDeclined"] += 1
+            elif (fields.get("result") == "INSPECTED" and fields.get("origin") in ("CACHE", "FLIGHT")
+                  and re.fullmatch("[1-9][0-9]{0,8}", fields.get("bytes", ""))):
+                counts["earlyInputInspected"] += 1
+                counts["earlyInputInspectedBytes"] += int(fields["bytes"])
+                counts["earlyInputInspectedBytes_" + fields["origin"]] += int(fields["bytes"])
             elif fields.get("stored") in ("true", "false") and re.fullmatch("[0-9]{1,9}", fields.get("bytes", "")):
                 counts["earlyInputReads"] += 1
                 counts["earlyInputBytes"] += int(fields["bytes"])

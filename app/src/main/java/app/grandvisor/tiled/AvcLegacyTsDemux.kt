@@ -287,7 +287,7 @@ internal object AvcLegacyTsDemux {
             }
             received += count
             verify(expected == 0 || received <= expected, Proof.PES_LENGTH)
-            stuffed = adaptation == 1 || adaptation > 2 && hasTrailingStuffing(bytes, at + 5, payload)
+            stuffed = adaptation == 1 || adaptation >= 2 && hasTrailingStuffing(bytes, at + 5, payload)
         }
         verify(last >= 0, Proof.PES_PREFIX)
         finishPes(true)
@@ -295,10 +295,23 @@ internal object AvcLegacyTsDemux {
 
     private fun hasTrailingStuffing(bytes: ByteArray, flagOffset: Int, payloadOffset: Int): Boolean {
         val flags = bytes.u8(flagOffset)
-        // Accept the ordinary adaptation flags and optional PCR. Other
-        // adaptation layouts do not prove an unbounded PES ending here.
-        if (flags and 0x0f != 0) return false
-        val from = flagOffset + 1 + if (flags and 0x10 != 0) 6 else 0
+        // An empty flags byte alone consumes two bytes of padding. When
+        // metadata is present, its bytes are not evidence of a shorter PES.
+        // Walk fields in ISO 13818-1 order and require real 0xff stuffing
+        // after them. Never search the picture bytes for a padding pattern.
+        var from = flagOffset + 1
+        if (from == payloadOffset) return flags == 0
+        if (flags and 0x10 != 0) from += 6 // PCR
+        if (flags and 0x08 != 0) from += 6 // OPCR
+        if (flags and 0x04 != 0) from++ // splice countdown
+        if (flags and 0x02 != 0) {
+            if (from >= payloadOffset) return false
+            from += 1 + bytes.u8(from)
+        }
+        if (flags and 0x01 != 0) {
+            if (from >= payloadOffset) return false
+            from += 1 + bytes.u8(from)
+        }
         return from < payloadOffset && (from until payloadOffset).all { bytes.u8(it) == 0xff }
     }
 

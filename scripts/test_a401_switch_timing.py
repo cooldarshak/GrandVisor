@@ -964,6 +964,8 @@ class A401SwitchTimingTest(unittest.TestCase):
             "12-22 07:23:33.589 19166 23 I GrandVisorSingleDecoder: AVC_PROGRAMME_CLOCK result=PRIMARY_CLOCK startDeltaUs=-1234 durationDeltaUs=200",
             "12-22 07:23:33.590 19166 23 I GrandVisorSingleDecoder: AVC_TRANSPORT_REJECT camera=1025 segment=75 proof=PES_END",
             "12-22 07:23:33.590 19166 23 I GrandVisorSingleDecoder: CAMERA_EARLY_INPUT lane=4 group=15 bytes=400 stored=true",
+            "12-22 07:23:33.591 19166 23 I GrandVisorSingleDecoder: CAMERA_EARLY_INPUT result=INSPECTED origin=FLIGHT bytes=400",
+            "12-22 07:23:33.592 19166 23 I GrandVisorSingleDecoder: CAMERA_EARLY_INPUT result=INSPECTED origin=CACHE bytes=200",
             "12-22 07:23:33.590 19166 23 I GrandVisorSingleDecoder: AVC_PHASE_INPUT fullBytes=123450 admittedBytes=98880",
             "12-22 07:23:33.591 19166 23 I GrandVisorSingleDecoder: CAMERA_REFILL inputPacedRenders=8 guardedBurstRenders=2",
             "12-22 07:23:33.593 19166 23 I GrandVisorSingleDecoder: AVC_PHASE_COST totalBytes=123456",
@@ -982,6 +984,10 @@ class A401SwitchTimingTest(unittest.TestCase):
         self.assertEqual(counts["avcTransport_PES_END_camera1025_segment75"], 1)
         self.assertEqual(counts["earlyInputStored"], 1)
         self.assertEqual(counts["earlyInputBytes"], 400)
+        self.assertEqual(counts["earlyInputInspected"], 2)
+        self.assertEqual(counts["earlyInputInspectedBytes"], 600)
+        self.assertEqual(counts["earlyInputInspectedBytes_FLIGHT"], 400)
+        self.assertEqual(counts["earlyInputInspectedBytes_CACHE"], 200)
         self.assertEqual(counts["avcProjectedPeak_totalBytes"], 123456)
         self.assertEqual(counts["avcPhaseInput_BOUNDED"], 1)
         self.assertEqual(counts["max_guardedBurstRenders"], 2)

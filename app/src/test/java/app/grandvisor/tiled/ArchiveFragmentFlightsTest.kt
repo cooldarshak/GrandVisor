@@ -16,6 +16,53 @@ class ArchiveFragmentFlightsTest {
     private val bytes = byteArrayOf(1,2,3,4)
     private val missing = ArchiveResponseFreshness.Outcome.MISSING_LIFETIME
 
+    @Test fun inspectedEarlyReadsAreCreditedOnceAcrossDeliveryPaths() {
+        for (directFirst in listOf(true, false)) {
+            val owner = FiniteArchiveMetadataReuse(replaySnapshots = true) { 1L }
+            val scope = owner.scope("ua", "auth", "ent")
+            val ticket = checkNotNull(scope.fragmentTicket())
+            val early = FiniteArchiveMetadataReuse.EarlyInput(ticket, bytes.size)
+            val cap = FiniteArchiveMetadataReuse.BASE_FRAGMENT_BYTES
+            val source = flights.publish(key())!!
+            val receiver = flights.join(key(), 4)!!
+            assertTrue(scope.rememberReplayFragment(media, bytes, 500, cap, ticket, "wifi",
+                optional = true, early = early))
+            source.finish(bytes, ArchiveResponseFreshness.Outcome.FRESH, "wifi", early)
+            assertNull(flights.join(key(), 4))
+            assertTrue(scope.hasFragments(listOf(media), cap, "wifi"))
+            val cached = scope.fragmentHit(media, cap, "wifi", requireNetworkScope = true)!!.usage
+            var direct: FiniteArchiveMetadataReuse.FragmentUsage? = null
+            assertArrayEquals(bytes, receiver.take(0) { direct = it })
+            assertNotNull(direct)
+            assertTrue(scope.sourceStats().contains("earlyCacheBytes=0 earlyFlightBytes=0"))
+            val first = if (directFirst) direct else cached
+            scope.consumedSources(arrayOf(first))
+            if (directFirst) assertTrue(scope.sourceStats().contains("usefulBytes=0 reusedBytes=0"))
+            scope.consumedSources(arrayOf(cached, direct))
+            assertTrue(scope.sourceStats().contains(if (directFirst) "earlyCacheBytes=0 earlyFlightBytes=4"
+                else "earlyCacheBytes=4 earlyFlightBytes=0"))
+            assertTrue(scope.sourceStats().contains("usefulBytes=4"))
+        }
+    }
+
+    @Test fun rejectedAndRetiredEarlyTransfersCannotClaimInspection() {
+        val owner = FiniteArchiveMetadataReuse(replaySnapshots = true) { 1L }
+        val scope = owner.scope("ua", "auth", "ent")
+        val early = FiniteArchiveMetadataReuse.EarlyInput(scope.fragmentTicket()!!, bytes.size)
+        val source = flights.publish(key())!!
+        val receiver = flights.join(key(), 4)!!
+        source.finish(bytes, missing, "mobile", early)
+        assertNull(receiver.take(0) { fail("wrong network") })
+        val next = flights.publish(key())!!
+        val valid = flights.join(key(), 4)!!
+        next.finish(bytes, missing, "wifi", early)
+        var direct: FiniteArchiveMetadataReuse.FragmentUsage? = null
+        assertArrayEquals(bytes, valid.take(0) { direct = it })
+        owner.clear()
+        scope.consumedSources(arrayOf(direct))
+        assertFalse(early.inspected)
+    }
+
     @Test fun segment447JoinsOnlyOverlappingReadsAndNeverReplaysMissingLifetime() {
         val source = flights.publish(key())!!
         val receiver = flights.join(key(), 4)!!
