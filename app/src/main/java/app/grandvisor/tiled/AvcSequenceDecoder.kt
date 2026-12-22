@@ -455,7 +455,12 @@ internal object AvcSequenceDecoder {
                     // Never borrow an input slot while a playlist or fragment
                     // read can block the packet iterator.
                     if (packet == null && !exhausted) {
+                        val preparationStart = SystemClock.elapsedRealtime()
                         if (packets.hasNext()) packet = nextPacket() else exhausted = true
+                        // Opening a phased window can wait for the renderer to
+                        // return pictures while audio is paused. The codec has
+                        // no borrowed slots here, so exclude this wait.
+                        progress += SystemClock.elapsedRealtime() - preparationStart
                     }
                     val slot = codec.dequeueInputBuffer(2_000)
                     if (slot >= 0) {
