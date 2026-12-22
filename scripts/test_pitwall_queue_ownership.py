@@ -1,5 +1,8 @@
 import unittest
-from analyze_pitwall_queue_ownership import analyze
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import zipfile
+from analyze_pitwall_queue_ownership import analyze, capture_lines
 
 class QueueOwnershipTest(unittest.TestCase):
     def test_classified_repeats_count_only_events_after_first_raw_line(self):
@@ -59,6 +62,47 @@ class QueueOwnershipTest(unittest.TestCase):
         self.assertIsNone(analyze([q + "0"])["queues"][0]["events_per_active_second"])
         with self.assertRaises(ValueError):
             analyze([], 0)
+
+    def test_rotated_capture_keeps_nested_names_and_balances_owners(self):
+        prefix = "12-22 09:43:30.948 2846 3604 E "
+        label = "2afae01 SurfaceView[example/MainActivity]@0#1(BLAST Consumer)1"
+        queue = prefix + f"BufferQueueProducer: [{label}](id:abc,api:3,p:2846,c:2846) "
+        poll = queue + ("dequeueBuffer: waitForFreeSlotThenRelock: timeout. "
+                        "dequeuedCount: 21, acquiredCount: 2, mDequeueTimeout: 0")
+        create = prefix + "App: GRAPHICS_OWNER_EVENT owner=7 event=CREATE contexts=1"
+        release = prefix + "App: GRAPHICS_OWNER_EVENT owner=7 event=RELEASE"
+        first = "\n".join([create, poll, poll, queue + "detachBuffer: slot 3 is not owned by the producer"])
+        second = "\n".join([poll, queue + "cancelBuffer: slot 2 is not owned by the producer", release])
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "benchmark.zip"
+            with zipfile.ZipFile(path, "w") as arc:
+                arc.writestr("pitwall-02.log.txt", second)
+                arc.writestr("logs/pitwall-01.log.txt", first)
+                arc.writestr("unrelated.json", release)
+            result = analyze(capture_lines([path]))
+            paths = [Path(directory) / name for name in ("first.log", "second.log")]
+            for part, content in zip(paths, (first, second)):
+                part.write_text(content)
+            self.assertEqual(result, analyze(capture_lines(paths)))
+        row, = result["queues"]
+        self.assertEqual(label, row["name"])
+        self.assertEqual(2, row["nonblocking"])
+        self.assertEqual(0, row["configured_wait_events"])
+        slot, = result["slot_ownership_messages"]
+        self.assertEqual(1, slot["detachBuffer"])
+        self.assertEqual(1, slot["cancelBuffer"])
+        self.assertEqual(1, result["owner_creates"])
+        self.assertEqual(1, result["owner_releases"])
+        self.assertEqual(0, result["owners_at_end"])
+        self.assertEqual(0, result["unmatched_releases"])
+
+    def test_empty_zip_is_not_clean_evidence(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "empty.zip"
+            with zipfile.ZipFile(path, "w") as arc:
+                arc.writestr("summary.json", "{}")
+            with self.assertRaisesRegex(ValueError, "No device logs"):
+                analyze(capture_lines([path]))
 
     def test_missing_not_zero(self):
         data = analyze([])

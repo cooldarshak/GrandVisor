@@ -18,6 +18,19 @@ benchmark verdict over to the AVC replay. No physical case was credited in the r
 | 07 | The mixed session revealed stalls, including during AVC startup. | Steady one, four and eight camera measurements, retained memory over 100 cycles, battery, matched phone and TV endurance and race-length tests remain separate requirements. |
 | 08 | The automated run finished, with 19/20 inside revised motion submission limits. | The aggregate checklist is MISSED. All 128 physical inventory cases are UNKNOWN. Device submission, actual display, sound and input latency are different measurements. |
 
+#### Build 59 graphics lifecycle cross-check
+
+Run `python3 scripts/analyze_pitwall_queue_ownership.py Benchmark.zip` on the original export, or pass its plain logs in capture order. The ZIP stores the newer log first. Analyzing either half alone breaks owner lifetimes at the rotation. Both input methods give the same results when processed in order.
+
+| Queue | Nonblocking refusals | Detach warnings | Cancel errors |
+|---|---:|---:|---:|
+| SurfaceTexture | 5,484 | 602 | 0 |
+| SurfaceView | 271 | 174 | 0 |
+| MediaCodec.release | 45 | 912 | 40 |
+| Total | 5,800 | 1,688 | 40 |
+
+The earlier queue parser missed the 271 SurfaceView events because their names contain nested brackets. Across 19 queues there were zero recorded refusals with a nonzero wait configuration. Actual stall time is unmeasured. All three app graphics owner creates matched releases with no duplicate creates, orphan changes or live owners at capture end. All 27 sampled codec windows recorded zero backward PTS. These findings apply only to the recorded owners and windows. They cannot establish individual slot ownership or explain the 40 cancel errors. Keep the platform release and display-gap checks open.
+
 **Changes to verify against the sixteen findings**
 
 1. Validate video PES headers across packet boundaries, including continuity wrap and exact retransmission. Reject changed duplicates, incomplete bounded packets and ambiguous final payloads.

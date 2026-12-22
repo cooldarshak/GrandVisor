@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
 """M51/M52: summarize actual queue refusals and graphics ownership, not inferred allocation bytes."""
 import argparse
+from collections import Counter
+from io import TextIOWrapper
+import zipfile
 import json
 import math
 import re
 from pathlib import Path
 
-QUEUE = re.compile(r"\[([^\]]+)\]\(id:([^,]+),[^)]*\).*?dequeuedCount:\s*(\d+),\s*acquiredCount:\s*(\d+),\s*mDequeueTimeout[:=]\s*(-?\d+)")
+# SurfaceView names include a nested [package/activity] before the BLAST
+# suffix. The queue identity begins at the outer closing bracket.
+QUEUE = re.compile(r"BufferQueueProducer:\s*\[(.+?)\]\(id:([^,]+),[^)]*\)")
+COUNTS = re.compile(r"dequeuedCount:\s*(\d+),\s*acquiredCount:\s*(\d+),\s*mDequeueTimeout[:=]\s*(-?\d+)")
+SLOT = re.compile(r"(detachBuffer|cancelBuffer): slot \d+ is not owned by the producer")
 REPEAT = re.compile(
     r"^BUFFER_QUEUE_TIMEOUT repeats=(\d+) "
     r"(?:kind=(?:NONBLOCKING_REFUSAL|TIMED_DEQUEUE) physicalPresentation=NOT_MEASURED )?last="
@@ -15,10 +22,47 @@ THREADTIME = re.compile(r"(?:^|last=)\s*(?:\d{4}-)?\d{2}-\d{2}\s+\d{2}:\d{2}:\d{
 ENDPOINTS = re.compile(r"\bp:\s*(-?\d+),\s*c:\s*(-?\d+)")
 FIELDS = re.compile(r"(\w+)=([^\s]+)")
 
+def _parts(paths):
+    for path in paths:
+        if zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as archive:
+                logs = [info for info in archive.infolist() if info.filename.endswith((".log", ".log.txt"))]
+                if not logs:
+                    raise ValueError("No device logs in archive")
+                for part in sorted(logs, key=lambda item: Path(item.filename).name):
+                    with archive.open(part) as raw, TextIOWrapper(raw, encoding="utf-8", errors="replace") as lines:
+                        yield lines
+        else:
+            with path.open(encoding="utf-8", errors="replace") as lines:
+                yield lines
+
+
+def capture_lines(paths):
+    """Read one capture in order, preserving repeats within each rotation."""
+    seen = Counter()
+    for lines in _parts(paths):
+        current = Counter()
+        for raw in lines:
+            if not any(marker in raw for marker in ("BufferQueueProducer:", "GRAPHICS_OWNER_EVENT ",
+                       "codecBackwardPts=", "SCENE_ASYNC_FENCE_WAIT ", "SCENE_DECODER_INGRESS ",
+                       "platformGraphicsKiB=")):
+                continue
+            line = raw.rstrip("\r\n")
+            # A timestamp, PID and thread identify replayed logcat records.
+            # Untimestamped counters can legitimately repeat in later files.
+            if THREADTIME.search(line):
+                current[line] += 1
+                if current[line] <= seen[line]:
+                    continue
+            yield line
+        seen |= current
+
+
 def analyze(lines, active_seconds=None):
     if active_seconds is not None and (not math.isfinite(active_seconds) or active_seconds <= 0):
         raise ValueError("Active duration must be positive and finite")
     queues = {}
+    slot_events = {}
     owners = {}
     released = 0
     created = 0
@@ -36,13 +80,24 @@ def analyze(lines, active_seconds=None):
         thread = THREADTIME.search(line)
         pid = int(thread[1]) if thread else None
         q = QUEUE.search(line)
-        if q and "BufferQueueProducer" in line and "waitForFreeSlotThenRelock" in line:
-            name, identity, dequeued, acquired, timeout = q.groups()
-            repeat = REPEAT.match(line)
-            count = int(repeat.group(1)) if repeat else 1
-            endpoints = ENDPOINTS.search(line)
+        if q:
+            name, identity = q.groups()
+            endpoints = ENDPOINTS.search(q.group())
             producer, consumer = map(int, endpoints.groups()) if endpoints else (None, None)
             key = (pid, producer, consumer, name, identity)
+            slot = SLOT.search(line, q.end())
+            if slot:
+                violation = slot_events.setdefault(key, {"name": name, "id": identity, "pid": pid,
+                    "producer": producer, "consumer": consumer, "detachBuffer": 0, "cancelBuffer": 0})
+                violation[slot[1]] += 1
+            if "waitForFreeSlotThenRelock" not in line:
+                continue
+            counts = COUNTS.search(line, q.end())
+            if not counts:
+                continue
+            dequeued, acquired, timeout = counts.groups()
+            repeat = REPEAT.match(line)
+            count = int(repeat.group(1)) if repeat else 1
             row = queues.setdefault(key, {"name": name, "id": identity, "pid": pid,
                 "producer": producer, "consumer": consumer, "events": 0,
                 "nonblocking": 0, "max_dequeued": 0, "max_acquired": 0})
@@ -92,6 +147,7 @@ def analyze(lines, active_seconds=None):
         # mDequeueTimeout is a configured wait limit, not measured blocked time.
         row["actual_stall_duration_ns"] = "NOT_MEASURED"
     return {"active_seconds": active_seconds,
+        "slot_ownership_messages": list(slot_events.values()),
         "queues": sorted(queues.values(), key=lambda q: -q["events"]),
         "duplicate_creates": duplicates, "unmatched_releases": unmatched,
         "changes_without_create": missing_creates, "timestamp_windows": timestamps,
@@ -107,9 +163,8 @@ def analyze(lines, active_seconds=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("log", type=Path)
+    parser.add_argument("log", type=Path, nargs="+", help="One benchmark ZIP or rotated logs in capture order")
     parser.add_argument("--active-seconds", type=float,
                         help="Duration of the pre-isolated active-playback log interval; omit if unknown")
     args = parser.parse_args()
-    with args.log.open(errors="replace") as log:
-        print(json.dumps(analyze(log, args.active_seconds), indent=2))
+    print(json.dumps(analyze(capture_lines(args.log), args.active_seconds), indent=2))
