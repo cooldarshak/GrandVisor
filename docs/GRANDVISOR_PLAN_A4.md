@@ -1,6 +1,21 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-### Current test candidate · build 86
+### Current signed candidate · build 91
+
+GrandVisor 1.0.2654 at `82acd9813dfc87408fea68bd659cc63ecd247007`
+passed all four native builds, both Android fixture suites, and the paired
+signed phone and TV install and launch checks in 17 minutes 49 seconds. Its
+Android version code is 102654. The downloaded ZIP matched the workflow checksum,
+and the APK passed alignment and certificate verification. Its SHA-256 is
+`de2967794a900c7e7258ef4044ad5a156960d5dfb1faa9c86f50a5f3ff797592`.
+[Workflow and signed install receipts](https://github.com/cooldarshak/GrandVisor/actions/runs/51375363093).
+
+This is the next candidate for physical switching, decoder and network recovery,
+Rust authority, HUD, sustained resource, and phone and TV parity evidence. The
+pit-stop trial exercises the authorized HEVC camera path in this diagnostic
+candidate. [A5 feature and startup evidence](GRANDVISOR_PLAN_A5.md) · [Physical acceptance checklist](A4_PHYSICAL_ACCEPTANCE.md).
+
+### Previous signed candidate · build 86
 
 GrandVisor 1.0.2644 at `463bea7df93c60dd3115f48aeb0ad2d9311b1360`
 passed all four native builds, both Android fixture suites, and the paired
