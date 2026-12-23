@@ -34,6 +34,9 @@ internal fun SmartDirectorOptions(app: AppState) {
     if (mode == DirectorMode.AUTO && app.directorAutomaticPolicy()?.pitOnboards == true) {
         PlayerSwitchRow("Open pit-stop onboards", app.settings.directorPitOnboards, onChange = app.settings::updateDirectorPitOnboards)
     }
+    if (BuildConfig.DEBUG && (app.directorPitTrialArmed || app.canArmDirectorPitTrial())) {
+        PlayerSwitchRow("Test automatic pit-stop onboards", app.directorPitTrialArmed, onChange = app::setDirectorPitTrial)
+    }
     when (mode) {
         DirectorMode.OFF -> Unit
         DirectorMode.SHADOW -> Text("Records recommendations when diagnostic logging is enabled.", style = Type.footnote)

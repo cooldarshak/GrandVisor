@@ -41,6 +41,19 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("requirePreparedArchive = directorCut != null", switch)
         self.assertLess(app.index("if (adopted == null && requirePreparedArchive)"), app.index("adopted ?: capture.prepareVod("))
 
+    def test_director_pit_trial_is_debug_only_and_uses_the_authorized_selection(self):
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        trial = app.split("private fun currentDirectorPitTrial()", 1)[1].split("internal fun directorPlaybackReady()", 1)[0]
+        for fence in ("!BuildConfig.DEBUG", "!DiagnosticLogs.recording", "auth != AuthState.SIGNED_IN",
+                      "runningClearProgramme(programme.contentId)", "adaptiveVideoEligible", "exactDirectorRoute(owner)",
+                      "DiagnosticLogs.benchmarkLogEpoch", "network.generation", "it == currentDirectorPitTrial()"):
+            self.assertIn(fence, trial)
+        pit = app.split("internal fun directorPitTick(", 1)[1].split("private fun rollbackDirectorPitDraft(", 1)[0]
+        self.assertIn("session.channelStream(channel, programme.contentId)", pit)
+        self.assertIn("directorPitEnabled() && hudClockEpoch == epoch", pit)
+        self.assertIn("owner.activeVideoDecoderCount == 1 && observedActiveVideoDecoders == 1", pit)
+        self.assertNotIn("streamFor(", pit)
+
     def test_failed_camera_run_recovers_under_ownership_guards_without_overwriting_failure(self):
         benchmark = contents("app/src/main/java/app/grandvisor/PlanRProductionBenchmark.kt")
         recovery = benchmark.split("runA401(channels,anchor)", 1)[1].split("else if(picker)", 1)[0]

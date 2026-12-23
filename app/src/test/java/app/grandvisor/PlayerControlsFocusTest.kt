@@ -32,6 +32,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -87,6 +88,10 @@ class PlayerControlsFocusTest {
         try {
             owner.setDirectorMode(DirectorMode.SUGGEST)
             rule.setContent { AppTheme { SmartDirectorPitStatus(owner) } }
+            rule.runOnIdle {
+                owner.setDirectorPitTrial(armed = true)
+                assertFalse(owner.directorPitTrialArmed)
+            }
             rule.runOnIdle { owner.directorPitTick(owner.hudClockEpoch, DirectorPitFrame(listOf(first, second), emptyMap())) }
             rule.onNodeWithText("In the pits · 4, 16").assertExists()
             rule.runOnIdle { owner.directorPitTick(owner.hudClockEpoch, DirectorPitFrame(listOf(second), mapOf("4" to 3_000L))) }

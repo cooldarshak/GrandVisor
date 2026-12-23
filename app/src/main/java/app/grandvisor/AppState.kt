@@ -12453,6 +12453,10 @@ class AppState(
     private val smartDirector = SmartDirector()
     private val directorPitAdmission = DirectorPitAdmission()
     private data class DirectorPitFeed(val visit: DirectorPitVisit, val epoch: Long, val channel: Channel)
+    private data class DirectorPitTrial(val contentId: Long, val hostId: Int, val route: DirectorRouteKey,
+                                       val logEpoch: Int, val networkEpoch: Long)
+    private var directorPitTrial by mutableStateOf<DirectorPitTrial?>(null)
+    internal val directorPitTrialArmed get() = directorPitTrial != null
     private val directorPitFeeds = mutableStateMapOf<Tile, DirectorPitFeed>()
     internal val directorHasTemporaryOnboards: Boolean get() = directorPitFeeds.isNotEmpty()
     internal var directorPitVisits by mutableStateOf(emptyList<DirectorPitVisit>())
@@ -12489,6 +12493,7 @@ class AppState(
 
     internal fun setDirectorMode(mode: DirectorMode) {
         if (mode == DirectorMode.AUTO && directorAutomaticPolicy() == null) return
+        directorPitTrial = null
         settings.updateDirectorMode(mode)
         smartDirector.reset()
         directorSuggestion = null
@@ -12507,14 +12512,46 @@ class AppState(
         cancelDirectorWarmRequest()
     }
 
-    internal fun directorAutomaticPolicy(): DirectorCutPolicy? {
-        val programme = tiles.singleOrNull { it.audible } ?: return null
-        val owner = runningClearProgramme(programme.contentId) ?: return null
+    private fun exactDirectorRoute(owner: FeedPlayer): DirectorRouteKey? {
         if (owner.playerOrNull?.videoFormat?.sampleMimeType != F1_VIDEO_MIME_TYPE ||
             owner.activeVideoDecoderCount != 1 || observedActiveVideoDecoders != 1) return null
         val decoder = owner.activeVideoDecoderName ?: return null
-        return directorRouteQualification(directorQualifications,
-            DirectorRouteKey(android.os.Build.FINGERPRINT, decoder, owner.planSOutputPath(), BuildConfig.PLAN_J_WORKLOAD_KEY))
+        return DirectorRouteKey(android.os.Build.FINGERPRINT, decoder, owner.planSOutputPath(), BuildConfig.PLAN_J_WORKLOAD_KEY)
+            .takeIf { it.hasComposedOutput }
+    }
+
+    internal fun directorAutomaticPolicy(): DirectorCutPolicy? {
+        val programme = tiles.singleOrNull { it.audible } ?: return null
+        val owner = runningClearProgramme(programme.contentId) ?: return null
+        return exactDirectorRoute(owner)?.let { directorRouteQualification(directorQualifications, it) }
+    }
+
+    private fun currentDirectorPitTrial(): DirectorPitTrial? {
+        if (!BuildConfig.DEBUG || !settings.diagnosticLogging || !DiagnosticLogs.recording ||
+            settings.directorMode != DirectorMode.SUGGEST || auth != AuthState.SIGNED_IN) return null
+        val programme = tiles.singleOrNull { it.audible && it.channel.hasBroadcastGraphics } ?: return null
+        val host = protectedCompositionHost ?: return null
+        val owner = runningClearProgramme(programme.contentId) ?: return null
+        if (owner.archiveVideoGraph?.adaptiveVideoEligible != true) return null
+        val route = exactDirectorRoute(owner) ?: return null
+        val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return null
+        return DirectorPitTrial(programme.contentId, host.id, route, DiagnosticLogs.benchmarkLogEpoch, network.generation)
+    }
+
+    internal fun canArmDirectorPitTrial(): Boolean = currentDirectorPitTrial() != null
+
+    internal fun setDirectorPitTrial(armed: Boolean) {
+        val trial = if (armed) currentDirectorPitTrial() ?: return else null
+        directorPitTrial = trial
+        if (trial != null) android.util.Log.i("GrandVisorDirector", "DIRECTOR_PIT_TRIAL content=${trial.contentId} " +
+            "fingerprint=${trial.route.fingerprint} decoder=${trial.route.decoder} output=${trial.route.output} " +
+            "workload=${trial.route.workload} logEpoch=${trial.logEpoch} networkEpoch=${trial.networkEpoch}")
+    }
+
+    private fun directorPitTrialCurrent(): Boolean = directorPitTrial?.let { it == currentDirectorPitTrial() } == true
+
+    private fun directorPitEnabled(): Boolean {
+        return (settings.directorMode == DirectorMode.AUTO && settings.directorPitOnboards) || directorPitTrialCurrent()
     }
 
     internal fun directorPlaybackReady(): Boolean {
@@ -12546,7 +12583,7 @@ class AppState(
         directorPitAdmission.observe(epoch, frame, installed)
         if (!directorPlaybackReady() || busy || layoutSheetOpen || mapSheetOpen) return
         val programme = tiles.singleOrNull { it.audible } ?: return
-        val automatic = mode == DirectorMode.AUTO && settings.directorPitOnboards
+        val automatic = directorPitEnabled()
         val expired = directorPitFeeds.filter { (_, owned) ->
             !automatic || owned.epoch != epoch || frame.hasExited(owned.visit)
         }.keys.toList()
@@ -12558,8 +12595,8 @@ class AppState(
             }
             return
         }
-        if (chromeVisible || controlsFocused || !automatic || frame.visits.isEmpty() ||
-            directorAutomaticPolicy()?.pitOnboards != true || roomForFeeds == 0) return
+        if (chromeVisible || controlsFocused || !automatic || frame.visits.isEmpty() || roomForFeeds == 0) return
+        if (!directorPitTrialCurrent() && directorAutomaticPolicy()?.pitOnboards != true) return
         val owner = runningClearProgramme(programme.contentId) ?: return
         val graph = owner.archiveVideoGraph?.takeIf { it.adaptiveVideoEligible } ?: return
         val freeSlots = minOf(roomForFeeds, (graph.reservedAtlasSlots ?: feedSelectionLimit) - tiles.size)
@@ -12594,7 +12631,7 @@ class AppState(
         val selected = batch.map { offers.getValue(it.driver) }
         val channels = selected.map { it.first }
         val request = DirectorPitAddition(selected.toMap()) {
-            settings.directorMode == DirectorMode.AUTO && settings.directorPitOnboards && hudClockEpoch == epoch &&
+            directorPitEnabled() && hudClockEpoch == epoch &&
                 auth == AuthState.SIGNED_IN && !browsing && !laptopActive && focusTileId == null &&
                 tileMenu == null && !qualitySheetOpen && !PlanRBenchmarkRequest.running &&
                 api === principal && principal.ascendon == token && principal.entitlement == entitlement &&

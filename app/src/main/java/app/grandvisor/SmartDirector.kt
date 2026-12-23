@@ -5,7 +5,9 @@ import org.json.JSONObject
 internal enum class DirectorMode { OFF, SHADOW, SUGGEST, AUTO }
 
 internal data class DirectorRouteKey(val fingerprint: String, val decoder: String, val output: String,
-                                     val workload: String)
+                                     val workload: String) {
+    val hasComposedOutput get() = output == "COMPOSED_SURFACE_VIEW" || output == "COMPOSED_TEXTURE_VIEW"
+}
 internal data class DirectorCutPolicy(val dwellMs: Long, val minimumScoreGap: Int,
                                       val pitOnboards: Boolean = false, val preparedCuts: Boolean = false)
 
@@ -13,7 +15,7 @@ internal data class DirectorCutPolicy(val dwellMs: Long, val minimumScoreGap: In
 internal fun directorRouteQualification(routes: JSONObject?, key: DirectorRouteKey): DirectorCutPolicy? {
     if (routes?.optInt("schema") != 1 || !DIRECTOR_HASH.matches(key.workload) ||
         key.fingerprint.isBlank() || key.decoder.isBlank() ||
-        key.output !in setOf("COMPOSED_SURFACE_VIEW", "COMPOSED_TEXTURE_VIEW")) return null
+        !key.hasComposedOutput) return null
     val entries = routes.optJSONArray("qualifiedRoutes") ?: return null
     val match = (0 until entries.length()).mapNotNull(entries::optJSONObject).singleOrNull { row ->
         row.optString("fingerprint") == key.fingerprint && row.optString("decoder") == key.decoder &&
