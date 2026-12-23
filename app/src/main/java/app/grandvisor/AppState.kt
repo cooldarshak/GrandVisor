@@ -634,6 +634,8 @@ class AppState(
             return buildString {
                 append("Source: F1 Archive · HLS / AVC\n")
                 when {
+                    !ArchiveCompositionSourcePolicy.AVC_SINGLE_DECODER_ENABLED ->
+                        append("Playback: Multiple decoders")
                     declined -> {
                         append("Playback: ")
                         append(if (decoderMode == DecoderMode.MULTIPLE) "Multiple decoders" else "Programme only")
@@ -651,7 +653,8 @@ class AppState(
     private fun avcDeclinedCurrentSelection(): Boolean = tiles.size == avcDeclined.size &&
         tiles.indices.all { tiles[it].feed === avcDeclined[it].get() }
 
-    private fun directAvcRoute(): Boolean = ordinaryAvcArchive != null &&
+    private fun directAvcRoute(): Boolean = ArchiveCompositionSourcePolicy.AVC_SINGLE_DECODER_ENABLED &&
+        ordinaryAvcArchive != null &&
         (tiles.size in 2..MAX_AVC_FEEDS ||
             tiles.size == 1 && detachedAvcProgramme?.attachment?.let { it === attachedAvcCommentary() } == true) &&
         matchesOrdinaryAvcArchive() &&
@@ -802,6 +805,10 @@ class AppState(
     }
 
     private fun prepareAvcProgramme() {
+        if (!ArchiveCompositionSourcePolicy.AVC_SINGLE_DECODER_ENABLED) {
+            finishMultipleDecoderMode()
+            return
+        }
         rememberDirectPreviewGeometry(null)
         decoderMode = DecoderMode.SINGLE
         singleDecoderFailure = null
@@ -845,6 +852,7 @@ class AppState(
     internal var avcPlaybackEpoch by mutableLongStateOf(0L)
         private set
     internal fun avcArchiveSelection(requireLayout: Boolean = true, retainWhileLayout: Boolean = false): List<AvcCamera>? {
+        if (!ArchiveCompositionSourcePolicy.AVC_SINGLE_DECODER_ENABLED) return null
         val single = tiles.singleOrNull()
         val hide = single != null && !inPip && !browsing && single.audible &&
             localAvcArchiveEligible(single.contentId) &&
@@ -878,9 +886,13 @@ class AppState(
         MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent), OriginRecoveryPriority.PREPARATION))
 
     internal val playbackDecoderPreference: DecoderMode
-        get() = if (tiles.size in 2..MAX_FEEDS && matchesOrdinaryAvcArchive() && !directAvcRoute() &&
-            !(avcDeclinedCurrentSelection() && app.grandvisor.tiled.AvcOutputFailure.keepsSingleDecoder(avcDeclineReason)))
-            DecoderMode.MULTIPLE else settings.decoderMode
+        get() {
+            val ordinaryAvc = matchesOrdinaryAvcArchive()
+            val preference = ArchiveCompositionSourcePolicy.decoderPreference(settings.decoderMode, ordinaryAvc)
+            return if (tiles.size in 2..MAX_FEEDS && ordinaryAvc && !directAvcRoute() &&
+                !(avcDeclinedCurrentSelection() && app.grandvisor.tiled.AvcOutputFailure.keepsSingleDecoder(avcDeclineReason)))
+                DecoderMode.MULTIPLE else preference
+        }
     private var archiveCompositionStarting by mutableStateOf(false)
     private var compactTrialPreparationOwner: Any? = null
     private val compactTrialPreparing: Boolean get() =
@@ -3406,6 +3418,7 @@ class AppState(
 
     fun retrySingleDecoder() {
         if (settings.decoderMode != DecoderMode.SINGLE || archiveCompositionStarting ||
+            !ArchiveCompositionSourcePolicy.AVC_SINGLE_DECODER_ENABLED && matchesOrdinaryAvcArchive() ||
             deferredSceneFailureToken?.let(selectionTransitions::isPending)==true ||
             deferredRouteRestoreToken?.let(selectionTransitions::isPending)==true) return
         val leader = leaderTile() ?: return
@@ -3436,7 +3449,7 @@ class AppState(
     }
 
     private fun applyDecoderMode(mode:DecoderMode) {
-        if (mode == DecoderMode.MULTIPLE) {
+        if (ArchiveCompositionSourcePolicy.decoderPreference(mode, matchesOrdinaryAvcArchive()) == DecoderMode.MULTIPLE) {
             stopProtectedCompositionPresentation()
             finishMultipleDecoderMode()
             return
@@ -3747,11 +3760,15 @@ class AppState(
         // On TV, the codec's advertised instance count is an upper bound, not a guarantee. Keep
         // one instance in reserve and allocate the remaining slots to the main/audible feeds first.
         val decoderSlots = videoDecoderBudget(clearAvc = localPreference != settings.decoderMode)
-        val decoderEligible = if (isTv) {
+        // A batch picked before codec discovery can contain more feeds than the
+        // ordinary player allows. Keep the selection and cap active AVC pictures.
+        val capOrdinaryAvc = !ArchiveCompositionSourcePolicy.AVC_SINGLE_DECODER_ENABLED &&
+            localPreference == DecoderMode.MULTIPLE && matchesOrdinaryAvcArchive()
+        val decoderEligible = if (isTv || capOrdinaryAvc) {
             visibleTiles.sortedWith(
                 compareBy<Tile> { if (it === main) 0 else if (it.audible) 1 else if (it.channel.isDefault) 2 else 3 }
                     .thenByDescending { it.z }
-            ).take(decoderSlots).toSet()
+            ).take(if (capOrdinaryAvc) minOf(decoderSlots, MAX_FEEDS) else decoderSlots).toSet()
         } else visibleTiles.toSet()
 
         tiles.forEach { tile ->
@@ -3766,7 +3783,7 @@ class AppState(
                 tile.feed.keepVideo()
                 return@forEach
             }
-            val overDecoderBudget = isTv && visible && tile !in decoderEligible
+            val overDecoderBudget = visible && tile !in decoderEligible
             val hot = VideoThermalBudget.mainVideoOnly(playbackThermalStatus) && tile !== main
             val held = speedHeld && !inPip && tile !== main
             tile.coolingOff = visible && hot
@@ -5720,7 +5737,8 @@ class AppState(
             return
         }
         if (matchesOrdinaryAvcArchive() && candidate != null && !sheet.live) {
-            warmAvcPickerOffer(sheet, candidate, allowDiagnosticWarm, pending != null || candidate in sheet.selected)
+            if (ArchiveCompositionSourcePolicy.AVC_SINGLE_DECODER_ENABLED)
+                warmAvcPickerOffer(sheet, candidate, allowDiagnosticWarm, pending != null || candidate in sheet.selected)
             return
         }
         val existing = pickerMetadataWarm
@@ -6709,7 +6727,7 @@ class AppState(
         }
         val sheet = picker ?: return reject("REJECTED_NO_PICKER")
         val limit = feedSelectionLimit
-        if (pickedCount(sheet) > limit) {
+        if (!acceptsFeedCount(pickedCount(sheet), sheet.selected.size)) {
             sheet.note = feedLimitNote(limit)
             return reject("REJECTED_FEED_COUNT")
         }
@@ -7318,7 +7336,7 @@ class AppState(
         val snapshot = tiles.map { it.id to it.feed }
         val single = playbackDecoderPreference == DecoderMode.SINGLE
         val finalCount = tiles.size - freed.size + adds.size
-        if (finalCount !in 0..feedSelectionLimit ||
+        if (!acceptsFeedCount(finalCount, adds.size) ||
             settings.decoderMode == DecoderMode.SINGLE && tiles.any { it.contentId != contentId }) {
             message = "Choose compatible feeds within the current decoder limit."
             return
@@ -7860,7 +7878,8 @@ class AppState(
         if (selected.isNotEmpty() && selected.size == tiles.size &&
             !bakedQualityReplacement && diagnosticAnchorMs == null && !singleDecoderSceneActive &&
             protectedCompositionHost == null && compositionReleaseGateOwner == null && matchesOrdinaryAvcArchive()) {
-            if (selected.size in 2..MAX_AVC_FEEDS) prepareAvcProgramme()
+            if (!ArchiveCompositionSourcePolicy.AVC_SINGLE_DECODER_ENABLED) finishMultipleDecoderMode()
+            else if (selected.size in 2..MAX_AVC_FEEDS) prepareAvcProgramme()
             else if (selected.size == 1) {
                 decoderMode = DecoderMode.SINGLE
                 selected.first().feed.clearProtectedCompositionVideoRole()
@@ -9211,15 +9230,22 @@ class AppState(
                     ArchiveCompositionSourcePolicy.matchesOrdinaryAvcOffer(selected.map { it.feed.sourceStream }, avcOffer.source)) {
                     validateSelection()
                     ordinaryAvcArchive = OrdinaryAvcArchive(contentId, avcOffer.source)
-                    phase = "AVC_MANIFEST_ADMISSION"
+                    val composeAvc = ArchiveCompositionSourcePolicy.AVC_SINGLE_DECODER_ENABLED
+                    val limit = if (composeAvc) MAX_AVC_FEEDS else MAX_FEEDS
+                    phase = if (composeAvc) "AVC_MANIFEST_ADMISSION" else "AVC_MULTIPLE_DECODERS"
                     diagnostic()
                     android.util.Log.i("GrandVisorSingleDecoder",
-                        "ARCHIVE_AVC_COMPATIBILITY content=$contentId selected=${selected.size} limit=$MAX_AVC_FEEDS")
+                        "ARCHIVE_AVC_COMPATIBILITY content=$contentId selected=${selected.size} limit=$limit route=$phase")
                     if (reserveAtStartup) restore()
-                    else if (selected.size in 2..MAX_AVC_FEEDS) prepareAvcProgramme() else {
-                        resumeNativeFallback()
-                        singleDecoderFailure = "Select up to $MAX_AVC_FEEDS AVC cameras."
-                        message = singleDecoderFailure
+                    if (!composeAvc) {
+                        finishMultipleDecoderMode()
+                        if (selected.size > limit) message = "Multiple decoders can show up to $limit AVC feeds at a time."
+                    } else if (!reserveAtStartup) {
+                        if (selected.size in 2..MAX_AVC_FEEDS) prepareAvcProgramme() else {
+                            resumeNativeFallback()
+                            singleDecoderFailure = "Select up to $MAX_AVC_FEEDS AVC cameras."
+                            message = singleDecoderFailure
+                        }
                     }
                     return@launchCapture
                 }
@@ -11022,7 +11048,12 @@ class AppState(
 
     /** Single-decoder selections are still checked against actual renditions and decoder capacity. */
     val feedSelectionLimit: Int get() =
-        if (settings.decoderMode == DecoderMode.SINGLE) MAX_SINGLE_DECODER_FEEDS else MAX_FEEDS
+        if (playbackDecoderPreference == DecoderMode.SINGLE) MAX_SINGLE_DECODER_FEEDS else MAX_FEEDS
+    // A selection made before AVC discovery can exceed the new limit. Let
+    // the user remove its feeds one at a time without accepting more additions.
+    private fun acceptsFeedCount(count: Int, additions: Int): Boolean =
+        count in 0..feedSelectionLimit || additions == 0 && count in 0 until tiles.size
+
     private fun feedLimitNote(limit: Int) = "Up to $limit feeds can be selected in this mode. Unpick one to make room."
     val roomForFeeds get() = (feedSelectionLimit - tiles.size).coerceAtLeast(0)
 
@@ -11431,7 +11462,8 @@ class AppState(
         deferClearOrdinaryPrepare = deferClearOrdinaryPrepare,
         descriptorOnly = descriptorOnly,
         avcStandbyPreparing = avcStandbyPreparing,
-        deferAvcLoad = !startWithVideo && !deferClearOrdinaryPrepare && !directPreloadOnly &&
+        deferAvcLoad = ArchiveCompositionSourcePolicy.AVC_SINGLE_DECODER_ENABLED &&
+            !startWithVideo && !deferClearOrdinaryPrepare && !directPreloadOnly &&
             !localFixture && !concreteOwner && matchesOrdinaryAvcArchive() && tiles.isNotEmpty() &&
             stream.profileGroup == tiles.first().feed.sourceStream.profileGroup &&
             stream.licenseUrl == null && ManifestProtocol.fromUrl(stream.url) == ManifestProtocol.HLS,

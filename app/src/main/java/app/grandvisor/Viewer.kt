@@ -2373,7 +2373,9 @@ private fun TileView(
 
         if (tile.heldForDecoder) {
             BakedVisualText(
-                role="tile:${tile.id}:decoder",text="TV decoder limit reached. Audio and sync continue; select fewer visible feeds or use a device with more video decoders.",
+                role="tile:${tile.id}:decoder",
+                text=if (app.isTv) "TV decoder limit reached. Audio and sync continue; select fewer visible feeds or use a device with more video decoders."
+                    else "AVC feed limit reached. Select fewer visible feeds.",
                 style = Type.subhead.copy(color = Ink.primary, shadow = overlayShadow, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
                 modifier = Modifier.align(Alignment.Center).padding(horizontal = 24.dp).widthIn(max = 420.dp),
             )

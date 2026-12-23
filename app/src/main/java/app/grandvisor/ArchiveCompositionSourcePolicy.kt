@@ -11,6 +11,13 @@ import app.grandvisor.tiled.F1DashFeedCapture
  * never fetch another channel's playback offer or open an extra PLAY session.
  */
 internal object ArchiveCompositionSourcePolicy {
+    // Keep the experimental AVC compositor available for separate verification.
+    // Verified ordinary AVC offers use independent Media3 decoders in playback.
+    const val AVC_SINGLE_DECODER_ENABLED = false
+
+    fun decoderPreference(preferred: DecoderMode, ordinaryAvc: Boolean): DecoderMode =
+        if (ordinaryAvc && !AVC_SINGLE_DECODER_ENABLED) DecoderMode.MULTIPLE else preferred
+
     data class Selection(
         val mayContainClearArchive: Boolean,
         val feeds: List<F1DashFeedCapture.Feed>,

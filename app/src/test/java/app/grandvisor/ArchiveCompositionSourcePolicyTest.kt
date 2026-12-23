@@ -103,6 +103,24 @@ class ArchiveCompositionSourcePolicyTest {
             listOf(main, stream("licensed", "m3u8")), inspected))
     }
 
+    @Test fun confirmedOrdinaryAvcOverridesSingleButOtherOffersKeepTheUserPreference() {
+        val main = stream("international", "m3u8").copy(licenseUrl = null)
+        val onboard = stream("onboard", "m3u8").copy(licenseUrl = null)
+        val proof = app.grandvisor.tiled.F1DashFeedCapture.Feed(main.profileLabel, main.url)
+        fun mode(sources: List<PlayInfo>, preference: DecoderMode): DecoderMode {
+            val ordinaryAvc = ArchiveCompositionSourcePolicy.matchesOrdinaryAvcOffer(sources, proof)
+            return ArchiveCompositionSourcePolicy.decoderPreference(preference, ordinaryAvc)
+        }
+
+        assertEquals(DecoderMode.MULTIPLE, mode(listOf(main), DecoderMode.SINGLE))
+        assertEquals(DecoderMode.MULTIPLE, mode(listOf(main, onboard), DecoderMode.SINGLE))
+        assertEquals(DecoderMode.MULTIPLE, mode(listOf(main, onboard), DecoderMode.MULTIPLE))
+        assertEquals(DecoderMode.SINGLE, mode(listOf(main.copy(url = "https://f1.test/hevc.m3u8"),
+            onboard), DecoderMode.SINGLE))
+        assertEquals(DecoderMode.SINGLE, mode(listOf(main.copy(licenseUrl = "https://f1.test/license"),
+            onboard), DecoderMode.SINGLE))
+    }
+
     @Test fun rollingHintRequiresFreshExactOwnersAndManualRenditions() {
         val hint = ArchiveRollingRouteHint<Any>(20L)
         val first = Any()
