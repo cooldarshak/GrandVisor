@@ -65,6 +65,25 @@ def raw_hud_windows(report):
 
 
 class Resources(unittest.TestCase):
+    def test_hud_raw_resource_observations_keep_sample_and_submission_scopes(self):
+        report = hud_fixture()
+        raw = raw_hud_windows(report)
+        window = raw[2]["window"]
+        window["uniqueComposedFrameSubmissions"] = 592
+        for i, sample in enumerate(window["systemSamples"]):
+            sample["deviceEvidence"] = dict(graphicsPssKiB=29000 + i, javaHeapPssKiB=None,
+                                            artCumulative={"bytes-allocated": 5000 + 100*i,
+                                                           "bytes-freed": 900 - 100*i,
+                                                           "gc-count": i})
+        result = audit(report, {2: raw[2]})
+        detail = result["rawResourceObservations"]["OFF"]
+        self.assertEqual(592 / 12, detail["uniqueAppFrameSubmissionsPerSecond"])
+        self.assertEqual(dict(minimum=29000, maximum=29003, samples=4), detail["graphicsPssKiB"])
+        self.assertNotIn("javaHeapPssKiB", detail)
+        self.assertEqual({"bytes-allocated": 300, "gc-count": 3}, detail["artDeltaBetweenSamples"])
+        self.assertEqual("UNVERIFIED", result["physicalAcceptance"])
+        self.assertEqual({}, audit(report)["rawResourceObservations"])
+
     def test_hud_screen_recomputes_deltas_without_physical_or_memory_inference(self):
         report = hud_fixture()
         result = audit(report)

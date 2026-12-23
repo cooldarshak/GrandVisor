@@ -2031,6 +2031,43 @@ unsupported-video.m3u8
         }
     }
 
+    @Test fun preparedPickerUsesPublishedLanesAndOriginalMedia3Queue() = runBlocking<Unit> {
+        val network = Network(archiveSwitchInputs(groupCount = 4))
+        val captures = List(3) { F1HlsFeedCapture(network.factory) }
+        try {
+            captures[0].prepareVod(feeds(4), 0, "channel-0", commentary = "en").use { root ->
+                captures[1].prepareVod(feeds(2), 2_000, "channel-0", commentary = "en").use { active ->
+                    captures[2].prepareVod(feeds(3), 4_000, "channel-0", commentary = "en").use { next ->
+                        assertNull(root.adaptiveTimelineBlock(next, "channel-0"))
+                        assertTrue(next.retainPreparedPickerGroup(2, 4_000))
+                        root.rendererReadUs = 3_800_000L
+                        assertTrue(root.publishQueue(root.currentQueue(), listOf(4_000_000L), emptyList()))
+                        assertNull(root.preparedPickerSplice(next, 2, 3_750, 1f))
+
+                        val splice = root.localVideoSplice
+                        assertTrue(splice.arm(ArchiveVideoSplice.Spec(active, 1, 2_000_000L, 4_000_000L,
+                            setOf(0, 1), adaptive = true)))
+                        assertSame(active, splice.claimBoundary(1))
+                        val opened = System.nanoTime()
+                        splice.opened(active, 1, opened)
+                        assertTrue(splice.submitted(2_000_000L, opened))
+                        assertNotNull(splice.publish(active))
+
+                        val cut = requireNotNull(root.preparedPickerSplice(next, 2, 3_750, 1f))
+                        assertTrue(cut.pinnedParent)
+                        assertEquals(4_000_000L, cut.startUs)
+                        assertEquals(setOf(0, 1), cut.retainedSlots)
+                        assertNull(active.preparedPickerSplice(next, 2, 3_750, 1f))
+                        root.invalidateCameraQueue()
+                        assertNull(root.preparedPickerSplice(next, 2, 3_750, 1f))
+                    }
+                }
+            }
+        } finally {
+            captures.asReversed().forEach(F1HlsFeedCapture::reset)
+        }
+    }
+
     @Test fun multipleCameraChangesKeepOneMedia3QueueAcrossExpansionAndShrink() = runBlocking<Unit> {
         val net = Network(archiveSwitchInputs(groupCount = 4))
         val counts = listOf(1,4,1,8)

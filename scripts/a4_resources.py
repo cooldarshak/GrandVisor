@@ -399,7 +399,24 @@ def verify_hud_window(report, summary, envelope):
     policy = summary["thermal"] != "OFF"
     check(all(sample.get("thermalPlaybackAdaptation") is policy for sample in samples)
           and (not policy or thermal == {summary["thermal"]}), "Raw HUD thermal policy differs from the summary")
-    return thermal
+    evidence = [sample.get("deviceEvidence") for sample in samples]
+    evidence = [item if isinstance(item, dict) else {} for item in evidence]
+    detail = {}
+    frames = raw.get("uniqueComposedFrameSubmissions")
+    if type(frames) is int and frames >= 0:
+        detail["uniqueAppFrameSubmissionsPerSecond"] = frames * 1000.0 / raw["durationMs"]
+    for key in ("graphicsPssKiB", "javaHeapPssKiB", "nativeHeapPssKiB"):
+        values = [item.get(key) for item in evidence]
+        values = [value for value in values if type(value) is int and value >= 0]
+        if values:
+            detail[key] = dict(minimum=min(values), maximum=max(values), samples=len(values))
+    art = [item.get("artCumulative") for item in evidence]
+    if len(art) >= 2 and all(isinstance(item, dict) for item in art):
+        for key in ("bytes-allocated", "bytes-freed", "gc-count"):
+            values = [item.get(key) for item in art]
+            if all(type(value) is int and value >= 0 for value in values) and values == sorted(values):
+                detail.setdefault("artDeltaBetweenSamples", {})[key] = values[-1] - values[0]
+    return thermal, detail
 
 
 def audit_hud_screen(report, raw_windows=None):
@@ -429,6 +446,7 @@ def audit_hud_screen(report, raw_windows=None):
     observed = {}
     raw_windows = raw_windows or {}
     verified_thermal = {}
+    raw_resource_observations = {}
     last_end = 0
     for index, row in enumerate(rows, 1):
         state = (row.get("map"), row.get("tower"))
@@ -457,7 +475,7 @@ def audit_hud_screen(report, raw_windows=None):
               and (pss is None if samples == 0 else type(pss) is int and pss > 0), "Inconsistent HUD process PSS samples")
         observed[name] = dict(cpuPercentOneCore=cpu_percent, peakSampledProcessPssKiB=pss, observedPssSamples=samples)
         if index in raw_windows:
-            verified_thermal[name] = verify_hud_window(report, row, raw_windows[index])
+            verified_thermal[name], raw_resource_observations[name] = verify_hud_window(report, row, raw_windows[index])
         last_end = end
 
     effects = report.get("cpuEffects")
@@ -477,7 +495,8 @@ def audit_hud_screen(report, raw_windows=None):
     return dict(workload="HUD_SCREEN", measurementScope="SCREENING_ONLY", physicalAcceptance="UNVERIFIED",
                 identity={key: report[key] for key in ("sourceSha", "apkSha256", "device", "tv", "contentId", "playbackSpeed")},
                 overlayOrder=list(observed), windows=observed, cpuPercentagePointsVsOff=deltas,
-                reconciledRawWindows=list(verified_thermal), thermalSampleMatch=thermal_match)
+                reconciledRawWindows=list(verified_thermal), thermalSampleMatch=thermal_match,
+                rawResourceObservations=raw_resource_observations)
 
 
 def audit(report, raw_windows=None):

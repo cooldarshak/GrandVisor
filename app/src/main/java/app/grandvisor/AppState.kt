@@ -6131,9 +6131,13 @@ class AppState(
         val incumbents = existing.map { it.feed.sourceStream }
         val incumbentLabels = incumbents.map { it.profileLabel }
         val owner = runningClearProgramme(warm.contentId)?.takeIf { it === tile.feed } ?: return decline("PROGRAMME_OWNER")
-        val graph = owner.archiveVideoGraph?.takeIf {
-            it === owner.archiveSceneSession && it.pickerPreparationEligible
-        } ?: return decline("ARCHIVE_GRAPH")
+        val graph = owner.archiveVideoGraph?.takeIf { it.pickerPreparationEligible }
+            ?: return decline("ARCHIVE_GRAPH")
+        // Media3 keeps its original queue graph after an adaptive edit. The
+        // published source owns the current lanes and their resident inputs.
+        val active = owner.archiveSceneSession?.takeIf {
+            it.pickerPreparationEligible && (it === graph || graph.adaptiveVideoEligible && it.adaptiveVideoEligible)
+        } ?: return decline("ARCHIVE_ACTIVE_SOURCE")
         val binding = clearSceneBinding?.takeIf { it.atlas === installedAtlasFor(owner) } ?: return
         if (!isInstalledClearSceneOwner(owner, binding.atlas)) return
         val outputEpoch = owner.preparedArchiveOutputEpoch() ?: return
@@ -6151,7 +6155,7 @@ class AppState(
         }
         val streams = incumbents + incoming
         val labels = streams.map { it.profileLabel }
-        if (graph.sourceLabels != incumbentLabels || binding.atlas.sourceLabels != incumbentLabels || labels.distinct().size != labels.size ||
+        if (active.sourceLabels != incumbentLabels || binding.atlas.sourceLabels != incumbentLabels || labels.distinct().size != labels.size ||
             incoming[channels.indexOf(warm.channel)].let { it.profileLabel != warm.label || it.url != warm.uri } ||
             streams.any { it.profileGroup != main.profileGroup } ||
             streams.any { it.licenseUrl != null || ManifestProtocol.fromUrl(it.url) != ManifestProtocol.HLS ||
@@ -6189,7 +6193,7 @@ class AppState(
             val now = System.nanoTime()
             val checked = warm.receipt.pickerInputsBefore(sourceScope, now, window.programmeStartUs, window.durationUs, requests)
                 ?: return null
-            val incumbent = graph.residentPickerIncumbentInputs(window, retained, sourceScope, now) ?: return null
+            val incumbent = active.residentPickerIncumbentInputs(window, retained, sourceScope, now) ?: return null
             val inputs = incumbent + checked
             return inputs.takeIf { it.size == streams.size && it.values.sumOf(Int::toLong) <= graph.pickerSourceBudget }
         }
@@ -6214,7 +6218,7 @@ class AppState(
                 existing.size == tiles.size && existing.indices.all { i ->
                     tiles[i] === existing[i] && tiles[i].feed.sourceStream == incumbents[i]
                 } &&
-                owner.archiveSceneSession === graph && owner.preparedArchiveOutputEpoch() == outputEpoch &&
+                owner.archiveSceneSession === active && owner.preparedArchiveOutputEpoch() == outputEpoch &&
                 installedAtlasFor(owner) === binding.atlas && clearSceneBinding === binding &&
                 player.isPlaying && player.playbackParameters.speed == 1f && !player.isCurrentMediaItemLive &&
                 !owner.buffering && !owner.recoveringProgramme && player.totalBufferedDuration >= programmeBufferMs &&
@@ -6661,7 +6665,7 @@ class AppState(
             }
         // This attests bytes for the chosen parent, not an armed joint cut.
         val cached = installed != null && retained.keys.all { it in installed.sourceLabels } &&
-            graph.residentPickerIncumbents(target, retained, dataScope, handlerNs)
+            owner.archiveSceneSession?.residentPickerIncumbents(target, retained, dataScope, handlerNs) == true
         return PickerReadiness(cached, (target.queueBoundaryMs - positionMs) / speed.toDouble(),
             warmReady, supply)
     }
@@ -7779,11 +7783,11 @@ class AppState(
         var cached = false
         var startedNs = 0L
         val speed = host.player.playbackParameters.speed
-        if (preparedPicker != null && discarded == null && incumbent === graph && retained == setOf(0)) {
+        if (preparedPicker != null && discarded == null && host.archiveSceneSession === incumbent) {
             current()
             val position = host.player.currentPosition
             val staged = graph.preparedPickerSplice(candidate, preparedPicker.group, position, speed)
-                ?.takeIf { it.startUs == preparedPicker.cutAtApplyUs }
+                ?.takeIf { it.startUs == preparedPicker.cutAtApplyUs && it.retainedSlots == retained }
             if (staged != null) {
                 graph.recordCameraBoundary("PICKER_PREPARED", position, speed, trace?.switchTiming, staged)
                 return staged

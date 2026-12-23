@@ -117,4 +117,13 @@ class ArchiveFetchOrderTest{
             longArrayOf(500,200,100,300,80),IntArray(5),5760000L,setOf(1,2),setOf(4)))
     }
 
+    @Test fun uncachedRetainedLaneCompetesWithNewLanesWhenAddingSeveralFeeds() {
+        val order = ArchiveFetchOrder(8)
+        order.observe(3, 100, 500)
+        order.observe(5, 100, 50)
+        assertEquals(listOf(3, 4, 6, 7, 5, 0, 1, 2), order.order(
+            longArrayOf(150, 100, 100, 100, 100, 100, 100, 100), IntArray(8),
+            5_760_000L, local = setOf(0, 1, 2), incoming = setOf(4, 5, 6, 7)))
+    }
+
 }

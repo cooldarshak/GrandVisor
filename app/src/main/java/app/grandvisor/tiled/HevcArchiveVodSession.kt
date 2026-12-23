@@ -1609,12 +1609,15 @@ internal class HevcArchiveVodSession(
 
     internal fun preparedPickerSplice(next: HevcArchiveVodSession, number: Int,
                                       positionMs: Long, speed: Float): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
+        val incumbent = localVideoSplice.active() ?: this
+        val labels = incumbent.sourceLabels
         if (positionMs < 0 || speed != 1f || !pickerPreparationEligible || !next.pickerPreparationEligible ||
-            sourceLabels.isEmpty() || next.sourceLabels.size <= sourceLabels.size ||
-            sourceLabels.indices.any { next.sourceLabels[it] != sourceLabels[it] } ||
+            incumbent !== this && (!adaptiveVideoEligible || !incumbent.adaptiveVideoEligible) ||
+            labels.isEmpty() || next.sourceLabels.size <= labels.size ||
+            labels.indices.any { next.sourceLabels[it] != labels[it] } ||
             next.reservedAtlasSlots != reservedAtlasSlots ||
             next.preparedMovingCameraGroup != number) return null
-        val retained = sourceLabels.indices.toSet()
+        val retained = labels.indices.toSet()
         val group = groups.getOrNull(number) ?: return null
         if (!adaptiveVideoEligible) {
             if (unopenedVideoGroup(positionMs, speed) != number || !spliceCompatible(next, sourceLabels.first()) ||

@@ -6,10 +6,20 @@ GrandVisor 1.0.2632 at `dd2c6691c7e389a44cac5670c3663d64203f3c85`
 passed the phone and TV fixtures and signed install checks. APK SHA-256 is
 `5483511fa049166bcd794560234e49458ac196e0ccc9b0a6011743b4056c8f66`.
 The [signed candidate](https://github.com/cooldarshak/GrandVisor/actions/runs/51264271310/artifacts/17634018127)
-is ready for the [physical acceptance checklist](A4_PHYSICAL_ACCEPTANCE.md).
-Build 79 remains the latest physical switching evidence.
+matches the [latest phone capture](A4_BUILD_80_REVIEW.md).
 
-### Latest device capture · build 79
+### Latest device capture · build 80
+
+The switching ladder met 19/20 submission limits. The late picker warmup
+promoted an exact resident group and the foreground consumed a fragment. The
+next candidate extends staging to the active lanes after a successful adaptive
+splice and shortens the worker queue opportunity for slow retained lanes on
+multi-additions. Both changes need physical validation. The four matched HUD
+windows exposed a high overlays-off CPU and PSS baseline. Keep the lifecycle,
+authority, steady-resource and release gates open under the
+[physical acceptance checklist](A4_PHYSICAL_ACCEPTANCE.md).
+
+### Previous device capture · build 79
 
 The [build 79 device review](A4_BUILD_79_REVIEW.md) records 20/20 scripted
 submission results on both supplied replays and the remaining picker handoff,
