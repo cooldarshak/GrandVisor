@@ -1,9 +1,11 @@
+import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 import subprocess
-from plan_a31_parity import a4_cases, inventory, review, digest, run_fixture
+from plan_a31_parity import A4_AVC_FIXTURES, a4_cases, inventory, review, digest, run_fixture
 
 
 class Parity(unittest.TestCase):
@@ -50,7 +52,9 @@ class Parity(unittest.TestCase):
         self.assertEqual(["OBSERVED","FAILED","FAILED"],[r["outcome"] for r in results["cases"]])
         self.assertEqual("DEVICE_OR_APK_CHANGED",results["cases"][-1]["reason"])
         self.assertEqual(expected[-1:],results["remaining"])
-        self.assertTrue((self.root/"fixture"/"checkpoint.json").is_file())
+        checkpoint = json.loads((self.root/"fixture"/"checkpoint.json").read_text())
+        self.assertEqual(results["cases"], checkpoint["cases"])
+        self.assertEqual(results["remaining"], checkpoint["remaining"])
         with self.assertRaises(ValueError):
             run_fixture(device,manifest,self.source,self.root/"another",run)
 
@@ -68,10 +72,13 @@ class Parity(unittest.TestCase):
 
     def test_a4_installed_fixtures_select_named_local_gates_and_retain_skips(self):
         expected = a4_cases()
-        self.assertEqual({"AvcTemporalDecoderAndroidTest", "CampaignButtonsAndroidTest",
-                          "Media3TimelinePreflightAndroidTest"},
-                         {case.split("#")[0].split(".")[-1] for case in expected})
-        self.assertGreaterEqual(len(expected), 14)
+        runner = Path(__file__).with_name("run_rendernode_instrumentation.sh").read_text()
+        block = runner.split('if [[ "$mode" == a4 ]]; then', 1)[1].split("  finish_gates", 1)[0]
+        classes = {f"app.grandvisor.{name}" for name in re.findall(r"\b(\w+AndroidTest):\d+", block)}
+        classes.update(re.findall(r"run_extra_integration_gate (app\.grandvisor\.[\w.]+)", block))
+        self.assertEqual(classes, {case.split("#")[0] for case in expected})
+        self.assertEqual(classes - A4_AVC_FIXTURES.keys(),
+                         {case.split("#")[0] for case in a4_cases(exclude_avc=True)})
         skipped = "app.grandvisor.tiled.AvcTemporalDecoderAndroidTest#eightMixedCamerasChangeResolutionOnOneDecoder"
         self.assertIn(skipped, expected)
         device = Mock(command=["adb", "shell"], device_tag="device")
@@ -100,6 +107,13 @@ class Parity(unittest.TestCase):
         self.assertEqual([(skipped, "MISSING_FAILED_OR_SKIPPED_CASE")],
                          [(r["case"], r["reason"]) for r in result["cases"] if r["outcome"] == "FAILED"])
 
+        with patch("plan_a31_parity.cases", side_effect=AssertionError("unexpected legacy sweep")):
+            active = run_fixture(device, candidate, self.source, self.root/"active", run, a4=True, exclude_avc=True)
+        self.assertEqual("OBSERVED", active["outcome"])
+        self.assertEqual(a4_cases(exclude_avc=True), [row["case"] for row in active["cases"]])
+        self.assertEqual(sorted(A4_AVC_FIXTURES), active["heldFixtures"])
+        self.assertEqual("PENDING", active["physicalAcceptance"])
+
     def test_a4_missing_gate_stops_before_device_access(self):
         device = Mock()
         candidate = dict(sourceSha=self.source, apkSha256=self.apk, testApkSha256="c"*64)
@@ -108,6 +122,19 @@ class Parity(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Missing A4 gates.*twoCameras"):
                 run_fixture(device, candidate, self.source, self.root/"missing", a4=True)
         device.apk_digest.assert_not_called()
+
+    def test_held_avc_receipts_do_not_count_toward_active_physical_coverage(self):
+        active = self.sample(0)
+        active.update(bootEpochTag="boot", route="replay", replayId="session", protection="clear",
+                      configurationSha256="c" * 64, testVersion="1", speed=1)
+        held = dict(active, **self.sample(1))
+        held["case"] = "S22_ULTRA/legacy-avc-2"
+        result = review([active, held], self.root, self.source, self.apk, a4=True, exclude_avc=True)
+        self.assertEqual({"OBSERVED": 1}, result["latest"])
+        self.assertIn(held["case"], result["held"])
+        self.assertEqual(["OBSERVED"], result["history"][held["case"]])
+        self.assertNotIn(held["case"], result["remaining"])
+        self.assertEqual("PENDING", result["physicalAcceptance"])
 
     def test_a4_receipts_cover_real_styles_and_reject_missing_identity(self):
         routes = inventory(a4=True)

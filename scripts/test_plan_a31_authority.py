@@ -19,6 +19,20 @@ class OwnershipManifestTest(unittest.TestCase):
         self.assertEqual(evidence["status"], "UNVERIFIED")
         self.assertTrue(all(row["status"] == "UNEXERCISED" for row in evidence["operations"].values()))
 
+    def test_avc_hold_keeps_missing_active_routes_and_validates_existing_receipts(self):
+        prefix = ("A31_OWNER session=s owner=1 sequence=1 operation=archive.avc.stitch generation=2 ticket=0 "
+                  "invoked=true accepted=true consumed=true reference=false route=AVC_VIDEO_QUEUE reason=NONE")
+        full = reconcile(self.manifest, [prefix])
+        active = reconcile(self.manifest, [prefix], exclude_avc=True)
+        self.assertEqual(full["operations"], active["operations"])
+        self.assertEqual(full["status"], active["status"])
+        self.assertEqual(4, len(active["coverage"]["heldNativeRoutes"]))
+        self.assertIn("archive.avc.stitch/AVC_VIDEO_QUEUE", active["coverage"]["heldNativeRoutes"])
+        self.assertNotIn("archive.avc.stitch/AVC_VIDEO_QUEUE", active["coverage"]["missingNativeRoutes"])
+        self.assertIn("origin.admit/PROGRAMME", active["coverage"]["missingNativeRoutes"])
+        self.assertEqual("FAIL", reconcile(self.manifest, [prefix, prefix.replace("sequence=1", "sequence=2")],
+                                           exclude_avc=True)["status"])
+
     def test_avc_consumption_has_one_identity_per_operation_even_with_new_sequence(self):
         def event(seq, operation, route, generation=3, ticket=0):
             return (f"A31_OWNER session=s owner=1 sequence={seq} operation=archive.avc.{operation} "

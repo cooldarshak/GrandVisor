@@ -125,7 +125,7 @@ def avc_receipt(event):
     return None
 
 
-def reconcile(manifest, lines):
+def reconcile(manifest, lines, *, exclude_avc=False):
     operations = {key: row for row in manifest["operations"] for key in row["ids"]}
     counts = defaultdict(Counter)
     seen = set()
@@ -446,12 +446,14 @@ def reconcile(manifest, lines):
                             "INIT_HIT", "INIT_KNOWN_MISS", "INIT_COLD_MISS"),
         "metadata.mutate": ("BOUND_CACHE",), "origin.admit": ("PROGRAMME","PREPARATION"),
     }
+    held = sorted(f"{op}/{route}" for op, route in AVC_ROUTES.items() if exclude_avc and op in operations)
     missing = sorted(f"{op}/{route}" for op in operations if op != "platform.media"
+                     and not (exclude_avc and op in AVC_ROUTES)
                      for route in required.get(op, ("UNCLASSIFIED",)) if route not in native_routes[op])
     paired = {op: sum("selection.begin" in group and op in group for group in ordinary.values())
               for op in ("selection.accept", "selection.cancel")}
     return {"status": "FAIL" if findings else "UNVERIFIED" if unmatched_claims or unmatched_permissions or unverified_avc or not seen else "OBSERVED_RECEIPTS_ONLY",
-            "coverage": {"scope": "OBSERVATIONS_ONLY", "missingNativeRoutes": missing,
+            "coverage": {"scope": "OBSERVATIONS_ONLY", "missingNativeRoutes": missing, "heldNativeRoutes": held,
                          "unmatchedArchiveClaims": unmatched_claims,
                          "unmatchedPermissions": unmatched_permissions,
                          "unmatchedOriginProbes": unmatched_origin_probes,
@@ -591,9 +593,9 @@ def log_lines(paths, manifest, apk_sha256, inputs):
                 yield from records(stream)
 
 
-def check_runtime(manifest, paths, *, apk_sha256=None):
+def check_runtime(manifest, paths, *, apk_sha256=None, exclude_avc=False):
     inputs = []
-    result = reconcile(manifest, log_lines(paths, manifest, apk_sha256, inputs))
+    result = reconcile(manifest, log_lines(paths, manifest, apk_sha256, inputs), exclude_avc=exclude_avc)
     states = {entry["status"] for entry in inputs}
     if "FAIL" in states:
         result["status"] = "FAIL"
@@ -610,6 +612,8 @@ def main():
     parser.add_argument("--apk", type=Path)
     parser.add_argument("--readelf", default="readelf")
     parser.add_argument("--logs", nargs="*", type=Path, default=[])
+    parser.add_argument("--exclude-avc", action="store_true",
+                        help="List deferred AVC single-decoder routes separately from missing active routes.")
     args = parser.parse_args()
     manifest = load_manifest()
     apk_sha256 = None
@@ -618,7 +622,7 @@ def main():
             apk_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
     result = {"source": check_source(manifest),
               "package": check_apk(manifest, args.apk, args.readelf) if args.apk else {"status": "UNVERIFIED"},
-              "runtime": check_runtime(manifest, args.logs, apk_sha256=apk_sha256)}
+              "runtime": check_runtime(manifest, args.logs, apk_sha256=apk_sha256, exclude_avc=args.exclude_avc)}
     print(json.dumps(result, indent=2))
     return int(any(stage["status"] == "FAIL" for stage in result.values()))
 

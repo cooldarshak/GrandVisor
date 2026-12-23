@@ -19,6 +19,10 @@ Run the missing routes directly. A short phone or TV capture can cover one local
 
 For resources, select **1, 4 and 8 feeds · 60 s per window** after the short screen. Check `parkedArchivePlayers` alongside decoder and allocator counts. Empty parked shells can coexist with one active decoder. The thread CPU evidence covers matched app threads at two endpoints. The process CPU and PSS thresholds still apply to the complete measured window.
 
+For the active parity inventory, run `python3 scripts/plan_a31_parity.py --a4 --exclude-avc`. Use the same flags when reviewing receipts. The report keeps legacy AVC-specific cases under `held`. With `--run-installed-fixtures`, this scope runs the existing Media3, Rust, archive, HUD, and relayout fixtures on a matching application and test APK. These results establish fixture coverage. Physical acceptance still depends on the on-device observations below.
+
+For Rust authority coverage, run `python3 scripts/plan_a31_authority.py --exclude-avc --apk <signed.apk> --logs <Benchmark.zip>`. The audit reports held AVC single-decoder routes separately from missing active routes and still validates every supplied receipt. A correctly scoped report remains observational until the authorized workload supplies the required effects.
+
 | Milestone | Remaining physical evidence |
 |---|---|
 | **A4-01 — Camera editing** | On each target route and device, collect at least 20 independent attempts per readiness class, direction and speed being qualified. Include cancelled, rejected, superseded and unverified attempts. Verify p95 against the table below. Include same-position cold and warm edits, a resident retained tile, exact prepared cut, expired or partially prepared add, cold add, and bulk changes. Measure real picture and audio and the decoder count through each change. Compare identical phone or TV manual edits to scripted edits separately. |

@@ -8,10 +8,21 @@ passed the phone and TV fixtures and signed install checks. APK SHA-256 is
 The first phone smoke attempt timed out opening the signed-out token form.
 The second attempt passed the paired release gate with the same APK SHA-256.
 The [workflow run](https://github.com/cooldarshak/GrandVisor/actions/runs/51296717380)
-contains the verification results. The [build 81 device review](A4_BUILD_81_REVIEW.md)
-records the latest physical-device evidence and the build 82 changes across the active milestones.
+contains the verification results. The [build 82 device review](A4_BUILD_82_REVIEW.md)
+records the latest phone evidence across all eight milestones.
 
-### Latest device capture · build 81
+### Latest device capture · build 82
+
+The HEVC ladder met 19/20 revised app submission limits. One initial add
+had unverified readiness. The backward seek passed at 527 ms, cache use
+increased, and the terminal archive cleanup retired off-main. The manual map
+add took 4.56 s from handler entry to motion submission. The dedicated picker
+had no proved prepared cut. The short phone HUD screen improved in absolute
+CPU and PSS but remained above the steady four-feed thresholds. The capture
+left ten active Rust routes unobserved and contained no physical TV or sustained
+resource run. AVC single-decoder remains on hold.
+
+### Previous device capture · build 81
 
 The HEVC ladder met all 20 submission limits. Installed feedback, the dedicated
 prepared-cut check and the backward seek still missed their gates. Phone CPU and

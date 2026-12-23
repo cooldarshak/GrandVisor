@@ -44,24 +44,27 @@ def theme_routes():
             for mode in ((fixed,) if fixed else ("LIGHT", "DARK"))]
 
 
-def inventory(a4=False):
+def inventory(a4=False, *, exclude_avc=False):
     if a4:
         devices = dict(DEVICES, TABLET=("touch", "rotation", "pip", "external-display", "split-screen"))
         devices["TCL_G09"] += ("dpad-camera-entry", "dpad-panel-return", "dpad-navigation-rail")
-        shared = COMMON + A4_ROUTES + tuple(f"single-{n}" for n in (1,2,3,4,5,7,8)) + tuple(theme_routes())
+        routes = tuple(route for route in A4_ROUTES if not (exclude_avc and route.startswith("legacy-avc-")))
+        shared = COMMON + routes + tuple(f"single-{n}" for n in (1,2,3,4,5,7,8)) + tuple(theme_routes())
         return [f"{device}/{case}" for device, specific in devices.items() for case in shared+specific]
     return [f"{device}/{case}" for device, specific in DEVICES.items()
             for case in (specific if device == "FOLDABLE" else
                          COMMON + specific + tuple(f"single-{n}" for n in (1,2,3,4,5,7,8)))]
 
 
-def review(records, root, source, apk, a4=False):
+def review(records, root, source, apk, a4=False, *, exclude_avc=False):
     require(hex_id(source,40) and hex_id(apk,64), "expected exact source and APK")
-    pending = set(inventory(a4))
+    required = set(inventory(a4, exclude_avc=exclude_avc))
+    held = set(inventory(a4)) - required
+    pending = required.copy()
     history, tags, artifacts = {}, {}, set()
     for r in records:
         case = r["case"]
-        require(case in pending or case in history, "unknown case")
+        require(case in required or case in held, "unknown case")
         device = case.split("/")[0]
         require(r.get("appSourceSha") == source and r.get("apkSha256") == apk, "stale source or APK")
         tag = r["physicalDeviceTag"]
@@ -80,19 +83,21 @@ def review(records, root, source, apk, a4=False):
                 and digest(file) == r["sha256"] and r["sha256"] not in artifacts, "missing, changed or reused capture")
         artifacts.add(r["sha256"])
         history.setdefault(case, []).append(outcome)
+        if case in held:
+            continue
         if outcome == "OBSERVED":
             pending.discard(case)
         else:
             pending.add(case)
-    return dict(cases=len(inventory(a4)), latest=Counter(v[-1] for v in history.values()),
+    return dict(cases=len(required), latest=Counter(v[-1] for case, v in history.items() if case in required),
                 history=history, remaining=sorted(pending), physicalAcceptance="PENDING",
-                scope="RECEIPT_COVERAGE_ONLY", promotion="NONE")
+                scope="RECEIPT_COVERAGE_ONLY", promotion="NONE", held=sorted(held))
 
 
 RUNNER = PACKAGE + ".test/app.grandvisor.tiled.MinifiedNativeProofRunner"
 
 # Discover newly declared cases as well, but never silently shrink a known gate.
-A4_REQUIRED = {
+A4_AVC_FIXTURES = {
     "app.grandvisor.tiled.AvcTemporalDecoderAndroidTest": {
         "directPlaneCropStrideAndOwnership",
         "batchPlaneCopyHonorsReadableWindowsAndRejectsPartialFrames",
@@ -105,17 +110,67 @@ A4_REQUIRED = {
         "cancelledPresentationJoinsCodecProducerBeforeExtractorTeardown",
         "audioPositionDrivesOneSwapForTwoIndependentPictures",
     },
+    "app.grandvisor.tiled.AvcPhasedTransportAndroidTest": {"keepsStaggeredPicturesAndRetiresOnlyAfterTheNextOriginalIdr"},
+}
+
+A4_ACTIVE_FIXTURES = {
     "app.grandvisor.CampaignButtonsAndroidTest": {"fiveStartsAndTwoResumesExplainRefusalsWithoutPlayback"},
     "app.grandvisor.Media3TimelinePreflightAndroidTest": {
         "realAndroidSamePlayerTimelineLeaseTransfersWithoutRepreparing",
     },
+    "app.grandvisor.PlanA2NativeSessionShadowAndroidTest": {
+        "metadataLookupCandidateUsesFreshExactMembershipAndRetiresOnMismatch",
+        "nativeArchiveLaneCandidateRunsActualFifoOwnerAndRetiresOnClose",
+        "schedulerShadowRetiresExactGroupAcrossSeekGeneration",
+        "nativeControlPreEffectsMatchKotlinAndRejectUnknownWire",
+        "controlReceiptsProveCallbackOutcomeOnTheActualBoundReducer",
+        "batchedNativeMapPoseMatchesActualKotlinDrawOwner",
+        "shadowChannelChecksVersionAndOwnerGeneration",
+    },
+    "app.grandvisor.PlanA2SelectionShadowObserverAndroidTest": {
+        "originRecoveryConsumesRustAdmissionOnFirstBodyRead",
+        "stoppingAndReopeningSameReplayRejectsPriorReceiptsAndSeekTargets",
+        "authoritativeCoordinatorObservesRealNativeEventsAndKeepsOldPresentation",
+        "nativeCandidateAppliesSelectionAndLatestSeekBeforeKotlinEffects",
+    },
+    "app.grandvisor.OverlayRetainedRenderNodeAndroidTest": {
+        "threeNativeRegionsAreIndependentlyInvalidatedAcrossFrameReplays",
+        "retainedTowerNodeRecordsAndReplaysUntilVisualKeyOrSizeChanges",
+    },
+    "app.grandvisor.HudPanelParityAndroidTest": {
+        "actualTrackEdgePitFullRawAndHwuiAlphaAndEndingParity",
+        "splitTowerHwuiCommandsMatchUnsplitAtTheSameMediaTime",
+        "actualTowerScrollMapTapHoldDpadAndPanelRecreation",
+    },
+    "app.grandvisor.tiled.ArchiveSegmentDeliveryAndroidTest": {
+        "warmAndForegroundUseOneOwnedSegmentAndSeparateReaderCopy",
+        "competingCacheEvictionsTerminateInsteadOfStarvingPlayback",
+    },
+    "app.grandvisor.tiled.HevcComposedPlaybackInstrumentationTest": {
+        "playsComposedCmafThroughOneMedia3HardwareDecoderAndOneSurface",
+    },
+    "app.grandvisor.tiled.ArchiveStartupPlaybackAndroidTest": {
+        "preparedLeaseDemandSchedulesBoundedFollowingFragment",
+        "matchedActualArchiveHandoffRetainsOnlyOneDecoderAndMeasuresFirstFrame",
+        "visibleFallbackHandoffAndCancellationRestoreRealMedia3Decoder",
+        "appScreenOffAndStopRetireArchiveNativeAndBakedOwnersEvenOnProducerFailure",
+    },
+    "app.grandvisor.SingleFeedRelayoutAndroidTest": {
+        "deferredClearSourceDoesNotStartOrdinaryPlayer",
+        "removingTheMainTileRefitsTheSurvivingDirectFeedAndKeepsItFittedOnResize",
+        "removingFourOnboardsPresentsBroadcastOutToTheTowerWithoutTogglingIt",
+    },
+    "app.grandvisor.scene.FiveSourceSceneRelayoutAndroidTest": {
+        "retainedFourthSourceMovesAfterFiveWindowsBecomeOne",
+    },
 }
 
 
-def a4_cases():
+def a4_cases(*, exclude_avc=False):
     root = Path(__file__).resolve().parents[1]/"app/src/androidTest/java"
     selected = []
-    for cls, required in A4_REQUIRED.items():
+    fixtures = A4_ACTIVE_FIXTURES if exclude_avc else {**A4_ACTIVE_FIXTURES, **A4_AVC_FIXTURES}
+    for cls, required in fixtures.items():
         source = root / Path(*cls.split(".")).with_suffix(".kt")
         require(source.is_file(), f"Missing A4 instrumentation source {cls}")
         text = re.sub(r"/\*.*?\*/", "", source.read_text(), flags=re.S)
@@ -137,13 +192,14 @@ def installed_pair(device):
                 bootEpochTag=device.boot_epoch(), deviceTag=device.device_tag)
 
 
-def run_fixture(device, candidate, source, directory, invoke=subprocess.run, *, a4=False):
+def run_fixture(device, candidate, source, directory, invoke=subprocess.run, *, a4=False, exclude_avc=False):
     require(hex_id(source,40) and candidate.get("sourceSha")==source and
             candidate.get("testSourceSha",source)==source, "Source differs from verified candidate metadata")
     keys=("apkSha256","testApkSha256")
     require(all(hex_id(candidate.get(k),64) for k in keys), "Missing candidate APK or test APK identity")
-    expected = a4_cases() if a4 else cases()
+    expected = a4_cases(exclude_avc=exclude_avc) if a4 else cases()
     scope = "LOCAL_ANDROID_A4_FIXTURE_ONLY" if a4 else "LOCAL_ANDROID_FIXTURE_ONLY"
+    held_fixtures = sorted(A4_AVC_FIXTURES) if exclude_avc else []
     identity=installed_pair(device)
     require(all(candidate[k]==identity[k] for k in keys), "Installed app or tests differ from candidate")
     directory.mkdir(parents=True,exist_ok=False)
@@ -175,15 +231,16 @@ def run_fixture(device, candidate, source, directory, invoke=subprocess.run, *, 
                 reason="MISSING_FAILED_OR_SKIPPED_CASE"
         rows.append(dict(case=case,outcome="OBSERVED" if reason is None else "FAILED",reason=reason,
                          artifact=path.name,sha256=digest(path)))
-        if identity_changed:
-            break
         # Preserve completed rows even if the client itself is interrupted.
         checkpoint=directory/"checkpoint.json"
         temporary=checkpoint.with_suffix(".tmp")
-        temporary.write_text(json.dumps(dict(scope=scope,sourceSha=source,installed=identity,cases=rows),indent=2))
+        temporary.write_text(json.dumps(dict(scope=scope,sourceSha=source,installed=identity,cases=rows,
+                                             remaining=expected[len(rows):],heldFixtures=held_fixtures),indent=2))
         temporary.replace(checkpoint)
+        if identity_changed:
+            break
     return dict(scope=scope,physicalAcceptance="PENDING",providerAcceptance="PENDING",
-                sourceSha=source,installed=identity,cases=rows,remaining=expected[len(rows):],
+                sourceSha=source,installed=identity,cases=rows,remaining=expected[len(rows):],heldFixtures=held_fixtures,
                 outcome="OBSERVED" if not identity_changed and all(r["outcome"]=="OBSERVED" for r in rows)
                     else "INCOMPLETE",promotion="NONE")
 
@@ -195,23 +252,28 @@ if __name__ == "__main__":
     modes.add_argument("--run-installed-fixtures", type=Path, metavar="CANDIDATE_JSON")
     parser.add_argument("--a4", action="store_true",
                         help="Include tablet, foldable, themes and A4 playback routes. With --run-installed-fixtures, "
-                             "run only local AVC decoder, campaign button and Media3 timeline cases.")
+                             "run the local A4 fixtures from the candidate workflow.")
+    parser.add_argument("--exclude-avc", action="store_true",
+                        help="Hold the legacy AVC-specific A4 routes and fixtures outside this review.")
     parser.add_argument("--adb",default="adb")
     parser.add_argument("--serial")
     parser.add_argument("--output",type=Path)
     parser.add_argument("--source")
     parser.add_argument("--apk")
     args = parser.parse_args()
+    if args.exclude_avc and not args.a4:
+        parser.error("--exclude-avc requires --a4")
     if args.run_installed_fixtures:
         if not args.serial or not args.output:
             parser.error("--run-installed-fixtures requires --serial and --output")
         result=run_fixture(Android(args.adb,args.serial),json.loads(args.run_installed_fixtures.read_text()),
-                           args.source,args.output,a4=args.a4)
+                           args.source,args.output,a4=args.a4,exclude_avc=args.exclude_avc)
         (args.output/"summary.json").write_text(json.dumps(result,indent=2))
     elif args.receipts:
-        result = review(json.loads(args.receipts.read_text()),args.receipts.parent,args.source,args.apk,args.a4)
+        result = review(json.loads(args.receipts.read_text()),args.receipts.parent,args.source,args.apk,args.a4,
+                        exclude_avc=args.exclude_avc)
     else:
-        result = inventory(args.a4)
+        result = inventory(args.a4, exclude_avc=args.exclude_avc)
     print(json.dumps(result,indent=2))
     if args.run_installed_fixtures and result["outcome"]!="OBSERVED":
         raise SystemExit(1)
