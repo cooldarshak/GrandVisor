@@ -1,8 +1,10 @@
 package app.grandvisor.macrobenchmark
 
+import android.content.Intent
 import androidx.benchmark.macro.BaselineProfileMode
 import androidx.benchmark.macro.CompilationMode
 import androidx.benchmark.macro.ExperimentalMacrobenchmarkApi
+import androidx.benchmark.macro.FrameTimingMetric
 import androidx.benchmark.macro.MacrobenchmarkScope
 import androidx.benchmark.macro.StartupMode
 import androidx.benchmark.macro.StartupTimingMetric
@@ -11,6 +13,7 @@ import androidx.benchmark.macro.junit4.MacrobenchmarkRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.Until
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -48,25 +51,50 @@ class GrandVisorStartupBenchmark {
     }
 }
 
-/** Keep the generated startup profile independent of F1 account and media readiness. */
+/** Only first launch contributes to startup dex layout. The other routes warm the ART profile. */
 @LargeTest
 @RunWith(AndroidJUnit4::class)
 class GrandVisorBaselineProfile {
     @get:Rule val baselineProfile = BaselineProfileRule()
 
-    @Test fun recordSignedOutStartupAndTokenForm() = baselineProfile.collect(
+    @Test fun recordSignedOutStartup() = baselineProfile.collect(
         packageName = GRANDVISOR_APP_ID,
         includeInStartupProfile = true,
         strictStability = true,
     ) {
         pressHome()
         launchSignedOutGrandVisor()
-        val tokenLink = By.text("Use a token instead").pkg(GRANDVISOR_APP_ID)
-        assertTrue("The signed-out token form was unavailable",
-            device.wait(Until.hasObject(tokenLink), 10_000L) == true)
-        device.findObject(tokenLink).click()
-        assertTrue("The token form did not open",
-            device.wait(Until.hasObject(By.text("Use token").pkg(GRANDVISOR_APP_ID)), 10_000L) == true)
+    }
+
+    @Test fun recordBrowseAndPlayerControls() = baselineProfile.collect(
+        packageName = GRANDVISOR_APP_ID,
+        includeInStartupProfile = false,
+        strictStability = true,
+    ) {
+        launchNavigationFixture()
+        browseAndOpenPicker()
+    }
+}
+
+@LargeTest
+@RunWith(AndroidJUnit4::class)
+class GrandVisorNavigationBenchmark {
+    @get:Rule val benchmark = MacrobenchmarkRule()
+
+    @Test fun navigationWithoutProfile() = measure(CompilationMode.None())
+
+    @Test fun navigationWithPackagedProfile() = measure(
+        CompilationMode.Partial(baselineProfileMode = BaselineProfileMode.Require, warmupIterations = 0),
+    )
+
+    private fun measure(mode: CompilationMode) = benchmark.measureRepeated(
+        packageName = GRANDVISOR_APP_ID,
+        metrics = listOf(FrameTimingMetric()),
+        compilationMode = mode,
+        iterations = 10,
+        setupBlock = { launchNavigationFixture() },
+    ) {
+        browseAndOpenPicker()
     }
 }
 
@@ -77,3 +105,26 @@ private fun MacrobenchmarkScope.launchSignedOutGrandVisor() {
     assertTrue("Use a clean benchmark install with GrandVisor signed out",
         device.wait(Until.hasObject(By.text("Sign in").pkg(GRANDVISOR_APP_ID)), 10_000L) == true)
 }
+
+private fun MacrobenchmarkScope.launchNavigationFixture() {
+    val launch = Intent(Intent.ACTION_MAIN).setClassName(GRANDVISOR_APP_ID, "$GRANDVISOR_APP_ID.A5UiBenchmarkActivity")
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+    startActivityAndWait(launch)
+    requireVisible(By.text("Fixture replays"))
+}
+
+private fun MacrobenchmarkScope.browseAndOpenPicker() {
+    val x = device.displayWidth / 2
+    device.swipe(x, device.displayHeight * 3 / 4, x, device.displayHeight / 3, 18)
+    device.waitForIdle()
+    requireVisible(By.text("Open playback controls")).click()
+    requireVisible(By.desc("Cameras")).click()
+    requireVisible(By.text("Choose feeds"))
+    requireVisible(By.desc("Close camera picker")).click()
+    assertTrue("The camera picker remained visible after dismissal",
+        device.wait(Until.gone(By.text("Choose feeds").pkg(GRANDVISOR_APP_ID)), 10_000L) == true)
+}
+
+private fun MacrobenchmarkScope.requireVisible(selector: BySelector) = checkNotNull(
+    device.wait(Until.findObject(selector.pkg(GRANDVISOR_APP_ID)), 10_000L),
+) { "Benchmark fixture did not display $selector" }

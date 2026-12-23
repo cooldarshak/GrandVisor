@@ -118,6 +118,10 @@ internal class SelectionPresentationTrace(
     private var firstMovingPtsUs: Long? = null
     private var firstMovingAtlasGeneration: Long? = null
     private var directFrame:DirectSelectionFrameReceipt?=null
+    private var directSourcePreparedAtApply: Boolean? = null
+    private var directSourceConsumed = false
+    @Synchronized fun directPreloadAtApply(prepared: Boolean) { directSourcePreparedAtApply = prepared }
+    @Synchronized fun directPreloadConsumed() { directSourceConsumed = true }
     val windowTiming = CameraWindowTiming(startNs)
     private val cameraGroups = org.json.JSONArray()
     private val startupCameraGroups = org.json.JSONArray()
@@ -459,6 +463,9 @@ internal class SelectionPresentationTrace(
             .put("directPrepareReturnRelativeToTapMs",fromTap(prepareEnd))
             .put("directPrepareToCodecCallbackMs",if(direct!=null&&prepareStart!=null)(direct.callbackNs-prepareStart)/1_000_000.0 else JSONObject.NULL)
             .put("directPrepareBeforeTap",prepareStart?.let{it<startNs}?:JSONObject.NULL)
+            .put("directSourcePreload", directSourcePreparedAtApply?.let {
+                JSONObject().put("preparedAtApply", it).put("consumed", directSourceConsumed)
+            } ?: JSONObject.NULL)
             .put("physicalPictureVerdict","UNKNOWN")
             .put("longestObservedEglGapMs", longestGapNs?.let { it / 1_000_000.0 } ?: JSONObject.NULL)
             .put("longestObservedEglGapWithinInteractionMs", clippedGapNs?.let { it / 1_000_000.0 } ?: JSONObject.NULL)

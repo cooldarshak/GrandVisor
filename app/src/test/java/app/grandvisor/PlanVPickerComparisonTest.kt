@@ -5,6 +5,23 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PlanVPickerComparisonTest {
+    @Test fun directPairRequiresAnExactConsumedTimelineAndMatchedVideo() {
+        fun direct(callback: Int) = JSONObject().put("result", "DIRECT_OUTPUT_OBSERVED")
+            .put("positionAtApplyMs", 100_000).put("incumbentSize", "1920x1080").put("targetSize", "1280x720")
+            .put("firstDirectCodecCallbackMs", callback)
+        val control = direct(400)
+        val warmed = direct(330)
+        assertEquals("SOURCE_PRELOAD_NOT_CONSUMED", PlanVPickerComparison.directPair(control, warmed).getString("result"))
+        warmed.put("sourcePreload", JSONObject().put("preparedAtApply", true).put("consumed", true))
+        val matched = PlanVPickerComparison.directPair(control, warmed)
+        assertEquals("MATCHED_CODEC_CALLBACK_ONLY", matched.getString("result"))
+        assertEquals(-70.0, matched.getDouble("candidateMinusControlCallbackMs"), 0.0)
+        warmed.put("targetSize", "1920x1080")
+        assertEquals("TIMELINE_OR_RENDITION_MISMATCH", PlanVPickerComparison.directPair(control, warmed).getString("result"))
+        warmed.put("targetSize", "1280x720").put("positionAtApplyMs", 101_000)
+        assertEquals("TIMELINE_OR_RENDITION_MISMATCH", PlanVPickerComparison.directPair(control, warmed).getString("result"))
+    }
+
     @Test fun onlyExactPromotedGroupPublicationGetsNativeCredit() {
         val trace=SelectionPresentationTrace(1,42,System.nanoTime(),setOf("selected"),null)
         val input=PlanVPickerComparison.Input(250,true)

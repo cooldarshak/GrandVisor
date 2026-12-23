@@ -251,7 +251,8 @@ class AppState(
     // A4 drives user actions under the benchmark lock, without selecting the
     // cold/experimental playback policies used by the comparative suites.
     private val controlledPlaybackExperiment: Boolean
-        get() = PlanRBenchmarkRequest.running && !PlanRProductionBenchmark.runningPickerReplay
+        get() = PlanRBenchmarkRequest.running && !PlanRProductionBenchmark.runningPickerReplay &&
+            !PlanRProductionBenchmark.runningDirectPreloadReplay
 
     internal val ordinaryNativeHud: Boolean
         get() = ordinaryTimingHud(settings.nativeRustStitching, tiles.isNotEmpty() && !browsing,
@@ -3943,9 +3944,16 @@ class AppState(
     private class DirectPickerPreload(
         val channel: Channel, val stream: PlayInfo,
         private var feed: FeedPlayer?, private val reservation: AutoCloseable,
+        private val network: PlanSProgressiveNetwork, private val networkEpoch: DefaultNetworkEpochReducer.Snapshot,
         private val expires: Long, private val current: () -> Boolean,
     ) : AutoCloseable {
-        fun valid(): Boolean = feed != null && android.os.SystemClock.elapsedRealtime() < expires && current()
+        fun valid(): Boolean = feed != null && android.os.SystemClock.elapsedRealtime() < expires &&
+            DefaultNetworkEpoch.snapshot() == networkEpoch && current()
+        val prepared get() = feed?.directPreloadReady == true
+        suspend fun revalidateNetwork(context: Context): Boolean =
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                PlanSProgressiveNetwork.observe(context) == network
+            }
         fun take(expected: PlayInfo, positionMs: Long): FeedPlayer? {
             val staged = feed?.takeIf { valid() && stream == expected && it.directPreloadReady } ?: return null
             if (!staged.activateDirectPreload(positionMs)) return null
@@ -5370,8 +5378,7 @@ class AppState(
         val oldChannel = tile.channel
         val configuration = listOf(settings.platform,settings.softwareDrm,settings.commentary,
             settings.captionLanguage,settings.videoQualityForFeed(stream.profileLabel),settings.decoderMode)
-        val network = PlanSProgressiveNetwork.observe(context)
-        if (!network.validated) return
+        val networkEpoch = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return
         fun stillCurrent() = auth == AuthState.SIGNED_IN && api === authOwner && api.ascendon == token &&
             api.entitlement == entitlement && PlanRProduction.current === trial &&
             !controlledPlaybackExperiment && DiagnosticLogs.recording && playing &&
@@ -5381,18 +5388,22 @@ class AppState(
             !castBusy && !castingActive && !castPlaybackHandedOff && !externalDisplayActive && !externalDisplayRequested &&
             !replayClipRequested && !replayClipRunning && !inPip && !benchmarkSeekPending &&
             listOf(settings.platform,settings.softwareDrm,settings.commentary,settings.captionLanguage,
-                settings.videoQualityForFeed(stream.profileLabel),settings.decoderMode) == configuration &&
-            PlanSProgressiveNetwork.observe(context) == network
+                settings.videoQualityForFeed(stream.profileLabel),settings.decoderMode) == configuration
         pickerWarmupCandidate = candidate
         pickerWarmupAttempts++
         val epoch = pickerWarmupEpoch.get()
         pickerWarmupJob = scope.launch {
+            val network = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                PlanSProgressiveNetwork.observe(context)
+            }
+            if (!network.matchesValidatedEpoch(networkEpoch)) return@launch
             val headroom = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 app.grandvisor.tiled.NativeStitchingDeviceBudget.sample(context)?.takeUnless {
                     it.lowRam || it.lowMemory || app.grandvisor.tiled.NativeStitchingDeviceBudget.observePressure(it)
                 }
             } ?: return@launch
             if (picker !== sheet || pickerWarmupEpoch.get() != epoch || !stillCurrent() ||
+                DefaultNetworkEpoch.snapshot() != networkEpoch ||
                 playbackThermalStatus !in 0..2) return@launch
             val reservation = app.grandvisor.tiled.SpeculativeMemoryAdmission.process.tryReserve(
                 8L*1024*1024,app.grandvisor.tiled.SpeculativeMemoryAdmission.limit(headroom)) ?: return@launch
@@ -5401,7 +5412,7 @@ class AppState(
                 val expires = android.os.SystemClock.elapsedRealtime() + DirectSourcePreload.TTL_MS
                 val feed = makeFeed(stream,C.TIME_UNSET,startWithVideo=false,preferFastStart=true,
                     directPreloadOnly=true)
-                holder = DirectPickerPreload(candidate,stream,feed,reservation,expires,::stillCurrent)
+                holder = DirectPickerPreload(candidate,stream,feed,reservation,network,networkEpoch,expires,::stillCurrent)
                 directPickerPreload = holder
                 // Scope checks remain bounded; the source itself is owned by
                 // the same manager until commit or disposal, never a cache.
@@ -6605,6 +6616,11 @@ class AppState(
         picker = null
     }
 
+    internal fun openBenchmarkFixturePicker(fixture: FeedPicker) {
+        check(BuildConfig.BUILD_TYPE == "benchmark" && auth != AuthState.SIGNED_IN && tiles.isEmpty() && picker == null)
+        picker = fixture
+    }
+
     fun isPlaying(contentId: Long, channel: Channel) = tiles.any { it.contentId == contentId && it.channel == channel }
 
     /** Feeds there would be on screen if the sheet's picks were applied. */
@@ -6836,6 +6852,7 @@ class AppState(
         val adds = sheet.selected.toList()
         val actionTrace = traceSelection(sheet.contentId, tiles.filter { it !in freed && it.contentId == sheet.contentId }.map { it.channel } + adds,
             "PICKER_APPLY warmEpoch=$warmEpoch", inputReceipt)
+        if (directCandidate != null) actionTrace?.directPreloadAtApply(directCandidate.prepared)
         actionTrace?.switchTiming?.pickerPrepared(promoted && preparedBeforeApply > 0, if (promoted) preparedBeforeApply else 0, promoted,
             parentsBeforeApply?.takeIf { promoted }, promoted && activationReadiness?.warmReady == true)
         if (activationReadiness != null) actionTrace?.switchTiming?.pickerSupplyAtActivation(
@@ -12377,8 +12394,9 @@ class AppState(
     fun channelsFor(tile: Tile): List<Channel> = channelsByContent[tile.contentId].orEmpty()
 
     private val smartDirector = SmartDirector()
-    internal var directorSlot by mutableStateOf<Tile?>(null)
-        private set
+    private var directorSlotId by mutableStateOf<Int?>(null)
+    internal val directorSlot: Tile?
+        get() = directorSlotId?.let { id -> tiles.singleOrNull { it.id == id && isDirectorSlot(it) } }
     internal var directorSuggestion by mutableStateOf<DirectorMoment?>(null)
         private set
     private data class DirectorEdit(val epoch: Long, val clockEpoch: Long, val contentId: Long,
@@ -12395,12 +12413,11 @@ class AppState(
         smartDirector.reset()
         directorSuggestion = null
         directorEdit = null
-        if (mode == DirectorMode.OFF) directorSlot = null
     }
 
     internal fun selectDirectorSlot(tile: Tile?) {
-        if (tile != null && tile !in directorSlots()) return
-        directorSlot = tile
+        if (tile != null && (tile !in tiles || !isDirectorSlot(tile))) return
+        directorSlotId = tile?.id
         smartDirector.reset()
         directorSuggestion = null
         directorEdit = null
@@ -12416,12 +12433,11 @@ class AppState(
     }
 
     private fun directorTarget(): Tile? {
-        val original = directorSlot ?: return null
         val edit = directorEdit?.takeIf { it.epoch == selectionTransitions.currentEpoch() && it.clockEpoch == hudClockEpoch }
         if (edit != null) {
             tiles.singleOrNull { it.contentId == edit.contentId && it.channel == edit.to && isDirectorSlot(it) }?.let { return it }
         }
-        return original.takeIf { it in tiles && isDirectorSlot(it) }
+        return directorSlot
     }
 
     internal fun directorTick(epoch: Long, utc: Long, moments: Iterable<DirectorMoment>) {
@@ -12439,7 +12455,7 @@ class AppState(
             android.util.Log.i("GrandVisorDirector", "DIRECTOR_SUGGEST mode=${settings.directorMode} driver=${choice.driver} reason=${choice.reason} epoch=$epoch ageMs=${utc - choice.utc}")
         }
         directorSuggestion = choice
-        if (slot != null && slot !== directorSlot) directorSlot = slot
+        if (slot != null && slot.id != directorSlotId) directorSlotId = slot.id
         if (directorEdit?.let { utc > it.expiresUtc } == true) directorEdit = null
     }
 
@@ -12596,6 +12612,11 @@ class AppState(
                 selectionTransitions.accept(transition)
                 return@taskWithJob
             }
+            val verifiedPreload = directCandidate?.takeIf {
+                it.stream == stream && it.prepared && it.valid() && tiles.size == 1 &&
+                    !singleDecoderSceneActive && !protectedRollingSceneActive
+            }?.takeIf { it.revalidateNetwork(context) }
+            if (!currentSwitch()) return@taskWithJob
             val old = requestedOwner
             // Start where the tile was (switching the leader from the start once pulled every
             // other feed back with it), allowing for the time a feed takes to start while playing,
@@ -12623,13 +12644,13 @@ class AppState(
             // active capture ownership. A failed constructor must not dismantle
             // the current scene. Keep the replacement silent until ownership transfers.
             val preloaded = try {
-                if (tiles.size == 1 && !singleDecoderSceneActive && !protectedRollingSceneActive && start != C.TIME_UNSET)
-                    directCandidate?.take(stream,start) else null
+                if (start != C.TIME_UNSET) verifiedPreload?.take(stream,start) else null
             } catch (error: Exception) {
                 android.util.Log.i("PitwallPlanS","S12_DIRECT_PRELOAD_HANDOFF_DECLINED type=${error.javaClass.simpleName}")
                 null
             }
             if (preloaded == null) directCandidate?.close()
+            else actionTrace?.directPreloadConsumed()
             val feed = preloaded ?: newFeed(stream, start, startWithVideo = false,
                 preferFastStart = tile.contentId in knownArchiveContentIds,
                 deferClearOrdinaryPrepare=deferOrdinaryClearSource(keepFiniteHost,stream))
@@ -16611,6 +16632,15 @@ class AppState(
         get() = benchmarkPlaybackOwner?.playerOrNull?.videoFormat?.let {
             if (it.drmInitData != null) "DRM" else "CLEAR"
         } ?: "UNKNOWN"
+
+    internal fun a5DirectPreloadReplay(): Boolean {
+        val tile = tiles.singleOrNull() ?: return false
+        val player = tile.feed.playerOrNull ?: return false
+        return !isTv && tile.audible && planRScenarioRouteAllowed(tile.contentId) &&
+            !singleDecoderSceneActive && !protectedRollingSceneActive && tile.feed.archiveVideoGraph == null &&
+            tile.feed.sourceStream.licenseUrl == null && !player.isCurrentMediaItemLive &&
+            player.videoFormat?.sampleMimeType == F1_VIDEO_MIME_TYPE && benchmarkVideoProtection == "CLEAR"
+    }
     internal val planA26AdaptiveReady get() = benchmarkPlaybackOwner?.archiveVideoGraph?.adaptiveVideoEligible == true
 
     internal fun planA26PrepareAdaptiveReplay(targetMs: Long): Boolean {
@@ -17314,7 +17344,7 @@ class AppState(
      * same requested selection and owner. No additional authorization. */
     internal suspend fun planVScenarioPickerSelect(contentId:Long,channels:List<Channel>,
         dwellMs:Long,warm:Boolean,expirePrepared:Boolean=false,sequentialPicks:Boolean=false,
-        awaitPreparedCut: Boolean = false):Boolean {
+        awaitPreparedCut: Boolean = false, restoreDirectProgramme: Boolean = false):Boolean {
         fun reject(reason: String): Boolean {
             android.util.Log.i("PitwallPlanT", "PICKER_ADMISSION result=REJECTED reason=$reason")
             return false
@@ -17337,7 +17367,12 @@ class AppState(
         val catalogue=channelsByContent[contentId].orEmpty()
         if(channels.any{it !in current&&it !in catalogue})return reject("CATALOGUE")
         val removed=tiles.filter{it.channel !in channels}
-        if(removed.any{it.audible})return reject("PROGRAMME_REMOVAL")
+        if (PlanRProductionBenchmark.runningDirectPreloadReplay) {
+            val returnOnly = restoreDirectProgramme && !warm && !expirePrepared && dwellMs == 0L
+            if ((!returnOnly && !a5DirectPreloadReplay()) || channels.size != 1 ||
+                removed.size != 1 || !removed.single().audible)
+                return reject("DIRECT_REPLACEMENT_SCOPE")
+        } else if (removed.any { it.audible }) return reject("PROGRAMME_REMOVAL")
         val original=tiles.map{it.id to it.feed}
         cancelPickerWarmup()
         pickerWarmupAttempts=0

@@ -15,19 +15,21 @@ adb shell "rm -rf '$remote' && mkdir -p '$remote'"
 timeout 240s adb shell am instrument -w \
     -e class app.grandvisor.macrobenchmark.GrandVisorBaselineProfile \
     -e additionalTestOutputDir "$remote" "$runner" | tee "$scratch/instrumentation.txt"
-grep -Eq '^OK \(1 test\)$' < <(tr -d '\r' < "$scratch/instrumentation.txt")
+grep -Eq '^OK \(2 tests\)$' < <(tr -d '\r' < "$scratch/instrumentation.txt")
 adb pull "$remote/." "$scratch/profile"
 
 shopt -s globstar nullglob
 baseline=("$scratch/profile/"**/*-baseline-prof.txt)
 startup=("$scratch/profile/"**/*-startup-prof.txt)
-[[ ${#baseline[@]} == 1 && ${#startup[@]} == 1 && -s "${baseline[0]}" && -s "${startup[0]}" ]]
+[[ ${#baseline[@]} == 2 && ${#startup[@]} == 1 && -s "${baseline[0]}" && -s "${baseline[1]}" && -s "${startup[0]}" ]]
 mkdir -p "$out"
-cp "${baseline[0]}" "$out/baseline-prof.txt"
+LC_ALL=C sort -u "${baseline[@]}" | awk '!/Lapp\/grandvisor\/A5UiBenchmarkActivity[$;]/' > "$out/baseline-prof.txt"
+test -s "$out/baseline-prof.txt"
 cp "${startup[0]}" "$out/startup-prof.txt"
 {
     printf 'Source %s\n' "$(git rev-parse HEAD)"
     printf 'Device %s\n' "$(adb shell getprop ro.build.fingerprint | tr -d '\r')"
-    printf 'Scope signed-out startup and token form\n'
+    printf 'Scope signed-out startup, offline browse and player controls\n'
+    printf 'Variant profileable benchmark with source names\n'
     sha256sum "$apk" "$benchmark_apk"
 } > "$out/provenance.txt"

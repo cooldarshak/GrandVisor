@@ -782,7 +782,7 @@ def hud_pair_conditions(raw_windows):
     return conditions
 
 
-def hud_clear_output(raw_windows, path, feeds):
+def hud_clear_output(raw_windows, path, feeds, require_single_decoder=False):
     """Verify observed clear atlas output and its geometry across a short HUD screen."""
     shapes = set()
     for envelope in raw_windows.values():
@@ -793,6 +793,9 @@ def hud_clear_output(raw_windows, path, feeds):
             if not isinstance(sample, dict) or any(sample.get(key) != value for key, value in (
                     ("route", "CLEAR_FINITE"), ("videoProtection", "CLEAR"),
                     ("presentationPath", path), ("decodedAtlasSourceCount", feeds))):
+                return None
+            if require_single_decoder and not all(type(sample.get(key)) is int and sample[key] == 1
+                                                  for key in ("feedCount", "localActiveVideoDecoders")):
                 return None
             generation = sample.get("installedAtlasGeneration")
             if type(sample.get("decodedAtlasSourceCount")) is not int or type(generation) is not int or generation <= 0:
@@ -808,9 +811,28 @@ def hud_clear_output(raw_windows, path, feeds):
     return next(iter(shapes)) if len(shapes) == 1 else None
 
 
+def hud_direct_dimensions(raw_windows, path):
+    dimensions = set()
+    for envelope in raw_windows.values():
+        window = envelope["window"]
+        for sample in (window.get("start"), *window.get("samples", []), window.get("end")):
+            if not isinstance(sample, dict) or any(key not in sample or sample[key] != value for key, value in (
+                    ("route", "DIRECT_REPLAY"), ("videoProtection", "CLEAR"), ("presentationPath", path),
+                    ("decodedAtlasSourceCount", None), ("installedAtlasGeneration", None),
+                    ("feedCount", 1), ("localActiveVideoDecoders", 1))):
+                return None
+            if not all(type(sample[key]) is int for key in ("feedCount", "localActiveVideoDecoders")):
+                return None
+            size = sample.get("outputWidth"), sample.get("outputHeight")
+            if not all(type(value) is int and value > 0 for value in size):
+                return None
+            dimensions.add(size)
+    return next(iter(dimensions)) if len(dimensions) == 1 else None
+
+
 def compare_hud_screens(control, candidate, baseline, trial, control_raw, candidate_raw, experiment):
-    check(experiment in ("build", "repeat", "video-output"),
-          "Compare complete HUD screens by build, repeat or video output")
+    check(experiment in ("build", "repeat", "video-output", "single-feed-route"),
+          "Compare complete HUD screens by build, repeat, video output or single-feed route")
     check(independent_runs(control, candidate), "Comparison requires distinct captures")
     same_apk = control["apkSha256"] == candidate["apkSha256"]
     check(same_apk == (experiment != "build"), "Wrong APK comparison")
@@ -832,19 +854,31 @@ def compare_hud_screens(control, candidate, baseline, trial, control_raw, candid
             reasons.append("Changed or unverified " + key)
     if baseline["overlayOrder"] != trial["overlayOrder"]:
         reasons.append("Overlay order differs")
-    route_keys = ("displayEvidence", "thermal") if experiment == "video-output" else (
+    route_experiment = experiment in ("video-output", "single-feed-route")
+    route_keys = ("displayEvidence", "thermal") if route_experiment else (
         "routeEvidence", "displayEvidence", "thermal")
     for key in route_keys:
         if control["cells"][0][key] != candidate["cells"][0][key]:
             reasons.append("Changed " + key)
+    routes = [r["cells"][0]["routeEvidence"].split("|", 3) for r in (control, candidate)]
     if experiment == "video-output":
         paths = ("COMPOSED_TEXTURE_VIEW", "COMPOSED_SURFACE_VIEW")
-        routes = [r["cells"][0]["routeEvidence"].split("|", 3) for r in (control, candidate)]
         if (control.get("clearSurfaceRequested") is not False or candidate.get("clearSurfaceRequested") is not True
                 or any(len(route) != 4 or route[:2] != ["CLEAR_FINITE", path] for route, path in zip(routes, paths))):
             reasons.append("Expected a clear TextureView control and a clear SurfaceView candidate")
         elif routes[0][2:] != routes[1][2:]:
             reasons.append("Changed display or source renditions")
+    elif experiment == "single-feed-route":
+        valid_paths = {(f"DIRECT_{surface}", f"COMPOSED_{surface}") for surface in ("TEXTURE_VIEW", "SURFACE_VIEW")}
+        paths = tuple(route[1] if len(route) == 4 else "" for route in routes)
+        if (baseline["feeds"] != 1 or trial["feeds"] != 1 or paths not in valid_paths
+                or [route[0] for route in routes] != ["DIRECT_REPLAY", "CLEAR_FINITE"]
+                or type(control.get("clearSurfaceRequested")) is not bool
+                or control["clearSurfaceRequested"] is not candidate.get("clearSurfaceRequested")):
+            reasons.append("Expected direct and one-slot clear playback on the same surface backend")
+        elif routes[0][2:] != routes[1][2:]:
+            reasons.append("Changed display or source renditions")
+    if route_experiment:
         configuration, boot = control.get("matchedConfiguration"), control.get("bootCount")
         if (not isinstance(configuration, str) or not configuration
                 or configuration != candidate.get("matchedConfiguration") or type(boot) is not int
@@ -867,6 +901,11 @@ def compare_hud_screens(control, candidate, baseline, trial, control_raw, candid
             after = hud_clear_output(candidate_raw, paths[1], trial["feeds"])
             if before is None or before != after:
                 reasons.append("Changed or unverified clear atlas geometry or output path")
+        elif experiment == "single-feed-route":
+            direct = hud_direct_dimensions(control_raw, paths[0])
+            atlas = hud_clear_output(candidate_raw, paths[1], 1, require_single_decoder=True)
+            if direct is None or atlas is None or direct != atlas[0]:
+                reasons.append("Unverified direct and one-slot output or changed decoded picture size")
 
     result = dict(experiment=experiment, workload="HUD_SCREEN", measurementScope="SCREENING_ONLY",
                   physicalAcceptance="UNVERIFIED", control=baseline["identity"], candidate=trial["identity"],
@@ -1006,7 +1045,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument("report")
     parser.add_argument("candidate", nargs="?")
-    parser.add_argument("--experiment", choices=("build","repeat","overlays","video-output"), default="build")
+    parser.add_argument("--experiment", choices=("build","repeat","overlays","video-output","single-feed-route"), default="build")
     parser.add_argument("--run", type=int, help="Select a run from the first export")
     parser.add_argument("--candidate-run", type=int, help="Select a run from the comparison export")
     parser.add_argument("--describe-confounds", action="store_true",

@@ -187,6 +187,11 @@ android {
                 else signingConfigs.getByName("debug")
             matchingFallbacks += "release"
             isDebuggable = false
+            // Rule generation must retain source names so the release R8 run can rewrite the profile.
+            if (System.getenv("GRANDVISOR_GENERATE_BASELINE_PROFILE") == "1") {
+                isMinifyEnabled = false
+                isShrinkResources = false
+            }
             if (System.getenv("PITWALL_MINIFIED_NATIVE_PROOF") == "1") {
                 proguardFile("proguard-instrumentation-proof.pro")
             }

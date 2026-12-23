@@ -7,7 +7,28 @@ import org.json.JSONObject
 
 internal object PlanVPickerComparison {
     data class Input(val dwellMs:Long, val warm:Boolean, val invalidate:Boolean=false,
-                     val awaitPreparedCut: Boolean = false)
+                     val awaitPreparedCut: Boolean = false, val restoreDirectProgramme: Boolean = false)
+
+    fun directPair(control: JSONObject, warm: JSONObject): JSONObject {
+        val controlCallback = control.optDouble("firstDirectCodecCallbackMs")
+        val warmCallback = warm.optDouble("firstDirectCodecCallbackMs")
+        val warmSource = warm.optJSONObject("sourcePreload")
+        val startMatches = PlanSTransitionEvidence.positionMatches(control.optLong("positionAtApplyMs", -1),
+            warm.optLong("positionAtApplyMs", -1), 0)
+        val sizesMatch = listOf("incumbentSize", "targetSize").all { key ->
+            !control.isNull(key) && control.optString(key) == warm.optString(key)
+        }
+        val scope = when {
+            listOf(control, warm).any { it.optString("result") != "DIRECT_OUTPUT_OBSERVED" } -> "DIRECT_ROUTE_UNVERIFIED"
+            !startMatches || !sizesMatch -> "TIMELINE_OR_RENDITION_MISMATCH"
+            control.optJSONObject("sourcePreload")?.optBoolean("consumed") == true -> "PRELOAD_USED_BY_CONTROL"
+            warmSource?.optBoolean("preparedAtApply") != true || !warmSource.optBoolean("consumed") -> "SOURCE_PRELOAD_NOT_CONSUMED"
+            !controlCallback.isFinite() || !warmCallback.isFinite() || controlCallback < 0 || warmCallback < 0 -> "CALLBACK_UNVERIFIED"
+            else -> "MATCHED_CODEC_CALLBACK_ONLY"
+        }
+        return JSONObject().put("result", scope)
+            .put("candidateMinusControlCallbackMs", if (scope == "MATCHED_CODEC_CALLBACK_ONLY") warmCallback - controlCallback else JSONObject.NULL)
+    }
     internal fun fragmentProof(input:Input,fresh:Boolean,receipt:JSONObject?,output:JSONObject?):String {
         if(!input.warm || input.invalidate || !fresh || receipt==null) return "NO_CURRENT_PICKER_OWNER"
         if (!receipt.optBoolean("preparedFragment")) return "NOT_PREPARED"

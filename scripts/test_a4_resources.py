@@ -226,6 +226,36 @@ class Resources(unittest.TestCase):
         candidate["matchedConfiguration"] = "different"
         self.assertEqual(["Changed or unverified playback settings or boot"], result()["reasons"])
 
+    def test_single_feed_comparison_matches_direct_replay_and_one_slot_atlas(self):
+        control, candidate = hud_fixture(), hud_fixture()
+        candidate["run"] = 124
+        raw = []
+        for report, route, path in ((control, "DIRECT_REPLAY", "DIRECT_TEXTURE_VIEW"),
+                                   (candidate, "CLEAR_FINITE", "COMPOSED_TEXTURE_VIEW")):
+            report.update(screenFeeds=1, clearSurfaceRequested=False, matchedConfiguration="same", bootCount=1)
+            for row in report["cells"]:
+                row.update(feeds=1, routeEvidence=f"{route}|{path}|0|F1_LIVE=[1920,1080]")
+            for effect in report["cpuEffects"]:
+                effect["feeds"] = 1
+            windows = raw_hud_windows(report)
+            for envelope in windows.values():
+                composed = route == "CLEAR_FINITE"
+                sample = dict(route=route, videoProtection="CLEAR", presentationPath=path, feedCount=1,
+                              localActiveVideoDecoders=1, installedAtlasGeneration=4 if composed else None,
+                              decodedAtlasSourceCount=1 if composed else None, outputWidth=1920, outputHeight=1080,
+                              displayWidth=1920, displayHeight=1080, codedWidth=1920, codedHeight=1088)
+                envelope["window"].update(start=dict(sample), samples=[dict(sample)], end=dict(sample))
+            raw.append(windows)
+
+        def result():
+            return compare(control, candidate, "single-feed-route", control_raw=raw[0], candidate_raw=raw[1])
+
+        self.assertEqual("MATCHED_SCREEN_ONLY", result()["comparisonStatus"])
+        self.assertEqual("UNVERIFIED", result()["physicalAcceptance"])
+        raw[1][1]["window"]["start"]["decodedAtlasSourceCount"] = 4
+        self.assertEqual("UNMATCHED", result()["comparisonStatus"])
+        self.assertNotIn("candidateMinusControl", result())
+
     def test_hud_run_selection_preserves_each_raw_capture_from_combined_zip(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "Benchmark.zip"

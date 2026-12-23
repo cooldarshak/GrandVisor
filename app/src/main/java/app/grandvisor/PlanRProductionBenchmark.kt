@@ -60,6 +60,8 @@ internal object PlanRProductionBenchmark {
     var lastA401 by mutableStateOf<String?>(null)
         private set
     private var pickerSuite=false
+    private var directPreloadSuite=false
+    internal val runningDirectPreloadReplay get() = running && directPreloadSuite
     private var a2Suite=false
     private var a3Suite=false
     private var a3Target:PlanA2AutomaticSchedule.Factor?=null
@@ -188,6 +190,7 @@ internal object PlanRProductionBenchmark {
         lastA401=if(running) null else status
     }
     fun startPickerComparison(app:AppState)=startScenarios(app,false,picker=true)
+    fun startDirectPreloadComparison(app: AppState) = startScenarios(app, false, directPreload = true)
     fun startA2(app:AppState)=startScenarios(app,false,a2=true)
     fun startA3(app:AppState,target:PlanA2AutomaticSchedule.Factor?=null,count:Int=4)=
         startScenarios(app,false,a3=true,a3Pair=target,a3Count=count)
@@ -257,7 +260,8 @@ internal object PlanRProductionBenchmark {
     private fun startScenarios(app:AppState,progressive:Boolean,deviceWindows:Boolean=false,
                                overlay:PlanVOverlayConfig?=null,picker:Boolean=false,a401:Boolean=false,a2:Boolean=false,a3:Boolean=false,
                                a3Pair:PlanA2AutomaticSchedule.Factor?=null,a3Count:Int=4,a22:PlanA22CampaignMode?=null,
-                               a22Prior:JSONObject?=null,launch:PlanA22Launch.Attempt?=null,resource:A4ResourceRun?=null,pairedPicks:Boolean=false){
+                               a22Prior:JSONObject?=null,launch:PlanA22Launch.Attempt?=null,resource:A4ResourceRun?=null,pairedPicks:Boolean=false,
+                               directPreload:Boolean=false){
         val busy = if (launch != null) campaignBusyReason() else if (running) return else null
         if (busy != null && launch != null) {
             PlanA22Launch.record(launch,PlanA22Launch.Phase.BLOCKED,busy,!readingCampaignCheckpoint)
@@ -282,6 +286,8 @@ internal object PlanRProductionBenchmark {
             a3&&app.playbackSpeed!=1f->"Set playback speed to 1x for the focused A3 comparison"
             !app.playing||app.durationMs<120_000L||app.isLive->"Start a recorded replay"
             app.tiles.firstOrNull()?.let{!app.planRScenarioRouteAllowed(it.contentId)}!=false->"Use local Rust single-decoder playback"
+            directPreload && (!app.a5DirectPreloadReplay() || !PlanA401.isMain(app.tiles.singleOrNull()?.channel)) ->
+                "Start a clear HEVC replay with F1 Live alone on a phone, before opening MultiView"
             (a401||overlay?.screenFeeds!=null) && !PlanA401.isMain(app.tiles.singleOrNull()?.channel) ->
                 "Start with F1 Live as your only feed. This test adds driver onboards only."
             else->app.planRScenarioAdmission(a22!=null)
@@ -297,11 +303,13 @@ internal object PlanRProductionBenchmark {
         observeOnly=false;observeWithTrace=false;scenariosOnly=true;progressiveScenarios=progressive;deviceWindowsOnly=deviceWindows
         resourceSuite=resource
         pairedPickerSuite=pairedPicks
+        directPreloadSuite=directPreload
         overlaySuite=overlay;pickerSuite=picker;a401Suite=a401;a2Suite=a2;a3Suite=a3;a3Target=a3Pair;a3TargetCount=a3Count;a22Suite=a22;a22Resume=a22Prior
         campaignExit = a22?.let { CampaignExit() }
         campaignLaunch = launch
         if(progressive)profile=PlanRProductionProfile.PROGRESSIVE_NATIVE
-        status=when{resource!=null->"Preparing "+resource.label
+        status=when{directPreload->"Preparing direct camera preload comparison"
+            resource!=null->"Preparing "+resource.label
             a401->"Preparing A4-01 feed changes"
             overlay?.screenFeeds!=null->"Preparing map and tower CPU screen"
             a22==PlanA22CampaignMode.QUALIFICATION->"Preparing A3.1 qualification"
@@ -358,6 +366,7 @@ internal object PlanRProductionBenchmark {
     private fun clearScenarioRequests() {
         resourceSuite=null
         pairedPickerSuite=false
+        directPreloadSuite=false
         overlaySuite=null;pickerSuite=false;a401Suite=false;a2Suite=false;a3Suite=false;a3Target=null;a3TargetCount=4
         a22Suite=null;a22Resume=null;campaignLaunch=null;PlanRBenchmarkRequest.overlayComparisonSpeed=null
         scenariosOnly=false;progressiveScenarios=false;deviceWindowsOnly=false
@@ -1345,6 +1354,7 @@ internal object PlanRProductionBenchmark {
         val requestedClearSurface=app.settings.clearSceneSurfaceExperiment
         val overlay=overlaySuite
         val picker=pickerSuite
+        val directPreload=directPreloadSuite
         val switches=JSONArray()
         var plannedSwitches=0
         val initialSpeed=app.playbackSpeed
@@ -1354,7 +1364,7 @@ internal object PlanRProductionBenchmark {
         // Repeat screens for the same replay need the same overlay order across APKs.
         val overlayOrderSeed = if (overlay?.screenFeeds != null && contentId != null) contentId else run
         val overlayEntries=overlay?.let{PlanVOverlayComparison.schedule(it,selectedOverlay,overlayOrderSeed)}.orEmpty()
-        val plannedCells=if(overlay!=null || picker || automatic)emptyList() else if(progressive||deviceWindows)PlanRScenarioSchedule.counts.map{PlanRScenarioSchedule.Cell(it,selectedOverlay)}
+        val plannedCells=if(overlay!=null || picker || directPreload || automatic)emptyList() else if(progressive||deviceWindows)PlanRScenarioSchedule.counts.map{PlanRScenarioSchedule.Cell(it,selectedOverlay)}
             else PlanRScenarioSchedule.cells
         val rows=JSONArray()
         val actions=JSONArray()
@@ -1372,6 +1382,7 @@ internal object PlanRProductionBenchmark {
             resource!=null->"A4_RESOURCES"
             pairedPicks->"A4_01_PAIRED_PICKS"
             a401->"A4_01_SWITCHING"
+            directPreload->"A5_DIRECT_PRELOAD"
             picker->"ORDINARY_PICKER_TIMING"
             progressive->"REAL_PROGRESSIVE_PLAYBACK_SUITE"
             deviceWindows->"REAL_MATCHED_DEVICE_WINDOWS"
@@ -1416,7 +1427,7 @@ internal object PlanRProductionBenchmark {
             productionPicker = a401 && resource == null) else null
         val trial by lazy { initialTrial ?: PlanRProduction.select(trialProfile) }
         val diagnosticRun=if(progressive)PlanSProgressiveDiagnostics.begin(trial.id)else null
-        val startingNetwork=if(progressive||deviceWindows||overlay!=null||picker||automatic)PlanSProgressiveNetwork.observe(context)else null
+        val startingNetwork=if(progressive||deviceWindows||overlay!=null||picker||directPreload||automatic)PlanSProgressiveNetwork.observe(context)else null
         val startingNetworkEpoch=DefaultNetworkEpoch.snapshot().generation
         init {
             report.put("profile",trialProfile.name)
@@ -1467,7 +1478,8 @@ internal object PlanRProductionBenchmark {
                 rendererExperiment&&(app.settings.planJSelection!=expectedRenderer||app.settings.planJRequestEpoch!=expectedRendererEpoch)->"Renderer request changed"
                 Triple(app.layoutMode,app.mapMode,app.towerOpen)!=visual->"Layout or overlays changed"
                 !ownSeek&&app.benchmarkSeekDispatch!=seekDispatch->"Unexpected seek"
-                app.tiles.none{it.channel==originalChannel&&it.audible}->"Audible feed changed"
+                directPreload && app.tiles.singleOrNull()?.audible != true -> "Single audible feed changed"
+                !directPreload && app.tiles.none{it.channel==originalChannel&&it.audible}->"Audible feed changed"
                 else->null
             }
             if(stopReason!=null)throw Stopped(stopReason)
@@ -1483,7 +1495,7 @@ internal object PlanRProductionBenchmark {
             val now=SystemClock.elapsedRealtime()
             // Disabling adaptation permits severe heat, but must never mask
             // a critical OS signal, including runs without a network observer.
-            if ((a401||overlay?.screenFeeds!=null) && app.thermal >= PowerManager.THERMAL_STATUS_CRITICAL)
+            if ((a401||overlay?.screenFeeds!=null||directPreload) && app.thermal >= PowerManager.THERMAL_STATUS_CRITICAL)
                 throw Stopped("Critical thermal pressure")
             if (overlay?.screenFeeds!=null && app.playbackThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE)
                 throw Stopped("Device hot. Let it cool or turn off temperature adjustments before retrying")
@@ -1491,7 +1503,7 @@ internal object PlanRProductionBenchmark {
                 nextNetworkCheck=now+1_000L
                 val routeChanged=overlay?.screenFeeds==null && PlanSProgressiveNetwork.observe(context)!=startingNetwork
                 if(!startingNetwork.validated || routeChanged ||
-                    (overlay!=null||automatic||resource!=null)&&DefaultNetworkEpoch.snapshot().generation!=startingNetworkEpoch)
+                    (overlay!=null||automatic||resource!=null||directPreload)&&DefaultNetworkEpoch.snapshot().generation!=startingNetworkEpoch)
                     throw Stopped("Active network changed; run the suite separately on the new network")
                 val effective = app.playbackThermalStatus
                 if (resource!=null && effective >= PowerManager.THERMAL_STATUS_CRITICAL)
@@ -1805,7 +1817,7 @@ internal object PlanRProductionBenchmark {
                         allowClearProjection=a22!=null && PlanA22CampaignMode.productionSelection(name))
                         else app.planVScenarioPickerSelect(checkNotNull(contentId),channels,pickerRequest.dwellMs,
                             pickerRequest.warm,pickerRequest.invalidate, sequentialPicks=pairedPicks && pickerRequest.warm,
-                            awaitPreparedCut = pickerRequest.awaitPreparedCut)
+                            awaitPreparedCut = pickerRequest.awaitPreparedCut, restoreDirectProgramme = pickerRequest.restoreDirectProgramme)
                     if(!admitted) {
                         explicitActionFailure="SELECTION_NOT_ADMITTED"
                     } else {
@@ -2457,7 +2469,7 @@ internal object PlanRProductionBenchmark {
             clearScenarioRequests()
             if(a22==null && !a401 && overlay?.screenFeeds==null){running=false;stopRequested=false}
             if(progressive)profile=PlanRProductionProfile.STANDARD
-            status=(when{resource!=null->"A4 resources ";a401->"A4-01 ";a22!=null->"Plan A2.2 unified campaign ";a3->"Plan A3 focused Rust candidate screen ";a2->"Plan A2 Rust screening ";overlay!=null->"Overlay CPU ";picker->"Ordinary picker ";progressive->"Progressive actions ";deviceWindows->"Matched device windows ";else->"Scenario matrix "})+result+
+            status=(when{resource!=null->"A4 resources ";a401->"A4-01 ";a22!=null->"Plan A2.2 unified campaign ";a3->"Plan A3 focused Rust candidate screen ";a2->"Plan A2 Rust screening ";overlay!=null->"Overlay CPU ";directPreload->"Direct preload ";picker->"Ordinary picker ";progressive->"Progressive actions ";deviceWindows->"Matched device windows ";else->"Scenario matrix "})+result+
                 (if(progressive)" · evidence "+report.optString("internalEvidenceVerdict","UNVERIFIED")+"; physical unverified" else "")+
                 if(a22!=null)"" else if(restored)"" else " · current selection retained"
             if(a22!=null)withContext(NonCancellable+Dispatchers.Main.immediate){
@@ -2487,6 +2499,7 @@ internal object PlanRProductionBenchmark {
             val summarySuffix = when {
                 resource!=null -> "-a4-resources"
                 a401 -> "-a401-summary"
+                directPreload -> "-a5-direct-preload"
                 overlay?.screenFeeds!=null -> "-a4-hud-screen"
                 qualification -> "-a31-summary"
                 a22!=null -> "-a22-summary"
@@ -3473,6 +3486,78 @@ internal object PlanRProductionBenchmark {
             if (app.tiles.map { it.channel } != originalChannels) retireSingle(originalChannels, "A4_PREPARED_CUT_RETURN")
         }
 
+        private suspend fun runDirectPreloadComparison(channels: List<Channel>, anchor: Long) {
+            val original = checkNotNull(originalChannel)
+            val alternate = PlanA401.eligible(channels).firstOrNull { it.racingNumber != null && it != original }
+                ?: throw Stopped("No driver onboard is available for the direct comparison")
+            val arms = JSONArray()
+            val pairs = JSONArray()
+            report.put("measurementScope", "DIRECT_CODEC_CALLBACK_AND_SOURCE_REUSE_ONLY")
+                .put("preloadArms", arms).put("preloadPairs", pairs)
+            val dwell = DirectSourcePreload.TTL_MS / 2
+            suspend fun pick(channel: Channel, name: String, input: PlanVPickerComparison.Input): String? {
+                pickerAction = input
+                return try { selectOutcome(listOf(channel), name) } finally { pickerAction = null }
+            }
+            suspend fun arm(name: String, warm: Boolean, invalidate: Boolean = false): JSONObject {
+                seek(anchor, "${name}_ANCHOR")
+                if (!app.a5DirectPreloadReplay() || app.tiles.singleOrNull()?.channel != original)
+                    throw Stopped("The direct HEVC programme did not return to the matched baseline")
+                val beforeId = app.latestSelectionId
+                val beforePss = withContext(Dispatchers.IO) { android.os.Debug.getPss() }
+                val beforeSize = app.tiles.single().feed.sourceStream.profileLabel.let(app::actualSourceRendition)
+                guard()
+                val mode = if (warm) PlanRProductionProfile.DIRECT_SOURCE_PRELOAD else PlanRProductionProfile.STANDARD
+                val armTrial = PlanRProduction.select(mode)
+                val row = JSONObject().put("name", name).put("profile", mode.name).put("dwellMs", dwell)
+                    .put("invalidateBeforeApply", invalidate).put("result", "IN_PROGRESS")
+                arms.put(row)
+                val problem = pick(alternate, name, PlanVPickerComparison.Input(dwell, warm, invalidate))
+                val trace = app.planVLatestSelectionTrace()?.takeIf { it.optLong("id", -1L) > beforeId }
+                val after = app.tiles.singleOrNull()
+                val targetSize = after?.feed?.sourceStream?.profileLabel?.let(app::actualSourceRendition)
+                val directOutput = problem == null && after?.channel == alternate && app.a5DirectPreloadReplay()
+                val pss = withContext(Dispatchers.IO) { android.os.Debug.getPss() }
+                val network = withContext(Dispatchers.IO) { armTrial.snapshot(includeRawSamples = false) }
+                row.put("result", problem ?: if (directOutput) "DIRECT_OUTPUT_OBSERVED" else "ROUTE_CHANGED")
+                    .put("positionAtApplyMs", trace?.opt("selectionPositionMs") ?: JSONObject.NULL)
+                    .put("firstDirectCodecCallbackMs", trace?.opt("firstRequestedDirectCodecCallbackMs") ?: JSONObject.NULL)
+                    .put("sourcePreload", trace?.optJSONObject("directSourcePreload") ?: JSONObject.NULL)
+                    .put("incumbentSize", beforeSize?.let { "${it.first}x${it.second}" } ?: JSONObject.NULL)
+                    .put("targetSize", targetSize?.let { "${it.first}x${it.second}" } ?: JSONObject.NULL)
+                    .put("pssBeforeKiB", beforePss.takeIf { it > 0 } ?: JSONObject.NULL)
+                    .put("pssAfterKiB", pss.takeIf { it > 0 } ?: JSONObject.NULL)
+                    .put("trialTraffic", network)
+                PlanRProduction.select(PlanRProductionProfile.STANDARD)
+                if (problem != null) throw StageTimeout(problem)
+                if (after?.channel != original) {
+                    val restore = pick(original, "${name}_RESTORE", PlanVPickerComparison.Input(0, false, restoreDirectProgramme = true))
+                    if (restore != null) throw StageTimeout(restore)
+                }
+                if (!directOutput) throw Stopped("Alternate camera did not stay on the clear HEVC direct route")
+                return row
+            }
+
+            val schedule = PlanA2Qualification.schedule(checkNotNull(contentId), 4)
+            for (pair in schedule.chunked(2)) {
+                val measured = pair.associate { cell ->
+                    val warm = cell.arm == PlanA2Qualification.Arm.COMPARISON
+                    cell.arm to arm("A5_DIRECT_${cell.pair}_${cell.arm}", warm)
+                }
+                val control = measured.getValue(PlanA2Qualification.Arm.REFERENCE)
+                val warm = measured.getValue(PlanA2Qualification.Arm.COMPARISON)
+                pairs.put(PlanVPickerComparison.directPair(control, warm).put("pair", pair.first().pair))
+            }
+            val discarded = arm("A5_DIRECT_INVALIDATED", warm = true, invalidate = true)
+            val invalidConsumption = discarded.optJSONObject("sourcePreload")?.optBoolean("consumed") == true
+            val matchedPairs = (0 until pairs.length()).count {
+                pairs.getJSONObject(it).optString("result") == "MATCHED_CODEC_CALLBACK_ONLY"
+            }
+            report.put("invalidatedCandidateConsumed", invalidConsumption).put("matchedPreloadPairs", matchedPairs)
+            if (invalidConsumption) result = "FAILED: An invalidated preload was consumed"
+            else if (matchedPairs != pairs.length()) result = "PARTIAL: Some preload pairs lacked matched evidence"
+        }
+
         private suspend fun observeRestoredPlayback(name:String) {
             val revision=app.playbackActionErrorRevision
             val owner=app.benchmarkPlaybackOwner
@@ -3825,7 +3910,7 @@ internal object PlanRProductionBenchmark {
                     guard()
                 }
                 if (a401) initialCaptureId = DiagnosticLogs.benchmarkCaptureId()
-                observerApkSha=if(a401||overlay!=null||rendererExperiment)withContext(Dispatchers.IO){
+                observerApkSha=if(a401||overlay!=null||rendererExperiment||directPreload)withContext(Dispatchers.IO){
                     if(!context.applicationInfo.splitSourceDirs.isNullOrEmpty())null else try{
                         val digest=java.security.MessageDigest.getInstance("SHA-256")
                         java.io.File(context.applicationInfo.sourceDir).inputStream().use{input->
@@ -3841,7 +3926,7 @@ internal object PlanRProductionBenchmark {
                     }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
                     catch(_:Exception){null}
                 }else null
-                if(a401||overlay!=null||rendererExperiment)report.put("apkSha256",observerApkSha?:JSONObject.NULL)
+                if(a401||overlay!=null||rendererExperiment||directPreload)report.put("apkSha256",observerApkSha?:JSONObject.NULL)
                 if(overlay?.screenFeeds!=null){
                     val boot=withContext(Dispatchers.IO){runCatching {
                         android.provider.Settings.Global.getInt(context.contentResolver,android.provider.Settings.Global.BOOT_COUNT)
@@ -3975,6 +4060,7 @@ internal object PlanRProductionBenchmark {
                         throw failure
                     }
                 }
+                else if(directPreload)runDirectPreloadComparison(channels,anchor)
                 else if(picker)PlanVPickerComparison.run(app,::guard,channels,anchor,actions,::seek){ selected,name,input->
                     pickerAction=input
                     try{select(selected,name)}finally{pickerAction=null}

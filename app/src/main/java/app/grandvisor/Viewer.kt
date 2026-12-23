@@ -1181,9 +1181,9 @@ private fun ScaledRadioPanel(app: AppState, timing: SessionTiming, width: Float,
 }
 
 @Composable
-private fun androidx.compose.foundation.layout.BoxScope.ViewerChrome(
+internal fun androidx.compose.foundation.layout.BoxScope.ViewerChrome(
     app: AppState, controllerOnly: Boolean, chromeMotionMs: Int, cutouts: List<Rect>,
-    width: Float, height: Float,
+    width: Float, height: Float, openCameras: () -> Unit = app::openPickerForPlaying,
 ) {
     val density = LocalDensity.current
     val railFocus = remember { FocusRequester() }
@@ -1207,7 +1207,8 @@ private fun androidx.compose.foundation.layout.BoxScope.ViewerChrome(
         app.chromeVisible && !controllerOnly,
         ControlCluster.zIndex(CHROME_Z).align(Alignment.CenterEnd),
         enter = showChrome, exit = hideChrome,
-    ) { PlayerRail(app, entryFocus = railFocus, returnFocus = (if (app.isTv) playFocus else audioFocus).takeUnless { app.arranging }) }
+    ) { PlayerRail(app, entryFocus = railFocus, returnFocus = (if (app.isTv) playFocus else audioFocus).takeUnless { app.arranging },
+        openCameras = openCameras) }
     // The playback controls step aside while arranging, so the bottom feeds can be seen.
     AnimatedVisibility(
         app.chromeVisible && !app.arranging && !controllerOnly,
@@ -1444,6 +1445,7 @@ private fun PlayerRail(
     modifier: Modifier = Modifier,
     entryFocus: FocusRequester? = null,
     returnFocus: FocusRequester? = null,
+    openCameras: () -> Unit = app::openPickerForPlaying,
 ) {
     LaunchedEffect(app.wantFeedFocus, entryFocus) {
         if (app.wantFeedFocus && entryFocus != null) {
@@ -1458,7 +1460,7 @@ private fun PlayerRail(
         PlaybackControl("Cameras", icon = Icons.Rounded.Videocam, value = if (app.isTv) "Feeds" else null,
             modifier = Modifier.helpAnchor(app, "add").tvFocusReceipt(app, "Feeds")
                 .then(if (entryFocus != null) Modifier.focusRequester(entryFocus) else Modifier),
-            onClick = app::openPickerForPlaying)
+            onClick = openCameras)
         PlaybackControl("Layout", icon = Icons.Rounded.GridView, value = if (app.isTv) "Layout" else null,
             modifier = Modifier.helpAnchor(app, "layout").tvFocusReceipt(app, "Layout")) {
             app.layoutSheetOpen = true
@@ -3194,6 +3196,9 @@ internal fun CampaignDiagnosticsControls(app: AppState) {
         Text("Start with F1 Live alone. These tests stream real onboards and can use substantial data. Race length runs to the final five seconds.",style=Type.footnote)
         for(mode in A4ResourceRun.entries) PlayerSecondaryButton(mode.label) {
             PlanRProductionBenchmark.startResources(app,mode)
+        }
+        if (!app.isTv) PlayerSecondaryButton("Compare direct camera preload · A5") {
+            PlanRProductionBenchmark.startDirectPreloadComparison(app)
         }
     }
     PlayerSecondaryButton("Run A3.1 qualification (up to 10 min)") {

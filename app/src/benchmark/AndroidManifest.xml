@@ -4,5 +4,6 @@
     <application>
         <profileable android:shell="true" />
         <activity android:name=".scene.SingleDecoderSceneTestActivity" android:exported="false" />
+        <activity android:name=".A5UiBenchmarkActivity" android:exported="true" android:permission="android.permission.DUMP" />
     </application>
 </manifest>
