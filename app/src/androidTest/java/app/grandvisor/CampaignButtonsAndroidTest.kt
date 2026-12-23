@@ -148,9 +148,13 @@ class CampaignButtonsAndroidTest {
             press("Hide resource tests")
             tap("Run complete Plan", "Start a recorded replay", 3, PlanA22Launch.Action.COMPLETE)
             press("A4 resource tests")
-            refuseWithoutLogging("Compare map and tower CPU · short screen")
+            refuseWithoutLogging("Compare map and tower CPU · 1 feed")
             press("Hide resource tests")
-            repeat(4) { tap("Run complete Plan", "Start a recorded replay", it + 4, PlanA22Launch.Action.COMPLETE) }
+            tap("Run complete Plan", "Start a recorded replay", 4, PlanA22Launch.Action.COMPLETE)
+            press("A4 resource tests")
+            refuseWithoutLogging("Compare map and tower CPU · 4 feeds")
+            press("Hide resource tests")
+            repeat(3) { tap("Run complete Plan", "Start a recorded replay", it + 5, PlanA22Launch.Action.COMPLETE) }
             repeat(2) { tap("Run remaining benchmark", "No saved benchmark", it + 8, PlanA22Launch.Action.REMAINING) }
         } finally {
             inst.runOnMainSync { owner?.close(); scope.cancel(); activity.finish(); VideoThermalBudget.setAdaptation(previous) }
