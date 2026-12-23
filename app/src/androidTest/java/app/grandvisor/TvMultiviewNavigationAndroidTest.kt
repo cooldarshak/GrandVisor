@@ -124,8 +124,6 @@ class TvMultiviewNavigationAndroidTest {
                     app.observedActiveVideoDecoders == 1 && feed.player.isPlaying
             }
 
-            var position = 0L
-            instrumentation.runOnMainSync { position = feed.player.currentPosition }
             key(KeyEvent.KEYCODE_DPAD_DOWN)
             key(KeyEvent.KEYCODE_DPAD_DOWN)
             key(KeyEvent.KEYCODE_DPAD_CENTER)
@@ -140,7 +138,11 @@ class TvMultiviewNavigationAndroidTest {
                 trace.layoutSelectedTab == "Saved" && (trace.layoutScrollState?.maxValue ?: 0) in 1 until Int.MAX_VALUE
             }
             var beforeScroll = 0
-            instrumentation.runOnMainSync { beforeScroll = checkNotNull(trace.layoutScrollState).value }
+            var position = 0L
+            instrumentation.runOnMainSync {
+                beforeScroll = checkNotNull(trace.layoutScrollState).value
+                position = feed.player.currentPosition
+            }
             repeat(12) {
                 key(KeyEvent.KEYCODE_DPAD_DOWN)
                 SystemClock.sleep(45)
@@ -163,7 +165,10 @@ class TvMultiviewNavigationAndroidTest {
         } finally {
             instrumentation.runOnMainSync {
                 view?.disposeComposition()
-                owner?.close()
+                owner?.let { app ->
+                    app.settings.updateDiagnosticLogging(false)
+                    app.close()
+                }
                 scope.cancel()
                 activity.finish()
             }

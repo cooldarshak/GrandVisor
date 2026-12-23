@@ -2897,16 +2897,31 @@ internal fun <T> Segments(
     label: (T) -> String,
     modifier: Modifier = Modifier,
     focus: FocusRequester? = null,
+    tvNavigation: Boolean = false,
     trace: TvNavigationTrace? = null,
     onPick: (T) -> Unit,
 ) {
+    val remoteTabs = if (tvNavigation) remember(options) { List(options.size) { FocusRequester() } } else null
+    val rightStep = if (tvNavigation && androidx.compose.ui.platform.LocalLayoutDirection.current ==
+        androidx.compose.ui.unit.LayoutDirection.Rtl) -1 else 1
     Row(modifier.clip(RoundedCornerShape(12.dp)).background(UiInk.surfaceLow).padding(3.dp)) {
         val choiceShape = controlShape(9.dp)
-        options.forEach { option ->
+        options.forEachIndexed { index, option ->
             val on = option == chosen
+            val remote = if (remoteTabs == null) Modifier else Modifier.focusRequester(remoteTabs[index])
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    val next = when (event.key) {
+                        Key.DirectionLeft -> index - rightStep
+                        Key.DirectionRight -> index + rightStep
+                        else -> return@onPreviewKeyEvent false
+                    }
+                    remoteTabs.getOrNull(next)?.requestFocus() == true
+                }
             Box(
                 Modifier
                     .then(if (focus != null && (on || chosen !in options && option == options.firstOrNull())) Modifier.focusRequester(focus) else Modifier)
+                    .then(remote)
                     .semantics { role = Role.RadioButton; selected = on }
                     .then(if (trace == null) Modifier else Modifier.tvFocusReceipt(trace, "Layout tab ${label(option)}"))
                     .pressable(scaleTo = 1f, selection = true, feedbackRadius = 9.dp) { onPick(option) }
@@ -3397,7 +3412,10 @@ private fun LayoutSheet(app: AppState) {
                 (if(!app.castingActive && (app.isTv || app.settings.mobileRendererExperiments))listOf("Rendering") else emptyList()) +
                 (if (app.tiles.isNotEmpty()) listOf("Diagnostics") else emptyList())
             val tab = layoutTab.takeIf { it in tabs } ?: "Presets"
-            PlayerSheetTabs(tabs, tab, { layoutTab = it; trace?.layoutSelectedTab = it }, selectedLayout, trace)
+            PlayerSheetTabs(tabs, tab, {
+                layoutTab = it
+                trace?.layoutSelectedTab = it
+            }, focus = selectedLayout, tvNavigation = app.isTv, trace = trace)
             if(tab=="Rendering")PlanJRenderingSettings(app,closeViewerOnApply=true)
             if (tab == "Diagnostics") {
             var showAdvancedDiagnostics by rememberSaveable { mutableStateOf(false) }

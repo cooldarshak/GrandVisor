@@ -401,6 +401,8 @@ run_extra_integration_gate() {
       for marker in ARCHIVE_MATCHED_SUMMARY ARCHIVE_VISIBLE_HANDOFF ARCHIVE_VISIBLE_ROLLBACK; do
         grep -q "$marker" "$output" || failed_gates+=("$marker")
       done ;;
+    *TvMultiviewNavigationAndroidTest)
+      adb logcat -d -s GrandVisorTvInput:I '*:S' >> "$output" ;;
     *BakedCastEncodedAvAndroidTest)
       adb logcat -d -s PitwallCastProof:I '*:S' >> "$output"
       grep -q BAKED_REAL_AV_PROOF "$output" || failed_gates+=("BakedCastEncodedAvEvidence") ;;
