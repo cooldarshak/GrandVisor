@@ -1,13 +1,15 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-### Current test candidate · build 81
+### Current test candidate · build 82
 
-GrandVisor 1.0.2634 at `8979c4baf35de98d8d655eb3565a37ef14140002`
+GrandVisor 1.0.2636 at `264c47a20df7681ebbef9965c3d24c407c28dc6b`
 passed the phone and TV fixtures and signed install checks. APK SHA-256 is
-`9c372a89637c342fd6a8afa895131752009754c82010a631d0aa24fde7d332d4`.
-The [workflow run](https://github.com/cooldarshak/GrandVisor/actions/runs/51286331509)
+`4a8d747cbe1c3980be54ee0faa5583e347805299a75161ffacc4901afca8bea9`.
+The first phone smoke attempt timed out opening the signed-out token form.
+The second attempt passed the paired release gate with the same APK SHA-256.
+The [workflow run](https://github.com/cooldarshak/GrandVisor/actions/runs/51296717380)
 contains the verification results. The [build 81 device review](A4_BUILD_81_REVIEW.md)
-records fresh evidence and the changes across the active milestones.
+records the latest physical-device evidence and the build 82 changes across the active milestones.
 
 ### Latest device capture · build 81
 
