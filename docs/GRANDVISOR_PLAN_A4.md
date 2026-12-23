@@ -1,5 +1,15 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
+### Current checkpoint · build 77
+
+The [build 77 review](A4_BUILD_77_REVIEW.md) covers every milestone. The two
+HEVC replay runs met 18/20 and 20/20 revised submission limits. The candidate
+removes synchronous route lookup from bandwidth decisions, shares timing-tower
+text measurements across rows, adds a short four-state HUD CPU/PSS screen, and
+validates capture, replay and APK boundaries when auditing multirun exports.
+AVC single-decoder remains on hold. Use the separate
+[physical acceptance checklist](A4_PHYSICAL_ACCEPTANCE.md) for closure.
+
 ### Build 65 evidence and AVC single-decoder changes
 
 The Imola three- and four-feed attempts both failed before decoder startup. The

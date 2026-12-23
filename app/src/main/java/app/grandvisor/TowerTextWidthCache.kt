@@ -1,15 +1,15 @@
 package app.grandvisor
 
 /**
- * Bounded per-row cache for native Canvas text measurement. A timing tower redraw can
+ * Bounded cache for native Canvas text measurement. A timing tower redraw can
  * use the same labels many times per second even when its data has not changed.
  * Typeface, size and text are all part of the key; no cached width survives a style change.
  */
 internal class TowerTextWidthCache(private val capacity: Int = 96) {
     private data class Key(var text: String, var size: Float, var bold: Boolean)
 
-    // Confined to the row or sprite painter alongside its Paint. The GL
-    // worker receives immutable rasters. Never insert this probe into the LRU.
+    // Confined to one drawing thread. The panel's Compose rows share measured
+    // widths; the GL worker receives immutable rasters. Never store this probe.
     private val probe = Key("", 0f, false)
 
     init { require(capacity > 0) }

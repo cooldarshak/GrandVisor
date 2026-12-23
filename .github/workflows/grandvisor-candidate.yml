@@ -192,6 +192,7 @@ jobs:
             --tests '*PlanRProductionProfileTest' \
             --tests '*SelectionPresentationTraceTest' --tests '*PlanA22ContinuityEvidenceTest' \
             --tests '*DiagnosticAppendQueueTest' --tests '*SceneCodecTimestampCorrelationTest' \
+            --tests '*NetworkBandwidthEvidenceTest' --tests '*PlanVOverlayComparisonTest' \
             --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
             --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest' --tests '*CodecReleaseTimingTest' --tests '*F1HlsFeedCaptureTest'
           python3 - <<'PYTEST'

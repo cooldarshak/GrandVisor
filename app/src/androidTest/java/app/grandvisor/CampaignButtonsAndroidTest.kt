@@ -144,6 +144,7 @@ class CampaignButtonsAndroidTest {
             refuseWithoutLogging("Run A4-01 feed switching test")
             tap("Run remaining A3.1 tests", "Start a recorded replay", 2, PlanA22Launch.Action.QUALIFICATION_REMAINING)
             press("A4 resource tests")
+            refuseWithoutLogging("Compare map and tower CPU · short screen")
             refuseWithoutLogging(A4ResourceRun.SCREEN.label)
             press("Hide resource tests")
             repeat(5) { tap("Run complete Plan", "Start a recorded replay", it + 3, PlanA22Launch.Action.COMPLETE) }

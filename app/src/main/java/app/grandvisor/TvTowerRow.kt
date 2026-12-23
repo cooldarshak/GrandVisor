@@ -74,7 +74,8 @@ internal fun TvTowerRow(
     driver: DriverInfo?, number: String, state: CardState, tyre: Tyre?, kmh: Int?, gear: Int?,
     speedUnit: String, highlight: Boolean, rowHeight: Dp,
     drawProbe: OverlayPerformanceProbe? = null, normalizedSectors: List<SectorCell?>? = null,
-    renderContent: Boolean = true, rowOffscreen: Boolean = true, onVisualInteraction:(()->Unit)?=null, sampleMediaTimeMs:Long?=null, showPitInLast:Boolean=true, preparedText:TowerRowText?=null, drawClock:TowerRowDrawClock?=null, stripeSlot: Int? = null, onClick: () -> Unit,
+    renderContent: Boolean = true, rowOffscreen: Boolean = true, onVisualInteraction:(()->Unit)?=null, sampleMediaTimeMs:Long?=null, showPitInLast:Boolean=true, preparedText:TowerRowText?=null, drawClock:TowerRowDrawClock?=null, stripeSlot: Int? = null,
+    widthCache: TowerTextWidthCache, onClick: () -> Unit,
 ) {
     val visualInteraction=rememberUpdatedState(onVisualInteraction)
     val television = rememberControlTv()
@@ -127,7 +128,6 @@ internal fun TvTowerRow(
         .then(accessibility).clipToBounds()) {
         if(renderContent) {
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
-    val widthCache = remember { TowerTextWidthCache() }
     val split = OverlayAtlasExperiment.splitTowerCommands
     val retained = remember(number, split) { RetainedTowerRowLayers(split) }
     val recordProbe = remember { OverlayPerformanceProbe("tower-region-record") }

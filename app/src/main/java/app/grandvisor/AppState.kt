@@ -3501,24 +3501,13 @@ class AppState(
     // transfer callback establishes an estimate; never use its initial guess.
     private val compositionBandwidthMeter =
         androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.getSingletonInstance(context)
-    private val compositionConnectivity = context.getSystemService(android.net.ConnectivityManager::class.java)
-    private val compositionBandwidthEvidence = NetworkBandwidthEvidence<android.net.Network>()
-    private val compositionNetworkCallback = object : android.net.ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: android.net.Network) {
-            if (compositionConnectivity?.activeNetwork == network)
-                compositionBandwidthEvidence.observe(network, android.os.SystemClock.elapsedRealtime())
-        }
-        override fun onLost(network: android.net.Network) {
-            compositionBandwidthEvidence.lost(network, android.os.SystemClock.elapsedRealtime())
-        }
-    }
-    private var compositionNetworkRegistered = false
+    private val compositionBandwidthEvidence = NetworkBandwidthEvidence()
     private val compositionBandwidthListener = androidx.media3.exoplayer.upstream.BandwidthMeter.EventListener { elapsed, bytes, estimate ->
-        compositionBandwidthEvidence.sample(compositionConnectivity?.activeNetwork,
+        compositionBandwidthEvidence.sample(DefaultNetworkEpoch.snapshot(),
             elapsed.toLong(), bytes, estimate, android.os.SystemClock.elapsedRealtime())
     }
     private fun compositionBandwidthBudget(qualities: List<VideoQuality>): Long? {
-        val observation = compositionBandwidthEvidence.current(compositionConnectivity?.activeNetwork) ?: return null
+        val observation = compositionBandwidthEvidence.current(DefaultNetworkEpoch.snapshot()) ?: return null
         val budget = ComposedBandwidthPolicy.budget(qualities, observation.estimate,
             observation.atMs, android.os.SystemClock.elapsedRealtime(), playbackSpeed)
         if (budget != null) android.util.Log.i("GrandVisorSingleDecoder",
@@ -3572,10 +3561,6 @@ class AppState(
     init {
         val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         compositionBandwidthMeter.addEventListener(mainHandler, compositionBandwidthListener)
-        compositionNetworkRegistered = runCatching {
-            compositionConnectivity?.registerDefaultNetworkCallback(compositionNetworkCallback, mainHandler)
-            compositionConnectivity != null
-        }.getOrDefault(false)
         // A TV may expose PowerManager but reject listener registration.
         // Keep playback available and sample only while there are active tiles.
         try {
@@ -3643,10 +3628,6 @@ class AppState(
         cleanup.run { tiles.clear() }
         cleanup.run { retireRadioPlayer() }
         cleanup.run { compositionBandwidthMeter.removeEventListener(compositionBandwidthListener) }
-        if (compositionNetworkRegistered) {
-            cleanup.run { compositionConnectivity?.unregisterNetworkCallback(compositionNetworkCallback) }
-            compositionNetworkRegistered = false
-        }
         cleanup.run { compositionBandwidthEvidence.clear() }
         thermalPolling?.cancel()
         thermalPolling = null

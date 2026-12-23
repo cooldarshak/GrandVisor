@@ -95,10 +95,11 @@ class TowerAccessibilitySummaryTest {
         var speed by mutableIntStateOf(175)
         var clicked = 0
         val description = TowerAccessibilitySummary.prepare("44", state, null)
+        val widths = TowerTextWidthCache()
         rule.setContent {
             TvTowerRow(null, "44", state, null, kmh = speed, gear = 5,
                 speedUnit = Settings.KMH, highlight = false, rowHeight = 34.dp,
-                onClick = { clicked++ })
+                widthCache = widths, onClick = { clicked++ })
         }
         rule.onNodeWithContentDescription(description).assertExists().performClick()
         rule.runOnIdle { speed = 203 }
@@ -110,12 +111,13 @@ class TowerAccessibilitySummaryTest {
     @Test fun retainedTowerActionUsesTheLatestDriverAndCallback() {
         var revision by mutableIntStateOf(0)
         val callbacks = mutableListOf<String>()
+        val widths = TowerTextWidthCache()
         rule.setContent {
             val captured = revision
             val driver = if (captured < 2) "44" else "4"
             TvTowerRow(null, driver, state, null, kmh = 180 + captured, gear = 5,
                 speedUnit = Settings.KMH, highlight = false, rowHeight = 34.dp,
-                onClick = { callbacks.add("$driver/$captured") })
+                widthCache = widths, onClick = { callbacks.add("$driver/$captured") })
         }
         val first = TowerAccessibilitySummary.prepare("44", state, null)
         val second = TowerAccessibilitySummary.prepare("4", state, null)

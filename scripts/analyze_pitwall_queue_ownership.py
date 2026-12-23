@@ -27,6 +27,8 @@ LIFECYCLE_HEADER = re.compile(
     r"\s+(?P<pid>\d+)\s+(?P<thread>\d+)\s+"
 )
 DEAD_POST = re.compile(r"Handler \(([^)]+)\) \{([^}]+)\} sending message to a Handler on a dead thread")
+NATIVE_OVERLAP_COUNTERS = ("terminalOverlap", "playbackOverlap", "unclassified", "releasePlaceholder",
+                           "nativeFree", "nativeAcquired", "nativeStale", "terminalStale", "clientInvalidReturns")
 
 
 def _parts(paths):
@@ -52,7 +54,8 @@ def capture_lines(paths):
         for raw in lines:
             if not any(marker in raw for marker in ("BufferQueueProducer:", "GRAPHICS_OWNER_EVENT ",
                        "codecBackwardPts=", "SCENE_ASYNC_FENCE_WAIT ", "SCENE_DECODER_INGRESS ",
-                       "platformGraphicsKiB=", "CODEC_OWNER_RETIRED ", "sending message to a Handler on a dead thread")):
+                       "platformGraphicsKiB=", "CODEC_OWNER_RETIRED ", "SCENE_NATIVE_QUEUE ",
+                       "sending message to a Handler on a dead thread")):
                 continue
             line = raw.rstrip("\r\n")
             # A timestamp, PID and thread identify replayed logcat records.
@@ -85,6 +88,8 @@ def analyze(lines, active_seconds=None):
     timestamps = []
     retired_on_thread = {}
     dead_posts = {}
+    native_overlap = Counter()
+    classified_windows = invalid_windows = 0
     for line in lines:
         header = LIFECYCLE_HEADER.match(line)
         post = DEAD_POST.search(line) if header and "dead thread" in line else None
@@ -141,7 +146,14 @@ def analyze(lines, active_seconds=None):
             row["max_dequeued"] = max(row["max_dequeued"], int(dequeued))
             row["max_acquired"] = max(row["max_acquired"], int(acquired))
         f = dict(FIELDS.findall(line))
-        if "GRAPHICS_OWNER_EVENT " in line and "owner" in f:
+        if line.startswith("SCENE_NATIVE_QUEUE "):
+            if f.get("scope") != "PROCESS_LOG_ORDER" or any(
+                    not f.get(key, "").isdecimal() for key in NATIVE_OVERLAP_COUNTERS):
+                invalid_windows += 1
+                continue
+            classified_windows += 1
+            native_overlap.update({key: int(f[key]) for key in NATIVE_OVERLAP_COUNTERS})
+        elif "GRAPHICS_OWNER_EVENT " in line and "owner" in f:
             owner = (pid, f["owner"])
             event = f.get("event")
             if event == "RELEASE":
@@ -183,6 +195,9 @@ def analyze(lines, active_seconds=None):
         row["actual_stall_duration_ns"] = "NOT_MEASURED"
     return {"active_seconds": active_seconds,
         "slot_ownership_messages": list(slot_events.values()),
+        "native_queue_log_overlap": {"valid_windows": classified_windows, "invalid_windows": invalid_windows,
+            "counts": dict(native_overlap) if classified_windows else None,
+            "scope": "PROCESS_LOG_ORDER", "native_slot_to_client_index": "UNKNOWN"},
         "dead_handler_posts": list(dead_posts.values()),
         "queues": sorted(queues.values(), key=lambda q: -q["events"]),
         "duplicate_creates": duplicates, "unmatched_releases": unmatched,

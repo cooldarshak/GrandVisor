@@ -509,6 +509,7 @@ internal fun TimingTowerContents(
             val direction=LocalLayoutDirection.current
             val fine=planJ?.vector?.fineTower?:OverlayAtlasExperiment.fineTower
             val cache=if(alternate)remember(density,direction,fine,isRace){TowerSpriteCache(density,direction,fine,isRace)}else null
+            val rowTextWidths=remember(density,direction) { TowerTextWidthCache(capacity=512) }
             val panelWidth=with(baseDensity){maxWidth.toPx()}
             val panelHeight=with(baseDensity){maxHeight.toPx()}
             val rawReason=LocalPlanJRawReason.current
@@ -571,7 +572,8 @@ internal fun TimingTowerContents(
                         // clickable driver, tyre and sectors, and one TalkBack semantics node.
                         TvTowerRow(drivers[number], number, state, tyres[number], kmh, gear,
                             speedUnit, number == onTop, rowHeight, rowDrawProbe, normalizedSectors[number], renderContent = !alternate||((rawComplete||rawMarkers)&&!rawPresented), rowOffscreen = rowOffscreen, showPitInLast=isRace, preparedText=preparedText[number],
-                            onVisualInteraction=if(rawComplete&&!bakedOwned&&planJ==null)({rawInteraction=true})else null, drawClock=rowDrawClock, stripeSlot=slot) { onDriver(number) }
+                            onVisualInteraction=if(rawComplete&&!bakedOwned&&planJ==null)({rawInteraction=true})else null,
+                            drawClock=rowDrawClock, stripeSlot=slot, widthCache=rowTextWidths) { onDriver(number) }
                     }
                 }
                 }

@@ -2699,7 +2699,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("runCatching { source.close() }",reader)
         self.assertIn("compositionBandwidthMeter.addEventListener(", app)
         self.assertIn("compositionBandwidthMeter.removeEventListener(compositionBandwidthListener)", app)
-        self.assertIn("compositionBandwidthEvidence.current(compositionConnectivity?.activeNetwork)", app)
+        self.assertIn("compositionBandwidthEvidence.current(DefaultNetworkEpoch.snapshot())", app)
+        self.assertIn("compositionBandwidthEvidence.sample(DefaultNetworkEpoch.snapshot(),", app)
+        bandwidth_section=app.split("private val compositionBandwidthMeter",1)[1].split("private fun readThermalStatus",1)[0]
+        self.assertNotIn("activeNetwork",bandwidth_section)
         network=contents(base+"NetworkBandwidthEvidence.kt")
         self.assertIn("active != network",network)
         self.assertIn("bytes < 64L * 1024",network)

@@ -113,6 +113,23 @@ class QueueOwnershipTest(unittest.TestCase):
                          same["nearby_retirement_on_posting_thread"])
         self.assertIsNone(other["nearby_retirement_on_posting_thread"])
 
+    def test_native_overlap_keeps_raw_ownership_messages_separate(self):
+        frame = ("SCENE_NATIVE_QUEUE scope=PROCESS_LOG_ORDER terminalOverlap=3 playbackOverlap=1 "
+                 "unclassified=0 releasePlaceholder=2 nativeFree=4 nativeAcquired=0 "
+                 "nativeStale=0 terminalStale=0 clientInvalidReturns=0")
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.log"
+            path.write_text("\n".join([frame, frame, frame.replace("nativeFree=4", "nativeFree=unknown")]))
+            result = analyze(capture_lines([path]))
+        evidence = result["native_queue_log_overlap"]
+        self.assertEqual(2, evidence["valid_windows"])
+        self.assertEqual(1, evidence["invalid_windows"])
+        self.assertEqual(6, evidence["counts"]["terminalOverlap"])
+        self.assertEqual(2, evidence["counts"]["playbackOverlap"])
+        self.assertEqual("UNKNOWN", evidence["native_slot_to_client_index"])
+        self.assertFalse(result["slot_ownership_messages"])
+        self.assertIsNone(analyze([])["native_queue_log_overlap"]["counts"])
+
     def test_empty_zip_is_not_clean_evidence(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "empty.zip"

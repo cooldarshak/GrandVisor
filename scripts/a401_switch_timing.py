@@ -1915,7 +1915,12 @@ def ownership_coverage(report):
                 discarded=evidence.get("discarded"), findings=evidence.get("findings"))
 
 
-def analyze(reports, cadence_ms=None, lead_ms=350):
+MATCHED_FIELDS = ("contentId", "layout", "mapMode", "tower", "tv", "thermalAdaptation",
+                  "testSchemaVersion", "bootCount", "videoProtection", "route", "qualityOverrides",
+                  "matchedConfiguration", "clearSurfaceRequested", "appVersion", "appVersionCode")
+
+
+def unique_switching_reports(reports):
     unique = {}
     for report in reports:
         if report.get("kind") != "A4_01_SWITCHING":
@@ -1923,25 +1928,28 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
         key = report["sourceSha"], report["run"]
         if unique.setdefault(key,report) != report:
             raise ValueError("Conflicting summaries for the same run")
+    return unique.values()
+
+
+def analyze(reports, cadence_ms=None, lead_ms=350):
+    unique = list(unique_switching_reports(reports))
     if not unique:
         raise ValueError("No A4-01 summary")
     # Never pool different versions, playback rates or devices into one estimate.
-    if len({(d["sourceSha"], d["device"], d["playbackSpeed"]) for d in unique.values()}) > 1:
+    if len({(d["sourceSha"], d["device"], d["playbackSpeed"]) for d in unique}) > 1:
         raise ValueError("Analyze each build, device and speed separately")
-    for field in ("contentId", "layout", "mapMode", "tower", "tv", "thermalAdaptation",
-                  "testSchemaVersion", "bootCount", "videoProtection", "route", "qualityOverrides",
-                  "matchedConfiguration", "clearSurfaceRequested", "appVersion", "appVersionCode"):
-        if len({d.get(field) for d in unique.values()}) > 1:
+    for field in MATCHED_FIELDS:
+        if len({json.dumps(d.get(field), sort_keys=True) for d in unique}) > 1:
             raise ValueError("Separate reports with different " + field)
-    hashes = {d.get("apkSha256") or "unknown" for d in unique.values()}
+    hashes = {d.get("apkSha256") or "unknown" for d in unique}
     if len(hashes)>1:
         raise ValueError("Different APK hashes for one commit. Compare the exports separately.")
-    first=next(iter(unique.values()))
+    first=unique[0]
     print("Source",first["sourceSha"],"version",first.get("appVersion","unknown"),
           "APK SHA-256",next(iter(hashes),"unknown"))
-    rows = [row for d in unique.values() for row in d["switches"]]
-    planned = sum(d["plannedSwitches"] for d in unique.values())
-    for report in unique.values():
+    rows = [row for d in unique for row in d["switches"]]
+    planned = sum(d["plannedSwitches"] for d in unique)
+    for report in unique:
         coverage = ownership_coverage(report)
         if coverage is not None:
             print("Operation coverage", report["run"], json.dumps(coverage, sort_keys=True))
@@ -1984,10 +1992,10 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
 
     met = sum(row.get("verdict") == "WITHIN_INTERNAL_LIMIT" for row in rows)
     print(f"Legacy comparison only — {len(unique)} runs, {len(rows)}/{planned} recorded, {met}/{planned} within app limits")
-    verified = sum(verified_internal_hits(report) for report in unique.values())
+    verified = sum(verified_internal_hits(report) for report in unique)
     if planned:
         print(f"Legacy matched submissions within historical limits {verified}/{planned} ({verified/planned:.1%})")
-    for report in unique.values():
+    for report in unique:
         revised = revised_submission_counts(report)
         if revised is not None:
             print("Revised A4-01 submission screen", report["run"],
@@ -2020,7 +2028,7 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     # Historical scoring granted 2s to 3→4 and 500ms to an installed
     # reveal. Preserve recorded verdicts and print stricter failures separately.
     exceptions = []
-    for report in unique.values():
+    for report in unique:
         for row in report["switches"]:
             elapsed = row.get("handlerToMovingLayoutSubmissionMs")
             if row.get("verdict") != "WITHIN_INTERNAL_LIMIT" or not isinstance(elapsed,(float,int)):
@@ -2046,7 +2054,7 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
 
     # Keep edits known only after Apply separate from activation evidence.
     # A partial cache receipt never proves an aligned, independently usable picture.
-    for report in unique.values():
+    for report in unique:
         declared = report["plannedSwitches"]
         recorded = report["switches"]
         for row in recorded:
@@ -2096,7 +2104,7 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
               "with playlist", sum(m.get("pickerPlaylistsBeforeApply", 0)>0 for m in metadata),
               "with init", sum(m.get("pickerInitsBeforeApply", 0)>0 for m in metadata),
               "with video", sum(bool(m.get("pickerFragmentBeforeApply")) for m in metadata))
-    for report in unique.values():
+    for report in unique:
         if report.get("readinessCohorts"):
             print("Readiness observed", report["run"], report["readinessCohorts"])
         probe = report.get("installedProbe") or {}
@@ -2158,7 +2166,7 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
     print("Legacy single-source observations within 650 ms", sum(
         r["singleObservedWithin650ms"] is True for r in checked), "of",len(checked),
         "timed observations, unresolved",len(singles)-len(checked))
-    for report in unique.values():
+    for report in unique:
         if report.get("playbackSpeed")==1:
             gaps=[(r.get("traceId"),gap) for r in report["switches"] for gap in earlier_pieces(r)]
             print("Earlier replacement starts absent from queue snapshot (trace, ms, eligibility unknown)",gaps)
@@ -2247,7 +2255,7 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
             print(" ", field, stats(v.get(field) for v in lane if v["completed"]))
     if cadence_ms is None:
         return
-    if next(iter(unique.values()))["playbackSpeed"] != 1:
+    if first["playbackSpeed"] != 1:
         raise ValueError("The cadence model requires 1x replay")
     # Deliberately separate observed handoffs from this optimistic thought
     # experiment. No delivery, composition or render cost. No synthetic passes.
@@ -2269,9 +2277,21 @@ def analyze_exports(paths, cadence_ms=None, lead_ms=350):
                 identities.setdefault(d["apkSha256"],set()).add(path)
     if any(len(paths)>1 for paths in identities.values()):
         print("Same APK across exports. These are repeat measurements of one binary.")
-    scripted = any(d.get("kind") == "A4_01_SWITCHING" for d in reports)
+    groups = {}
+    for report in unique_switching_reports(reports):
+        key = (report["sourceSha"], report["device"], report["playbackSpeed"],
+               report.get("apkSha256") or "unknown", *(json.dumps(report.get(field), sort_keys=True)
+                    for field in MATCHED_FIELDS))
+        groups.setdefault(key, []).append(report)
+    scripted = bool(groups)
     if scripted or cadence_ms is not None:
-        analyze(reports, cadence_ms, lead_ms)
+        if not groups:
+            raise ValueError("No A4-01 summary")
+        for number, group in enumerate(groups.values(), 1):
+            if len(groups) > 1:
+                print("Matched group", number, "of", len(groups), "content", group[0].get("contentId"),
+                      "runs", [r["run"] for r in group])
+            analyze(group, cadence_ms, lead_ms)
 
     probes = [d for d in reports if d.get("kind") == "A4_01_PAIRED_PICKS"]
     for probe in probes:

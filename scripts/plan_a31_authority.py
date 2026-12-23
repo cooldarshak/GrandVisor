@@ -475,20 +475,29 @@ def standalone_a4_binding(archive, manifest, apk_sha256):
     entries = archive.infolist()
     summaries = [e for e in entries if e.filename.endswith(("-a401-summary.json", "-a4-resources.json"))]
     logs = [e for e in entries if e.filename.endswith((".log", ".log.txt"))]
-    if len(summaries) != 1 or not logs or summaries[0].file_size > 32 * 1024 * 1024:
+    if not summaries or not logs:
         return unknown
-    try:
-        data = json.loads(archive.read(summaries[0]))
-    except (ValueError, RecursionError):
-        return unknown
-    if not isinstance(data, dict) or data.get("kind") not in ("A4_01_SWITCHING", "A4_RESOURCES"):
-        return unknown
-    capture, source, digest = (data.get(k) for k in ("captureId", "sourceSha", "apkSha256"))
-    if not all(isinstance(v, str) and re.fullmatch(pattern, v) for v, pattern in (
-            (capture, "[0-9]{1,10}-[0-9]{1,19}"), (source, "[a-f0-9]{40}"), (digest, "[a-f0-9]{64}"))):
-        return unknown
-    if data.get("authorityManifest") != manifest:
-        return {"status": "FAIL", "reason": "EXPORTED_OWNERSHIP_MANIFEST_MISMATCH"}
+    captures, identities = set(), set()
+    for summary in summaries:
+        if summary.file_size > 32 * 1024 * 1024:
+            return unknown
+        try:
+            data = json.loads(archive.read(summary))
+        except (ValueError, RecursionError):
+            return unknown
+        if not isinstance(data, dict) or data.get("kind") not in ("A4_01_SWITCHING", "A4_RESOURCES"):
+            return unknown
+        capture, source, digest = (data.get(k) for k in ("captureId", "sourceSha", "apkSha256"))
+        if not all(isinstance(v, str) and re.fullmatch(pattern, v) for v, pattern in (
+                (capture, "[0-9]{1,10}-[0-9]{1,19}"), (source, "[a-f0-9]{40}"), (digest, "[a-f0-9]{64}"))):
+            return unknown
+        if data.get("authorityManifest") != manifest:
+            return {"status": "FAIL", "reason": "EXPORTED_OWNERSHIP_MANIFEST_MISMATCH"}
+        captures.add(capture)
+        identities.add((source, digest))
+    if len(identities) != 1:
+        return {"status": "FAIL", "reason": "MIXED_EXPORTED_BUILD_IDENTITIES"}
+    source, digest = next(iter(identities))
     if apk_sha256 and digest != apk_sha256:
         return {"status": "FAIL", "reason": "EXPORTED_APK_MISMATCH"}
     segments = set()
@@ -499,10 +508,14 @@ def standalone_a4_binding(archive, manifest, apk_sha256):
             header = stream.read(512).decode(errors="replace")
         match = re.match(r"^\s*=== PITWALL_CAPTURE id=(\d+-\d+) segment=(\d+) [^\n]*===\r?\n"
                          r"PITWALL_SOURCE sha=([0-9a-f]{40})\r?\n", header)
-        if not match or match[1] != capture or match[3] != source or match[2] in segments:
+        if not match or match[1] not in captures or match[3] != source or (match[1], match[2]) in segments:
             return {"status": "FAIL", "reason": "CAPTURE_SEGMENT_MISMATCH"}
-        segments.add(match[2])
-    return {"sourceSha": source, "apkSha256": digest, "captureId": capture,
+        segments.add((match[1], match[2]))
+    if {capture for capture, _ in segments} != captures:
+        return {"status": "FAIL", "reason": "CAPTURE_SEGMENT_MISMATCH"}
+    capture_identity = ({"captureId": next(iter(captures))} if len(captures) == 1
+                        else {"captureIds": sorted(captures)})
+    return {"sourceSha": source, "apkSha256": digest, **capture_identity,
             "status": "APK_HASH_MATCHES_EXPORT" if apk_sha256 else "DECLARED_APK_ONLY"}
 
 

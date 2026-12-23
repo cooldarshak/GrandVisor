@@ -337,6 +337,31 @@ class OwnershipManifestTest(unittest.TestCase):
             del report["captureId"]
             self.assertEqual(audit(), "UNVERIFIED")
 
+    def test_multiple_a4_runs_bind_only_to_the_same_binary_and_complete_capture_set(self):
+        digest = "a" * 64
+        source = "b" * 40
+        report = dict(kind="A4_01_SWITCHING", apkSha256=digest, sourceSha=source,
+                      captureId="123-456", authorityManifest=self.manifest)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "combined.zip"
+            def audit(second, captures):
+                with ZipFile(path, "w") as archive:
+                    archive.writestr("one-a401-summary.json", json.dumps(report))
+                    archive.writestr("two-a4-resources.json", json.dumps(second))
+                    for index, (capture, segment) in enumerate(captures):
+                        archive.writestr(f"{index}.log.txt",
+                            f"\n=== PITWALL_CAPTURE id={capture} segment={segment} utc=test ===\nPITWALL_SOURCE sha={source}\n")
+                return check_runtime(self.manifest, [path], apk_sha256=digest)["packageBinding"]
+
+            second = dict(report, kind="A4_RESOURCES")
+            self.assertEqual("APK_HASH_MATCHES_EXPORTS", audit(second, [("123-456", 1), ("123-456", 2)]))
+            second["captureId"] = "123-457"
+            separate = [("123-456", 1), ("123-457", 1)]
+            self.assertEqual("APK_HASH_MATCHES_EXPORTS", audit(second, separate))
+            self.assertEqual("FAIL", audit(second, separate[:1]))
+            self.assertEqual("FAIL", audit(second, separate + [separate[1]]))
+            self.assertEqual("FAIL", audit(dict(second, apkSha256="c" * 64), separate))
+
     def test_exported_receipts_are_bound_to_the_checked_apk(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

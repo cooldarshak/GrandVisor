@@ -10,6 +10,30 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_mixed_replays_are_scored_separately_but_conflicting_runs_fail(self):
+        from scripts.a401_switch_timing import analyze_exports
+        one = dict(kind="A4_01_SWITCHING", sourceSha="a" * 40, run=1, device="fixture",
+                   playbackSpeed=1, contentId=10, switches=[], plannedSwitches=0)
+        two = dict(one, run=2, contentId=20)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mixed.zip"
+            def package(second):
+                with zipfile.ZipFile(path, "w") as archive:
+                    archive.writestr("first-a401-summary.json", json.dumps(one))
+                    archive.writestr("second-a401-summary.json", json.dumps(second))
+
+            package(two)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                analyze_exports([path])
+            self.assertIn("Matched group 1 of 2 content 10 runs [1]", out.getvalue())
+            self.assertIn("Matched group 2 of 2 content 20 runs [2]", out.getvalue())
+            with self.assertRaisesRegex(ValueError, "different contentId"):
+                analyze([one, two])
+            package(dict(two, run=1))
+            with self.assertRaisesRegex(ValueError, "Conflicting summaries"):
+                analyze_exports([path])
+
     def test_prepared_picker_probe_requires_an_independent_exact_cut_and_motion(self):
         from scripts.a401_switch_timing import prepared_picker_observation
         cut = dict(state="VERIFIED_CUT", cutWaitMs=490)
