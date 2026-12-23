@@ -42,6 +42,8 @@ TV profiling and file-format fixtures can proceed independently. Director uses t
 
 The candidate workflow accepts `startup_profile_only=true` with `startup_profile_mode=collect` to generate text rules on the phone and TV emulators. After the rules are committed, `startup_profile_mode=compare` verifies their packaged ART entries and captures six matched workloads per emulator. These cover cold launch, warm launch and browse-to-picker frame timing with and without the packaged rules. Each device artifact includes the app and test APK hashes, source revision and emulator fingerprint. Use physical captures for startup and input-to-display qualification.
 
+The first [phone and TV collection](https://github.com/cooldarshak/GrandVisor/actions/runs/51368107290) passed both recording tests on each emulator at `4b147b7`. The committed [Baseline Profile](../app/src/main/baseline-prof.txt) has 2,089 GrandVisor rules, and the [Startup Profile](../app/src/main/startup-prof.txt) has 1,412. The import merged phone and TV flags by class or method descriptor, retained rules owned by `app/grandvisor`, and removed the benchmark entry point and picker bridge. Dependencies continue to supply their own packaged profiles. Compare the compiled profiles before attributing any startup or frame-time change to these rules.
+
 ## A5-01 and A5-02 · TV and startup
 
 1. Instrument key dispatch, focus commitment, first app-side feedback and focus restoration. Measure physical input-to-display separately on TV. Use fixed replay quality, display mode, thermal state and network for comparisons.
