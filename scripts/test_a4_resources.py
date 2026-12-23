@@ -65,6 +65,48 @@ def raw_hud_windows(report):
 
 
 class Resources(unittest.TestCase):
+    def test_steady_measurement_accepts_only_verified_parked_archive_players(self):
+        report = fixture()
+        row = report['resourceWindows'][1]
+        for sample in row['samples']:
+            sample['owners']['localPlayers'] = 4
+            sample['parkedArchivePlayers'] = [dict(id=id, output='UNATTACHED', playing=False,
+                mediaItems=0, inUseBytes=0, freeBytes=8192, videoDecoders=0, audioDecoders=0, audioTracks=0)
+                for id in (2, 3, 4)]
+        evidence = audit(report)['windowTelemetry'][1]
+        self.assertEqual(3, evidence['parkedArchivePlayers'])
+        self.assertEqual(24576, evidence['parkedArchivePeakFreeBytes'])
+        sample = row['samples'][-1]
+        owner = sample['parkedArchivePlayers'][0]
+        for key, bad in (('inUseBytes', 1), ('output', 'DIRECT_SURFACE_VIEW'), ('playing', True),
+                         ('mediaItems', 1), ('audioTracks', 1), ('id', 3), ('id', 5)):
+            with self.subTest(field=key, invalid=bad):
+                old = owner[key]
+                owner[key] = bad
+                with self.assertRaisesRegex(ValueError, 'archive owner'):
+                    audit(report)
+                owner[key] = old
+        sample['owners']['localPlayers'] = 5
+        with self.assertRaisesRegex(ValueError, 'Invalid playback owner count'):
+            audit(report)
+        sample['owners']['localPlayers'] = 4
+        del sample['parkedArchivePlayers']
+        with self.assertRaisesRegex(ValueError, 'Missing or excessive parked archive owners'):
+            audit(report)
+
+    def test_resource_thread_cpu_uses_matched_endpoint_scope(self):
+        report = fixture()
+        row = report['resourceWindows'][1]
+        thread = dict(role='VIDEO_GL', matchedThreads=1, cpuNs=300, runQueueNs=100)
+        row['threadCpuEvidence'] = dict(scope='MATCHED_THREAD_SCHEDSTAT_ENDPOINTS_NOT_WALL_OR_GPU',
+            startElapsedMs=13, endElapsedMs=60009, windowStartElapsedMs=0,
+            windowEndElapsedMs=60000, roleTotalsMatchedOnly=[thread])
+        observed = audit(report)['windowTelemetry'][1]['threadCpuEvidence']
+        self.assertEqual(dict(status='MATCHED_THREADS_ONLY', startOffsetMs=13, endOffsetMs=9,
+                              durationMs=59996, roles=[thread]), observed)
+        row['threadCpuEvidence']['windowEndElapsedMs'] = 59999
+        self.assertEqual('UNMATCHED_ENDPOINTS', audit(report)['windowTelemetry'][1]['threadCpuEvidence']['status'])
+
     def test_hud_raw_resource_observations_keep_sample_and_submission_scopes(self):
         report = hud_fixture()
         raw = raw_hud_windows(report)

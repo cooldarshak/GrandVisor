@@ -2979,6 +2979,7 @@ internal object PlanRProductionBenchmark {
                 var last=start
                 var peak=start.pss
                 var stable=frames>=0 && (if (avc != null) generation != null else counters!=null) && sourceHeights.all { it!=null && it>0 }
+                val initialParkedArchive = if (avc == null) app.resourceParkedArchiveOwners(owner) else null
                 fun record() {
                     // Read the actual programme position for both routes. A stall
                     // followed by catch-up can pass a start/end-only clock check.
@@ -3000,6 +3001,7 @@ internal object PlanRProductionBenchmark {
                     val currentGeneration=if (avc == null) null else app.avcCodecs.activeGeneration()
                     val observed = if (avc == null) null else avcStandbys()
                     val parked = observed?.parked ?: 0
+                    val parkedArchive = if (avc == null) app.resourceParkedArchiveOwners(owner) else null
                     val descriptors = observed?.descriptors ?: 0
                     val programmeDetached = observed?.programmeDetached == true
                     val routeValid = if (avc != null) {
@@ -3010,8 +3012,11 @@ internal object PlanRProductionBenchmark {
                             parked + descriptors == count - (if (programmeDetached) 0 else 1) &&
                             app.benchmarkPlaybackOwner === owner && owner.playerOrNull?.isPlaying == true &&
                             app.pickerAvcMoving(Long.MIN_VALUE)
-                    } else app.installedAtlasFor(owner)===installed && (count==1 || installed?.encodedSlots==count)
-                    if(app.benchmarkPlaybackOwner!==owner || owners.videoDecoders!=1 || owners.localPlayers!=1+parked ||
+                    } else app.installedAtlasFor(owner)===installed && (count==1 || installed?.encodedSlots==count) &&
+                        parkedArchive != null && parkedArchive.size < count &&
+                        parkedArchive.map { it.getLong("id") } == initialParkedArchive?.map { it.getLong("id") }
+                    if(app.benchmarkPlaybackOwner!==owner || owners.videoDecoders!=1 ||
+                        owners.localPlayers!=1+parked+(parkedArchive?.size ?: 0) ||
                         !routeValid ||
                         !app.planRScenarioPlaybackReady(count) || last.pss<=0 ||
                         owner.observedAudioUnderruns!=underruns) stable=false
@@ -3032,6 +3037,8 @@ internal object PlanRProductionBenchmark {
                             counters==null || dropped==null -> JSONObject.NULL
                             else -> counters.droppedBufferCount-dropped
                         })
+                    if (avc == null)
+                        sample.put("parkedArchivePlayers", parkedArchive?.let { JSONArray(it) } ?: JSONObject.NULL)
                     if (avc != null) app.avcHandoff.resourceCpuSample()?.let { measured ->
                         fun stage(ns: Long, calls: Long) = JSONObject().put("cpuNs", ns).put("calls", calls)
                         sample.put("avcAppCpu", JSONObject().put("scope", "APP_THREAD_CPU")
@@ -3054,6 +3061,9 @@ internal object PlanRProductionBenchmark {
                     peak=maxOf(peak,last.pss)
                 }
                 record()
+                val threadStart = if (mode == A4ResourceRun.SCREEN) null else withContext(Dispatchers.IO) {
+                    SystemClock.elapsedRealtime() to PlanAThreadCpuSampler.sample()
+                }
                 var interrupted=false
                 while(last.elapsed-start.elapsed<duration) {
                     val left=duration-(last.elapsed-start.elapsed)
@@ -3075,6 +3085,15 @@ internal object PlanRProductionBenchmark {
                     evidence.remove(evidence.length()-1)
                     if(anchor==null)seek(windowPosition,"RESOURCE_RESTART_WINDOW")
                     continue
+                }
+                if (threadStart != null) {
+                    val threadEnd = withContext(Dispatchers.IO) {
+                        SystemClock.elapsedRealtime() to PlanAThreadCpuSampler.sample()
+                    }
+                    row.put("threadCpuEvidence", PlanAThreadCpuSampler.compare(threadStart.second, threadEnd.second,
+                        "RESOURCE_CLOCK_SAMPLED_ONLY")
+                        .put("startElapsedMs", threadStart.first).put("endElapsedMs", threadEnd.first)
+                        .put("windowStartElapsedMs", start.elapsed).put("windowEndElapsedMs", last.elapsed))
                 }
                 index++
                 val power=powerStatus(samples)

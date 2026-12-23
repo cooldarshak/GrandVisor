@@ -1434,6 +1434,8 @@ class PairedPickerLatencyTest(unittest.TestCase):
         cohort, _, times = picker_latency(row)
         self.assertEqual(times, dict(upToHandler=1, handlerToArm=1603,
                                      armToSubmission=900, handlerToSubmission=2503))
+        remote = dict(row, input=dict(row["input"], source="ANDROID_KEY_DISPATCH", remoteKeyUpDispatchToHandlerMs=0.5))
+        self.assertEqual((cohort, "ANDROID_KEY_DISPATCH", dict(times, upToHandler=0.5)), picker_latency(remote))
         row["input"]["source"] = "APP_SCRIPTED_HANDLER"
         self.assertEqual(cohort, picker_latency(row)[0])
         self.assertNotEqual(cohort, picker_latency(dict(row, contentId=10))[0])

@@ -3160,6 +3160,21 @@ class FeedPlayer(
 
     internal val isParkedArchiveProgramme get() = parkedForArchive && (playerOrNull?.mediaItemCount ?: 0) == 0
 
+    internal fun resourceParkedArchiveOwner(): org.json.JSONObject? {
+        val local = playerOrNull ?: return null
+        val items = local.mediaItemCount
+        val bytes = playbackAllocator.totalBytesAllocated
+        val free = playbackAllocator.unusedBytesAllocated
+        val output = planSOutputPath()
+        if (!parkedForArchive || items != 0 || local.isPlaying || output != "UNATTACHED" ||
+            activeVideoDecoderCount != 0 || observedAudioDecoderCount != 0 || activeAudioTracks != 0 ||
+            bytes != 0) return null
+        return org.json.JSONObject().put("id", planA31OwnerId).put("output", output)
+            .put("playing", local.isPlaying).put("mediaItems", items).put("inUseBytes", bytes)
+            .put("freeBytes", free).put("videoDecoders", activeVideoDecoderCount)
+            .put("audioDecoders", observedAudioDecoderCount).put("audioTracks", activeAudioTracks)
+    }
+
     /** Fetch the ordinary playlist/timeline while the finite atlas still owns
      * presentation. No ordinary video, audio or captions may become selected.
      * The caller owns this preparation until a validated handoff or re-parking. */
@@ -3756,7 +3771,10 @@ class FeedPlayer(
                     Media3MemoryOwners.retire(playbackAllocator, playerReleased)
                 }
             } finally {
-                try { archive?.close() } finally { protectedSource?.release() }
+                try {
+                    if (playerReleased && directTerminal) archive?.retireAfterPlayerRelease()
+                    else archive?.close()
+                } finally { protectedSource?.release() }
             }
         }
         onTerminalRelease?.invoke(this)

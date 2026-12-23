@@ -2031,6 +2031,35 @@ unsupported-video.m3u8
         }
     }
 
+    @Test fun terminalPlayerReleaseFencesTheGraphBeforeBackgroundCleanup() = runBlocking<Unit> {
+        val capture = F1HlsFeedCapture(Network(archiveSwitchInputs()).factory)
+        val tasks = mutableListOf<Runnable>()
+        val cleanup = ArchiveSpliceCleanup { tasks.add(it) }
+        try {
+            capture.prepareVod(feeds(2), 0, "channel-0", commentary = "en").use { session ->
+                val pin = session.initializationLease()
+                val before = ByteArray(pin.size)
+                pin.readInto(before, 0, 0, before.size)
+                try {
+                    session.retireAfterPlayerRelease(cleanup)
+                    assertFalse(session.localVideoSplice.allowsLoad())
+                    assertThrows(java.io.IOException::class.java) { session.initializationLease().close() }
+                    session.retireAfterPlayerRelease(cleanup)
+                    session.close()
+                    assertEquals(1, tasks.size)
+                    tasks.single().run()
+                    val after = ByteArray(pin.size)
+                    pin.readInto(after, 0, 0, after.size)
+                    assertArrayEquals(before, after)
+                } finally {
+                    pin.close()
+                }
+            }
+        } finally {
+            capture.reset()
+        }
+    }
+
     @Test fun preparedPickerUsesPublishedLanesAndOriginalMedia3Queue() = runBlocking<Unit> {
         val network = Network(archiveSwitchInputs(groupCount = 4))
         val captures = List(3) { F1HlsFeedCapture(network.factory) }

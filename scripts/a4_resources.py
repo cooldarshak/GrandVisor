@@ -186,6 +186,27 @@ def owner_generation(owners, *, legacy_route=False, parked=0):
     return generation
 
 
+def resource_thread_cpu(row):
+    evidence = row.get("threadCpuEvidence")
+    if not isinstance(evidence, dict) or evidence.get("scope") != "MATCHED_THREAD_SCHEDSTAT_ENDPOINTS_NOT_WALL_OR_GPU":
+        return None
+    first = row["samples"][0]["elapsedMs"]
+    last = row["samples"][-1]["elapsedMs"]
+    start = evidence.get("startElapsedMs")
+    end = evidence.get("endElapsedMs")
+    if (type(start) is not int or type(end) is not int or not first <= start < last <= end
+            or evidence.get("windowStartElapsedMs") != first or evidence.get("windowEndElapsedMs") != last):
+        return dict(status="UNMATCHED_ENDPOINTS")
+    roles = evidence.get("roleTotalsMatchedOnly")
+    if not isinstance(roles, list) or not all(isinstance(role, dict)
+            and isinstance(role.get("role"), str) and re.fullmatch(r"[A-Z_0-9]+", role["role"])
+            and all(type(role.get(key)) is int and role[key] >= 0 for key in ("matchedThreads", "cpuNs", "runQueueNs"))
+            for role in roles) or len({role["role"] for role in roles}) != len(roles):
+        return dict(status="INVALID_ROLE_TOTALS")
+    return dict(status="MATCHED_THREADS_ONLY", startOffsetMs=start-first, endOffsetMs=end-last,
+                durationMs=end-start, roles=roles)
+
+
 AVC_PROGRAMME_FIELDS = ("detachedAvcProgramme", "avcProgrammeVisible", "avcProgrammeOwnerId")
 
 
@@ -219,6 +240,28 @@ def frame_ownership(row):
             and all(type(s.get(k, 0)) is int and s.get(k, 0) == 0
             for k in ("parkedAvcPlayers", "avcDescriptors")) for s in samples),
             "Unexpected AVC ownership on Media3 output")
+        if any("parkedArchivePlayers" in s for s in samples):
+            identities = None
+            peak_free = 0
+            for sample in samples:
+                parked = sample.get("parkedArchivePlayers")
+                check(isinstance(parked, list) and len(parked) < row["feeds"], "Missing or excessive parked archive owners")
+                ids = set()
+                for player in parked:
+                    check(isinstance(player, dict), "Invalid parked archive owner")
+                    owner = player.get("id")
+                    check(type(owner) is int and owner > 0 and owner not in ids and owner != sample.get("mediaOwnerId")
+                          and player.get("output") == "UNATTACHED" and player.get("playing") is False
+                          and all(type(player.get(k)) is int and player[k] == 0 for k in
+                                  ("mediaItems", "inUseBytes", "videoDecoders", "audioDecoders", "audioTracks"))
+                          and type(player.get("freeBytes")) is int and player["freeBytes"] >= 0,
+                          "Parked archive owner is active, unverified or duplicated")
+                    ids.add(owner)
+                if identities is None:
+                    identities = ids
+                check(ids == identities, "Parked archive owners changed during measurement")
+                peak_free = max(peak_free, sum(player["freeBytes"] for player in parked))
+            return dict(frameSource=source, parkedArchivePlayers=len(identities), parkedArchivePeakFreeBytes=peak_free)
         return dict(frameSource=source)
     check(source == "AVC_MOVING_TEXTURE" and 2 <= row["feeds"] <= 8, "Invalid frame source")
     generation = row.get("avcGeneration")
@@ -589,7 +632,7 @@ def audit(report, raw_windows=None):
         ownership = frame_ownership(row)
         source = ownership["frameSource"], ownership.get("detachedAvcProgramme", False)
         check(frame_sources.setdefault(n, source) == source, "Frame source or programme route changed between repeats")
-        parked = ownership.get("parkedAvcPlayers", 0)
+        parked = ownership.get("parkedAvcPlayers", ownership.get("parkedArchivePlayers", 0))
         generation = owner_generation(samples[0]['owners'], parked=parked)
         for i, sample in enumerate(samples):
             route = sample['owners'].get('rustSelectionEnabled')
@@ -633,6 +676,9 @@ def audit(report, raw_windows=None):
         if sampled:
             details.update(verify_sample_clock(report, row, ownership))
         details.update(ownership)
+        thread_cpu = resource_thread_cpu(row)
+        if thread_cpu is not None:
+            details["threadCpuEvidence"] = thread_cpu
         stages = avc_app_cpu(samples, details)
         if stages is not None:
             details["avcAppCpu"] = stages

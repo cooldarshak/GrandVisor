@@ -1882,7 +1882,8 @@ class ProductionWiringTests(unittest.TestCase):
         picker = app.split("private fun pickerReadiness(", 1)[1].split("private class AvcPickerPrepared", 1)[0]
         self.assertIn("val dataScope = PlanRMediaTransport.metadataCacheScope()", picker)
         self.assertIn("warm.receipt.readyBefore(dataScope, handlerNs,", picker)
-        self.assertIn("graph.residentPickerIncumbents(target, retained, dataScope, handlerNs)", picker)
+        self.assertIn("graph.nextPickerMediaWindow(positionMs, speed)", picker)
+        self.assertIn("owner.archiveSceneSession?.residentPickerIncumbents(target, retained, dataScope, handlerNs) == true", picker)
         apply = app.split("val warmBeforeApply = pickerMetadataWarm", 1)[1].split("if (actionTrace != null", 1)[0]
         self.assertIn("residentMetadata(dataScope)", apply)
         self.assertIn("residentFragments(dataScope)", apply)

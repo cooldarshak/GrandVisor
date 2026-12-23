@@ -299,6 +299,28 @@ class OriginRecoveryDataSourceTest {
         }
     }
 
+    @Test fun supersededArchiveReadDoesNotElectARecoveryProbeForProgramme() {
+        val gate = OriginRecoveryGate(cooldownMs = 0)
+        val error = SocketTimeoutException("fixture body timeout")
+        var cancelled = false
+        val upstream = Source(uri, onRead = error)
+        val source = OriginRecoveryDataSource(upstream, gate, ::observe, playbackReadCancelled = { cancelled })
+        assertEquals(2L, source.open(spec))
+        cancelled = true
+        val retired = assertThrows(InterruptedIOException::class.java) { source.read(ByteArray(2), 0, 2) }
+        assertSame(error, retired.cause)
+        assertEquals(NetworkRetryBudget.Failure.CANCELLED, NetworkRetryBudget.classify(retired))
+        assertEquals(1, upstream.closes)
+        // A request cancelled before admission must not enter the wire.
+        val unopened = Source(uri)
+        val next = OriginRecoveryDataSource(unopened, gate, ::observe, playbackReadCancelled = { cancelled })
+        assertThrows(InterruptedIOException::class.java) { next.open(spec) }
+        assertNull(unopened.opened)
+        val programme = gate.acquire(key, ::observe)
+        assertFalse(programme.probe)
+        gate.complete(programme, OriginRecoveryGate.Outcome.REACHABLE, observe())
+    }
+
     @Test fun admissionDeadlineNeverCallsUpstreamAndCannotBeMistakenForTransportFailure() {
         val gate=OriginRecoveryGate(waitMs=40,cooldownMs=0)
         gate.complete(gate.acquire(key,::observe),OriginRecoveryGate.Outcome.TRANSIENT_FAILURE,observe())

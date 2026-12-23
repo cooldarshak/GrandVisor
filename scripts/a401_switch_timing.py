@@ -326,7 +326,7 @@ def picker_latency(edit):
     if not isinstance(receipt, dict) or not isinstance(timing, dict):
         return None
     source = receipt.get("source")
-    if source not in ("ANDROID_POINTER_DISPATCH", "APP_SCRIPTED_HANDLER", "NON_POINTER_BUTTON_ACTIVATION"):
+    if source not in ("ANDROID_POINTER_DISPATCH", "ANDROID_KEY_DISPATCH", "APP_SCRIPTED_HANDLER", "NON_POINTER_BUTTON_ACTIVATION"):
         return None
     intent = timing.get("atIntent")
     proof = timing.get("verifiedReadinessAtActivation")
@@ -371,7 +371,7 @@ def picker_latency(edit):
             or cohort.readiness in ("", "UNVERIFIED") or len(supply) != len(added)
             or any(value in ("", "UNKNOWN", "UNVERIFIED") for value in supply)):
         return None
-    dispatch = receipt.get("touchUpDispatchToHandlerMs")
+    dispatch = receipt.get("remoteKeyUpDispatchToHandlerMs" if source == "ANDROID_KEY_DISPATCH" else "touchUpDispatchToHandlerMs")
     return cohort, source, {
         "upToHandler": dispatch if valid(dispatch) else None,
         "handlerToArm": (tap - handler) / 1e6 + arm,
@@ -489,7 +489,7 @@ def runtime_evidence(path, picker_rows=None, prepared_rows=None):
                                 f"{key}={value:.6f}" for key, value in metrics.items())] = 1
                         receipt=edit.get("input")
                         source=receipt.get("source") if isinstance(receipt,dict) else None
-                        if source in ("ANDROID_POINTER_DISPATCH","NON_POINTER_BUTTON_ACTIVATION",
+                        if source in ("ANDROID_POINTER_DISPATCH","ANDROID_KEY_DISPATCH","NON_POINTER_BUTTON_ACTIVATION",
                                       "TILE_HANDLER","TILE_MENU","MAP_ADD","MAP_REPLACE","MAP_REMOVE"):
                             ms=edit.get("firstMovingRequestedAtlasEglMs")
                             measured=(type(ms) in (float,int) and math.isfinite(ms) and ms>=0 and

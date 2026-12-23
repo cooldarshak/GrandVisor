@@ -6,9 +6,20 @@ GrandVisor 1.0.2634 at `8979c4baf35de98d8d655eb3565a37ef14140002`
 passed the phone and TV fixtures and signed install checks. APK SHA-256 is
 `9c372a89637c342fd6a8afa895131752009754c82010a631d0aa24fde7d332d4`.
 The [workflow run](https://github.com/cooldarshak/GrandVisor/actions/runs/51286331509)
-contains the verification results. Physical evidence below is from build 80.
+contains the verification results. The [build 81 device review](A4_BUILD_81_REVIEW.md)
+records fresh evidence and the changes across the active milestones.
 
-### Latest device capture · build 80
+### Latest device capture · build 81
+
+The HEVC ladder met all 20 submission limits. Installed feedback, the dedicated
+prepared-cut check and the backward seek still missed their gates. Phone CPU and
+PSS were high with overlays off and with both enabled. Native metadata known
+misses were observed. The follow-up addresses terminal cleanup, locally canceled
+reads, ordinary Rust authority fixtures, sustained resource ownership and thread
+sampling, direct tile inflation and distinct remote Apply timing. Use the
+[device review](A4_BUILD_81_REVIEW.md) for the evidence by milestone.
+
+### Previous device capture · build 80
 
 The switching ladder met 19/20 submission limits. The late picker warmup
 promoted an exact resident group and the foreground consumed a fragment. The

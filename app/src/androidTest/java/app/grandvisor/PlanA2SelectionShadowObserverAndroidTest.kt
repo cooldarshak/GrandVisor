@@ -61,15 +61,53 @@ class PlanA2SelectionShadowObserverAndroidTest {
         assertFalse(operations.has("session.control"))
     }
 
+    private fun ordinaryArchiveConsumesDelayedPermissionsAndCancellation() {
+        val coordinator = SelectionTransitionCoordinator<Any, Any>()
+        val picture = Any()
+        val capture = checkNotNull(PlanA31OwnerTrace.beginOperations())
+        val report = try {
+            assertTrue(coordinator.enableOrdinaryCandidate {})
+            coordinator.publishInstalled(picture)
+            for (kind in SelectionTransitionCoordinator.DelayedEffect.entries) {
+                val stale = coordinator.reservePlaybackEffect(kind)
+                val current = coordinator.reservePlaybackEffect(kind)
+                assertFalse(coordinator.claimEffect(stale))
+                assertTrue(coordinator.claimEffect(current))
+                assertFalse(coordinator.claimEffect(current))
+            }
+            val requested = coordinator.begin(picture, Any())
+            assertTrue(coordinator.claimRestore(requested, picture))
+            assertFalse(coordinator.claimRestore(requested, picture))
+            coordinator.cancel(requested)
+            assertFalse(coordinator.accept(requested))
+            assertSame(picture, coordinator.installed)
+            assertNull(coordinator.pending)
+            capture.finish()
+        } finally {
+            capture.finish()
+            coordinator.disableNativeShadow()
+        }
+        assertEquals(0, report.getInt("findings"))
+        val operations = report.getJSONObject("operations")
+        for (operation in listOf("selection.cancel", "selection.restore"))
+            assertEquals(1, operations.getJSONObject(operation).getJSONObject("ORDINARY").getInt("consumed"))
+        for (kind in SelectionTransitionCoordinator.DelayedEffect.entries) {
+            val route = "ORDINARY_${kind.name}"
+            assertEquals(2, operations.getJSONObject("session.reserve").getJSONObject(route).getInt("consumed"))
+            assertEquals(1, operations.getJSONObject("session.claim").getJSONObject(route).getInt("consumed"))
+        }
+    }
+
     @androidx.annotation.OptIn(UnstableApi::class)
     @Test fun originRecoveryConsumesRustAdmissionOnFirstBodyRead() {
         val gate = OriginRecoveryGate(cooldownMs = 0L)
         var sequence = 0L
         val media = DataSpec(Uri.parse("https://fixture.invalid/segment.m4s"))
         val bytes = byteArrayOf(17, 18)
-        fun source(upstream: DataSource, speculative: Boolean = false) = OriginRecoveryDataSource(
+        fun source(upstream: DataSource, speculative: Boolean = false,
+                   priority: OriginRecoveryPriority = OriginRecoveryPriority.PROGRAMME) = OriginRecoveryDataSource(
             upstream, gate, { OriginRecoveryGate.Observation(++sequence, 1L) },
-            speculative = speculative, nativeAdmission = true)
+            speculative = speculative, nativeAdmission = true, priority = priority)
         val failure = source(object : DataSource by ByteArrayDataSource(bytes) {
             override fun open(dataSpec: DataSpec): Long = throw SocketTimeoutException("Fixture open timeout")
         })
@@ -95,6 +133,16 @@ class PlanA2SelectionShadowObserverAndroidTest {
                     programme.close()
                 }
             }
+            assertThrows(SocketTimeoutException::class.java) { failure.open(media) }
+            val candidate = source(ByteArrayDataSource(bytes), priority = OriginRecoveryPriority.PREPARATION)
+            try {
+                assertEquals(2L, candidate.open(media))
+                val received = ByteArray(2)
+                assertEquals(2, candidate.read(received, 0, received.size))
+                assertArrayEquals(bytes, received)
+            } finally {
+                candidate.close()
+            }
             capture.finish()
         } finally {
             failure.close()
@@ -102,11 +150,13 @@ class PlanA2SelectionShadowObserverAndroidTest {
         }
         assertEquals(0, report.getInt("findings"))
         assertEquals(0, report.getInt("unmatchedOriginProbes"))
-        val admission = report.getJSONObject("operations").getJSONObject("origin.admit").getJSONObject("PROGRAMME")
-        assertEquals(1, admission.getInt("invoked"))
-        assertEquals(1, admission.getInt("consumed"))
-        assertEquals(0, admission.getInt("reference"))
-        assertEquals(1, report.getJSONObject("nativeOriginBodyProgressByRoute").getInt("PROGRAMME"))
+        for (role in OriginRecoveryPriority.entries) {
+            val admission = report.getJSONObject("operations").getJSONObject("origin.admit").getJSONObject(role.name)
+            assertEquals(1, admission.getInt("invoked"))
+            assertEquals(1, admission.getInt("consumed"))
+            assertEquals(0, admission.getInt("reference"))
+            assertEquals(1, report.getJSONObject("nativeOriginBodyProgressByRoute").getInt(role.name))
+        }
     }
 
     @Test fun stoppingAndReopeningSameReplayRejectsPriorReceiptsAndSeekTargets() {
@@ -170,6 +220,7 @@ class PlanA2SelectionShadowObserverAndroidTest {
         }finally{coordinator.disableNativeShadow()}
         assertTrue(lines.any{"close=CONFIRMED" in it})
         publicationReceiptCannotOverwriteAReentrantReplacement()
+        ordinaryArchiveConsumesDelayedPermissionsAndCancellation()
     }
     @Test fun nativeCandidateAppliesSelectionAndLatestSeekBeforeKotlinEffects() {
         val lines=java.util.Collections.synchronizedList(mutableListOf<String>())

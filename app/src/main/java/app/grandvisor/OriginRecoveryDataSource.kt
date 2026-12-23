@@ -7,6 +7,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import java.io.EOFException
+import java.io.InterruptedIOException
 import java.net.ProtocolException
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
@@ -49,10 +50,11 @@ internal object MediaOriginRecovery {
 
         override fun createDataSource(): DataSource = create(false)
         fun create(speculative: Boolean, receipt: OptionalGroupReceipt? = null,
-                   recoveryPriority: OriginRecoveryPriority? = null, programmeSegmentGroup: Boolean = false): DataSource =
+                   recoveryPriority: OriginRecoveryPriority? = null, programmeSegmentGroup: Boolean = false,
+                   playbackReadCancelled: (() -> Boolean)? = null): DataSource =
             OriginRecoveryDataSource(upstream.createDataSource(), gate, ::observe, speculative, receipt,
                 priority = recoveryPriority ?: priority, nativeAdmission = true, programmeSegmentGroup = programmeSegmentGroup,
-                priorityOnOpen = inheritedPriority.takeIf { recoveryPriority == null })
+                priorityOnOpen = inheritedPriority.takeIf { recoveryPriority == null }, playbackReadCancelled = playbackReadCancelled)
     }
 }
 
@@ -72,6 +74,7 @@ internal class OriginRecoveryDataSource(
     private val nativeAdmission:Boolean=false,
     private val programmeSegmentGroup: Boolean = false,
     private val priorityOnOpen: (() -> OriginRecoveryPriority)? = null,
+    private val playbackReadCancelled: (() -> Boolean)? = null,
 ) : DataSource by upstream, PlanRHttpStatus, app.grandvisor.tiled.ArchiveRequestVariantEvidence {
     override fun boundArchiveVariants() =
         (upstream as? app.grandvisor.tiled.ArchiveRequestVariantEvidence)?.boundArchiveVariants().orEmpty()
@@ -135,7 +138,9 @@ internal class OriginRecoveryDataSource(
         gate.complete(owned, outcome, observation())
     }
 
-    private fun failed(error: Exception) {
+    private fun cancelled() = Thread.currentThread().isInterrupted || playbackReadCancelled?.invoke() == true
+
+    private fun failed(error: Exception): Exception {
         val causes = generateSequence(error as Throwable) { it.cause }.take(16).toList()
         val overload=causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
             .firstOrNull { it.responseCode == 429 || it.responseCode == 503 }
@@ -152,9 +157,9 @@ internal class OriginRecoveryDataSource(
         }
         // An aborted picker body may surface as a socket reset. Do not
         // penalize the playing programme for our own cancelled warmup.
-        val classified=if (speculative && PickerReadCancellation.cancelled() &&
-            causes.none { it is HttpDataSource.InvalidResponseCodeException })
-            NetworkRetryBudget.Failure.CANCELLED else NetworkRetryBudget.classify(error)
+        val wasCancelled = (cancelled() || speculative && PickerReadCancellation.cancelled()) &&
+            causes.none { it is HttpDataSource.InvalidResponseCodeException }
+        val classified = if (wasCancelled) NetworkRetryBudget.Failure.CANCELLED else NetworkRetryBudget.classify(error)
         failure=classified
         val outcome = when {
             NetworkRetryBudget.isTransportFailure(classified) -> OriginRecoveryGate.Outcome.TRANSIENT_FAILURE
@@ -166,7 +171,10 @@ internal class OriginRecoveryDataSource(
         terminal=outcome
         // A failed read does not prove that its socket has retired. Close
         // before releasing the elected recovery permit. Caller close is idempotent.
-        try { close() } catch(closeError:Exception){if(closeError!==error)error.addSuppressed(closeError)}
+        val reported = if (wasCancelled && NetworkRetryBudget.classify(error) != NetworkRetryBudget.Failure.CANCELLED)
+            InterruptedIOException("Playback media read cancelled").apply { initCause(error) } else error
+        try { close() } catch(closeError:Exception){if(closeError!==reported)reported.addSuppressed(closeError)}
+        return reported
     }
 
     override fun open(dataSpec: DataSpec): Long {
@@ -181,7 +189,7 @@ internal class OriginRecoveryDataSource(
             // programme yet. Replay only an idempotent authorized read, once,
             // after the failed socket and its admission permit have retired.
             if (priority != OriginRecoveryPriority.PREPARATION || speculative || origin(dataSpec) == null ||
-                !upstreamClosed || permit != null || Thread.currentThread().isInterrupted ||
+                !upstreamClosed || permit != null || cancelled() ||
                 PlanRProduction.current?.comparison != null || !NetworkRetryBudget.isTransient(error)) throw error
             return openOnce(dataSpec,NetworkRetryBudget.isTransportFailure(error))
         }
@@ -195,6 +203,7 @@ internal class OriginRecoveryDataSource(
         val key=origin(dataSpec)
         bodyOrigin=key?.takeIf { dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET }
         remainingBodyBytes=C.LENGTH_UNSET.toLong()
+        if (cancelled()) throw InterruptedIOException("Playback media read cancelled before admission")
         // Only authorized HTTP media GET/HEAD is included. All diagnostics
         // use opaque local IDs, never URLs, headers, or credentials.
         if(key!=null && DiagnosticLogs.recording){
@@ -205,7 +214,8 @@ internal class OriginRecoveryDataSource(
         try {
             if(key!=null){
                 permit=gate.acquire(key,observation,speculative,nativeAdmission=nativeAdmission,priority=priority,
-                    programmeSegmentGroup=programmeSegmentGroup,retryAfterTransportFailure=retryTransport)
+                    programmeSegmentGroup=programmeSegmentGroup,retryAfterTransportFailure=retryTransport,
+                    cancelled=playbackReadCancelled)
                 if(speculative)optionalLease=optionalSlots.reserve()?:throw OriginAdmissionException(
                     OriginAdmissionReason.SPECULATIVE_CAPACITY,"Speculative media admission capacity reached",key)
             }
@@ -241,8 +251,7 @@ internal class OriginRecoveryDataSource(
             if (length == 0L) reachable = true
             return length
         } catch (error: Exception) {
-            failed(error)
-            throw error
+            throw failed(error)
         }
     }
 
@@ -273,8 +282,7 @@ internal class OriginRecoveryDataSource(
                 generateSequence(error as Throwable) { it.cause }.take(16).any {
                     it is EOFException || it is ProtocolException && it.message == "unexpected end of stream"
                 }) OriginTruncatedBodyException(origin).apply { initCause(error) } else error
-            failed(failure)
-            throw failure
+            throw failed(failure)
         }
     }
 

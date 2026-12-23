@@ -311,18 +311,19 @@ class AppState(
         val enabled=value&&DiagnosticLogs.recording
         rustArchiveSchedulerShadowEnabled=enabled
         app.grandvisor.tiled.ArchiveSchedulerShadow.enabled=enabled
-        if(!enabled&&!ordinaryArchiveOwner&&!rustArchiveCacheCandidateEnabled)finiteArchiveMetadataReuse.retireIndexObservation()
+        if (!enabled && !ordinaryArchiveOwner && !rustArchiveCacheCandidateEnabled) scheduleMetadataRetirement()
     }
 
     fun updateRustArchiveCacheCandidate(value:Boolean) {
         rustArchiveCacheCandidateEnabled=value
         app.grandvisor.tiled.MetadataIndexShadow.candidateEnabled=value || ordinaryArchiveOwner
-        if (ordinaryArchiveOwner) return
-        if(!value&&!rustArchiveSchedulerShadowEnabled)finiteArchiveMetadataReuse.retireIndexObservation()
-        if(!value){
-            metadataPayloadRetirement=scope.launch(kotlinx.coroutines.Dispatchers.IO){
-                finiteArchiveMetadataReuse.retireNativePayloads()
-            }
+        if (!value && !ordinaryArchiveOwner) scheduleMetadataRetirement()
+    }
+
+    private fun scheduleMetadataRetirement() {
+        metadataPayloadRetirement = scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            finiteArchiveMetadataReuse.retireIndexObservation()
+            finiteArchiveMetadataReuse.retireNativePayloads()
         }
     }
 
@@ -6738,12 +6739,14 @@ class AppState(
     internal fun watchPicked(fromStart: Boolean = false, input: PlanA31PickerInput? = null, scripted: Boolean = false) {
         val handler = System.nanoTime()
         val pointer = input?.take(handler)
+        val key = input?.takeRemoteKey(handler).takeIf { pointer == null && !scripted }
         val inputReceipt = if (DiagnosticLogs.recording && (input != null || scripted))
             PlanA31InputReceipt(pointer, handler, when {
                 scripted -> "APP_SCRIPTED_HANDLER"
                 pointer != null -> "ANDROID_POINTER_DISPATCH"
+                key != null -> "ANDROID_KEY_DISPATCH"
                 else -> "NON_POINTER_BUTTON_ACTIVATION"
-            }) else null
+            }, key) else null
         fun reject(reason:String) {
             inputReceipt?.let { DiagnosticLogs.append(context, "A31_PICKER_INPUT ${it.json(reason)}") }
         }
@@ -16510,6 +16513,17 @@ class AppState(
                 castRelay!=null || bakedCastSession!=null || nativeComposedCast!=null || preparingNativeCast!=null,
             externalDisplayActive || externalDisplayRequested,
             rustSelectionCandidateEnabled || rustSelectionShadowEnabled)
+    }
+
+    internal fun resourceParkedArchiveOwners(programme: FeedPlayer): List<JSONObject>? {
+        val selected = tiles.mapTo(mutableSetOf()) { it.feed }
+        val parked = (playbackOwners + selected).distinct().filter {
+            it !== programme && !it.terminalPlayerReleased && it.playerOrNull != null
+        }
+        return parked.map { feed ->
+            if (feed !in selected) return null
+            feed.resourceParkedArchiveOwner() ?: return null
+        }.sortedBy { it.getLong("id") }
     }
 
     private fun planA31RouteOwners(): JSONObject {

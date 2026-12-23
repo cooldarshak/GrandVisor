@@ -3155,7 +3155,8 @@ internal class HevcArchiveVodSession(
                         speculative=optionalAtOpen, cacheMetadata=publisher!=null || (reuseKey!=null && cacheTicket!=null),
                         validateClearFraming=true,progressive=progressiveFeed,trackClearMemory=planRTrial==null,
                         optionalReceipt=receipt,recoveryPriority=recoveryPriority(),programmeSegmentGroup=true,
-                        switchRead=timing?.Read(app.grandvisor.A4SwitchTiming.Role.VIDEO,number,i,queueMs[i])).also {
+                        switchRead=timing?.Read(app.grandvisor.A4SwitchTiming.Role.VIDEO,number,i,queueMs[i]),
+                        playbackReadCancelled={ aborted.get() || closed }).also {
                             received = it.bytes.size
                             outcome = "COMPLETE"
                         }
@@ -3471,6 +3472,35 @@ $segments
     // The root, Media3 output, programme and surviving external leases stay owned.
     internal fun retirePublishedVideo() = closeBase(true)
 
+    /** Media3 has released its producer. Fence this graph synchronously so
+     * the bounded cleanup worker can retire the lease-backed bytes off main. */
+    internal fun retireAfterPlayerRelease(cleanup: ArchiveSpliceCleanup = ArchiveSpliceCleanup.process) {
+        if (!baseReleased.compareAndSet(false, true)) return
+        val children = localVideoSplice.closeExcept(null)
+        val last = dropOwner()
+        val queued = System.nanoTime()
+        cleanup.retire { background ->
+            val started = System.nanoTime()
+            val steps = ArchiveRetirementSteps()
+            children.forEach { source -> steps.run { source.close() } }
+            steps.run {
+                if (last) shutdown() else synchronized(cacheLock) { preparedHandoff.clear() }
+            }
+            val result = try {
+                steps.finish()
+                "RETIRED"
+            } catch (failure: Exception) {
+                android.util.Log.w("GrandVisorSingleDecoder",
+                    "ARCHIVE_TERMINAL_CLEANUP_FAILED atlas=$atlasDiagnosticSession class=${failure.javaClass.simpleName}")
+                "FAILED"
+            }
+            if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
+                "ARCHIVE_TERMINAL_CLEANUP atlas=$atlasDiagnosticSession background=$background " +
+                    "queuedUs=${(started-queued)/1000L} workUs=${(System.nanoTime()-started)/1000L} " +
+                    "lastOwner=$last result=$result")
+        }
+    }
+
     private fun closeBase(publishedVideo: Boolean) {
         if (baseReleased.compareAndSet(false, true)) {
             val retirement=ArchiveRetirementSteps()
@@ -3481,12 +3511,13 @@ $segments
         }
     }
 
+    private fun dropOwner(): Boolean = synchronized(cacheLock) {
+        val remaining = owners.decrementAndGet()
+        if (remaining == 0) { closed = true; true } else false
+    }
+
     private fun releaseOwner(publishedVideo: Boolean = false) {
-        val last = synchronized(cacheLock) {
-            val remaining = owners.decrementAndGet()
-            if (remaining == 0) { closed = true; true } else false
-        }
-        if (!last) return
+        if (!dropOwner()) return
         if (!publishedVideo) return shutdown()
         // closed and the lease count are final before any work can move.
         val queued = System.nanoTime()

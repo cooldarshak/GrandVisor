@@ -36,9 +36,10 @@ internal class PickerArchiveAccess(
     override fun createDataSource(): DataSource = create(speculative = false)
 
     fun create(speculative: Boolean, receipt: OptionalGroupReceipt? = null,
-               priority: OriginRecoveryPriority? = null, programmeSegmentGroup: Boolean = false): DataSource {
+               priority: OriginRecoveryPriority? = null, programmeSegmentGroup: Boolean = false,
+               playbackReadCancelled: (() -> Boolean)? = null): DataSource {
         val source = (origin as? MediaOriginRecovery.Factory)
-            ?.create(speculative, receipt, priority, programmeSegmentGroup) ?: origin.createDataSource()
+            ?.create(speculative, receipt, priority, programmeSegmentGroup, playbackReadCancelled) ?: origin.createDataSource()
         return object : DataSource by source, PlanRHttpStatus, ArchiveRequestVariantEvidence {
             override fun boundArchiveVariants() =
                 (source as? ArchiveRequestVariantEvidence)?.boundArchiveVariants().orEmpty()

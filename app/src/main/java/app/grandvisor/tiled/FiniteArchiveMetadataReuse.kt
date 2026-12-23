@@ -415,7 +415,14 @@ internal class FiniteArchiveMetadataReuse(
     fun retireIndexObservation(){
         // Normal/default path has no observer and never takes this lock.
         if(indexShadow==null)return
-        synchronized(this){indexShadow?.close();indexShadow=null}
+        synchronized(this){
+            // A new replay may have armed the index while the retiring viewer
+            // waited for the diagnostic worker. Keep the new mode authoritative.
+            if (indexMode() == IndexMode.OFF) {
+                indexShadow?.close()
+                indexShadow = null
+            }
+        }
     }
     // Diagnostics attach only to an empty cache. Ordinary playback can
     // inherit authorized metadata fetched before the viewer was mounted.
