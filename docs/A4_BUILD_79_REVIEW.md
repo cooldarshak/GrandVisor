@@ -20,6 +20,8 @@ Trace 41 moved from 1,735,665 to 1,738,198 ms during the picker, and trace 79 mo
 
 The follow-up permits promotion past the original position bound only if the same active clear replay owns an upcoming parent and this owner's receipt proves the exact rendition, playlist, initialization and video bytes are still resident for that parent on the current network. It anchors a verified handoff at Apply and keeps foreground revalidation. The capture's stage declines were silent, so the follow-up also records why staging rejects a candidate. On the next signed APK, look for `exactResidentParent=true`, actual consumption, and independent cut and motion receipts. The existing 500 ms prepared-cut limit still applies.
 
+`python3 scripts/a401_switch_timing.py <Benchmark.zip>` now prints the matching raw picker events for each supplemental Apply. It reconciles the process, replay, trace, tap timestamp and warmup epoch. The build 79 ZIP reproduced the two position advances above. The audit reads the exact-resident promotion and staging-decline fields introduced by build 80, along with the foreground lookup receipt when present. The separate prepared-cut and motion receipts still determine qualification.
+
 ## Remaining milestone evidence
 
 | Milestone | Build 79 result and next evidence |
@@ -32,5 +34,7 @@ The follow-up permits promotion past the original position bound only if the sam
 | **A4-06 · HUD and TV** | The logs contain two early HWUI frames over 700 ms at 721 and 790 ms, compared with four in build 77. The six main-thread watchdog samples include insets, Compose work and tower native text drawing. Measure the four overlay states on the phone and TV under matched conditions before attributing CPU savings. |
 | **A4-07 · Resources** | Peak sampled platform graphics metric was 480,332 KiB versus 432,712 KiB on build 77. This came from a mixed switching workload. It supplies neither comparable process PSS nor a retention trend. Run the short HUD screen and the separate controlled resource measurements. |
 | **A4-08 · Release evidence** | Both signed emulator install checks passed and the raw device capture binds to the exact APK. Full physical route parity and independent review are pending. The resource auditor now accepts the embedded HUD and resource reports from a device ZIP and verifies each report separately. |
+
+The unclassified A4-02 warning was a `cancelBuffer` on the same native release queue that emitted the teardown detaches. It appeared 5 ms after the app logged `SCENE_TERMINAL_RELEASE`. This supports a teardown tail in build 79. The native queue ID cannot identify an app client index, and the physical lifecycle gate remains open.
 
 The [physical acceptance checklist](A4_PHYSICAL_ACCEPTANCE.md) identifies the targeted device work. A switching run and a HUD comparison answer different questions and have separate exports.

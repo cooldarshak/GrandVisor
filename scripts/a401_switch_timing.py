@@ -403,7 +403,61 @@ def picker_comparison(rows):
                   "manualMinusMedianMs", {key: round(times[key] - baseline[key], 2) for key in stages})
 
 
-def runtime_evidence(path, picker_rows=None):
+def prepared_apply_logs(events, reports):
+    """Find the raw warmup and handoff receipts for each supplemental Apply."""
+    applies, warmups = {}, {}
+    for line in sorted(events):
+        match = re.match(r"^(\d\d-\d\d \d\d:\d\d:\d\d\.\d+) +(\d+) +\d+ [A-Z] PitwallPlanT: "
+                         r"(SELECTION_BEGIN|PICKER_WARM|PICKER_ARCHIVE_PREPARATION(?:_DECLINED)?) (.*)$", line)
+        if not match:
+            continue
+        when, pid, event, message = match.groups()
+        fields = dict(re.findall(r"\b(\w+)=([\w.-]+)", message))
+        if event == "SELECTION_BEGIN" and fields.get("origin") == "PICKER_APPLY":
+            key = (pid, fields.get("content"), fields.get("id"))
+            applies.setdefault(key, []).append((when, fields))
+        elif "epoch" in fields and fields["epoch"].isdigit():
+            warmups.setdefault((pid, fields["epoch"]), []).append((when, event, fields))
+
+    for report in reports:
+        measurement = (report.get("preparedPickerProbe") or {}).get("measurement") or {}
+        trace, handler = measurement.get("traceId"), measurement.get("handlerNs")
+        pid = re.fullmatch(r"(\d+)-\d+", report.get("captureId") or "")
+        if not pid or type(trace) is not int or type(handler) is not int or handler <= 0:
+            continue
+        key = (pid[1], str(report.get("contentId")), str(trace))
+        candidates = [(when, fields) for when, fields in applies.get(key, []) if fields.get("tapNs", "").isdigit()
+                      and 0 <= int(fields["tapNs"])-handler <= 250_000_000 and fields.get("warmEpoch", "").isdigit()]
+        row = dict(run=report.get("run"), trace=trace, scope="RAW_PICKER_EVENTS_ONLY")
+        if len(candidates) != 1:
+            yield dict(row, status="NO_UNIQUE_APPLY")
+            continue
+        when, apply = candidates[0]
+        epoch = apply["warmEpoch"]
+        observed = warmups.get((pid[1], epoch), [])
+        prior = [fields for at, event, fields in observed if at <= when and event == "PICKER_WARM"]
+        promotion = [fields for fields in prior if fields.get("result") in ("PROMOTED", "PROMOTION_SCOPE_MISMATCH")]
+        lookup = [fields for at, event, fields in observed if at >= when and event == "PICKER_WARM"
+                  and fields.get("result") == "FOREGROUND_LOOKUP"]
+        staged = [fields.get("group") for at, event, fields in observed if at <= when
+                  and event == "PICKER_ARCHIVE_PREPARATION" and fields.get("state") == "STAGED"]
+        declines = [fields.get("reason", fields.get("type", "UNRECORDED")) for at, event, fields in observed
+                    if at <= when and event == "PICKER_ARCHIVE_PREPARATION_DECLINED"]
+        latest = promotion[0] if len(promotion) == 1 else {}
+        start = [fields.get("positionMs", "") for fields in prior if fields.get("result") == "SCHEDULED"]
+        delta = latest.get("replayAdvanceMs", "")
+        if not delta and len(start) == 1 and start[0].isdigit() and apply.get("positionMs", "").isdigit():
+            delta = str(int(apply["positionMs"]) - int(start[0]))
+        fragments = lookup[0].get("fragmentConsumption", "") if len(lookup) == 1 else ""
+        exact = latest.get("exactResidentParent")
+        yield dict(row, status="OBSERVED", epoch=int(epoch), promotion=latest.get("result", "UNVERIFIED"),
+                   replayAdvanceMs=int(delta) if re.fullmatch(r"-?\d{1,19}", delta) else None,
+                   exactResidentParent=exact == "true" if exact in ("true", "false") else None,
+                   stagedGroups=staged, stagingDeclines=declines,
+                   foregroundFragmentReads=int(fragments) if fragments.isdigit() else None)
+
+
+def runtime_evidence(path, picker_rows=None, prepared_rows=None):
     """Count direct logcat records once across overlapping exports in one ZIP."""
     events = Counter()
     pattern = re.compile(r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+ +\d+ +\d+ [A-Z] "
@@ -533,7 +587,8 @@ def runtime_evidence(path, picker_rows=None):
                         "CAMERA_CUT_MISSED ", "CAMERA_REFILL ", "CAMERA_SEEK_SUCCESSOR ", "CAMERA_EXPANSION_CONTINUES ",
                         "CODEC_OWNER_", "allocate(", "state->set(RELEASED)",
                         "BufferQueueProducer:", "SCENE_CODEC_INPUT_ATTACH ", "SCENE_CODEC_INPUT_DETACH ", "CAMERA_TRANSFER ",
-                        "PICKER_WARM ", "CAMERA_CACHE_TIER ", "SCENE_TERMINAL_DETACH",
+                        "PICKER_WARM ", "PICKER_ARCHIVE_PREPARATION ", "PICKER_ARCHIVE_PREPARATION_DECLINED ",
+                        "CAMERA_CACHE_TIER ", "SCENE_TERMINAL_DETACH",
                         "Choreographer: Skipped ", " GC freed ", "Long monitor contention with owner PitwallLogFlush ",
                         "CAMERA_CLEANUP ", "CAMERA_RETAIN_INPUTS ", "CAMERA_RETAIN_SKIPPED ",
                         "CAMERA_SEEK_SOURCE ", "CAMERA_SEEK_DELIVERY ", "CAMERA_AUDIO_UNDERRUN ", "CAMERA_RETENTION_COST ",
@@ -547,6 +602,8 @@ def runtime_evidence(path, picker_rows=None):
                         "CAMERA_SOURCE_CUT_REJECT ", "SCENE_CODEC_RELEASE ", "event=avcTrackInventory ", "AVC_OWNER ", "AVC_PROGRAMME_CLOCK ", "AVC_TRANSPORT_REJECT ", "CAMERA_EARLY_INPUT ", "AVC_PHASE_INPUT ", "AVC_PHASE_COST ", "TERMINAL_OWNER_RELEASE ", "AVC_WINDOW ", "AVC_SWAP ", "phase=REBUFFER ")):
                         part[line] += 1
             events |= part
+    if prepared_rows is not None:
+        prepared_rows.extend(prepared_apply_logs(events, summaries(path)))
     counts = Counter()
     selection_health(events, counts)
     queue_ownership_windows(events, counts)
@@ -2307,8 +2364,11 @@ def analyze_exports(paths, cadence_ms=None, lead_ms=350):
     for path in paths:
         if path.suffix.lower() == ".zip":
             picked = {}
-            counts, times = runtime_evidence(path, picked)
+            prepared = []
+            counts, times = runtime_evidence(path, picked, prepared)
             picker_comparison(picked.values())
+            for row in prepared:
+                print("Prepared picker log correlation", row)
             manual |= any(key.startswith("manual_") for key in (*counts, *times))
             if counts or times:
                 print("Device export", path.name)

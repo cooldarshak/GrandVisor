@@ -822,6 +822,35 @@ class A401SwitchTimingTest(unittest.TestCase):
             self.assertEqual(1,counts["retainedPendingExpansion"])
             self.assertEqual(1,counts["successor_READY"])
 
+    def test_prepared_picker_logs_bind_to_apply_without_granting_cut_credit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"device.zip"
+            report = dict(run=3, captureId="21-123", contentId=71,
+                          preparedPickerProbe=dict(measurement=dict(traceId=41, handlerNs=5_000_000_000)))
+            def line(ms, text, pid=21):
+                return f"12-23 10:12:01.{ms:03d} {pid} 22 I PitwallPlanT: {text}\n"
+            start = line(1, "PICKER_WARM epoch=108 result=SCHEDULED positionMs=1735665")
+            apply = line(520, "SELECTION_BEGIN id=41 origin=PICKER_APPLY warmEpoch=108 content=71 positionMs=1738198 tapNs=5002000000")
+            before = start + line(500, "PICKER_ARCHIVE_PREPARATION_DECLINED epoch=108 reason=INPUTS_NOT_RESIDENT")
+            promote = line(519, "PICKER_WARM epoch=108 result=PROMOTED exactResidentParent=true")
+            consume = line(540, "PICKER_WARM epoch=108 result=FOREGROUND_LOOKUP fragmentConsumption=1")
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("run-a401-summary.json", json.dumps(report))
+                archive.writestr("b.log.txt", promote + apply + consume)
+                archive.writestr("a.log.txt", before + promote + line(521, "PICKER_WARM epoch=108 result=FOREGROUND_LOOKUP fragmentConsumption=9", pid=29))
+            prepared = []
+            runtime_evidence(path, prepared_rows=prepared)
+            self.assertEqual([dict(run=3, trace=41, scope="RAW_PICKER_EVENTS_ONLY", status="OBSERVED", epoch=108,
+                                   promotion="PROMOTED", replayAdvanceMs=2533, exactResidentParent=True,
+                                   stagedGroups=[], stagingDeclines=["INPUTS_NOT_RESIDENT"], foregroundFragmentReads=1)], prepared)
+
+            with zipfile.ZipFile(path, "a") as archive:
+                duplicate = line(522, "SELECTION_BEGIN id=41 origin=PICKER_APPLY warmEpoch=109 content=71 tapNs=5003000000")
+                archive.writestr("c.log.txt", duplicate)
+            prepared.clear()
+            runtime_evidence(path, prepared_rows=prepared)
+            self.assertEqual("NO_UNIQUE_APPLY", prepared[0]["status"])
+
     def test_boundary_progress_rejects_rearms_resets_and_missing_watermarks(self):
         from scripts.a401_switch_timing import boundary_progress
         intent = dict(stage="INTENT", positionUs=1000000, firstUnreadUs=1800000,
