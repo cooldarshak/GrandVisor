@@ -1648,15 +1648,21 @@ def prepared_picker_observation(report):
     row = probe.get("measurement") or {}
     readiness, limit = receipt_budget_v1(row)
     cut = (row.get("switchTiming") or {}).get("verifiedReadinessAtActivation") or {}
-    if not row or row.get("failureReason") or row.get("reason") == "ACTION_FAILED":
-        return dict(outcome=probe.get("status", "UNVERIFIED"), physicalAcceptance="UNVERIFIED")
+    if not row:
+        status = probe.get("status")
+        if status not in ("INSUFFICIENT_RUNWAY_OR_BASELINE", "NO_CLEAR_ARCHIVE_BASELINE", "INCOMPLETE"):
+            status = "UNVERIFIED"
+        return dict(outcome=status, physicalAcceptance="UNVERIFIED")
+    if row.get("failureReason") or row.get("reason") == "ACTION_FAILED":
+        return dict(outcome="SELECTION_FAILED", physicalAcceptance="UNVERIFIED")
     result = dict(readiness=readiness, cutWaitMs=cut.get("cutWaitMs"), physicalAcceptance="UNVERIFIED")
     if readiness != "PREPARED":
         return dict(result, outcome="NO_PROVED_CUT_AT_APPLY")
     trace = row.get("traceId")
     elapsed = row.get("handlerToMovingLayoutSubmissionMs")
     if (type(trace) is not int or trace <= 0 or any(x.get("traceId") == trace for x in report.get("switches", []))
-            or row.get("allRequestedFramesVerified") is not True or row.get("observedVideoDecoders") != 1
+            or row.get("allRequestedFramesVerified") is not True
+            or type(row.get("observedVideoDecoders")) is not int or row["observedVideoDecoders"] != 1
             or row.get("verdict") not in ("WITHIN_INTERNAL_LIMIT", "SLOW") or not matched_submission(row)
             or type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed < 0):
         return dict(result, outcome="UNVERIFIED")

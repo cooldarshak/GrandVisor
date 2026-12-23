@@ -28,6 +28,8 @@ class A401SwitchTimingTest(unittest.TestCase):
         report["switches"] = []
         cut["state"] = "ALL_INPUTS_RESIDENT"
         self.assertEqual("NO_PROVED_CUT_AT_APPLY", prepared_picker_observation(report)["outcome"])
+        report["preparedPickerProbe"] = dict(status="WITHIN_SUBMISSION_LIMIT")
+        self.assertEqual("UNVERIFIED", prepared_picker_observation(report)["outcome"])
 
     def test_revised_screen_counts_separate_from_legacy_and_physical_results(self):
         from scripts.a401_switch_timing import intent_class, legacy_intent_class, revised_submission_counts, revised_cohorts

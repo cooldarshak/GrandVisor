@@ -34,6 +34,8 @@ class PlanA2SelectionShadowObserverAndroidTest {
             assertTrue(coordinator.claimRestore(token, latest))
             assertFalse(coordinator.claimRestore(token, latest))
             coordinator.cancel(token)
+            assertNull(coordinator.pending)
+            assertSame(latest, coordinator.installed)
             capture.finish()
         } finally {
             capture.finish()
@@ -47,7 +49,12 @@ class PlanA2SelectionShadowObserverAndroidTest {
         assertEquals(0, publications.getInt("reference"))
         assertEquals(0, report.getInt("unmatchedPermissions"))
         val operations = report.getJSONObject("operations")
-        assertEquals(1, operations.getJSONObject("selection.cancel").getJSONObject("CANDIDATE").getInt("consumed"))
+        // Begin/accept/cancel report the ordinary/other eligibility scope.
+        // Native authority is recorded in the invoked and consumed fields.
+        val cancellation = operations.getJSONObject("selection.cancel").getJSONObject("OTHER")
+        assertEquals(1, cancellation.getInt("invoked"))
+        assertEquals(1, cancellation.getInt("consumed"))
+        assertEquals(0, cancellation.getInt("reference"))
         assertEquals(1, operations.getJSONObject("selection.restore").getJSONObject("CANDIDATE").getInt("consumed"))
         for (op in listOf("session.reserve", "session.claim"))
             assertEquals(1, operations.getJSONObject(op).getJSONObject("CANDIDATE_QUALITY").getInt("consumed"))
