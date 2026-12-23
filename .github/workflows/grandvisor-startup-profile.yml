@@ -25,6 +25,7 @@ jobs:
           packages: platform-tools
       - uses: gradle/actions/setup-gradle@v4
       - name: Build local benchmark APKs
+        id: benchmark_apks
         run: |
           set -euo pipefail
           sdkmanager --list > "$RUNNER_TEMP/android-packages"
@@ -35,6 +36,8 @@ jobs:
           fi
           python3 scripts/install_android_sdk_packages.py "$platform" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
           ./gradlew --daemon -Pkotlin.daemon.jvmargs=-Xmx4g :app:assembleBenchmark :macrobenchmark:assembleBenchmark
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify app/build/outputs/apk/benchmark/app-benchmark.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify macrobenchmark/build/outputs/apk/benchmark/macrobenchmark-benchmark.apk
       - name: Enable emulator acceleration
         run: |
           sudo chgrp "$(id -gn)" /dev/kvm
@@ -51,6 +54,7 @@ jobs:
           emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -no-metrics
           script: bash scripts/a5_collect_startup_profile.sh phone
       - name: Collect the TV startup and remote navigation profile
+        if: ${{ !cancelled() && steps.benchmark_apks.outcome == 'success' }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
