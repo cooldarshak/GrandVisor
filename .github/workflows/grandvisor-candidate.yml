@@ -193,12 +193,16 @@ jobs:
             --tests '*SelectionPresentationTraceTest' --tests '*PlanA22ContinuityEvidenceTest' \
             --tests '*DiagnosticAppendQueueTest' --tests '*SceneCodecTimestampCorrelationTest' \
             --tests '*NetworkBandwidthEvidenceTest' --tests '*PlanVOverlayComparisonTest' \
+            --tests '*OverlayPositionSamplerTest' --tests '*OverlayPoseSlotLanesTest' \
             --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
             --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest' --tests '*CodecReleaseTimingTest' --tests '*F1HlsFeedCaptureTest'
           python3 - <<'PYTEST'
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "exactDrawSnapshotAlsoSuppliesAHitSamplerWithNativeRequested",
+              "invalidTranslationsCannotProduceLeasedFramesAndReturnTheSlot",
+              "reusedRasterRetainsEachQueuedFramesOwnSurfaceRevision",
               "eachPrerequisiteMustAlreadyExistUnderTheExactOwnerAndRange",
               "transportChargesInBandHeadersOnceAndKeepsTheDemuxCopy",
               "speedIntervalStopsAtIndependentGearSpeedExpiryAndSeekBoundaries",

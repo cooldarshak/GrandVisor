@@ -207,6 +207,19 @@ class OverlayPositionSamplerTest {
         assertSame(a[1], b[1])
         assertEquals(2, b.size)
     }
+
+    @Test fun exactDrawSnapshotAlsoSuppliesAHitSamplerWithNativeRequested() {
+        val source = timing()
+        val now = 1_100L
+        val draw = OverlayPositionSampler(source)
+        draw.sampleForDraw(now)
+        OverlayPositionSampler(source, nativeRequested = true).use { hits ->
+            val actual = hits.sample(now, draw)
+            val expected = carsAt(source, now)
+            assertEquals(expected.map { it.number to it.x }, actual.map { it.number to it.x })
+            assertEquals(expected.map { it.state }, actual.map { it.state })
+        }
+    }
     @Test fun drawOnlyProjectionReusesMarkersAndPreservesImmutablePublicSnapshotsOnSeeking() {
         val t = timing()
         val drawSampler = OverlayPositionSampler(t)
