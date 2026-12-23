@@ -203,9 +203,11 @@ internal fun F1PresetGallery(app: AppState) {
 
 @Composable
 internal fun PlayerSheetTabs(options: List<String>, selected: String, onSelect: (String) -> Unit,
-                             focus: androidx.compose.ui.focus.FocusRequester? = null) {
+                             focus: androidx.compose.ui.focus.FocusRequester? = null,
+                             trace: TvNavigationTrace? = null) {
     Segments(options, selected, { it }, Modifier.fillMaxWidth()
-        .horizontalScroll(rememberScrollState()).padding(vertical = 12.dp), focus, onSelect)
+        .horizontalScroll(rememberScrollState()).padding(vertical = 12.dp),
+        focus = focus, trace = trace, onPick = onSelect)
 }
 
 @Composable

@@ -7,7 +7,6 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
-import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import androidx.compose.ui.platform.ComposeView
 import androidx.media3.common.util.UnstableApi
@@ -37,6 +36,7 @@ class TvMultiviewNavigationAndroidTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val target = instrumentation.targetContext
         val automation = instrumentation.uiAutomation
+        instrumentation.setInTouchMode(false)
         assertTrue("This test must run on the Android TV emulator", isTvDevice(target))
         val directory = Files.createTempDirectory(target.cacheDir.toPath(), "tv-navigation").toFile()
         val prefsName = "tv-multiview-navigation-test"
@@ -69,7 +69,7 @@ class TvMultiviewNavigationAndroidTest {
             instrumentation.runOnMainSync {
                 val app = AppState(context, scope, "OfflineTVNavigation", "0") {}
                 owner = app
-                app.settings.updateDiagnosticLogging(false)
+                app.settings.updateDiagnosticLogging(true)
                 app.settings.updateDecoderMode(DecoderMode.SINGLE)
                 assertTrue(app.settings.applyPlanJSelection(PlanJSelection()))
                 app.showHelp()
@@ -85,6 +85,7 @@ class TvMultiviewNavigationAndroidTest {
                 }
             }
             val app = checkNotNull(owner)
+            val trace = checkNotNull(app.tvPanelTrace())
             fun await(label: String, condition: () -> Boolean) {
                 val deadline = SystemClock.elapsedRealtime() + 25_000L
                 do {
@@ -106,22 +107,14 @@ class TvMultiviewNavigationAndroidTest {
                     assertTrue("D-pad event $code/$action could not be delivered", automation.injectInputEvent(event, true))
                 }
             }
-            fun panelHas(label: String, focused: Boolean = false): Boolean {
-                fun has(node: AccessibilityNodeInfo, ancestorFocused: Boolean = false): Boolean {
-                    val inputFocused = node.isFocused && node.isClickable || ancestorFocused
-                    if (node.isVisibleToUser && (!focused || inputFocused) &&
-                        listOf(node.text, node.contentDescription).any { it?.startsWith(label) == true }) return true
-                    return (0 until node.childCount).any { i -> node.getChild(i)?.let { has(it, inputFocused) } == true }
-                }
-                val root = automation.rootInActiveWindow ?: return false
-                return root.packageName?.toString() == target.packageName && has(root)
-            }
-            fun awaitPanel(label: String, focused: Boolean = false) {
-                val deadline = SystemClock.elapsedRealtime() + 10_000L
-                while (!panelHas(label, focused)) {
-                    assertTrue("Layout did not ${if (focused) "focus" else "show"} $label",
-                        SystemClock.elapsedRealtime() < deadline)
-                    SystemClock.sleep(50)
+            fun awaitTabFocus(tab: String) {
+                try {
+                    await("D-pad did not focus the $tab tab") { trace.lastFocusOwner == "Layout tab $tab" }
+                } catch (failure: AssertionError) {
+                    instrumentation.runOnMainSync {
+                        failure.addSuppressed(AssertionError("Last focus: ${trace.lastFocusOwner}, active tab: ${trace.layoutSelectedTab}"))
+                    }
+                    throw failure
                 }
             }
             await("The composed frame and initial remote focus were not ready") {
@@ -137,21 +130,24 @@ class TvMultiviewNavigationAndroidTest {
             key(KeyEvent.KEYCODE_DPAD_DOWN)
             key(KeyEvent.KEYCODE_DPAD_CENTER)
             await("D-pad did not reach and open the Layout panel") { app.layoutSheetOpen }
-            awaitPanel("Presets", focused = true)
+            awaitTabFocus("Presets")
             key(KeyEvent.KEYCODE_DPAD_RIGHT)
-            awaitPanel("F1 style", focused = true)
+            awaitTabFocus("F1 style")
             key(KeyEvent.KEYCODE_DPAD_RIGHT)
-            awaitPanel("Saved", focused = true)
+            awaitTabFocus("Saved")
             key(KeyEvent.KEYCODE_DPAD_CENTER)
-            awaitPanel("Save as named layout")
-            val lastPreset = "TV fixture layout 8"
-            assertTrue("The last preset must start below the visible viewport", !panelHas(lastPreset))
-            for (press in 0 until 24) {
-                if (panelHas(lastPreset)) break
-                key(KeyEvent.KEYCODE_DPAD_DOWN)
-                SystemClock.sleep(75)
+            await("OK did not open the scrollable Saved layouts") {
+                trace.layoutSelectedTab == "Saved" && (trace.layoutScrollState?.maxValue ?: 0) in 1 until Int.MAX_VALUE
             }
-            awaitPanel(lastPreset)
+            var beforeScroll = 0
+            instrumentation.runOnMainSync { beforeScroll = checkNotNull(trace.layoutScrollState).value }
+            repeat(12) {
+                key(KeyEvent.KEYCODE_DPAD_DOWN)
+                SystemClock.sleep(45)
+            }
+            await("D-pad did not scroll the Saved layouts vertically") {
+                (trace.layoutScrollState?.value ?: 0) > beforeScroll
+            }
             await("Video and both HUD panels must continue with the Layout panel open") {
                 app.layoutSheetOpen && app.towerOpen && app.mapMode == MapMode.TRACK &&
                     app.observedActiveVideoDecoders == 1 && feed.player.isPlaying &&

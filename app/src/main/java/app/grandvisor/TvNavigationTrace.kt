@@ -5,6 +5,7 @@ import android.os.Trace
 import android.util.Log
 import android.view.KeyEvent
 import android.view.Window
+import androidx.compose.foundation.ScrollState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 
@@ -12,6 +13,10 @@ import androidx.compose.ui.focus.onFocusChanged
 internal class TvNavigationTrace {
     private var sequence = 0L
     private var lastDispatchNs = 0L
+    var lastFocusOwner: String? = null
+        private set
+    var layoutSelectedTab: String? = null
+    var layoutScrollState: ScrollState? = null
 
     fun dispatch(event: KeyEvent, route: String, deliver: () -> Boolean): Boolean {
         if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0 || !navigationKey(event.keyCode)) {
@@ -33,6 +38,8 @@ internal class TvNavigationTrace {
     }
 
     fun focus(owner: String) {
+        lastFocusOwner = owner
+        if (!DiagnosticLogs.recording) return
         val sinceKeyNs = System.nanoTime() - lastDispatchNs
         val nearbyKey = sequence.takeIf { lastDispatchNs != 0L && sinceKeyNs in 0..FOCUS_CORRELATION_NS }
         Log.i(TAG, "TV_FOCUS owner=$owner nearbyKey=${nearbyKey ?: "none"} " +
@@ -67,6 +74,7 @@ internal fun AppState.tvPanelTrace(): TvNavigationTrace? =
     tvNavigationTrace.takeIf { isTv && settings.diagnosticLogging }
 
 internal fun Modifier.tvFocusReceipt(app: AppState, owner: String): Modifier =
-    if (!app.isTv || !app.settings.diagnosticLogging) this else onFocusChanged {
-        if (it.isFocused && DiagnosticLogs.recording) app.tvNavigationTrace.focus(owner)
-    }
+    tvFocusReceipt(app.tvPanelTrace(), owner)
+
+internal fun Modifier.tvFocusReceipt(trace: TvNavigationTrace?, owner: String): Modifier =
+    if (trace == null) this else onFocusChanged { if (it.isFocused) trace.focus(owner) }

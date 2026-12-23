@@ -2897,6 +2897,7 @@ internal fun <T> Segments(
     label: (T) -> String,
     modifier: Modifier = Modifier,
     focus: FocusRequester? = null,
+    trace: TvNavigationTrace? = null,
     onPick: (T) -> Unit,
 ) {
     Row(modifier.clip(RoundedCornerShape(12.dp)).background(UiInk.surfaceLow).padding(3.dp)) {
@@ -2907,6 +2908,7 @@ internal fun <T> Segments(
                 Modifier
                     .then(if (focus != null && (on || chosen !in options && option == options.firstOrNull())) Modifier.focusRequester(focus) else Modifier)
                     .semantics { role = Role.RadioButton; selected = on }
+                    .then(if (trace == null) Modifier else Modifier.tvFocusReceipt(trace, "Layout tab ${label(option)}"))
                     .pressable(scaleTo = 1f, selection = true, feedbackRadius = 9.dp) { onPick(option) }
                     .heightIn(min = 48.dp)
                     .clip(choiceShape)
@@ -3361,17 +3363,29 @@ private fun LayoutSheet(app: AppState) {
         )
     }
     val dismiss = { app.layoutSheetOpen = false; app.showChrome() }
-    PlayerOptionsPanel(onDismiss = dismiss, tvTrace = app.tvPanelTrace(), tvRoute = "layout") {
+    val trace = app.tvPanelTrace()
+    PlayerOptionsPanel(onDismiss = dismiss, tvTrace = trace, tvRoute = "layout") {
         val selectedLayout = remember { FocusRequester() }
         val canFocus = !app.isTv || androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
         var placedInitialFocus by remember { mutableStateOf(false) }
         LaunchedEffect(canFocus) {
             if (canFocus && !placedInitialFocus) {
+                if (app.isTv) androidx.compose.runtime.withFrameNanos { }
                 placedInitialFocus = runCatching { selectedLayout.requestFocus() }.getOrDefault(false)
             }
         }
+        val panelScroll = rememberScrollState()
+        if (trace != null) DisposableEffect(trace, panelScroll) {
+            trace.layoutScrollState = panelScroll
+            onDispose {
+                if (trace.layoutScrollState === panelScroll) {
+                    trace.layoutScrollState = null
+                    trace.layoutSelectedTab = null
+                }
+            }
+        }
         Column(
-            Modifier.navigationBarsPadding().verticalScroll(rememberScrollState())
+            Modifier.navigationBarsPadding().verticalScroll(panelScroll)
                 .padding(horizontal = 20.dp).padding(bottom = 24.dp)
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -3383,7 +3397,7 @@ private fun LayoutSheet(app: AppState) {
                 (if(!app.castingActive && (app.isTv || app.settings.mobileRendererExperiments))listOf("Rendering") else emptyList()) +
                 (if (app.tiles.isNotEmpty()) listOf("Diagnostics") else emptyList())
             val tab = layoutTab.takeIf { it in tabs } ?: "Presets"
-            PlayerSheetTabs(tabs, tab, { layoutTab = it }, selectedLayout)
+            PlayerSheetTabs(tabs, tab, { layoutTab = it; trace?.layoutSelectedTab = it }, selectedLayout, trace)
             if(tab=="Rendering")PlanJRenderingSettings(app,closeViewerOnApply=true)
             if (tab == "Diagnostics") {
             var showAdvancedDiagnostics by rememberSaveable { mutableStateOf(false) }
