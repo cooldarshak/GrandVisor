@@ -102,6 +102,7 @@ object LiveRecording {
 
     private fun pending(context: Context, s: Reminders.Session): PendingIntent {
         val intent = Intent(context, RecordingReceiver::class.java)
+            .putExtra(Reminders.SESSION_ID, s.id).putExtra(Reminders.SESSION_START, s.startMs)
             .putExtra(LiveRecorderService.EXTRA_TITLE, "${s.weekend}: ${s.title}")
             .putExtra(LiveRecorderService.EXTRA_UNTIL, untilMs(s))
         return PendingIntent.getBroadcast(
@@ -110,14 +111,17 @@ object LiveRecording {
         )
     }
 
-    fun start(context: Context, s: Reminders.Session) =
-        start(context, "${s.weekend}: ${s.title}", untilMs(s))
+    internal fun scheduled(context: Context, intent: Intent): Reminders.Session? {
+        if (!enabled(context)) return null
+        return Reminders.resolve(stored(context), intent.getLongExtra(Reminders.SESSION_ID, Long.MIN_VALUE),
+            intent.getLongExtra(Reminders.SESSION_START, 0L), System.currentTimeMillis(), LEAD_MS,
+            ::untilMs)?.takeIf { allSessions(context) || isMain(it.title) }
+    }
 
-    fun start(context: Context, title: String, until: Long) {
-        if (TokenStore.load(context) == null) return
+    fun start(context: Context, s: Reminders.Session) {
+        if (!enabled(context) || TokenStore.load(context) == null) return
         val intent = Intent(context, LiveRecorderService::class.java)
-            .putExtra(LiveRecorderService.EXTRA_TITLE, title)
-            .putExtra(LiveRecorderService.EXTRA_UNTIL, until)
+            .putExtra(Reminders.SESSION_ID, s.id).putExtra(Reminders.SESSION_START, s.startMs)
         try {
             ContextCompat.startForegroundService(context, intent)
         } catch (e: Exception) {
@@ -144,11 +148,8 @@ object LiveRecording {
 /** A session's alarm: starts the recorder. */
 class RecordingReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        LiveRecording.start(
-            context,
-            intent.getStringExtra(LiveRecorderService.EXTRA_TITLE) ?: "Live session",
-            intent.getLongExtra(LiveRecorderService.EXTRA_UNTIL, System.currentTimeMillis() + 3 * 3_600_000L),
-        )
+        val session = LiveRecording.scheduled(context, intent) ?: return
+        LiveRecording.start(context, session)
     }
 }
 
@@ -166,8 +167,13 @@ class LiveRecorderService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Live session"
-        val until = intent?.getLongExtra(EXTRA_UNTIL, 0L)?.takeIf { it > 0 } ?: (System.currentTimeMillis() + 3 * 3_600_000L)
+        val session = intent?.let { LiveRecording.scheduled(this, it) }
+        if (session == null) {
+            if (handle == null && opening?.isActive != true) stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        val title = "${session.weekend}: ${session.title}"
+        val until = LiveRecording.untilMs(session)
         val notification = notification(title)
         startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         val token = TokenStore.load(this)

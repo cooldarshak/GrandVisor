@@ -7,6 +7,7 @@ import kotlin.math.ln
 internal data class HevcArchiveAtlasPlan(val columns: Int, val rows: Int) {
     companion object {
         // Two 1080p rows can each carry eight coded padding lines.
+        const val MAX_CODED_WIDTH = 4096
         const val MAX_CODED_HEIGHT = 2176
 
         /** A partial CTB belongs only at the final grid edge. Geometry
@@ -16,6 +17,21 @@ internal data class HevcArchiveAtlasPlan(val columns: Int, val rows: Int) {
             return choose(feeds,width,height,
                 if(width%ctb==0)maxWidth else minOf(maxWidth,width),
                 if(height%ctb==0)maxHeight else minOf(maxHeight,height))
+        }
+
+        /** Use actual padded SPS dimensions. Replay exactly the session's
+         * uniform packing under each narrower limit before reducing quality. */
+        fun televisionWidth(feeds:Int, width:Int, height:Int, ctb:Int, maxWidth:Int,
+                            supported:(Int,Int)->Boolean):Int? {
+            if (feeds !in 2..8 || width !in 1..maxWidth || height !in 1..MAX_CODED_HEIGHT) return null
+            var limit=maxWidth
+            while (limit>=width) {
+                val plan=chooseUniform(feeds,width,height,ctb,limit,MAX_CODED_HEIGHT) ?: return null
+                val coded=plan.columns*width
+                if (supported(coded,plan.rows*height)) return limit
+                limit=coded-width
+            }
+            return null
         }
 
         /** Grow from a single camera only when the exact source size and tile

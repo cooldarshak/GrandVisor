@@ -15,9 +15,11 @@ class ReplayStartupPublicationTest {
     }
 
     private fun window(stage: ReplayTimingStage, positions: Map<String, DriverTrack> = tracks,
-                       laps: Map<String, DriverLaps> = rows, path: String = "race/", start: Long = 1000) =
-        SessionTiming("Race", drivers, positions, emptyMap(), outline.copyOf(), false, emptyList(),
-            start, laps = laps, radioBase = path).apply {
+                       laps: Map<String, DriverLaps> = rows, path: String = "race/", start: Long = 1000,
+                       geometry: TrackGeometry = TrackGeometry(outline.copyOf()),
+                       corners: List<Corner> = emptyList()) =
+        SessionTiming("Race", drivers, positions, emptyMap(), geometry.outline, false, corners,
+            start, laps = laps, radioBase = path, geometry = geometry).apply {
             publicationStage = stage
             towerThroughUtc = 4000
             archivePartial = true
@@ -38,6 +40,23 @@ class ReplayStartupPublicationTest {
         val declined = window(ReplayTimingStage.SAVED_WINDOW)
         owner.offer(declined, video(1200))
         assertFalse(owner.acceptedSavedWindow(declined))
+    }
+
+    @Test fun circuitLabelsPublishAtTheSamePausedClockAndClearOnAnotherRace() {
+        val owner = ReplayStartupPublication()
+        val paused = video(2000)
+        val first = owner.offer(window(ReplayTimingStage.TOPICS), paused)
+        assertSame(first, owner.at(paused.copy()))
+        val corners = listOf(Corner(1, 1f, 0f))
+        val updated = window(ReplayTimingStage.TOPICS, geometry = first.geometry, corners = corners).apply {
+            positionsIndexed = true
+        }
+        val published = owner.offer(updated, paused)
+        assertSame(first.geometry, published.geometry)
+        assertEquals(corners, published.corners)
+        assertSame(rows, published.laps)
+        assertSame(published, owner.at(paused.copy()))
+        assertTrue(owner.offer(window(ReplayTimingStage.TOPICS, path = "another-race/"), paused).corners.isEmpty())
     }
 
     @Test fun previewGeometryReusesOnlyTheCurrentImmutableOutline() {

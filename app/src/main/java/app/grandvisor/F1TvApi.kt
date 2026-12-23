@@ -144,7 +144,10 @@ data class PlayInfo(
     val offerDiagnostic: String = "",
     /** Alternative from this very same F1 CONTENT/PLAY channel. A URL is NOT proof of clear media. */
     val authorizedHlsCandidateUrl: String? = null,
-)
+    val hlsAlternatives: HlsAlternatives? = null,
+) {
+    override fun toString() = "PlayInfo(channel=${PlaybackOffers.safeLabel(profileLabel)}, licensed=${licenseUrl != null})"
+}
 
 /** A successful authorised shared request returned a validated ordinary offer,
  * not a transport/HTTP/parser error. Preserve the exact returned channel; do
@@ -658,9 +661,13 @@ class F1TvApi internal constructor(
         val result = play(contentId, "player_tm", defaultChannelId)
         val reported=text(result,"streamType")
         val license=text(result,"laURL").ifEmpty{text(result,"laUrl")}.ifEmpty{null}
-        if(PlaybackOffers.explicitOrdinarySharedResponse(result,reported,license,platform.endsWith("DASH")))
+        if(PlaybackOffers.explicitOrdinarySharedResponse(result,reported,license,platform.endsWith("DASH"))) {
+            val channel = text(result, "channelId")
+            if (channel.isNotBlank() && channel.toIntOrNull() != defaultChannelId)
+                throw IOException("F1 returned a different channel from the one requested")
             throw SharedPlayOrdinaryOffer(defaultChannelId,
                 resolvePlayOffer(result,result,contentId,defaultChannelId,"player_tm",true))
+        }
         val feeds = result.getJSONObject("tme").getJSONArray("feeds")
         if (feeds.length() == 0) throw SharedReplayFeedUnavailable()
         val streams = (0 until feeds.length()).associate { i ->
@@ -668,6 +675,7 @@ class F1TvApi internal constructor(
             val id = feed.getJSONObject("metadata").getInt("channel_id")
             id to resolvePlayOffer(feed, result, contentId, id, "player_tm", false)
         }
+        if (streams.size != feeds.length()) throw IOException("Duplicate channel in F1 camera offer")
         MultiPlay(
             feeds = streams.mapValues { it.value.url },
             licenseUrl = text(result, "laURL").ifEmpty { text(result, "laUrl") }.ifEmpty { null },
@@ -698,6 +706,8 @@ class F1TvApi internal constructor(
             playerType = player,
             offerDiagnostic = diagnostic,
             authorizedHlsCandidateUrl = PlaybackOffers.hlsCandidate(offers)?.url,
+            hlsAlternatives = PlaybackOffers.alternatives(offers, selected,
+                channelId?.let { "channel-$it" } ?: "default-channel", "content-$contentId"),
         )
     }
 
@@ -712,7 +722,8 @@ class F1TvApi internal constructor(
         // Only the web platforms get the web player's device header; the native apps send their own.
         if (platform.startsWith("WEB")) headers["x-f1-device-info"] = webDeviceInfo()
 
-        return get(url(playVersion, "CONTENT/PLAY") + "?" + query, headers).getJSONObject("resultObj")
+        return get(url(playVersion, "CONTENT/PLAY") + "?" + query, headers,
+            playbackEvidence = "content=$contentId channel=${channelId ?: -1}").getJSONObject("resultObj")
     }
 
     private suspend fun refreshLocation() {
@@ -749,7 +760,10 @@ class F1TvApi internal constructor(
 
     private fun entitlementHeader() = entitlement?.let { mapOf("entitlementtoken" to it) } ?: emptyMap()
 
-    private suspend fun get(url: String, headers: Map<String, String> = emptyMap()): JSONObject {
+    private suspend fun get(url: String, headers: Map<String, String> = emptyMap(),
+                            playbackEvidence: String? = null): JSONObject {
+        val traceEpoch = playbackEvidence?.let { app.grandvisor.tiled.HevcArchiveTrace.captureEpoch() }
+        val startNs = if (traceEpoch != null) System.nanoTime() else 0L
         val conn = openConnection(URL(url))
         val disconnected = java.util.concurrent.atomic.AtomicBoolean(false)
         fun disconnectOwned() {
@@ -772,6 +786,7 @@ class F1TvApi internal constructor(
             headers.forEach { (name, value) -> conn.setRequestProperty(name, value) }
 
             val code = conn.responseCode
+            val headersNs = if (traceEpoch != null) System.nanoTime() else 0L
             val body = (if (code < 400) conn.inputStream else conn.errorStream)?.use { input ->
                 val declared = conn.contentLengthLong
                 if (declared > MAX_RESPONSE_BYTES) throw IOException("F1 TV response exceeds limit")
@@ -787,6 +802,11 @@ class F1TvApi internal constructor(
                 currentCoroutineContext().ensureActive()
                 out.toString(Charsets.UTF_8.name())
             }.orEmpty()
+            app.grandvisor.tiled.HevcArchiveTrace.emit("CONTENT_PLAY_HTTP", traceEpoch) {
+                "$playbackEvidence status=$code chars=${body.length} headersUs=${(headersNs - startNs) / 1000} " +
+                    "totalUs=${(System.nanoTime() - startNs) / 1000} " +
+                    "response{${app.grandvisor.tiled.HevcArchiveTrace.headers(conn.headerFields)}}"
+            }
             if (code >= 400) {
                 val path = conn.url.path.substringAfter("/ALL/", conn.url.path)
                 val providerCode = runCatching { JSONObject(body).optString("errorDescription") }.getOrNull()
@@ -794,7 +814,11 @@ class F1TvApi internal constructor(
                 throw F1TvHttpException(code, path, providerCode)
             }
             currentCoroutineContext().ensureActive()
-            JSONObject(body)
+            JSONObject(body).also { parsed ->
+                app.grandvisor.tiled.HevcArchiveTrace.emit("CONTENT_PLAY_SCHEMA", traceEpoch) {
+                    "$playbackEvidence ${app.grandvisor.tiled.HevcArchiveTrace.jsonShape(parsed)}"
+                }
+            }
         } catch (failure: IOException) {
             // disconnect() commonly releases a blocked read by throwing IOE;
             // preserve the caller's cancellation instead of reporting a fake

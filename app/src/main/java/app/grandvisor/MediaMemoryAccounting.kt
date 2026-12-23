@@ -9,8 +9,11 @@ import java.lang.ref.WeakReference
  * Exact delta accounting avoids scans of all live owners on hot mutations. */
 internal class MediaMemoryAccounting {
     enum class Kind { ARCHIVE_CACHE, SHARED_FRAGMENT, RELAY_EXCLUSIVE, DASH_EXCLUSIVE,
-        SIDECAR, CLEAR_SOURCE, PROTECTED_SOURCE, BAKED_QUEUE }
+        SIDECAR, CLEAR_SOURCE, PROTECTED_SOURCE, BAKED_QUEUE, AVC_DIRECT, AVC_TEXTURE_PAYLOAD }
     data class Usage(val owned: Long, val pinned: Long)
+    fun interface Recorder {
+        fun update(owned: Long, pinned: Long)
+    }
     private class Entry(val id: Long, val kind: Kind, var owned: Long, var pinned: Long)
     // Preserve WeakHashMap equality semantics, including removing the exact
     // enqueued key after its referent is gone.
@@ -43,10 +46,19 @@ internal class MediaMemoryAccounting {
             remove(key)
         }
     }
-    @Synchronized fun record(owner: Any, kind: Kind, owned: Long, pinned: Long = 0L) {
+    /** Reuse one weak lookup key for frequently changing frame-pool counters.
+     * The lookup key never enters entries. The stored key remains queue-backed. */
+    fun recorder(owner: Any, kind: Kind): Recorder {
+        val lookup = Key(owner)
+        return Recorder { owned, pinned -> update(owner, lookup, kind, owned, pinned) }
+    }
+
+    fun record(owner: Any, kind: Kind, owned: Long, pinned: Long = 0L) =
+        update(owner, Key(owner), kind, owned, pinned)
+
+    @Synchronized private fun update(owner: Any, key: Key, kind: Kind, owned: Long, pinned: Long) {
         require(owned >= 0 && pinned in 0..owned)
         drain()
-        val key = Key(owner)
         if (owned == 0L) { remove(key); return }
         val old = entries[key]
         if (old != null) {

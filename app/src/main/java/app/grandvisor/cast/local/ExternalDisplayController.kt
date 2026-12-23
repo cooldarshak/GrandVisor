@@ -151,7 +151,7 @@ private class TvPresentation(private val activity: FragmentActivity, display: Di
             setViewTreeLifecycleOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
             setContent {
-                AppTheme {
+                AppTheme(app.settings.appearance, app.settings.style) {
                     // A source change can recompose before the route watchdog.
                     // Do not attach video to a window with an obsolete mode.
                     if (!retired && app.externalDisplayRequested && app.externalDisplayActive &&

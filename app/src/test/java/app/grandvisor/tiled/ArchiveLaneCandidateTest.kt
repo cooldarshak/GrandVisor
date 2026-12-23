@@ -13,7 +13,8 @@ class ArchiveLaneCandidateTest {
         var closed=false
         var retired=0
         val events=java.util.concurrent.CopyOnWriteArrayList<String>()
-        val lane=ArchiveLaneCandidate(1,{true},{1L},{_,op,ticket->
+        var enabled=true
+        val lane=ArchiveLaneCandidate(1,{enabled},{1L},{_,op,ticket->
             with(ArchiveLaneCandidate){
                 when(op){
                     ENTER->if(closed)CLOSED else if(active==null&&queue.isEmpty()){
@@ -65,7 +66,8 @@ class ArchiveLaneCandidateTest {
     }
     @Test fun invalidNativeClaimRetiresModelAndAppliesKotlinWorkOnce() {
         val model=Model(failClaim=true)
-        val admission=ArchiveWorkAdmission(1,model.lane)
+        val replacement=Model()
+        val admission=ArchiveWorkAdmission(1,model.lane, enabled={true}, openLane={replacement.lane})
         val pool=Executors.newFixedThreadPool(2)
         val entered=CountDownLatch(1)
         val release=CountDownLatch(1)
@@ -80,10 +82,52 @@ class ArchiveLaneCandidateTest {
             first.get(5,TimeUnit.SECONDS)
             assertEquals(1,next.get(5,TimeUnit.SECONDS))
             assertEquals(1,calls.get())
+            assertEquals(2,admission.run(timeout){calls.incrementAndGet()})
+            assertTrue(replacement.events.any { "op=1 " in it && "verdict=APPLIED" in it })
             admission.close()
             assertEquals(1,model.retired)
+            assertEquals(1,replacement.retired)
             assertTrue(model.events.any{it.contains("op=7")&&it.contains("verdict=FALLBACK")})
         }finally{release.countDown();admission.close();pool.shutdownNow()}
+    }
+    @Test fun reenabledLaneWaitsForIdleBeforeOpeningAnotherModel() {
+        val first = Model()
+        val replacement = Model()
+        var opens = 0
+        ArchiveWorkAdmission(1, first.lane, enabled = { first.enabled }, openLane = {
+            opens++
+            replacement.lane
+        }).use { admission ->
+            admission.run(1L) { first.enabled = false }
+            assertEquals(1, first.retired)
+            admission.run(1L) {
+                first.enabled = true
+                // A reentrant caller must join the existing local lane and time
+                // out. A fresh model here would not know about the incumbent.
+                val failure = runCatching { admission.run(1L) { error("overtook incumbent") } }.exceptionOrNull()
+                assertTrue(failure is ArchiveVodMediaException && failure.retryable)
+                assertEquals(0, opens)
+            }
+            admission.run(1L) { assertEquals(1, opens) }
+            assertTrue(replacement.events.any { "op=1 " in it && "verdict=APPLIED" in it })
+        }
+        assertEquals(1, replacement.retired)
+    }
+
+    @Test fun unavailableOpenRetriesOncePerIdleAdmission() {
+        val replacement = Model()
+        var opens = 0
+        var calls = 0
+        ArchiveWorkAdmission(1, enabled = { true }, openLane = {
+            if (++opens == 1) ArchiveLaneCandidate(1, { true }, { 0L }, report = {})
+            else replacement.lane
+        }).use { admission ->
+            repeat(3) { admission.run(1L) { calls++ } }
+        }
+        assertEquals(3, calls)
+        assertEquals(2, opens)
+        assertEquals(2, replacement.events.count { "op=1 " in it && "verdict=APPLIED" in it })
+        assertEquals(1, replacement.retired)
     }
     @Test fun malformedReadyOrWaitAfterCloseCannotStartQueuedWork() {
         for(wrong in listOf(ArchiveLaneCandidate.ACTIVE,ArchiveLaneCandidate.WAIT)) {

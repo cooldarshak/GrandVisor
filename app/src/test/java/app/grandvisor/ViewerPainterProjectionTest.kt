@@ -3,6 +3,7 @@ package app.grandvisor
 import app.grandvisor.scene.VideoWindow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 class ViewerPainterProjectionTest {
@@ -24,5 +25,18 @@ class ViewerPainterProjectionTest {
         assertNull(ViewerPainterProjection(listOf(window), listOf("camera")).window(7, "camera"))
         assertNull(ViewerPainterProjection(null, listOf("camera")).window(7, "camera"))
         assertNull(ViewerPainterProjection(listOf(window), null).window(7, "camera"))
+    }
+
+    @Test fun sortedTilesKeepTheirListAndChangedOrderUsesOnlyMatchingSubmittedWindows() {
+        val first = VideoWindow(3, 0, 0f, 0f, 100f, 50f, 1f)
+        val second = first.copy(id = 2, source = 1)
+        val unused = first.copy(id = 1, source = 2, z = -1f)
+        val projection = ViewerPainterProjection(listOf(first, second, unused), listOf("c3", "c2", "old"))
+        fun order(tiles: List<Int>) = projection.painterOrder(tiles, { it }, { "c$it" }, { 2f })
+        val sorted = listOf(3, 2, 1)
+        assertSame(sorted, order(sorted))
+        assertEquals(sorted, order(listOf(1, 2, 3)))
+        assertEquals(sorted, order(listOf(2, 3, 1)))
+        assertEquals(listOf(1), order(listOf(1)))
     }
 }

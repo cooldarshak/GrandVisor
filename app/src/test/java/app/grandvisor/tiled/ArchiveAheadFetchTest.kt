@@ -15,9 +15,14 @@ class ArchiveAheadFetchTest{
         try{
             assertTrue(ahead.start(2,7,lane){Lease(count)})
             assertFalse(ahead.start(3,7,lane){Lease(count)})
+            lane.submit {}.get(2,TimeUnit.SECONDS)
+            assertTrue(ahead.ready(2,7))
+            assertFalse(ahead.ready(2,8))
+            assertFalse(ahead.ready(3,7))
             assertNull(ahead.take(2,8,TimeUnit.SECONDS.toNanos(1)))
             val lease=ahead.take(2,7,TimeUnit.SECONDS.toNanos(2))!!
             assertFalse(ahead.hasWork())
+            assertFalse(ahead.ready(2,7))
             ahead.cancel()
             assertEquals(0,count.get())
             lease.close()
@@ -42,6 +47,7 @@ class ArchiveAheadFetchTest{
                 Lease(count)
             })
             assertTrue(entered.await(2,TimeUnit.SECONDS))
+            assertFalse(ahead.ready(3,8))
             assertFalse(ahead.promoteExact(3,9))
             assertFalse(receipt.get().isPromoted())
             assertTrue(ahead.promoteExact(3,8))

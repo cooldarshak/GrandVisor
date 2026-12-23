@@ -32,6 +32,96 @@ def frame(**extra):
 
 
 class Routes(unittest.TestCase):
+    def test_avc_handoff_reconciles_external_codec_without_promoting_transition_samples(self):
+        player = dict(id=42, materialized=True, protectedOffer=False, videoDecoders=0, audioDecoders=1,
+                      videoEvents=2, audioEvents=1, roles=["SELECTED"], output="UNATTACHED")
+        codec = dict(generation=7, owned=1, live=[7], running=[7], releaseFailures=0)
+        active = frame(route="AVC_SINGLE_ACTIVE", archiveCompatibility="SINGLE_ACTIVE", avcDecoderOwners=codec,
+                       localPlaybackOwners=[player], videoProtection="CLEAR")
+        observed = snapshot(active)
+        self.assertEqual([], observed["findings"])
+        self.assertEqual("AVC_SINGLE_ACTIVE", observed["route"])
+        self.assertEqual("SINGLE_RUNNING_AT_SAMPLE", observed["avcDecoderState"])
+        self.assertEqual("UNKNOWN", observed["localFormatProtection"])
+        self.assertEqual(codec, observed["avcDecoderOwners"])
+        idle = dict(generation=0, owned=0, live=[], running=[], releaseFailures=0)
+        for phase, receipt, ordinary in (("PREPARING", idle, 1), ("OVERLAP", codec, 1),
+                                         ("HANDOFF", idle, 0), ("RETIRING", dict(codec, running=[]), 0)):
+            data = dict(active, route="AVC_"+phase, archiveCompatibility=phase, avcDecoderOwners=receipt,
+                        localPlaybackOwners=[dict(player, videoDecoders=ordinary)],
+                        localActiveVideoDecoders=ordinary+receipt["owned"])
+            with self.subTest(phase=phase):
+                self.assertEqual([], snapshot(data)["findings"])
+                self.assertEqual("TRANSITION", snapshot(data)["avcDecoderState"])
+                self.assertEqual(data["route"], snapshot(data)["route"])
+        self.assertIn("UNKNOWN_ROUTE", snapshot(dict(active, route="AVC_ACTIVE"))["findings"])
+        self.assertIn("AVC_PHASE_MISMATCH", snapshot(dict(active, archiveCompatibility="HANDOFF"))["findings"])
+        legacy = dict(active, avcCodecOwnership="generation=7 owned=1 running=1")
+        del legacy["avcDecoderOwners"]
+        self.assertEqual(["AVC_SINGLE_ACTIVE_UNVERIFIED"], snapshot(legacy)["findings"])
+        self.assertEqual("UNVERIFIED", snapshot(legacy)["avcDecoderState"])
+        for change in (dict(localPlaybackOwners=None), dict(localActiveVideoDecoders=True),
+                       dict(avcGeneration=8), dict(decoderMode="MULTIPLE"),
+                       dict(avcDecoderOwners=dict(codec, generation=8)),
+                       dict(avcDecoderOwners=dict(codec, running=[])),
+                       dict(localPlaybackOwners=[dict(player, videoDecoders=1)])):
+            self.assertIn("AVC_SINGLE_ACTIVE_UNVERIFIED", snapshot(dict(active, **change))["findings"])
+        self.assertIn("DECODER_OWNER_COUNT_MISMATCH", snapshot(dict(active, localActiveVideoDecoders=2))["findings"])
+        failure = dict(codec, releaseFailures=1, owned=2)
+        bad = snapshot(dict(active, avcDecoderOwners=failure, localActiveVideoDecoders=2))
+        self.assertIn("AVC_DECODER_RELEASE_FAILURE", bad["findings"])
+        self.assertNotIn("DECODER_OWNER_COUNT_MISMATCH", bad["findings"])
+        self.assertIn("AVC_SINGLE_ACTIVE_UNVERIFIED", bad["findings"])
+
+    def test_avc_generation_receipts_are_validated_before_comparing_samples(self):
+        codec = dict(generation=7, owned=1, live=[7], running=[7], releaseFailures=0)
+        before = frame(route="AVC_HANDOFF", avcDecoderOwners=codec)
+        after = dict(before, elapsedMs=20, monoNs=200, avcDecoderOwners=dict(codec, generation=8, live=[8], running=[8]))
+        self.assertIn("AVC_GENERATION_CHANGED", transitions(before, after))
+        self.assertIn("AVC_GENERATION_RESET", transitions(after, before))
+        self.assertEqual({"TRANSITION": 2}, series([before, after])["avcDecoderStates"])
+        for invalid in (None, {}, dict(codec, live=[True]), dict(codec, live=[0]), dict(codec, running=[8]),
+                        dict(codec, generation=True), dict(codec, owned=True), dict(codec, owned=2),
+                        dict(codec, releaseFailures=-1), dict(codec, releaseFailures=False),
+                        dict(codec, live=[7, 6], owned=2), dict(codec, live=[7, 7], owned=2),
+                        dict(codec, running=[7, 7]), dict(codec, running=[[]]), dict(codec, running=[6]),
+                        dict(codec, generation=6), dict(codec, generation=1, owned=2, live=[], running=[], releaseFailures=2)):
+            wrong = dict(before, avcDecoderOwners=invalid)
+            self.assertIn("INVALID_AVC_DECODER_OWNERS", snapshot(wrong)["findings"])
+            self.assertIsNone(snapshot(wrong)["avcDecoderOwners"])
+            self.assertNotIn("AVC_GENERATION_CHANGED", transitions(wrong, after))
+
+    def test_avc_callbacks_follow_codec_generation_and_leave_video_output_unverified(self):
+        codec = dict(generation=7, owned=1, live=[7], running=[7], releaseFailures=0)
+        player = dict(id=42, videoDecoders=0, videoEvents=4, playing=True,
+                      output="DIRECT_SURFACE_VIEW", surfaceGeneration=3, displayId=0)
+        edge = dict(avcPhase="SINGLE_ACTIVE", avcDecoderOwners=codec, video=player, activeVideoDecoders=1, monoNs=101)
+        def callbacks(**changes):
+            return output_callbacks(dict(tapMonotonicNs=100, outputCallbacksBefore=edge,
+                                         outputCallbacksAfter=dict(edge, monoNs=125, **changes)))
+        same = callbacks()
+        self.assertTrue(same["oneDecoderEndpoints"])
+        self.assertEqual("AVC_SAME_GENERATION_AT_ENDPOINTS", same["decoder"]["state"])
+        self.assertEqual("AVC_OUTPUT_UNVERIFIED", same["video"])
+        recycled = callbacks(avcDecoderOwners=dict(codec, generation=8, live=[8], running=[8]))
+        self.assertEqual("AVC_GENERATION_CHANGED", recycled["decoder"]["state"])
+        self.assertEqual(8, recycled["decoder"]["afterGeneration"])
+        for change in (dict(avcPhase=None), dict(avcPhase="OVERLAP"), dict(video=dict(player, videoDecoders=1)),
+                       dict(avcDecoderOwners=None), dict(avcDecoderOwners=dict(codec, running=[])),
+                       dict(activeVideoDecoders=2), dict(avcGeneration=6)):
+            result = callbacks(**change)
+            self.assertEqual("AVC_ENDPOINTS_UNVERIFIED", result["decoder"]["state"])
+            self.assertFalse(result["oneDecoderEndpoints"])
+        ordinary = dict(edge, avcPhase=None, avcDecoderOwners=dict(codec, owned=0, live=[], running=[]),
+                        video=dict(player, videoDecoders=1))
+        direct = output_callbacks(dict(tapMonotonicNs=100, outputCallbacksBefore=ordinary,
+                                       outputCallbacksAfter=dict(ordinary, monoNs=120)))
+        self.assertEqual("NO_OBSERVED_RECREATION", direct["decoder"]["state"])
+        changed = dict(ordinary, monoNs=120, avcDecoderOwners=dict(ordinary["avcDecoderOwners"], generation=8))
+        interval = output_callbacks(dict(tapMonotonicNs=100, outputCallbacksBefore=ordinary,
+                                         outputCallbacksAfter=changed))
+        self.assertEqual("AVC_ENDPOINTS_UNVERIFIED", interval["decoder"]["state"])
+
     def test_graph_name_and_licence_offer_are_not_decoder_protection(self):
         rolling = frame(route="PROTECTED_REPLAY", videoProtection="CLEAR", protectedOffer=True)
         drm = dict(rolling, elapsedMs=20, monoNs=200, videoProtection="DRM")

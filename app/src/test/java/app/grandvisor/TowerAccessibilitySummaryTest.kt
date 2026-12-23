@@ -95,16 +95,39 @@ class TowerAccessibilitySummaryTest {
         var speed by mutableIntStateOf(175)
         var clicked = 0
         val description = TowerAccessibilitySummary.prepare("44", state, null)
+        val widths = TowerTextWidthCache()
         rule.setContent {
             TvTowerRow(null, "44", state, null, kmh = speed, gear = 5,
                 speedUnit = Settings.KMH, highlight = false, rowHeight = 34.dp,
-                onClick = { clicked++ })
+                widthCache = widths, onClick = { clicked++ })
         }
         rule.onNodeWithContentDescription(description).assertExists().performClick()
         rule.runOnIdle { speed = 203 }
         rule.waitForIdle()
         rule.onNodeWithContentDescription(description).assertExists().performClick()
         assertEquals(2, clicked)
+    }
+
+    @Test fun retainedTowerActionUsesTheLatestDriverAndCallback() {
+        var revision by mutableIntStateOf(0)
+        val callbacks = mutableListOf<String>()
+        val widths = TowerTextWidthCache()
+        rule.setContent {
+            val captured = revision
+            val driver = if (captured < 2) "44" else "4"
+            TvTowerRow(null, driver, state, null, kmh = 180 + captured, gear = 5,
+                speedUnit = Settings.KMH, highlight = false, rowHeight = 34.dp,
+                widthCache = widths, onClick = { callbacks.add("$driver/$captured") })
+        }
+        val first = TowerAccessibilitySummary.prepare("44", state, null)
+        val second = TowerAccessibilitySummary.prepare("4", state, null)
+        rule.onNodeWithContentDescription(first).performClick()
+        rule.runOnIdle { revision = 1 }
+        rule.onNodeWithContentDescription(first).performClick()
+        rule.runOnIdle { revision = 2 }
+        rule.onNodeWithContentDescription(first).assertDoesNotExist()
+        rule.onNodeWithContentDescription(second).performClick()
+        rule.runOnIdle { assertEquals(listOf("44/0", "44/1", "4/2"), callbacks) }
     }
 
     @Test fun phoneTowerScreenUsesTheCanvasRowWithOneAccessibleDriverAction() {
@@ -115,7 +138,7 @@ class TowerAccessibilitySummaryTest {
         rule.setContent {
             Box(androidx.compose.ui.Modifier.size(420.dp, 220.dp)) {
                 TimingTowerContents(
-                    timing = session, rows = listOf("44" to state),
+                    drivers = session.drivers, isRace = session.isRace, rows = listOf("44" to state),
                     header = TowerSessionHeaderData("QUALIFYING", "TRACK CLEAR", androidx.compose.ui.graphics.Color.Green, "Q1 1:22", emptyList()),
                     tyres = mapOf("44" to Tyre("SOFT", 6)), speeds = mapOf("44" to (200 to 8)),
                     onTop = "44", speedUnit = Settings.KMH, tvLayout = false,

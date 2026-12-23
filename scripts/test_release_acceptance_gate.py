@@ -19,7 +19,20 @@ def full_issue():
 class ReleaseAcceptanceValidationTest(unittest.TestCase):
     def test_valid_owner_reviewed_matrix(self):
         validate(full_issue(), SHA, RUN)
+        validate(full_issue().replace("\n", "\r\n"), SHA.upper(), RUN)
         self.assertEqual(16, len(GATES))
+
+    def test_commit_and_run_must_each_have_one_single_line_binding(self):
+        for label, value, other in (("Accepted commit", SHA, "b" * 40),
+                                    ("Accepted debug run", RUN, "1")):
+            for data in (
+                full_issue() + f"{label}: {value}",
+                f"  {label.upper()}: {other}\n" + full_issue(),
+                full_issue() + f"{label}:",
+                full_issue().replace(f"{label}: ", f"{label}:\n"),
+            ):
+                with self.subTest(header=label, issue=data), self.assertRaisesRegex(ValueError, label):
+                    validate(data, SHA, RUN)
 
     def test_no_release_with_only_generic_sixteen_gate_claim(self):
         with self.assertRaises(ValueError):

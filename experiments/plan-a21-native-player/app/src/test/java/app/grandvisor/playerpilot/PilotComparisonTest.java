@@ -35,6 +35,20 @@ public final class PilotComparisonTest {
         b.put("originProcessPid",124);
         assertNull(PilotResume.pair(prior,"synthetic","fixture-hash","hardware",0,false));
     }
+    @Test public void missingThermalReadingCannotStandInForZero() throws Exception {
+        JSONArray arms=new JSONArray();
+        for(boolean nativeArm:new boolean[]{false,true})
+            arms.put(row(nativeArm).put("thermalStart",0).put("thermalEnd",0));
+        assertEquals("MATCHED_SCREEN_ONLY",PilotComparison.compare(arms).getJSONObject(0).getString("status"));
+        for(int i=0;i<2;i++)for(String key:new String[]{"thermalStart","thermalEnd"}) {
+            JSONObject arm=arms.getJSONObject(i);
+            arm.remove(key);
+            JSONObject pair=PilotComparison.compare(arms).getJSONObject(0);
+            assertEquals("UNVERIFIED",pair.getString("status"));
+            assertFalse(pair.has("cpuPercentagePointDelta"));
+            arm.put(key,0);
+        }
+    }
     @Test public void invalidEvidenceNeverGetsScore() throws Exception {
         for(JSONObject bad:new JSONObject[]{row(true).put("thermalEnd",2),row(true).put("codecActual","other"),
             row(true).put("result","UNVERIFIED_TEXTURE_OR_CODEC"),row(true).put("fixtureSha256","other"),

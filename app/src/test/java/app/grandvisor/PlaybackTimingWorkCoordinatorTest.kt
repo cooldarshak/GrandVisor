@@ -1,5 +1,6 @@
 package app.grandvisor
 
+import app.grandvisor.TimingWorkCoordinator.ArchiveIssue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -12,6 +13,106 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackTimingWorkCoordinatorTest {
+    @Test fun oldArchiveRefusalsAndMappingFailuresAreDistinctFromPublicationLag() {
+        val now = java.time.Instant.parse("2026-07-01T14:00:00Z").toEpochMilli()
+        val past = SessionRef(2021, 1, 2, 3, "fixture", "Race")
+        val recent = past.copy(year = 2026, sessionStartUtcMs = now - 90_000L)
+        fun issue(error: Exception, ref: SessionRef = past) = TimingWorkCoordinator.archiveIssue(error, ref, now)
+        fun response(status: Int) = TimingArchiveHttpException(status, "Index.json")
+        for (status in listOf(401, 403)) assertEquals(ArchiveIssue.ACCESS, issue(response(status)))
+        for (status in listOf(404, 410)) assertEquals(ArchiveIssue.ABSENT, issue(response(status)))
+        for (status in listOf(408, 429, 503)) assertEquals(ArchiveIssue.TRANSIENT, issue(response(status)))
+        assertEquals(ArchiveIssue.REFUSED, issue(response(400)))
+        assertEquals(ArchiveIssue.TRANSIENT, issue(response(404), recent))
+        assertEquals(ArchiveIssue.ABSENT, issue(response(410), recent))
+        assertEquals(ArchiveIssue.MAPPING, issue(TimingSessionMappingException(ambiguous = false)))
+        assertEquals(ArchiveIssue.MAPPING, issue(TimingSessionMappingException(ambiguous = true), recent))
+        assertEquals(ArchiveIssue.TRANSIENT, issue(TimingSessionMappingException(false, awaitingClock = true)))
+        assertEquals(ArchiveIssue.PARSE, issue(org.json.JSONException("fixture")))
+    }
+
+    @Test fun malformedReplayTopicsStopWhileEmptyPublicationAndTransportHaveDifferentRetryBudgets() {
+        val now = java.time.Instant.parse("2026-07-01T14:00:00Z").toEpochMilli()
+        val old = SessionRef(2021, 1, 2, 3, "fixture", "Race")
+        val undated = old.copy(year = 2026)
+        val publishing = undated.copy(sessionStartUtcMs = now - 60_000L)
+        for (topic in TimingArchiveTopic.values()) {
+            val empty = topic.unindexed(hasRecords = false)
+            val malformed = topic.unindexed(hasRecords = true)
+            assertEquals(ArchiveIssue.PARSE, TimingWorkCoordinator.archiveIssue(malformed, old, now))
+            assertEquals(ArchiveIssue.PARSE, TimingWorkCoordinator.archiveIssue(malformed, publishing, now))
+            assertEquals(ArchiveIssue.ABSENT, TimingWorkCoordinator.archiveIssue(empty, old, now))
+            assertEquals(ArchiveIssue.TRANSIENT, TimingWorkCoordinator.archiveIssue(empty, publishing, now))
+            assertEquals(ArchiveIssue.TRANSIENT, TimingWorkCoordinator.archiveIssue(empty, undated, now, 2))
+            assertEquals(ArchiveIssue.ABSENT, TimingWorkCoordinator.archiveIssue(empty, undated, now, 3))
+        }
+        assertEquals(ArchiveIssue.TRANSIENT,
+            TimingWorkCoordinator.archiveIssue(java.net.SocketTimeoutException(), old, now, 3))
+    }
+
+    @Test fun undatedPublicationRetriesStopBeforeTheMinuteLoop() {
+        val now = java.time.Instant.parse("2026-07-01T14:00:00Z").toEpochMilli()
+        val undated = SessionRef(2026, 1, 2, 3, "fixture", "Race")
+        fun issue(error: Exception, retries: Int) = TimingWorkCoordinator.archiveIssue(error, undated, now, retries)
+        val missing = TimingArchiveHttpException(404, "Index.json")
+        val unresolved = TimingSessionMappingException(ambiguous = false, awaitingClock = true)
+        for (retries in 0..2) {
+            assertEquals(ArchiveIssue.TRANSIENT, issue(missing, retries))
+            assertEquals(ArchiveIssue.TRANSIENT, issue(unresolved, retries))
+        }
+        assertEquals(ArchiveIssue.ABSENT, issue(missing, 3))
+        assertEquals(ArchiveIssue.MAPPING, issue(unresolved, 3))
+        assertEquals(ArchiveIssue.TRANSIENT, issue(TimingArchiveHttpException(503, "Index.json"), 3))
+    }
+
+    @Test fun timingAccessWaitsForReplacementCredentialsWithoutReplacingTheSession() = runBlocking {
+        val work = TimingWorkCoordinator()
+        val session = SessionRef(2021, 1, 2, 3, "fixture", "Race")
+        var credential = "refused"
+        val calls = mutableListOf<String>()
+        work.load(this, 42L, target = { TimingWorkCoordinator.Target(session, credential, false) },
+            probeLive = { error("known archive") }, report = { _, _ -> }, diagnostic = {},
+            live = { _, _, _ -> error("known archive") },
+            replay = { _, _, token, _ ->
+                calls += token
+                if (token == "refused") throw TimingArchiveHttpException(403, "Index.json")
+            })
+        try {
+            yield()
+            assertEquals(listOf("refused"), calls)
+            assertTrue(requireNotNull(work.timingJob).isActive)
+            credential = "replacement"
+            withTimeout(3_000) { requireNotNull(work.timingJob).join() }
+            assertEquals(listOf("refused", "replacement"), calls)
+        } finally { work.close() }
+    }
+
+    @Test fun correctedReferenceWakesSameOwnerWithoutClearingIndependentSpeedOwner() = runBlocking {
+        val work = TimingWorkCoordinator()
+        var session = SessionRef(2021, 1, 2, 3, "fixture", "Race")
+        val calls = mutableListOf<Int?>()
+        work.load(this, 42L, target = { TimingWorkCoordinator.Target(session, "token", false) },
+            probeLive = { error("known archive") }, report = { _, _ -> }, diagnostic = {},
+            live = { _, _, _ -> error("known archive") }, replay = { _, ref, _, attempt ->
+                assertEquals(0, attempt)
+                calls += ref.sessionKey
+                if (ref.sessionKey == 2) {
+                    work.beginSpeed("fixture")
+                    throw TimingArchiveHttpException(404, "Position.z.jsonStream")
+                }
+            })
+        try {
+            val owner = work.sessionOwner
+            yield()
+            assertTrue(requireNotNull(work.timingJob).isActive)
+            session = session.copy(sessionKey = 4)
+            withTimeout(3_000) { requireNotNull(work.timingJob).join() }
+            assertEquals(listOf(2, 4), calls)
+            assertSame(owner, work.sessionOwner)
+            assertEquals("fixture", work.speedsFor)
+        } finally { work.close() }
+    }
+
     @Test fun partialReplayWithResolvedPathCanLoadCarDataIndependently() {
         assertTrue(TimingWorkCoordinator.canRequestArchiveSpeeds(false, "https://example.invalid/archive/"))
         assertFalse(TimingWorkCoordinator.canRequestArchiveSpeeds(true, "https://example.invalid/archive/"))
@@ -341,6 +442,65 @@ class PlaybackTimingWorkCoordinatorTest {
         work.launchCapture(this,last) { history += "installed" }
         withTimeout(2000L) { while("last" !in history) yield() }
         assertEquals(listOf("old","next","installed","last"),history)
+    }
+
+    @Test fun reselectDuringRetirementPreflightRevokesOnlyThatOwnerAndDrainsBeforeReuse() = runBlocking {
+        val work = PlaybackWorkCoordinator(this)
+        val projection = PlaybackWorkCoordinator.CameraRetirement()
+        val started = CompletableDeferred<Unit>()
+        val allowDrain = CompletableDeferred<Unit>()
+        val events = mutableListOf<String>()
+        fun source(name: String) = object : app.grandvisor.tiled.CmafCaptureLifecycle {
+            override fun reset() { events += "reset $name" }
+        }
+        val ticket = work.prepareCapture(source("prune"))
+        work.markCameraRetirement(ticket, projection)
+        work.launchCapture(this, ticket) {
+            started.complete(Unit)
+            try { awaitCancellation() } finally {
+                withContext(NonCancellable) { allowDrain.await(); events += "drain" }
+            }
+        }
+        started.await()
+        assertTrue(work.ownsCameraRetirement(projection))
+        assertFalse(work.yieldCameraRetirement(PlaybackWorkCoordinator.CameraRetirement()) { fail() })
+        assertTrue(work.yieldCameraRetirement(projection) { events += "revoke" })
+        assertNull(work.capture)
+        assertFalse(work.yieldCameraRetirement(projection) { fail() })
+        val successor = work.prepareCapture(source("next"))
+        work.launchCapture(this, successor) { events += "install" }
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) { work.claimCameraHandoff(ticket) }
+        yield()
+        assertEquals(listOf("revoke"), events)
+        allowDrain.complete(Unit)
+        withTimeout(2000) { while ("reset next" !in events) yield() }
+        assertEquals(listOf("revoke", "drain", "reset prune", "install", "reset next"), events)
+    }
+
+    @Test fun selectionCannotRevokeOrdinaryWorkOrClaimedRetirementEvenWithSameCameras() = runBlocking {
+        val work = PlaybackWorkCoordinator(this)
+        val projection = PlaybackWorkCoordinator.CameraRetirement()
+        fun source() = object : app.grandvisor.tiled.CmafCaptureLifecycle {
+            override fun reset() = Unit
+        }
+        val ordinary = work.prepareCapture(source())
+        work.launchCapture(this, ordinary) { awaitCancellation() }
+        assertFalse(work.yieldCameraRetirement(projection) { fail() })
+        assertTrue(work.ownsCapture(ordinary))
+        val ticket = work.prepareCapture(source())
+        work.markCameraRetirement(ticket, projection)
+        val claimed = CompletableDeferred<Unit>()
+        work.launchCapture(this, ticket) {
+            work.claimCameraHandoff(ticket)
+            claimed.complete(Unit)
+            awaitCancellation()
+        }
+        withTimeout(2000) { claimed.await() }
+        assertTrue(work.ownsCameraRetirement(projection))
+        assertFalse(work.yieldCameraRetirement(projection) { fail() })
+        assertTrue(work.ownsCapture(ticket))
+        work.cancelCapture()
+        assertFalse(work.ownsCameraRetirement(projection))
     }
 
     @Test fun captureIsRetiredOnlyAfterItsOldWorkerStopsAndReplacementWaits() = runBlocking {

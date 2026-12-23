@@ -89,13 +89,14 @@ class HevcComposedPlaybackInstrumentationTest {
                 while (true) {
                     val image = availableReader.acquireNextImage() ?: break
                     try {
-                        renderedFrames.incrementAndGet()
                         renderedWidth.set(image.width)
                         renderedHeight.set(image.height)
                         if (image.timestamp > 0L) frameTimestamps.add(image.timestamp)
                     } finally {
                         image.close()
                     }
+                    // Publish completion only after this frame's metadata is visible.
+                    renderedFrames.incrementAndGet()
                 }
             }, Handler(frameThread.looper))
 

@@ -7,6 +7,7 @@ internal object HevcMixedArchiveAtlasPlan {
         val vps: HevcParameterSets.VpsMetadata,
         val sps: HevcParameterSets.SpsMetadata,
         val pps: HevcParameterSets.PpsMetadata,
+        val advertisedAverageBitrate: Int? = null,
     )
 
     data class SourceRect(val x: Int, val y: Int, val width: Int, val height: Int)
@@ -65,6 +66,8 @@ internal object HevcMixedArchiveAtlasPlan {
         val all = sources.mapIndexed { index, source ->
             val cols = source.pps.tileColumnWidthsInCtbs ?: return null
             val rows = source.pps.tileRowHeightsInCtbs ?: return null
+            // Reject over-budget source grids before expanding the PPS into tile objects.
+            if (cols.size.toLong() * rows.size > maximumCells) return null
             if (cols.isEmpty() || rows.isEmpty() || cols.any { it <= 0 } || rows.any { it <= 0 } ||
                 cols.sum() != source.sps.picWidthInCtbs || rows.sum() != source.sps.picHeightInCtbs) return null
             val picture = HevcSourcePicture(HevcSourceFeedIdentity("source-$index"),
@@ -90,6 +93,16 @@ internal object HevcMixedArchiveAtlasPlan {
         if (availableTiles.any {
             !HevcSourceCellCompatibility.compareCodingParameters(anchor, it.sourceCell).compatible
         }) return null
+        // Only compare complete sets of known rates. For geometrically valid
+        // fillers the destination area is fixed, so rank by bits per coded pixel.
+        // The manifest rates are immutable for this plan, including after seeks.
+        val fillerTiles = if (sources.all { (it.advertisedAverageBitrate ?: 0) > 0 }) {
+            availableTiles.sortedBy { tile ->
+                val source = sources[tile.feed]
+                requireNotNull(source.advertisedAverageBitrate).toDouble() /
+                    (source.sps.width.toLong() * source.sps.height)
+            }
+        } else availableTiles
         val minimumCells = all.sumOf { it.tiles.size }
         val minimumColumns = all.maxOf { it.cols }
         val minimumRows = all.maxOf { it.rows }
@@ -157,7 +170,7 @@ internal object HevcMixedArchiveAtlasPlan {
                 val height = rowPixels.sum()
                 if (width > maximumWidth || height > maximumHeight) return null
                 val complete = placed.mapIndexed { slot, tile ->
-                    tile ?: availableTiles.firstOrNull { valid(it, slot % columns, slot / columns) } ?: return null
+                    tile ?: fillerTiles.firstOrNull { valid(it, slot % columns, slot / columns) } ?: return null
                 }
                 val grid = HevcOutputGridDimensions(columns, rows)
                 val selected = complete.mapIndexed { slot, tile ->

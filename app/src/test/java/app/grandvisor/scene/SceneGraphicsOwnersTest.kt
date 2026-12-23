@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SceneGraphicsOwnersTest {
+    @Test fun cycleSnapshotSeparatesPendingGraphicsFromFailedRelease() {
+        val owners=SceneGraphicsOwners()
+        val id=owners.newId()
+        owners.record(id,SceneGraphicsOwners.Owner("GL",1,1,1,1,1,256,128,256,128))
+        owners.beginRetirement(id)
+        val pending=owners.cycleCounters()
+        owners.remove(id,failedSteps=2)
+        val after=owners.cycleCounters()
+        assertEquals(1L,pending.getValue("graphicsPending"))
+        assertEquals(1L,pending.getValue("decoderTextures"))
+        assertEquals(0L,after.getValue("graphicsPending"))
+        assertEquals(0L,after.getValue("decoderTextures"))
+        assertEquals(1L,after.getValue("graphicsFailures"))
+    }
+
+
     @Test fun controllerBufferDoesNotChangeAtlasOrVisibleOutputGeometry() {
         assertEquals(LocalPreviewBufferPolicy.Size(16, 16), LocalPreviewBufferPolicy.size(2316, 1080, true))
         assertEquals(LocalPreviewBufferPolicy.Size(2316, 1080), LocalPreviewBufferPolicy.size(2316, 1080, false))

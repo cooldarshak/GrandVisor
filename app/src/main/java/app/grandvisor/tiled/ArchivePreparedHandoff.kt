@@ -32,6 +32,11 @@ internal class ArchivePreparedHandoff(private val nowMs: () -> Long, private val
         it.number == number && it.epoch == epoch && nowMs() < it.expires
     } == true
 
+    // A group number can be reused after eviction. Proof belongs to the
+    // byte storage that was indexed, including for native fragment leases.
+    fun holds(number:Int, epoch:Long, storage:Any?):Boolean =
+        storage!=null && matches(number,epoch) && entry?.lease?.storageIdentity===storage
+
     fun take(number: Int, epoch: Long): ArchiveFragmentLease? {
         expire()
         val current = entry ?: run { count(Lookup.EMPTY); return null }

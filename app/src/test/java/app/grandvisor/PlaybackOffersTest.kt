@@ -5,6 +5,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackOffersTest {
+    @Test fun namedVariantsInheritParentChannelAndLicence() {
+        val offers = PlaybackOffers.read(JSONObject("""{
+            "channelId":1, "url":"https://example.test/main.m3u8",
+            "urls":{"channelId":2,"hls":{"url":"https://example.test/other.m3u8"}},
+            "sources":{"laURL":"licence","hls":{"url":"https://example.test/protected.m3u8"}},
+            "streams":{"metadata":{"url":"https://example.test/ignored.m3u8"}}
+        }"""), "HLS", null)
+        assertEquals(listOf("main.m3u8","protected.m3u8"), offers.map { it.url.substringAfterLast('/') })
+        assertEquals("licence", offers.last().licenseUrl)
+        assertNull(PlaybackOffers.alternatives(offers, offers.first(), "main", "race"))
+    }
+
     @Test fun dashPlatformDoesNotTurnAnHlsOfferIntoDash() {
         val offers = PlaybackOffers.read(JSONObject("""{"url":"https://example.test/feed.M3U8?token=SECRET"}"""), "WEB_DASH", "license")
         val selected = PlaybackOffers.preferred(offers, true)!!

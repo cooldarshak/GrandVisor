@@ -51,7 +51,7 @@ def expected_gates(mode, proof):
     g0 = [gate("ArchitectureG0AndroidTest",4), gate("ArchitectureGAAndroidTest",2),
           gate("ArchitectureGBAndroidTest",15),
           gate("NativePlanVTimingAndroidTest",4),gate("NativePlanVPrefixDigestAndroidTest",1),
-          gate("PlanA2NativeSessionShadowAndroidTest",7),gate("PlanA2SelectionShadowObserverAndroidTest",3)]
+          gate("PlanA2NativeSessionShadowAndroidTest",7),gate("PlanA2SelectionShadowObserverAndroidTest",4)]
     sprite = gate("OverlaySpriteRendererAndroidTest",21)
     tls = gate("PitwallTlsAndroidTest",2)
     plan_j = gate("PlanJProductionAndroidTest",7)

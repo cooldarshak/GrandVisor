@@ -19,6 +19,7 @@ internal class NativeRetainedHudGl(width: Int, height: Int, private val role: St
     private var fullFrames=0L
     private var poseBytes=0L
     private val uploadedInFrame=HashSet<Long>()
+    private val drawTrace = PlanA31OwnerTrace.Owner()
     private var frames = 0L
     private var uploadedAssets = 0L
     private var uploadedBytes = 0L
@@ -60,6 +61,7 @@ internal class NativeRetainedHudGl(width: Int, height: Int, private val role: St
                 PlanA2ActivationEvidence.record(PlanA2ActivationEvidence.Metric.HUD_LEASED_POSITION_FRAMES)
                 poseFrames++;poseBytes+=frame.sprites.size*8L
                 PlanA2ActivationEvidence.mark(PlanA2ActivationEvidence.Event.HUD_RETAINED_POSE_APPLIED)
+                if (draws > 0) drawTrace.render("hud.draw",0L,frames+1)
                 return finishFrame(draws,frame.sprites.size)
             }
             // No swap has occurred. Revalidate textures and full packet in

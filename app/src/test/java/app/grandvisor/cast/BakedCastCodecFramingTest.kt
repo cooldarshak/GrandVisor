@@ -34,6 +34,78 @@ class BakedCastCodecFramingTest {
             BakedAvcAccessUnit.annexB(avcc))
     }
 
+    @Test fun lengthPrefixWithAnImpossibleAnnexHeaderIsConverted() {
+        for (low in listOf(0, 128, 255)) {
+            val payload = byteArrayOf(0x65) + ByteArray(255 + low) { 0x55 }
+            val framed = byteArrayOf(0, 0, 1, low.toByte()) + payload
+            assertArrayEquals(byteArrayOf(0, 0, 0, 1) + payload, BakedAvcAccessUnit.annexB(framed))
+        }
+    }
+
+    @Test fun ambiguous357ByteUnitUsesOnlyThisEncodersPictureFraming() {
+        val payload = byteArrayOf(0x41) + ByteArray(356) { 0x55 }
+        val ambiguous = byteArrayOf(0, 0, 1, 0x65) + payload
+        val expected = byteArrayOf(0, 0, 0, 1) + payload
+        val avcc = BakedAvcAccessUnit.Framing()
+        val annex = BakedAvcAccessUnit.Framing()
+        fun copy(bytes: ByteArray, framing: BakedAvcAccessUnit.Framing): ByteArray {
+            val input = java.nio.ByteBuffer.allocateDirect(bytes.size + 3).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            input.position(3)
+            input.put(bytes)
+            val output = BakedAvcAccessUnit.copyAnnexB(input, 3, bytes.size, byteArrayOf(), false, framing)
+            assertEquals(input.capacity(), input.position())
+            return output
+        }
+        assertThrows(IllegalArgumentException::class.java) { copy(ambiguous, avcc) }
+        copy(byteArrayOf(0, 0, 0, 2, 0x65, 0x12), avcc)
+        copy(byteArrayOf(0, 0, 0, 1, 0x65, 0x12), annex)
+        assertArrayEquals(expected, copy(ambiguous, avcc))
+        assertArrayEquals(ambiguous, copy(ambiguous, annex))
+        assertThrows(IllegalArgumentException::class.java) { BakedAvcAccessUnit.annexB(ambiguous) }
+        byteArrayOf(0, 0, 1, 0x41).copyInto(ambiguous, 90)
+        assertArrayEquals(ambiguous, BakedAvcAccessUnit.annexB(ambiguous))
+    }
+
+    @Test fun pendingFirstPictureIsOwnedAndEmittedBeforeTheFramingEvidence() {
+        for (annex in listOf(false, true)) {
+            val payload = byteArrayOf(0x41) + ByteArray(356) { 0x55 }
+            val prefix = byteArrayOf(0, 0, 0, 1, 0x67, 0x42)
+            val ambiguous = byteArrayOf(0, 0, 1, 0x65) + payload
+            val expected = if (annex) ambiguous else byteArrayOf(0, 0, 0, 1) + payload
+            val source = java.nio.ByteBuffer.wrap(byteArrayOf(99) + ambiguous)
+            val rows = mutableListOf<Triple<Long, Boolean, ByteArray>>()
+            BakedAvcAccessUnit.Pictures { time, key, bytes -> rows.add(Triple(time, key, bytes)) }.use { pictures ->
+                pictures.submit(source, 1, ambiguous.size, prefix, 17L, true, false) {}
+                assertEquals(0, rows.size)
+                source.array().fill(0) // codec slot has already been released
+                val next = byteArrayOf(0, 0, 0, if (annex) 1 else 2, 0x41, 0x34)
+                pictures.submit(java.nio.ByteBuffer.wrap(next), 0, next.size, byteArrayOf(), 23L, false, false) {}
+                assertEquals(listOf(17L to true, 23L to false), rows.map { it.first to it.second })
+                assertArrayEquals(prefix + expected, rows[0].third)
+                assertArrayEquals(byteArrayOf(0, 0, 0, 1, 0x41, 0x34), rows[1].third)
+                pictures.formatChanged()
+                pictures.submit(java.nio.ByteBuffer.wrap(ambiguous), 0, ambiguous.size, prefix, 50L, true, false) {}
+                assertThrows(IllegalStateException::class.java) { pictures.formatChanged() }
+                assertThrows(IllegalArgumentException::class.java) {
+                    pictures.submit(java.nio.ByteBuffer.wrap(ambiguous), 0, ambiguous.size, prefix, 60L, false, false) {}
+                }
+                assertEquals(2, rows.size)
+            }
+        }
+    }
+
+    @Test fun pendingFirstPictureHasAFixedByteCapAndRejectsInvalidInput() {
+        val first = byteArrayOf(0, 0, 1, 0x65, 0x41) + ByteArray(356) { 0x55 }
+        val tooLarge = first + byteArrayOf(0, 2, 0, 0, 0x41) + ByteArray(131071) { 0x55 }
+        for (data in listOf(tooLarge, byteArrayOf(0, 0, 0, 7, 0x41))) {
+            BakedAvcAccessUnit.Pictures { _, _, _ -> error("Unexpected output") }.use { pictures ->
+                assertThrows(IllegalArgumentException::class.java) {
+                    pictures.submit(java.nio.ByteBuffer.wrap(data), 0, data.size, byteArrayOf(), 0L, true, false) {}
+                }
+            }
+        }
+    }
+
     @Test fun existingAnnexBHeadersRemainUnchanged() {
         val annex = byteArrayOf(0, 0, 1, 0x67, 0x42, 0, 0, 1, 0x68, 0x23)
         assertArrayEquals(annex, BakedAvcAccessUnit.annexB(annex))

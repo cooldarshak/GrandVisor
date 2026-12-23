@@ -40,6 +40,38 @@ class OverlayTowerSamplerTest {
         ))
     }
 
+    @Test fun speedIntervalStopsAtIndependentGearSpeedExpiryAndSeekBoundaries() {
+        val sampler = OverlayTowerSampler(timing())
+        val log = SpeedLog(longArrayOf(1_000, 7_000), shortArrayOf(250, 200), 2,
+            shortArrayOf(6, 7), longArrayOf(1_100, 1_200))
+        val source = mapOf("44" to log)
+        for (at in listOf(0L, 999, 1000, 1099, 1100, 1199, 1200, 6000, 6001, 6200, 6201, 7000, 1000)) {
+            assertEquals(log.kmhAt(at) to log.gearAt(at), sampler.sample(at, source).speeds.getValue("44"))
+        }
+        assertTrue(sampler.retainedSpeedIntervalHits >= 4)
+        assertTrue(sampler.sample(1000L, emptyMap()).speeds.isEmpty())
+        assertEquals(250, sampler.sample(1000L, source).speeds.getValue("44").first)
+    }
+
+    @Test fun jvmRowReuseStopsAtFirstAppearanceLapTyreAndBackwardSeek() {
+        val sampler = OverlayTowerSampler(timing())
+        assertTrue(sampler.sample(500L).rows.isEmpty())
+        assertTrue(sampler.sample(999L).rows.isEmpty())
+        assertEquals(1L, sampler.retainedRowIntervalHits)
+        val first = sampler.sample(1_000L)
+        assertEquals(2, first.rows.single().second.position)
+        val faster = sampler.sample(1_600L)
+        assertSame(first.rows, faster.rows)
+        assertEquals(270, faster.speeds.getValue("44").first)
+        assertEquals(2L, sampler.retainedRowIntervalHits)
+        assertEquals(1, sampler.sample(2_000L).rows.single().second.position)
+        assertEquals("SOFT", sampler.sample(2_999L).tyres["44"]?.compound)
+        assertEquals("MEDIUM", sampler.sample(3_000L).tyres["44"]?.compound)
+        assertEquals(3L, sampler.retainedRowIntervalHits)
+        assertEquals(first.rows, sampler.sample(1_000L).rows)
+        assertEquals(3L, sampler.retainedRowIntervalHits)
+    }
+
     @Test fun unchangedIntervalsShareSnapshotAndAllRowsByIdentity() {
         val sampler = OverlayTowerSampler(timing())
         val first = sampler.sample(1_100L)

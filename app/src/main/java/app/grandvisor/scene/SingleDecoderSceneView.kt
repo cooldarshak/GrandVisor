@@ -39,7 +39,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
     private val thread = HandlerThread("GrandVisorSingleScene", Process.THREAD_PRIORITY_DISPLAY).apply { start() }
     private val gl = Handler(thread.looper)
     private var decoderIngress: SceneDecoderIngress? = null
-    private var asyncInput: SceneAsyncTextureLatch? = null
+    @Volatile private var asyncInput: SceneAsyncTextureLatch? = null
     // A proven runtime fault retires the optional shared-context path once.
     // Rebind through the existing renderer with the same DRM protection.
     private var asyncLatchDisabled = !independentLatchEnabled
@@ -56,6 +56,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
     private var ingressNotifications = 0L
     private var ingressCoalesced = 0L
     private var ingressMaxWaitNs = 0L
+    @Volatile private var ingressAgeNs = 0L
     private var asyncFenceWaits = 0L
     private var asyncFenceMaxNs = 0L
     private var asyncFenceTotalNs = 0L
@@ -155,6 +156,9 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
      * Clear the producer on Media3's application thread BEFORE GL disposes
      * the consumer when the output is replaced, destroyed or released.
      * DequeueTimeout=0 is nonblocking, not proof of a network stall. */
+    private var attachmentSerial=0L
+    private var attachedAtNs=0L
+    private val staleIngress=java.util.concurrent.atomic.AtomicLong()
     private var attachedCodecPlayer: ExoPlayer? = null
     private var attachedCodecSurface: Surface? = null
     @Volatile private var inputGeneration = -1L
@@ -171,11 +175,13 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         // surface callback. Retire local fences in either case. Only the
         // live player can accept a command to detach its decoder output.
         val playerReleased = owner.isReleased
+        val detachStart = System.nanoTime()
         if (!playerReleased) owner.clearVideoSurface(old)
+        val detachUs = (System.nanoTime() - detachStart) / 1_000L
         Log.i("GrandVisorSingleDecoder", "SCENE_CODEC_INPUT_DETACH " +
             "renderer=TextureView reason=$reason surfaceId=${System.identityHashCode(old)} " +
             "inputEpoch=$inputGeneration outputEpoch=${surfaceLifetime.generation()} " +
-            "owner=Media3 playerReleased=$playerReleased physicalQueueDepth=NOT_MEASURED")
+            "owner=Media3 playerReleased=$playerReleased detachUs=$detachUs playerId=${System.identityHashCode(owner)} serial=$attachmentSerial heldMs=${(detachStart-attachedAtNs)/1000000} staleTotal=${staleIngress.get()} physicalQueueDepth=NOT_MEASURED")
     }
 
     private fun attachDecoderInput(surface: Surface, epoch: Long) {
@@ -183,7 +189,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
             !surfaceLifetime.matches(epoch) || !surface.isValid ||
             !outputReadiness.canAttachInput()) return
         val owner = player ?: return
-        if (owner.isReleased) return
+        if (owner.isReleased || codecCorrelation?.terminal == true) return
         if (attachedCodecPlayer === owner && attachedCodecSurface === surface) return
         val generation = scene?.atlasGeneration ?: return
         if (inputAtlasGeneration != generation) return
@@ -193,16 +199,19 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                 gl.post { guarded(epoch) { if (input === surface && !released) scheduleDisplayFrame() } }
             } == false) return
         codecCorrelation?.attach(surface)
+        val attachStart=System.nanoTime()
         try { owner.setVideoSurface(surface) } catch (failure: Throwable) {
             codecCorrelation?.atlasFence?.detach(surface)
             codecCorrelation?.detach(surface)
             throw failure
         }
+        attachedAtNs=System.nanoTime()
+        attachmentSerial++
         attachedCodecPlayer = owner
         attachedCodecSurface = surface
         Log.i("GrandVisorSingleDecoder", "SCENE_CODEC_INPUT_ATTACH " +
             "renderer=TextureView surfaceId=${System.identityHashCode(surface)} " +
-            "inputEpoch=$epoch owner=Media3")
+            "inputEpoch=$epoch atlasGeneration=$generation owner=Media3 playerId=${System.identityHashCode(owner)} serial=$attachmentSerial attachUs=${(attachedAtNs-attachStart)/1000} staleTotal=${staleIngress.get()}")
     }
     var onDisplaySelected: (Int?) -> Unit = {}
     var onFailure: (String) -> Unit = {}
@@ -371,6 +380,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                 castVideoSubmissions++
                 val now = System.nanoTime()
                 if (now - lastCastReportNs >= 5_000_000_000L) {
+                    drainAsyncStats()
                     Log.i("PitwallCast", "CAST_PRODUCER_OUTPUT owner=$graphicsOwnerId localVideoSubmissions=$localVideoSubmissions castVideoSubmissions=$castVideoSubmissions decoderFrames=$rendered localBlank=$senderBlankSubmitted physicalPresentation=NOT_MEASURED")
                     lastCastReportNs = now
                 }
@@ -484,7 +494,6 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
     private var decoderTexture: SurfaceTexture? = null
     private var texture = 0
     private var program = 0
-    private var imageUniform = -1
     private var transformUniform = -1
     private var positionAttribute = -1
     private var uvAttribute = -1
@@ -532,6 +541,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                     frameTimeNs, scene?.sourceFrameRate ?: 0.0, selectedDisplayHz,
                     playbackSpeed, thermalForOutput(), pipelineHealthy(),
                 pendingAgeNs = frameDemand.pendingAgeNs(callbackStarted),
+                ingressAgeNs = ingressAgeNs,
                 coalescedPending = frameDemand.hasCoalescedPendingVideo())) {
                 pacing.onPacingDeferred()
                 Trace.beginSection("PitwallPacingDefer")
@@ -644,6 +654,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         }
         playbackSpeed = normalizedSpeed
         val changed = scene != nextScene
+        val rateChanged = speedChanged || scene?.sourceFrameRate != nextScene.sourceFrameRate
         val firstBinding = scene == null
         val continuingInput = codecCorrelation?.atlasFence?.continuesInput(scene, nextScene) == true
         val atlasChanged = !continuingInput && scene?.let { !it.sameEncodedAtlasAs(nextScene) } == true
@@ -669,7 +680,9 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
             if (invalidatedEpoch == null) input?.let { attachDecoderInput(it, inputGeneration) }
         }
         if (changed || speedChanged || bindingChanged) {
-            main.post { if (!released) logDisplayMode(if (speedChanged) "speed-changed" else "source-changed") }
+            if (rateChanged || bindingChanged) main.post {
+                if (!released) logDisplayMode(if (speedChanged) "speed-changed" else "source-changed")
+            }
             val lifetime = surfaceLifetime.generation()
             val bindingEpoch = outputReadiness.generation()
             gl.post { guarded(lifetime) {
@@ -713,8 +726,8 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                             input?.let { attachDecoderInput(it, inputGeneration) }
                     }
                 }
-                recordGraphicsOwner()
-                applyOutputFrameRateHint()
+                if (bindingChanged) recordGraphicsOwner()
+                if (rateChanged || bindingChanged) applyOutputFrameRateHint()
                 scheduleDisplayFrame()
             } }
         }
@@ -850,13 +863,20 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         val linked = IntArray(1); GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linked, 0)
         check(linked[0] != 0) { "Scene shader link failed" }
         GLES20.glDeleteShader(vertex); GLES20.glDeleteShader(fragment)
-        imageUniform = GLES20.glGetUniformLocation(program, "image")
+        val imageUniform = GLES20.glGetUniformLocation(program, "image")
         transformUniform = GLES20.glGetUniformLocation(program, "st")
         positionAttribute = GLES20.glGetAttribLocation(program, "p")
         uvAttribute = GLES20.glGetAttribLocation(program, "uv")
         check(imageUniform >= 0 && transformUniform >= 0 && positionAttribute >= 0 && uvAttribute >= 0) {
             "Scene shader input locations are unavailable"
         }
+        // This context uses one program for the local and Cast output windows.
+        // The independent decoder latch has its own shared context and state.
+        GLES20.glUseProgram(program)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glUniform1i(imageUniform, 0)
+        GLES20.glEnableVertexAttribArray(positionAttribute)
+        GLES20.glEnableVertexAttribArray(uvAttribute)
         createDecoderTexture()
         val independent = if (asyncLatchDisabled) null else try {
             SceneAsyncTextureLatch.tryCreate(display, selected, contextGl, texture, false, gl)
@@ -907,6 +927,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
 
     private fun initializeDecoderInput(independent: SceneAsyncTextureLatch?, readinessEpoch: Long, lifetime: Long) {
         inputAtlasGeneration = renderScene?.atlasGeneration ?: Long.MIN_VALUE
+        ingressAgeNs = 0L
         asyncInput = independent
         val frames = independent?.frames ?: SurfaceTexture(texture)
         decoderTexture = frames
@@ -915,15 +936,25 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         renderScene?.let { applyDecoderBufferSize(frames, it.atlasWidth, it.atlasHeight) }
         if (independent != null) {
             independent.start(report = { event ->
-                if (!released && surfaceLifetime.matches(lifetime)) {
+                if (!released && asyncInput === independent && surfaceLifetime.matches(lifetime) &&
+                    codecCorrelation?.terminal != true) {
+                    ingressAgeNs = (event.latchedNs - event.lastNs).coerceAtLeast(0L)
                     pacing.onTextureLatched(event.latchedNs, event.latchedNs - event.startedNs,
-                        event.timestampNs, callbackArrivalNs = event.lastNs)
+                        event.timestampNs, callbackArrivalNs = event.lastNs,
+                        timestampEpoch = codecCorrelation?.presentationGeneration ?: 0L)
                     codecCorrelation?.onTextureLatched(input, event.timestampNs, event.latchedNs)
                     latestAsyncLatchNs = event.latchedNs
                 }
-            }, signal = { guarded(lifetime) {
+            }, signal = signal@{
+                if (released || !surfaceLifetime.matches(lifetime) || decoderTexture !== frames ||
+                    codecCorrelation?.terminal == true) {
+                    staleIngress.incrementAndGet()
+                    return@signal
+                }
+                guarded(lifetime) {
                 if (asyncInput === independent && decoderTexture === frames) {
-                    drainAsyncStats()
+                    // Never reacquire the decoder's image lock merely to
+                    // drain counters before scheduling a display callback.
                     hasFrame = true
                     if (suppressLocalPreview()) {
                         reducedPreviewInWindow = true
@@ -941,6 +972,8 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
             } }, failure = { error -> guarded(lifetime) { throw error } })
         } else {
         val ingress = SceneDecoderIngress(gl) { count, firstNs, lastNs ->
+            if (released || !surfaceLifetime.matches(lifetime) || decoderTexture !== frames)
+                staleIngress.addAndGet(count.toLong())
             guarded(lifetime) {
                 if (decoderTexture === frames && !released) {
                     val callbackStarted = System.nanoTime()
@@ -962,15 +995,23 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                     // Release the queued producer image even when its
                     // notification belongs to an obsolete atlas. Do not
                     // report it as a frame from the current mapping.
+                    // Keep draining during release so the producer never loses
+                    // its consumer. Do not draw or attribute a terminal image.
+                    if (codecCorrelation?.terminal == true) {
+                        staleIngress.addAndGet(count)
+                        return@guarded
+                    }
                     if(lastNs<=syncDiscardedAtNs)return@guarded
                     frames.getTransformMatrix(transform)
                     hasFrame = true
                     rendered++
                     val latchedAt = System.nanoTime()
                     lastSyncLatchNs = latchedAt
+                    ingressAgeNs = (latchedAt - lastNs).coerceAtLeast(0L)
                     val sourceTimestampNs = frames.timestamp
                     pacing.onTextureLatched(latchedAt, latchedAt - latchStarted, sourceTimestampNs,
-                        eglBindNs, callbackArrivalNs = lastNs)
+                        eglBindNs, callbackArrivalNs = lastNs,
+                        timestampEpoch = codecCorrelation?.presentationGeneration ?: 0L)
                     codecCorrelation?.onTextureLatched(input, sourceTimestampNs, latchedAt)
                     // Keep latching for the TV producer. Submit a black local
                     // frame once, not a periodic moving video preview.
@@ -1039,8 +1080,10 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         if (observed == localBufferState.accepted) localBufferQueries = 0
     }
 
-    private fun drainAsyncStats() {
-        val stats = asyncInput?.takeStats() ?: return
+    // Once per diagnostic interval. A busy worker retains its counters
+    // for the next interval. Sampling or teardown must never wait here.
+    private fun drainAsyncStats(): Boolean {
+        val stats = asyncInput?.takeStats() ?: return false
         ingressNotifications += stats.notifications
         ingressCoalesced += stats.coalesced
         ingressMaxWaitNs = maxOf(ingressMaxWaitNs, stats.maxWaitNs)
@@ -1048,9 +1091,12 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         asyncFenceWaits += stats.fenceWaits
         asyncFenceMaxNs = maxOf(asyncFenceMaxNs, stats.maxFenceWaitNs)
         asyncFenceTotalNs += stats.fenceWaitTotalNs
+        return true
     }
 
-    private data class DrawTiming(val glDrawNs: Long, val swapNs: Long, val newAsyncVideo: Boolean?)
+    // Owned and consumed synchronously on this GL looper.
+    private class DrawTiming(var glDrawNs:Long=0L, var swapNs:Long=0L, var newAsyncVideo:Boolean?=null)
+    private val drawTiming=DrawTiming()
 
     private fun draw(): DrawTiming? {
         val surfaceEpoch = renderEpoch
@@ -1117,7 +1163,8 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
             (model.atlasGeneration == 0L || codecCorrelation?.atlasFence?.recordSubmission(input,
                 model.atlasGeneration, sampledLatchNs) == true)
         if (submittedVideo) codecCorrelation?.observeSelectionSubmission(
-            sampledScene, surfaceEpoch, swapCompleted, input, sampledLatchNs, textureSwap = true)
+            sampledScene, surfaceEpoch, swapCompleted, input, sampledLatchNs, textureSwap = true,
+            trackSwap = app.grandvisor.DiagnosticLogs.recording)
         val newAsyncVideo = if (independent) submittedVideo && sampledAt > lastAsyncSubmitted else null
         if (newAsyncVideo == true) lastAsyncSubmitted = sampledAt
         if (!independent && submittedVideo) lastSyncSubmitted = lastSyncLatchNs
@@ -1130,7 +1177,9 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
             if (independent) codecCorrelation?.onSampledSwapSubmitted(input, swapCompleted, sampledAt)
             else codecCorrelation?.onSwapSubmitted(input, swapCompleted)
         }
-        if (submittedVideo && lastSubmittedScene != model) {
+        // An adaptive splice can draw the staged layout before Compose binds it.
+        // Only acknowledge the requested layout when that exact scene was drawn.
+        if (submittedVideo && sampledScene == model && lastSubmittedScene != model) {
             lastSubmittedScene = model
             post {
                 if (!released && outputReadiness.matches(surfaceEpoch) && atlasCurrent(model) && scene == model)
@@ -1150,14 +1199,17 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         }
         val now = System.nanoTime()
         if (now - lastLogNs >= 5_000_000_000L) {
-            drainAsyncStats()
-            if (asyncInput != null) Log.i("PitwallGraphics",
-                "SCENE_ASYNC_FENCE_WAIT owner=$graphicsOwnerId waits=$asyncFenceWaits " +
-                    "maxNs=$asyncFenceMaxNs totalNs=$asyncFenceTotalNs duplicateSignalsSkipped=$duplicateAsyncSignals vendorBytes=NOT_MEASURED")
+            val statsAvailable = drainAsyncStats()
+            asyncInput?.let { worker ->
+                Log.i("PitwallGraphics",
+                    "SCENE_ASYNC_FENCE_WAIT owner=$graphicsOwnerId waits=$asyncFenceWaits " +
+                        "maxNs=$asyncFenceMaxNs totalNs=$asyncFenceTotalNs duplicateSignalsSkipped=$duplicateAsyncSignals " +
+                        "statsDrained=$statsAvailable ${worker.takeSamplePressure()} vendorBytes=NOT_MEASURED")
+            }
             duplicateAsyncSignals = 0L
             asyncFenceWaits = 0L; asyncFenceMaxNs = 0L; asyncFenceTotalNs = 0L
             val metrics = pacing.snapshotAndReset()
-            Log.i("GrandVisorSingleDecoder", "SCENE_DECODER_INGRESS notifications=$ingressNotifications coalesced=$ingressCoalesced maxGlWaitMs=${ingressMaxWaitNs / 1_000_000L}")
+            Log.i("GrandVisorSingleDecoder", "SCENE_DECODER_INGRESS notifications=$ingressNotifications async=${asyncInput!=null} lastIngressUs=${ingressAgeNs/1000L} coalesced=$ingressCoalesced maxGlWaitMs=${ingressMaxWaitNs / 1_000_000L}")
             ingressNotifications = 0; ingressCoalesced = 0; ingressMaxWaitNs = 0
             val expectedFps = SceneFrameRatePolicy.composedOutputHint(
                 scene?.sourceFrameRate ?: 0.0, playbackSpeed, selectedDisplayHz,
@@ -1182,7 +1234,8 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                 "slowDraws18ms=${metrics.slowDraws} maxGlDrawMs=${metrics.maxDrawMs} " +
                 "slowLatches18ms=${metrics.slowLatches} maxLatchMs=${metrics.maxLatchMs} " +
                 "maxVsyncCallbackDelayMs=${metrics.maxVsyncCallbackDelayMs} " +
-                "surfaceTimestampRegressions=${metrics.surfaceTimestampRegressions} " +
+                "timestampEpochTransitions=${metrics.timestampEpochTransitions} crossEpochBacksteps=${metrics.crossEpochBacksteps} " +
+                "surfaceTimestampRegressions=${metrics.surfaceTimestampRegressions} maxTimestampBackstepNs=${metrics.maxTimestampBackstepNs} atlasEpoch=$inputAtlasGeneration " +
                 "drawsWithoutNewVideo=${metrics.noNewVideoDraws} " +
                 "videoDrawPacingDeferrals=${metrics.pacingDeferrals} " +
                 "coalescedTextureLatches=${frameDemand.takeCoalescedVideoArrivals()} " +
@@ -1211,6 +1264,8 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                 "codecExactReleaseOnly=${correlation?.releaseOnlyMatches ?: 0} " +
                 "codecExactBothDomains=${correlation?.bothDomainMatches ?: 0} " +
                 "codecAmbiguous=${correlation?.ambiguousMatches ?: 0} " +
+                "codecEpoch=${correlation?.generation ?: -1} codecBackwardPts=${correlation?.backwardsPts ?: 0} " +
+                "codecReorderedMatches=${correlation?.reorderedMatches ?: 0} " +
                 "codecDuplicateLatch=${correlation?.duplicateLatches ?: 0} " +
                 "plannedCodecReleaseToLatchP95UpperMs=${correlation?.releaseToLatch?.percentileUpperMs(95) ?: 0} " +
                 "codecCallbackToLatchP95UpperMs=${correlation?.callbackToLatch?.percentileUpperMs(95) ?: 0} " +
@@ -1240,7 +1295,10 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
             latchContentionDraws=0L
             lastLogNs = now
         }
-        return DrawTiming(swapStarted - drawStarted, swapCompleted - swapStarted, newAsyncVideo)
+        drawTiming.glDrawNs=swapStarted-drawStarted
+        drawTiming.swapNs=swapCompleted-swapStarted
+        drawTiming.newAsyncVideo=newAsyncVideo
+        return drawTiming
     }
 
     private fun atlasCurrent(model: VideoScene): Boolean = codecCorrelation?.atlasFence?.current(model.atlasGeneration) ?: (model.atlasGeneration == 0L)
@@ -1251,11 +1309,8 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
 
     private fun drawVideoGl(requested: VideoScene): VideoScene {
         val model = codecCorrelation?.atlasFence?.sceneForSample(requested) ?: requested
-        GLES20.glUseProgram(program)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
-        GLES20.glUniform1i(imageUniform, 0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
         GLES20.glUniformMatrix4fv(transformUniform, 1, false, transform, 0)
-        GLES20.glEnableVertexAttribArray(positionAttribute); GLES20.glEnableVertexAttribArray(uvAttribute)
         if (cachedModel != model) {
             trianglesAvailable = triangleBatch.update(model)
             cachedQuads = if (trianglesAvailable) emptyList() else quadBuffers.update(model)
@@ -1417,7 +1472,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         triangleBatch.clear()
         trianglesAvailable = false
         texture = 0; program = 0
-        imageUniform = -1; transformUniform = -1; positionAttribute = -1; uvAttribute = -1
+        transformUniform = -1; positionAttribute = -1; uvAttribute = -1
         graphicsLifetime = -1L
         graphicsAtlasWidth = 0; graphicsAtlasHeight = 0
         SceneGraphicsOwners.process.remove(graphicsOwnerId, steps.failedCount)

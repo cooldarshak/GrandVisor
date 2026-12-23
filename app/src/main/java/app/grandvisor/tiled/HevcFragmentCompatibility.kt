@@ -425,6 +425,11 @@ internal object HevcFragmentCompatibility {
             reasons += "$label is unavailable"
             return
         }
+        // Same-clock feeds can compare ticks directly, including signed offsets.
+        if (firstScale == secondScale) {
+            if (first != second) reasons += "$label differs"
+            return
+        }
         val left = BigInteger.valueOf(first).multiply(BigInteger.valueOf(secondScale))
         val right = BigInteger.valueOf(second).multiply(BigInteger.valueOf(firstScale))
         if (left != right) reasons += "$label differs"

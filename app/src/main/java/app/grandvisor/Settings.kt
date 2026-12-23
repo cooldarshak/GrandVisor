@@ -47,12 +47,41 @@ enum class AppAppearance(val label: String) {
     DARK("Dark"), LIGHT("Light")
 }
 
+/** Names are persisted. A fixed palette never overwrites the user's preferred mode. */
+enum class AppStyle(val label: String, val fixedMode: AppAppearance? = null) {
+    DEFAULT("Default"), DOT_MATRIX("Dot Matrix"), MERCURY("Mercury"),
+    LIQUID_GLASS("Liquid Glass"),
+    SOFT_UI("Soft UI · Neumorphism", AppAppearance.LIGHT),
+    NEO_BRUTALISM("Neo-Brutalism", AppAppearance.LIGHT),
+    CLAY("Claymorphism", AppAppearance.LIGHT),
+    PLASMA("Plasma Glow", AppAppearance.DARK),
+    HARDWARE("Skeuomorphic Hardware", AppAppearance.LIGHT),
+    RETRO("Retro OS · 1-bit"),
+    SKETCH("Hand-drawn Sketch", AppAppearance.LIGHT),
+    BAUHAUS("Bauhaus Geometric", AppAppearance.LIGHT),
+    CRT("CRT Terminal", AppAppearance.DARK),
+    SWISS("Swiss Editorial"),
+    RISO("Risograph Print", AppAppearance.LIGHT);
+
+    fun resolve(preference: AppAppearance) = fixedMode ?: preference
+}
+
 class Settings(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences("f1mv", Context.MODE_PRIVATE)
 
     // Separate phone/TV preferences; V1 remains untouched for downgrade.
     private val planJTvDevice = isTvDevice(appContext)
+    var style by mutableStateOf(
+        AppStyle.entries.firstOrNull { it.name == prefs.getString("appStyle", null) } ?: AppStyle.DEFAULT
+    )
+        private set
+
+    fun updateStyle(value: AppStyle) {
+        style = value
+        prefs.edit().putString("appStyle", value.name).apply()
+    }
+
     var appearance by mutableStateOf(
         AppAppearance.entries.firstOrNull { it.name == prefs.getString("appAppearance", null) }
             ?: AppAppearance.DARK,

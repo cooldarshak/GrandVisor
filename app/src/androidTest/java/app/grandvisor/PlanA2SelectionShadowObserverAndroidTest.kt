@@ -1,12 +1,164 @@
 package app.grandvisor
 
+import android.net.Uri
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.ByteArrayDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.net.SocketTimeoutException
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class PlanA2SelectionShadowObserverAndroidTest {
+    private fun publicationReceiptCannotOverwriteAReentrantReplacement() {
+        val coordinator = SelectionTransitionCoordinator<Any, Any>()
+        val latest = Any()
+        var replace = true
+        val capture = checkNotNull(PlanA31OwnerTrace.beginOperations())
+        val report = try {
+            assertTrue(coordinator.enableNativeCandidate { line ->
+                if (replace && line.startsWith("A3_SESSION ") && " op=4 " in line) {
+                    replace = false
+                    coordinator.publishInstalled(latest)
+                }
+            })
+            coordinator.publishInstalled(Any())
+            assertSame(latest, coordinator.installed)
+            val permission = coordinator.reservePlaybackEffect(SelectionTransitionCoordinator.DelayedEffect.QUALITY)
+            assertTrue(coordinator.claimEffect(permission))
+            assertFalse(coordinator.claimEffect(permission))
+            val token = coordinator.begin(latest, Any())
+            assertTrue(coordinator.claimRestore(token, latest))
+            assertFalse(coordinator.claimRestore(token, latest))
+            coordinator.cancel(token)
+            assertNull(coordinator.pending)
+            assertSame(latest, coordinator.installed)
+            capture.finish()
+        } finally {
+            capture.finish()
+            coordinator.disableNativeShadow()
+        }
+        assertEquals(0, report.getInt("findings"))
+        val publications = report.getJSONObject("operations").getJSONObject("selection.publish")
+            .getJSONObject("CANDIDATE")
+        assertEquals(2, publications.getInt("records"))
+        assertEquals(1, publications.getInt("consumed"))
+        assertEquals(0, publications.getInt("reference"))
+        assertEquals(0, report.getInt("unmatchedPermissions"))
+        val operations = report.getJSONObject("operations")
+        // Begin/accept/cancel report the ordinary/other eligibility scope.
+        // Native authority is recorded in the invoked and consumed fields.
+        val cancellation = operations.getJSONObject("selection.cancel").getJSONObject("OTHER")
+        assertEquals(1, cancellation.getInt("invoked"))
+        assertEquals(1, cancellation.getInt("consumed"))
+        assertEquals(0, cancellation.getInt("reference"))
+        assertEquals(1, operations.getJSONObject("selection.restore").getJSONObject("CANDIDATE").getInt("consumed"))
+        for (op in listOf("session.reserve", "session.claim"))
+            assertEquals(1, operations.getJSONObject(op).getJSONObject("CANDIDATE_QUALITY").getInt("consumed"))
+        assertFalse(operations.has("session.control"))
+    }
+
+    private fun ordinaryArchiveConsumesDelayedPermissionsAndCancellation() {
+        val coordinator = SelectionTransitionCoordinator<Any, Any>()
+        val picture = Any()
+        val capture = checkNotNull(PlanA31OwnerTrace.beginOperations())
+        val report = try {
+            assertTrue(coordinator.enableOrdinaryCandidate {})
+            coordinator.publishInstalled(picture)
+            for (kind in SelectionTransitionCoordinator.DelayedEffect.entries) {
+                val stale = coordinator.reservePlaybackEffect(kind)
+                val current = coordinator.reservePlaybackEffect(kind)
+                assertFalse(coordinator.claimEffect(stale))
+                assertTrue(coordinator.claimEffect(current))
+                assertFalse(coordinator.claimEffect(current))
+            }
+            val requested = coordinator.begin(picture, Any())
+            assertTrue(coordinator.claimRestore(requested, picture))
+            assertFalse(coordinator.claimRestore(requested, picture))
+            coordinator.cancel(requested)
+            assertFalse(coordinator.accept(requested))
+            assertSame(picture, coordinator.installed)
+            assertNull(coordinator.pending)
+            capture.finish()
+        } finally {
+            capture.finish()
+            coordinator.disableNativeShadow()
+        }
+        assertEquals(0, report.getInt("findings"))
+        val operations = report.getJSONObject("operations")
+        for (operation in listOf("selection.cancel", "selection.restore"))
+            assertEquals(1, operations.getJSONObject(operation).getJSONObject("ORDINARY").getInt("consumed"))
+        for (kind in SelectionTransitionCoordinator.DelayedEffect.entries) {
+            val route = "ORDINARY_${kind.name}"
+            assertEquals(2, operations.getJSONObject("session.reserve").getJSONObject(route).getInt("consumed"))
+            assertEquals(1, operations.getJSONObject("session.claim").getJSONObject(route).getInt("consumed"))
+        }
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    @Test fun originRecoveryConsumesRustAdmissionOnFirstBodyRead() {
+        val gate = OriginRecoveryGate(cooldownMs = 0L)
+        var sequence = 0L
+        val media = DataSpec(Uri.parse("https://fixture.invalid/segment.m4s"))
+        val bytes = byteArrayOf(17, 18)
+        fun source(upstream: DataSource, speculative: Boolean = false,
+                   priority: OriginRecoveryPriority = OriginRecoveryPriority.PROGRAMME) = OriginRecoveryDataSource(
+            upstream, gate, { OriginRecoveryGate.Observation(++sequence, 1L) },
+            speculative = speculative, nativeAdmission = true, priority = priority)
+        val failure = source(object : DataSource by ByteArrayDataSource(bytes) {
+            override fun open(dataSpec: DataSpec): Long = throw SocketTimeoutException("Fixture open timeout")
+        })
+        val capture = checkNotNull(PlanA31OwnerTrace.beginOperations())
+        val report = try {
+            assertThrows(SocketTimeoutException::class.java) { failure.open(media) }
+            val optional = source(ByteArrayDataSource(bytes), speculative = true)
+            try {
+                val blocked = assertThrows(OriginAdmissionException::class.java) { optional.open(media) }
+                assertEquals(OriginAdmissionReason.SPECULATIVE_RECOVERY, blocked.reason)
+                assertNull(optional.uri)
+            } finally {
+                optional.close()
+            }
+            repeat(2) {
+                val programme = source(ByteArrayDataSource(bytes))
+                try {
+                    assertEquals(2L, programme.open(media))
+                    val received = ByteArray(2)
+                    assertEquals(2, programme.read(received, 0, received.size))
+                    assertArrayEquals(bytes, received)
+                } finally {
+                    programme.close()
+                }
+            }
+            assertThrows(SocketTimeoutException::class.java) { failure.open(media) }
+            val candidate = source(ByteArrayDataSource(bytes), priority = OriginRecoveryPriority.PREPARATION)
+            try {
+                assertEquals(2L, candidate.open(media))
+                val received = ByteArray(2)
+                assertEquals(2, candidate.read(received, 0, received.size))
+                assertArrayEquals(bytes, received)
+            } finally {
+                candidate.close()
+            }
+            capture.finish()
+        } finally {
+            failure.close()
+            capture.finish()
+        }
+        assertEquals(0, report.getInt("findings"))
+        assertEquals(0, report.getInt("unmatchedOriginProbes"))
+        for (role in OriginRecoveryPriority.entries) {
+            val admission = report.getJSONObject("operations").getJSONObject("origin.admit").getJSONObject(role.name)
+            assertEquals(1, admission.getInt("invoked"))
+            assertEquals(1, admission.getInt("consumed"))
+            assertEquals(0, admission.getInt("reference"))
+            assertEquals(1, report.getJSONObject("nativeOriginBodyProgressByRoute").getInt(role.name))
+        }
+    }
+
     @Test fun stoppingAndReopeningSameReplayRejectsPriorReceiptsAndSeekTargets() {
         val lines=java.util.Collections.synchronizedList(mutableListOf<String>())
         val coordinator=SelectionTransitionCoordinator<Any,Any>()
@@ -67,6 +219,8 @@ class PlanA2SelectionShadowObserverAndroidTest {
             assertFalse(lines.any{"UNQUALIFIED" in it})
         }finally{coordinator.disableNativeShadow()}
         assertTrue(lines.any{"close=CONFIRMED" in it})
+        publicationReceiptCannotOverwriteAReentrantReplacement()
+        ordinaryArchiveConsumesDelayedPermissionsAndCancellation()
     }
     @Test fun nativeCandidateAppliesSelectionAndLatestSeekBeforeKotlinEffects() {
         val lines=java.util.Collections.synchronizedList(mutableListOf<String>())
@@ -80,6 +234,9 @@ class PlanA2SelectionShadowObserverAndroidTest {
             coordinator.cancel(first)
             assertFalse(coordinator.accept(first))
             assertTrue(coordinator.accept(second))
+            val afterAccept=coordinator.authority()
+            coordinator.cancel(second)
+            assertEquals(afterAccept,coordinator.authority())
             assertSame(installed,coordinator.installed)
             assertNull(coordinator.pending)
             val replacement=Any()

@@ -6,18 +6,24 @@ import org.json.JSONObject
 import kotlin.math.abs
 
 internal enum class A2RendererPair(val reference:Int,val candidate:Int) { ATLAS(0,1), INSTANCING(1,2), ROW_OFFSCREEN(0,3), FINE_TOWER(4,5), RUST_RETAINED_HUD(6,7), RUST_RETAINED_TOWER(8,9), SHARED_HUD_SURFACE(10,11);
-    val needsTower get()=this==ROW_OFFSCREEN||this==FINE_TOWER||this==RUST_RETAINED_TOWER||this==SHARED_HUD_SURFACE
+    val needsTower get()=this==ROW_OFFSCREEN||this==FINE_TOWER||this==RUST_RETAINED_HUD||this==RUST_RETAINED_TOWER||this==SHARED_HUD_SURFACE
 }
 internal data class PlanVOverlayConfig(val enduranceFeeds:Int?=null,val detailed:Boolean=false,
-                                       val observerFeeds:Int?=null,val rendererFeeds:Int?=null,val rendererPair:A2RendererPair?=null) {
+                                       val observerFeeds:Int?=null,val rendererFeeds:Int?=null,val rendererPair:A2RendererPair?=null,
+                                       val screenFeeds:Int?=null) {
     init {
         require(enduranceFeeds==null||enduranceFeeds in PlanRScenarioSchedule.counts)
         require(observerFeeds==null||observerFeeds in PlanRScenarioSchedule.counts)
-        require(listOfNotNull(enduranceFeeds,observerFeeds,rendererFeeds).size<=1)
+        require(screenFeeds==null||screenFeeds in PlanRScenarioSchedule.counts)
+        require(listOfNotNull(enduranceFeeds,observerFeeds,rendererFeeds,screenFeeds).size<=1)
         require((rendererFeeds==null)==(rendererPair==null))
         require(rendererFeeds==null||rendererFeeds in PlanRScenarioSchedule.counts)
     }
-    val windowMs = if(enduranceFeeds==null)120_000L else 600_000L
+    val windowMs = when {
+        screenFeeds!=null -> 12_000L
+        enduranceFeeds!=null -> 600_000L
+        else -> 120_000L
+    }
     val warmupMs = 10_000L
     fun replayRequiredMs(speed:Float) = ((windowMs+warmupMs+10_000L)*speed).toLong()
 }
@@ -39,6 +45,9 @@ internal object PlanVOverlayComparison {
         }
         config.enduranceFeeds?.let{return listOf(Entry(0,PlanRScenarioSchedule.Cell(it,current)))}
         val rng=Random(seed)
+        config.screenFeeds?.let { count ->
+            return PlanRScenarioSchedule.overlays.shuffled(rng).map { Entry(0,PlanRScenarioSchedule.Cell(count,it)) }
+        }
         val counts=PlanRScenarioSchedule.counts.toMutableList().also { java.util.Collections.shuffle(it,rng) }
         val overlays=PlanRScenarioSchedule.overlays.toMutableList().also { java.util.Collections.shuffle(it,rng) }
         // All four positions and all twelve within-block directed overlay carryovers per feed count.
@@ -143,9 +152,11 @@ internal object PlanVOverlayComparison {
         }
         val thermal=mutableSetOf<Int>()
         val display=mutableSetOf<String?>()
+        val pss=mutableListOf<Long>()
         if(system!=null)for(i in 0 until system.length()){
             val sample=system.getJSONObject(i)
             thermal+=sample.optInt("thermalStatus",-1)
+            sample.optLong("pssKiB",-1L).takeIf { it>0 }?.let(pss::add)
             val d=sample.optJSONObject("deviceEvidence")
             display+=d?.takeIf { it.optString("displayEvidenceScope")=="ATTACHED_VIDEO_OUTPUT" && it.optDouble("displayRefreshHz")>0 }
                 ?.let { "${it.optInt("displayId")}|${it.optInt("displayModeId")}|${it.optDouble("displayRefreshHz")}" }
@@ -173,11 +184,13 @@ internal object PlanVOverlayComparison {
             row.has("rendererArm")&&!row.optBoolean("rendererVerified") -> "RENDERER_FALLBACK_OR_UNVERIFIED"
             row.optString("geometryVerdict")!="PASS" -> "UNVERIFIED_GEOMETRY"
             row.optBoolean("map") && !mapEvidence || row.optBoolean("tower") && !towerEvidence -> "UNVERIFIED_OVERLAY_WORK"
+            !row.optBoolean("map") && mapEvidence || !row.optBoolean("tower") && towerEvidence -> "UNEXPECTED_OVERLAY_WORK"
             else -> "QUALIFIED_INTERNAL"
         }
         return out.put("routeEvidence",routes.singleOrNull() ?: JSONObject.NULL)
             .put("displayEvidence",display.singleOrNull() ?: JSONObject.NULL).put("thermal",if (unrestricted) "OFF" else thermal.singleOrNull() ?: JSONObject.NULL)
             .put("observedThermalStatuses",JSONArray(thermal.toList()))
+            .put("observedPssSamples",pss.size).put("peakSampledProcessPssKiB",pss.maxOrNull() ?: JSONObject.NULL)
             .put("mapWorkObserved",mapEvidence).put("towerWorkObserved",towerEvidence)
             .put("startOffsetMs",startOffset ?: JSONObject.NULL).put("qualification",reason)
             .put("cpuPercentOneCore",if(wall>0 && cpu>=0)cpu*100.0/wall else JSONObject.NULL)
@@ -358,10 +371,12 @@ internal object PlanVOverlayComparison {
                 else "SINGLE_RENDERER_FEATURE_INTERNAL_SCREEN_NOT_PROMOTION")
     }
 
-    fun effects(rows:JSONArray): JSONArray {
+    fun effects(rows:JSONArray,screenFeeds:Int?=null): JSONArray {
         val samples=(0 until rows.length()).map{rows.getJSONObject(it)}
         val effects=JSONArray()
-        for(count in PlanRScenarioSchedule.counts) for(block in 0..3) {
+        val counts=screenFeeds?.let(::listOf) ?: PlanRScenarioSchedule.counts
+        val blocks=if(screenFeeds==null)0..3 else 0..0
+        for(count in counts) for(block in blocks) {
             val candidates=samples.filter{it.optInt("feeds")==count && it.optInt("block",-1)==block &&
                 it.optString("qualification")=="QUALIFIED_INTERNAL"}
             fun condition(map:Boolean,tower:Boolean)=candidates.singleOrNull{it.optBoolean("map")==map && it.optBoolean("tower")==tower}

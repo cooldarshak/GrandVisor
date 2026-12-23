@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RetainedLiveTimingTest {
+    @Test fun livePrefixIsMachineReadableUnderLocalizedDigits() {
+        val prior = java.util.Locale.getDefault(java.util.Locale.Category.FORMAT)
+        try {
+            java.util.Locale.setDefault(java.util.Locale.Category.FORMAT, java.util.Locale.forLanguageTag("ar-EG"))
+            org.junit.Assert.assertEquals("01:02:03.004{}\n", streamLine(3_723_004, "{}"))
+        } finally {
+            java.util.Locale.setDefault(java.util.Locale.Category.FORMAT, prior)
+        }
+    }
+
     private val start = 1_000_000L
     private fun line(ms: Long, fields: String) = streamLine(ms, """{"Lines":{$fields}}""")
     private fun exact(expected: Map<String, DriverLaps>, actual: Map<String, DriverLaps>) {

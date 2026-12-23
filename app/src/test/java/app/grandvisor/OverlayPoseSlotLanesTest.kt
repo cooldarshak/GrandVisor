@@ -49,4 +49,41 @@ class OverlayPoseSlotLanesTest {
         assertEquals(3f, slot.last().x, 0f)
         slot.release()
     }
+
+    @Test fun invalidTranslationsCannotProduceLeasedFramesAndReturnTheSlot() {
+        for (useNativeLane in listOf(false, true)) {
+            val slots = OverlayPoseSlots(useNativeLane)
+            val topology = OverlaySpriteTopology.Frames()
+            repeat(4) {
+                assertThrows(IllegalStateException::class.java) {
+                    slots.capture(topology, 0L, 10, 10) { _, markers, labels ->
+                        markers.place(asset, 1f, 2f)
+                        labels.place(asset, Float.NaN, 4f)
+                    }
+                }
+            }
+            val frame = requireNotNull(slots.capture(topology, 0L, 10, 10) { _, markers, _ ->
+                markers.place(asset, 3f, 4f)
+            })
+            try {
+                assertNotNull(OverlaySpriteTopology.translationOnly(frame.sprites))
+                assertEquals(3f, frame.sprites.single().x, 0f)
+            } finally {
+                OverlaySpriteTopology.release(frame.sprites)
+            }
+        }
+    }
+
+    @Test fun reusedRasterRetainsEachQueuedFramesOwnSurfaceRevision() {
+        val frame = OverlaySpriteFrame(10, 10, emptyList())
+        OverlayRasterFrame.Cache().use { cache ->
+            requireNotNull(cache.acquire(frame, 5L)).use { old ->
+                requireNotNull(cache.acquire(frame, 6L)).use { current ->
+                    assertEquals(5L, old.surfaceRevision)
+                    assertEquals(6L, current.surfaceRevision)
+                    assertEquals(1L, cache.rebuilds)
+                }
+            }
+        }
+    }
 }

@@ -78,7 +78,7 @@ class OverlayProductionComparisonAndroidTest {
         private val values = ArrayList<FrameSample>(512)
         private var droppedReports = 0
         @Synchronized fun add(sample: FrameSample, dropped: Int) {
-            if (values.size < sampleLimit) values.add(sample)
+            if (values.size < sampleLimit) values.add(sample) else droppedReports++
             droppedReports += dropped
         }
         @Synchronized fun snapshot(): Pair<List<FrameSample>, Int> = values.toList() to droppedReports
@@ -522,7 +522,11 @@ class OverlayProductionComparisonAndroidTest {
                     assertEquals("GLES map + tower selection or fallback", if(candidate.combinedRaw)1 else candidate.expected(scope, OverlayRendererMode.GLES),
                         countViews(root, OverlayGlMarkerView::class.java)+countViews(root,OverlayRawMarkerView::class.java))
                 }
-                val samples = Measurements(if(focusDuration!=null)16_384 else 4096)
+                // Keep the entire run, including the faster second phase. At 120 Hz
+                // the old 4096-entry prefix ended after only 34 seconds.
+                val measuredMs = if (longProof) phaseMs * (if (shortProtocol) 1 else 2) else 5500L
+                val samples = Measurements(((measuredMs + 5000L) * 144 / 1000)
+                    .coerceIn(4096L, 100_000L).toInt())
                 val gcBefore=Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull()
                 val gcTimeBefore=Debug.getRuntimeStat("art.gc.gc-time")?.toLongOrNull()
                 val allocationBefore=Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull()
@@ -1170,7 +1174,7 @@ class OverlayProductionComparisonAndroidTest {
             Column(modifier) {
                 if (scope.tower && historyProof) {
                     historyTower?.let { (sampleTime,sample) ->
-                        TimingTowerContents(timing, sample.rows, sample.header, sample.tyres, sample.speeds,
+                        TimingTowerContents(timing.drivers,timing.isRace, sample.rows, sample.header, sample.tyres, sample.speeds,
                             "1", "km/h", true, normalizedSectors = sample.normalizedSectors,
                             rendererMode = towerMode, rowOffscreen = rowOffscreen, sampleMediaTimeMs=sampleTime) {}
                     }
@@ -1188,7 +1192,7 @@ class OverlayProductionComparisonAndroidTest {
                 }
                 val tyres = timing.drivers.keys.mapIndexed { index, number -> number to Tyre("SOFT", index + 1) }.toMap()
                 val speeds = timing.drivers.keys.mapIndexed { index, number -> number to (250 + index + tick % 3 to 6) }.toMap()
-                TimingTowerContents(timing, rows, towerSessionHeader(timing, tick * 200L), tyres, speeds,
+                TimingTowerContents(timing.drivers,timing.isRace, rows, towerSessionHeader(timing, tick * 200L), tyres, speeds,
                     "1", "km/h", true, rendererMode = towerMode, rowOffscreen = rowOffscreen) {}
                 }
             }

@@ -17,6 +17,23 @@ class TowerTextWidthCacheTest {
         assertEquals(4, calls)
     }
 
+    @Test fun nestedMeasurementAndHashCollisionsNeverMutateResidentWidths() {
+        val cache = TowerTextWidthCache(3)
+        // Distinct strings with identical JVM hash codes exercise the equality check.
+        assertEquals("Aa".hashCode(), "BB".hashCode())
+        cache.width("Aa", 8f, false) {
+            cache.width("BB", 8f, false) { 2f }
+            1f
+        }
+        cache.width("Aa", 8f, true) { 3f }
+        repeat(100) {
+            assertEquals(1f, cache.width("Aa", 8f, false) { error("lost original width") })
+            assertEquals(2f, cache.width("BB", 8f, false) { error("lost nested width") })
+            assertEquals(3f, cache.width("Aa", 8f, true) { error("lost bold width") })
+        }
+        assertEquals(3, cache.entries())
+    }
+
     @Test fun baselineCachesOnlyExactStylesAndReusesAcrossTextChanges() {
         val cache = TowerTextWidthCache()
         for (size in listOf(12f, 12.5f)) for (bold in listOf(false,true)) for (scale in listOf(1f,.5f)) {

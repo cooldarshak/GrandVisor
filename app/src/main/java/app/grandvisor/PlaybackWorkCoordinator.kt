@@ -19,6 +19,8 @@ internal class PlaybackWorkCoordinator(
     private val seekClockNs: () -> Long = System::nanoTime,
 ) {
     internal class CaptureTicket internal constructor()
+    // Identity only. Rebinding the same set of cameras creates a different token.
+    internal class CameraRetirement
     private class Capture(
         val source: CmafCaptureLifecycle,
         val previousCleanup: CompletableDeferred<Boolean>?,
@@ -27,6 +29,8 @@ internal class PlaybackWorkCoordinator(
         val cleanup = CompletableDeferred<Boolean>()
         val ticket=CaptureTicket()
         var job: Job? = null
+        var retirement: CameraRetirement? = null
+        var handoffClaimed = false
         var refreshable = false
         var refreshing:Capture? = null
     }
@@ -131,6 +135,33 @@ internal class PlaybackWorkCoordinator(
             val released=runCatching{retirement()}.isSuccess
             completed.complete(prior&&released)
         }.invokeOnCompletion{completed.complete(false)}
+    }
+
+    /** Only background pruning of an installed picture is interruptible. The
+     * transfer claim is irreversible even if its publication fence has cleared. */
+    fun markCameraRetirement(ticket: CaptureTicket, retirement: CameraRetirement) {
+        val owner = checkNotNull(currentCapture)
+        check(owner.ticket === ticket && owner.job == null && owner.retirement == null)
+        owner.retirement = retirement
+    }
+
+    fun ownsCameraRetirement(retirement: CameraRetirement): Boolean =
+        currentCapture?.retirement === retirement
+
+    fun claimCameraHandoff(ticket: CaptureTicket) {
+        val owner = currentCapture?.takeIf { it.ticket === ticket }
+            ?: throw kotlinx.coroutines.CancellationException("Camera retirement superseded")
+        owner.handoffClaimed = true
+    }
+
+    fun yieldCameraRetirement(retirement: CameraRetirement, revoked: () -> Unit): Boolean {
+        val owner = currentCapture ?: return false
+        if (owner.retirement !== retirement || owner.handoffClaimed || owner.job?.isActive != true) return false
+        currentCapture = null
+        // Cancellation can synchronously install another owner. Clear the old
+        // preparation flags first. New workers still await the normal drain.
+        try { revoked() } finally { retireCapture(owner) }
+        return true
     }
 
     fun cancelCapture() {

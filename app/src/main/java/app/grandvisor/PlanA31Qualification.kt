@@ -100,10 +100,17 @@ internal object PlanA31Qualification {
                 val recorded = operationEvidence.opt("recorded") as? Int ?: -1
                 val discarded = operationEvidence.opt("discarded") as? Int ?: -1
                 val findings = operationEvidence.opt("findings") as? Int ?: -1
+                val unmatched = if (operationEvidence.has("unmatchedArchiveClaims"))
+                    operationEvidence.opt("unmatchedArchiveClaims") as? Int ?: -1 else 0
+                val permissions = if (operationEvidence.has("unmatchedPermissions"))
+                    operationEvidence.opt("unmatchedPermissions") as? Int ?: -1 else 0
                 when {
-                    recorded < 0 || discarded < 0 || findings !in 0..recorded -> "INVALID"
+                    recorded < 0 || discarded < 0 || findings !in 0..recorded ||
+                        unmatched !in 0..(recorded-findings) || permissions !in 0..(recorded-findings-unmatched) -> "INVALID"
                     findings > 0 -> "CONFLICT"
                     discarded > 0 -> "TRUNCATED"
+                    unmatched > 0 -> "UNMATCHED_ARCHIVE_CLAIMS"
+                    permissions > 0 -> "UNMATCHED_PERMISSIONS"
                     recorded == 0 -> "EMPTY"
                     else -> "RECONCILED"
                 }
@@ -118,7 +125,8 @@ internal object PlanA31Qualification {
         val selectionSampled = ordinarySelection || (completedSelections?.optInt("OTHER") ?: 0) > 0
         val mapSampled = consumed("map.pose", "SCREEN_RENDER_SAMPLE")
         val towerSampled = consumed("tower.rank", "SCREEN_RENDER_SAMPLE")
-        val recoverySampled = consumed("origin.admit", "PROGRAMME")
+        val recoverySampled = (reconciledOperations?.optJSONObject("nativeOriginBodyProgressByRoute")
+            ?.optInt("PROGRAMME") ?: 0) > 0
         val scheduledCasesComplete = covered && missingPairs.isEmpty() && rendition && operationStatus == "RECONCILED"
         val casesComplete = !focused && scheduledCasesComplete && geometry && hud
         val metadata = campaign.optJSONObject("metadataFixture")
@@ -149,6 +157,8 @@ internal object PlanA31Qualification {
             else "Sampled native selection receipts reconciled by owner, operation, generation and ticket",
             when (operationStatus) {
                 "TRUNCATED" -> "Ownership capture discarded ${operationEvidence?.optInt("discarded")} receipts"
+                "UNMATCHED_ARCHIVE_CLAIMS" -> "Archive claims lack a captured queue entry"
+                "UNMATCHED_PERMISSIONS" -> "Permission grants lack a captured selection or reservation"
                 "NOT_RECORDED", "EMPTY" -> "Ownership receipts are missing"
                 "INVALID" -> "Ownership receipt counters are invalid"
                 else -> "Full installed-route correlation and independent log verification"
@@ -168,8 +178,8 @@ internal object PlanA31Qualification {
             "Selection and seek effects per generation, physical playback and retirement")
         row(8, "Media recovery", cacheFixtureVerified || recoverySampled,
             when {
-                cacheFixtureVerified && recoverySampled -> "Controlled cache fixture and native recovery admission observed"
-                recoverySampled -> "A sampled native recovery admission was consumed"
+                cacheFixtureVerified && recoverySampled -> "Controlled cache fixture and native programme probe body progress observed"
+                recoverySampled -> "A programme recovery probe granted by Rust delivered media bytes"
                 else -> "Controlled Media3 playlist consumed from the Rust cache and retired"
             },
             "Eligible provider cache consumption and programme refill after controlled origin faults")
@@ -211,6 +221,8 @@ internal object PlanA31Qualification {
         val reason = when (qualification.getString("operationReconciliationStatus")) {
             "CONFLICT" -> "ownership receipts did not reconcile"
             "TRUNCATED" -> "ownership capture discarded receipts"
+            "UNMATCHED_ARCHIVE_CLAIMS" -> "archive claims lack a captured queue entry"
+            "UNMATCHED_PERMISSIONS" -> "permission grants lack a captured selection or reservation"
             "EMPTY", "NOT_RECORDED" -> "ownership receipts are missing"
             "INVALID" -> "ownership receipt counters are invalid"
             else -> return

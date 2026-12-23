@@ -7,6 +7,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import app.grandvisor.ManifestProtocol
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -76,6 +77,267 @@ class F1HlsFeedCaptureTest {
             assertTrue(cache.lookupTotals().getValue("PARSE_BODY_REUSED")>0)
             assertEquals(0L,cache.lookupTotals().getValue("PLAYLIST_HIT"))
         } finally { foreground.reset(); warm.reset(); cache.clear() }
+    }
+
+    @Test fun addingCamerasReusesOnlyTheAuthorizedFiniteReplaySnapshot() = runBlocking<Unit> {
+        val files = network(4).files
+        for (policy in listOf("", "no-store", "no-cache", "max-age=0")) {
+            val net = Network(files, if (policy.isEmpty()) emptyMap() else mapOf("Cache-Control" to listOf(policy)))
+            val cache = FiniteArchiveMetadataReuse(replaySnapshots=true)
+            suspend fun prepare(count: Int, network: String, token: String = "auth") {
+                val capture = F1HlsFeedCapture(net.factory, finiteReuse=cache.scope("ua",token,"entitlement"),
+                    metadataScope={ network })
+                try {
+                    val session = capture.prepareVod(feeds(count),100,"channel-0")
+                    try { assertTrue(session.segment(0).isNotEmpty()) } finally { session.close() }
+                } finally { capture.reset() }
+            }
+            try {
+                prepare(2,"wifi")
+                prepare(4,"wifi")
+                val expected = if (policy.isEmpty()) 1 else 2
+                for (resource in listOf("master.m3u8","video.m3u8","init.mp4")) {
+                    assertEquals("$policy $resource",expected,net.requested.count { it=="https://media.test/f0/$resource" })
+                    assertEquals(1,net.requested.count { it=="https://media.test/f3/$resource" })
+                }
+                prepare(4,"mobile")
+                prepare(4,"mobile","other")
+                assertEquals(expected+2,net.requested.count { it=="https://media.test/f0/master.m3u8" })
+                assertEquals(expected+2,net.requested.count { it=="https://media.test/f0/init.mp4" })
+            } finally { cache.clear() }
+        }
+    }
+
+    @Test fun build28ProgrammeProofRequiresUnexpiredExactGraphNetworkAndOwner() {
+        var now = 100L
+        val owner = FiniteArchiveMetadataReuse(replaySnapshots = true, nowMs = { now })
+        val scope = owner.scope("ua","auth","ticket")
+        val uri = Uri.parse("https://fixture.test/master.m3u8")
+        val parser = androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser()
+        val master = parser.parse(uri,"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=20000\nvideo.m3u8\n".byteInputStream())
+            as androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
+        fun parse(end: Boolean = true) = parser.parse(uri,
+            ("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\ns.m4s\n" +
+                if (end) "#EXT-X-ENDLIST\n" else "").byteInputStream())
+            as androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+        val video = parse()
+        val clock = parse()
+        fun request(selected: androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist = video,
+                    kind: ArchiveProgrammeProofs.Kind = ArchiveProgrammeProofs.Kind.CAPTION) =
+            ArchiveProgrammeProofs.Request("https://fixture.test/text.m3u8",master,selected,clock,kind)
+        try {
+            scope.rememberProgramme(request(),"wifi",200L,parse(false))
+            assertFalse(scope.programmeVerified(request(),"wifi"))
+            scope.rememberProgramme(request(),"wifi",200L,parse())
+            assertTrue(scope.programmeVerified(request(),"wifi"))
+            assertFalse(scope.programmeVerified(request(),"mobile"))
+            assertFalse(scope.programmeVerified(request(parse()),"wifi"))
+            assertFalse(scope.programmeVerified(request(kind=ArchiveProgrammeProofs.Kind.REQUIRED_AUDIO),"wifi"))
+            now = 200L
+            assertFalse(scope.programmeVerified(request(),"wifi"))
+            scope.rememberProgramme(request(),"wifi",300L,parse())
+            assertTrue(scope.programmeVerified(request(),"wifi"))
+            val replacement = owner.scope("ua","other","ticket")
+            assertFalse(scope.programmeVerified(request(),"wifi"))
+            assertFalse(replacement.programmeVerified(request(),"wifi"))
+        } finally { owner.clear() }
+    }
+
+    @Test fun build28AlreadyCachedFirstCameraPermitsNextPickWithoutInventingAStore() = runBlocking<Unit> {
+        val net = network(2)
+        val owner = FiniteArchiveMetadataReuse(replaySnapshots = true)
+        val scope = owner.scope("ua","auth","ticket")
+        suspend fun warm(network: String, reused: Boolean) {
+            val (picker, receipt) = scope.withWarmReceipt()
+            val capture = F1HlsFeedCapture(net.factory,finiteReuse=picker,speculativeMetadata=true,
+                metadataScope={network})
+            val progress = F1HlsFeedCapture.WarmProgress()
+            try {
+                val stored = capture.warmMetadata(feeds(2).first(),0,540,progress=progress) { true }
+                assertEquals(!reused,stored)
+                assertEquals(!reused,progress.published)
+                assertEquals(reused,progress.reusedPrerequisites)
+                assertEquals(if (reused) 0 to 0 else 2 to 1,receipt.residentMetadata(network))
+            } finally { capture.reset() }
+        }
+        try {
+            warm("wifi",false)
+            warm("wifi",true)
+            warm("mobile",false)
+            assertEquals(2,net.requested.count { it.endsWith("master.m3u8") })
+        } finally { owner.clear() }
+    }
+
+    @Test fun build28SupersededBatchKeepsOnlyIndependentValidatedLaneMetadata() = runBlocking<Unit> {
+        val net = network(2)
+        val owner = FiniteArchiveMetadataReuse(replaySnapshots = true)
+        val scope = owner.scope("ua","auth","ticket")
+        suspend fun edit(network: String) {
+            val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope,metadataScope={network})
+            try {
+                capture.prepareVod(feeds(2),100,"channel-0",incumbentLabels=setOf("channel-0"),
+                    programmeReserveMs=7700L).close()
+            } finally { capture.reset() }
+        }
+        try {
+            net.beforeOpen = { spec ->
+                if (spec.uri.toString().endsWith(".m4s")) throw kotlinx.coroutines.CancellationException("new edit")
+            }
+            assertTrue(runCatching { edit("wifi") }.isFailure)
+            assertTrue(net.requested.any { it.endsWith(".m4s") })
+            net.beforeOpen = null
+            edit("wifi")
+            for (file in listOf("/master.m3u8","/video.m3u8","/init.mp4"))
+                assertEquals(file,2,net.requested.count { it.endsWith(file) })
+            edit("mobile")
+            for (file in listOf("/master.m3u8","/video.m3u8","/init.mp4"))
+                assertEquals(file,4,net.requested.count { it.endsWith(file) })
+        } finally { owner.clear() }
+    }
+
+    @Test fun refreshAtRawCapacityReplacesOnlyItsOwnBytes() {
+        val owner = FiniteArchiveMetadataReuse { 100L }
+        val scope = owner.scope("ua","auth","ticket")
+        val uri = Uri.parse("https://fixture.test/video.m3u8")
+        val raw = ("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\ns.m4s\n#EXT-X-ENDLIST\n#")
+            .padEnd(512 * 1024,'x').encodeToByteArray()
+        val media = androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser().parse(uri,raw.inputStream())
+        fun key(i:Int) = FiniteArchiveMetadataReuse.PlaylistKey("https://fixture.test/$i.m3u8",null)
+        fun store(i:Int) = scope.rememberPlaylistUntil(key(i),media,200L,false,raw,"wifi")
+        try {
+            repeat(4) { assertTrue(store(it)) }
+            val before = owner.lookupSnapshot()
+            assertTrue(store(0))
+            assertEquals(0L,owner.lookupTotals(before)["PLAYLIST_RAW_CAPACITY_DENIED"])
+            assertTrue(store(4))
+            assertEquals(1L,owner.lookupTotals(before)["PLAYLIST_RAW_CAPACITY_DENIED"])
+            assertNull(scope.playlistHit(key(4))?.raw)
+            repeat(4) { assertArrayEquals(raw,scope.playlistHit(key(it))?.raw) }
+        } finally { owner.clear() }
+    }
+
+    @Test fun build28WideEditsKeepEightLongCameraPlaylistsAndVerifiedProgrammeTracks() = wideReplay(1302)
+
+    @Test fun eightFeedReturnKeepsProgrammeAndVideoAt1396Segments() = wideReplay(1396)
+
+    @Test fun longReplayKeepsEightVideoPlaylistsAt1800Segments() = wideReplay(1800)
+
+    private fun wideReplay(segments:Int) = runBlocking<Unit> {
+        val dir = System.getenv("GRANDVISOR_HEVC_TILE_FIXTURE_DIR")?.let(::File)
+        assumeTrue("Full-CTB tiled source fixtures are not configured", dir != null)
+        val source = File(dir!!,"source_vod_tiled_2x2.hevc")
+        val files = network(8,samplesPerFragment=50,annexBFile=source).files.toMutableMap()
+        val base = "https://media.test/f0/"
+        files[base+"master.m3u8"] = files.getValue(base+"master.m3u8").decodeToString()
+            .replace("#EXTM3U\n","#EXTM3U\n" +
+                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"English\",LANGUAGE=\"en\",URI=\"en.m3u8\"\n" +
+                "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"cc\",NAME=\"English\",LANGUAGE=\"en\",URI=\"text.m3u8\"\n" +
+                "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"cc\",NAME=\"French\",LANGUAGE=\"fr\",URI=\"fr.m3u8\"\n")
+            .replace("BANDWIDTH=1000000,","BANDWIDTH=1000000,AUDIO=\"aud\",SUBTITLES=\"cc\",").encodeToByteArray()
+        val stamp = "#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n"
+        fun longPlaylist(suffix:String,map:String = "") = buildString {
+            append("#EXTM3U\n#EXT-X-TARGETDURATION:2\n$stamp$map")
+            repeat(segments) { append("#EXTINF:2.0,\ns$it.$suffix\n") }
+            append("#EXT-X-ENDLIST\n")
+        }.encodeToByteArray()
+        for (i in 0..7) files["https://media.test/f$i/video.m3u8"] =
+            longPlaylist("m4s","#EXT-X-MAP:URI=\"init.mp4\"\n")
+        files[base+"en.m3u8"] = longPlaylist("aac")
+        files[base+"text.m3u8"] = longPlaylist("vtt")
+        files[base+"fr.m3u8"] = longPlaylist("vtt")
+        val net = Network(files)
+        val owner = FiniteArchiveMetadataReuse(replaySnapshots=true)
+        val scope = owner.scope("ua","auth","ticket")
+        suspend fun select(count:Int, prior:Int) {
+            val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope,metadataScope={"wifi"})
+            try {
+                capture.prepareVod(feeds(count),100,"channel-0",commentary="en",
+                    incumbentLabels=feeds(prior).mapTo(mutableSetOf()) { it.label },programmeReserveMs=7_600L).use {
+                    assertTrue(requireNotNull(it.audioUri) in it.stableAudioUris)
+                    assertEquals(2,it.captionSources.getValue("channel-0").renditions.size)
+                }
+            } finally { capture.reset() }
+        }
+        try {
+            select(4,1)
+            select(8,4)
+            select(1,8)
+            select(8,1)
+            for (resource in listOf("master.m3u8","video.m3u8","init.mp4"))
+                assertEquals(resource,8,net.requested.count { it.endsWith(resource) })
+            for (resource in listOf("en.m3u8","text.m3u8","fr.m3u8"))
+                assertEquals(resource,1,net.requested.count { it.endsWith(resource) })
+        } finally { owner.clear() }
+    }
+
+    @Test fun build27TraceNineReusesFinitePrerequisitesAtTwentyPointTwoSecondsOnlyUntilOriginalDeadline() = runBlocking<Unit> {
+        for ((policy, expectedReads) in listOf("" to 1, "max-age=10" to 2, "no-store" to 2)) {
+            val headers = if (policy.isEmpty()) emptyMap() else mapOf("Cache-Control" to listOf(policy))
+            val net = Network(network(2).files, headers)
+            var now = android.os.SystemClock.elapsedRealtime()
+            val cache = FiniteArchiveMetadataReuse(replaySnapshots = true, nowMs = { now })
+            val scope = cache.scope("ua","auth","entitlement")
+            suspend fun edit() {
+                val capture = F1HlsFeedCapture(net.factory, finiteReuse = scope, metadataScope = { "wifi" })
+                try { capture.prepareVod(feeds(2), 100, "channel-0").close() }
+                finally { capture.reset() }
+            }
+            try {
+                edit()
+                val start = android.os.SystemClock.elapsedRealtime()
+                now = start + 20_249L
+                edit()
+                fun checkRequests(expected: Int) {
+                    for (feed in 0..1) for (resource in listOf("master.m3u8","video.m3u8","init.mp4"))
+                        assertEquals("$policy $resource",expected,net.requested.count { it=="https://media.test/f$feed/$resource" })
+                }
+                checkRequests(expectedReads)
+                val local = policy.isEmpty()
+                if (local) {
+                    now = start + 38_180L
+                    edit()
+                    checkRequests(1)
+                }
+                now = start + (if (local) FiniteArchiveMetadataReuse.REPLAY_METADATA_MS else FiniteArchiveMetadataReuse.MAX_TTL)
+                edit()
+                checkRequests(expectedReads + 1)
+                if (local) {
+                    assertTrue(cache.lookupTotals().getValue("PLAYLIST_EXPIRED") >= 4L)
+                    assertTrue(cache.lookupTotals().getValue("INIT_EXPIRED") >= 2L)
+                }
+            } finally { cache.clear() }
+        }
+    }
+
+    @Test fun wideEditRetainsExactMasterWithoutExtendingExpiryOrClaimingAHit() {
+        var now = 100L
+        val owner = FiniteArchiveMetadataReuse(replaySnapshots = true, nowMs = { now })
+        val scope = owner.scope("ua","auth","ticket")
+        val uri = Uri.parse("https://fixture.test/master.m3u8")
+        val key = FiniteArchiveMetadataReuse.PlaylistKey(uri.toString(),null)
+        val parser = androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser()
+        val master = parser.parse(uri,"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=20000\nvideo.m3u8\n".byteInputStream())
+            as androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
+        val body = buildString {
+            append("#EXTM3U\n#EXT-X-TARGETDURATION:1\n")
+            repeat(1396) { append("#EXTINF:1,\ns$it.m4s\n") }
+            append("#EXT-X-ENDLIST\n")
+        }
+        val media = parser.parse(uri,body.byteInputStream())
+        fun addTrack(i:Int) = assertTrue(scope.rememberPlaylistUntil(
+            key.copy(uri="https://fixture.test/$i.m3u8",master=master),media,300L,false,null,"wifi"))
+        try {
+            assertTrue(scope.rememberPlaylistUntil(key,master,200L,false,null,"wifi"))
+            repeat(5,::addTrack)
+            scope.prioritizeMasters(setOf(uri.toString()),"wifi")
+            val before = owner.lookupSnapshot()
+            for (i in 5..11) addTrack(i)
+            assertEquals(1L,owner.lookupTotals(before)["PLAYLIST_CAPACITY_EVICTED"])
+            assertEquals(0L,owner.lookupTotals()["PLAYLIST_HIT"])
+            assertSame(master,scope.playlist(key))
+            now = 200L
+            assertNull(scope.playlist(key))
+        } finally { owner.clear() }
     }
 
     @Test fun missingLifetimeRefetchesAndReusesOnlyIdenticalFiniteParses() = runBlocking {
@@ -276,6 +538,7 @@ class F1HlsFeedCaptureTest {
         // log. synchronizedList protects add, not iteration. Give every
         // assertion one immutable snapshot taken under the same monitor.
         val requested: List<String> get() = synchronized(requestLog) { requestLog.toList() }
+        var onlyCacheMedia = false
         var beforeOpen: ((DataSpec) -> Unit)? = null
         val factory = DataSource.Factory {
             object : DataSource {
@@ -289,7 +552,8 @@ class F1HlsFeedCaptureTest {
                 }
                 override fun read(buffer: ByteArray, offset: Int, length: Int) = delegate!!.read(buffer, offset, length)
                 override fun getUri(): Uri? = delegate?.uri
-                override fun getResponseHeaders(): Map<String,List<String>> = headers
+                override fun getResponseHeaders(): Map<String,List<String>> =
+                    if (onlyCacheMedia && !uri.toString().endsWith(".m4s")) emptyMap() else headers
                 override fun close() { delegate?.close() }
             }
         }
@@ -668,6 +932,27 @@ seg.m4s
         } finally { session.close(); capture.reset() }
     }
 
+    @Test fun onlyRungForIncumbentCanLoadDuringIncomingMasterWithoutRepeatingInit() = runBlocking<Unit> {
+        val net = network(2)
+        val firstInit = java.util.concurrent.CountDownLatch(1)
+        net.beforeOpen = { spec ->
+            when (spec.uri.path) {
+                "/f0/init.mp4" -> firstInit.countDown()
+                "/f1/master.m3u8" -> assertTrue("Incumbent must not wait at the master barrier",
+                    firstInit.await(5,java.util.concurrent.TimeUnit.SECONDS))
+                else -> Unit
+            }
+        }
+        val capture = F1HlsFeedCapture(net.factory)
+        try {
+            capture.prepareVod(feeds(2), 0, "channel-0", programmeReserveMs = 11_000L,
+                incumbentLabels = setOf("channel-0")).use {
+                assertEquals(2,net.requested.count { uri -> uri.endsWith("init.mp4") })
+                assertEquals(2,net.requested.count { uri -> uri.endsWith("video.m3u8") })
+            }
+        } finally { capture.reset() }
+    }
+
     @Test fun independentRenditionsLoadInitWhileAnotherMasterIsStillPending() = runBlocking {
         val tileDir = System.getenv("GRANDVISOR_HEVC_TILE_FIXTURE_DIR")?.let(::File)
         assumeTrue("Tiled VOD fixture is not configured", tileDir != null)
@@ -962,8 +1247,189 @@ seg.m4s
     // Exercise the actual Media3 extractor and sample queue, including the
     // case where a previous layout has already filled the whole replay.
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun providerParentKeepsOriginalPayloadAndSwitchesToGridAtFirstQueuedIdr() = runBlocking<Unit> {
+        val files = archiveSwitchInputs().toMutableMap()
+        val prefix = ByteBuffer.allocate(16).putInt(16).putInt(0x73747970).putInt(0x636d6673).putInt(0).array()
+        for (lane in 0..1) {
+            val base = "https://media.test/f$lane/"
+            val init = files.getValue(base + "init.mp4")
+            val original = files.getValue(base + "s0.m4s")
+            val metadata = CmafBoxInspector.inspect(init)
+            val frames = CmafBoxInspector.inspect(original, metadata).fragments.single().sampleTimings
+            var offset = original.size - frames.sumOf { requireNotNull(it.sampleSizeBytes).toInt() }
+            // Three independent 1.92 s picture groups inside a 5.76 s provider
+            // parent. Include an AUD before the first slice of each IDR.
+            val group = frames.take(48).mapIndexed { index, frame ->
+                val end = offset + requireNotNull(frame.sampleSizeBytes).toInt()
+                val aud = if (index == 0) byteArrayOf(0,0,0,3,70,1,16) else byteArrayOf()
+                val data = aud + original.copyOfRange(offset,end)
+                offset = end
+                HevcClearCmafFragmentWriter.Sample(data,3600,0,requireNotNull(frame.sampleFlags))
+            }
+            val samples = group + group + group
+            fun parent(index: Int) = prefix + HevcClearCmafFragmentWriter.write(lane + 1L,
+                index + 1L, index * 518400L, samples, false, false)
+            for (index in 0..1) files[base + "s$index.m4s"] = parent(index)
+            for (name in listOf("video.m3u8", "en.m3u8")) {
+                files[base + name] = files.getValue(base + name).decodeToString()
+                    .replace("TARGETDURATION:2", "TARGETDURATION:6")
+                    .replace(Regex("#EXTINF:2(?:[.]0)?,"), "#EXTINF:5.76,").encodeToByteArray()
+            }
+            val bytes = files.getValue(base + "s1.m4s")
+            fun direct(body: ByteArray, duration: Long = 5_760_000L) = HevcClearCmafGridComposer.passThrough(
+                HevcClearCmafGridComposer.Feed(init,listOf(body),"channel-$lane"),true,
+                ArchiveGop.Window(5_760_000L,duration))
+            val output = direct(bytes)
+            assertSame(bytes,output.mediaFragments.single())
+            assertEquals(listOf(5_760_000L,7_680_000L,9_600_000L),output.sourcePieces.map { it.startUs })
+            val folder = System.getenv("GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR")?.let(::File)
+            if (folder != null) File(folder,"source-$lane.mp4").writeBytes(init + bytes)
+            ArchiveFragmentLease(bytes) {}.use { body ->
+                output.sourcePieces.forEachIndexed { index, part ->
+                    val out = ByteArray(part.size)
+                    part.read(body,out,0,0,out.size)
+                    val report = CmafBoxInspector.inspect(out,metadata).fragments.single()
+                    assertEquals(48,report.sampleCount)
+                    assertEquals(lane + 1L,report.trackId)
+                    assertEquals(518400L + index * 172800L,report.baseDecodeTimeTicks)
+                    assertEquals(2,ByteBuffer.wrap(out).getInt(20))
+                    val payload = ByteArrayOutputStream()
+                    group.forEach { payload.write(it.data) }
+                    assertArrayEquals(payload.toByteArray(),out.copyOfRange(out.size - payload.size(),out.size))
+                    if (folder != null) File(folder,"piece-$lane-$index.mp4").writeBytes(init + out)
+                }
+            }
+            for (version in 0..1) {
+                val size = 44 + version*8
+                val index = ByteBuffer.allocate(size).putInt(size).putInt(0x73696478)
+                    .putInt(version shl 24).putInt(lane+1).putInt(90000)
+                if (version == 0) index.putInt(0).putInt(0) else index.putLong(0).putLong(0)
+                index.putInt(1).putInt(128).putInt(518400).putInt(0x90000000.toInt())
+                // Also run the real adaptive Media3 queue below with a v0
+                // trailer on group zero and a v1 trailer on group one.
+                fun box(type:String, payload:ByteArray) = ByteBuffer.allocate(payload.size+8)
+                    .putInt(payload.size+8).put(type.toByteArray()).put(payload).array()
+                val type = box("styp","msdh".toByteArray()+ByteArray(4)+"msdhmsix".toByteArray())
+                val combo = if(version==0) type+index.array() else index.array()+type
+                files[base+"s$version.m4s"] = parent(version) + combo
+                assertEquals(3,direct(bytes+type).sourcePieces.size)
+                assertTrue(direct(bytes+type+type).sourcePieces.isEmpty())
+                assertTrue(direct(bytes+box("styp",ByteArray(8))).sourcePieces.isEmpty())
+                assertTrue(direct(bytes+box("styp","msdh12345".toByteArray())).sourcePieces.isEmpty())
+                assertTrue(direct(bytes+box("styp","fake1234".toByteArray())).sourcePieces.isEmpty())
+                val clock=ByteBuffer.allocate(28).putInt(28).putInt(0x70726674)
+                    .putInt(0).putInt(lane+1).putLong(123L).putInt(518400).array()
+                for (leading in listOf(false,true)) {
+                    val timed=if(leading) clock+bytes+combo else bytes+combo+clock
+                    val timedParts=direct(timed).sourcePieces
+                    assertEquals(3,timedParts.size)
+                    ArchiveFragmentLease(timed) {}.use { body ->
+                        val part=if(leading) timedParts.first() else timedParts.last()
+                        val out=ByteArray(part.size)
+                        part.read(body,out,0,0,out.size)
+                        assertArrayEquals(clock,if(leading) out.copyOf(clock.size) else out.takeLast(clock.size).toByteArray())
+                        assertEquals(48,CmafBoxInspector.inspect(out,metadata).fragments.single().sampleCount)
+                    }
+                    assertTrue(direct(timed+clock).sourcePieces.isEmpty())
+                }
+                val indexed = bytes + combo
+                assertSame(indexed,direct(indexed).mediaFragments.single())
+                val parts = direct(indexed).sourcePieces
+                assertEquals(3,parts.size)
+                ArchiveFragmentLease(indexed) {}.use { body ->
+                    parts.forEachIndexed { i, piece ->
+                        val out = ByteArray(piece.size)
+                        piece.read(body,out,0,0,out.size)
+                        val local = ByteBuffer.wrap(out)
+                        assertEquals(0x73696478,local.getInt(4))
+                        assertEquals(out.size-52,local.getInt(40))
+                        assertEquals(518400L+i*172800L,local.getLong(20))
+                        assertEquals(172800,local.getInt(44))
+                        if (folder != null) File(folder,"indexed-$version-$lane-$i.mp4").writeBytes(init+out)
+                        assertEquals(48,CmafBoxInspector.inspect(out,metadata).fragments.single().sampleCount)
+                    }
+                }
+                assertTrue(direct(indexed + index.array()).sourcePieces.isEmpty())
+                for ((offset,value) in listOf(8 to 1,12 to 0,16 to 0,size-16 to 2,size-12 to -1,size-8 to 0)) {
+                    val bad = index.array().copyOf()
+                    ByteBuffer.wrap(bad).putInt(offset,value)
+                    assertTrue(direct(bytes + bad).sourcePieces.isEmpty())
+                }
+            }
+            val padded=bytes+ByteBuffer.allocate(12).putInt(12).putInt(0x66726565).putInt(0).array()
+            assertEquals(output.sourcePieces.map { it.startUs },direct(padded).sourcePieces.map { it.startUs })
+            assertTrue(direct(bytes,5_759_999L).sourcePieces.isEmpty())
+            val falseSync = bytes.copyOf()
+            ByteBuffer.wrap(falseSync).putInt(prefix.size + 92 + 16 + 8,0x02000000)
+            assertTrue(direct(falseSync).sourcePieces.isEmpty())
+            val auxiliary = ByteBuffer.allocate(20).putInt(20).putInt(0x70726674).array() + bytes
+            assertTrue(direct(auxiliary).sourcePieces.isEmpty())
+            for (version in 0..1) {
+                val length = 28 + 4 * version
+                val ref = ByteBuffer.allocate(length).putInt(length).putInt(0x70726674)
+                    .putInt(version shl 24).putInt(lane + 1).putLong(123L)
+                    .apply { if (version == 0) putInt(518400) else putLong(518400L) }.array()
+                val timed = ref + bytes
+                val pieces = direct(timed).sourcePieces
+                assertEquals(3,pieces.size)
+                ArchiveFragmentLease(timed) {}.use { body ->
+                    pieces.forEachIndexed { index, piece ->
+                        val out = ByteArray(piece.size)
+                        piece.read(body,out,0,0,out.size)
+                        if (index == 0) assertArrayEquals(ref,out.copyOf(length))
+                        else assertEquals(0x6d6f6f66,ByteBuffer.wrap(out).getInt(4))
+                        assertEquals(48,CmafBoxInspector.inspect(out,metadata).fragments.single().sampleCount)
+                    }
+                }
+                val appended = padded + ref
+                val trailing = direct(appended).sourcePieces
+                assertEquals(3,trailing.size)
+                ArchiveFragmentLease(appended) {}.use { body ->
+                    val last = trailing.last()
+                    val out = ByteArray(last.size)
+                    last.read(body,out,0,0,out.size)
+                    assertArrayEquals(ref,out.copyOfRange(out.size-length,out.size))
+                    val cross = ByteArray(length + 3)
+                    last.read(body,cross,0,out.size-cross.size,cross.size)
+                    assertArrayEquals(out.takeLast(cross.size).toByteArray(),cross)
+                    val end = ByteArray(3)
+                    last.read(body,end,0,out.size-3,3)
+                    assertArrayEquals(ref.takeLast(3).toByteArray(),end)
+                    assertEquals(48,CmafBoxInspector.inspect(out,metadata).fragments.single().sampleCount)
+                }
+                assertTrue(direct(ref + timed).sourcePieces.isEmpty())
+                assertTrue(direct(timed + ref).sourcePieces.isEmpty())
+                ByteBuffer.wrap(ref).putInt(12,lane+2)
+                assertTrue(direct(ref + bytes).sourcePieces.isEmpty())
+                assertTrue(direct(bytes + ref).sourcePieces.isEmpty())
+            }
+        }
+        val net = Network(files)
+        val primary = F1HlsFeedCapture(net.factory)
+        val added = F1HlsFeedCapture(net.factory)
+        try {
+            primary.prepareVod(feeds(1),0,"channel-0",commentary="en").use { root ->
+                added.prepareVod(feeds(2),0,"channel-0",commentary="en").use { grid ->
+                    assertTrue(root.adaptiveTimelineMatches(grid,"channel-0"))
+                    assertTrue(root.hasIndexedGops())
+                    assertEquals(listOf(0L,1_920_000L,3_840_000L),grid.pieces(0).map { it.startUs })
+                    val returning = F1HlsFeedCapture(net.factory)
+                    try {
+                        returning.prepareVod(feeds(1),2520L,"channel-0",commentary="en").use { clipped ->
+                            verifyAdaptiveSampleStream(clipped,grid,startUs=2_520_000L)
+                        }
+                        returning.prepareVod(feeds(1),0,"channel-0",commentary="en").use { single ->
+                            verifyAdaptiveSampleStream(root, grid, continued=listOf(single), internalCut=true)
+                        }
+                    } finally { returning.reset() }
+                }
+            }
+        } finally { primary.reset(); added.reset() }
+    }
+
     private fun verifyAdaptiveSampleStream(root: HevcArchiveVodSession, expanded: HevcArchiveVodSession,
-        interrupt: String? = null, continued: List<HevcArchiveVodSession> = emptyList()) {
+        interrupt: String? = null, continued: List<HevcArchiveVodSession> = emptyList(),
+        internalCut: Boolean = false, startUs: Long = 0L) {
         val manifest = requireNotNull(root.preparedStaticManifest())
         val format = manifest.getPeriod(0).adaptationSets.single().representations.single().format
         val selection = androidx.media3.exoplayer.trackselection.FixedTrackSelection(
@@ -979,13 +1445,13 @@ seg.m4s
             androidx.media3.exoplayer.upstream.DefaultAllocator(true,64 * 1024))
         val output = androidx.media3.exoplayer.source.chunk.BaseMediaChunkOutput(
             intArrayOf(C.TRACK_TYPE_VIDEO),arrayOf(samples))
-        val info = androidx.media3.exoplayer.LoadingInfo.Builder().setPlaybackPositionUs(0).build()
+        val info = androidx.media3.exoplayer.LoadingInfo.Builder().setPlaybackPositionUs(startUs).build()
         val queue = mutableListOf<androidx.media3.exoplayer.source.chunk.MediaChunk>()
         fun loadVideo() {
             val holder = androidx.media3.exoplayer.source.chunk.ChunkHolder()
             repeat(2) {
                 holder.clear()
-                source.getNextChunk(info,queue.lastOrNull()?.endTimeUs ?: 0L,queue,holder)
+                source.getNextChunk(info,queue.lastOrNull()?.endTimeUs ?: startUs,queue,holder)
                 val chunk = requireNotNull(holder.chunk)
                 when (chunk) {
                     is androidx.media3.exoplayer.source.chunk.InitializationChunk -> chunk.init(output)
@@ -1009,6 +1475,149 @@ seg.m4s
             val slots=root.sourceLabels.indices.filterTo(mutableSetOf()) { slot ->
                 root.sourceLabels[slot] == expanded.sourceLabels.getOrNull(slot)
             }
+            if (startUs > 0) {
+                val prefix = queue.single() as ArchiveGopChunk
+                assertEquals(1_920_000L,prefix.startTimeUs)
+                assertEquals(startUs,prefix.clippedStartTimeUs)
+                assertEquals(3_840_000L,prefix.endTimeUs)
+                assertTrue(samples.seekTo(startUs,false))
+                loadVideo()
+                assertEquals(listOf(3_840_000L),root.queuedCutsUs)
+                assertEquals(3_840_000L,queue.last().startTimeUs)
+                assertEquals(5_760_000L,queue.last().endTimeUs)
+                assertEquals(3_840_000L,root.nextSplice(expanded,startUs/1000L,slots)?.startUs)
+                return
+            }
+            if (internalCut) {
+                assertEquals(48,retained)
+                assertEquals(5_760_000L,root.nextSplice(expanded,1000,slots)?.startUs)
+                loadVideo()
+                assertEquals(96,samples.writeIndex)
+                // The second chunk is complete, and the last one is still pending.
+                val pending = androidx.media3.exoplayer.source.chunk.ChunkHolder()
+                source.getNextChunk(info,queue.last().endTimeUs,queue,pending)
+                assertEquals(listOf(1_920_000L,3_840_000L),root.queuedCutsUs)
+                // Keep the real decoded parent and replacement. Extend only
+                // the incumbent index to reproduce a 51.84 s buffered queue.
+                val observed=root.queuedCutsUs
+                val longQueue=List(27) { index -> index*1_920_000L }
+                val artificialCuts=ArchiveCameraChange.completedCuts(longQueue) {
+                    it.takeIf { time -> time%5_760_000L!=0L }
+                }
+                assertTrue(root.publishQueue(root.currentQueue(),emptyList(),artificialCuts))
+                val cut = requireNotNull(root.nextSplice(expanded,1000,slots))
+                assertEquals(3_840_000L,root.nextSplice(expanded,1570,slots)?.startUs)
+                assertTrue(root.publishQueue(root.currentQueue(),emptyList(),observed))
+                assertTrue(cut.internalCut)
+                assertEquals(1_920_000L,cut.startUs)
+                // Reproduce #9. A continuation carries the parent's index,
+                // but cancelling it cannot recreate a consumed first piece.
+                val missed = cut.copy(startUs=0L,internalCut=false)
+                val tail = pending.chunk as ArchiveGopChunk
+                assertTrue(root.localVideoSplice.arm(missed))
+                repeat(60) {
+                    assertFalse(source.shouldCancelLoad(1_000_000L,tail,queue + tail))
+                }
+                assertTrue(root.localVideoSplice.cancelBeforeRead(expanded))
+                assertEquals(3_840_000L,root.nextSplice(expanded,1620,slots)?.startUs)
+                root.rendererReadUs=1_910_000L
+                assertEquals(3_840_000L,root.nextSplice(expanded,1620,slots)?.startUs)
+                root.rendererReadUs=1_500_000L
+                // The replacement and incumbent independently indexed these
+                // IDRs. Exercise each playback rate across both sides of the fence.
+                for (speed in listOf(.25f,.5f,1f,1.5f,2f)) {
+                    assertEquals(cut,root.retryQueuedCut(missed,1000,speed))
+                    assertTrue(expanded.hasRetainedHandoffAt(1920L))
+                    val leadUs=if (speed==1f) 225_000L else (350_000.0*speed).toLong()
+                    // Sweep both the original and pinned thresholds. The
+                    // unpinned 350 ms rule above still applies at every speed.
+                    for (delta in -145L..20L) {
+                        val at=1920L-leadUs/1000+delta
+                        assertEquals("speed=$speed positionMs=$at",
+                            if (at*1000+leadUs < 1_920_000L) 1_920_000L else 3_840_000L,
+                            root.nextSplice(expanded,at,slots,speed)?.startUs)
+                    }
+                }
+                val pinned = requireNotNull(root.nextSplice(expanded,1620,slots))
+                assertTrue(pinned.pinnedIdr)
+                assertEquals(pinned,root.retryQueuedCut(missed,1620,1f))
+                assertEquals(pinned,root.retryQueuedCut(missed,1694,1f))
+                assertEquals(3_840_000L,root.retryQueuedCut(missed,1695,1f)?.startUs)
+                assertEquals(3_840_000L,root.retryQueuedCut(missed,1620,1.5f)?.startUs)
+                root.rendererReadUs=-1L
+                assertEquals(3_840_000L,root.retryQueuedCut(missed,1620,1f)?.startUs)
+                root.rendererReadUs=1_860_000L
+                assertEquals(3_840_000L,root.retryQueuedCut(missed,1620,1f)?.startUs)
+                root.rendererReadUs=1_500_000L
+                assertTrue(expanded.holdsIndexedCut(pinned.group,pinned.startUs,pinned.endUs))
+                assertFalse(expanded.holdsIndexedCut(pinned.group,pinned.startUs+1,pinned.endUs))
+                assertFalse(expanded.holdsIndexedCut(pinned.group,pinned.startUs,pinned.endUs+1))
+                assertNull(root.retryQueuedCut(missed,1000,Float.NaN))
+                assertNull(root.retryQueuedCut(cut,1000,1f))
+                // Build 26. The renderer crossed the cut while the playback clock
+                // still had 470 ms left. Recover the next verified IDR in this parent.
+                root.rendererReadUs=2_040_000L
+                val recovered = requireNotNull(root.retryQueuedCut(cut,1450,1f))
+                assertEquals(cut.group,recovered.group)
+                assertEquals(3_840_000L,recovered.startUs)
+                root.rendererReadUs=3_780_000L
+                assertNull(root.retryQueuedCut(cut,1450,1f))
+                root.rendererReadUs=1_500_000L
+                val next = requireNotNull(root.retryQueuedCut(missed,1900,1f))
+                assertEquals(3_840_000L,next.startUs)
+                assertEquals(next,root.retryQueuedCut(cut,1920,1f))
+                assertTrue(root.localVideoSplice.arm(next))
+                assertTrue(source.shouldCancelLoad(1_920_000L,tail,queue + tail))
+                assertFalse(source.shouldCancelLoad(1_920_000L,tail,queue + tail))
+                assertTrue(root.localVideoSplice.cancelBeforeRead(expanded))
+                assertNull(root.retryQueuedCut(missed,3800,1f))
+                assertEquals(cut,root.retryQueuedCut(missed,1000,1f))
+                assertTrue(expanded.hasRetainedHandoffAt(1920L))
+                assertTrue(root.localVideoSplice.arm(cut))
+                assertEquals(1,source.getPreferredQueueSize(1_000_000L,queue))
+                samples.discardUpstreamSamples(retained)
+                queue.removeAt(1)
+                loadVideo()
+                assertEquals(96,samples.writeIndex)
+                assertEquals(expanded.codecFormatId,samples.upstreamFormat?.id)
+                assertEquals(cut.startUs,queue.last().startTimeUs)
+                assertTrue(root.localVideoSplice.submitted(cut.startUs,System.nanoTime()))
+                assertNotNull(root.localVideoSplice.publish(expanded))
+                loadVideo()
+                assertEquals(144,samples.writeIndex)
+                assertEquals(5_760_000L,queue.last().endTimeUs)
+
+                // #24 returned to one camera, then sought behind a retained
+                // prefix. Trim the first GOP with the real SampleQueue, claim
+                // the last GOP, and verify that the old grid is unreachable.
+                val single = continued.single()
+                samples.discardTo(1_920_000L,true,false)
+                assertEquals(retained,samples.firstIndex)
+                queue.removeAt(0)
+                val last = requireNotNull(root.nextSplice(single,2500L,slots))
+                assertEquals(3_840_000L,last.startUs)
+                assertTrue(root.localVideoSplice.arm(last))
+                assertEquals(1,source.getPreferredQueueSize(2_500_000L,queue))
+                samples.discardUpstreamSamples(2*retained)
+                queue.removeAt(1)
+                loadVideo()
+                assertEquals(single.codecFormatId,samples.upstreamFormat?.id)
+                assertTrue(root.localVideoSplice.submitted(last.startUs,System.nanoTime()))
+                assertSame(expanded,root.localVideoSplice.publish(single)?.retiredSource)
+                assertFalse(root.localVideoSplice.rebaseForSeek(single,2_000_000L))
+                assertFalse(samples.seekTo(0L,false))
+                assertTrue(root.localVideoSplice.rebaseForSeek(single,0L))
+                single.prioritizeSeek(0L)
+                samples.reset(false)
+                queue.clear()
+                loadVideo()
+                assertTrue(samples.writeIndex>0)
+                assertEquals(0L,queue.single().startTimeUs)
+                assertEquals(single.codecFormatId,samples.upstreamFormat?.id)
+                assertTrue(samples.seekTo(0L,false))
+                assertFalse(root.localVideoSplice.acceptsReader(root,expanded))
+                return
+            }
             val change = requireNotNull(root.nextSplice(expanded,1000,slots))
             // Compare admissible boundaries on the actual two-second fixture.
             // The former minimum of 350 ms of media skipped the next IDR at 0.5x.
@@ -1031,6 +1640,7 @@ seg.m4s
             assertFalse(source.shouldCancelLoad(1_000_000L,tail,pending))
             assertTrue(root.localVideoSplice.arm(change))
             assertTrue(source.shouldCancelLoad(1_000_000L,tail,pending))
+            assertFalse(source.shouldCancelLoad(1_000_000L,tail,pending))
             assertFalse(source.shouldCancelLoad(tail.startTimeUs,tail,pending))
             assertFalse(source.shouldCancelLoad(1_000_000L,tail,listOf(tail)))
             assertFalse(source.shouldCancelLoad(1_000_000L,queue.first(),pending))
@@ -1047,6 +1657,21 @@ seg.m4s
                 val laterHolder = androidx.media3.exoplayer.source.chunk.ChunkHolder()
                 source.getNextChunk(info,queue.last().endTimeUs,queue,laterHolder)
                 val later = laterHolder.chunk as androidx.media3.exoplayer.source.chunk.MediaChunk
+                assertTrue(change.startUs in root.queuedParentsUs)
+                assertTrue(expanded.tryRetainCachedHandoffAt(2000))
+                val near = requireNotNull(root.nextSplice(expanded,1750,slots,readUs=1_800_000L))
+                assertTrue("Expected queued 2s parent, got $near",near.pinnedParent)
+                assertEquals(change.startUs,near.startUs)
+                val snapshot=root.currentQueue()
+                val sampled=expanded.nextSplice(expanded,1750,slots,startupCuts=snapshot.cuts,
+                    readUs=1_800_000L,startupParents=snapshot.parents)
+                assertEquals(near,sampled)
+                root.invalidateCameraQueue()
+                assertFalse(root.publishQueue(snapshot,snapshot.parents,snapshot.cuts))
+                assertTrue(root.queuedParentsUs.isEmpty() && root.queuedCutsUs.isEmpty())
+                assertFalse(requireNotNull(root.nextSplice(expanded,1750,slots,readUs=1_800_000L)).pinnedParent)
+                assertTrue(root.publishQueue(root.currentQueue(),snapshot.parents,snapshot.cuts))
+                assertFalse(requireNotNull(root.nextSplice(expanded,1750,slots,readUs=1_950_000L)).pinnedParent)
                 val full = queue + later
                 assertFalse(source.shouldCancelLoad(change.startUs,later,full))
                 assertFalse(source.shouldCancelLoad(1_000_000L,later,full.drop(1)))
@@ -1181,6 +1806,70 @@ seg.m4s
         }
     }
 
+    @Test fun legacyAvcUsesSecondMasterOnlyForIncompatibleFirstLadder() = runBlocking<Unit> {
+        val main = feeds(2).first()
+        val first = main.manifestUrl.replace("master", "first")
+        val second = main.manifestUrl.replace("master", "second")
+        val request = main.copy(alternativeManifestUrls=listOf(first,second))
+        val inputs = archiveSwitchInputs(4)
+        val original = inputs.getValue(main.manifestUrl).decodeToString()
+        val height = Regex("RESOLUTION=[0-9]+x([0-9]+)").find(original)!!.groupValues[1].toInt()
+        val wrong = original.replace(Regex("RESOLUTION=[0-9]+x[0-9]+"),"RESOLUTION=320x180")
+            .replace("video.m3u8","wrong.m3u8")
+        assertNotEquals(180,height)
+        for (mode in listOf("first","common","exact","neither")) {
+            val files = inputs.toMutableMap()
+            files[main.manifestUrl] = original.replace("hvc1.1.6.L93.B0","avc1.640028").encodeToByteArray()
+            files[first] = (if (mode=="first") original else wrong).encodeToByteArray()
+            files[second] = (if (mode=="neither") wrong else original).encodeToByteArray()
+            val net=Network(files)
+            val capture=F1HlsFeedCapture(net.factory)
+            try {
+                val exact=if (mode=="exact") mapOf(main.label to height) else emptyMap()
+                try {
+                    capture.prepareVod(listOf(request,feeds(2).last()),0,main.label,commentary="en",
+                        exactHeights=exact).close()
+                    assertNotEquals("neither",mode)
+                } catch (failure: AvcOnlyHlsOffer) {
+                    assertEquals("neither",mode)
+                    assertEquals(request,failure.source)
+                }
+                assertEquals(1,net.requested.count { it==first })
+                assertEquals(if (mode=="first") 0 else 1,net.requested.count { it==second })
+                assertFalse(net.requested.any { it.endsWith("wrong.m3u8") })
+            } finally { capture.reset() }
+        }
+    }
+
+    @Test fun ordinaryAvcCanUseSameChannelHevcButCannotReuseItAfterWithdrawal() = runBlocking<Unit> {
+        val main = feeds(2).first()
+        val other = main.manifestUrl.replace("master", "alternate")
+        val files = archiveSwitchInputs(4).toMutableMap()
+        files[other] = files.getValue(main.manifestUrl)
+        val unsupported = main.manifestUrl.replace("master", "unsupported")
+        files[unsupported] = """#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=1280x720,CODECS="vp09.00.40.08"
+unsupported-video.m3u8
+""".toByteArray()
+        val master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=1280x720,CODECS=\"avc1.640028,mp4a.40.2\"\nvideo.m3u8\n"
+        files[main.manifestUrl] = master.toByteArray()
+        val network = Network(files)
+        val capture = F1HlsFeedCapture(network.factory)
+        try {
+            val withAlternate = main.copy(alternativeManifestUrls = listOf(unsupported, other))
+            capture.prepareVod(listOf(withAlternate,feeds(2).last()), 0, main.label, commentary="en").close()
+            assertEquals(1,network.requested.count { it == unsupported })
+            assertEquals(1,network.requested.count { it == other })
+            try {
+                capture.prepareVod(listOf(main), 0, main.label).close()
+                fail("Withdrawn HEVC alternative reused")
+            } catch (error: AvcOnlyHlsOffer) {
+                assertEquals(main, error.source)
+            }
+            assertEquals(1,network.requested.count { it == other })
+        } finally { capture.reset() }
+    }
+
     @Test fun legacyAvcMasterReportsTheExactOrdinaryOfferWithoutTryingCmaf() = runBlocking<Unit> {
         val main = feeds(2).first()
         for ((codec, expectedAvc) in listOf("avc1.640028" to true, "avc3.640028" to true, "vp09.00.40.08" to false)) {
@@ -1198,6 +1887,40 @@ seg.m4s
                 assertFalse(CaptureFailure.from(error).retryable)
                 assertEquals(listOf(main.manifestUrl), network.requested)
             } finally { capture.reset() }
+        }
+    }
+
+    @Test fun compactCameraManifestPreservesEveryMedia3Segment() {
+        val count = 1396
+        val offset = 90_000L * 1_700_000_000L
+        val lengths = LongArray(count) { if (it == count - 1) 90_000L else 518_400L }
+        val starts = LongArray(count)
+        for (i in 1 until count)
+            starts[i] = starts[i-1] + lengths[i-1] + if (i == 611) 1 else 0
+        val template = cameraSegmentTemplate(count,90_000L,offset,{starts[it]},{lengths[it]})
+        val timeline = starts.indices.joinToString("") { """<S t="${offset + starts[it]}" d="${lengths[it]}"/>""" }
+        val urls = starts.indices.joinToString("") { """<SegmentURL media="s-$it.m4s"/>""" }
+        val list = """<SegmentList timescale="90000" presentationTimeOffset="$offset" startNumber="0"><Initialization sourceURL="init.mp4"/><SegmentTimeline>$timeline</SegmentTimeline>$urls</SegmentList>"""
+        assertTrue(template.length * 100 < list.length)
+        fun parse(addressing: String) = androidx.media3.exoplayer.dash.manifest.DashManifestParser().parse(
+            HevcArchiveVodSession.MANIFEST_URI,
+            """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT8037S">
+                <Period start="PT0S"><AdaptationSet mimeType="video/mp4"><Representation id="0" bandwidth="1000000">
+                $addressing</Representation></AdaptationSet></Period></MPD>""".byteInputStream()
+        ).getPeriod(0).adaptationSets.single().representations.single()
+        val before = parse(list)
+        val after = parse(template)
+        assertEquals(before.initializationUri,after.initializationUri)
+        val old = requireNotNull(before.index)
+        val new = requireNotNull(after.index)
+        assertEquals(0L,new.firstSegmentNum)
+        val period = 8037_000_000L
+        assertEquals(count.toLong(),new.getSegmentCount(period))
+        for (i in 0L until count.toLong()) {
+            assertEquals(old.getTimeUs(i),new.getTimeUs(i))
+            assertEquals(old.getDurationUs(i,period),new.getDurationUs(i,period))
+            assertEquals(old.getSegmentUrl(i),new.getSegmentUrl(i))
+            assertEquals(i,new.getSegmentNum(old.getTimeUs(i),period))
         }
     }
 
@@ -1227,9 +1950,16 @@ seg.m4s
             capture.prepareVod(feeds(2),0,"channel-0",commentary="en",
                 startupClock = { ArchiveStartupClock(playbackMs.get(),1f,true,upcomingCameraChange=true) }).use { session ->
                 assertTrue(oldReadClosed.get())
+                assertTrue(session.manifest().decodeToString().contains("<SegmentTemplate "))
                 assertTrue(session.tryRetainCachedHandoffAt(4_000L))
                 assertFalse(session.hasPreparedSeek(2_000L))
                 assertEquals(2_000L,session.nextPickerMediaWindow(1_500L,1f)?.positionMs)
+                assertEquals(4_000L,session.nextPickerMediaWindow(1_500L,1.5f)?.positionMs)
+                assertTrue(session.publishQueue(session.currentQueue(),emptyList(),listOf(1_850_000L,1_900_000L,1_950_000L)))
+                val current = checkNotNull(session.nextPickerMediaWindow(1_500L,1f))
+                assertEquals(0L,current.positionMs)
+                assertEquals(1_900L,current.queueBoundaryMs)
+                assertEquals(2_000L,session.nextPickerMediaWindow(1_600L,1f)?.positionMs)
                 assertEquals(4_000L,session.nextPickerMediaWindow(1_500L,1.5f)?.positionMs)
             }
             assertFalse(net.requested.any { it.endsWith("s0.m4s") })
@@ -1269,6 +1999,101 @@ seg.m4s
                 primary.reset()
                 added.reset()
             }
+        }
+    }
+
+    @Test fun preparedPickerRequiresAnIndexedPinnedGroupAndAnUnreadQueuedParent() = runBlocking<Unit> {
+        val network = Network(archiveSwitchInputs(groupCount = 3))
+        val primary = F1HlsFeedCapture(network.factory)
+        val addition = F1HlsFeedCapture(network.factory)
+        try {
+            primary.prepareVod(feeds(1), 0, "channel-0", commentary = "en").use { root ->
+                addition.prepareVod(feeds(2), 2_000, "channel-0", commentary = "en").use { next ->
+                    assertNull(root.adaptiveTimelineBlock(next, "channel-0"))
+                    root.rendererReadUs = 1_800_000L
+                    assertTrue(root.publishQueue(root.currentQueue(), listOf(2_000_000L), emptyList()))
+                    assertNull(root.preparedPickerSplice(next, 1, 1750, 1f))
+                    assertTrue(next.retainPreparedPickerGroup(1, 2_000))
+                    val cut = requireNotNull(root.preparedPickerSplice(next, 1, 1750, 1f))
+                    assertTrue(cut.pinnedParent)
+                    assertEquals(2_000_000L, cut.startUs)
+                    assertNull(root.preparedPickerSplice(next, 1, 1750, 1.5f))
+                    root.rendererReadUs = 1_950_000L
+                    assertNull(root.preparedPickerSplice(next, 1, 1750, 1f))
+                    root.invalidateCameraQueue()
+                    root.rendererReadUs = 1_800_000L
+                    assertNull(root.preparedPickerSplice(next, 1, 1750, 1f))
+                }
+            }
+        } finally {
+            addition.reset()
+            primary.reset()
+        }
+    }
+
+    @Test fun terminalPlayerReleaseFencesTheGraphBeforeBackgroundCleanup() = runBlocking<Unit> {
+        val capture = F1HlsFeedCapture(Network(archiveSwitchInputs()).factory)
+        val tasks = mutableListOf<Runnable>()
+        val cleanup = ArchiveSpliceCleanup { tasks.add(it) }
+        try {
+            capture.prepareVod(feeds(2), 0, "channel-0", commentary = "en").use { session ->
+                val pin = session.initializationLease()
+                val before = ByteArray(pin.size)
+                pin.readInto(before, 0, 0, before.size)
+                try {
+                    session.retireAfterPlayerRelease(cleanup)
+                    assertFalse(session.localVideoSplice.allowsLoad())
+                    assertThrows(java.io.IOException::class.java) { session.initializationLease().close() }
+                    session.retireAfterPlayerRelease(cleanup)
+                    session.close()
+                    assertEquals(1, tasks.size)
+                    tasks.single().run()
+                    val after = ByteArray(pin.size)
+                    pin.readInto(after, 0, 0, after.size)
+                    assertArrayEquals(before, after)
+                } finally {
+                    pin.close()
+                }
+            }
+        } finally {
+            capture.reset()
+        }
+    }
+
+    @Test fun preparedPickerUsesPublishedLanesAndOriginalMedia3Queue() = runBlocking<Unit> {
+        val network = Network(archiveSwitchInputs(groupCount = 4))
+        val captures = List(3) { F1HlsFeedCapture(network.factory) }
+        try {
+            captures[0].prepareVod(feeds(4), 0, "channel-0", commentary = "en").use { root ->
+                captures[1].prepareVod(feeds(2), 2_000, "channel-0", commentary = "en").use { active ->
+                    captures[2].prepareVod(feeds(3), 4_000, "channel-0", commentary = "en").use { next ->
+                        assertNull(root.adaptiveTimelineBlock(next, "channel-0"))
+                        assertTrue(next.retainPreparedPickerGroup(2, 4_000))
+                        root.rendererReadUs = 3_800_000L
+                        assertTrue(root.publishQueue(root.currentQueue(), listOf(4_000_000L), emptyList()))
+                        assertNull(root.preparedPickerSplice(next, 2, 3_750, 1f))
+
+                        val splice = root.localVideoSplice
+                        assertTrue(splice.arm(ArchiveVideoSplice.Spec(active, 1, 2_000_000L, 4_000_000L,
+                            setOf(0, 1), adaptive = true)))
+                        assertSame(active, splice.claimBoundary(1))
+                        val opened = System.nanoTime()
+                        splice.opened(active, 1, opened)
+                        assertTrue(splice.submitted(2_000_000L, opened))
+                        assertNotNull(splice.publish(active))
+
+                        val cut = requireNotNull(root.preparedPickerSplice(next, 2, 3_750, 1f))
+                        assertTrue(cut.pinnedParent)
+                        assertEquals(4_000_000L, cut.startUs)
+                        assertEquals(setOf(0, 1), cut.retainedSlots)
+                        assertNull(active.preparedPickerSplice(next, 2, 3_750, 1f))
+                        root.invalidateCameraQueue()
+                        assertNull(root.preparedPickerSplice(next, 2, 3_750, 1f))
+                    }
+                }
+            }
+        } finally {
+            captures.asReversed().forEach(F1HlsFeedCapture::reset)
         }
     }
 
@@ -1338,6 +2163,17 @@ seg.m4s
                         assertEquals((0 until capacity).map { "channel-$it" }, next.sourceLabels)
                         assertTrue(root.spliceCompatible(next, "channel-0"))
                         assertArrayEquals(root.initialization(), next.initialization())
+                        root.rendererReadUs = 1_800_000L
+                        assertTrue(root.publishQueue(root.currentQueue(), listOf(2_000_000L), emptyList()))
+                        assertNull(root.preparedPickerSplice(next, 1, 1_750, 1f))
+                        assertTrue(next.retainPreparedPickerGroup(1, 2_000))
+                        val prepared = requireNotNull(root.preparedPickerSplice(next, 1, 1_750, 1f))
+                        assertEquals(2_000_000L, prepared.startUs)
+                        assertEquals(setOf(0), prepared.retainedSlots)
+                        assertFalse(prepared.adaptive)
+                        assertTrue(next.hasRetainedHandoffAt(2_000L))
+                        assertNull(root.preparedPickerSplice(next, 1, 2_000, 1f))
+                        root.invalidateCameraQueue()
                         val first = root.segment(0)
                         val replacement = next.segment(1)
                         assertFalse(root.segment(1).contentEquals(replacement))
@@ -1356,6 +2192,7 @@ seg.m4s
                             assertArrayEquals(replacement, decodedInput)
                             assertTrue(root.localVideoSplice.submitted(splice.startUs, System.nanoTime()))
                             assertNotNull(root.localVideoSplice.publish(next))
+                            assertNull(root.preparedPickerSplice(next, 1, 1_750, 1f))
                         } finally { ds.close() }
                         System.getenv("GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR")?.let { directory ->
                             File(directory, "a25_fixed_archive_switch_$capacity.mp4").outputStream().use { output ->
@@ -1642,7 +2479,86 @@ seg.m4s
         } finally { capture.reset(); cache.clear() }
     }
 
+    @Test fun directReplayUsesOnlyACorroboratedProgramClockForWarmVideo() = runBlocking<Unit> {
+        checkPickerMedia(false,direct=true)
+    }
+
     @Test fun pickerWarmsOnlyTheMatchingProgrammedFragmentAndHandsItOverOnce() = runBlocking<Unit> {
+        checkPickerMedia(false)
+    }
+
+    @Test fun freshFragmentCanBeReusedAfterMetadataRequiresRevalidation() = runBlocking<Unit> {
+        checkPickerMedia(true)
+    }
+
+    @Test fun pickerUsesScopedFiniteSnapshotWithoutExplicitLifetime() = runBlocking<Unit> {
+        checkPickerMedia(false,true)
+    }
+
+    @Test fun pickerEditsCoalesceAndPromotionWakesTheWaitingLane() = runBlocking<Unit> {
+        val progress = F1HlsFeedCapture.WarmProgress()
+        progress.selectionChanged()
+        progress.selectionChanged()
+        assertTrue(progress.awaitSelectionChange())
+        progress.promoted()
+        assertFalse(progress.awaitSelectionChange())
+        progress.selectionChanged()
+        assertFalse(progress.awaitSelectionChange())
+    }
+
+    @Test fun secondChoiceAfterPrimaryCompletionWakesPickerUntilApply() = runBlocking<Unit> {
+        val progress = F1HlsFeedCapture.WarmProgress()
+        progress.published(true)
+        val primary = kotlinx.coroutines.Job().also { it.complete() }
+        progress.awaitMetadata(primary)
+        assertTrue(progress.published)
+        val waiter = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { progress.awaitSelectionChange() }
+        progress.selectionChanged()
+        assertTrue(waiter.await())
+        val after = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { progress.awaitSelectionChange() }
+        progress.promoted()
+        assertFalse(after.await())
+    }
+
+    @Test fun sevenSelectedOnboardsUsesOneReceiptAndKeepsEachMediaIdentitySeparate() = runBlocking<Unit> {
+        val dir=System.getenv("GRANDVISOR_HEVC_TILE_FIXTURE_DIR")?.let(::File)
+        assumeTrue("Tiled VOD fixtures are not configured",dir!=null)
+        val files=network(7,samplesPerFragment=50,annexBFile=File(dir!!,"source_vod_tiled_2x2.hevc"),
+            repeatIndependentGroups=2).files.toMutableMap()
+        val roots=List(7){"https://media.test/f$it/"}
+        for (root in roots) files[root+"video.m3u8"]=files.getValue(root+"video.m3u8").decodeToString()
+            .replace("#EXT-X-MAP:","#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXT-X-MAP:").encodeToByteArray()
+        val net=Network(files,mapOf("Cache-Control" to listOf("max-age=30")))
+        val cache=FiniteArchiveMetadataReuse(replaySnapshots=true)
+        val scope=cache.scope("ua","auth","entitlement")
+        val (warm,receipt)=scope.withWarmReceipt()
+        val network=Any()
+        try {
+            val pdt=java.time.Instant.parse("2026-01-01T00:00:00Z").toEpochMilli()*1000L
+            val upcoming=F1HlsFeedCapture.PickerMediaWindow(2000L,pdt+2000000L,2000000L)
+            for (feed in feeds(7)) {
+                val capture=F1HlsFeedCapture(net.factory,finiteReuse=warm,speculativeMetadata=true,metadataScope={network})
+                try { assertTrue(capture.warmMetadata(feed,100,128,upcoming){true}) }
+                finally { capture.reset() }
+            }
+            assertEquals(roots.map { it+"s1.m4s" },net.requested.filter { it.endsWith(".m4s") })
+            val foreground=scope.expectingReceipt(receipt)
+            for (root in roots.reversed()) {
+                val digest=ClearCompositionCertificates.digest(files.getValue(root+"init.mp4"))
+                val key=FiniteArchiveMetadataReuse.FragmentKey(root+"s1.m4s",0,C.LENGTH_UNSET.toLong(),digest,2000000L,2000000L,0)
+                assertNull(scope.fragment(key,networkScope=network))
+                assertArrayEquals(files.getValue(root+"s1.m4s"),foreground.fragment(key,networkScope=network))
+                assertNull(foreground.fragment(key,networkScope=network))
+            }
+            assertEquals(7,receipt.consumedFragments())
+        } finally { cache.clear() }
+    }
+
+    @Test fun build26RechecksWindowBeforeFirstPickerVideoRead() = runBlocking<Unit> {
+        checkPickerMedia(onlyMedia=false,advance=true)
+    }
+
+    private suspend fun checkPickerMedia(onlyMedia: Boolean,snapshot:Boolean=false,advance:Boolean=false,direct:Boolean=false) {
         val tileDir = System.getenv("GRANDVISOR_HEVC_TILE_FIXTURE_DIR")?.let(::File)
         assumeTrue("Tiled VOD fixtures are not configured", tileDir != null)
         val files = network(1,samplesPerFragment=50,annexBFile=File(tileDir!!,"source_vod_tiled_2x2.hevc"),
@@ -1650,16 +2566,37 @@ seg.m4s
         val root = "https://media.test/f0/"
         files[root+"video.m3u8"] = files.getValue(root+"video.m3u8").decodeToString()
             .replace("#EXT-X-MAP:","#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z\n#EXT-X-MAP:").encodeToByteArray()
-        val net = Network(files,mapOf("Cache-Control" to listOf("max-age=30")))
-        val cache = FiniteArchiveMetadataReuse()
+        val net = Network(files,if(snapshot)emptyMap() else mapOf("Cache-Control" to listOf("max-age=30")))
+        net.onlyCacheMedia = onlyMedia
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots=snapshot)
         val scope = cache.scope("ua","auth","entitlement")
         val (speculative,receipt) = scope.withWarmReceipt()
         val network = Any()
         val capture = F1HlsFeedCapture(net.factory,finiteReuse=speculative,speculativeMetadata=true,metadataScope={network})
         try {
             val pdt = java.time.Instant.parse("2026-01-01T00:00:00Z").toEpochMilli()*1_000L
-            val upcoming = F1HlsFeedCapture.PickerMediaWindow(2_000L,pdt+2_000_000L,2_000_000L)
-            assertTrue(capture.warmMetadata(feeds(1).first(),100,128,upcoming) { true })
+            val expected = F1HlsFeedCapture.PickerMediaWindow(2_000L,pdt+2_000_000L,2_000_000L)
+            val upcoming = if (!direct) expected else {
+                val parser = androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser()
+                val media = parser.parse(Uri.parse(root+"video.m3u8"),files.getValue(root+"video.m3u8").inputStream())
+                    as androidx.media3.exoplayer.hls.playlist.HlsMediaPlaylist
+                val policy = app.grandvisor.PickerWarmSelectionPolicy
+                assertNull(policy.directWindow(media,null,1500,1f))
+                assertNull(policy.directWindow(media,pdt/1000+1,1500,1f))
+                assertNull(policy.directWindow(media,pdt/1000,1500,2f))
+                assertEquals(expected,policy.directWindow(media,pdt/1000,1200,1.5f))
+                assertEquals(0L,policy.directWindow(media,pdt/1000,1200,1f)?.positionMs)
+                assertNull(policy.directWindow(media,pdt/1000,4000,1f))
+                requireNotNull(policy.directWindow(media,pdt/1000,1500,1f)).also { assertEquals(expected,it) }
+            }
+            if (advance) {
+                val first=F1HlsFeedCapture.PickerMediaWindow(0,pdt,2_000_000L)
+                assertTrue(capture.warmMetadata(feeds(1).first(),100,128,first,refreshWindow={
+                    assertEquals(first,it)
+                    assertTrue(net.requested.none { uri -> uri.endsWith(".m4s") })
+                    upcoming
+                }) { true })
+            } else assertTrue(capture.warmMetadata(feeds(1).first(),100,128,upcoming) { true })
             assertEquals(listOf(root+"s1.m4s"),net.requested.filter { it.endsWith(".m4s") })
             assertTrue(receipt.hasPreparedFragment)
             val digest = ClearCompositionCertificates.digest(files.getValue(root+"init.mp4"))
@@ -1675,6 +2612,311 @@ seg.m4s
             assertEquals(1,receipt.consumedFragments())
             assertNull(foreground.fragment(key,networkScope=network))
         } finally { capture.reset(); cache.clear() }
+    }
+
+    @Test fun build29CameraUsesThePickersActiveCmafBodyWithOneNetworkOpen() = runBlocking<Unit> {
+        val net = Network(archiveSwitchInputs(groupCount=3))
+        val owner = FiniteArchiveMetadataReuse(replaySnapshots=true)
+        val scope = owner.scope("ua","auth","ticket")
+        val (picker,receipt) = scope.withWarmReceipt()
+        val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope.expectingReceipt(receipt),metadataScope={"wifi"})
+        val warmer = F1HlsFeedCapture(net.factory,finiteReuse=picker,speculativeMetadata=true,metadataScope={"wifi"})
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val device = org.robolectric.Shadows.shadowOf(context.getSystemService(android.app.ActivityManager::class.java)!!)
+        device.setIsLowRamDevice(false)
+        device.setMemoryInfo(android.app.ActivityManager.MemoryInfo().apply {
+            availMem = 4L * 1024 * 1024 * 1024
+            threshold = 256L * 1024 * 1024
+        })
+        try {
+            capture.prepareVod(feeds(3),0,"channel-0",commentary="en").use { session ->
+                session.configureNativeBudget(context)
+                val programme = java.time.Instant.parse("2026-01-01T00:00:02Z").epochSecond * 1_000_000L
+                val upcoming = F1HlsFeedCapture.PickerMediaWindow(2_000L,programme,2_000_000L)
+                val uri = "https://media.test/f2/s1.m4s"
+                val opened = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val release = java.util.concurrent.CountDownLatch(1)
+                net.beforeOpen = { spec ->
+                    if (spec.uri.toString()==uri && opened.complete(Unit))
+                        check(release.await(2,java.util.concurrent.TimeUnit.SECONDS))
+                }
+                val warm = async(kotlinx.coroutines.Dispatchers.IO) {
+                    warmer.warmMetadata(feeds(3).last(),100,128,upcoming) { true }
+                }
+                try {
+                    kotlinx.coroutines.withTimeout(3_000) { opened.await() }
+                    val next = async(kotlinx.coroutines.Dispatchers.IO) {
+                        session.prepareHandoffAt(2_000L,cameraChange=true,cameraClock=ArchiveStartupClock(
+                            0,1f,true,true,programmeBufferMs=20_000L))
+                    }
+                    kotlinx.coroutines.withTimeout(3_000) {
+                        while (receipt.media?.waiting != true && !next.isCompleted && !warm.isCompleted)
+                            kotlinx.coroutines.delay(2)
+                    }
+                    assertTrue(receipt.media?.waiting == true)
+                    release.countDown()
+                    next.await()
+                    assertTrue(warm.await())
+                    assertTrue(session.segment(1).isNotEmpty())
+                    assertEquals(1,net.requested.count { it==uri })
+                    assertEquals(1,receipt.consumedFragments())
+                    assertEquals(0,receipt.residentFragments("wifi"))
+                } finally { release.countDown() }
+            }
+        } finally { warmer.reset(); capture.reset(); owner.clear() }
+    }
+
+    @Test fun completedFourCameraReadsLeaveOnlyTheFifthSegmentToDownload() = runBlocking<Unit> {
+        val files = archiveSwitchInputs(groupCount=3)
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val device = org.robolectric.Shadows.shadowOf(context.getSystemService(android.app.ActivityManager::class.java)!!)
+        device.setIsLowRamDevice(false)
+        device.setMemoryInfo(android.app.ActivityManager.MemoryInfo().apply {
+            availMem = 4L * 1024 * 1024 * 1024
+            threshold = 256L * 1024 * 1024
+        })
+        for (denied in listOf(false,true)) {
+            val net = Network(files, if (denied) mapOf("Cache-Control" to listOf("no-store")) else emptyMap())
+            val cache = FiniteArchiveMetadataReuse(replaySnapshots=true)
+            val scope = cache.scope("fixture-agent","fixture-auth","fixture-entitlement")
+            val network = Any()
+            try {
+                for (count in 4..5) {
+                    val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope,metadataScope={ network })
+                    try {
+                        capture.prepareVod(feeds(count),0,"channel-0",commentary="en").use { session ->
+                            session.configureNativeBudget(context)
+                            assertTrue(session.adaptiveVideoEligible)
+                            val before = net.requested.size
+                            session.prepareHandoffAt(2_000L,cameraChange=true)
+                            assertTrue(session.segment(1).isNotEmpty())
+                            val reads = net.requested.drop(before).filter { it.endsWith("/s1.m4s") }
+                            if (count == 5 && !denied)
+                                assertEquals(listOf("https://media.test/f4/s1.m4s"),reads)
+                            else assertEquals(count,reads.size)
+                        }
+                    } finally { capture.reset() }
+                }
+            } finally { cache.clear() }
+        }
+    }
+
+    @Test fun fifthFeedNeedsOnlyOneNewSegmentWhileFourMatchingReadsAreActive() = runBlocking<Unit> {
+        val files = archiveSwitchInputs(groupCount=3)
+        val net = Network(files)
+        val cache = FiniteArchiveMetadataReuse()
+        val scope = cache.scope("fixture-agent","fixture-auth","fixture-entitlement")
+        val network = Any()
+        val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope,metadataScope={network})
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val manager = context.getSystemService(android.app.ActivityManager::class.java)!!
+        val device = org.robolectric.Shadows.shadowOf(manager)
+        device.setIsLowRamDevice(false)
+        device.setMemoryInfo(android.app.ActivityManager.MemoryInfo().apply {
+            availMem = 4L * 1024 * 1024 * 1024
+            threshold = 256L * 1024 * 1024
+        })
+        try {
+            capture.prepareVod(feeds(5),0,"channel-0",commentary="en").use { session ->
+                session.configureNativeBudget(context)
+                assertTrue(session.adaptiveVideoEligible)
+                val flights = scope.activeTransfers()!!
+                val programme = java.time.Instant.parse("2026-01-01T00:00:02Z").epochSecond * 1_000_000L
+                val active = (0..3).associate { index ->
+                    val root = "https://media.test/f$index/"
+                    val init = ClearCompositionCertificates.digest(files.getValue(root+"init.mp4"))
+                    val media = FiniteArchiveMetadataReuse.FragmentKey(root+"s1.m4s",0,
+                        C.LENGTH_UNSET.toLong(),init,2_000_000L,2_000_000L,0)
+                    val key = ArchiveFragmentFlights.Key(media,network,"channel-$index",programme)
+                    checkNotNull(flights.publish(key)) to files.getValue(root+"s1.m4s")
+                }.toMutableMap()
+                val next = async(kotlinx.coroutines.Dispatchers.IO) {
+                    session.prepareHandoffAt(2_000L,cameraChange=true)
+                }
+                try {
+                    kotlinx.coroutines.withTimeout(4000) {
+                        while (active.isNotEmpty() && !next.isCompleted) {
+                            for ((source,bytes) in active.toMap()) {
+                                if (synchronized(flights) { source.receiver != null }) {
+                                    source.finish(bytes,ArchiveResponseFreshness.Outcome.MISSING_LIFETIME,network)
+                                    active.remove(source)
+                                }
+                            }
+                            kotlinx.coroutines.delay(2)
+                        }
+                    }
+                    next.await()
+                    assertTrue(session.segment(1).isNotEmpty())
+                    assertEquals(listOf("https://media.test/f4/s1.m4s"),
+                        net.requested.filter { it.endsWith("/s1.m4s") })
+                    assertTrue(active.isEmpty())
+                } finally { active.keys.forEach { it.close() } }
+            }
+        } finally { capture.reset(); cache.clear() }
+    }
+
+    @Test fun applyJoinsOnlyTheActiveMasterReadWithoutCachingAnUnfreshResponse() = runBlocking<Unit> {
+        checkMasterTransfer(false)
+    }
+
+    @Test fun deniedMasterSharingFallsBackToForegroundValidation() = runBlocking<Unit> {
+        checkMasterTransfer(true)
+    }
+
+    private suspend fun checkMasterTransfer(noStore: Boolean) = kotlinx.coroutines.coroutineScope {
+        val headers = if (noStore) mapOf("Cache-Control" to listOf("no-store")) else emptyMap()
+        val net = Network(network(2).files, headers)
+        val cache = FiniteArchiveMetadataReuse()
+        val scope = cache.scope("fixture-agent","fixture-auth","fixture-entitlement")
+        val networkScope = Any()
+        val (warmScope, receipt) = scope.withWarmReceipt()
+        val warmer = F1HlsFeedCapture(net.factory,finiteReuse=warmScope,speculativeMetadata=true,metadataScope={networkScope})
+        val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope.expectingReceipt(receipt),metadataScope={networkScope})
+        val selected = feeds(2).last()
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        net.beforeOpen = { spec ->
+            if (spec.uri.toString() == selected.manifestUrl && first.compareAndSet(true,false)) {
+                started.complete(Unit)
+                val deadline = System.nanoTime() + 3_000_000_000L
+                while (!receipt.masterRead.waiting && System.nanoTime() < deadline) Thread.sleep(2)
+                assertTrue("Apply never subscribed to the picker request",receipt.masterRead.waiting)
+            }
+        }
+        try {
+            val preparation = async(kotlinx.coroutines.Dispatchers.IO) {
+                warmer.warmMetadata(selected,100,540){ true }
+            }
+            kotlinx.coroutines.withTimeout(3000) { started.await() }
+            assertFalse(receipt.masterRead.promote("https://other.test"))
+            assertTrue(receipt.masterRead.promote(selected.manifestUrl))
+            assertFalse(receipt.masterRead.promote(selected.manifestUrl))
+            capture.prepareVod(feeds(2),100,"channel-0").use { session ->
+                assertTrue(session.segment(0).isNotEmpty())
+            }
+            assertFalse(preparation.await())
+            assertEquals(if (noStore) 2 else 1,net.requested.count { it == selected.manifestUrl })
+            assertEquals(1,net.requested.count { it == "https://media.test/f1/video.m3u8" })
+            assertEquals(0, receipt.consumedPlaylists())
+            assertNull(receipt.masterRead.join(Uri.parse(selected.manifestUrl),networkScope,1))
+        } finally { capture.reset(); warmer.reset(); cache.clear() }
+    }
+
+    @Test fun promotedInitFinishingBeforeWorkerRemainsSingleUseWithExactRangeAndNetwork() {
+        val read=PickerMasterRead()
+        val uri=Uri.parse("https://media.test/f1/init.mp4")
+        val range=10L to 20L
+        assertTrue(read.begin(uri,"wifi",range))
+        assertTrue(read.promoteActive())
+        read.finish(CmafHttpReader.Response(uri,ByteArray(20),0L,0L,null,0L,
+            ArchiveResponseFreshness.Outcome.MISSING_LIFETIME),"wifi")
+        assertNull(read.join(uri,"cell",1,range))
+        assertNull(read.join(uri,"wifi",1,0L to 20L))
+        assertEquals(20,read.join(uri,"wifi",1,range)?.bytes?.size)
+        assertNull(read.join(uri,"wifi",1,range))
+    }
+
+    @Test fun applyAdoptsSlowVariantAndInitRequestsWithFreshnessChecks() = runBlocking {
+        for(resource in listOf("video.m3u8","init.mp4")) for(noStore in listOf(false,true))
+            checkStageTransfer(resource,noStore)
+    }
+
+    @Test fun build23JoiningVariantOrInitAlsoTransfersParsedParentsOnce() = runBlocking<Unit> {
+        for (resource in listOf("video.m3u8", "init.mp4")) {
+            checkStageTransfer(resource, false, replaySnapshots = true)
+            checkStageTransfer(resource, true, replaySnapshots = true)
+        }
+    }
+
+    @Test fun stagedParentNeedsExactPromotionAndCannotOutliveItsOrigin() {
+        var now = 100L
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots = true, nowMs = { now })
+        val scope = cache.scope("ua","auth","entitlement")
+        val uri = Uri.parse("https://fixture.test/master.m3u8")
+        val raw = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=10000\nv.m3u8\n".toByteArray()
+        val parsed = androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser().parse(uri,raw.inputStream())
+        val key = FiniteArchiveMetadataReuse.PlaylistKey(uri.toString(),null)
+        fun staged(): FiniteArchiveMetadataReuse.WarmReceipt {
+            val (_, receipt) = scope.withWarmReceipt()
+            receipt.stageParent(key, parsed, 200L, "wifi")
+            assertNull(receipt.takeParent(key,"wifi"))
+            assertTrue(receipt.variantRead.begin(Uri.parse("https://fixture.test/v.m3u8"),"wifi"))
+            assertTrue(receipt.promoteActive())
+            return receipt
+        }
+        val selected = staged()
+        assertNull(selected.takeParent(key.copy(uri="other"),"wifi"))
+        assertNull(selected.takeParent(key,"mobile"))
+        val hit = checkNotNull(selected.takeParent(key,"wifi"))
+        assertSame(parsed,hit.value)
+        assertNull(hit.raw)
+        assertEquals(200L,hit.expiresAtMs)
+        assertNull(selected.takeParent(key,"wifi"))
+        assertNull(scope.playlistHit(key))
+        val cancelled = staged()
+        cancelled.retireReads()
+        assertNull(cancelled.takeParent(key,"wifi"))
+        val expired = staged()
+        now = 200
+        assertNull(expired.takeParent(key,"wifi"))
+        now = 100
+        val stale = staged()
+        cache.scope("ua","new account","entitlement")
+        assertNull(stale.takeParent(key,"wifi"))
+        cache.clear()
+    }
+
+    @Test fun build22ApplyDuringSlowInitRetainsTheOriginalRead() = runBlocking<Unit> {
+        // Group 206, lane 4 took 2247 ms for initialization. Adopt it
+        // 600 ms into the read and allow the normal foreground consumer
+        // to subscribe while the original server response is pending.
+        checkStageTransfer("init.mp4",false,responseMs=2247,applyMs=600)
+    }
+
+    private suspend fun checkStageTransfer(resource:String, noStore: Boolean,
+        responseMs:Long=260, applyMs:Long=0, replaySnapshots:Boolean=false) = kotlinx.coroutines.coroutineScope {
+        val headers = if (noStore) mapOf("Cache-Control" to listOf("no-store")) else emptyMap()
+        val net = Network(network(2).files, headers)
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots = replaySnapshots)
+        val scope = cache.scope("fixture-agent","fixture-auth","fixture-entitlement")
+        val networkScope = Any()
+        val (warmScope, receipt) = scope.withWarmReceipt()
+        val warmer = F1HlsFeedCapture(net.factory,finiteReuse=warmScope,speculativeMetadata=true,metadataScope={networkScope})
+        val capture = F1HlsFeedCapture(net.factory,finiteReuse=scope.expectingReceipt(receipt),metadataScope={networkScope})
+        val selected = feeds(2).last()
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val url="https://media.test/f1/$resource"
+        val stage=if(resource=="init.mp4")receipt.initRead else receipt.variantRead
+        val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        net.beforeOpen = { spec ->
+            if (spec.uri.toString() == url && first.compareAndSet(true,false)) {
+                started.complete(Unit)
+                Thread.sleep(responseMs) // outlast the previous foreground cancellation budget
+                val deadline = System.nanoTime() + 3_000_000_000L
+                while (!stage.waiting && System.nanoTime() < deadline) Thread.sleep(2)
+                assertTrue("Apply never subscribed to the picker request",stage.waiting)
+            }
+        }
+        try {
+            val preparation = async(kotlinx.coroutines.Dispatchers.IO) {
+                warmer.warmMetadata(selected,100,540){ true }
+            }
+            kotlinx.coroutines.withTimeout(3000) { started.await() }
+            kotlinx.coroutines.delay(applyMs)
+            assertTrue(receipt.promoteActive())
+            capture.prepareVod(feeds(2),100,"channel-0").use { session ->
+                assertTrue(session.segment(0).isNotEmpty())
+            }
+            preparation.await()
+            assertEquals(if(noStore)2 else 1,net.requested.count { it == url })
+            assertEquals(if(noStore)0 else 1,receipt.joinedReads())
+            if (replaySnapshots) {
+                val expected = if (noStore) 2 else 1
+                assertEquals(expected, net.requested.count { it == selected.manifestUrl })
+                assertEquals(expected, net.requested.count { it == "https://media.test/f1/video.m3u8" })
+                assertEquals(if (noStore) 0 else if (resource == "init.mp4") 2 else 1, receipt.consumedPlaylists())
+            }
+        } finally { capture.reset(); warmer.reset(); cache.clear() }
     }
 
     @Test fun warmedMetadataIsConsumedByActualVodPreparation() = runBlocking {

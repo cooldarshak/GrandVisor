@@ -1,17 +1,20 @@
 package app.grandvisor.tiled
 
 import java.io.IOException
+import kotlinx.coroutines.flow.first
 
 /** Routes unopened segments through a stable Media3 video graph. Publication
  * requires a submitted frame from the exact new boundary. */
 internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = System::nanoTime) {
-    data class Timing(val group:Int,val armed:Long,val claimed:Long,val opened:Long,val submitted:Long,val ptsUs:Long)
+    data class Timing(val group:Int,val armed:Long,val claimed:Long,val opened:Long,val submitted:Long,val ptsUs:Long,val swapNs:Long = 0L)
     private var yieldedLaterLoad = false
     private var armNs = 0L
     private var claimNs = 0L
     private var submissionNs = 0L
+    private var swapNs = 0L
     data class Spec<T>(val source: T, val group: Int, val startUs: Long, val endUs: Long,
-                       val retainedSlots: Set<Int>, val adaptive: Boolean = false, val internalCut: Boolean = false)
+                       val retainedSlots: Set<Int>, val adaptive: Boolean = false, val internalCut: Boolean = false,
+                       val pinnedIdr: Boolean = false, val pinnedParent: Boolean = false)
     data class Publication<T>(val retiredSource: T?)
 
     private var highestOpened = -1
@@ -19,12 +22,58 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     private var claimed = false
     private var openedAtNs = 0L
     private var firstSubmittedUs = -1L
+    private val submissionReady = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    suspend fun waitForSubmission(source:T, timeoutMs:Long):Boolean {
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { submissionReady.first { it } }
+        return firstSubmission(source) != null
+    }
     private var publishedSeekFloorUs = -1L
     @Volatile private var published: Spec<T>? = null
     @Volatile private var retired = false
     // Adaptive DASH chunk sources bind their own DataSource.Factory. Media3 may
     // retain the previous factory or a partial open past a boundary claim.
     @Volatile private var adaptiveReader: Spec<T>? = null
+
+    // Only Media3's retained queue can prove that a backward seek cannot
+    // land on samples from an earlier layout. Never infer this from wall time.
+    private var cleanQueue: Spec<T>? = null
+
+    // Captured by Media3 on its playback thread at the exact reader change.
+    // A seek *before* this independently indexed queue prefix cannot be served
+    // by an old layout. ChunkSampleStream must reset its sample queue. Never
+    // treat currentPosition, buffered duration or the splice PTS as that proof.
+    private var claimHeadUs: Long? = null
+    @Synchronized fun invalidateQueueEvidence() {
+        claimHeadUs = null
+        cleanQueue = null
+    }
+
+    @Synchronized fun observeQueueHead(source: T, group: Long, startUs: Long) {
+        val current = published ?: return
+        if (retired || pending != null || source !== current.source || adaptiveReader !== current) return
+        // An internal splice can start halfway through a parent. Chunks in
+        // that parent before the cut belong to the incumbent. At and after
+        // the claimed IDR only the new reader could have produced the head.
+        cleanQueue = current.takeIf { it.adaptive && (
+            group == it.group.toLong() && startUs in it.startUs until it.endUs ||
+            group > it.group && startUs >= it.endUs) }
+    }
+
+    @Synchronized fun rebaseForSeek(source: T, targetUs: Long): Boolean {
+        val current = published ?: return false
+        if (retired || pending != null || adaptiveReader !== current ||
+            current.source !== source || targetUs < 0 || targetUs > publishedSeekFloorUs) return false
+        // Require a full millisecond of separation to cover the exact-seek
+        // microsecond conversion. A target in the old prefix still rebuilds.
+        if (current !== cleanQueue && targetUs > (claimHeadUs ?: return false) - 1_000L) return false
+        val wholeTimeline = current.copy(group = 0, startUs = 0L, internalCut = false, pinnedParent = false, pinnedIdr = false)
+        adaptiveReader = wholeTimeline
+        published = wholeTimeline
+        publishedSeekFloorUs = -1L
+        invalidateQueueEvidence()
+        return true
+    }
 
     fun allowsLoad() = !retired
 
@@ -51,6 +100,11 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
         return true
     }
 
+    // Visibility may shrink from arm until publication, including after
+    // Media3 has claimed the source. No change of reader or admission.
+    @Synchronized fun pendingAdaptive(source: T): Boolean =
+        !retired && pending?.let { it.adaptive && it.source === source } == true
+
     // Only Media3 knows which queued, compressed groups the renderer has
     // already consumed. Ask it to trim the unread tail at a prepared keyframe.
     @Synchronized fun discardFrom(): Int? =
@@ -70,12 +124,14 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     @Synchronized fun discardTimeUs(): Long? =
         pending?.takeIf { it.adaptive && !claimed && it.internalCut }?.startUs
 
-    @Synchronized fun claimBoundary(group: Int, continuationUs: Long? = null): T? {
+    @Synchronized fun claimBoundary(group: Int, continuationUs: Long? = null,
+                                    indexedHeadUs: Long? = null): T? {
         val change = pending ?: return null
         if (retired || !change.adaptive || claimed || change.group != group) return null
         if (continuationUs != change.startUs.takeIf { change.internalCut }) return null
         claimNs = nowNs()
         claimed = true
+        claimHeadUs = indexedHeadUs?.takeIf { it in 1L until change.startUs }
         adaptiveReader = change
         return change.source
     }
@@ -108,7 +164,9 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
         if (retired || firstSubmittedUs >= 0 || openedAtNs <= 0 || codecCallbackNs < openedAtNs ||
             ptsUs < route.startUs || ptsUs >= route.endUs) return false
         submissionNs = codecCallbackNs
+        swapNs = nowNs()
         firstSubmittedUs = ptsUs
+        submissionReady.value = true
         return true
     }
 
@@ -117,13 +175,15 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     @Synchronized fun invalidateSubmission(source: T) {
         if (retired || pending?.source !== source || !claimed) return
         firstSubmittedUs = -1L
+        submissionReady.value = false
         submissionNs = 0L
+        swapNs = 0L
     }
 
     @Synchronized fun timing(source: T): Timing? {
         val frame = firstSubmission(source) ?: return null
         if (armNs <= 0L || claimNs < armNs || openedAtNs < claimNs || submissionNs < openedAtNs) return null
-        return Timing(requireNotNull(pending).group,armNs,claimNs,openedAtNs,submissionNs,frame)
+        return Timing(requireNotNull(pending).group,armNs,claimNs,openedAtNs,submissionNs,frame,swapNs)
     }
 
     @Synchronized fun firstSubmission(source: T): Long? =
@@ -132,6 +192,7 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     @Synchronized fun publish(source: T): Publication<T>? {
         val first = firstSubmission(source) ?: return null
         val old = published?.source
+        cleanQueue = null
         published = pending
         publishedSeekFloorUs = first
         resetPending()
@@ -163,6 +224,7 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
     @Synchronized fun closeExcept(retained: T?): List<T> {
         retired = true
         val removed = listOfNotNull(published?.source, pending?.source).filter { it !== retained }
+        cleanQueue = null
         published = null
         adaptiveReader = null
         resetPending()
@@ -175,7 +237,9 @@ internal class ArchiveVideoSplice<T : Any>(private val nowNs: () -> Long = Syste
         armNs = 0L
         claimNs = 0L
         submissionNs = 0L
+        swapNs = 0L
         openedAtNs = 0L
         firstSubmittedUs = -1L
+        submissionReady.value = false
     }
 }

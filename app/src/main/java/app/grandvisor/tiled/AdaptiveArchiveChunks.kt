@@ -50,9 +50,29 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
             private var active = initial
             private var current = chunks(initial)
             private fun refreshCuts(queue: List<MediaChunk>) {
-                graph.queuedCutsUs = queue.takeLast(24).mapNotNull {
+                val expected=graph.currentQueue()
+                // At 1.92 s per chunk the previous tail-only view lost the
+                // nearest IDR once the queue exceeded 46.08 s. Inspect the live
+                // Media3 queue without copying it. Only timestamps escape.
+                // A whole-parent discard needs a retained predecessor, just like
+                // an internal cut. Keep the evidence separate from continuations.
+                val parents = ArrayList<Long>()
+                val cuts = ArchiveCameraChange.completedCuts(queue) {
+                    if (it.isLoadCompleted && (it as? ArchiveGopChunk)?.internal != true)
+                        parents.add(it.startTimeUs)
                     (it as? ArchiveGopChunk)?.takeIf { part -> part.internal && part.isLoadCompleted }?.startTimeUs
                 }
+                // A completed prefix also proves the exact next continuation.
+                // A prepared replacement may claim it before the old tail has
+                // downloaded. claimBoundary still requires that same prefix.
+                val loading = queue.lastOrNull() as? ArchiveGopChunk
+                val tail = if (loading != null && !loading.isLoadCompleted)
+                    (queue.getOrNull(queue.size-2) as? ArchiveGopChunk)?.takeIf {
+                        ArchiveCameraChange.completedContinuation(it.chunkIndex, it.endTimeUs, it.isLoadCompleted,
+                            it.part.last, loading.chunkIndex, loading.startTimeUs)
+                    } else loading
+                if (tail != null && tail.isLoadCompleted && !tail.part.last) cuts.add(tail.endTimeUs)
+                graph.publishQueue(expected,parents,cuts)
             }
 
             override fun updateManifest(newManifest: DashManifest, newPeriodIndex: Int) {
@@ -68,6 +88,9 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
 
             override fun shouldCancelLoad(playbackPositionUs: Long, loadingChunk: Chunk,
                 queue: List<MediaChunk>): Boolean {
+                if (loadingChunk is ArchiveGopChunk && queue.lastOrNull()===loadingChunk &&
+                    loadingChunk.internal && !loadingChunk.isLoadCompleted &&
+                    loadingChunk.startTimeUs !in graph.queuedCutsUs) refreshCuts(queue)
                 // ChunkSampleStream checks that no renderer has read the loading
                 // chunk before asking us. Stop only the exact obsolete tail.
                 // The preceding chunk stays queued, so getNextChunk can claim
@@ -85,14 +108,12 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                     loadingChunk.chunkIndex >= boundary.toLong() &&
                     queue[queue.lastIndex-1].nextChunkIndex == loadingChunk.chunkIndex &&
                     loadingChunk.startTimeUs > playbackPositionUs && !loadingChunk.isLoadCompleted) {
-                    if (loadingChunk.chunkIndex == boundary.toLong() &&
-                        (graph.localVideoSplice.discardTimeUs() ?: loadingChunk.startTimeUs) == loadingChunk.startTimeUs)
-                        return true
-                    // The target may already be queued while a later group is
-                    // loading. Yield only if the full obsolete tail is present,
-                    // still ahead of playback and preceded by retained media.
+                    // All GOPs share the parent's chunkIndex. A load of GOP 2
+                    // is not an exact match for a whole-parent switch. Require
+                    // the actual cut and its prefix, even for the loading tail.
+                    // Media3 can ask for the same tail again before trimming.
                     val first = getPreferredQueueSize(playbackPositionUs, queue)
-                    if (first in 1 until queue.lastIndex &&
+                    if (first in 1..queue.lastIndex &&
                         (first..queue.lastIndex).all { queue[it-1].nextChunkIndex == queue[it].chunkIndex } &&
                         graph.localVideoSplice.yieldLaterLoad(boundary)) return true
                 }
@@ -100,7 +121,13 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
             }
 
             override fun getPreferredQueueSize(positionUs: Long, queue: List<MediaChunk>): Int {
+                // The player can trim an old layout while the network buffer
+                // is full. No subsequent download is needed to prove eviction.
+                queue.firstOrNull()?.let { graph.localVideoSplice.observeQueueHead(active, it.chunkIndex, it.startTimeUs) }
                 val number = graph.localVideoSplice.discardFrom() ?: return queue.size
+                // The queue can change after the last getNextChunk callback.
+                // Keep the same renderer-side proof while reevaluating a cut.
+                refreshCuts(queue)
                 val cut = graph.localVideoSplice.discardTimeUs()
                 val first = queue.indexOfFirst { it.chunkIndex == number.toLong() &&
                     if (cut == null) (it as? ArchiveGopChunk)?.internal != true else it.startTimeUs == cut }
@@ -115,16 +142,31 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                     return
                 }
                 refreshCuts(queue)
+                queue.firstOrNull()?.let { graph.localVideoSplice.observeQueueHead(active, it.chunkIndex, it.startTimeUs) }
                 val continuation = (queue.lastOrNull() as? ArchiveGopChunk)?.takeUnless { it.part.last }?.endTimeUs
                 val index = queue.lastOrNull()?.nextChunkIndex ?: graph.segmentAt(loadUs).toLong()
                 if (index in 0L until graph.segmentCount.toLong()) {
-                    val candidate = graph.localVideoSplice.claimBoundary(index.toInt(), continuation)
+                    val indexedHead = (queue.firstOrNull() as? ArchiveGopChunk)
+                        ?.takeIf { it.isLoadCompleted }?.startTimeUs
+                    val candidate = graph.localVideoSplice.claimBoundary(index.toInt(), continuation, indexedHead)
                     if (candidate != null) {
                         val replacement = chunks(candidate)
                         current.release()
                         probedIndex = -1L
                         if (app.grandvisor.DiagnosticLogs.recording) android.util.Log.i("GrandVisorSingleDecoder",
                             "CAMERA_QUEUE_CLAIM group=$index internalUs=$continuation")
+                        if (active !== candidate) {
+                            active.retireVideoPrefetch()
+                            // Optional cache bookkeeping must never abort a claimed reader.
+                            try {
+                                active.retainRemovedInputs(candidate,index.toInt())
+                                active.releaseClaimedVideo(graph,candidate,index.toInt())
+                            }
+                            catch (failure: Exception) {
+                                android.util.Log.w("GrandVisorSingleDecoder",
+                                    "CAMERA_RETAIN_SKIPPED reason=${failure.javaClass.simpleName}")
+                            }
+                        }
                         active = candidate
                         current = replacement
                     }
@@ -133,18 +175,33 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 if (!graph.localVideoSplice.allowsLoad()) { out.clear(); return }
                 val media = out.chunk as? BaseMediaChunk ?: return
                 if (media.nextChunkIndex != media.chunkIndex + 1) return
-                // A clipped seek can start anywhere inside the parent. Preserve
-                // DASH's normal seek and extraction semantics in that case.
-                if (media.clippedStartTimeUs > media.startTimeUs || media.clippedEndTimeUs != C.TIME_UNSET) return
+                if (media.clippedEndTimeUs != C.TIME_UNSET) return
                 val parts = active.pieces(media.chunkIndex.toInt())
-                // A demanded parent may not have been composed by lookahead.
-                // Use the same loader to open it once before choosing chunk sizes.
-                // Do this only after this stream has demonstrated split support.
-                // No retry loop for an unsplittable parent or a cache eviction.
+                val clipped = media.clippedStartTimeUs > media.startTimeUs
+                // A seek can issue the first load before its producer has
+                // published the index. Open the exact demanded parent once on
+                // the same loader, then choose the piece without a second
+                // network transfer. Require prior evidence of GOP support.
                 if (parts.isEmpty() && continuation == null && probedIndex != media.chunkIndex &&
-                    queue.lastOrNull() is ArchiveGopChunk && graph.localVideoSplice.discardFrom() == null) {
+                    graph.localVideoSplice.discardFrom() == null &&
+                    (if (clipped) queue.isEmpty() && active.hasIndexedGops()
+                    else queue.isNotEmpty() && (queue.last() is ArchiveGopChunk || active.hasIndexedGops()))) {
                     probedIndex = media.chunkIndex
                     out.chunk = ArchiveIndexLoad(active.videoChunkDataSource(graph).createDataSource(),media)
+                    return
+                }
+                if (clipped) {
+                    // A seek into a prepared parent used to hide all its later
+                    // IDRs. Start at the proven closed GOP containing the seek,
+                    // keep the delegate's exact clip and expose only continuations
+                    // after this prefix loads. Never split an unknown parent or
+                    // substitute a different interval on an existing queue.
+                    if (queue.isEmpty() && parts.firstOrNull()?.startUs == media.startTimeUs &&
+                        parts.lastOrNull()?.endUs == media.endTimeUs) {
+                        val clip = media.clippedStartTimeUs
+                        val prefix = parts.singleOrNull { clip >= it.startUs && clip < it.endUs }
+                        if (prefix != null) out.chunk = ArchiveGopChunk(media, prefix)
+                    }
                     return
                 }
                 val part = parts.firstOrNull { it.startUs == (continuation ?: media.startTimeUs) }
@@ -172,7 +229,8 @@ internal class AdaptiveArchiveChunks(private val graph: HevcArchiveVodSession) :
                 chunk !is ArchiveIndexLoad && current.onChunkLoadError(chunk, cancelable, error, policy)
 
             override fun release() {
-                graph.queuedCutsUs = emptyList()
+                graph.invalidateCameraQueue()
+                graph.localVideoSplice.invalidateQueueEvidence()
                 current.release()
             }
         }

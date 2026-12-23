@@ -109,7 +109,7 @@ internal class NativeSelectionShadowObserver private constructor(
                         (effect==5&&(words[3]==0L)==(words[4]==0L)&&words[3]<=words[1]))
                     3->words[1]>=0&&((effect==3&&words[3]==0L&&words[4]==0L)||
                         (effect==5&&(words[3]==0L)==(words[4]==0L)&&words[3]<=words[1]))
-                    4->effect==4&&words[1]>=0&&words[2]==id&&(words[3]==0L)==(words[4]==0L)
+                    4->words[0]==4L&&words[1]>=0&&words[2]==id&&(words[3]==0L)==(words[4]==0L)
                     else->false
                 }
                 val accepted=valid&&op!=4

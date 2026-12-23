@@ -280,7 +280,8 @@ private fun PitCircle(app: AppState, timing: SessionTiming, width: Float, height
     val planJ=LocalPlanJScene.current
     if(planJ?.vector!=null)androidx.compose.runtime.SideEffect{planJ.unavailable("map","PIT_CIRCLE_ORIGINAL_PRESERVED")}
     PitCircleDrawing(timing, data, width, height, centre, radius, app.mapOpacity, rendererMode = hudPanelMode(app.settings.overlayRendererMode,app.mapOpacity,interactive=true), mediaTimeMs = now) { targets ->
-        CarTargets(app, targets, onTap = { number -> app.pitDriver = if (app.pitDriver == number) null else number })
+        CarTargets(app, targets, onTap = { number -> app.pitDriver = if (app.pitDriver == number) null else number },
+            actions = DriverMapActions.PIT_CIRCLE)
     }
 }
 
@@ -530,7 +531,7 @@ internal fun PitCircleDrawing(timing: SessionTiming, data: PitCircleData?, width
                 { color, a, b -> drawLine(color, a, b, 1.dp.toPx()) },
                 { color, box, name, gap, mine -> pitLabelBox(color, box, name, gap, mine) },
                 { p -> pitGhostMarker(p) })
-            dynamicProbe.record(System.nanoTime() - started, ring.size, ring.size, mediaTimeMs = referenceMs)
+            dynamicProbe.record(System.nanoTime() - started, ring.size, ring.size, mediaTimeMs = mediaTimeMs)
         }
     } else {
         val source = OverlaySpriteSource({ referenceMs }) { _, w, h ->

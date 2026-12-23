@@ -518,6 +518,17 @@ class ProtectedHevcCmafInitSegmentWriterTest {
         initial.zero()
     }
 
+    @Test fun protectedDecoderAdmissionUsesTheCodedPictureAndActualSecurityMode() {
+        val layout = ProtectedHevcSceneGeometry.Layout(3840, 2160,
+            ProtectedHevcLiveComposition.SourceGeometry(960, 1088, 960, 1080, 4, 2),
+            50.0, codedWidth = 3840, codedHeight = 2176)
+        val secure = layout.decoderRequirements(clearOutput = false, softwareDrm = false)
+        assertEquals(ProtectedHevcSceneGeometry.DecoderRequirements(3840, 2176, 50.0, true), secure)
+        assertTrue(secure != layout.copy(codedHeight = 2160).decoderRequirements(false, false))
+        assertEquals(secure.copy(secure = false), layout.decoderRequirements(true, false))
+        assertEquals(secure.copy(secure = false), layout.decoderRequirements(false, true))
+    }
+
     @Test fun protectedSceneRejectsUnknownOrInvalidAtlasMapping() {
         assertThrows(IllegalArgumentException::class.java) {
             ProtectedHevcSceneGeometry.fromWindow(

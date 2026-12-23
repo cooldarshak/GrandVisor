@@ -222,7 +222,8 @@ def arm(row):
         "deviceDischargeMWh": (energy[0] - energy[-1]) / 1e6 if power else None,
         "processInventory": process_inventory(samples),
         "inventoryMs": duration, "batteryRiseC": rise,
-        "inventoryDeviceJoulesPerMinute": (energy[0]-energy[-1])*216/duration if power and duration else None,
+        # 1 nWh = 3.6 microjoules. The sample interval is in milliseconds.
+        "inventoryDeviceJoulesPerMinute": (energy[0]-energy[-1])*3.6e-6*60_000/duration if power and duration else None,
         "inventoryStartBeforeWindowMs": row.get("inventoryStartBeforeWindowMs"),
         "inventoryEndAfterWindowMs": row.get("inventoryEndAfterWindowMs"),
         "events": events, "activation": row.get("activationEvidence"),
@@ -1169,19 +1170,26 @@ def short_qualification(report):
         status = "INVALID"
     else:
         recorded, discarded, findings = (evidence.get(key) for key in ("recorded", "discarded", "findings"))
+        unmatched = evidence.get("unmatchedArchiveClaims", 0)
+        permissions = evidence.get("unmatchedPermissions", 0)
         if any(type(count) is not int or not 0 <= count <= 2**31 - 1
-               for count in (recorded, discarded, findings)) or findings > recorded:
+               for count in (recorded, discarded, findings, unmatched, permissions)) or findings + unmatched + permissions > recorded:
             status = "INVALID"
         elif findings:
             status = "CONFLICT"
         elif discarded:
             status = "TRUNCATED"
+        elif unmatched:
+            status = "UNMATCHED_ARCHIVE_CLAIMS"
+        elif permissions:
+            status = "UNMATCHED_PERMISSIONS"
         elif not recorded:
             status = "EMPTY"
         else:
             status = "RECONCILED"
     reviewed = dict(qualification, operationReconciliationStatus=status)
-    if status != "RECONCILED" and qualification.get("screenResult") in ("SCREEN_COMPLETE", "FOCUSED_CASES_COMPLETE"):
+    if status != "RECONCILED" and qualification.get("screenResult") in (
+            "SCREEN_COMPLETE", "FOCUSED_CASES_COMPLETE", "METADATA_PAIR_VERIFIED"):
         reviewed.update(reportedScreenResult=qualification["screenResult"], screenResult="PARTIAL")
     return reviewed
 

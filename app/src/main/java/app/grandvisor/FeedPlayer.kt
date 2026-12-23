@@ -53,21 +53,35 @@ import app.grandvisor.tiled.CmafMetadataInspectingDataSource
 import app.grandvisor.tiled.ProtectedHevcLiveComposition
 import app.grandvisor.tiled.ProtectedHevcLiveDashSource
 
-/**
- * F1's current video renditions use HEVC. Querying AVC here under-counts the secure decoder pool
- * on TVs that expose a separate HEVC decoder (for example, Amlogic's secure HEVC decoder).
- */
+/** Composed and protected video use HEVC. Clear AVC replays can have a separate TV decoder pool. */
 internal const val F1_VIDEO_MIME_TYPE = "video/hevc"
+
+internal enum class TvDecoderPool(val mime: String, val secure: Boolean) {
+    HEVC(F1_VIDEO_MIME_TYPE, false),
+    SECURE_HEVC(F1_VIDEO_MIME_TYPE, true),
+    CLEAR_AVC("video/avc", false);
+
+    fun accepts(supportsSecure: Boolean, requiresSecure: Boolean): Boolean =
+        if (secure) supportsSecure || requiresSecure else !requiresSecure
+
+    companion object {
+        fun select(clearAvc: Boolean, softwareDrm: Boolean): TvDecoderPool = when {
+            clearAvc -> CLEAR_AVC
+            softwareDrm -> HEVC
+            else -> SECURE_HEVC
+        }
+    }
+}
 
 @Volatile
 internal var lastVideoDecoderDiagnostic: String = "HEVC decoder capabilities not queried yet"
     private set
 
-internal fun supportsF1VideoMimeType(supportedTypes: Array<String>): Boolean =
-    supportedTypes.any { it.equals(F1_VIDEO_MIME_TYPE, ignoreCase = true) }
+internal fun supportsF1VideoMimeType(supportedTypes: Array<String>, mime: String = F1_VIDEO_MIME_TYPE): Boolean =
+    supportedTypes.any { it.equals(mime, ignoreCase = true) }
 
 /**
- * Returns a conservative budget for the codec that actually decodes F1's HEVC feeds.
+ * Returns a conservative budget for the active decoder pool.
  *
  * maxSupportedInstances is only an upper bound. Reserve one instance for platform/other playback
  * and clamp to this app's four-feed limit. Unknown capability data remains fail-closed at one.
@@ -78,17 +92,15 @@ internal fun reportedVideoDecoderBudget(reportedMaxInstances: Int?, isTv: Boolea
     return (reported - 1).coerceIn(1, 4)
 }
 
-internal fun queryVideoDecoderBudget(context: Context, softwareDrm: Boolean, isTv: Boolean): Int {
-    if (!isTv) return 4
+internal fun queryVideoDecoderBudget(target: TvDecoderPool): Int {
     return runCatching {
         val codecs = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos
-            .filter { !it.isEncoder && supportsF1VideoMimeType(it.supportedTypes) }
+            .filter { !it.isEncoder && supportsF1VideoMimeType(it.supportedTypes, target.mime) }
         val candidates = codecs.mapNotNull { codec ->
-            val caps = runCatching { codec.getCapabilitiesForType(F1_VIDEO_MIME_TYPE) }.getOrNull()
+            val caps = runCatching { codec.getCapabilitiesForType(target.mime) }.getOrNull()
                 ?: return@mapNotNull null
-            val secure = caps.isFeatureSupported(PlatformMediaCodecInfo.CodecCapabilities.FEATURE_SecurePlayback) ||
-                caps.isFeatureRequired(PlatformMediaCodecInfo.CodecCapabilities.FEATURE_SecurePlayback)
-            if (!softwareDrm && !secure) return@mapNotNull null
+            val feature = PlatformMediaCodecInfo.CodecCapabilities.FEATURE_SecurePlayback
+            if (!target.accepts(caps.isFeatureSupported(feature), caps.isFeatureRequired(feature))) return@mapNotNull null
             codec to caps.maxSupportedInstances
         }
         val hardware = candidates.filter { it.first.isHardwareAccelerated }
@@ -96,26 +108,63 @@ internal fun queryVideoDecoderBudget(context: Context, softwareDrm: Boolean, isT
         val reportedMax = pool.map { it.second }.filter { it > 0 }.maxOrNull()
         val budget = reportedVideoDecoderBudget(reportedMax, isTv = true)
         lastVideoDecoderDiagnostic =
-            "HEVC codecs=" + pool.joinToString { it.first.name + ":" + it.second } +
-                "; reportedMax=$reportedMax; appBudget=$budget; secureRequired=${!softwareDrm}"
+            "$target codecs=" + pool.joinToString { it.first.name + ":" + it.second } +
+                "; reportedMax=$reportedMax; appBudget=$budget; secureRequired=${target.secure}"
         Log.i(
             "GrandVisorVideoBudget",
-            "HEVC softwareDrm=$softwareDrm, codecs=" +
+            "$target secureRequired=${target.secure}, codecs=" +
                 pool.joinToString { it.first.name + ":" + it.second } +
                 ", reportedMax=$reportedMax, appBudget=$budget",
         )
         budget
     }.getOrElse {
-        lastVideoDecoderDiagnostic = "HEVC capability query failed: ${it.javaClass.simpleName}: ${it.message}"
-        Log.w("GrandVisorVideoBudget", "Unable to query HEVC decoder capacity; allowing one TV video decoder", it)
+        lastVideoDecoderDiagnostic = "$target capability query failed: ${it.javaClass.simpleName}: ${it.message}"
+        Log.w("GrandVisorVideoBudget", "Unable to query $target decoder capacity; allowing one TV video decoder", it)
         1
     }
 }
 
+/** Only the original programme contributes text to the AVC merge.
+ * A pending override and the observed selection must agree before that
+ * programme's cues or language choices are made visible. */
+@OptIn(UnstableApi::class)
+internal object AvcCommentaryText {
+    // A dispatched override is not a commit. Keep the last confirmed
+    // camera and child together, even if two cameras share one URI.
+    class Committed(primary: TrackSelectionOverride) {
+        private var camera: Int? = null
+        private var track = primary
+
+        fun commit(id: Int?, target: TrackSelectionOverride, requested: TrackSelectionOverride?,
+                   tracks: androidx.media3.common.Tracks): Boolean {
+            if (target != requested || !selected(target, tracks)) return false
+            camera = id
+            track = target
+            return true
+        }
+
+        fun matches(id: Int?, target: TrackSelectionOverride) = camera == id && track == target
+        fun rollback(id: Int?) = track.takeIf { id == camera }
+    }
+
+    fun selected(target: TrackSelectionOverride, tracks: androidx.media3.common.Tracks): Boolean {
+        val group = tracks.groups.singleOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+            ?: return false
+        return group.mediaTrackGroup == target.mediaTrackGroup &&
+            (0 until group.length).all { group.isTrackSelected(it) == (it in target.trackIndices) }
+    }
+
+    fun ownsText(primary: TrackSelectionOverride, requested: TrackSelectionOverride?,
+                 tracks: androidx.media3.common.Tracks) = requested == primary && selected(primary, tracks)
+
+    fun canSelect(captions: Boolean, primary: TrackSelectionOverride, target: TrackSelectionOverride,
+                  tracks: androidx.media3.common.Tracks, sameCamera: Boolean): Boolean =
+        !captions || target == primary || (sameCamera && selected(target, tracks))
+}
+
 internal fun isTclG09(): Boolean =
-    android.os.Build.VERSION.SDK_INT == 31 &&
-        android.os.Build.MANUFACTURER.equals("TCL", ignoreCase = true) &&
-        android.os.Build.DEVICE.equals("G09", ignoreCase = true)
+    A3DeviceQualification.requiresG09Workaround(android.os.Build.MANUFACTURER,
+        android.os.Build.DEVICE, android.os.Build.VERSION.SDK_INT)
 
 /**
  * One feed: its own ExoPlayer and its own Widevine session, licensed by F1's license server
@@ -152,9 +201,47 @@ class FeedPlayer(
     private val onTerminalRelease: ((FeedPlayer) -> Unit)? = null,
     deferClearOrdinaryPrepare: Boolean = false,
     descriptorOnly: Boolean = false,
+    private val deferAvcLoad: Boolean = false,
+    private var avcStandbyPreparing: Boolean = false,
 ) {
     /** Authorized per-channel F1 offer used by the DASH segment-only capture path. */
-    internal val sourceStream: PlayInfo = stream
+    @Volatile internal var sourceStream: PlayInfo = stream
+        private set
+
+    private val sameAuthorization = { token: String, plan: String, agent: String ->
+        token == ascendon && plan == entitlement && agent == userAgent
+    }
+
+    private fun ordinaryItem(stream: PlayInfo): MediaItem {
+        val isHls = when (ManifestProtocol.fromUrl(stream.url)) {
+            ManifestProtocol.HLS -> true
+            ManifestProtocol.DASH -> false
+            ManifestProtocol.UNKNOWN -> stream.streamType.contains("HLS", ignoreCase = true)
+        }
+        return MediaItem.Builder()
+            .setUri(stream.url)
+            .setMimeType(if (isHls) MimeTypes.APPLICATION_M3U8 else MimeTypes.APPLICATION_MPD)
+            .build()
+    }
+
+    /** Stage the direct restore descriptor without touching the running
+     * MediaSource. The caller commits synchronously on the playback UI thread. */
+    internal fun stageArchiveHost(next: FeedPlayer, token: String, plan: String, agent: String): (() -> Unit)? {
+        val target = next.sourceStream
+        val labels = archiveSceneSession?.sourceLabels ?: return null
+        if (this === next || !sameAuthorization(token,plan,agent) || !next.sameAuthorization(token,plan,agent) ||
+            !RetainedArchiveProjection.compatibleRestore(sourceStream,target,labels) ||
+            ManifestProtocol.fromUrl(target.url) == ManifestProtocol.UNKNOWN ||
+            archiveVideoGraph?.adaptiveVideoEligible != true || next.archiveVideoGraph != null ||
+            activeVideoDecoderCount != 1 || next.activeVideoDecoderCount != 0 ||
+            directPreloadOnly || next.directPreloadOnly || remotePlaybackSuspended) return null
+        val item = ordinaryItem(target)
+        return {
+            originalMediaItem = item
+            sourceStream = target
+            setVideoQuality(next.selectedVideoQuality)
+        }
+    }
 
     var status by mutableStateOf("Starting")
         private set
@@ -165,6 +252,16 @@ class FeedPlayer(
     val player: ExoPlayer get() = checkNotNull(ownedPlayer) { "Feed player has not been materialized" }
     private var initializePlayer: (() -> Unit)? = null
     private var descriptorDesiredAudible = false
+    // An AVC standby can own an authorized item without starting another
+    // playlist loader. Only an ordinary playback role may wake that item.
+    private var avcLoadPending = false
+    private fun wakeAvcStandby() {
+        if (!avcLoadPending || avcLease != null || memoryOwnerRetired || remotePlaybackSuspended) return
+        val local = playerOrNull ?: return
+        if (local.isReleased || local.mediaItemCount != 1) return
+        avcLoadPending = false
+        if (local.playbackState == Player.STATE_IDLE) prepareOrdinarySource()
+    }
     private var directSourcePreload: DirectSourcePreload? = null
     internal val directPreloadReady get() = directSourcePreload?.ready == true
 
@@ -250,6 +347,7 @@ class FeedPlayer(
         }
     }
     /** Codec PTS correlation for the real clear/protected scene; no SF assertion. */
+    private val mediaTrace = PlanA31OwnerTrace.Owner()
     internal val sceneCodecCorrelation = SceneCodecTimestampCorrelation()
     /** Updated to the security level Widevine actually opened, not just the requested setting. */
     var usesSoftwareDrm by mutableStateOf(forceL3)
@@ -287,6 +385,45 @@ class FeedPlayer(
             is android.view.TextureView -> if(output.isAvailable)"DIRECT_TEXTURE_VIEW" else "UNATTACHED"
             is android.view.SurfaceView -> if(directLifecycle.surface!=null)"DIRECT_SURFACE_VIEW" else "UNATTACHED"
             else -> "UNATTACHED"
+        }
+    }
+
+    /** Hold a clear frame during a serial decoder swap. Never capture protected output
+     * or copy the Activity window, which also contains UI and other surfaces. */
+    internal suspend fun copyAvcHandoffFrame(): android.graphics.Bitmap? {
+        val view = directView?.takeIf { directPresentation.owns(it) && it.isAttachedToWindow } ?: return null
+        val output = view.videoSurfaceView ?: return null
+        if (!firstFrameRendered || hasLoadedDrmKeys || sourceStream.licenseUrl != null ||
+            player.videoFormat?.cryptoType != C.CRYPTO_TYPE_NONE || output.width <= 0 || output.height <= 0) return null
+        val factor = minOf(1.0, 960.0 / maxOf(output.width, output.height))
+        return kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+            val holder = (output as? android.view.SurfaceView)?.holder?.surface
+            val texture = (output as? android.view.TextureView)?.surfaceTexture?.let { android.view.Surface(it) }
+            val surface = holder ?: texture
+            if (surface?.isValid != true) {
+                texture?.release()
+                continuation.resumeWith(Result.success(null))
+                return@suspendCancellableCoroutine
+            }
+            val bitmap = android.graphics.Bitmap.createBitmap(
+                (output.width * factor).toInt().coerceAtLeast(1),
+                (output.height * factor).toInt().coerceAtLeast(1), android.graphics.Bitmap.Config.ARGB_8888)
+            try {
+                android.view.PixelCopy.request(surface, bitmap, { status ->
+                    texture?.release()
+                    val valid = continuation.isActive && status == android.view.PixelCopy.SUCCESS &&
+                        directPresentation.owns(view) && !hasLoadedDrmKeys && sourceStream.licenseUrl == null
+                    if (valid) continuation.resumeWith(Result.success(bitmap))
+                    else {
+                        bitmap.recycle()
+                        if (continuation.isActive) continuation.resumeWith(Result.success(null))
+                    }
+                }, android.os.Handler(android.os.Looper.getMainLooper()))
+            } catch (_: IllegalArgumentException) {
+                texture?.release()
+                bitmap.recycle()
+                continuation.resumeWith(Result.success(null))
+            }
         }
     }
 
@@ -345,6 +482,7 @@ class FeedPlayer(
 
     internal var installedArchiveAtlas by mutableStateOf<app.grandvisor.scene.InstalledAtlasDescriptor?>(null)
         private set
+    private val archiveRenderer = ArchiveRendererState { archiveVodSession }
     @Volatile private var archiveVodSession: HevcArchiveVodSession? = null
         set(value) {
             field = value
@@ -412,8 +550,18 @@ class FeedPlayer(
         } }
     }
     private var archiveCaptionSelected by mutableStateOf(false)
-    internal val captionOutputReady: Boolean get() = archiveVodSession == null || archiveCaptionSelected
+    private var avcProgrammeText by mutableStateOf(true)
+    internal val captionOutputReady: Boolean get() =
+        if (archiveVodSession == null) avcProgrammeText else archiveCaptionSelected
     private lateinit var directSources: () -> androidx.media3.exoplayer.source.MediaSource.Factory
+    private var avcStandbyOrigin: MediaOriginRecovery.Factory? = null
+
+    internal fun activateAvcStandbyOrigin() {
+        check(avcStandbyPreparing)
+        avcStandbyPreparing = false
+        avcStandbyOrigin?.prioritizeProgramme()
+        avcStandbyOrigin = null
+    }
     private lateinit var archiveAudioSources: (HevcArchiveVodSession, Long) -> (Int, String) -> HlsMediaSource.Factory
     internal val isArchiveVodPlayback: Boolean get() = archiveVodSession != null
     internal val archiveSceneLabels: List<String> get() = archiveSceneSession?.sourceLabels.orEmpty()
@@ -425,6 +573,27 @@ class FeedPlayer(
         archiveSceneSession?.takeIf { it.encodedSlotCount == it.sourceLabels.size }
 
     internal val archiveVideoGraph: HevcArchiveVodSession? get() = archiveVodSession
+
+    private val programmeRecovery = ProgrammeRecovery()
+    internal val recoveringProgramme get() = programmeRecovery.active(android.os.SystemClock.elapsedRealtime())
+
+    internal fun anticipateArchiveEdit() {
+        if (recoveringProgramme) return
+        val graph = archiveVodSession ?: return
+        val active = playerOrNull ?: return
+        if (!graph.adaptiveVideoEligible || !active.isPlaying || active.playbackParameters.speed != 1f ||
+            active.totalBufferedDuration < 4_000L || buffering || !hasRenderedFirstFrame) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        archiveForwardBuffers.beginCameraEdit(now)
+        graph.editReadAheadUntilMs = when {
+            CameraPacing.enabled -> now + 2_500L
+            CameraPacing.comparing || active.totalBufferedDuration < 6000L -> 0L
+            else -> now + 1200L
+        }
+    }
+
+    internal val cameraGuardedBursts get() = archiveRenderer.readAhead.guardedBursts
+    internal val cameraReadAheadDeferrals get() = archiveRenderer.readAhead.deferredRenders
 
     internal fun spliceVisibleSlots(): Set<Int>? = archiveVodSession?.localVideoSplice?.visibleOldSlots()
     internal fun archiveSpliceSeekSource(targetMs: Long): HevcArchiveVodSession? =
@@ -440,20 +609,54 @@ class FeedPlayer(
     internal fun beginArchiveVideoSplice(
         incumbent: HevcArchiveVodSession, spec: app.grandvisor.tiled.ArchiveVideoSplice.Spec<HevcArchiveVodSession>,
         width: Float, height: Float, windows: List<app.grandvisor.scene.VideoWindow>,
+        hiddenTileIds: Set<Int> = emptySet(),
     ): Boolean {
-        if (archiveVodSession !== incumbent || archivedSpliceOutputUnavailable()) return false
+        if (archiveVodSession !== incumbent || archivedSpliceOutputUnavailable() ||
+            (hiddenTileIds.isNotEmpty() && !spec.adaptive)) return false
         val fence = sceneCodecCorrelation.atlasFence
         val previous = installedArchiveAtlas ?: return false
         if (spec.adaptive) {
             val next = archiveAtlasDescriptor(spec.source, previous)
-            if (!fence.stageAdaptive(previous, next, next.scene(width, height, windows), spec.startUs)) return false
+            if (!fence.stageAdaptive(previous, next, next.scene(width, height, windows),
+                    spec.startUs, hiddenTileIds, spec.source)) return false
         }
         fence.observeSplice({ incumbent.localVideoSplice.invalidateSubmission(spec.source) }) { pts, callback ->
             incumbent.localVideoSplice.submitted(pts, callback)
         }
+        // Resume Media3 loading immediately, including a replacement whose
+        // first chunk is already pinned. Never hold an armed queue claim.
+        archiveForwardBuffers.endCameraEdit()
         if (incumbent.localVideoSplice.arm(spec)) return true
         fence.cancelAdaptive()
         return false
+    }
+
+    internal fun reduceArchiveVideoSplice(
+        incumbent: HevcArchiveVodSession, candidate: HevcArchiveVodSession, hiddenTileIds: Set<Int>,
+    ): Boolean {
+        val previous = installedArchiveAtlas
+        val splice = incumbent.localVideoSplice
+        val result = when {
+            archiveVodSession !== incumbent || previous == null || previous.owner !== this ->
+                app.grandvisor.scene.SceneAtlasFrameFence.Reduction.WRONG_OWNER
+            archivedSpliceOutputUnavailable() -> app.grandvisor.scene.SceneAtlasFrameFence.Reduction.OUTPUT_CHANGED
+            else -> sceneCodecCorrelation.atlasFence.reduceAdaptive(previous,candidate,candidate.codecFormatId,
+                hiddenTileIds) { splice.pendingAdaptive(candidate) }
+        }
+        val accepted = result == app.grandvisor.scene.SceneAtlasFrameFence.Reduction.REDUCED ||
+            result == app.grandvisor.scene.SceneAtlasFrameFence.Reduction.UNCHANGED
+        if (!accepted || DiagnosticLogs.recording) {
+            val state = when {
+                !splice.pendingAdaptive(candidate) -> "NO_PENDING"
+                splice.firstSubmission(candidate) != null -> "SUBMITTED"
+                splice.discardFrom() != null -> "ARMED"
+                else -> "CLAIMED"
+            }
+            Log.println(if (accepted) Log.INFO else Log.WARN, "PitwallPlayback",
+                "CAMERA_STAGED_REDUCTION result=$result state=$state hidden=${hiddenTileIds.size} " +
+                    "generation=${previous?.generation} candidate=${candidate.codecFormatId}")
+        }
+        return accepted
     }
 
     internal fun cancelArchiveVideoSplice(incumbent: HevcArchiveVodSession, candidate: HevcArchiveVodSession): Boolean {
@@ -484,6 +687,15 @@ class FeedPlayer(
         }
     }
 
+    // A later splice resets current retirement. Preserve its previous receipt
+    // on this owner for an intermediate removal followed immediately by Apply.
+    internal var lastSingleVideoRetirementNs = 0L
+        private set
+    internal var singleVideoRetirementNs = 0L
+        private set
+    internal var singleVideoRetirementFailed = false
+        private set
+
     internal fun publishArchiveVideoSplice(incumbent: HevcArchiveVodSession, candidate: HevcArchiveVodSession): Boolean {
         val previous = installedArchiveAtlas ?: return false
         if (archiveVodSession !== incumbent || archivedSpliceOutputUnavailable()) return false
@@ -497,21 +709,33 @@ class FeedPlayer(
             labelChange
         }
         val publication = checkNotNull(incumbent.localVideoSplice.publish(candidate))
+        singleVideoRetirementNs = 0L
+        singleVideoRetirementFailed = false
         installedArchiveAtlas = next
         archiveForwardBuffers.retargetProduction(candidate.bufferProduction)
         if (publication.retiredSource == null) incumbent.retireVideoPrefetch()
         publication.retiredSource?.let { retired ->
-            try { retired.close() }
+            try { retired.retirePublishedVideo() }
             catch (error: Exception) {
+                singleVideoRetirementFailed = true
                 android.util.Log.w("GrandVisorSingleDecoder", "ARCHIVE_SPLICE_RETIRE_FAILED class=${error.javaClass.simpleName}")
             }
         }
+        // Source retirement is distinct from the visible layout update, a
+        // subsequent polling observation, and physical display confirmation.
+        if (next.encodedSlots == 1 && next.sourceLabels.size == 1 && !singleVideoRetirementFailed)
+            singleVideoRetirementNs = System.nanoTime().also { lastSingleVideoRetirementNs = it }
         return true
     }
 
     private fun archivedSpliceOutputUnavailable(): Boolean =
         player.playerError != null || activeVideoDecoderCount != 1 || !hasRenderedFirstFrame ||
             installedArchiveAtlas?.let{sceneCodecCorrelation.activeEpochFor(it)}==null
+
+    internal fun preparedArchiveOutputEpoch(): Long? =
+        playerOrNull?.takeIf { !archivedSpliceOutputUnavailable() }?.let {
+            installedArchiveAtlas?.let(sceneCodecCorrelation::activeEpochFor)
+        }
 
     internal var composedSurfaceWidth: Int = 0
         private set
@@ -524,14 +748,15 @@ class FeedPlayer(
     private var captionsSelected = subtitles
     private var selectedCaptionLanguage = CaptionPolicy.normalizeLanguage(captionLanguage)
     private var remoteTextWasDisabled = !subtitles
-    var availableCaptionTracks by mutableStateOf<List<CaptionTrackOption>>(emptyList())
-        private set
+    private var sourceCaptionTracks by mutableStateOf<List<CaptionTrackOption>>(emptyList())
+    val availableCaptionTracks: List<CaptionTrackOption>
+        get() = if (avcProgrammeText) sourceCaptionTracks else emptyList()
 
     /** Apply player CC changes immediately, without tearing down any codec or DRM session. */
     fun setCaptions(enabled: Boolean, language: String) {
         if (isDescriptorOnly) { captionsSelected = enabled; selectedCaptionLanguage = CaptionPolicy.normalizeLanguage(language); remoteTextWasDisabled = !enabled; return }
         val normalized = CaptionPolicy.normalizeLanguage(language)
-        val disabled = !enabled || remotePlaybackSuspended
+        val disabled = !enabled || remotePlaybackSuspended || !avcProgrammeText
         if (captionsSelected == enabled && selectedCaptionLanguage == normalized &&
             (archiveVodSession != null || (C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes) == disabled)) return
         captionsSelected = enabled
@@ -580,7 +805,7 @@ class FeedPlayer(
             videoOn = false // The visibility budget must explicitly re-enable the actual video track.
             if (archiveVodSession != null) applyArchiveCaptionTrack(player.currentTracks)
             else player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, remoteTextWasDisabled).build()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, remoteTextWasDisabled || !avcProgrammeText).build()
         }
         // AppState restores visibility/audio under the existing single/multiple decoder budget.
     }
@@ -657,6 +882,7 @@ class FeedPlayer(
     internal var archiveReuseFormat: String? = null
         private set
     internal val videoDecoderLifecycleEvents get()=decoderReleaseRevision.value
+    internal val a401AudioEvents = A401AudioEvents()
     internal var observedAudioUnderruns=0L
         private set
     internal var audioTrackLifecycleEvents=0L
@@ -748,6 +974,292 @@ class FeedPlayer(
         }
     }
 
+    internal val avcSyncWindows get() = outputCadence.avcWindow.recent
+    private enum class AvcRole { PROGRAMME, PLAYING_SECONDARY, PAUSED_SECONDARY, DEFERRED }
+    private class AvcLease(val owner: Any, val role: AvcRole) {
+        var commentary: AvcCommentary? = null
+    }
+    private class AvcCommentary(
+        val children: Map<Int, Int>,
+        val primary: TrackSelectionOverride,
+        val priorOverrides: List<TrackSelectionOverride>,
+    ) {
+        val committed = AvcCommentaryText.Committed(primary)
+    }
+    private lateinit var avcAudioSources: (PreparedArchivePlaylistStore) -> HlsMediaSource.Factory
+    private var avcLease: AvcLease? = null
+    internal fun observeArchiveAvc(enabled: Boolean) { outputCadence.observeArchiveAvc = enabled }
+
+    internal val canTransferAvc get() = !memoryOwnerRetired && !remotePlaybackSuspended &&
+        !deferredClearOrdinarySource && !parkedForArchive && !videoSuppressedByProtectedComposition &&
+        !hasLoadedDrmKeys && sourceStream.licenseUrl == null && playerOrNull?.isReleased == false &&
+        videoOn && avcLease == null
+
+    private fun dormantAvcSource(): Boolean {
+        if (!deferredClearOrdinarySource || !parkedForArchive || videoOn ||
+            activeVideoDecoderCount != 0 || activeAudioDecoders != 0) return false
+        val local = playerOrNull ?: return isDescriptorOnly && initializePlayer != null
+        return !local.isReleased && local.mediaItemCount == 0 &&
+            local.playbackState == Player.STATE_IDLE && !local.playWhenReady
+    }
+
+    private fun directAvcRole(): AvcRole? {
+        if (avcLease != null || memoryOwnerRetired || remotePlaybackSuspended ||
+            sourceStream.licenseUrl != null || hasLoadedDrmKeys ||
+            archiveVodSession != null || protectedLiveDashSource != null) return null
+        if (dormantAvcSource()) return AvcRole.DEFERRED
+        val local = playerOrNull ?: return null
+        if (deferredClearOrdinarySource || parkedForArchive || local.isReleased ||
+            local.playerError != null || local.mediaItemCount != 1 || local.isCurrentMediaItemLive) return null
+        if (!videoOn && videoSuppressedByProtectedComposition && !local.playWhenReady &&
+            activeVideoDecoderCount == 0 && activeAudioDecoders == 0 && !audioTrackEnabled)
+            return AvcRole.PAUSED_SECONDARY
+        val format = local.videoFormat ?: return null
+        if (!videoOn || videoSuppressedByProtectedComposition || !local.isPlaying ||
+            activeVideoDecoderCount != 1 || format.sampleMimeType != MimeTypes.VIDEO_H264 ||
+            format.drmInitData != null || format.cryptoType != C.CRYPTO_TYPE_NONE) return null
+        // An already running compatibility feed can stay visible during
+        // preflight. Only the audible player may provide the clock.
+        return when {
+            !audioTrackEnabled && activeAudioDecoders == 0 -> AvcRole.PLAYING_SECONDARY
+            audioTrackEnabled && local.audioFormat != null -> AvcRole.PROGRAMME
+            else -> null
+        }
+    }
+
+    internal val canTransferDirectAvc get() = directAvcRole() != null
+    internal val playingAvcSecondary get() = directAvcRole() == AvcRole.PLAYING_SECONDARY
+    internal fun canClaimDirectAvc(programme: Boolean): Boolean {
+        val role = directAvcRole() ?: return false
+        return programme == (role == AvcRole.PROGRAMME)
+    }
+
+    /** Only the programme contributes a running clock. Never construct or
+     * prepare a deferred player to claim a secondary camera. */
+    internal fun takeDirectAvcVideo(owner: Any, programme: Boolean) {
+        val role = checkNotNull(directAvcRole())
+        check(programme == (role == AvcRole.PROGRAMME))
+        claimAvcVideo(owner, role)
+    }
+
+    /** Preserve the original timeline and user overrides. Stop the secondary
+     * loaders after handoff, leaving just the programme player running. */
+    internal fun takeAvcVideo(owner: Any, programme: Boolean) {
+        check(canTransferAvc)
+        claimAvcVideo(owner, if (programme) AvcRole.PROGRAMME else AvcRole.PLAYING_SECONDARY)
+    }
+
+    private fun claimAvcVideo(owner: Any, role: AvcRole) {
+        avcLease = AvcLease(owner, role)
+        if (role == AvcRole.DEFERRED) return
+        setProtectedCompositionVideoRole(false, viewW, viewH)
+        if (role != AvcRole.PROGRAMME) {
+            parkedForArchive = true
+            player.stop()
+        }
+    }
+
+    internal val hasAttachedAvcCommentary get() = avcLease?.commentary != null
+
+    private fun avcProgrammeLease(owner: Any): AvcLease? = avcLease?.takeIf {
+        it.owner === owner && it.role == AvcRole.PROGRAMME && !memoryOwnerRetired &&
+            !videoOn && !parkedForArchive && archiveVodSession == null &&
+            protectedLiveDashSource == null && playerOrNull?.isReleased == false
+    }
+
+    /** The caller verifies each separate clear audio playlist against the
+     * programme timeline. Install before binding the AVC clock: replacing
+     * the source can send a position discontinuity even on the same player. */
+    internal fun installAvcCommentary(owner: Any, choices: Map<Int, Uri>, prepared: PreparedArchivePlaylistStore,
+                                      position: Long, play: Boolean): Boolean {
+        val lease = avcProgrammeLease(owner) ?: return false
+        if (lease.commentary != null || remotePlaybackSuspended || hasLoadedDrmKeys ||
+            sourceStream.licenseUrl != null || player.playerError != null || player.isCurrentMediaItemLive ||
+            choices.size !in 1..7 || choices.values.any {
+                it.scheme != "https" || it.host.isNullOrBlank() || it.userInfo != null || it.fragment != null
+            }) return false
+        val current = player.currentTracks.groups.singleOrNull {
+            it.type == C.TRACK_TYPE_AUDIO && it.isSelected
+        } ?: return false
+        val selected = (0 until current.length).filter { current.isTrackSelected(it) }
+        if (selected.isEmpty() || selected.any { !current.isTrackSupported(it) ||
+                current.getTrackFormat(it).drmInitData != null ||
+                current.getTrackFormat(it).cryptoType != C.CRYPTO_TYPE_NONE }) return false
+        // Preserve the exact commentary language and adaptive selection, even
+        // when an alternate also advertises itself as the default track.
+        val group = current.mediaTrackGroup
+        val primary = TrackSelectionOverride(group.copyWithId("0:" + group.id), selected)
+        val parameters = player.trackSelectionParameters
+        val uris = choices.values.distinct()
+        val attachment = AvcCommentary(choices.mapValues { uris.indexOf(it.value) + 1 }, primary,
+            parameters.overrides.values.filter { it.mediaTrackGroup.type == C.TRACK_TYPE_AUDIO })
+        val base = FilteringMediaSource(directSources().createMediaSource(originalMediaItem),
+            setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_TEXT))
+        val factory = avcAudioSources(prepared)
+        val alternates = uris.map { uri ->
+            val item = MediaItem.Builder().setUri(uri).setMimeType(MimeTypes.APPLICATION_M3U8).build()
+            sourceAllocations.source(FilteringMediaSource(factory.createMediaSource(item), setOf(C.TRACK_TYPE_AUDIO)),
+                Media3SourceAllocationLedger.Kind.PROGRAMME_AUDIO_SOURCE)
+        }
+        val merged = MergingMediaSource(true, false, base, *alternates.toTypedArray())
+        lease.commentary = attachment
+        try {
+            player.trackSelectionParameters = parameters.buildUpon().setOverrideForType(primary).build()
+            player.setMediaSource(merged, position.coerceAtLeast(0L))
+            player.playWhenReady = play
+            prepareOrdinarySource()
+            return true
+        } catch (failure: Exception) {
+            try { restoreAvcCommentary(owner, position, play) }
+            catch (rollback: Exception) { failure.addSuppressed(rollback) }
+            throw failure
+        }
+    }
+
+    private fun attachedAvcTrack(owner: Any, camera: Int?): TrackSelectionOverride? {
+        val attached = avcProgrammeLease(owner)?.commentary ?: return null
+        if (remotePlaybackSuspended || hasLoadedDrmKeys || sourceStream.licenseUrl != null ||
+            player.playerError != null || player.isCurrentMediaItemLive) return null
+        val groups = player.currentTracks.groups
+        // childIndex deliberately excludes child zero. Require the original
+        // programme group as well, so outgoing tracks cannot satisfy a request.
+        val primary = groups.singleOrNull {
+            it.type == C.TRACK_TYPE_AUDIO && it.mediaTrackGroup == attached.primary.mediaTrackGroup
+        } ?: return null
+        val child = if (camera == null) 0 else attached.children[camera] ?: return null
+        val group = if (child == 0) primary else groups.singleOrNull {
+            it.type == C.TRACK_TYPE_AUDIO && ArchiveAudioSelectionPlan.childIndex(it.mediaTrackGroup.id) == child
+        } ?: return null
+        fun supported(index: Int) = group.isTrackSupported(index) &&
+            group.getTrackFormat(index).drmInitData == null && group.getTrackFormat(index).cryptoType == C.CRYPTO_TYPE_NONE
+        if (child == 0) return attached.primary.takeIf { it.trackIndices.all(::supported) }
+        val index = (0 until group.length).singleOrNull(::supported) ?: return null
+        return TrackSelectionOverride(group.mediaTrackGroup, index)
+    }
+
+    // Discovery remains independent of CC toggles. An audio-only child
+    // can stay attached while the original programme owns the text.
+    internal fun supportedAvcCommentaryCameras(owner: Any): Set<Int> =
+        avcProgrammeLease(owner)?.commentary?.children?.keys?.filterTo(mutableSetOf()) {
+            attachedAvcTrack(owner, it) != null
+        }.orEmpty()
+
+    private fun selectableAvcTrack(owner: Any, camera: Int?): TrackSelectionOverride? {
+        val target = attachedAvcTrack(owner, camera) ?: return null
+        val attached = avcProgrammeLease(owner)?.commentary ?: return null
+        // A different audio-only child needs the exact source handoff when
+        // CC is on. A pending request cannot authorize a new selection.
+        return target.takeIf {
+            AvcCommentaryText.canSelect(captionsSelected, attached.primary, it, player.currentTracks,
+                sameCamera = attached.committed.matches(camera, it))
+        }
+    }
+
+    internal fun canSelectAttachedAvcCommentary(owner: Any, camera: Int?): Boolean =
+        selectableAvcTrack(owner, camera) != null
+
+    internal fun isAttachedAvcCommentarySelected(owner: Any, camera: Int?): Boolean {
+        val target = attachedAvcTrack(owner, camera) ?: return false
+        return AvcCommentaryText.selected(target, player.currentTracks)
+    }
+
+    private fun updateAvcTextOwner(tracks: androidx.media3.common.Tracks) {
+        val primary = avcLease?.commentary?.primary
+        val available = primary == null || AvcCommentaryText.ownsText(primary,
+            player.trackSelectionParameters.overrides[primary.mediaTrackGroup], tracks)
+        if (available == avcProgrammeText) return
+        avcProgrammeText = available
+        if (!remotePlaybackSuspended) setCaptions(captionsSelected, selectedCaptionLanguage)
+    }
+
+    internal fun selectAttachedAvcCommentary(owner: Any, camera: Int?): Boolean {
+        val target = selectableAvcTrack(owner, camera) ?: return false
+        return applyAttachedAvcTrack(target)
+    }
+
+    internal fun commitAttachedAvcCommentary(owner: Any, camera: Int?): Boolean {
+        val target = attachedAvcTrack(owner, camera) ?: return false
+        val committed = avcProgrammeLease(owner)?.commentary?.committed ?: return false
+        return committed.commit(camera, target, player.trackSelectionParameters.overrides[target.mediaTrackGroup],
+            player.currentTracks)
+    }
+
+    internal fun rollbackAttachedAvcCommentary(owner: Any, camera: Int?): Boolean {
+        val committed = avcProgrammeLease(owner)?.commentary?.committed ?: return false
+        if (remotePlaybackSuspended || hasLoadedDrmKeys || sourceStream.licenseUrl != null ||
+            player.playerError != null || player.isCurrentMediaItemLive) return false
+        // Restore only the exact previously verified override. A pending
+        // change may temporarily leave currentTracks empty or on another child.
+        return applyAttachedAvcTrack(committed.rollback(camera) ?: return false)
+    }
+
+    private fun applyAttachedAvcTrack(target: TrackSelectionOverride): Boolean {
+        val parameters = player.trackSelectionParameters
+        if (parameters.overrides[target.mediaTrackGroup] != target)
+            player.trackSelectionParameters = parameters.buildUpon().setOverrideForType(target).build()
+        // Invalidate immediately, including a CC toggle between dispatch
+        // and the asynchronous Media3 track-selection callback.
+        updateAvcTextOwner(player.currentTracks)
+        return true
+    }
+
+    /** Restore the original item and audio overrides while retaining the
+     * programme lease. Only returnAvcVideo may enable its video track. */
+    internal fun restoreAvcCommentary(owner: Any, position: Long, play: Boolean): Boolean {
+        val lease = avcProgrammeLease(owner) ?: return false
+        val attached = lease.commentary ?: return false
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .apply { attached.priorOverrides.forEach { addOverride(it) } }
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+            .build()
+        player.setMediaItem(originalMediaItem, position.coerceAtLeast(0L))
+        player.playWhenReady = play && !remotePlaybackSuspended
+        prepareOrdinarySource()
+        lease.commentary = null
+        updateAvcTextOwner(player.currentTracks)
+        return true
+    }
+
+    internal fun returnAvcVideo(owner: Any, positionMs: Long, play: Boolean, enableProgrammeVideo: Boolean = true) {
+        val lease = avcLease ?: return
+        if (lease.owner !== owner) return
+        try {
+            if (lease.commentary != null && avcProgrammeLease(owner) != null)
+                restoreAvcCommentary(owner, positionMs, play)
+        } finally {
+            if (avcLease === lease) avcLease = null
+        }
+        if (lease.role == AvcRole.DEFERRED || memoryOwnerRetired || playerOrNull?.isReleased != false) return
+        val restart = parkedForArchive
+        parkedForArchive = false
+        val paused = lease.role == AvcRole.PAUSED_SECONDARY
+        setProtectedCompositionVideoRole(!paused && (lease.role != AvcRole.PROGRAMME || enableProgrammeVideo), viewW, viewH)
+        if (restart && player.mediaItemCount > 0 && player.playbackState == Player.STATE_IDLE) {
+            player.seekTo(positionMs.coerceAtLeast(0))
+            player.playWhenReady = !paused && play && !remotePlaybackSuspended
+            if (paused) avcLoadPending = true else player.prepare()
+            if (paused && audioTrackEnabled) wakeAvcStandby()
+        }
+    }
+    internal val parkedAvcStandby get() = avcLease?.let { avcVideoRetired(it.owner, false) } == true
+
+    internal fun avcVideoRetired(owner: Any, programme: Boolean): Boolean {
+        val lease = avcLease ?: return false
+        if (lease.owner !== owner || programme != (lease.role == AvcRole.PROGRAMME) ||
+            memoryOwnerRetired || remotePlaybackSuspended || hasLoadedDrmKeys ||
+            sourceStream.licenseUrl != null || showingVideo || activeVideoDecoderCount != 0) return false
+        if (lease.role == AvcRole.DEFERRED) return dormantAvcSource()
+        val local = playerOrNull ?: return false
+        if (local.isReleased) return false
+        local.videoDecoderCounters?.let {
+            it.ensureUpdated()
+            if (it.decoderReleaseCount < it.decoderInitCount) return false
+        }
+        return if (programme) local.audioFormat != null && local.isPlaying
+            else parkedForArchive && activeAudioDecoders == 0 && local.playbackState == Player.STATE_IDLE
+    }
+
     internal fun logPlaybackSample() {
         val player=playerOrNull
         if(memoryOwnerRetired||player==null){
@@ -782,6 +1294,7 @@ class FeedPlayer(
             "media3InUseBytes=${playbackAllocator.totalBytesAllocated} parkedForArchive=$parkedForArchive mediaItems=${player.mediaItemCount} " +
             "videoDecoders=$activeVideoDecoderCount audioDecoders=$activeAudioDecoders audioHardwareClock=NOT_MEASURED")
     }
+    private val videoOwners = VideoCodecOwners()
     private val decoderReleaseRevision=kotlinx.coroutines.flow.MutableStateFlow(0L)
     var activeVideoDecoderCount by mutableStateOf(0)
         private set
@@ -790,6 +1303,7 @@ class FeedPlayer(
     private var directPrepareDispatchNs:Long?=null
     private var directPrepareReturnNs:Long?=null
     private fun prepareOrdinarySource(){
+        avcLoadPending = false
         directPrepareDispatchNs=if(DiagnosticLogs.recording)System.nanoTime()else null
         directPrepareReturnNs=null
         player.prepare()
@@ -978,7 +1492,7 @@ class FeedPlayer(
         check(!offlineHudProof || (BuildConfig.DEBUG && stream.url == "https://offline.invalid/hud.mpd" &&
             stream.licenseUrl == null && ascendon.isEmpty() && entitlement.isEmpty() && !startWithVideo))
         if (stream.allowHevcProfileProbe) {
-            HevcFeedProfileCapture.registerFeed(stream.profileGroup, stream.profileLabel)
+            HevcFeedProfileCapture.registerFeed(sourceStream.profileGroup, sourceStream.profileLabel)
         }
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent(userAgent)
@@ -1006,7 +1520,7 @@ class FeedPlayer(
                     }
                     drmLevel = runCatching { drm.getPropertyString("securityLevel") }.getOrNull()?.takeIf { it.isNotBlank() } ?: "?"
                     if (stream.allowHevcProfileProbe) {
-                        HevcFeedProfileCapture.updateDrm(stream.profileGroup, stream.profileLabel, drmLevel, keysLoaded = false)
+                        HevcFeedProfileCapture.updateDrm(sourceStream.profileGroup, sourceStream.profileLabel, drmLevel, keysLoaded = false)
                     }
                     usesSoftwareDrm = drmLevel.equals("L3", ignoreCase = true)
                     if (forceL3 && !usesSoftwareDrm && drmWarning == null) {
@@ -1027,34 +1541,36 @@ class FeedPlayer(
         // be compared later. Capture media-fragment metadata only for the two user-selected feeds.
         // The byte stream passed to Media3, Widevine and the decoder is unchanged.
         directSources = {
-        val recoveryMedia = MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent))
+        val recoveryMedia = MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent),
+            if (avcStandbyPreparing) OriginRecoveryPriority.PREPARATION else OriginRecoveryPriority.PROGRAMME)
+        if (avcStandbyPreparing) avcStandbyOrigin = recoveryMedia
         val directMedia=mediaSourceDecorator?.invoke(recoveryMedia)?:recoveryMedia
         val mediaDataSourceFactory: DataSource.Factory = if (stream.allowHevcProfileProbe) {
             DataSource.Factory {
                 CmafMetadataInspectingDataSource(
                     upstream = directMedia.createDataSource(),
                     shouldCaptureInit = {
-                        HevcFeedProfileCapture.shouldCaptureCmafInit(stream.profileGroup, stream.profileLabel)
+                        HevcFeedProfileCapture.shouldCaptureCmafInit(sourceStream.profileGroup, sourceStream.profileLabel)
                     },
                     shouldCaptureMedia = {
-                        HevcFeedProfileCapture.shouldCaptureCmaf(stream.profileGroup, stream.profileLabel)
+                        HevcFeedProfileCapture.shouldCaptureCmaf(sourceStream.profileGroup, sourceStream.profileLabel)
                     },
                     onCmafResponse = { bytes ->
                         val initReport = HevcFeedProfileCapture.cmafInitializationReport(
-                            stream.profileGroup, stream.profileLabel
+                            sourceStream.profileGroup, sourceStream.profileLabel
                         )
                         val report = runCatching { CmafBoxInspector.inspect(bytes, initReport) }.getOrNull()
                         if (report == null) {
-                            HevcFeedProfileCapture.recordCmafParseFailure(stream.profileGroup, stream.profileLabel)
+                            HevcFeedProfileCapture.recordCmafParseFailure(sourceStream.profileGroup, sourceStream.profileLabel)
                         } else {
-                            HevcFeedProfileCapture.recordCmafReport(stream.profileGroup, stream.profileLabel, report)
+                            HevcFeedProfileCapture.recordCmafReport(sourceStream.profileGroup, sourceStream.profileLabel, report)
                             ProtectedHevcLiveComposition.recordCmafResponse(
-                                stream.profileGroup, stream.profileLabel, bytes, report
+                                sourceStream.profileGroup, sourceStream.profileLabel, bytes, report
                             )
                         }
                     },
                     onCaptureSkipped = {
-                        HevcFeedProfileCapture.recordCmafCaptureSkipped(stream.profileGroup, stream.profileLabel)
+                        HevcFeedProfileCapture.recordCmafCaptureSkipped(sourceStream.profileGroup, sourceStream.profileLabel)
                     }
                 )
             }
@@ -1066,8 +1582,19 @@ class FeedPlayer(
             Media3SourceAllocationLedger.Kind.SOURCE_MIXED)
         }
         val sources=directSources()
+        avcAudioSources = { prepared ->
+            val origin = MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent))
+            val manifests = prepared.factory(origin, verifiedOnly = true)
+            val dataSources = HlsDataSourceFactory { type ->
+                if (type == C.DATA_TYPE_MANIFEST) manifests.createDataSource() else origin.createDataSource()
+            }
+            HlsMediaSource.Factory(dataSources)
+                .setDrmSessionManagerProvider { androidx.media3.exoplayer.drm.DrmSessionManager.DRM_UNSUPPORTED }
+                .setLoadErrorHandlingPolicy(BoundedMediaNetworkRetryPolicy(context.applicationContext))
+        }
         // Each newly installed archive owns its audio/caption transport; old
         // children retain their original factory during decoder handoff.
+        val programmeDrm = ArchiveProgrammeDrm(drmManager)
         archiveAudioSources = { session, installation ->
             val origin = MediaOriginRecovery.Factory(PlanRMediaTransport.factory(userAgent))
             fun source(child: Int, role: String): HlsMediaSource.Factory {
@@ -1076,7 +1603,7 @@ class FeedPlayer(
                 val hls = HlsDataSourceFactory { type ->
                     if (type == C.DATA_TYPE_MANIFEST) manifests.createDataSource() else origin.createDataSource()
                 }
-                return HlsMediaSource.Factory(hls).setDrmSessionManagerProvider { drmManager }
+                return HlsMediaSource.Factory(hls).setDrmSessionManagerProvider { programmeDrm }
                     .setLoadErrorHandlingPolicy(BoundedMediaNetworkRetryPolicy(context.applicationContext))
             }
             ::source
@@ -1085,7 +1612,7 @@ class FeedPlayer(
         // Starts once a second of picture is in rather than the default 2.5 (2 rather than 5 after
         // a stall): F1's chunks are almost 6 s each, so a feed starting mid-chunk otherwise waits
         // for the next one too.
-        val renderers = ThinningRenderersFactory(context, outputCadence, programmeTrace)
+        val renderers = ThinningRenderersFactory(context, outputCadence, programmeTrace, archiveRenderer)
         val bandwidth = androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.getSingletonInstance(context)
         ownedPlayer = if (directPreloadOnly) {
             // Only one source-prepared candidate, no separate active player.
@@ -1099,13 +1626,17 @@ class FeedPlayer(
             staged
         } else PitwallPlayerMemoryPolicy.build(
             ExoPlayer.Builder(context, renderers)
+                // Avoid one synchronous MediaMetrics service per feed during
+                // multiview teardown. Keep the app's analytics and codec listeners.
+                .setUsePlatformDiagnostics(false)
                 .setMediaSourceFactory(sources)
                 .setTrackSelector(sourceTrackSelector)
                 .setBandwidthMeter(bandwidth),
             playbackAllocator, PitwallPlayerMemoryPolicy.Role.FEED, archiveForwardBuffers,
             initialArchiveSoftBudgetMiB)
         Media3MemoryOwners.register(playbackAllocator, "feed-$diagnosticId", sourceAllocations)
-        val codecReleaseTiming = CodecReleaseTiming()
+        val codecReleaseTiming = archiveRenderer.rawTiming
+        archiveRenderer.onRendererReset = { sceneCodecCorrelation.reset() }
         var lastCodecReleaseLogNs = 0L
         val metadataListener = object : VideoFrameMetadataListener {
             override fun onVideoFrameAboutToBeRendered(
@@ -1116,9 +1647,15 @@ class FeedPlayer(
                 val now = System.nanoTime()
                 sceneCodecCorrelation.selectionTrace?.codecFrame(this@FeedPlayer,sceneCodecCorrelation,
                     format.id,format.width,format.height,presentationTimeUs)
+                // Media3 reports metadata immediately before renderOutputBufferV21.
+                // Match the actual release sent to the Surface while retaining
+                // the original schedule below, including every raw backstep.
+                val clock = archiveRenderer.releaseClock
+                val surfaceReleaseNs = clock.previewMetadata(presentationTimeUs, releaseTimeNs,
+                    archiveVodSession != null && outputCadence.composedSingle)
                 sceneCodecCorrelation.atlasFence.codecFrame(format.id, format.width, format.height,
-                    presentationTimeUs, releaseTimeNs, now)
-                sceneCodecCorrelation.onCodecFrame(presentationTimeUs, releaseTimeNs, now, format.id)
+                    presentationTimeUs, surfaceReleaseNs, now)
+                sceneCodecCorrelation.onCodecFrame(presentationTimeUs, surfaceReleaseNs, now, format.id)
                 if (!DiagnosticLogs.recording) return
                 archiveVodSession?.takeIf { format.id==it.codecFormatId }?.startupMediaStageOnce(
                     HevcArchiveVodSession.StartupMediaStage.MEDIA3_FIRST_VIDEO_FRAME_RELEASE_REQUEST)
@@ -1135,6 +1672,10 @@ class FeedPlayer(
                         "plannedReleaseBins13_19_23_30_45_100=${sample.plannedReleaseIntervals.compact()} " +
                         "plannedLeadP95UpperMs=${sample.plannedReleaseLead.percentileUpperMs(95)} " +
                         "callbacksAfterReleaseTime=${sample.callbacksAfterPlannedRelease} " +
+                        "maxLateNs=${sample.maxLateNs} lateOverFrame=${sample.lateOverFrame} " +
+                        "plannedBacksteps=${sample.releaseBacksteps} mediaBacksteps=${sample.ptsBacksteps} " +
+                        "rendererEpoch=${clock.epoch} releaseCorrectionsTotal=${clock.corrected} " +
+                        "releaseDiscontinuitiesTotal=${clock.discontinuities} " +
                         "physicalPresentation=NOT_MEASURED")
                     lastCodecReleaseLogNs = now
                 }
@@ -1160,6 +1701,7 @@ class FeedPlayer(
             "TCL_STABLE_RENDITION preferred=${videoQuality.name} cap=${qualityWidth(videoQuality)}x${qualityHeight(videoQuality)}")
         player.addListener(object : Player.Listener {
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                if (avcLease?.commentary != null) updateAvcTextOwner(tracks)
                 archiveSelectedAudioUri?.let { applyArchiveAudioTrack(it, tracks) }
                 // Never replace the original feed ladder with composed atlas dimensions,
                 // or erase it just because its source player is parked.
@@ -1201,7 +1743,7 @@ class FeedPlayer(
                         }
                     }
                 }
-                availableCaptionTracks = CaptionPolicy.tracks(offered)
+                sourceCaptionTracks = CaptionPolicy.tracks(offered)
                 playbackEvent("caption-tracks", "count=${availableCaptionTracks.size} languages=${availableCaptionTracks.joinToString { it.language }}")
             }
 
@@ -1293,6 +1835,8 @@ class FeedPlayer(
                     archiveForwardBuffers.reset()
                 }
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    seekSequence++
+                    directSelectionReceipt = null
                     bufferEpisodes.onSeek(android.os.SystemClock.elapsedRealtime())
                     trimAfterSeek = true
                 }
@@ -1300,7 +1844,6 @@ class FeedPlayer(
                     pendingSeekAtMs = android.os.SystemClock.elapsedRealtime()
                     pendingSeekTargetMs = newPosition.positionMs
                     pendingSeekReadyAtMs = null
-                    seekSequence++
                 }
                 playbackEvent("discontinuity", "fromMs=${oldPosition.positionMs} toMs=${newPosition.positionMs} " +
                     "reason=$reason seek=$seekSequence")
@@ -1314,6 +1857,17 @@ class FeedPlayer(
                 playbackEvent("playback-rate", "speed=${playbackParameters.speed}")
             }
 
+            override fun onEvents(player: Player, events: Player.Events) {
+                val active = archiveSceneSession ?: return
+                if (player !== playerOrNull || playerOrNull?.isReleased != false || memoryOwnerRetired || remotePlaybackSuspended ||
+                    !events.containsAny(Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_IS_PLAYING_CHANGED,
+                        Player.EVENT_PLAYBACK_PARAMETERS_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED)) return
+                val speed = player.playbackParameters.speed
+                val (allocated, soft, high) = archiveOptionalDemand(speed)
+                active.observePlaybackClock(player.currentPosition, player.totalBufferedDuration, speed, player.isPlaying,
+                    allocated, soft, high)
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (!isPlaying) { steadyFreeTrim.reset(); directLifecycle.recovery.resetProgress() }
                 if (isPlaying) problem = null
@@ -1324,15 +1878,24 @@ class FeedPlayer(
                 refresh()
             }
         })
+        // Downstream and decoder input callbacks often carry the same immutable
+        // format. Parse parameter sets only once per source/format on this player.
+        var inspectedFormat: Format? = null
+        var inspectedTrack = C.TRACK_TYPE_UNKNOWN
+        var inspectedProfile: HevcFeedProfileProbe.Snapshot? = null
         fun captureVideoProfile(format: Format, trackType: Int, source: String) {
             if (!stream.allowHevcProfileProbe) return
-            val snapshot = HevcFeedProfileProbe.inspect(
-                trackType,
-                format,
-                label = stream.profileLabel,
-                group = stream.profileGroup
-            ).copy(
-                deliveryType = stream.streamType
+            val label = sourceStream.profileLabel
+            val group = sourceStream.profileGroup
+            val parsed = inspectedProfile?.takeIf { inspectedFormat === format &&
+                inspectedTrack == trackType && it.label == label && it.group == group }
+                ?: HevcFeedProfileProbe.inspect(trackType, format, label, group).also {
+                    inspectedFormat = format
+                    inspectedTrack = trackType
+                    inspectedProfile = it
+                }
+            val snapshot = parsed.copy(
+                deliveryType = sourceStream.streamType
                     .uppercase()
                     .filter { it.isLetterOrDigit() || it == '_' || it == '-' }
                     .take(24)
@@ -1349,7 +1912,7 @@ class FeedPlayer(
                 HevcFeedProfileCapture.record(snapshot)
                 Log.i(
                     "GrandVisorF1FeedProfile",
-                    "source=$source label=${stream.profileLabel} mime=${format.sampleMimeType} " +
+                    "source=$source label=${sourceStream.profileLabel} mime=${format.sampleMimeType} " +
                         "csdCount=${format.initializationData.size}; $diagnostic"
                 )
             }
@@ -1360,7 +1923,9 @@ class FeedPlayer(
                 format: Format,
                 decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?,
             ) {
-                codecReleaseTiming.resetEpoch()
+                if (memoryOwnerRetired) return
+                // Format changes can be seamless. Only a seek, rate change
+                // or decoder replacement starts another scheduling clock.
                 archiveReuseResult = decoderReuseEvaluation?.result
                 archiveReuseFormat = format.id
                 archiveVodSession?.takeIf { format.id==it.codecFormatId && eventTime.mediaPeriodId!=null &&
@@ -1395,6 +1960,21 @@ class FeedPlayer(
                 bufferSizeMs: Long, elapsedSinceLastFeedMs: Long
             ) {
                 observedAudioUnderruns++
+                if (PlanRProductionBenchmark.runningPickerReplay)
+                    a401AudioEvents.record(observedAudioUnderruns,System.nanoTime(),elapsedSinceLastFeedMs)
+                val graph = archiveVideoGraph ?: return
+                val now = android.os.SystemClock.elapsedRealtime()
+                programmeRecovery.underrun(now)
+                archiveForwardBuffers.endCameraEdit()
+                graph.editReadAheadUntilMs = 0L
+                // Protect programme demand independently of the picker pause lease.
+                val reserve = playerOrNull?.totalBufferedDuration ?: 0L
+                graph.protectProgramme(now)
+                archiveSceneSession?.takeUnless { it === graph }?.protectProgramme(now)
+                if (DiagnosticLogs.recording) Log.i("PitwallPlayback",
+                    "CAMERA_AUDIO_UNDERRUN owner=$diagnosticId eventMs=${eventTime.realtimeMs} " +
+                        "callbackMs=$now bufferMs=$bufferSizeMs lastFeedMs=$elapsedSinceLastFeedMs " +
+                        "reserveMs=$reserve pacing=${CameraPacing.enabled} pacedRenders=$cameraReadAheadDeferrals")
             }
 
             override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime,
@@ -1448,26 +2028,47 @@ class FeedPlayer(
                     firstFrameRendered = false
                     archiveVodSession?.startupStage("DECODER_INITIALIZED")
                 }
-                activeVideoDecoderCount++
+                directSelectionReceipt = null
+                val owner = videoOwners.start(decoderName, initializedTimestampMs)
+                activeVideoDecoderCount = videoOwners.size
                 decoderReleaseRevision.value++
-                playbackEvent("codec-owner-init", "decoder=$decoderName count=$activeVideoDecoderCount actualCodecBytes=NOT_MEASURED")
+                playbackEvent("codec-owner-init", "decoder=$decoderName count=$activeVideoDecoderCount actualCodecBytes=NOT_MEASURED " +
+                    "codecGeneration=${owner.generation} startedMs=$initializedTimestampMs terminal=$memoryOwnerRetired")
+                if (memoryOwnerRetired) return
                 updateMemoryOwner()
                 if (stream.allowHevcProfileProbe) {
                     HevcFeedProfileCapture.updateVideoDecoder(
-                        stream.profileGroup, stream.profileLabel, decoderName
+                        sourceStream.profileGroup, sourceStream.profileLabel, decoderName
                     )
                 }
                 refresh()
             }
 
             override fun onVideoDecoderReleased(eventTime: AnalyticsListener.EventTime, decoderName: String) {
-                sceneCodecCorrelation.reset()
-                codecReleaseTiming.resetEpoch()
-                directLifecycle.recovery.resetProgress()
-                lastSampleRendered=-1;lastSampleDropped=-1
-                activeVideoDecoderCount = (activeVideoDecoderCount - 1).coerceAtLeast(0)
+                val latest = videoOwners.latest
+                val overlap = videoOwners.overlapping(decoderName)
+                val retired = videoOwners.retire(decoderName)
+                if (retired == null) {
+                    playbackEvent("codec-owner-unmatched", "decoder=$decoderName count=$activeVideoDecoderCount terminal=$memoryOwnerRetired")
+                    return
+                }
+                // A delayed release of a previous decoder must not clear the
+                // current frame fence or its monotonic timestamp history.
+                if (retired === latest && !memoryOwnerRetired) {
+                    sceneCodecCorrelation.reset()
+                    codecReleaseTiming.resetEpoch()
+                    directLifecycle.recovery.resetProgress()
+                    lastSampleRendered=-1;lastSampleDropped=-1
+                    directSelectionReceipt = null
+                    firstFrameRendered = false
+                    decoder = videoOwners.latest?.name.orEmpty()
+                }
+                activeVideoDecoderCount = videoOwners.size
                 decoderReleaseRevision.value++
-                playbackEvent("codec-owner-release", "decoder=$decoderName count=$activeVideoDecoderCount actualCodecBytes=NOT_MEASURED")
+                playbackEvent("codec-owner-release", "decoder=$decoderName count=$activeVideoDecoderCount actualCodecBytes=NOT_MEASURED " +
+                    "codecGeneration=${retired.generation} surfaceId=${retired.surfaceId} outputRevision=${retired.outputRevision} " +
+                    "sameNameOverlap=$overlap terminal=$memoryOwnerRetired")
+                if (memoryOwnerRetired) return
                 if (activeVideoDecoderCount == 0) { decoder = ""; nativeSourceRendition = null }
                 trimInactivePool()
                 updateMemoryOwner()
@@ -1479,6 +2080,14 @@ class FeedPlayer(
                 output: Any,
                 renderTimeMs: Long,
             ) {
+                if (memoryOwnerRetired) return
+                val frameOwner = videoOwners.outputCandidate(renderTimeMs)
+                if (frameOwner == null) {
+                    val latest = videoOwners.latest
+                    val reason = if (latest == null) "NO_CURRENT_DECODER" else "PREVIOUS_OUTPUT"
+                    playbackEvent("codec-output-rejected", "codecGeneration=${latest?.generation} reason=$reason")
+                    return
+                }
                 // Qualify period/representation before giving the actual
                 // output surface permission to show a replacement frame.
                 val installedAtlas = sceneCodecCorrelation.atlasFence.installedDescriptor()
@@ -1509,6 +2118,15 @@ class FeedPlayer(
                 }
                 if (!outputCadence.composedSingle && directLifecycle.tracksSurface &&
                     !directLifecycle.acknowledge(output, renderTimeMs)) return
+                if (!remotePlaybackSuspended && activeVideoDecoderCount > 0 &&
+                    (!outputCadence.composedSingle || atlasOutput)) {
+                    frameOwner.rendered(System.identityHashCode(output), renderTimeMs)
+                    if (DiagnosticLogs.recording) playbackEvent("codec-owner-output",
+                        "codecGeneration=${frameOwner.generation} surfaceId=${frameOwner.surfaceId} " +
+                            "outputRevision=${frameOwner.outputRevision} renderTimeMs=$renderTimeMs")
+                    mediaTrace.mediaFrame(installedAtlas?.generation ?: if (outputCadence.composedSingle)
+                        archiveStartupSequence else directLifecycle.generation, renderTimeMs, outputCadence.composedSingle)
+                }
                 // A codec-output witness is diagnostic only; it does not bypass
                 // platform admission or assert that pixels were physically displayed.
                 if (archive != null && sourceStream.licenseUrl == null && protectedLiveDashSource == null &&
@@ -1592,7 +2210,7 @@ class FeedPlayer(
                 playbackEvent("first-frame", "renderUptimeMs=$renderTimeMs positionMs=${eventTime.currentPlaybackPositionMs} decoder=$decoder")
                 if (stream.allowHevcProfileProbe) {
                     HevcFeedProfileCapture.updateFirstFrameRendered(
-                        stream.profileGroup, stream.profileLabel
+                        sourceStream.profileGroup, sourceStream.profileLabel
                     )
                 }
                 refresh()
@@ -1705,14 +2323,14 @@ class FeedPlayer(
                     if (chunk in 1_000..12_000) {
                         chunkMs = chunk
                         if (stream.allowHevcProfileProbe) {
-                            val deliveryType = stream.streamType
+                            val deliveryType = sourceStream.streamType
                                 .uppercase()
                                 .filter { it.isLetterOrDigit() || it == '_' || it == '-' }
                                 .take(24)
                                 .ifBlank { "UNKNOWN" }
                             HevcFeedProfileCapture.updateMediaChunkDuration(
-                                stream.profileGroup,
-                                stream.profileLabel,
+                                sourceStream.profileGroup,
+                                sourceStream.profileLabel,
                                 deliveryType,
                                 chunk
                             )
@@ -1724,21 +2342,13 @@ class FeedPlayer(
             override fun onDrmKeysLoaded(eventTime: AnalyticsListener.EventTime) {
                 licensed = true
                 if (stream.allowHevcProfileProbe) {
-                    HevcFeedProfileCapture.updateDrm(stream.profileGroup, stream.profileLabel, drmLevel, keysLoaded = true)
+                    HevcFeedProfileCapture.updateDrm(sourceStream.profileGroup, sourceStream.profileLabel, drmLevel, keysLoaded = true)
                 }
                 refresh()
             }
         })
 
-        val isHls = when (ManifestProtocol.fromUrl(stream.url)) {
-            ManifestProtocol.HLS -> true
-            ManifestProtocol.DASH -> false
-            ManifestProtocol.UNKNOWN -> stream.streamType.contains("HLS", ignoreCase = true)
-        }
-        val item = MediaItem.Builder()
-            .setUri(stream.url)
-            .setMimeType(if (isHls) MimeTypes.APPLICATION_M3U8 else MimeTypes.APPLICATION_MPD)
-            .build()
+        val item = ordinaryItem(stream)
         originalMediaItem = item
         if (directPreloadOnly) {
             // The Media3 player remains idle with no item: no video/audio/text
@@ -1764,8 +2374,9 @@ class FeedPlayer(
             firstDirectPrepareMs = android.os.SystemClock.elapsedRealtime()
             playbackEvent("startup-created","createdMs=$createdAt prepareAtMs=$firstDirectPrepareMs")
             if (startMs == C.TIME_UNSET) player.setMediaItem(item) else player.setMediaItem(item, startMs)
-            player.playWhenReady = true
-            prepareOrdinarySource()
+            avcLoadPending = deferAvcLoad && !startWithVideo && stream.licenseUrl == null
+            player.playWhenReady = !avcLoadPending
+            if (avcLoadPending) buffering = false else prepareOrdinarySource()
         } else {
             // Clear UI fixture only: no item, decoder, license or network request.
             buffering = false
@@ -1812,6 +2423,25 @@ class FeedPlayer(
 
     internal fun seekArchiveSplice(session: HevcArchiveVodSession, positionMs: Long, programme: String) {
         check(ownsArchiveSeekProgramme(programme))
+        val root = archiveVodSession
+        if (root != null && root !== session && archiveSceneSession === session &&
+            session.adaptiveVideoEligible && player.playbackState == Player.STATE_READY &&
+            player.playerError == null && positionMs in 0L..(Long.MAX_VALUE / 1000L) &&
+            sceneCodecCorrelation.atlasFence.rebasePublished(session.codecFormatId) {
+                root.localVideoSplice.rebaseForSeek(session, positionMs * 1000L)
+            }) {
+            root.invalidateCameraQueue()
+            session.prioritizeSeek(positionMs)
+            seekFromControls(positionMs)
+            android.util.Log.i("PitwallPlayback", "CAMERA_SEEK_REUSE targetMs=$positionMs")
+            return
+        }
+        if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlayback",
+            "CAMERA_SEEK_REBUILD targetMs=$positionMs ready=${player.playbackState == Player.STATE_READY} " +
+                "sameReader=${archiveSceneSession === session} adaptive=${session.adaptiveVideoEligible}")
+        // A backwards splice rebuild bypasses the ordinary seek dispatch.
+        // Start the exact video group while Media3 rebuilds the timeline.
+        if (archiveSceneSession === session) session.primeCommittedSeek(positionMs)
         startArchiveVodPlayback(session, positionMs, player.playWhenReady, programme,
             compatibleDecoderCandidate = canRetainArchiveDecoder(session, programme, adaptiveSplice = true))
     }
@@ -1858,7 +2488,10 @@ class FeedPlayer(
         viewW = w
         viewH = h
         fit.setSize(w, h)
-        val enabled = on && !videoSuppressedByProtectedComposition && !remotePlaybackSuspended
+        // A layout refresh may clear the ordinary composition suppression.
+        // Only the exact AVC handoff owner may give this track back.
+        val enabled = on && avcLease == null && !videoSuppressedByProtectedComposition && !remotePlaybackSuspended
+        if (enabled) wakeAvcStandby()
         if (enabled == videoOn) return
         videoOn = enabled
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -2137,9 +2770,19 @@ class FeedPlayer(
     }
 
     private fun buildArchiveVodSourceCandidate(session:HevcArchiveVodSession, programme:String):ArchiveVodSourceCandidate {
-        val candidateAtlas = installedArchiveAtlas?.takeIf {
-            archiveVodSession === session && it.codecFormatId == session.codecFormatId
-        } ?: archiveAtlasDescriptor(session)
+        val installed = installedArchiveAtlas
+        val candidateAtlas = when {
+            installed==null || installed.codecFormatId!=session.codecFormatId -> archiveAtlasDescriptor(session)
+            archiveVodSession === session -> installed
+            // A backward seek across a published cut still needs a new
+            // timeline, but the active camera graph already owns this input.
+            // A fresh descriptor resets old frame receipts on installation.
+            session.adaptiveVideoEligible && archiveSceneSession===session &&
+                archiveProgrammeLabel==programme && installed.ownsReplay(this,session.sourceLabels) &&
+                sceneCodecCorrelation.atlasFence.canReinstallInput(installed) ->
+                    archiveAtlasDescriptor(session,installed)
+            else -> archiveAtlasDescriptor(session)
+        }
         val audioUri = requireNotNull(session.audioUris[programme] ?: session.audioUri.takeIf { programme == session.clockLabel }) {
             "Archive native audio was not validated"
         }
@@ -2306,9 +2949,9 @@ class FeedPlayer(
             archiveCaptionChildren = emptyMap()
             archiveProgrammeLabel = programme
             archiveCaptionSelected = false
-            availableCaptionTracks = emptyList()
+            sourceCaptionTracks = emptyList()
             archiveSelectedAudioUri = audioUri
-            session.updateThermalStatus(VideoThermalBudget.effectiveStatus(archivePower?.currentThermalStatus ?: -1))
+            session.updateThermalStatus(VideoThermalBudget.archiveStatus(archivePower?.currentThermalStatus ?: -1))
             outputCadence.composedSingle = true
             videoSuppressedByProtectedComposition = false
             videoOn = !remotePlaybackSuspended
@@ -2432,7 +3075,7 @@ class FeedPlayer(
             (0 until group.length).filter { group.isTrackSupported(it) }.map { group to it }
         }
         val formats = candidates.map { (group, index) -> group.getTrackFormat(index) }
-        availableCaptionTracks = CaptionPolicy.tracks(formats.map { it.language to it.label })
+        sourceCaptionTracks = CaptionPolicy.tracks(formats.map { it.language to it.label })
         val preferred = if (captionsSelected && !remotePlaybackSuspended) CaptionPolicy.preferredIndex(
             selectedCaptionLanguage, captionCommentaryLanguage, formats.map { it.language },
             formats.map { it.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0 },
@@ -2447,10 +3090,11 @@ class FeedPlayer(
         if (previous != next) player.trackSelectionParameters = next
     }
 
-    internal fun selectArchiveAudio(label: String): Boolean {
+    internal fun selectArchiveAudio(label: String, inPlaceOnly: Boolean = false): Boolean {
         val session = archiveSceneSession ?: return false
         val audio = session.audioUris[label] ?: return false
         if (session.programmePending(label)) return false
+        if (inPlaceOnly && captionsSelected && label !in archiveCaptionChildren) return false
         val captionReady = label !in session.trackOffersSnapshot().captions || label in archiveCaptionChildren
         // Cast handback and repeated selection must not rebuild the same video
         // source, reset its decoder, lose the current CC choice or restart audio.
@@ -2466,6 +3110,7 @@ class FeedPlayer(
             }
             archiveSelectedAudioUri = prior
         }
+        if (inPlaceOnly) return false
         // A muxed, unverified or unsupported audio rendition must remain
         // selectable through the original native-audio handoff. Never pretend
         // its timeline or track group is verified.
@@ -2494,6 +3139,17 @@ class FeedPlayer(
         outputCadence.composedSingle = protectedLiveDashSource != null
     }
 
+    // A committed short rewind on the same programme can start now. The
+    // normal seek transaction still fences the epoch and proves the mapping.
+    internal fun canRewindInstalled(targetMs:Long):Boolean {
+        if (pendingSeekAtMs != null || player.playbackState != Player.STATE_READY || player.playerError != null ||
+            player.currentPosition - targetMs !in 1L..11_000L || player.playbackParameters.speed != 1f) return false
+        val graph = archiveSceneSession ?: return false
+        val label = graph.sourceLabels.singleOrNull() ?: return false
+        return graph.adaptiveVideoEligible && ownsArchiveSeekProgramme(label) &&
+            (archiveSpliceSeekSource(targetMs)?.let { it === graph } ?: true)
+    }
+
     internal fun canSeekPreparedArchive(positionMs:Long):Boolean=
         pendingSeekAtMs==null&&player.playbackState==Player.STATE_READY&&
             archiveSceneSession?.hasPreparedSeek(positionMs)==true
@@ -2503,6 +3159,21 @@ class FeedPlayer(
     internal fun updateArchiveThermalStatus(status: Int) { archiveSceneSession?.updateThermalStatus(status) }
 
     internal val isParkedArchiveProgramme get() = parkedForArchive && (playerOrNull?.mediaItemCount ?: 0) == 0
+
+    internal fun resourceParkedArchiveOwner(): org.json.JSONObject? {
+        val local = playerOrNull ?: return null
+        val items = local.mediaItemCount
+        val bytes = playbackAllocator.totalBytesAllocated
+        val free = playbackAllocator.unusedBytesAllocated
+        val output = planSOutputPath()
+        if (!parkedForArchive || items != 0 || local.isPlaying || output != "UNATTACHED" ||
+            activeVideoDecoderCount != 0 || observedAudioDecoderCount != 0 || activeAudioTracks != 0 ||
+            bytes != 0) return null
+        return org.json.JSONObject().put("id", planA31OwnerId).put("output", output)
+            .put("playing", local.isPlaying).put("mediaItems", items).put("inUseBytes", bytes)
+            .put("freeBytes", free).put("videoDecoders", activeVideoDecoderCount)
+            .put("audioDecoders", observedAudioDecoderCount).put("audioTracks", activeAudioTracks)
+    }
 
     /** Fetch the ordinary playlist/timeline while the finite atlas still owns
      * presentation. No ordinary video, audio or captions may become selected.
@@ -2537,20 +3208,19 @@ class FeedPlayer(
         playbackEvent("archive-parked", "items=${player.mediaItemCount} allocatorBytes=${playbackAllocator.totalBytesAllocated}")
     }
 
-    /** Validate total picture size/rate, not the number of source feeds, before handoff. */
     /**
      * Beyond the six-source validated path, prove the real picture fits a
      * hardware HEVC decoder before replacing source video. Secure Widevine
      * needs secure-capable hardware; authorized L3/clear needs normal output.
      */
     internal fun requireExtendedProtectedAtlasSupport(
-        width: Int, height: Int, frameRate: Double, clearOutput: Boolean
+        requirements: app.grandvisor.tiled.ProtectedHevcSceneGeometry.DecoderRequirements
     ): String {
+        val (width, height, frameRate, needsSecure) = requirements
         require(width in 1..4096 && height in 1..2176 &&
             frameRate.isFinite() && frameRate in 1.0..120.0) {
             "Extended HEVC picture dimensions or rate are outside bounded limits"
         }
-        val needsSecure = !clearOutput && !usesSoftwareDrm
         val codec = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.firstOrNull { info ->
             !info.isEncoder && info.isHardwareAccelerated &&
                 supportsF1VideoMimeType(info.supportedTypes) &&
@@ -2563,12 +3233,15 @@ class FeedPlayer(
                 }.getOrDefault(false)
         }
         return requireNotNull(codec) {
-            "No suitable hardware HEVC decoder advertises a protected eight-feed " +
-                "picture of $width x $height at $frameRate fps"
+            "No suitable hardware HEVC decoder advertises a picture of $width x $height at $frameRate fps"
         }.name
     }
 
+    private val supportedArchiveFormats = LinkedHashMap<Triple<Int,Int,Double>,String>()
+
     internal fun requireArchiveHardwareSupport(width: Int, height: Int, frameRate: Double): String {
+        val format = Triple(width,height,frameRate)
+        synchronized(supportedArchiveFormats) { supportedArchiveFormats[format]?.let { return it } }
         val codec = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.firstOrNull { info ->
             !info.isEncoder && info.isHardwareAccelerated && supportsF1VideoMimeType(info.supportedTypes) &&
                 runCatching {
@@ -2577,7 +3250,12 @@ class FeedPlayer(
                         caps.videoCapabilities?.areSizeAndRateSupported(width, height, frameRate) == true
                 }.getOrDefault(false)
         }
-        return requireNotNull(codec) { "No hardware HEVC decoder reports support for composed ${width}x$height at ${frameRate}fps" }.name
+        return requireNotNull(codec) { "No hardware HEVC decoder reports support for composed ${width}x$height at ${frameRate}fps" }.name.also { name ->
+            synchronized(supportedArchiveFormats) {
+                if (supportedArchiveFormats.size >= 16) supportedArchiveFormats.clear()
+                supportedArchiveFormats[format] = name
+            }
+        }
     }
 
     /** Buffered seeks are admitted only within the actual current forward
@@ -2873,6 +3551,7 @@ class FeedPlayer(
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, !audible)
                 .build()
         }
+        if (audible) wakeAvcStandby()
         player.volume = if (audible) 1f else 0f
     }
 
@@ -2982,6 +3661,14 @@ class FeedPlayer(
         status = statusText; problem = errorText; buffering = waiting
     }
 
+    internal fun beginTerminalStop() {
+        val current = playerOrNull ?: return
+        if (memoryOwnerRetired || terminalPlayerReleased || current.isReleased || archiveVodSession != null ||
+            protectedLiveDashSource != null || avcLease != null || sourceStream.licenseUrl != null ||
+            hasLoadedDrmKeys || current.playbackState == Player.STATE_IDLE) return
+        current.stop()
+    }
+
     fun release() {
         // The owner is terminal; repeated stop/remove/dispose must not release
         // Media3 (and its DRM session manager) a second time.
@@ -2989,6 +3676,7 @@ class FeedPlayer(
             check(playerReleaseConfirmed){"Previous player release was not confirmed"}
             return
         }
+        avcLease = null
         if (isDescriptorOnly) {
             initializePlayer = null
             deferredClearOrdinarySource = false
@@ -3016,8 +3704,8 @@ class FeedPlayer(
         outputCadence.composedSingle = false
         outputDisplayOwner = null
         outputCadence.activeDisplayId = -1
+        val terminalSurface = sceneCodecCorrelation.takeTerminalOutput() as? android.view.Surface
         sceneCodecCorrelation.atlasFence.install(null)
-        sceneCodecCorrelation.shutdown()
         val archive = archiveVodSession
         installedComposedSource=null
         restoredArchiveOwner=null
@@ -3029,6 +3717,12 @@ class FeedPlayer(
         archiveCaptionSelected = false
         val protectedSource = protectedLiveDashSource
         protectedLiveDashSource = null
+        // Clearing a codec surface immediately before release can move every
+        // slot to a placeholder only to retire it a second time. On terminal
+        // clear replay release, Media3 can disconnect directly. The GL consumer
+        // remains attached until this application-looper call returns.
+        val directTerminal = terminalSurface != null && archive?.adaptiveVideoEligible==true &&
+            protectedSource==null && !player.isReleased
         // Media3 owns the codec producer and DRM session. Close it before
         // zeroing/releasing the DataSource's backing CMAF buffers. Closing the
         // source first raced in-flight Media3 reads and codec handoff during
@@ -3038,6 +3732,17 @@ class FeedPlayer(
         try {
             try {
                 directView = null
+                // Disconnect Media3 while the GL consumer still owns the surface.
+                // GL alone releases its Surface and SurfaceTexture. A late view
+                // disposal skips the already released player.
+                if (terminalSurface != null && !directTerminal && !player.isReleased) {
+                    try {
+                        player.clearVideoSurface(terminalSurface)
+                        if (DiagnosticLogs.recording) Log.i("PitwallPlayback","SCENE_TERMINAL_DETACH surfaceId=${System.identityHashCode(terminalSurface)}")
+                    } catch (error:Exception) {
+                        Log.w("PitwallPlayback","SCENE_TERMINAL_DETACH_FAILED type=${error.javaClass.simpleName}")
+                    }
+                }
                 try {
                     registeredVideoMetadata?.let { player.clearVideoFrameMetadataListener(it) }
                 } finally {
@@ -3045,9 +3750,19 @@ class FeedPlayer(
                     try { directLifecycle.close() } finally { directPresentation.close() }
                 }
             } finally {
+                val started = System.nanoTime()
+                archiveRenderer.terminal = directTerminal
+                if (directTerminal && DiagnosticLogs.recording) Log.i("PitwallPlayback",
+                    "SCENE_TERMINAL_BEGIN surfaceId=${System.identityHashCode(terminalSurface)} " +
+                        "playerId=${System.identityHashCode(player)} mode=DIRECT")
                 player.release()
                 playerReleased = true
                 playerReleaseConfirmed=true
+                if (!directTerminal && DiagnosticLogs.recording)
+                    Log.i("PitwallPlayback", "TERMINAL_OWNER_RELEASE feed=$diagnosticId elapsedUs=${(System.nanoTime()-started)/1000L}")
+                if (directTerminal && DiagnosticLogs.recording) Log.i("PitwallPlayback",
+                    "SCENE_TERMINAL_RELEASE surfaceId=${System.identityHashCode(terminalSurface)} " +
+                        "playerId=${System.identityHashCode(player)} mode=DIRECT elapsedUs=${(System.nanoTime()-started)/1000L}")
             }
         } finally {
             try {
@@ -3056,7 +3771,10 @@ class FeedPlayer(
                     Media3MemoryOwners.retire(playbackAllocator, playerReleased)
                 }
             } finally {
-                try { archive?.close() } finally { protectedSource?.release() }
+                try {
+                    if (playerReleased && directTerminal) archive?.retireAfterPlayerRelease()
+                    else archive?.close()
+                } finally { protectedSource?.release() }
             }
         }
         onTerminalRelease?.invoke(this)

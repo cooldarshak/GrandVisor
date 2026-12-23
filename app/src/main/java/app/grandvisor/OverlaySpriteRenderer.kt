@@ -331,6 +331,9 @@ internal class OverlayFrameTicker(private val view: View,
     private fun validate(frame: OverlaySpriteFrame) {
         check(frame.width == view.width && frame.height == view.height)
         check(frame.sprites.size <= OVERLAY_MAX_PLACEMENTS)
+        // Only a leased slot with a checked asset topology proves finite
+        // translations and default transforms at production time.
+        if (OverlaySpriteTopology.translationOnly(frame.sprites) != null) return
         val verified = OverlaySpriteTopology.of(frame.sprites) != null
         var bytes = 0L
         frameAssets.clear()
@@ -415,6 +418,10 @@ internal class OverlayFrameTicker(private val view: View,
         if (!attached||!visible) return
         try {
             val current = source
+            // A shared display tick and a local wake can land on one vsync.
+            // Structural invalidation still has priority over motion coalescing.
+            if (!dirty && frameTimeNanos==lastFrameNs && current?.contentRevision?.invoke()==lastRevision &&
+                motionAdmission==null && coordinated) return
             if (current != null && view.width > 0 && view.height > 0 && view.isShown &&
                 view.windowVisibility == View.VISIBLE) {
                 val now = current.frameClock?.beforeProducer(frameTimeNanos) ?: current.clock()
@@ -883,13 +890,16 @@ internal class OverlayGlWorker(context: Context, private val surface: Any, priva
     private var gl: OverlayGlSprites? = null
     private var initializationRetirementFailed=false
     @Volatile private var retiredSuccessfully=false
-    private var presented=false
+    private var presentedRevision = Long.MIN_VALUE
     private var presentedGeneration = Long.MIN_VALUE
     private val effectiveProof=OverlayEffectiveProofAccumulator()
     private val proofRevision=java.util.concurrent.atomic.AtomicLong()
     private val proofOwnerId=OverlayRendererProofWindows.ownerId()
     private val proofRole=OverlayRendererProofWindows.role(role)
-    fun requestEffectiveProof(){proofRevision.incrementAndGet()}
+    fun requestEffectiveProof() {
+        proofRevision.incrementAndGet()
+        mailbox.clear()
+    }
     fun hasFailed():Boolean=failureReported.get()
     fun trimHidden(){
         val revision=submittedRevision.get()
@@ -943,7 +953,8 @@ internal class OverlayGlWorker(context: Context, private val surface: Any, priva
     fun submit(frame: OverlaySpriteFrame):Boolean {
         if (!frame.ready || closed.get() || failureReported.get()) return false
         submittedRevision.incrementAndGet()
-        val retained=try { rasterCache.acquire(frame) ?: return false } catch(error:Exception) {
+        val revision = proofRevision.get()
+        val retained=try { rasterCache.acquire(frame, revision) ?: return false } catch(error:Exception) {
             Log.w("PitwallOverlayPerf","HUD_RASTER_ADMISSION_FAILED",error)
             if(failureReported.compareAndSet(false,true)){mailbox.close();rasterCache.close();main.post{if(!closed.get())failed()}}
             return false
@@ -965,6 +976,10 @@ internal class OverlayGlWorker(context: Context, private val surface: Any, priva
                     val pending = item as? PendingFrame
                     val raster = pending?.retained ?: item as OverlayRasterFrame
                     raster.use { retained ->
+                    // Read the revision carried by this frame. A resize or
+                    // reattach cannot use an older viewport as new proof.
+                    val revision = retained.surfaceRevision
+                    if (proofRevision.get() != revision) return@use
                     if (pending != null && !generation.isCurrent(pending.generation)) return@use
                     val frame=retained.frame
                     val sampleTotal=probe.wantsSample()
@@ -972,7 +987,6 @@ internal class OverlayGlWorker(context: Context, private val surface: Any, priva
                     val sampleSwap=swapProbe.wantsSample()
                     val measureWork=sampleSubmit||hint.requested
                     val start = if(sampleTotal)System.nanoTime()else 0L
-                    val revision=proofRevision.get()
                     val renderer = gl ?: OverlayGlSprites(surface, frame.width, frame.height, atlasRequested, instancingRequested, damageRequested,swappyActivity,
                         presentationEligible=surfaceOwnerThread!=null,recording=recording,nativeHudRequested=nativeHudRequested,
                         nativeHudRole=if(role.startsWith("tower"))"tower" else "map").also { gl = it }
@@ -994,6 +1008,7 @@ internal class OverlayGlWorker(context: Context, private val surface: Any, priva
                     val swapStarted = if(sampleSwap)System.nanoTime()else 0L
                     if (tracing) android.os.Trace.beginSection("PitwallOverlayGL.$role.swap")
                     try {
+                        if (proofRevision.get() != revision) return@use
                         if (pending != null && !generation.isCurrent(pending.generation)) return@use
                         renderer.swap(frame.stamp)
                         // Runs on the serialized EGL owner after the candidate swap;
@@ -1003,9 +1018,10 @@ internal class OverlayGlWorker(context: Context, private val surface: Any, priva
                         if (tracing) android.os.Trace.endSection()
                     }
                     if(renderer.lastDrawCalls>0) {
-                        if(!presented || pending != null && presentedGeneration != pending.generation){
-                            presented=true; if (pending != null) presentedGeneration = pending.generation
-                            main.post{if(!closed.get()&&!failureReported.get() &&
+                        if(presentedRevision != revision || pending != null && presentedGeneration != pending.generation){
+                            presentedRevision = revision
+                            if (pending != null) presentedGeneration = pending.generation
+                            main.post{if(!closed.get()&&!failureReported.get() && proofRevision.get()==revision &&
                                 (pending == null || generation.isCurrent(pending.generation)))firstPresented()}
                         }
                         val notify=firstEffective

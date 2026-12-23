@@ -61,7 +61,8 @@ object DiagnosticLogs {
     internal fun benchmarkSegments():List<Uri> = synchronized(lock){benchmarkSegmentUris.toList()}
     internal fun bufferQueueTotals()=history.bufferQueueTotals()
     internal fun deadCodecMessageCount()=history.deadCodecMessageCount()
-    private var captureId = ""
+    @Volatile private var captureId = ""
+    internal fun benchmarkCaptureId(): String? = captureId.takeIf { recording && it.isNotEmpty() }
     private var batteryCapture: PlanJBatteryCapture? = null
     private var batteryWindowId: String?
         get()=PlanJCaptureScope.id
@@ -338,6 +339,7 @@ object DiagnosticLogs {
         bytes = size
         segment++
         writeSafe("\n=== PITWALL_CAPTURE id=$captureId segment=$segment utc=${Instant.now()} uptimeMs=${SystemClock.elapsedRealtime()} ===\n")
+        writeSafe("PITWALL_SOURCE sha=${BuildConfig.SOURCE_SHA}\n")
         writeSafe("${CrashReports.about()} · build=${BuildConfig.BUILT_AT} · device=${Build.DEVICE}\n")
         writeSafe("Scope: app process logcat, buffers main/system/crash. Surface timeout repeats are counted.\n")
         if (rotate) {
@@ -376,6 +378,17 @@ object DiagnosticLogs {
         }
         writeSafe(safe, encodedSize)
         history.retain(safe.trimEnd())
+    }
+
+    /** A completed snapshot has no subsequent writers. Keep serialization
+     * off the UI/GL path, with the ordinary bounded queue as a burst fallback. */
+    internal fun appendSelection(snapshot: org.json.JSONObject) {
+        if (!appendQueue.offerFinished { "SELECTION_RESULT $snapshot" })
+            appendQueue.offer("SELECTION_RESULT $snapshot")
+    }
+
+    internal fun appendMediaEvidence(epoch: Int, record: String) {
+        if (recording) appendQueue.offerCurrent(epoch, record)
     }
 
     /** Normal producers never take the disk writer lock. Fatal crash capture is durable best effort. */
@@ -637,7 +650,7 @@ internal object DiagnosticRedaction {
         Regex("""(?i)https?://[^\s"'<>]+""") to "[URL]",
         Regex("(?i)\\b(bearer)\\s+[^\\s,;]+") to "$1 [redacted]",
         Regex("(?i)\\b(cookie|set-cookie|authorization)\\s*[:=][^\\r\\n]*") to "$1=[redacted]",
-        Regex("(?i)([\"']?(?:ascendontoken|entitlementtoken|access[_-]?token|refresh[_-]?token|password|session[_-]?token)[\"']?\\s*[:=]\\s*[\"']?)[^\\s,;\"'}]+") to "$1[redacted]",
+        Regex("(?i)([\"']?(?:ascendontoken|subscription[_-]?token|entitlementtoken|access[_-]?token|refresh[_-]?token|password|session[_-]?token)[\"']?\\s*[:=]\\s*[\"']?)[^\\s,;\"'}]+") to "$1[redacted]",
         Regex("\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\b") to "[token]",
     )
 

@@ -146,7 +146,16 @@ class BakedCastCaptureAndroidTest {
         val ownership=if(production)BakedViewerRevisions()else null
         val appScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
         var app:AppState?=null
-        var originalRequestedDecoder:DecoderMode?=null
+        // Capture the exact prior values, including unset preferences.
+        val restorePreferences = if (production) {
+            val prefs = activity.getSharedPreferences("f1mv", android.content.Context.MODE_PRIVATE)
+            prefs.edit().apply {
+                putString("decoderMode", prefs.getString("decoderMode", null))
+                putStringSet("onboardMetrics", prefs.getStringSet("onboardMetrics", null)?.toSet())
+                if (prefs.contains("showStats")) putBoolean("showStats", prefs.getBoolean("showStats", false))
+                else remove("showStats")
+            }
+        } else null
         var offlineFeed:FeedPlayer?=null
         var productionView:ComposeView?=null
         val tileFocus=FocusRequester()
@@ -272,7 +281,6 @@ class BakedCastCaptureAndroidTest {
             instrumentation.runOnMainSync {
                 if(nested) {child=RenderNode("PitwallNestedRevisionProof").apply{setPosition(0,0,64,64)};recordChild(false)}
                 if(production){app=AppState(activity,appScope,"PitwallOfflineProof","0"){}.apply{
-                    originalRequestedDecoder=settings.decoderMode
                     settings.updateDecoderMode(DecoderMode.SINGLE)
                     installOfflineHudProof(checkNotNull(timing),8_000L,640f,400f)
                     installOfflineHudProofCaptions(checkNotNull(cueFixture).player)
@@ -644,9 +652,13 @@ class BakedCastCaptureAndroidTest {
             }
             closed.await(5, TimeUnit.SECONDS)
             instrumentation.runOnMainSync {
-                appScope.cancel();app?.tiles?.clear();offlineFeed?.release()
-                originalRequestedDecoder?.let{app?.settings?.updateDecoderMode(it)}
-                app?.close();activity.finish()
+                try {
+                    appScope.cancel();app?.tiles?.clear();offlineFeed?.release()
+                    app?.close()
+                } finally {
+                    restorePreferences?.apply()
+                    activity.finish()
+                }
             }
         }
     }

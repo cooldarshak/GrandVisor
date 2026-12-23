@@ -78,7 +78,13 @@ internal object PlanRMediaTransport {
     @Volatile private var context:Context?=null
     fun configure(value:Context?){if(value!=null){context=value.applicationContext;DefaultNetworkEpoch.configure(value)}}
     fun context()=context
-    private class Marker(val connections:PlanSConnectionEvents?=null, val sample:PlanVTransportAttempt.Request?=null, val recoveryRequestId:Long?=null){
+    private class Marker(
+        val connections: PlanSConnectionEvents? = null,
+        val sample: PlanVTransportAttempt.Request? = null,
+        val recoveryRequestId: Long? = null,
+        val role: PlanVRequestRole = PlanVRequestRole.UNCLASSIFIED,
+        val optionalReceipt: OptionalGroupReceipt? = null,
+    ) {
         @Volatile var protocol="unknown"
         @Volatile var provider="UNCONFIRMED"
         @Volatile var fallback=false
@@ -94,6 +100,9 @@ internal object PlanRMediaTransport {
         @Volatile var responseEvidence="UNKNOWN"
         @Volatile var h3Advertised=false
         @Volatile var requestedH3=false
+        var attestArchiveSelectors = false
+        var expectedArchiveRange: String? = null
+        @Volatile var boundArchiveSelectors: Set<String> = emptySet()
     }
     private val diagnosticSequence=java.util.concurrent.atomic.AtomicLong(0L)
     private class OrdinaryPools {
@@ -207,7 +216,14 @@ internal object PlanRMediaTransport {
             if(!PlanRCronetGuard.sameHttpsOrigin(original.url.toString(),next.url.toString()))
                 throw IOException("Plan R cross-origin or insecure redirect refused")
             val response=chain.proceed(next)
-            next.tag(Marker::class.java)?.protocol=response.protocol.toString()
+            next.tag(Marker::class.java)?.let { marker ->
+                marker.protocol = response.protocol.toString()
+                marker.boundArchiveSelectors = if (marker.attestArchiveSelectors && response.isSuccessful &&
+                    response.header("Vary") != null && next.headers.values("Accept-Encoding") == listOf("identity")) {
+                    app.grandvisor.tiled.ArchiveResponseFreshness.attestNativeSelectors(
+                        next.headers::values, marker.expectedArchiveRange)
+                } else emptySet()
+            }
             response
         }.build()
 
@@ -329,12 +345,15 @@ internal object PlanRMediaTransport {
         fun trial()=PlanRProduction.mediaTrial(owner)?.takeIf{it.comparison?.acceptsSource(epoch)!=false}
     }
     fun factory(userAgent:String,headers:Map<String,String> = emptyMap(),session:SourceSession=SourceSession()):DataSource.Factory{
+        val fixedHeaders = headers.toMap()
         val baseline=DefaultHttpDataSource.Factory().setUserAgent(userAgent)
-            .setAllowCrossProtocolRedirects(false).setDefaultRequestProperties(headers)
-        return DataSource.Factory{Source(baseline,userAgent,headers,session)}
+            .setAllowCrossProtocolRedirects(false).setDefaultRequestProperties(fixedHeaders)
+        return DataSource.Factory{Source(baseline,userAgent,fixedHeaders,session)}
     }
     internal class Source(private val baseline:DataSource.Factory,private val userAgent:String,
-                         private val headers:Map<String,String>,private val session:SourceSession):DataSource,PlanRHttpStatus{
+                         private val headers:Map<String,String>,private val session:SourceSession):DataSource,PlanRHttpStatus,
+                         app.grandvisor.tiled.ArchiveRequestVariantEvidence {
+        override fun boundArchiveVariants() = marker.boundArchiveSelectors
         private var lastResponseCode = -1
         override fun planRResponseCode():Int =
             ((source as? PlanRHttpStatus)?.planRResponseCode()
@@ -348,6 +367,17 @@ internal object PlanRMediaTransport {
         private var source:DataSource?=null
         private var provider:Provider?=null
         private var trial:PlanRProduction.Trial?=null
+        // Only matched client callbacks can measure request-to-response.
+        // An open() return, another attempt or a fallback is not wire timing.
+        internal fun headerWaitNs(requestId: Long): Long? {
+            val m = marker
+            val sent = m.requestHeadersNs
+            val received = m.responseObservedNs
+            if (requestId <= 0 || m.recoveryRequestId != requestId || m.fallback ||
+                m.responseEvidence != "OKHTTP_CALLBACK" || sent <= 0 || received < sent) return null
+            return received - sent
+        }
+
         private var marker=Marker()
         private var started=0L
         private var first=-1L
@@ -387,11 +417,25 @@ internal object PlanRMediaTransport {
             lastResponseCode = -1
             trial=session.trial()
             val comparison=trial?.comparison
+            val role = MediaRequestRole.current()
+            val receipt = MediaRequestRole.receipt()
             val request=comparison?.issueIfCurrent(session.epoch,SystemClock.elapsedRealtimeNanos(),dataSpec.uri.toString(), dataSpec.uri.lastPathSegment,
-                dataSpec.httpMethodString, dataSpec.position, dataSpec.length, MediaRequestRole.current(), MediaRequestRole.receipt())
+                dataSpec.httpMethodString, dataSpec.position, dataSpec.length, role, receipt)
             if(comparison!=null && request==null)trial=null
-            marker=Marker(if(trial!=null)PlanSConnectionEvents() else null,request,MediaRequestRole.requestId());started=SystemClock.elapsedRealtime();first=-1;expected=-1;bytes=0;eof=false;failed=false;failureKind="UNCLASSIFIED";responseRecorded=false
+            marker=Marker(if(trial!=null)PlanSConnectionEvents() else null,request,MediaRequestRole.requestId(),role,receipt)
             val profile=trial?.transportProfile?:PlanRProductionProfile.STANDARD
+            // Archive reuse keys already include URI/extent and the finite
+            // owner's authorization, user agent and current network scope.
+            // Custom/default header overrides are outside that contract.
+            marker.attestArchiveSelectors = profile == PlanRProductionProfile.STANDARD &&
+                dataSpec.uri.scheme == "https" &&
+                dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET && dataSpec.httpBody == null &&
+                dataSpec.httpRequestHeaders.isEmpty() &&
+                headers.keys.all { it.equals("ascendontoken", true) || it.equals("entitlementtoken", true) }
+            if (marker.attestArchiveSelectors)
+                marker.expectedArchiveRange = androidx.media3.datasource.HttpUtil.buildRangeRequestHeader(
+                    dataSpec.position, dataSpec.length)
+            started=SystemClock.elapsedRealtime();first=-1;expected=-1;bytes=0;eof=false;failed=false;failureKind="UNCLASSIFIED";responseRecorded=false
             marker.requestedH3 = profile == PlanRProductionProfile.RUST_HTTP3 || profile == PlanRProductionProfile.HTTP3
             val eligible=dataSpec.uri.scheme=="https"&&dataSpec.httpBody==null&&
                 (dataSpec.httpMethod==DataSpec.HTTP_METHOD_GET||dataSpec.httpMethod==DataSpec.HTTP_METHOD_HEAD)
@@ -581,31 +625,41 @@ internal object PlanRMediaTransport {
                 // when the data source does not rethrow it to its caller.
                 marker.callFailure?.let(::recordFailure)
                 val duration=SystemClock.elapsedRealtime()-started
-                val complete=!failed && (eof||expected>=0&&bytes==expected)
+                val bodyComplete = eof || expected >= 0 && bytes == expected
                 if (retired && !responseRecorded) {
-                responseRecorded=true
-                val reason = if (marker.callCancelled || PickerReadCancellation.cancelled()) "CANCELLED_CALL" else failureKind
-                marker.sample?.let { request ->
+                    responseRecorded = true
+                    val cancellationObserved = marker.callCancelled ||
+                        marker.role == PlanVRequestRole.SPECULATIVE && PickerReadCancellation.cancelled()
+                    // A body fully delivered before cancellation remains
+                    // complete. A concrete provider error remains a failure.
+                    val cancelled = cancellationObserved && if (failed) {
+                        failureKind == "OTHER" || OptionalGroupReceipt.cancellationOutcome(failureKind)
+                    } else !bodyComplete
+                    val requestFailed = failed || cancelled
+                    val complete = !requestFailed && bodyComplete
+                    val reason = if (cancelled) "CANCELLED_CALL" else failureKind
+                    marker.sample?.let { request ->
                         observed?.comparison?.finish(request,marker.protocol,bytes,lastResponseCode,
-                            if(failed)reason else if(marker.callCancelled)"CANCELLED_CALL" else if(complete)"COMPLETE" else "PARTIAL",expected,SystemClock.elapsedRealtimeNanos())
+                            if(requestFailed)reason else if(complete)"COMPLETE" else "PARTIAL",expected,SystemClock.elapsedRealtimeNanos())
                     }
-                    observed?.record(marker.protocol,bytes,duration,first,complete,failed,marker.fallback,reason)
-                if(marker.connectionEventsObserved)marker.connections?.snapshot()?.let { observed?.recordConnectionEvents(it) }
-                marker.recoveryRequestId?.let { id ->
-                    if(DiagnosticLogs.recording)android.util.Log.i("PitwallPlayback",
-                        "A2_PROVIDER_REQUEST id=$id provider=${marker.provider} protocol=${PlanVTransportSchedule.actual(marker.protocol.lowercase())} wire=${when { marker.responseHeadersSeen -> "RESPONSE_OBSERVED"; marker.requestHeadersSent -> "REQUEST_HEADERS_SENT"; failureKind=="NATIVE_ADMISSION"&&!marker.fallback -> "NOT_OPENED"; else -> "UNKNOWN" }} requestHeadersSent=${if(marker.okHttpEventsObserved)marker.requestHeadersSent else "UNKNOWN"} responseHeaders=${marker.responseHeadersSeen} requestHeadersElapsedNs=${marker.requestHeadersNs} responseObservedElapsedNs=${marker.responseObservedNs} responseEvidence=${marker.responseEvidence} callFailed=${if(marker.okHttpEventsObserved)marker.callFailed else "UNKNOWN"} cancelled=${marker.callCancelled}")
-                }
-                if (DiagnosticLogs.recording && (failed || bytes > 0L)) {
-                    val sequence=diagnosticSequence.incrementAndGet()
-                    if (failed || sequence <= 16L || sequence % 16L == 0L) {
-                        val outcome=TransportProtocolDiagnostics.classify(marker.protocol,marker.h3Advertised,
-                            marker.responseHeadersSeen,marker.requestedH3,if(failed)reason else null)
-                        android.util.Log.i("PitwallPlanS", "S_NETWORK_RESPONSE protocol=${marker.protocol} " +
-                            "h3Outcome=$outcome h3Advertised=${marker.h3Advertised} responseHeadersSeen=${marker.responseHeadersSeen} " +
-                            "bytes=$bytes elapsedMs=$duration firstByteMs=$first complete=$complete failed=$failed failureKind=${if(failed) reason else "NONE"} fallbackRoute=${marker.fallback} " +
-                            "sample=ONE_IN_SIXTEEN_AFTER_INITIAL")
+                    observed?.record(marker.protocol,bytes,duration,first,complete,requestFailed,marker.fallback,reason,
+                        marker.role,marker.optionalReceipt)
+                    if(marker.connectionEventsObserved)marker.connections?.snapshot()?.let { observed?.recordConnectionEvents(it) }
+                    marker.recoveryRequestId?.let { id ->
+                        if(DiagnosticLogs.recording)android.util.Log.i("PitwallPlayback",
+                            "A2_PROVIDER_REQUEST id=$id provider=${marker.provider} protocol=${PlanVTransportSchedule.actual(marker.protocol.lowercase())} wire=${when { marker.responseHeadersSeen -> "RESPONSE_OBSERVED"; marker.requestHeadersSent -> "REQUEST_HEADERS_SENT"; failureKind=="NATIVE_ADMISSION"&&!marker.fallback -> "NOT_OPENED"; else -> "UNKNOWN" }} requestHeadersSent=${if(marker.okHttpEventsObserved)marker.requestHeadersSent else "UNKNOWN"} responseHeaders=${marker.responseHeadersSeen} requestHeadersElapsedNs=${marker.requestHeadersNs} responseObservedElapsedNs=${marker.responseObservedNs} responseEvidence=${marker.responseEvidence} callFailed=${if(marker.okHttpEventsObserved)marker.callFailed else "UNKNOWN"} cancelled=${marker.callCancelled}")
                     }
-                }
+                    if (DiagnosticLogs.recording && (requestFailed || bytes > 0L)) {
+                        val sequence=diagnosticSequence.incrementAndGet()
+                        if (requestFailed || sequence <= 16L || sequence % 16L == 0L) {
+                            val outcome=TransportProtocolDiagnostics.classify(marker.protocol,marker.h3Advertised,
+                                marker.responseHeadersSeen,marker.requestedH3,if(requestFailed)reason else null)
+                            android.util.Log.i("PitwallPlanS", "S_NETWORK_RESPONSE protocol=${marker.protocol} " +
+                                "h3Outcome=$outcome h3Advertised=${marker.h3Advertised} responseHeadersSeen=${marker.responseHeadersSeen} " +
+                                "bytes=$bytes elapsedMs=$duration firstByteMs=$first complete=$complete failed=$requestFailed failureKind=${if(requestFailed) reason else "NONE"} fallbackRoute=${marker.fallback} " +
+                                "roleAtOpen=${marker.role} sample=ONE_IN_SIXTEEN_AFTER_INITIAL")
+                        }
+                    }
                 }
             }
         }

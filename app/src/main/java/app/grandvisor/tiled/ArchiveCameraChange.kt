@@ -33,8 +33,16 @@ internal object ArchiveCameraChange {
         previousStart != null && previousStart > 0 && nextStart == previousStart &&
             position >= 0 && position < duration
 
+    // A focus loss between Apply and preflight can stop the same player.
+    // Keep the prepared graph private and let the owner resume it. Never
+    // force play or charge an indefinite user pause to a decoder failure.
+    fun awaitResume(sameOwner:Boolean, healthy:Boolean, playRequested:Boolean,
+                    advancing:Boolean, elapsedMs:Long):Boolean =
+        sameOwner && healthy && !playRequested && !advancing && elapsedMs in 0L until 2_500L
+
     enum class Block(val detail: String) {
         ROUTE("This playback mode cannot switch cameras in place"),
+        BUFFERING("Playback is still buffering. The current cameras have been kept."),
         OWNER("The active playback session changed"),
         AUDIO("The programme audio track changed"),
         CAPTIONS("The caption track changed"),
@@ -67,6 +75,22 @@ internal object ArchiveCameraChange {
     fun outputLimitMs(startedMs: Long): Long {
         require(startedMs in 0..Long.MAX_VALUE - MAX_OUTPUT_MS)
         return startedMs + MAX_OUTPUT_MS
+    }
+
+    /** Charge only active playback time before the cut. A ready player
+     * paused before the first candidate frame cannot submit that frame.
+     * Buffering, renderer stalls and a paused clock past the cut still count. */
+    class SubmissionBudget(private var previousMs: Long, deadlineMs: Long) {
+        private var held = false
+        private var remaining = (deadlineMs - previousMs).coerceAtLeast(0L)
+
+        fun sample(nowMs: Long, paused: Boolean, ready: Boolean, positionMs: Long, cutUs: Long): Long {
+            if (nowMs < previousMs) return 0L
+            if (!held) remaining = (remaining - (nowMs - previousMs)).coerceAtLeast(0L)
+            previousMs = nowMs
+            held = paused && ready && positionMs >= 0 && positionMs < cutUs / 1000L
+            return remaining
+        }
     }
 
     fun submissionDeadlineMs(startedMs: Long, nowMs: Long, startUs: Long,
@@ -134,6 +158,307 @@ internal object ArchiveCameraChange {
     }
 
     const val QUEUE_LEAD_MS = 350L
+    // #24 maximum arm -> open 175 ms. Spend the smaller margin only on
+    // 1x queued internal IDRs with the exact composed parent already pinned.
+    const val PINNED_IDR_LEAD_US = 225_000L
+    // Leave room for another render/render-to-loader dispatch. A missing
+    // watermark allows the standard lead only, never a shortened handoff.
+    const val UNREAD_MARGIN_US = 60_000L
+    fun unread(cutUs: Long, readUs: Long) = readUs < 0 || cutUs - readUs > UNREAD_MARGIN_US
+
+    // The renderer can be in the next segment before the player clock crosses
+    // its start. Search that segment for a common IDR, never reuse a read sample.
+    fun switchFenceUs(positionUs: Long, speed: Float, readUs: Long): Long {
+        val lead = queueLeadUs(speed)
+        val byClock = positionUs.coerceAtMost(Long.MAX_VALUE - lead) + lead
+        return if (readUs < 0) byClock else maxOf(byClock,
+            readUs.coerceAtMost(Long.MAX_VALUE - UNREAD_MARGIN_US) + UNREAD_MARGIN_US)
+    }
+
+    fun indexedLeadUs(speed:Float, pinned:Boolean):Long =
+        if (pinned && speed == 1f) PINNED_IDR_LEAD_US else queueLeadUs(speed)
+
+    /** At intent the decoder can only supply candidate starts. Even an
+     * unread one is not an armable cut until the incoming media proves it. */
+    data class BoundaryEvidence(val nextStartUs:Long?, val firstUnreadUs:Long?, val reason:String)
+
+    fun boundaryEvidence(positionUs:Long, speed:Float, readUs:Long, queued:List<Long>,
+                         nextParentUs:Long?, nextUnreadParentUs:Long?,
+                         selectedUs:Long?=null, pinned:Boolean=false):BoundaryEvidence {
+        val lead = queueLeadUs(speed)
+        var first=nextParentUs?.takeIf { it>positionUs }
+        var firstUnread=nextUnreadParentUs?.takeIf { it-positionUs>lead && unread(it,readUs) }
+        for (cut in queued) {
+            if (cut <= positionUs) continue
+            if (first==null || cut < first) first=cut
+            val margin = indexedLeadUs(speed,pinned && cut==selectedUs)
+            if (cut-positionUs>margin && unread(cut,readUs) && (firstUnread==null || cut<firstUnread))
+                firstUnread=cut
+        }
+        val reason = when {
+            first == null -> "NO_FUTURE_START"
+            first == selectedUs -> "FIRST_START_SELECTED"
+            !unread(first,readUs) -> "RENDERER_FENCE"
+            first-positionUs<=lead -> "QUEUE_LEAD"
+            selectedUs == null -> "INCOMING_PROOF_REQUIRED"
+            firstUnread != null && firstUnread<selectedUs -> "EARLIER_UNVERIFIED"
+            else -> "FIRST_UNREAD_SELECTED"
+        }
+        return BoundaryEvidence(first,firstUnread,reason)
+    }
+
+    // A cache-only retry of the preceding parent is worthwhile only while
+    // enough reserve remains for the extra proof. The loader still checks
+    // the exact generation, clock, lease and common IDR after the proof.
+    fun earlierLocalProofAllowed(cutUs:Long, positionMs:Long, readUs:Long, speed:Float,
+                                 bufferedMs:Long, feeds:Int):Boolean {
+        if (feeds !in 1..8 || readUs<0L || positionMs<0L || !indexedCutsAllowed(speed)) return false
+        val reserve = if (feeds==1) 4_000L else 8_000L
+        if (bufferedMs < reserve*maxOf(1f,speed)) return false
+        val proofUs = kotlin.math.ceil((if (feeds==1) 150_000.0 else 350_000.0)*speed).toLong()
+        return cutUs - switchFenceUs(ArchiveTimelineSearch.msToUs(positionMs),speed,readUs) > proofUs
+    }
+
+    /** An already queued, verified first IDR can use the same submission
+     * margin as a verified internal IDR. Never infer it from segment cadence. */
+    fun shortParentWindow(startUs:Long, positionUs:Long, speed:Float, readUs:Long,
+                          queued:List<Long>):Boolean =
+        positionUs>=0 && speed==1f && readUs>=0 && startUs>positionUs &&
+            startUs-positionUs in (PINNED_IDR_LEAD_US+1)..queueLeadUs(speed) &&
+            unread(startUs,readUs) && startUs in queued
+
+    fun indexedCut(queued:List<Long>, starts:List<ArchiveGop>?, positionUs:Long, startUs:Long,
+                   endUs:Long, speed:Float, pinned:Boolean, readUs:Long = -1L):Long? {
+        val margin = indexedLeadUs(speed,pinned && starts != null)
+        var first=endUs
+        for (time in queued) {
+            if (time<=startUs || time>=first || time-positionUs<=margin || !unread(time, readUs)) continue
+            if (starts==null || starts.any { it.startUs==time }) first=time
+        }
+        return first.takeIf { it<endUs }
+    }
+
+    /** A completed first GOP can prove the second just as a middle GOP
+     * proves the third. Neither its chunk index alone nor an incomplete
+     * prefix is evidence for a replaceable continuation. */
+    fun completedContinuation(prefixGroup: Long, prefixEndUs: Long, complete: Boolean,
+                              prefixLast: Boolean, loadingGroup: Long, loadingStartUs: Long): Boolean =
+        complete && !prefixLast && prefixGroup == loadingGroup && prefixEndUs == loadingStartUs
+
+    data class RetainedCut(val positionUs: Long, val internal: Boolean, val shortLead: Boolean)
+
+    /** Call with an owned parent, then recheck its lease and the renderer
+     * watermark at arm. Prefer its still-unread first IDR to a later GOP. */
+    fun retainedCut(positionUs: Long, speed: Float, readUs: Long, startUs: Long, endUs: Long,
+                    queuedParents: List<Long>, queuedCuts: List<Long>, proved: List<ArchiveGop>): RetainedCut? {
+        if (readUs < 0 || positionUs < 0 || !indexedCutsAllowed(speed)) return null
+        val standard = queueLeadUs(speed)
+        val lead = indexedLeadUs(speed, pinned = true)
+        if (startUs in queuedParents && startUs - positionUs > lead && unread(startUs, readUs))
+            return RetainedCut(startUs, internal = false, shortLead = startUs - positionUs <= standard)
+        val cut = indexedCut(queuedCuts, proved, positionUs, startUs, endUs, speed, pinned = true, readUs = readUs)
+            ?: return null
+        return RetainedCut(cut, internal = true, shortLead = cut - positionUs <= standard)
+    }
+    /** Leave four seconds of wall-clock programme in reserve. This affects
+     * only future speculative reads. Active reads and player demand continue. */
+    fun optionalPauseMs(bufferedMs: Long, speed: Float): Long {
+        if (bufferedMs <= 0L || !speed.isFinite() || speed <= 0f) return 0L
+        return ((bufferedMs / maxOf(1.0, speed.toDouble())).toLong() - 4_000L).coerceIn(0L, 8_000L)
+    }
+
+    // Leave the normal warm path untouched at low reserve, after a seek,
+    // while paused, or when sampling is stale. Budget wall time at speed.
+    fun spareLookahead(demand: ArchiveBufferPolicy.NativeDemand?, nowMs: Long): Boolean {
+        if (demand == null || !demand.advancing || !indexedCutsAllowed(demand.speed)) return false
+        val age = nowMs-demand.observedMs
+        return age in 0L..2_000L && demand.bufferedMs >= (12_000L+age)*maxOf(1.0,demand.speed.toDouble())
+    }
+
+    // Only a stalled owner or a cold read competing for the last two
+    // seconds of programme needs backpressure. Hot edits never wait here.
+    fun yieldToProgramme(buffering: Boolean, bufferedMs: Long, recentReadMs: Long): Boolean =
+        buffering || bufferedMs in 0L until 500L ||
+            (recentReadMs >= 1_000L && bufferedMs in 0L until 2_000L)
+
+    // Never reduce the incumbent's lane. Limit new requests on the
+    // replacement graph only while the current programme risks starving.
+    fun competingReads(programme: Int, preparations: Int, owned: Int): Int =
+        programme + (preparations - owned).coerceAtLeast(0)
+
+    const val METADATA_OVERLAP_MS = 8_000L
+    private const val METADATA_LANES = 4
+
+    fun metadataWorkers(normal:Int, bufferMs:Long, competing:Int):Int {
+        if (bufferMs < 0) return normal
+        val ceiling = when {
+            bufferMs < 4000 -> 1
+            bufferMs < METADATA_OVERLAP_MS -> 2
+            else -> 4
+        }
+        return minOf(normal,ceiling,(4-competing).coerceAtLeast(1))
+    }
+
+    // One wave of four incoming onboards can use the available measured
+    // lanes when the incumbent has a full parent in reserve. Never take a
+    // lane away from audio or exceed the measured connection limit.
+    fun editingWorkers(normal: Int, reserveMs: Long, competing: Int, feeds: Int): Int {
+        if (feeds < 4 || reserveMs < 7_000 || competing > 1)
+            return metadataWorkers(normal, reserveMs, competing)
+        return minOf(normal, 4 - competing.coerceAtLeast(0))
+    }
+
+    /** Only master/playlist/init requests can spend surplus foreground
+     * capacity. Keep a lane free for the programme and preserve the normal
+     * backpressure when playback reserve falls or the network is busy. */
+    fun prerequisiteWorkers(normal: Int, reserveMs: Long, competing: Int, feeds: Int,
+                            editing: Boolean): Int {
+        val baseline = editingWorkers(normal, reserveMs, competing, feeds)
+        if (!editing || normal <= METADATA_LANES || competing < 0 || competing >= normal || reserveMs < METADATA_OVERLAP_MS)
+            return baseline
+        val spare = normal - competing - 1
+        // Reserve is wall-time headroom. Grow only beyond the existing
+        // metadata overlap floor, up to the four-lane metadata scheduler.
+        val extra = ((reserveMs - METADATA_OVERLAP_MS) / (METADATA_OVERLAP_MS / METADATA_LANES))
+            .coerceAtMost(METADATA_LANES - 1L).toInt()
+        return maxOf(baseline, minOf(feeds, METADATA_LANES, spare, baseline + extra))
+    }
+
+    // Wall time to complete the *missing* lanes, including one proof per
+    // parent. A mixed hit/miss costs a transfer even when most inputs hit.
+    fun forecastMs(feeds: Int, hits: Int, workers: Int, recentMs: Long): Long {
+        val missing = (feeds - hits).coerceAtLeast(0)
+        if (missing == 0) return 0
+        val waves = 1 + (missing - 1) / workers.coerceAtLeast(1)
+        // Only use cold-start defaults before the first measured transfer.
+        val read = when {
+            recentMs > 0 -> recentMs.coerceAtMost(4000L)
+            missing >= 4 -> 1400L
+            feeds == 4 -> 1200L
+            else -> 0L
+        }
+        return if (read == 0L) 0 else minOf(6000L, waves * read + 100L)
+    }
+
+    // A measured transfer belongs to the incumbent. It cannot establish
+    // that the candidate will miss all of its remaining internal IDRs.
+    // Try the actual load if one measured transfer fits and playback can
+    // afford the entire remaining window. The live queue watcher still
+    // cancels when the last candidate passes. No extra parallel request.
+    fun canMeasureEarlierGroup(availableMs:Long, recentMs:Long, reserveMs:Long,
+                               speed:Float, hasInternalCut:Boolean):Boolean =
+        hasInternalCut && indexedCutsAllowed(speed) && recentMs in 1L until availableMs &&
+            reserveMs / maxOf(1.0, speed.toDouble()) - availableMs >= 4_000.0
+
+    // Admit an exact incoming camera only as its metadata worker
+    // becomes idle. The programme keeps priority and its own connections.
+    fun overlapSlots(workers: Int, unfinished: Int, incoming: Int, reserveMs: Long,
+                     programmeReads: Int, thermal: Int): Int {
+        if (workers < 2 || unfinished !in 1 until workers || incoming < 1 ||
+            reserveMs < 12_000L || programmeReads != 0 || thermal !in 0..2) return 0
+        return minOf(workers - unfinished, incoming, 2)
+    }
+
+    // A transfer from another graph can overestimate a mostly cached
+    // candidate by one dispatch or cache lookup. Use one foreground probe
+    // when missing lanes fit a single wave and the programme has reserve.
+    fun canProbePartlyCachedCut(availableMs: Long, forecastMs: Long, reserveMs: Long, speed: Float,
+                              feeds: Int, hits: Int, workers: Int, programmeReads: Int): Boolean {
+        val missing = feeds - hits
+        // A half-resident expansion can also be one wave. A wider
+        // attempt may spend only idle lanes, with enough headroom for
+        // another complete transfer before reaching the playback floor.
+        val narrow = missing in 1..2 && programmeReads in 0..1
+        val wide = missing in 3..4 && programmeReads == 0 &&
+            forecastMs in 1..(reserveMs - 4_000L) / 2 && availableMs >= 1_500L
+        val excess = forecastMs - availableMs
+        // An incumbent transfer is a weak estimate for two small onboard
+        // misses. Try one bounded wave on otherwise idle lanes when the
+        // exact target is mostly resident. The live cut watcher still owns
+        // cancellation and publication requires an independent proof.
+        val measuredNearCut = availableMs in QUEUE_LEAD_MS until 550L &&
+            programmeReads == 0 && excess in 1L..QUEUE_LEAD_MS
+        return speed == 1f && reserveMs >= 12_000L && (narrow || wide) &&
+            feeds in 2..8 && hits >= (feeds + 1) / 2 && missing <= workers &&
+            (measuredNearCut || availableMs in 550L..6_000L && excess in 1L..(availableMs / 3))
+    }
+
+    // Startup lookahead is optional. An edit should not open another
+    // group of speculative requests over an incumbent programme transfer.
+    fun canWarmDuringProof(clock: ArchiveStartupClock, elapsedMs: Long, competing: Int): Boolean =
+        clock.advancing && indexedCutsAllowed(clock.speed) && competing == 0 &&
+            elapsedMs >= 0 && (clock.programmeBufferMs ?: 0L) / maxOf(1.0,clock.speed.toDouble()) >=
+                4_000.0 + elapsedMs
+
+    enum class ProofOverlap { NONE, REUSE_ONLY, FETCH }
+
+    // A return to the programme can finish its first proof just as the
+    // incumbent is receiving the following fragment. Capture that exact
+    // response before it leaves the flight registry. This is never permission
+    // to compete for a new network read, even when a producer disappears.
+    fun proofOverlap(clock: ArchiveStartupClock, elapsedMs: Long, competing: Int,
+                     onlySource: String?, programme: String): ProofOverlap = when {
+        !clock.upcomingCameraChange -> ProofOverlap.FETCH
+        !clock.advancing || !indexedCutsAllowed(clock.speed) || elapsedMs < 0L -> ProofOverlap.NONE
+        onlySource == programme && clock.incumbentLabels.size > 1 &&
+            programme in clock.incumbentLabels -> ProofOverlap.REUSE_ONLY
+        canWarmDuringProof(clock, elapsedMs, competing) -> ProofOverlap.FETCH
+        else -> ProofOverlap.NONE
+    }
+
+    fun candidateWorkers(normal: Int, clock: ArchiveStartupClock?): Int {
+        val buffer = clock?.programmeBufferMs ?: return normal
+        if (!clock.upcomingCameraChange || buffer < 0) return normal
+        return if (!clock.advancing || buffer < 4_000L * maxOf(1f,clock.speed)) minOf(normal,2) else normal
+    }
+
+    fun cameraReadLimit(normal:Int,clock:ArchiveStartupClock,elapsedMs:Long,competing:Int,feeds:Int=1):Int {
+        val reserve=clock.programmeBufferMs ?: return normal
+        if(reserve<0 || !clock.upcomingCameraChange)return normal
+        if (!clock.advancing || !indexedCutsAllowed(clock.speed)) return 1
+        // Compare deadlines in wall time. At 2x, 8 seconds of media is
+        // only four seconds of reserve, including the first handoff retry.
+        val left = ((reserve / maxOf(1.0, clock.speed.toDouble())).toLong() -
+            elapsedMs.coerceAtLeast(0L)).coerceAtLeast(0L)
+        val capacity = candidateWorkers(normal, clock)
+        val baseline = editingWorkers(capacity, left, competing, feeds)
+        // Only active edits with a measured transfer and spare capacity may
+        // borrow lanes. Keep at least one lane for audio/refill. Re-evaluate
+        // as the live queue drains. Never accelerate speculative warmup.
+        if (clock.recentReadMs <= 0 || clock.incumbentLabels.isEmpty() || feeds <= baseline ||
+            capacity <= METADATA_LANES || competing !in 0 until capacity || left <= METADATA_OVERLAP_MS)
+            return baseline
+        val affordable = (left - METADATA_OVERLAP_MS) / clock.recentReadMs
+        val spare = capacity - competing - 1
+        return maxOf(baseline, minOf(feeds, METADATA_LANES, spare,
+            baseline + affordable.coerceAtMost(METADATA_LANES.toLong()).toInt()))
+    }
+
+    // Manual selection 52 had 25.9s buffered and 2.56s until group
+    // 459. A fixed three-second estimate skipped it before reading a byte.
+    // Permit the shorter probe for three sources only with a healthy clock.
+    fun shortStartupProbe(sources:Int,clock:ArchiveStartupClock):Boolean =
+        clock.speed==1f && (sources==2 || (sources==3 || sources in 4..8 && clock.recentReadMs in 1L..850L &&
+            (clock.programmeBufferMs ?: 0L)>=20_000L) && clock.upcomingCameraChange &&
+            clock.advancing && (clock.programmeBufferMs ?: 0L)>=12_000L && clock.recentReadMs in 0..1500L)
+
+    // This changes only which group to fetch. The queue lead and the
+    // independent media/clock checks at publication remain mandatory.
+    fun probeRunwayMs(sources: Int, clock: ArchiveStartupClock, soleProgramme:String?=null): Long {
+        // A single retained programme after a removal has no multi-source
+        // stitch. Use its measured one-read cost at a safe reserve instead
+        // of skipping a reachable parent on the blanket three-second rule.
+        if (sources==1 && soleProgramme!=null && soleProgramme in clock.incumbentLabels &&
+            clock.incumbentLabels.size>1 && clock.advancing && clock.upcomingCameraChange &&
+            clock.speed==1f && clock.recentReadMs in 1L..1200L && (clock.programmeBufferMs ?: 0L)>=6_000L)
+            return (clock.recentReadMs + 250L).coerceIn(500L,1500L)
+        if (!shortStartupProbe(sources,clock)) return MIN_ADAPTIVE_PREPARATION_MS
+        if (!clock.advancing || !clock.upcomingCameraChange ||
+            (clock.programmeBufferMs ?: 0L) < 12_000L || clock.recentReadMs !in 1..850L) return 1500L
+        val margin = if (sources <= 3) 250L else 500L
+        return (clock.recentReadMs + margin).coerceIn(500L,1500L)
+    }
+
     const val MAX_PREPARATIONS = 2
     private const val MIN_ADAPTIVE_PREPARATION_MS = 3_000L
     private const val MAX_LOOKAHEAD_PREPARATION_MS = 10_000L
@@ -145,6 +470,16 @@ internal object ArchiveCameraChange {
         if (nowMs < 0 || deadlineMs <= nowMs) return 0
         return (deadlineMs - nowMs - QUEUE_LEAD_MS).coerceIn(0L,6_000L)
     }
+
+    internal inline fun <T> completedCuts(queue:List<T>, start:(T)->Long?):ArrayList<Long> {
+        val cuts=ArrayList<Long>()
+        // The first queued chunk has no prefix to retain. Media3 checks
+        // the renderer's current read index again at the actual discard.
+        for (index in 1 until queue.size) start(queue[index])?.let { cuts.add(it) }
+        return cuts
+    }
+
+    fun indexedCutsAllowed(speed: Float) = speed.isFinite() && speed in 0.25f..2f
 
     fun queueLeadUs(speed: Float): Long {
         require(speed.isFinite() && speed > 0)
@@ -158,7 +493,7 @@ internal object ArchiveCameraChange {
     fun canArmAt(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float): Boolean {
         if (positionMs < 0 || !speed.isFinite() || speed <= 0f) return false
         val positionUs = ArchiveTimelineSearch.msToUs(positionMs)
-        val leadUs = if (spec.adaptive) queueLeadUs(speed) else 0L
+        val leadUs = if (spec.adaptive) indexedLeadUs(speed, spec.internalCut && spec.pinnedIdr || !spec.internalCut && spec.pinnedParent) else 0L
         return spec.startUs > positionUs && spec.startUs - positionUs > leadUs
     }
 
@@ -167,11 +502,37 @@ internal object ArchiveCameraChange {
         return (durationUs / (speed.toDouble() * 1000)).toLong().coerceIn(MIN_ADAPTIVE_PREPARATION_MS, 6_000L)
     }
 
+    fun lastUsableCut(spec: ArchiveVideoSplice.Spec<*>, cuts: List<Long>, readUs: Long): Long? {
+        var last = -1L
+        for (cut in cuts) if (cut > last && cut > spec.startUs && cut < spec.endUs && unread(cut,readUs)) last = cut
+        return last.takeIf { it >= 0 }
+    }
+
+    fun hasFutureCut(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float, cuts: List<Long>,
+                     readUs: Long = -1L): Boolean {
+        if (!indexedCutsAllowed(speed) || positionMs < 0) return false
+        val earliest = maxOf(spec.startUs, switchFenceUs(ArchiveTimelineSearch.msToUs(positionMs), speed, readUs))
+        return cuts.any { it > earliest && it < spec.endUs }
+    }
+
     private fun timeToBoundaryMs(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float): Double =
         (spec.startUs - ArchiveTimelineSearch.msToUs(positionMs)) / (1000.0 * speed)
 
     private fun startupRunwayMs(spec: ArchiveVideoSplice.Spec<*>, speed: Float, targetMs: Long): Double =
         minOf(targetMs.toDouble(), ((spec.endUs - spec.startUs) / (1000.0 * speed) - QUEUE_LEAD_MS).coerceAtLeast(0.0))
+
+    /** Only skip an imminent internal cut when a recent cold transfer on
+     * the playing graph exceeded even the last available cut's runway. */
+    fun coldInternalCutTooClose(spec: ArchiveVideoSplice.Spec<*>, positionMs: Long, speed: Float,
+                                cuts: List<Long>, recentReadMs: Long): Boolean {
+        if (!spec.internalCut || !indexedCutsAllowed(speed) || recentReadMs <= 0 || positionMs < 0) return false
+        val last = lastUsableCut(spec,cuts,-1L)
+            ?: spec.startUs.takeIf { it in cuts } ?: return false
+        return (last - ArchiveTimelineSearch.msToUs(positionMs)) / (1000.0 * speed) - QUEUE_LEAD_MS <
+            recentReadMs.coerceAtMost(6_000L)
+    }
+
+    enum class ProbeForecast { DEFAULT, TRY_CURRENT, TRY_LATER }
 
     /** The first group can finish after the admissible point has passed.
      * Never repeat a failed group or transfer a stale lease to the renderer. */
@@ -186,12 +547,34 @@ internal object ArchiveCameraChange {
         startupMediaPreparation: Boolean = false,
         inputsReady: (Int) -> Boolean = { false },
         shortPairProbe: Boolean = false,
+        probeMs: Long = if (shortPairProbe) 1500L else MIN_ADAPTIVE_PREPARATION_MS,
+        initialForecast: (ArchiveVideoSplice.Spec<T>) -> ProbeForecast = { ProbeForecast.DEFAULT },
+        coldCutTooClose: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
         laterCutQueued: (ArchiveVideoSplice.Spec<T>) -> Boolean = { false },
+        lastQueuedCutUs: (ArchiveVideoSplice.Spec<T>) -> Long? = { null },
+        programmeReserveMs: () -> Long = { -1L },
+        singleMissingReadMs: (Int) -> Long? = { null },
+        firstLocalCut: (suspend (Int) -> ArchiveVideoSplice.Spec<T>?)? = null,
         report: (String, Int, Long) -> Unit,
     ): ArchiveVideoSplice.Spec<T>? {
         current()
         var minimum = maxOf(initialGroup, discardedGroup?.plus(1) ?: 0)
-        var target = next(minimum) ?: return null
+        // The playing queue can identify a nearer group whose replacement
+        // bytes are already local but unindexed. This hint may start proof
+        // only. The result returned below always comes from a fresh next().
+        // Metadata can finish while a previously cold earlier parent becomes
+        // fully local. Try it once, never reopen a discarded queue boundary.
+        val localFloor = if (discardedGroup==null && !startupMediaPreparation && minimum>0)
+            minimum-1 else minimum
+        val local = firstLocalCut?.invoke(localFloor)
+        if (firstLocalCut != null) current()
+        // A whole-parent hint is only for the skipped immediate predecessor.
+        // No startup, discarded retry or short pinned margin can opt into it.
+        var target = local?.takeIf {
+            it.adaptive && it.group >= localFloor && (it.internalCut ||
+                (localFloor < minimum && it.group == localFloor && !it.pinnedParent && !it.pinnedIdr))
+        }
+            ?: next(minimum) ?: return null
         if (discardedGroup != null && target.group <= discardedGroup) {
             report("BOUNDARY_MOVED",target.group,0L)
             return null
@@ -205,14 +588,20 @@ internal object ArchiveCameraChange {
         var lookedAhead = false
         // Startup needs a complete independent group. The final handoff may
         // use an already cached group, so it still tries the nearest boundary.
-        if (startupMediaPreparation && target.adaptive && !target.internalCut && positionMs != null &&
-            timeToBoundaryMs(target, positionMs(), speed) - QUEUE_LEAD_MS <
-                startupRunwayMs(target, speed, if (shortPairProbe) 1_500L else MIN_ADAPTIVE_PREPARATION_MS) &&
-            !laterCutQueued(target) && !inputsReady(target.group)) {
-            laterBoundary(target)?.let { later ->
-                target = later
-                minimum = later.group
-                lookedAhead = true
+        if (startupMediaPreparation && target.adaptive && positionMs != null) {
+            val skipCandidate = when (initialForecast(target)) {
+                ProbeForecast.TRY_CURRENT -> false
+                ProbeForecast.TRY_LATER -> true
+                ProbeForecast.DEFAULT -> if (target.internalCut) coldCutTooClose(target)
+                else timeToBoundaryMs(target, positionMs(), speed) - QUEUE_LEAD_MS <
+                    startupRunwayMs(target, speed, probeMs) && !laterCutQueued(target)
+            }
+            if (skipCandidate && !inputsReady(target.group)) {
+                laterBoundary(target)?.let { later ->
+                    target = later
+                    minimum = later.group
+                    lookedAhead = true
+                }
             }
         }
         // A live clock can advance past the retry while the candidate is still
@@ -221,9 +610,21 @@ internal object ArchiveCameraChange {
         val attempts = if (discardedGroup == null || positionMs != null) MAX_PREPARATIONS else 1
         repeat(attempts) { attempt ->
             val spec = target
+            // Newly queued cuts in the preceding parent cannot invalidate this read.
+            if (spec.adaptive) minimum = spec.group
+            val readPosition = positionMs?.invoke()
+
             val baseBudget = if (spec.adaptive) preparationMs(spec.endUs - spec.startUs, speed) else 2_500L
-            val budget = if (lookedAhead && positionMs != null)
-                (timeToBoundaryMs(spec, positionMs(), speed) - QUEUE_LEAD_MS).toLong()
+            // A retry may still switch within the parent after its first IDR.
+            // The 50 ms watcher below requires a real queued cut to keep
+            // reading past the start. Never wait beyond the existing cap.
+            val finalProbe = startupMediaPreparation && spec.adaptive && indexedCutsAllowed(speed) &&
+                (attempt > 0 || laterCutQueued(spec))
+            val budget = if (finalProbe && readPosition != null)
+                (((spec.endUs / 1000.0 - readPosition) / speed).toLong() - QUEUE_LEAD_MS)
+                    .coerceIn(baseBudget, MAX_LOOKAHEAD_PREPARATION_MS)
+            else if (lookedAhead && readPosition != null)
+                (timeToBoundaryMs(spec, readPosition, speed) - QUEUE_LEAD_MS).toLong()
                     .coerceIn(baseBudget, MAX_LOOKAHEAD_PREPARATION_MS)
             else baseBudget
             val loaded = withTimeoutOrNull(budget) {
@@ -246,8 +647,15 @@ internal object ArchiveCameraChange {
                 else -> "READY"
             }
             report(outcome, spec.group, budget)
+            if (loaded == true && remaining?.group == spec.group) return remaining
+            if (spec.group < initialGroup && spec === local && attempt + 1 < attempts) {
+                // The optional local proof can race eviction. Do not lose the
+                // already validated parent, even if this earlier read failed.
+                minimum=initialGroup
+                target=next(minimum) ?: return null
+                return@repeat
+            }
             if (remaining == null) return null
-            if (loaded == true && remaining.group == spec.group) return remaining
             if (attempt + 1 == attempts || !spec.adaptive || loaded == false) return null
             if (remaining.group < spec.group) return null
             if (remaining.group == spec.group) {
@@ -260,11 +668,45 @@ internal object ArchiveCameraChange {
             } else {
                 target = remaining
                 if (positionMs != null) {
-                    val runway = timeToBoundaryMs(remaining, positionMs(), speed) - QUEUE_LEAD_MS
+                    val now = positionMs()
+                    val runway = timeToBoundaryMs(remaining, now, speed) - QUEUE_LEAD_MS
                     val required = if (startupMediaPreparation)
                         startupRunwayMs(remaining, speed, preparationMs(remaining.endUs - remaining.startUs, speed))
                     else ADJACENT_RETRY_RUNWAY_MS.toDouble()
-                    if (!remaining.internalCut && runway < required && !laterCutQueued(remaining)) laterBoundary(remaining)?.let { later ->
+                    // On the last cold attempt, budget at least the read we just
+                    // observed. A later incumbent IDR is only a hint until indexed.
+                    val observedMs = (now - (readPosition ?: now)).coerceAtLeast(0L) / speed.toDouble()
+                    // A missed first IDR need not cost a whole extra parent.
+                    // Use an observed later cut for the retry estimate only.
+                    // nextSplice still has to verify both streams before arming.
+                    val cutRunway = lastQueuedCutUs(remaining)?.takeIf {
+                        indexedCutsAllowed(speed) && it>remaining.startUs && it<remaining.endUs
+                    }?.let { (it-ArchiveTimelineSearch.msToUs(now))/(1000.0*speed)-QUEUE_LEAD_MS } ?: -1.0
+                    val viableCut = cutRunway >= observedMs
+                    // An interrupted multi-lane fetch provides only a lower bound.
+                    // A queued IDR on the incumbent alone cannot guarantee the
+                    // replacement can use it. Count a later IDR for an interrupted
+                    // probe only with a full retry window, twice the observed
+                    // work and ample programme buffer. Still verify both clocks.
+                    val fullBackup = cutRunway >= maxOf(required,2*observedMs) &&
+                        programmeReserveMs() >= 12_000L
+                    val interruptedRead = loaded == null && indexedCutsAllowed(speed) &&
+                        observedMs > 0 && runway < required && !fullBackup
+                    // A timed-out multi-camera batch is a poor estimate for
+                    // one missing lane. Keep the nearer parent only with measured
+                    // headroom at a queued IDR and programme buffer in reserve.
+                    val retryOne = startupMediaPreparation && cutRunway > 0 &&
+                        singleMissingReadMs(remaining.group)?.let { recent ->
+                            recent > 0 && cutRunway >= maxOf(1500.0,recent * 1.5) &&
+                                programmeReserveMs() >= 4000.0 + cutRunway * speed
+                        } == true
+                    val tooClose = if (startupMediaPreparation && retryOne) false
+                    else if (startupMediaPreparation)
+                        !inputsReady(remaining.group) && (interruptedRead ||
+                            (!viableCut && (runway < observedMs ||
+                                (!remaining.internalCut && runway < required && !laterCutQueued(remaining)))))
+                    else !remaining.internalCut && runway < required && !laterCutQueued(remaining)
+                    if (tooClose) laterBoundary(remaining)?.let { later ->
                         target = later
                         minimum = later.group
                         lookedAhead = true

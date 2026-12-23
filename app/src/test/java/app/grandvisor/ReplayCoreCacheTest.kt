@@ -12,6 +12,24 @@ import org.junit.rules.TemporaryFolder
 class ReplayCoreCacheTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @Test fun unreadableCountsCannotReplaceAReadableCache() {
+        val cache = ReplayCoreCache(temporary.root, 827)
+        fun core(drivers: Int = 1, samples: Int = 1, outline: Int = 8): ReplayCore {
+            val track = DriverTrack(LongArray(samples) { it.toLong() }, FloatArray(samples),
+                FloatArray(samples), samples)
+            val row = DriverLaps.Snapshot(1, List(3) { null }, List(3) { null }, null, null, false, null, null)
+            return ReplayCore("2026/Race/", "Race", (1..drivers).associate {
+                it.toString() to DriverInfo(it.toString(), "VER", 42)
+            }, mapOf("1" to track), emptyMap(), FloatArray(outline), true, 0L,
+                mapOf("1" to DriverLaps(longArrayOf(0L), listOf(row), longArrayOf())), emptyList())
+        }
+        assertTrue(cache.write(core(drivers = 64)) {})
+        org.junit.Assert.assertFalse(cache.write(core(drivers = 65)) {})
+        org.junit.Assert.assertFalse(cache.write(core(samples = 200_001)) {})
+        org.junit.Assert.assertFalse(cache.write(core(outline = 8194)) {})
+        assertEquals(64, requireNotNull(cache.read {}).drivers.size)
+    }
+
     @Test fun cancelledLargeStateWriteDoesNotPublishAndCanRetry() {
         val cache = ReplayCoreCache(temporary.root, 809)
         val times = LongArray(4096) { it.toLong() }

@@ -139,9 +139,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val CardShape = RoundedCornerShape(24.dp)
 private val Grayscale = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
-private val ButtonShape = RoundedCornerShape(28.dp)
 private val SidePadding = 20.dp
 
 /** Balance browsing section gaps on narrow portrait screens. */
@@ -173,8 +171,8 @@ fun PrimaryButton(
                 onClick()
             }, enabled = enabled,
             modifier = modifier.tvFocusRing().heightIn(min = 56.dp)
-                .controlFeedback(feedback, selection, 28.dp),
-            shape = ButtonShape,
+                .controlFeedback(feedback, selection, 28.dp).finish(28.dp),
+            shape = controlShape(28.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = UiInk.accent, contentColor = UiInk.onAccent,
                 disabledContainerColor = UiInk.surfaceHigh, disabledContentColor = UiInk.tertiary,
@@ -183,7 +181,7 @@ fun PrimaryButton(
             elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp, pressedElevation = 0.dp),
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
+                Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp).matrixGlyph())
                 Spacer(Modifier.width(8.dp))
             }
             Text(text, style = UiType.headline.copy(color = LocalContentColor.current))
@@ -202,8 +200,8 @@ fun SecondaryButton(text: String, modifier: Modifier = Modifier, onClick: () -> 
                 feedback?.acknowledge()
                 onClick()
             },
-            modifier = modifier.tvFocusRing().heightIn(min = 56.dp).controlFeedback(feedback, radius = 28.dp),
-            shape = ButtonShape,
+            modifier = modifier.tvFocusRing().heightIn(min = 56.dp).controlFeedback(feedback, radius = 28.dp).finish(28.dp),
+            shape = controlShape(28.dp),
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
@@ -246,13 +244,14 @@ fun GlyphButton(
             },
             modifier = modifier.tvFocusRing().size(48.dp)
                 .bakedVisual(role, listOf(icon, description, background, foreground))
-                .controlFeedback(feedback, selection, 24.dp),
+                .controlFeedback(feedback, selection, 24.dp).finish(24.dp),
+            shape = controlShape(),
             colors = IconButtonDefaults.filledTonalIconButtonColors(
                 containerColor = background,
                 contentColor = foreground,
             ),
         ) {
-            Icon(icon, contentDescription = description, modifier = Modifier.size(22.dp))
+            Icon(icon, contentDescription = description, modifier = Modifier.size(22.dp).matrixGlyph())
         }
     }
 }
@@ -295,11 +294,12 @@ private fun ArtCard(
             .width(width)
             .pressable(enabled = !upcoming, onClick = onClick)
             .graphicsLayer { alpha = if (dimmed || upcoming) 0.55f else 1f }
-            .clip(if (compactPortrait) RoundedCornerShape(20.dp) else CardShape)
+            .clip(controlShape(if (compactPortrait) 20.dp else 24.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .panelFinish(if (compactPortrait) 20.dp else 24.dp)
             .padding(8.dp)
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).sharedArt(artKey, cornerRadius = 18).clip(RoundedCornerShape(18.dp)).background(UiInk.surface)) {
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).sharedArt(artKey, cornerRadius = 18).clip(controlShape(18.dp)).background(UiInk.surface)) {
             AsyncImage(
                 model = F1TvApi.picture(image, 640, 360),
                 contentDescription = null,
@@ -652,7 +652,7 @@ private fun HeaderAction(label: String, onClick: () -> Unit) {
     ) {
         Text(label, style = UiType.headline)
         Icon(Icons.Rounded.ChevronRight, contentDescription = null,
-            modifier = Modifier.size(22.dp))
+            modifier = Modifier.size(22.dp).matrixGlyph())
     }
 }
 
@@ -706,7 +706,7 @@ private fun ScheduleRow(app: AppState, item: CatalogItem) {
             when {
                 item.live -> LiveMark()
                 playable -> Icon(Icons.Rounded.Replay, contentDescription = "Watch",
-                    tint = UiInk.primary, modifier = Modifier.size(22.dp))
+                    tint = UiInk.primary, modifier = Modifier.size(22.dp).matrixGlyph())
                 else -> Text(time, style = UiType.footnote.copy(color = UiInk.secondary,
                     fontWeight = FontWeight.SemiBold))
             }
@@ -776,11 +776,12 @@ fun SignInScreen(app: AppState) {
             if (useToken) {
                 OutlinedTextField(
                     value = app.pastedToken,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                     onValueChange = { app.pastedToken = it },
                     placeholder = { Text("Subscription token", style = UiType.body.copy(color = UiInk.tertiary)) },
                     singleLine = true,
                     textStyle = UiType.body,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, keyboardType = androidx.compose.ui.text.input.KeyboardType.Password),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = Color(0xFF168BFF),
                         unfocusedBorderColor = UiInk.surfaceHigh,
@@ -862,8 +863,12 @@ internal fun HomeScreen(app: AppState, focusHeaderOnEntry: () -> Boolean) {
         if (!homeVisible) return@LaunchedEffect
         // A LaunchedEffect owns the actual image requests, not just enqueue calls.
         // On viewer entry/page changes, cancellation propagates to all prefetches.
-        coroutineScope {
-            carouselPrefetchIndices(pager.settledPage, picks.size).forEach { index ->
+        // Let the visible hero finish its first layout before starting
+        // optional neighbours. Request construction belongs off the UI thread.
+        androidx.compose.runtime.withFrameNanos { }
+        val settled = pager.settledPage
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            carouselPrefetchIndices(settled, picks.size).forEach { index ->
                 F1TvApi.picture(pickImage(picks[index]), 640, 360)?.let { image ->
                     launch {
                         context.imageLoader.execute(ImageRequest.Builder(context).data(image).size(640, 360).build())
@@ -911,16 +916,16 @@ internal fun HomeScreen(app: AppState, focusHeaderOnEntry: () -> Boolean) {
                             heroFocused = it.hasFocus
                         }) { index ->
                             val pick = picks[index.mod(count)]
-                            val shape = RoundedCornerShape(28.dp)
+                            val shape = controlShape(28.dp)
                             if (wide) {
-                                Row(Modifier.fillMaxWidth().clip(shape).background(UiInk.surface),
+                                Row(Modifier.fillMaxWidth().clip(shape).background(UiInk.surface).panelFinish(28.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f).padding(24.dp)) { PickHero(app, pick) }
                                     HomeArtwork(pick, Modifier.weight(1f).height(250.dp)
                                         .clip(RoundedCornerShape(topStart = 30.dp, bottomStart = 30.dp)))
                                 }
                             } else {
-                                Column(Modifier.fillMaxWidth().clip(shape).background(UiInk.surface)) {
+                                Column(Modifier.fillMaxWidth().clip(shape).background(UiInk.surface).panelFinish(28.dp)) {
                                     HomeArtwork(pick, Modifier.fillMaxWidth().aspectRatio(2.25f)
                                         .clip(RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 30.dp)))
                                     Column(Modifier.padding(16.dp)) { PickHero(app, pick) }
@@ -1086,6 +1091,9 @@ private fun HomeHeader(
     }
 }
 
+internal fun Modifier.tvNavigationFocus(content: FocusRequester, changed:(Boolean)->Unit) =
+    focusProperties { right = content }.onFocusChanged { changed(it.hasFocus) }.focusGroup()
+
 @Composable
 internal fun BrowseNavigation(
     app: AppState,
@@ -1094,7 +1102,7 @@ internal fun BrowseNavigation(
     onDockFocusChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shape = CircleShape
+    val shape = controlShape()
     val recents = app.recents.firstOrNull()
     val reducedMotion = LocalReduceMotion.current
     val actions = listOf(
@@ -1106,12 +1114,41 @@ internal fun BrowseNavigation(
     val currentPage = app.backStack.last()
     val selectedTab = app.backStack.lastOrNull { page -> actions.any { it.third == page } } ?: Screen.Home
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    if (app.isTv) {
+        Column(modifier.width(84.dp).tvNavigationFocus(contentFocus, onDockFocusChanged)
+            .background(UiInk.surface, shape).border(1.dp, UiInk.outline, shape).padding(4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            for ((label, icon, screen) in actions) {
+                val chosen = screen == selectedTab
+                val ink = if (chosen) UiInk.selection else UiInk.primary
+                Column(Modifier.fillMaxWidth().height(58.dp)
+                    .then(if (chosen) Modifier.focusRequester(selectedTabFocus) else Modifier)
+                    .semantics { selected = chosen; role = Role.Tab }
+                    .pressable(scaleTo = 1f, selection = true, feedbackRadius = 18.dp) {
+                        if (currentPage == Screen.Home && screen == Screen.Home)
+                            scope.launch { app.homeList.scrollToItem(0) }
+                        else app.openBrowseTab(screen)
+                    }.background(if (chosen) UiInk.selectedSurface else UiInk.surface, controlShape()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center) {
+                    Icon(icon, null, tint = ink, modifier = Modifier.size(21.dp).matrixGlyph())
+                    Text(label, style = UiType.caption.copy(color = ink), maxLines = 1)
+                }
+            }
+            if (recents != null && app.tiles.isEmpty())
+                GlyphButton(Icons.Rounded.PlayArrow, "Resume ${recents.title}", Modifier.size(48.dp), action = true) {
+                    app.resumeWatching(recents)
+                }
+        }
+        return
+    }
     Row(modifier.widthIn(max = 470.dp).fillMaxWidth()
         .focusProperties { up = contentFocus }
         .onFocusChanged { onDockFocusChanged(it.hasFocus) }
         .focusGroup(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.weight(1f).shadow(4.dp, shape).background(UiInk.surface, shape)
+        Row(Modifier.weight(1f).shadow(4.dp, shape).background(UiInk.surface, shape).finish(30.dp)
             .border(1.dp, UiInk.outline.copy(alpha = 0.55f), shape).padding(4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             for ((label, icon, screen) in actions) {
@@ -1123,11 +1160,12 @@ internal fun BrowseNavigation(
                             if (reducedMotion) app.homeList.scrollToItem(0) else app.homeList.animateScrollToItem(0)
                         } else app.openBrowseTab(screen)
                     }.clip(shape).background(if (chosen) UiInk.selectedSurface else UiInk.surface)
+                    .then(if (chosen) Modifier.finish(26.dp) else Modifier)
                     .heightIn(min = 52.dp).padding(vertical = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center) {
                     val ink = if (chosen) UiInk.selection else UiInk.primary
-                    Icon(icon, null, tint = ink, modifier = Modifier.size(19.dp))
+                    Icon(icon, null, tint = ink, modifier = Modifier.size(19.dp).matrixGlyph())
                     Text(label, style = UiType.caption.copy(color = ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -1172,7 +1210,7 @@ private fun PosterCard(item: CatalogItem, width: Dp, onClick: () -> Unit) {
             .width(width)
             .aspectRatio(2f / 3f)
             .pressable(onClick = onClick)
-            .clip(CardShape)
+            .clip(controlShape(24.dp))
             .background(UiInk.surface)
     ) {
         AsyncImage(
@@ -1272,10 +1310,10 @@ private fun PickHero(app: AppState, pick: Pick) {
         else -> weekend?.place.orEmpty()
     }
     Text(title, style = UiType.largeTitle.copy(
-        fontFamily = FontFamily.Serif, fontWeight = FontWeight.Medium,
+        fontFamily = LocalAppStyle.current.displayFace ?: FontFamily.Serif, fontWeight = FontWeight.Medium,
         fontSize = if (compactPortrait) 32.sp else 38.sp,
         lineHeight = if (compactPortrait) 36.sp else 43.sp),
-        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp).matrixGlyph())
     if (line.isNotEmpty()) Text(line, style = UiType.subhead, maxLines = 2, overflow = TextOverflow.Ellipsis)
     if (weekend != null) {
         if (nextSession != null) RaceDayCountdown(nextSession.startMs, "${nextSession.title} starts in")

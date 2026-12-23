@@ -35,6 +35,13 @@ class SingleFeedRelayoutAndroidTest {
     fun deferredClearSourceDoesNotStartOrdinaryPlayer() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         instrumentation.runOnMainSync {
+            val inflater = android.view.LayoutInflater.from(instrumentation.targetContext)
+            for (layout in listOf(R.layout.player_surface, R.layout.player_texture)) {
+                val tile = inflater.inflate(layout, null) as androidx.media3.ui.PlayerView
+                assertTrue(tile.subtitleView != null)
+                assertTrue(tile.videoSurfaceView != null)
+                assertTrue(tile.findViewById<android.view.View>(androidx.media3.ui.R.id.exo_controller) == null)
+            }
             val feed = FeedPlayer(instrumentation.targetContext,
                 PlayInfo("https://offline.invalid/synthetic-clear.m3u8", null, "HLS"),
                 "", "", "PitwallOfflineProof", false, false, "en",

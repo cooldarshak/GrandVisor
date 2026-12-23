@@ -17,6 +17,39 @@
       "pending": "Prove actual app command and generation consumption on the exact APK"
     },
     {
+      "ids": ["selection.publish"],
+      "checkpoints": ["01", "02", "03", "07"],
+      "owner": "Rust confirms the installed identity on a bound clear replay. Android publishes the actual binding",
+      "entry": ["AppState.kt", "selectionTransitions.publishInstalled"],
+      "consumer": ["SelectionTransitionCoordinator.kt", "selection.publish"],
+      "binding": ["NativeSessionShadow.java", "nativeCommand"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_NativeSessionShadow_nativeCommand"],
+      "fallback": ["NATIVE_REFUSED", "PLATFORM_ROUTE", "SHADOW"],
+      "pending": "Observe actual installation changes apart from initial handle snapshots and request completion"
+    },
+    {
+      "ids": ["selection.restore"],
+      "checkpoints": ["02", "03", "07"],
+      "owner": "Bound Rust session grants single-use restoration permission on a pending selection",
+      "entry": ["AppState.kt", "selectionTransitions.claimRestore"],
+      "consumer": ["SelectionTransitionCoordinator.kt", "selection.restore"],
+      "binding": ["NativeSessionShadow.java", "nativeSessionControl"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_NativeSessionShadow_nativeSessionControl"],
+      "fallback": ["PLATFORM_ROUTE"],
+      "pending": "Confirm incumbent restoration separately from permission to restore"
+    },
+    {
+      "ids": ["session.reserve", "session.claim"],
+      "checkpoints": ["02", "07"],
+      "owner": "Bound Rust session reserves and grants single-use quality and commentary permissions",
+      "entry": ["AppState.kt", "selectionTransitions.reservePlaybackEffect"],
+      "consumer": ["SelectionTransitionCoordinator.kt", "session.claim"],
+      "binding": ["NativeSessionShadow.java", "nativeSessionControl"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_NativeSessionShadow_nativeSessionControl"],
+      "fallback": ["PLATFORM_ROUTE"],
+      "pending": "Observe each claimed permission and independently verify the resulting playback"
+    },
+    {
       "ids": ["session.control"],
       "checkpoints": ["02", "07"],
       "owner": "Rust on bound session. Android validates and applies platform effects",
@@ -74,13 +107,35 @@
     {
       "ids": ["archive.schedule"],
       "checkpoints": ["07", "08"],
-      "owner": "Rust warm limits and eligible lane admission. Android owns worker execution",
+      "owner": "Rust warm and memory limits for eligible archive work",
       "entry": ["tiled/HevcArchiveVodSession.kt", "ArchiveBufferPolicy.demandWarmLimit"],
       "consumer": ["tiled/ArchiveBufferPolicy.kt", "nativeArchiveWarmLimit"],
       "binding": ["NativeSessionShadow.java", "nativeArchiveWarmLimit"],
       "symbol": ["jni_bridge.rs", "Java_app_grandvisor_NativeSessionShadow_nativeArchiveWarmLimit"],
       "fallback": ["NATIVE_REFUSED", "PLATFORM_ROUTE"],
       "pending": "Correlate exact executed lane and consumed output"
+    },
+    {
+      "ids": ["archive.admit"],
+      "checkpoints": ["02", "07", "08"],
+      "owner": "Rust queue admission and grants on eligible archive lanes. Android owns locking, waiting and worker execution",
+      "entry": ["tiled/HevcArchiveVodSession.kt", "admission.run"],
+      "consumer": ["tiled/ArchiveBufferPolicy.kt", "archive.admit"],
+      "binding": ["NativeSessionShadow.java", "nativeLaneEvent"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_NativeSessionShadow_nativeLaneEvent"],
+      "fallback": ["NATIVE_REFUSED", "NATIVE_UNAVAILABLE", "PLATFORM_ROUTE"],
+      "pending": "Qualify foreground and prefetch receipts and observe actual queue claims"
+    },
+    {
+      "ids": ["metadata.lookup"],
+      "checkpoints": ["02", "08"],
+      "owner": "Rust decides bound index membership. Kotlin verifies matching payload, network, authorization and freshness",
+      "entry": ["tiled/MetadataIndexShadow.kt", "nativeMetadataIndexCommand"],
+      "consumer": ["tiled/FiniteArchiveMetadataReuse.kt", "metadataAuthorityTrace.metadataLookup"],
+      "binding": ["NativeSessionShadow.java", "nativeMetadataIndexCommand"],
+      "symbol": ["jni_bridge.rs", "Java_app_grandvisor_NativeSessionShadow_nativeMetadataIndexCommand"],
+      "fallback": ["NATIVE_REFUSED", "NATIVE_UNAVAILABLE", "PLATFORM_ROUTE", "SHADOW"],
+      "pending": "Observe playlist and init membership separately from actual payload delivery and playback"
     },
     {
       "ids": ["metadata.mutate"],
@@ -114,6 +169,50 @@
       "symbol": ["jni_bridge.rs", "Java_app_grandvisor_tiled_NativeStitchingEngine_nativeOpenAtlas"],
       "fallback": ["NATIVE_REFUSED", "PLATFORM_ROUTE"],
       "pending": "Qualify decoded geometry, retained motion and audio through physical playback"
+    },
+    {
+      "ids": ["archive.avc.timing"],
+      "checkpoints": ["03", "07", "08"],
+      "owner": "Rust validates AVC fragment cadence and GOP layout from clear sample metadata",
+      "entry": ["tiled/AvcHlsSegments.kt", "AvcFragmentTiming.plan"],
+      "consumer": ["tiled/AvcHlsSegments.kt", "archive.avc.timing"],
+      "binding": ["tiled/NativeAvcSequence.java", "planFragment"],
+      "symbol": ["avc_jni.rs", "Java_app_grandvisor_tiled_NativeAvcSequence_planFragment"],
+      "fallback": [],
+      "pending": "Qualify actual provider cadence and startup costs"
+    },
+    {
+      "ids": ["archive.avc.phase_rows"],
+      "checkpoints": ["03", "07", "08"],
+      "owner": "Rust assigns verified per-camera pictures to programme rows. Android registers accepted row and buffer leases",
+      "entry": ["tiled/AvcPhasedRows.kt", "NativeAvcSequence.planPhasedRows"],
+      "consumer": ["tiled/AvcSequenceDecoder.kt", "archive.avc.phase_rows"],
+      "binding": ["tiled/NativeAvcSequence.java", "planPhasedRows"],
+      "symbol": ["avc_jni.rs", "Java_app_grandvisor_tiled_NativeAvcSequence_planPhasedRows"],
+      "fallback": [],
+      "pending": "Qualify source alignment and accepted phase rows on compatible archive devices"
+    },
+    {
+      "ids": ["archive.avc.stitch"],
+      "checkpoints": ["03", "07", "08"],
+      "owner": "Rust validates timing and transforms clear AVC groups. Android queues accepted packets to MediaCodec",
+      "entry": ["ArchiveAvcLayer.kt", "AvcSequenceDecoder.prime"],
+      "consumer": ["tiled/AvcSequenceDecoder.kt", "archive.avc.stitch"],
+      "binding": ["tiled/NativeAvcSequence.java", "packDirect"],
+      "symbol": ["avc_jni.rs", "Java_app_grandvisor_tiled_NativeAvcSequence_packDirect"],
+      "fallback": [],
+      "pending": "Confirm native group submission, playback and lifetime on supported devices"
+    },
+    {
+      "ids": ["archive.avc.planes"],
+      "checkpoints": ["05", "07", "08"],
+      "owner": "Rust copies all three clear AVC planes in a batch. Android owns the image and pool",
+      "entry": ["tiled/AvcFrameQueue.kt", "NativeAvcSequence.copyI420"],
+      "consumer": ["tiled/AvcSequenceDecoder.kt", "archive.avc.planes"],
+      "binding": ["tiled/NativeAvcSequence.java", "copyI420"],
+      "symbol": ["avc_jni.rs", "Java_app_grandvisor_tiled_NativeAvcSequence_copyI420"],
+      "fallback": [],
+      "pending": "Confirm renderer consumption, frame pixels and per-frame boundary cost"
     },
     {
       "ids": ["platform.media"],

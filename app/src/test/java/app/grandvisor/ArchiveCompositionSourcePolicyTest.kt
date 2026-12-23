@@ -8,6 +8,43 @@ class ArchiveCompositionSourcePolicyTest {
         PlayInfo("https://f1.test/${name}.${protocol}", "https://f1.test/license", "DASH_WV",
             profileLabel = name, profileGroup = group, authorizedHlsCandidateUrl = hls)
 
+    @Test fun explicitClearHevcSurvivesTheSiblingBudget() {
+        fun offer(id:String,type:String="HLS",license:String?=null)=
+            PlaybackOffer("https://test.com/$id.m3u8",type,license,"url")
+        val offers=listOf(offer("main"),offer("a"),offer("b"),offer("secure","HLS_HEVC","license"),offer("c","hls-hvc1"))
+        val primary=offers.first()
+        val source=PlayInfo(primary.url,null,"HLS",profileLabel="main",profileGroup="race",
+            hlsAlternatives=PlaybackOffers.alternatives(offers,primary,"main","race"))
+        assertEquals(listOf(offers.last().url,offers[1].url),
+            ArchiveCompositionSourcePolicy.select(listOf(source),localReplay=true).feeds.single().alternativeManifestUrls)
+    }
+
+    @Test fun alternativesBelongToOneOrdinaryChannelAndOnlyLocalReplay() {
+        val channel = org.json.JSONObject("""{"channelId":1,"url":"https://test.com/main.m3u8","variants":[
+            {"channelId":2,"url":"https://test.com/other.m3u8"},
+            {"url":"https://test.com/secure.m3u8","laURL":"https://test.com/license"},
+            {"url":"https://user@test.com/unsafe.m3u8"},
+            {"url":"https://test.com/alternative.m3u8?secret"}]}""")
+        val offers = PlaybackOffers.read(channel,"HLS",null)
+        val primary = offers.first()
+        val source = PlayInfo(primary.url, null, "HLS", profileLabel="main", profileGroup="race",
+            hlsAlternatives=PlaybackOffers.alternatives(offers,primary,"main","race"))
+        fun feed(info:PlayInfo) = ArchiveCompositionSourcePolicy.select(listOf(info),localReplay=true).feeds.single()
+        assertEquals(listOf("https://test.com/alternative.m3u8?secret"),feed(source).alternativeManifestUrls)
+        val original = source.copy(hlsAlternatives = null)
+        assertFalse(ArchiveCompositionSourcePolicy.matchesOrdinaryAvcOffer(listOf(source), feed(original)))
+        assertFalse(ArchiveCompositionSourcePolicy.matchesOrdinaryAvcOffer(listOf(original), feed(source)))
+        assertTrue(ArchiveCompositionSourcePolicy.matchesOrdinaryAvcOffer(listOf(source), feed(source)))
+        assertFalse(feed(source).toString().contains("secret"))
+        assertFalse(source.copy(licenseUrl="secret").toString().contains("secret"))
+        assertFalse(source.toString().contains("test.com"))
+        assertTrue(ArchiveCompositionSourcePolicy.select(listOf(source)).feeds.single().alternativeManifestUrls.isEmpty())
+        for (other in listOf(source.copy(profileGroup="next"),source.copy(profileLabel="other"),
+                source.copy(url=primary.url+"?renewed"),source.copy(licenseUrl="protected"))) {
+            assertTrue(feed(other).alternativeManifestUrls.isEmpty())
+        }
+    }
+
     @Test fun diagnosticSampleAdmissionCannotChangeProtectedPlayback() {
         val licensed = stream("main","m3u8")
         val clearCandidate = licensed.copy(licenseUrl=null)
@@ -64,6 +101,24 @@ class ArchiveCompositionSourcePolicyTest {
             listOf(main.copy(url = "https://f1.test/international.mpd", authorizedHlsCandidateUrl = main.url)), inspected))
         assertFalse(ArchiveCompositionSourcePolicy.matchesOrdinaryAvcOffer(
             listOf(main, stream("licensed", "m3u8")), inspected))
+    }
+
+    @Test fun confirmedOrdinaryAvcOverridesSingleButOtherOffersKeepTheUserPreference() {
+        val main = stream("international", "m3u8").copy(licenseUrl = null)
+        val onboard = stream("onboard", "m3u8").copy(licenseUrl = null)
+        val proof = app.grandvisor.tiled.F1DashFeedCapture.Feed(main.profileLabel, main.url)
+        fun mode(sources: List<PlayInfo>, preference: DecoderMode): DecoderMode {
+            val ordinaryAvc = ArchiveCompositionSourcePolicy.matchesOrdinaryAvcOffer(sources, proof)
+            return ArchiveCompositionSourcePolicy.decoderPreference(preference, ordinaryAvc)
+        }
+
+        assertEquals(DecoderMode.MULTIPLE, mode(listOf(main), DecoderMode.SINGLE))
+        assertEquals(DecoderMode.MULTIPLE, mode(listOf(main, onboard), DecoderMode.SINGLE))
+        assertEquals(DecoderMode.MULTIPLE, mode(listOf(main, onboard), DecoderMode.MULTIPLE))
+        assertEquals(DecoderMode.SINGLE, mode(listOf(main.copy(url = "https://f1.test/hevc.m3u8"),
+            onboard), DecoderMode.SINGLE))
+        assertEquals(DecoderMode.SINGLE, mode(listOf(main.copy(licenseUrl = "https://f1.test/license"),
+            onboard), DecoderMode.SINGLE))
     }
 
     @Test fun rollingHintRequiresFreshExactOwnersAndManualRenditions() {

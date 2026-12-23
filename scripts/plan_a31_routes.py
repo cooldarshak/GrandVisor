@@ -17,9 +17,43 @@ def present(x):
 LOCAL_ROLES = {"SELECTED", "CLEAR_VIDEO", "ROLLING_VIDEO", "ROLLING_PROGRAMME", "SELECTED_CAPTION_SOURCE"}
 LOCAL_OUTPUTS = {"UNATTACHED", "DIRECT_SURFACE_VIEW", "DIRECT_TEXTURE_VIEW",
                  "COMPOSED_SURFACE_VIEW", "COMPOSED_TEXTURE_VIEW"}
+AVC_PHASES = ("PREPARING", "OVERLAP", "HANDOFF", "SINGLE_ACTIVE", "RETIRING")
+AVC_ROUTES = tuple("AVC_" + phase for phase in AVC_PHASES)
+_UNPARSED = object()
 
 
-def local_owners(frame, flags):
+def avc_decoder_owners(frame, flags):
+    """The generation counter is a high-water mark, separate from the Media3 host."""
+    if "avcDecoderOwners" not in frame:
+        return None
+    data = frame["avcDecoderOwners"]
+    if isinstance(data, dict) and all(natural(data.get(k)) for k in ("generation", "owned", "releaseFailures")):
+        generation = data["generation"]
+        live, running = data.get("live"), data.get("running")
+        if (all(isinstance(ids, list) and all(present(i) and i <= generation for i in ids)
+                and len(ids) == len(set(ids)) for ids in (live, running))
+                and live == sorted(live) and set(running) <= set(live)
+                and data["owned"] == len(live) + data["releaseFailures"] <= generation):
+            if data["releaseFailures"]:
+                flags.append("AVC_DECODER_RELEASE_FAILURE")
+            return {key: data[key] for key in ("generation", "owned", "live", "running", "releaseFailures")}
+    flags.append("INVALID_AVC_DECODER_OWNERS")
+    return None
+
+
+def single_avc_generation(frame, avc, total, player_decoders):
+    """A sampled codec identity says nothing about its surface or presentation."""
+    if (avc is None or not natural(total) or total != 1
+            or not natural(player_decoders) or player_decoders != 0
+            or avc["owned"] != 1 or avc["releaseFailures"] or avc["running"] != [avc["generation"]]):
+        return None
+    generation = avc["generation"]
+    if "avcGeneration" in frame and (not present(frame["avcGeneration"]) or frame["avcGeneration"] != generation):
+        return None
+    return generation
+
+
+def local_owners(frame, flags, avc=_UNPARSED):
     raw = frame.get("localPlaybackOwners")
     if raw is None:
         return None
@@ -39,7 +73,14 @@ def local_owners(frame, flags):
             flags.append("INVALID_DECODER_OWNER_INVENTORY")
             return None
         by_id[row["id"]] = {k: row[k] for k in (*counters,*booleans,"roles","output")}
-    if sum(r["videoDecoders"] for r in by_id.values()) != frame.get("localActiveVideoDecoders"):
+    if avc is _UNPARSED:
+        avc = avc_decoder_owners(frame, flags)
+    count = sum(r["videoDecoders"] for r in by_id.values())
+    # Legacy AVC totals include a codec outside the player inventory. Without
+    # its receipt we can detect an excess but cannot explain a positive gap.
+    known = avc is not None or (frame.get("route") not in AVC_ROUTES and "avcDecoderOwners" not in frame)
+    total = frame.get("localActiveVideoDecoders")
+    if natural(total) and (count > total or known and count + (avc["owned"] if avc else 0) != total):
         flags.append("DECODER_OWNER_COUNT_MISMATCH")
     for row in by_id.values():
         if row["videoDecoders"] and not set(row["roles"]) & {"SELECTED","CLEAR_VIDEO","ROLLING_VIDEO"}:
@@ -66,13 +107,35 @@ def sink_progress(old, new):
 
 
 def decoder_interval(before, after):
-    """Same video player, with exactly one decoder at both samples.
+    """Compare external codec generations or Media3 lifecycle callbacks at two samples.
 
     FeedPlayer increments videoEvents on initialization and release.
     A balanced delta is consistent with recycling a decoder. The samples
     cannot rule out transient overlap or prove uninterrupted presentation.
     """
-    old, new = (edge.get("video") for edge in (before, after))
+    edges = (before, after)
+    receipts = [avc_decoder_owners(edge, []) for edge in edges]
+    if any(edge.get("avcPhase") is not None or (receipt and receipt["owned"])
+           or "avcDecoderOwners" in edge and receipt is None for edge, receipt in zip(edges, receipts)):
+        generations = []
+        for edge, receipt in zip(edges, receipts):
+            player = edge.get("video")
+            if edge.get("avcPhase") != "SINGLE_ACTIVE" or not isinstance(player, dict):
+                return dict(state="AVC_ENDPOINTS_UNVERIFIED")
+            generation = single_avc_generation(edge, receipt, edge.get("activeVideoDecoders"),
+                                               player.get("videoDecoders"))
+            if generation is None:
+                return dict(state="AVC_ENDPOINTS_UNVERIFIED")
+            generations.append(generation)
+        first, last = generations
+        return dict(state="AVC_SAME_GENERATION_AT_ENDPOINTS" if first == last else
+                    "AVC_GENERATION_CHANGED" if first < last else "AVC_GENERATION_RESET",
+                    beforeGeneration=first, afterGeneration=last)
+    if all(r is not None for r in receipts) and receipts[0]["generation"] != receipts[1]["generation"]:
+        # An AVC attempt opened or its counter reset between two Media3
+        # observations. Unchanged player counters cannot describe that interval.
+        return dict(state="AVC_ENDPOINTS_UNVERIFIED")
+    old, new = (edge.get("video") for edge in edges)
     if not all(isinstance(v,dict) and present(v.get("id")) and natural(v.get("videoEvents"))
                for v in (old,new)):
         return dict(state="UNOBSERVED")
@@ -104,9 +167,16 @@ def output_callbacks(trace):
     result = {"scope":"SAME_TAP_IN_PROGRESS" if interim else "SAME_TAP_CALLBACK_ENDPOINTS",
               "decoder":decoder_interval(before,after), "oneDecoderEndpoints":all(
         type(f.get("activeVideoDecoders")) is int and f["activeVideoDecoders"]==1 for f in (before,after))}
+    avc = result["decoder"]["state"].startswith("AVC_")
+    if avc:
+        result["oneDecoderEndpoints"] = result["decoder"]["state"] in (
+            "AVC_SAME_GENERATION_AT_ENDPOINTS", "AVC_GENERATION_CHANGED")
     for role, fields in (("video",("videoEvents",)), ("programme",(
             "audioEvents","audioTrackEvents","audioPositionStarts","audioUnderruns","audioSinkErrors"))):
         old,new=(f.get(role) for f in (before,after))
+        if role == "video" and avc:
+            result[role] = "AVC_OUTPUT_UNVERIFIED"
+            continue
         if role == "programme" and all(isinstance(r, dict) for r in (old, new)) and any("sink" in r for r in (old, new)):
             result["sinkProgress"] = sink_progress(old.get("sink"), new.get("sink"))
         if not all(isinstance(r,dict) and present(r.get("id")) and all(natural(r.get(k)) for k in fields)
@@ -225,6 +295,9 @@ def local_format_protection(frame):
         return "UNKNOWN"
     if frame.get("route") in ("GOOGLE_CAST", "PITWALL_CAST"):
         return "REMOTE_UNVERIFIED"
+    if frame.get("route") in AVC_ROUTES:
+        # The programme player's format does not describe the separate codec.
+        return "UNKNOWN"
     if frame.get("decoderMode") != "SINGLE" or not present(frame.get("localActiveVideoDecoders")) or frame["localActiveVideoDecoders"] != 1:
         return "UNKNOWN"
     value = frame.get("videoProtection")
@@ -243,7 +316,7 @@ def snapshot(frame):
     generation = frame.get("hostGeneration")
     slots = frame.get("decodedAtlasSourceCount")
     valid = ("DIRECT_LIVE", "DIRECT_REPLAY", "PROTECTED_LIVE", "PROTECTED_REPLAY",
-             "CLEAR_FINITE", "GOOGLE_CAST", "PITWALL_CAST")
+             "CLEAR_FINITE", "GOOGLE_CAST", "PITWALL_CAST") + AVC_ROUTES
     if route not in valid:
         flags.append("UNKNOWN_ROUTE")
         route = "UNKNOWN"
@@ -264,7 +337,7 @@ def snapshot(frame):
         if frame.get("receiverHandedOff") is True:
             flags.append("CONFLICTING_LOCAL_AND_REMOTE_ROLE")
         if mode == "SINGLE":
-            if natural(video) and video != 1:
+            if natural(video) and video != 1 and (route not in AVC_ROUTES or route == "AVC_SINGLE_ACTIVE"):
                 flags.append("SINGLE_DECODER_COUNT_MISMATCH")
             if route.startswith("DIRECT_") and present(feeds) and feeds > 1:
                 flags.append("MULTIVIEW_ON_DIRECT_ROUTE")
@@ -302,7 +375,25 @@ def snapshot(frame):
         flags.append("PREPARING_AT_SAMPLE")
     if frame.get("buffering") is True:
         flags.append("BUFFERING_AT_SAMPLE")
-    owners = local_owners(frame,flags)
+    avc = avc_decoder_owners(frame, flags)
+    owners = local_owners(frame, flags, avc)
+    avc_state = None
+    if route in AVC_ROUTES:
+        phase = route[4:]
+        avc_state = "UNVERIFIED"
+        if any(frame.get(key, phase) != phase for key in ("avcPhase", "archiveCompatibility")):
+            flags.append("AVC_PHASE_MISMATCH")
+        elif phase != "SINGLE_ACTIVE":
+            avc_state = "TRANSITION"
+        else:
+            player_decoders = sum(p["videoDecoders"] for p in owners.values()) if owners else None
+            identity = single_avc_generation(frame, avc, video, player_decoders)
+            if identity is None or mode != "SINGLE" or frame.get("receiverHandedOff") is True:
+                flags.append("AVC_SINGLE_ACTIVE_UNVERIFIED")
+            else:
+                avc_state = "SINGLE_RUNNING_AT_SAMPLE"
+    elif avc and avc["owned"]:
+        flags.append("AVC_DECODER_OUTSIDE_AVC_ROUTE")
     routing = route_owners(frame,flags)
     receiver_media = google_receiver_media(frame, flags)
     receiver_decoder = pitwall_receiver_decoder(frame, flags)
@@ -310,6 +401,7 @@ def snapshot(frame):
     if route == "CLEAR_FINITE" and protection == "DRM":
         flags.append("CLEAR_GRAPH_WITH_DRM_FORMAT")
     return dict(route=route, localFormatProtection=protection, routeOwners=routing, feeds=feeds, localDecoders=video, codedSlots=slots, generation=generation,
+                avcDecoderOwners=avc, avcDecoderState=avc_state,
                 localOwners=list(owners.values()) if owners is not None else None,
                 metadataBytes=accounted, googleReceiverMedia=receiver_media, pitwallReceiverDecoder=receiver_decoder,
                 findings=flags)
@@ -325,7 +417,17 @@ def transitions(before, after):
     first, last = map(local_format_protection, (before, after))
     if {first, last} == {"CLEAR", "DRM"}:
         result.append("LOCAL_FORMAT_PROTECTION_CHANGED")
-    earlier, later = (local_owners(f,[]) for f in (before,after))
+    old_avc, new_avc = (avc_decoder_owners(f, []) for f in (before, after))
+    if old_avc is not None and new_avc is not None:
+        if new_avc["generation"] < old_avc["generation"]:
+            result.append("AVC_GENERATION_RESET")
+        elif new_avc["generation"] > old_avc["generation"]:
+            result.append("AVC_GENERATION_CHANGED")
+        if old_avc["live"] != new_avc["live"]:
+            result.append("AVC_LIVE_GENERATIONS_CHANGED")
+        if set(old_avc["running"]) != set(new_avc["running"]):
+            result.append("AVC_RUNNING_GENERATIONS_CHANGED")
+    earlier, later = local_owners(before, [], old_avc), local_owners(after, [], new_avc)
     if earlier is not None and later is not None:
         if earlier.keys() != later.keys():
             result.append("LOCAL_OWNER_SET_CHANGED")
@@ -371,10 +473,13 @@ def transitions(before, after):
 def series(samples):
     """A counter reset breaks the chain. Do not bridge a missing sample."""
     routes, flags, events, formats = Counter(), Counter(), Counter(), Counter()
+    avc_states = Counter()
     previous = None
     observed = 0
     for frame in samples:
         state = snapshot(frame)
+        if state.get("avcDecoderState"):
+            avc_states[state["avcDecoderState"]] += 1
         routes[state["route"]] += 1
         formats[state["localFormatProtection"]] += 1
         flags.update(state["findings"])
@@ -390,7 +495,7 @@ def series(samples):
                 events.update(transitions(previous, frame))
         previous = frame
     return dict(samples=len(samples), routes=routes, localFormatProtection=formats, findings=flags, changes=events,
-                reconciledMetadataSamples=observed)
+                avcDecoderStates=avc_states, reconciledMetadataSamples=observed)
 
 
 def route_audit(report):
@@ -457,6 +562,7 @@ def route_audit(report):
                 actionOutcomes=Counter(a["result"] if isinstance(a["result"],str) else "UNKNOWN" for a in actions),
                 endpointLocalFormatProtection=Counter(a["localFormatProtection"] for a in after),
                 endpointRoutes=Counter(a["route"] for a in after),
+                endpointAvcDecoderStates=Counter(a["avcDecoderState"] for a in after if a.get("avcDecoderState")),
                 endpointFindings=Counter(k for a in after for k in a["findings"]),
                 metadataEndpoints=sum(a.get("metadataBytes") is not None for a in after),
                 receiverDecodeVerified=False, visualContinuity="UNVERIFIED", ownershipClosure="UNVERIFIED")

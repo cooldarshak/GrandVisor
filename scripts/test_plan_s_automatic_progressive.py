@@ -45,7 +45,14 @@ class TestAutomaticProgressive(unittest.TestCase):
         callback=f.split("override fun onRenderedFirstFrame(",1)[1].split("if (!firstFrameLogged)",1)[0]
         init=f.split("override fun onVideoDecoderInitialized(",1)[1].split("override fun onVideoDecoderReleased(",1)[0]
         self.assertIn("archiveVodSession != null || protectedLiveDashSource != null",init)
-        self.assertLess(init.index("firstFrameRendered = false"),init.index("activeVideoDecoderCount++"))
+        self.assertLess(init.index("firstFrameRendered = false"), init.index("videoOwners.start("))
+        self.assertLess(init.index("videoOwners.start("), init.index("activeVideoDecoderCount = videoOwners.size"))
+        self.assertLess(callback.index("if (memoryOwnerRetired) return"), callback.index("acknowledgeOutput("))
+        owner = src("VideoCodecOwners.kt")
+        self.assertIn("timeMs >= it.startedMs && timeMs >= it.lastOutputMs", owner)
+        candidate = callback.index("val frameOwner = videoOwners.outputCandidate(renderTimeMs)")
+        reject_owner = callback.index("if (frameOwner == null)", candidate)
+        self.assertLess(callback.index("return", reject_owner), callback.index("acknowledgeOutput("))
         self.assertIn("?: protectedLiveDashSource?.codecFormatId",callback)
         rolling=src("tiled/ProtectedHevcLiveDashSource.kt")
         self.assertIn("representationId = codecFormatId",rolling)
@@ -97,7 +104,8 @@ class TestAutomaticProgressive(unittest.TestCase):
                 self.assertIn("val playerReleased = owner.isReleased", detach)
                 self.assertIn("if (!playerReleased) owner.clearVideoSurface(old)", detach)
                 attach = scene.split("private fun attachDecoderInput", 1)[1]
-                self.assertLess(attach.index("if (owner.isReleased) return"), attach.index("owner.setVideoSurface(surface)"))
+                guard = "if (owner.isReleased || codecCorrelation?.terminal == true) return"
+                self.assertLess(attach.index(guard), attach.index("owner.setVideoSurface(surface)"))
 
     def test_parent_wait_reasons_and_first_media_read_are_distinct_from_render(self):
         session=src("tiled/HevcArchiveVodSession.kt")

@@ -19,7 +19,7 @@ baseline differs, set `GRANDVISOR_BASELINE_SIGNER_SHA256` and
 Google Cast receiver is in use, copy its `PITWALL_CAST_RECEIVER_ID` variable
 and validate the receiver before changing its deployment URL.
 
-Run the candidate workflow on `main`. It compiles the Rust libraries from
+Run the candidate workflow on `rustnativev2`. It compiles the Rust libraries from
 the current commit, runs focused Android tests, and publishes a candidate
 artifact only after the application ID, signer, version and ABI checks pass.
 It has read-only repository permissions and does not publish an update.

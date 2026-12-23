@@ -11,7 +11,7 @@ internal class ArchiveFetchOrder(private val count:Int){
         val sample=bytes.toDouble()/elapsedMs
         rates[index]=if(rates[index]>0)rates[index]*0.75+sample*0.25 else sample
     }
-    @Synchronized fun order(declaredBytes:LongArray,bitrate:IntArray,durationUs:Long):List<Int>{
+    @Synchronized fun order(declaredBytes:LongArray,bitrate:IntArray,durationUs:Long,local:Set<Int> = emptySet(),incoming:Set<Int> = emptySet()):List<Int>{
         require(declaredBytes.size==count&&bitrate.size==count)
         val known=rates.filter{it>0}
         val fallback=if(known.isEmpty())1.0 else known.average()
@@ -20,6 +20,13 @@ internal class ArchiveFetchOrder(private val count:Int){
                 ?: if(bitrate[i]>0&&durationUs>0)bitrate[i].toDouble()*durationUs/8_000_000.0 else 0.0
             bytes/(rates[i].takeIf{it>0}?:fallback)
         }
-        return (0 until count).sortedWith(compareByDescending<Int>{cost[it]}.thenBy{it})
+        // Let network requests overlap cache copying and inspection. Keep
+        // a single new camera first. On a larger edit an uncached retained
+        // lane can block the same cut, so compare their transfer costs.
+        return (0 until count).sortedWith(compareBy<Int> { it in local }
+            .thenBy { incoming.size == 1 && it !in incoming }
+            .thenByDescending { cost[it] }
+            .thenBy { it !in incoming }
+            .thenBy { it })
     }
 }

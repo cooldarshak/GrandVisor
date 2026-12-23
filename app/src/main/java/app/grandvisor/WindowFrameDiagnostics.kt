@@ -16,12 +16,11 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
     private val power = window.context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     private var started = 0L
     private var windowId:String?=null
-    private var frames = 0
+    private var missingDurations = 0
     private var slow = 0
     private var frozen = 0
     private var firstDraws = 0
     private var missedReports = 0
-    private var maxNs = 0L
     private var minRefreshHz = Float.POSITIVE_INFINITY
     private var maxRefreshHz = 0f
     // The refresh mode may change during a session. A deadline fixed at
@@ -84,18 +83,24 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
         val budget = deadline.takeIf { it > 0L } ?: FrameDeadlinePolicy.durationNs(observedHz)
         PlanROverlayEvidence.recordWindow(this,role,frameVsyncNs,duration,
             gpuNs, drawNs, budget, firstDraw, dropped)
-        frames++
+        if (duration < 0L) missingDurations++
         frameDurations.record(duration)
-        layoutDurations.record(metrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION))
+        val layoutNs=metrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION)
+        val syncNs=metrics.getMetric(FrameMetrics.SYNC_DURATION)
+        val commandNs=metrics.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION)
+        val swapNs=metrics.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION)
+        if (role == "player" && !firstDraw) CameraWindowTiming.active()?.record(frameVsyncNs,duration,
+            budget,dropped,layoutNs,drawNs,syncNs,commandNs,swapNs)
+        layoutDurations.record(layoutNs)
         inputDurations.record(metrics.getMetric(FrameMetrics.INPUT_HANDLING_DURATION))
         animationDurations.record(metrics.getMetric(FrameMetrics.ANIMATION_DURATION))
         drawDurations.record(drawNs)
-        syncDurations.record(metrics.getMetric(FrameMetrics.SYNC_DURATION))
-        commandDurations.record(metrics.getMetric(FrameMetrics.COMMAND_ISSUE_DURATION))
-        swapDurations.record(metrics.getMetric(FrameMetrics.SWAP_BUFFERS_DURATION))
+        syncDurations.record(syncNs)
+        commandDurations.record(commandNs)
+        swapDurations.record(swapNs)
         gpuDurations.record(gpuNs)
-        if (firstDraw) firstDraws++
-        else {
+        if (firstDraw && duration >= 0L) firstDraws++
+        else if (duration >= 0L) {
             if (duration > budget) {
                 slow++
                 deadlineMissNs += duration - budget
@@ -106,7 +111,7 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
                 // One detailed event per existing 2s aggregate window.
                 // All subsequent long frames still increment frozen and max.
                 if(frozen==1)Log.w("PitwallFrames","LONG_APP_WINDOW_FRAME role=$role " +
-                    "observedElapsedMs=$now intendedVsyncNs=$frameVsyncNs " +
+                    "observedElapsedMs=$now intendedVsyncNs=$frameVsyncNs firstDraw=$firstDraw heapUsed=${Runtime.getRuntime().let { it.totalMemory()-it.freeMemory() }} " +
                     "frameTimelineVsyncId=$lastFrameTimelineVsyncId " +
                     "totalNs=$duration layoutNs=${metrics.getMetric(FrameMetrics.LAYOUT_MEASURE_DURATION)} " +
                     "inputNs=${metrics.getMetric(FrameMetrics.INPUT_HANDLING_DURATION)} animationNs=${metrics.getMetric(FrameMetrics.ANIMATION_DURATION)} " +
@@ -116,7 +121,6 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
             }
         }
         missedReports += dropped
-        maxNs = maxOf(maxNs, duration)
         if (now - started >= 2_000) {
             val total = frameDurations.snapshotAndReset()
             val layout = layoutDurations.snapshotAndReset()
@@ -138,12 +142,11 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
             // Cumulative process ART counters, not per-video allocations or a causal claim.
             val gcCount = runCatching { android.os.Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull() }.getOrNull() ?: -1L
             val gcTimeMs = runCatching { android.os.Debug.getRuntimeStat("art.gc.gc-time")?.toLongOrNull() }.getOrNull() ?: -1L
-            Log.i("PitwallFrames", "role=$role uptimeMs=$now intervalMs=${now - started} frames=$frames " +
+            Log.i("PitwallFrames", "role=$role uptimeMs=$now intervalMs=${now - started} frames=${total.count} missingDurations=$missingDurations " +
                 (windowId?.let{"planJCaptureId=$it "}?:"") +
                 "slow=$slow frozen700ms=$frozen firstDraws=$firstDraws missedReports=$missedReports " +
-                "refreshRate=$observedHz refreshMinHz=${minRefreshHz.takeIf { it.isFinite() } ?: 0f} refreshMaxHz=$maxRefreshHz maxFrameMs=${maxNs / 1_000_000} " +
-                "frameMeanMs=${total.meanMs.toInt()} frameP95UpperMs=${total.percentileUpperMs(95)} " +
-                "frameP99UpperMs=${total.percentileUpperMs(99)} frameBinsMs13_19_23_30_45_100=${total.compact()} " +
+                "refreshRate=$observedHz refreshMinHz=${minRefreshHz.takeIf { it.isFinite() } ?: 0f} refreshMaxHz=$maxRefreshHz " +
+                "${total.frameSummary()} frameBinsMs13_19_23_30_45_100=${total.compact()} " +
                 "windowIntendedVsyncBins13_19_23_30_45_100=${windowVsync.compact()} " +
                 "lastFrameTimelineVsyncId=$lastFrameTimelineVsyncId frameTimelineIdGaps=$frameTimelineIdGaps " +
                 "deadlineMissTotalMs=${deadlineMissNs / 1_000_000} deadlineMissMaxMs=${longestDeadlineMissNs / 1_000_000} " +
@@ -166,18 +169,51 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
         }
     }
 
+    private val metricsHandler = Handler(thread.looper)
+    private val mainHandler = Handler(android.os.Looper.getMainLooper())
+    @Volatile private var closed = false
+    @Volatile private var pendingAt = 0L
+    private var sampledAt = 0L
+    private val acknowledge = Runnable { pendingAt = 0L }
+
+    // FrameMetrics arrives after the blocked work is already over. Keep one
+    // outstanding heartbeat and sample only a late UI thread, off that thread.
+    // Stack symbols only, never arguments, source text or user content.
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            if (closed) return
+            val now = SystemClock.uptimeMillis()
+            val pending = pendingAt
+            if (DiagnosticLogs.recording) {
+                if (pending == 0L) {
+                    pendingAt = now
+                    mainHandler.post(acknowledge)
+                } else if (now - pending >= 200 && sampledAt != pending) {
+                    sampledAt = pending
+                    val stack = mainHandler.looper.thread.stackTrace
+                    if (pendingAt == pending && !closed && DiagnosticLogs.recording) {
+                        val relevant = (stack.take(6) + stack.filter { it.className.startsWith("app.grandvisor.") }
+                            .take(4)).distinct().joinToString("|") { "${it.className}.${it.methodName}@${it.lineNumber}" }
+                        Log.w("PitwallFrames","MAIN_THREAD_STALL role=$role pendingMs=${now-pending} stack=$relevant")
+                    }
+                }
+            }
+            if (!closed) metricsHandler.postDelayed(this, if (DiagnosticLogs.recording) 200L else 2_000L)
+        }
+    }
+
     init {
-        window.addOnFrameMetricsAvailableListener(listener, Handler(thread.looper))
+        window.addOnFrameMetricsAvailableListener(listener, metricsHandler)
+        metricsHandler.post(heartbeat)
     }
 
     private fun reset(now: Long, bucketsDrained: Boolean = false) {
         started = now
-        frames = 0
+        missingDurations = 0
         slow = 0
         frozen = 0
         firstDraws = 0
         missedReports = 0
-        maxNs = 0L
         minRefreshHz = Float.POSITIVE_INFINITY
         maxRefreshHz = 0f
         deadlineMissNs = 0L
@@ -201,6 +237,9 @@ internal class WindowFrameDiagnostics(private val window: Window, private val ro
     }
 
     override fun close() {
+        closed = true
+        metricsHandler.removeCallbacks(heartbeat)
+        mainHandler.removeCallbacks(acknowledge)
         window.removeOnFrameMetricsAvailableListener(listener)
         thread.quitSafely()
     }

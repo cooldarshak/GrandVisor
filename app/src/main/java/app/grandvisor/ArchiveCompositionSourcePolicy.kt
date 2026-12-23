@@ -11,6 +11,13 @@ import app.grandvisor.tiled.F1DashFeedCapture
  * never fetch another channel's playback offer or open an extra PLAY session.
  */
 internal object ArchiveCompositionSourcePolicy {
+    // Keep the experimental AVC compositor available for separate verification.
+    // Verified ordinary AVC offers use independent Media3 decoders in playback.
+    const val AVC_SINGLE_DECODER_ENABLED = false
+
+    fun decoderPreference(preferred: DecoderMode, ordinaryAvc: Boolean): DecoderMode =
+        if (ordinaryAvc && !AVC_SINGLE_DECODER_ENABLED) DecoderMode.MULTIPLE else preferred
+
     data class Selection(
         val mayContainClearArchive: Boolean,
         val feeds: List<F1DashFeedCapture.Feed>,
@@ -21,7 +28,10 @@ internal object ArchiveCompositionSourcePolicy {
      * cannot put an entire replay into the compatibility route. */
     fun matchesOrdinaryAvcOffer(sources: List<PlayInfo>, inspected: F1DashFeedCapture.Feed): Boolean =
         sources.all { it.licenseUrl == null && ManifestProtocol.fromUrl(it.url) == ManifestProtocol.HLS } &&
-            sources.any { it.profileLabel == inspected.label && it.url == inspected.manifestUrl }
+            sources.any { source ->
+                source.profileLabel == inspected.label && source.url == inspected.manifestUrl &&
+                    source.hlsAlternatives?.forSource(source, source.url).orEmpty() == inspected.alternativeManifestUrls
+            }
 
     // This is the isolated sample export gate only. Ordinary composition
     // still verifies actual init and sample protection independently.
@@ -31,7 +41,7 @@ internal object ArchiveCompositionSourcePolicy {
             sources.map { it.profileLabel }.distinct().size == sources.size &&
             select(sources).mayContainClearArchive
 
-    fun select(sources: List<PlayInfo>): Selection {
+    fun select(sources: List<PlayInfo>, localReplay: Boolean = false): Selection {
         require(sources.isNotEmpty() && sources.map { it.profileGroup }.distinct().size == 1) {
             "Archive composition needs streams from the same authorized session"
         }
@@ -49,7 +59,10 @@ internal object ArchiveCompositionSourcePolicy {
             return Selection(false, sources.map { F1DashFeedCapture.Feed(it.profileLabel, it.url) })
         }
         return Selection(true, sources.indices.map { index ->
-            F1DashFeedCapture.Feed(sources[index].profileLabel, requireNotNull(candidates[index]))
+            val source = sources[index]
+            val url = requireNotNull(candidates[index])
+            val alternatives = if (localReplay) source.hlsAlternatives?.forSource(source, url).orEmpty() else emptyList()
+            F1DashFeedCapture.Feed(source.profileLabel, url, alternativeManifestUrls = alternatives)
         })
     }
 }

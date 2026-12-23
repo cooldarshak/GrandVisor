@@ -116,7 +116,7 @@ internal object OverlayRasterOwnership {
 }
 
 internal class OverlayRasterFrame private constructor(val frame:OverlaySpriteFrame,
-    private val shared:Shared):AutoCloseable {
+    private val shared:Shared, val surfaceRevision: Long):AutoCloseable {
     private val closed=AtomicBoolean()
     init { OverlaySpriteTopology.retain(frame.sprites) }
     fun bitmap(asset:OverlaySpriteAsset):Bitmap{
@@ -144,7 +144,7 @@ internal class OverlayRasterFrame private constructor(val frame:OverlaySpriteFra
         private var closed=false
         var rebuilds=0L
             private set
-        @Synchronized fun acquire(frame:OverlaySpriteFrame):OverlayRasterFrame?{
+        @Synchronized fun acquire(frame:OverlaySpriteFrame, surfaceRevision: Long = 0L):OverlayRasterFrame?{
             if(closed)return null
             check(frame.sprites.size<=ids.size)
             val nextTopology = OverlaySpriteTopology.of(frame.sprites)
@@ -163,14 +163,14 @@ internal class OverlayRasterFrame private constructor(val frame:OverlaySpriteFra
             topology = nextTopology
             val current=checkNotNull(owner)
             current.retain()
-            return OverlayRasterFrame(frame,current)
+            return OverlayRasterFrame(frame,current,surfaceRevision)
         }
         @Synchronized fun trim(){owner?.release();owner=null;count=0;topology=null}
         @Synchronized override fun close(){closed=true;trim()}
     }
     companion object {
         fun acquire(frame:OverlaySpriteFrame):OverlayRasterFrame =
-            OverlayRasterFrame(frame,Shared(OverlayRasterOwnership.acquireFrame(frame)))
+            OverlayRasterFrame(frame,Shared(OverlayRasterOwnership.acquireFrame(frame)),0L)
     }
 }
 

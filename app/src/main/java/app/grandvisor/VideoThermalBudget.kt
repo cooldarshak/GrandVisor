@@ -21,6 +21,12 @@ internal object VideoThermalBudget {
     fun effectiveStatus(status: Int, enabled: Boolean = adaptationEnabled): Int =
         if (enabled) status else PowerManager.THERMAL_STATUS_NONE
 
+    // Follow the user's adaptation preference through severe. Unknown
+    // readings remain unknown and critical OS pressure always stops lookahead.
+    fun archiveStatus(status:Int, enabled:Boolean = adaptationEnabled):Int =
+        if (status < 0 || status >= PowerManager.THERMAL_STATUS_CRITICAL) status
+        else effectiveStatus(status,enabled)
+
     fun multipleDecoderScale(status: Int): Float = when {
         status >= PowerManager.THERMAL_STATUS_SEVERE -> 0.5f
         status >= PowerManager.THERMAL_STATUS_MODERATE -> 0.75f

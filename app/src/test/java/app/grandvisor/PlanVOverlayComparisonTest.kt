@@ -7,6 +7,55 @@ import org.junit.Test
 
 class PlanVOverlayComparisonTest {
     private val original=PlanRScenarioSchedule.Overlay("CURRENT",true,true)
+    @Test fun oneFeedHudScreenKeepsF1LiveAcrossAllFourOverlayStates() {
+        val config = PlanVOverlayConfig(screenFeeds = 1)
+        val entries = PlanVOverlayComparison.schedule(config, original, 21)
+        assertEquals(12_000L, config.windowMs)
+        assertEquals(4, entries.size)
+        assertTrue(entries.all { it.block == 0 && it.cell.count == 1 })
+        assertEquals(PlanRScenarioSchedule.overlays.toSet(), entries.map { it.cell.overlay }.toSet())
+    }
+    @Test fun shortHudScreenUsesOneFourFeedBlockAndMatchesOnlyEquivalentWindows() {
+        val config=PlanVOverlayConfig(screenFeeds=4)
+        val entries=PlanVOverlayComparison.schedule(config,original,21)
+        assertEquals(12_000L,config.windowMs)
+        assertEquals(32_000L,config.replayRequiredMs(1f))
+        assertEquals(4,entries.size)
+        assertTrue(entries.all { it.block==0 && it.cell.count==4 })
+        assertEquals(PlanRScenarioSchedule.overlays.toSet(),entries.map { it.cell.overlay }.toSet())
+        val rows=JSONArray()
+        for(entry in entries)rows.put(JSONObject().put("feeds",4).put("block",0)
+            .put("map",entry.cell.overlay.map).put("tower",entry.cell.overlay.tower)
+            .put("qualification","QUALIFIED_INTERNAL").put("routeEvidence","single")
+            .put("displayEvidence","60Hz").put("thermal",1).put("playbackSpeed",1.0)
+            .put("detailedObserver",false).put("targetMeasurementStartMs",20_000)
+            .put("cpuPercentOneCore",if(entry.cell.overlay.map)125.0 else 100.0))
+        val effects=PlanVOverlayComparison.effects(rows,4)
+        assertEquals(3,effects.length())
+        assertTrue(effects.getJSONObject(0).getBoolean("matched"))
+        assertEquals(25.0,effects.getJSONObject(0).getDouble("cpuPercentagePointDelta"),0.0)
+        val mapOnly=(0 until rows.length()).map(rows::getJSONObject)
+            .single { it.getBoolean("map") && !it.getBoolean("tower") }
+        mapOnly.put("routeEvidence","different rendition")
+        assertFalse(PlanVOverlayComparison.effects(rows,4).getJSONObject(0).getBoolean("matched"))
+    }
+    @Test fun hiddenHudWorkInvalidatesOffWindowAndPssStaysSeparate() {
+        val playback=JSONObject().put("sourceRenditions",JSONObject().put("feed",720))
+        val output=JSONObject().put("displayEvidenceScope","ATTACHED_VIDEO_OUTPUT").put("displayRefreshHz",60)
+        val sample=JSONObject().put("deviceEvidence",output).put("thermalStatus",1).put("pssKiB",250_000)
+        val overlays=JSONArray().put(JSONObject().put("owner","track_map").put("samples",2))
+        val row=JSONObject().put("feeds",1).put("map",false).put("tower",false)
+            .put("result","OBSERVED").put("geometryVerdict","PASS").put("durationMs",12_000)
+            .put("advancedMs",12_000).put("cpuMs",10_000).put("requestedWindowMs",12_000)
+            .put("windowStartMediaMs",20_000).put("targetMeasurementStartMs",20_000)
+            .put("start",playback).put("end",playback).put("systemSamples",JSONArray().put(sample))
+            .put("overlayWork",JSONObject().put("owners",overlays))
+        val summary=PlanVOverlayComparison.summary(row)
+        assertEquals("UNEXPECTED_OVERLAY_WORK",summary.getString("qualification"))
+        assertEquals(250_000,summary.getInt("peakSampledProcessPssKiB"))
+        row.put("map",true)
+        assertEquals("QUALIFIED_INTERNAL",PlanVOverlayComparison.summary(row).getString("qualification"))
+    }
     @Test fun everyFeedCountHasFourBalancedBlocksAndAllDirectedOverlayPairs() {
         val schedule=PlanVOverlayComparison.schedule(PlanVOverlayConfig(),original,912)
         assertEquals(48,schedule.size)

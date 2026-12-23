@@ -6,6 +6,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TimingBucketsTest {
+    @Test fun unavailableFrameDurationsAreDistinctFromMeasuredZero() {
+        val histogram = TimingBuckets()
+        histogram.record(-1L)
+        val missing = histogram.snapshotAndReset()
+        assertEquals(0L, missing.count)
+        assertEquals("maxFrameMs=-1 frameMeanMs=-1 frameP95UpperMs=-1 frameP99UpperMs=-1",
+            missing.frameSummary())
+        histogram.record(-1L)
+        histogram.record(0L)
+        val valid = histogram.snapshotAndReset()
+        assertEquals(1L, valid.count)
+        assertEquals("maxFrameMs=0 frameMeanMs=0 frameP95UpperMs=13 frameP99UpperMs=13",
+            valid.frameSummary())
+    }
+
     @Test fun fiftyFpsAndDisplayRefreshPatternsStayDistinguishable() {
         val histogram = TimingBuckets()
         repeat(50) { histogram.record(20_000_000L) }

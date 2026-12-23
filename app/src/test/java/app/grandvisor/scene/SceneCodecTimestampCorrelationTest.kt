@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SceneCodecTimestampCorrelationTest {
+    @Test fun seekPreservesUnsampledReversalOnItsOriginalEpoch() {
+        val c=SceneCodecTimestampCorrelation { 10L }
+        val owner=Any()
+        c.attach(owner)
+        val generation=c.snapshotAndReset().generation
+        c.onCodecFrame(1000,1_999_900,1_999_800)
+        c.onTextureLatched(owner,1_000_000,2_000_000)
+        c.onCodecFrame(900,2_999_900,2_999_800)
+        c.onTextureLatched(owner,900_000,3_000_000)
+        c.reset(owner)
+        val prior=checkNotNull(c.lastRetiredAnomaly)
+        assertEquals(generation,prior.generation)
+        assertEquals(1L,prior.backwardsPts)
+        assertEquals(0L,c.snapshotAndReset().backwardsPts)
+    }
+
     @Test fun codecEpochRequiresTheExactAttachedAtlasAndOwner() {
         val correlation=SceneCodecTimestampCorrelation { 0L }
         val owner=Any()
@@ -26,6 +42,27 @@ class SceneCodecTimestampCorrelationTest {
         correlation.attach(owner)
         assertTrue(requireNotNull(correlation.activeEpochFor(next)) > oldEpoch)
     }
+    @Test fun ptsHistorySurvivesSamplingButEndsAtSeek() {
+        val c=SceneCodecTimestampCorrelation { 10L }
+        val owner=Any()
+        c.attach(owner)
+        fun frame(pts:Long, now:Long) {
+            c.onCodecFrame(pts,now-100L,now-200L)
+            c.onTextureLatched(owner,pts*1000L,now)
+        }
+        frame(1000L,2_000_000L)
+        val start=c.snapshotAndReset()
+        assertEquals(1L,start.matchedLatches)
+        frame(900L,3_000_000L)
+        assertEquals(1L,c.snapshotAndReset().backwardsPts)
+        c.reset(owner)
+        frame(800L,4_000_000L)
+        val after=c.snapshotAndReset()
+        assertTrue(after.generation>start.generation)
+        assertEquals(1L,after.matchedLatches)
+        assertEquals(0L,after.backwardsPts)
+    }
+
     @Test fun qualifiedPresentationRejectsWrongOwnerStaleEpochAndDuplicate() {
         var now=100L
         val correlation=SceneCodecTimestampCorrelation { now }
@@ -45,6 +82,38 @@ class SceneCodecTimestampCorrelationTest {
         assertNull(correlation.latestPresentation())
         assertNull(correlation.frameIdentity(owner,1_200_000L))
         assertFalse(correlation.recordPresentation(owner,identity,6L,2_200_000L))
+    }
+
+    @Test fun reorderedCallbacksStillRevealBackwardPtsInLatchOrder() {
+        val correlation = SceneCodecTimestampCorrelation { 0L }
+        val owner = Any()
+        correlation.attach(owner)
+        correlation.onTextureLatched(owner, 1_000_000L, 2_000_000L)
+        correlation.onCodecFrame(900L, 2_999_900L, 2_999_800L)
+        correlation.onTextureLatched(owner, 900_000L, 3_000_000L)
+        correlation.onCodecFrame(1000L, 1_999_900L, 3_100_000L)
+        val observed = correlation.snapshotAndReset()
+        assertEquals(1L, observed.reorderedMatches)
+        assertEquals(1L, observed.backwardsPts)
+    }
+
+    @Test fun backwardPtsCannotQualifyPresentationInsideAnEpoch() {
+        var now = 0L
+        val correlation = SceneCodecTimestampCorrelation { now }
+        val owner = Any()
+        correlation.attach(owner)
+        fun present(ptsUs: Long, latchNs: Long): Boolean {
+            correlation.onCodecFrame(ptsUs, latchNs - 100L, latchNs - 200L)
+            correlation.onTextureLatched(owner, ptsUs * 1000L, latchNs)
+            return correlation.recordPresentation(owner,
+                requireNotNull(correlation.frameIdentity(owner, latchNs)), 1L, latchNs + 100L)
+        }
+        assertTrue(present(1000L, 2_000_000L))
+        assertFalse(present(900L, 3_000_000L))
+        assertEquals(1000L, correlation.latestPresentation()?.identity?.ptsUs)
+        now = 3_500_000L
+        correlation.reset(owner)
+        assertTrue(present(900L, 4_000_000L))
     }
 
     @Test fun frameIdentityRetainsCodecFormatAcrossReorderedCallbacks() {
@@ -264,6 +333,24 @@ class SceneCodecTimestampCorrelationTest {
         assertEquals(0, report.outstandingLatches)
     }
 
+    @Test fun ambiguousFramesCannotReappearAsUniqueInTheOtherTimestampDomain() {
+        val c = SceneCodecTimestampCorrelation { 0L }.apply { active = true }
+        c.onCodecFrame(1000, 2_000_000, 900_000)
+        c.onCodecFrame(3000, 1_000_000, 900_000)
+        c.onTextureLatched(1_000_000, 4_000_000)
+        c.onTextureLatched(2_000_000, 5_000_000)
+        c.onTextureLatched(3_000_000, 6_000_000)
+        val first = c.snapshotAndReset()
+        assertEquals(1L,first.ambiguousMatches)
+        assertEquals(0L,first.matchedLatches)
+        c.onCodecFrame(2000, 3_000_000, 7_000_000)
+        val late = c.snapshotAndReset()
+        assertEquals(1L,late.ambiguousMatches)
+        assertEquals(0,late.outstandingLatches)
+        c.onTextureLatched(2_000_000, 8_000_000)
+        assertEquals(0L,c.snapshotAndReset().matchedLatches)
+    }
+
     @Test fun lateExactReleaseTimestampIsAttributedOnce() {
         val timing = SceneCodecTimestampCorrelation { 0L }.apply { active = true }
         timing.onTextureLatched(20_000_000_000, 20_001_000_000)
@@ -362,4 +449,20 @@ class SceneCodecTimestampCorrelationTest {
         assertEquals(1L, second.swapsAfterLatch)
         assertEquals(8.0, second.latchToSwap.maxMs, 0.001)
     }
+
+    @Test fun terminalSurfaceIsTakenOnceAndStaleViewDoesNotClearTheNewOne() {
+        val scene=SceneCodecTimestampCorrelation()
+        val old=Any()
+        val current=Any()
+        scene.attach(old)
+        scene.attach(current)
+        scene.detach(old)
+        assertSame(current,scene.takeTerminalOutput())
+        assertNull(scene.takeTerminalOutput())
+        scene.attach(old)
+        assertTrue(scene.terminal)
+        assertFalse(scene.active)
+        assertNull(scene.takeTerminalOutput())
+    }
+
 }

@@ -18,6 +18,8 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
+import app.grandvisor.scene.AtlasReleaseClock
+import app.grandvisor.scene.OwnedCodecAdapterFactory
 import app.grandvisor.tiled.HevcBitstream
 import app.grandvisor.tiled.HevcParameterSets
 
@@ -125,6 +127,22 @@ internal fun tclCodedSizeChanged(oldFormat: Format, newFormat: Format): Boolean 
 
 /** The usual video renderer, showing only the frames [FrameThinner] keeps. */
 @OptIn(UnstableApi::class)
+internal class ArchiveRendererState(val current: () -> app.grandvisor.tiled.HevcArchiveVodSession?) {
+    @Volatile var terminal = false
+    val readAhead = ArchiveCameraReadAhead()
+    val releaseClock = AtlasReleaseClock()
+    val rawTiming = CodecReleaseTiming()
+    var onRendererReset: (() -> Unit)? = null
+
+    // Called on the renderer looper, after any late pre-seek output. An
+    // application-looper seek notification alone can arrive too early.
+    fun rendererReset() {
+        releaseClock.reset()
+        rawTiming.resetEpoch()
+        onRendererReset?.invoke()
+    }
+}
+
 private class ThinningVideoRenderer(
     context: Context,
     selector: MediaCodecSelector,
@@ -133,12 +151,73 @@ private class ThinningVideoRenderer(
     handler: Handler?,
     listener: VideoRendererEventListener?,
     private val outputCadence: AdaptivePlaybackCadenceObserver,
+    private val archive: ArchiveRendererState?,
 ) : MediaCodecVideoRenderer(
-    context, ComposedCodecBufferFactory(DefaultMediaCodecAdapterFactory(context), outputCadence),
+    context, ComposedCodecBufferFactory(
+        if (archive == null) DefaultMediaCodecAdapterFactory(context)
+        else OwnedCodecAdapterFactory(context, DefaultMediaCodecAdapterFactory(context), audio = false,
+            onNewCodec = archive::rendererReset, directTerminal = { archive.terminal }),
+        outputCadence, archive?.readAhead),
     selector, joiningMs, fallback, handler, listener,
     DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
 ) {
     private val thinner = FrameThinner()
+
+    override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
+        val graph = archive?.current?.invoke()
+        if (archive != null) {
+            val untilMs = graph?.editReadAheadUntilMs ?: 0L
+            val active = graph != null && untilMs > elapsedRealtimeUs / 1000L &&
+                !archive.terminal && playbackSpeed == 1f &&
+                state == androidx.media3.exoplayer.Renderer.STATE_STARTED
+            // A single render can queue several inputs. Carry the known cut in
+            // renderer time so each dequeue sees the advancing input watermark.
+            val probe = active && CameraPacing.enabled
+            val offset = streamOffsetUs
+            val cutUs = if (active && !probe && !CameraPacing.comparing &&
+                offset != androidx.media3.common.C.TIME_UNSET && offset >= 0 && graph != null) {
+                val queue = graph.currentQueue()
+                CameraPacing.earliestUnreadCut(graph.rendererReadUs, queue.cuts, queue.parents)
+                    ?.takeIf { it < Long.MAX_VALUE - offset }?.plus(offset)
+            } else null
+            archive.readAhead.begin(positionUs, elapsedRealtimeUs, untilMs, probe || cutUs != null,
+                readingPositionUs, cutUs)
+        }
+        super.render(positionUs, elapsedRealtimeUs)
+        // BaseRenderer includes the stream offset in its high-water mark.
+        // This is a veto only. ChunkSampleStream still owns the discard.
+        if (graph != null && graph === archive.current()) {
+            val read = readingPositionUs
+            val offset = streamOffsetUs
+            graph.rendererReadUs = if (read == Long.MIN_VALUE || read < offset ||
+                offset == androidx.media3.common.C.TIME_UNSET) -1L else read - offset
+        }
+    }
+
+    override fun onQueueInputBuffer(buffer: androidx.media3.decoder.DecoderInputBuffer) {
+        super.onQueueInputBuffer(buffer)
+        val format = codecInputFormat
+        if (format?.sampleMimeType == MimeTypes.VIDEO_H264 && (DiagnosticLogs.recording || outputCadence.observeArchiveAvc) &&
+            format.drmInitData == null && format.cryptoType == C.CRYPTO_TYPE_NONE &&
+            !buffer.isEncrypted && !buffer.isEndOfStream &&
+            outputStreamOffsetUs != C.TIME_UNSET) {
+            outputCadence.avcWindow.sample(buffer.timeUs - outputStreamOffsetUs,
+                buffer.isKeyFrame, format.width, format.height)
+        } else if (outputCadence.avcWindow.collecting) {
+            outputCadence.avcWindow.reset()
+        }
+    }
+
+    override fun onDisabled() {
+        outputCadence.avcWindow.reset()
+        try {
+            // A terminal archive has no next stream. Release on the renderer
+            // thread before the default disable path can flush a dying codec.
+            if (archive?.terminal == true && codec != null) releaseCodec()
+        } finally {
+            super.onDisabled()
+        }
+    }
 
     private val isTv = (context.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager)
         ?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
@@ -152,12 +231,16 @@ private class ThinningVideoRenderer(
             format.drmInitData != null || format.sampleMimeType != "video/hevc" ||
             isTv && codecInfo.name.startsWith("OMX.amlogic.hevc.", ignoreCase = true)) return initial
         val caps = codecInfo.capabilities?.videoCapabilities ?: return initial
-        val rate = format.frameRate.takeIf { it > 0f }?.toDouble() ?: 50.0
-        // Maximum buffer allocation is independent of the current SPS size.
-        val size = listOf(4096 to 2176, 3840 to 2176, 3840 to 2160, 3840 to 1088, 1920 to 1088)
-            .firstOrNull { (w,h) -> w >= initial.width && h >= initial.height &&
-                runCatching { caps.areSizeAndRateSupported(w,h,rate) }.getOrDefault(false) }
-            ?: return initial
+        val session = archive?.current?.invoke()?.takeIf { it.codecFormatId == format.id }
+        val rate = AdaptiveCodecEnvelope.playbackRate(
+            (streamFormats.asSequence() + format).map { it.frameRate }, session?.frameRate
+        ) ?: return initial
+        val size = runCatching {
+            AdaptiveCodecEnvelope.choose(initial.width, initial.height, caps.supportedWidths.upper,
+                caps.widthAlignment, caps.heightAlignment,
+                { w -> caps.getSupportedHeightsFor(w).upper },
+                { w, h -> caps.areSizeAndRateSupported(w, h, rate) })
+        }.getOrNull() ?: return initial
         val envelope = format.buildUpon().setWidth(size.first).setHeight(size.second)
             .setMaxInputSize(Format.NO_VALUE).build()
         val bytes = maxOf(initial.inputSize, getMaxInputSize(codecInfo, envelope))
@@ -227,19 +310,29 @@ private class ThinningVideoRenderer(
         sampleStreamIsResetToKeyFrame: Boolean) {
         // Media3 1.11.1 tracks keyframe-reset seeks to avoid briefly showing
         // stale frames. Forward the new flag before resetting local thinning.
+        outputCadence.avcWindow.reset()
+        archive?.readAhead?.reset()
+        archive?.current?.invoke()?.apply {
+            rendererReadUs = -1L
+            editReadAheadUntilMs = 0L
+        }
+        archive?.rendererReset()
         super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame)
         thinner.reset()
     }
 
     override fun renderOutputBufferV21(codec: MediaCodecAdapter, index: Int, presentationTimeUs: Long, releaseTimeNs: Long) {
+        archive?.readAhead?.output(android.os.SystemClock.elapsedRealtimeNanos() / 1000L)
         if (thinner.keep(presentationTimeUs, playbackSpeed,
                 if(playbackSpeed<=1.15f)Float.NaN else outputCadence.outputFps(thinner.estimatedSourceFps(), playbackSpeed)))
-            super.renderOutputBufferV21(codec, index, presentationTimeUs, releaseTimeNs)
+            super.renderOutputBufferV21(codec, index, presentationTimeUs,
+                archive?.releaseClock?.submitMetadata(presentationTimeUs, releaseTimeNs) ?: releaseTimeNs)
         else skipOutputBuffer(codec, index, presentationTimeUs)
     }
 
     @Deprecated("Deprecated in Java")
     override fun renderOutputBuffer(codec: MediaCodecAdapter, index: Int, presentationTimeUs: Long) {
+        archive?.readAhead?.output(android.os.SystemClock.elapsedRealtimeNanos() / 1000L)
         if (thinner.keep(presentationTimeUs, playbackSpeed,
                 if(playbackSpeed<=1.15f)Float.NaN else outputCadence.outputFps(thinner.estimatedSourceFps(), playbackSpeed)))
             @Suppress("DEPRECATION") super.renderOutputBuffer(codec, index, presentationTimeUs)
@@ -253,7 +346,17 @@ internal class ThinningRenderersFactory(
     context: Context,
     private val outputCadence: AdaptivePlaybackCadenceObserver = AdaptivePlaybackCadenceObserver(context),
     private val programmeTrace: ProgrammeSinkTrace? = null,
+    private val archive: ArchiveRendererState? = null,
 ) : DefaultRenderersFactory(context) {
+    private val ownerContext = context.applicationContext
+
+    // The video renderer supplies its own adapter above. The default audio
+    // renderer uses this factory and retains its usual sink and Media3 policy.
+    override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory {
+        val fallback = super.getCodecAdapterFactory()
+        return if (archive == null) fallback else OwnedCodecAdapterFactory(ownerContext, fallback, audio = true)
+    }
+
     override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
         enableAudioOutputPlaybackParameters: Boolean): androidx.media3.exoplayer.audio.AudioSink? {
         val sink = super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParameters) ?: return null
@@ -271,6 +374,6 @@ internal class ThinningRenderersFactory(
         out: ArrayList<Renderer>,
     ) {
         out.add(ThinningVideoRenderer(context, mediaCodecSelector, allowedVideoJoiningTimeMs,
-            enableDecoderFallback, eventHandler, eventListener, outputCadence))
+            enableDecoderFallback, eventHandler, eventListener, outputCadence, archive))
     }
 }

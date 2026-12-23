@@ -85,6 +85,45 @@ class PerFeedQualityPolicyTest {
 
 @RunWith(RobolectricTestRunner::class)
 class PerFeedQualitySettingsTest {
+    @Test fun globalChoiceAppliesOneBatchOnlyToInheritingFeeds() {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("f1mv", 0)
+        prefs.edit().clear().commit()
+        val capture = checkNotNull(PlanA31OwnerTrace.beginControls())
+        try {
+            val settings = Settings(context)
+            val router = PlaybackControlRouter(SelectionTransitionCoordinator<Unit, Unit>(),
+                { false }, { false }, { false }, {})
+            val batches = mutableListOf<List<String>>()
+            fun choose(value: VideoQuality, feeds: List<String>, mixed: Boolean = false) {
+                router.chooseDefaultQuality(settings, value, feeds, mixed, { it }) { batches.add(it) }
+            }
+            choose(VideoQuality.P720, emptyList())
+            assertEquals(VideoQuality.P720, Settings(context).videoQuality)
+            settings.updateFeedVideoQuality("AUTO", VideoQuality.AUTO)
+            settings.updateFeedVideoQuality("PIN", VideoQuality.P720)
+            settings.setPlanRQuality("PLAN", VideoQuality.P540)
+            val pinned = listOf("AUTO", "PIN", "PLAN")
+            val all = pinned + listOf("VER", "NOR")
+            choose(VideoQuality.P1080, all)
+            choose(VideoQuality.P1080, all)
+            assertEquals(VideoQuality.AUTO, settings.videoQualityForFeed("AUTO"))
+            assertEquals(VideoQuality.P720, settings.videoQualityForFeed("PIN"))
+            assertEquals(VideoQuality.P540, settings.videoQualityForFeed("PLAN"))
+            assertEquals(VideoQuality.P1080, settings.videoQualityForFeed("VER"))
+            choose(VideoQuality.P540, pinned)
+            choose(VideoQuality.P720, listOf("VER", "NOR"), mixed = true)
+            assertEquals(VideoQuality.P720, Settings(context).videoQuality)
+            assertEquals(listOf(listOf("VER", "NOR")), batches)
+            val controls = capture.finish().getJSONObject("routes").getJSONObject("PLATFORM")
+            assertEquals(1, controls.getInt("completed"))
+            assertEquals(1, controls.getInt("skipped"))
+        } finally {
+            capture.finish()
+            prefs.edit().clear().commit()
+        }
+    }
+
     @Test fun aFeedOverridesDefaultAndPersistsAcrossSettingsInstances() {
         val context = RuntimeEnvironment.getApplication()
         context.getSharedPreferences("f1mv", 0).edit().clear().commit()

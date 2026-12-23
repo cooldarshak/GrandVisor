@@ -18,84 +18,70 @@ internal class OverlayEdgeProjection(private val nativeRequested: Boolean = fals
         return nativeGeometry
     }
     private var drivers = arrayOfNulls<Car>(24)
-    private var drawDrivers = arrayOfNulls<OverlayMotionCar>(24)
+    private var order = IntArray(24)
+    private var coordinates = LongArray(24)
     private var positions = FloatArray(24)
+    private var projectedGeometry: TrackGeometry? = null
     var size: Int = 0
         private set
 
     fun update(cars: List<Car>, geometry: TrackGeometry): Int {
-        if (drivers.size < cars.size) {
-            val capacity = maxOf(drivers.size * 2, cars.size)
-            drivers = drivers.copyOf(capacity)
-            drawDrivers = drawDrivers.copyOf(capacity)
-            positions = positions.copyOf(capacity)
-        }
-        size = 0
-        val native = projection(geometry)
-        if (native?.project(cars) == true) {
-            size = cars.size
-            for (i in 0 until size) {
-                val id = native.order[i]
-                drivers[i] = cars[id]
-                positions[i] = native.fractions[id]
-            }
-            for (i in size until drivers.size) drivers[i] = null
-            return size
-        }
-        for (car in cars) {
-            val fraction = geometry.progress(car.x, car.y)
-            var insertion = size
-            while (insertion > 0 && fraction < positions[insertion - 1]) {
-                drivers[insertion] = drivers[insertion - 1]
-                positions[insertion] = positions[insertion - 1]
-                insertion--
-            }
-            drivers[insertion] = car
-            positions[insertion] = fraction
-            size++
-        }
-        // Release references when a source shrinks/driver retires.
+        updateForDraw(cars, geometry)
+        if (drivers.size < size) drivers = arrayOfNulls(order.size)
+        for (i in 0 until size) drivers[i] = cars[order[i]]
         for (i in size until drivers.size) drivers[i] = null
         return size
     }
 
-    /** Synchronously sort the mutable 60Hz Canvas projection, without creating Car objects. */
+    private fun coordinate(car: OverlayMotionCar): Long =
+        (car.x.toRawBits().toLong() shl 32) or (car.y.toRawBits().toLong() and 0xffffffffL)
+
+    // A paused seek, a live correction or a Cast packet can change the same
+    // mutable list at the same media time. Only exact ordered coordinates
+    // on the same circuit authorize reusing the sorted fractions.
+    internal fun matches(cars: List<OverlayMotionCar>, geometry: TrackGeometry): Boolean =
+        projectedGeometry === geometry && size == cars.size &&
+            cars.indices.all { coordinates[it] == coordinate(cars[it]) }
+
+    /** Cache geometry only. Never retain the sampler's mutable draw cars.
+     * Read numbers and lap states from the current list using [drawIndex]. */
     fun updateForDraw(cars: List<OverlayMotionCar>, geometry: TrackGeometry): Int {
-        if (drawDrivers.size < cars.size) {
-            val capacity = maxOf(drawDrivers.size * 2, cars.size)
-            drawDrivers = drawDrivers.copyOf(capacity)
-            drivers = drivers.copyOf(capacity)
-            positions = positions.copyOf(capacity)
+        if (matches(cars, geometry)) return size
+        projectedGeometry = null
+        if (order.size < cars.size) {
+            val capacity = maxOf(order.size * 2, cars.size)
+            order = IntArray(capacity)
+            coordinates = LongArray(capacity)
+            positions = FloatArray(capacity)
         }
-        size = 0
         val native = projection(geometry)
         if (native?.project(cars) == true) {
-            size = cars.size
-            for (i in 0 until size) {
-                val id = native.order[i]
-                drawDrivers[i] = cars[id]
-                positions[i] = native.fractions[id]
+            for (i in cars.indices) {
+                coordinates[i] = coordinate(cars[i])
+                order[i] = native.order[i]
+                positions[i] = native.fractions[order[i]]
             }
-            for (i in size until drawDrivers.size) drawDrivers[i] = null
-            return size
-        }
-        for (car in cars) {
-            val fraction = geometry.progress(car.x, car.y)
-            var insertion = size
-            while (insertion > 0 && fraction < positions[insertion - 1]) {
-                drawDrivers[insertion] = drawDrivers[insertion - 1]
-                positions[insertion] = positions[insertion - 1]
-                insertion--
+        } else {
+            for (i in cars.indices) {
+                val car = cars[i]
+                coordinates[i] = coordinate(car)
+                val fraction = geometry.progress(car.x, car.y)
+                var insertion = i
+                while (insertion > 0 && fraction < positions[insertion - 1]) {
+                    order[insertion] = order[insertion - 1]
+                    positions[insertion] = positions[insertion - 1]
+                    insertion--
+                }
+                order[insertion] = i
+                positions[insertion] = fraction
             }
-            drawDrivers[insertion] = car
-            positions[insertion] = fraction
-            size++
         }
-        for (i in size until drawDrivers.size) drawDrivers[i] = null
+        size = cars.size
+        projectedGeometry = geometry
         return size
     }
 
-    fun drawCar(i: Int): OverlayMotionCar = requireNotNull(drawDrivers[i])
+    fun drawIndex(i: Int): Int = order[i]
     fun car(i: Int): Car = requireNotNull(drivers[i])
     fun fraction(i: Int): Float = positions[i]
 }

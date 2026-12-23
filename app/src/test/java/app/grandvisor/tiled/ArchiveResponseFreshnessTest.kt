@@ -26,6 +26,33 @@ class ArchiveResponseFreshnessTest {
             expires + ("Cache-Control" to listOf("max-age=60, max-age=90")), now).outcome)
     }
 
+    @Test fun nativeCorsAndRangeVariantsRequireWireProof() {
+        val headers = dated + ("Vary" to listOf(
+            "Origin, Access-Control-Request-Method, Access-Control-Request-Headers", "Range, Accept-Encoding"))
+        val wireRange = "bytes=32-63"
+        fun proof(origin: List<String> = emptyList(), actualRange: String = wireRange): Set<String> =
+            ArchiveResponseFreshness.attestNativeSelectors({ name ->
+                when (name) {
+                    "origin" -> origin
+                    "range" -> listOf(actualRange)
+                    else -> emptyList()
+                }
+            }, wireRange)
+
+        fun evaluate(values: Map<String, List<String>>, binding: Set<String> = emptySet()) =
+            ArchiveResponseFreshness.evaluate(values, now, boundRequestVariants = binding).outcome
+        assertEquals(Outcome.UNSUPPORTED_VARIANT, evaluate(headers))
+        assertEquals(Outcome.FRESH, evaluate(headers, proof()))
+        assertEquals(Outcome.UNSUPPORTED_VARIANT, evaluate(headers, proof(listOf("https://fixture.invalid"))))
+        assertEquals(Outcome.UNSUPPORTED_VARIANT, evaluate(headers, proof(actualRange = "bytes=16-63")))
+        assertEquals(Outcome.UNSUPPORTED_VARIANT, evaluate(headers + ("Vary" to listOf("*")), proof()))
+        assertEquals(Outcome.UNSUPPORTED_VARIANT, evaluate(headers + ("Vary" to listOf("x-unbound")), proof()))
+        assertEquals(Outcome.CACHE_CONTROL_DENIED, evaluate(headers + ("Cache-Control" to listOf("no-store")), proof()))
+        assertEquals(Outcome.COOKIE_SET, evaluate(headers + ("Set-Cookie" to listOf("id=fixture")), proof()))
+        assertEquals(listOf("origin", "*", "other(1)"),
+            ArchiveResponseFreshness.diagnosticVary(listOf("Origin, *, x-server-private-name")))
+    }
+
     @Test fun malformedUnscopedAndUncacheableResponsesStayOnTheNetwork() {
         assertEquals(Outcome.MISSING_LIFETIME, ArchiveResponseFreshness.evaluate(
             mapOf("Cache-Control" to listOf("foo=\"ignored, max-age=30, also ignored\"")), now).outcome)

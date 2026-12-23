@@ -37,12 +37,14 @@ internal class OriginRecoveryGate(
     data class Observation(val sequence: Long, val handle: Long?)
     enum class Outcome { REACHABLE, TRANSIENT_FAILURE, CANCELLED }
     data class Permit internal constructor(val origin: String, val generation: Long, val id: Long,
-                                           val probe: Boolean, val priority: OriginRecoveryPriority)
+                                           val probe: Boolean, val priority: OriginRecoveryPriority,
+                                           val admittedOrder: Long, val recoveryBodyObserved: Boolean = false)
     private data class Waiter(val id:Long,val deadlineMs:Long,val priority:OriginRecoveryPriority)
     private class Outage(var lastFailure: Long, var nextProbe: Long) {
         var recovering = true
         var programmeProbe: Long? = null
         var preparationProbe: Long? = null
+        var preparationSuperseded = false
         val waiters = mutableListOf<Waiter>()
 
         fun probe(priority: OriginRecoveryPriority) =
@@ -52,7 +54,11 @@ internal class OriginRecoveryGate(
             priority == OriginRecoveryPriority.PREPARATION && preparationProbe != null
 
         fun setProbe(priority: OriginRecoveryPriority, id: Long?) {
-            if (priority == OriginRecoveryPriority.PROGRAMME) programmeProbe = id else preparationProbe = id
+            if (priority == OriginRecoveryPriority.PROGRAMME) programmeProbe = id
+            else {
+                preparationProbe = id
+                preparationSuperseded = false
+            }
         }
     }
     private val origins = linkedMapOf<String, Outage>()
@@ -64,6 +70,12 @@ internal class OriginRecoveryGate(
     private var networkHandle: Long? = null
     private var overflowUntil = Long.MIN_VALUE
     private var revision = 0L
+    // A transport failure from an older socket must not restart a
+    // recovered outage after the elected probe has delivered bytes.
+    // Request IDs are allocated before waiting. A queued request can
+    // actually start after a newer, higher-priority probe.
+    private var admissions = 0L
+    private val recovered = LinkedHashMap<String,Long>()
     private var nativeRecoveryUnavailable = false
 
     /** All state transitions and waits share the same monitor. A revision
@@ -85,9 +97,22 @@ internal class OriginRecoveryGate(
         lastObservation = observation.sequence
         if (observation.handle == null) return
         if (networkHandle != observation.handle) {
+            if (PlanA31OwnerTrace.observingOperations) {
+                for (state in origins.values) {
+                    state.programmeProbe?.let { id ->
+                        recordProbeEnd(generation, id, OriginRecoveryPriority.PROGRAMME,
+                            PlanA31OwnerTrace.Effect.CANCELLED, "NETWORK_CHANGED")
+                    }
+                    state.preparationProbe?.let { id ->
+                        recordProbeEnd(generation, id, OriginRecoveryPriority.PREPARATION,
+                            PlanA31OwnerTrace.Effect.CANCELLED, "NETWORK_CHANGED")
+                    }
+                }
+            }
             networkHandle = observation.handle
             generation++
             origins.clear()
+            recovered.clear()
             overloadUntil.clear()
             overflowUntil = Long.MIN_VALUE
             signal()
@@ -113,12 +138,22 @@ internal class OriginRecoveryGate(
         if (state == null || !state.recovering) {
             if (state == null && now < overflowUntil)
                 throw OriginAdmissionException(OriginAdmissionReason.INVENTORY_FULL,"Media origin recovery inventory is full",origin)
-            return Permit(origin, generation, id, false, priority)
+            return Permit(origin, generation, id, false, priority, ++admissions)
         }
         // Optional prefetch must not consume the only foreground recovery probe.
         if (speculative) throw OriginAdmissionException(OriginAdmissionReason.SPECULATIVE_RECOVERY,"Speculative media request deferred during origin recovery",origin)
         val busy = state.busy(priority)
         val nextProbe = state.nextProbe
+        var invoked = false
+        fun report(effect: PlanA31OwnerTrace.Effect, accepted: Boolean = false) {
+            ownership.decision("origin.admit", generation, id, invoked, accepted, accepted, !accepted,
+                priority.name, when {
+                    accepted -> "NONE"
+                    invoked -> "NATIVE_REFUSED"
+                    nativeRecoveryUnavailable -> "NATIVE_UNAVAILABLE"
+                    else -> "PLATFORM_ROUTE"
+                }, effect)
+        }
         if (nativeAdmission && maxWaiters<=16 && !nativeRecoveryUnavailable) {
             // Only while recovering. Healthy GETs have no JNI or snapshot.
             // This is the same locked waiter list used by the wake-up logic.
@@ -129,6 +164,7 @@ internal class OriginRecoveryGate(
                 pending[i*3+2]=w.priority.ordinal.toLong()
             }
             val start=PlanA2ActivationEvidence.boundaryStart()
+            invoked = true
             val decision=try {
                 NativeSessionShadow.nativeRankedRecoveryAdmission(NativeSessionShadow.VERSION,
                     id,deadlineMs,now,nextProbe,busy,maxWaiters,priority.ordinal,pending)
@@ -143,29 +179,38 @@ internal class OriginRecoveryGate(
             }
             PlanA2ActivationEvidence.boundaryFinish(PlanA2ActivationEvidence.BoundaryOp.ORIGIN_RECOVERY_JNI,
                 start,valid,45L+pending.size*8L,4L)
-            ownership.decision("origin.admit",generation,id,true,valid,valid,!valid,priority.name,
-                if (valid) "NONE" else "NATIVE_REFUSED")
             if (valid) when(decision) {
-                1 -> throw OriginAdmissionException(OriginAdmissionReason.WAITERS_FULL,"Media origin recovery waiters full",origin)
-                2 -> return null
+                1 -> {
+                    report(PlanA31OwnerTrace.Effect.FULL, accepted = true)
+                    throw OriginAdmissionException(OriginAdmissionReason.WAITERS_FULL,"Media origin recovery waiters full",origin)
+                }
+                2 -> {
+                    report(PlanA31OwnerTrace.Effect.WAIT, accepted = true)
+                    return null
+                }
                 3 -> {
                     if (state.waiters.firstOrNull()?.id==id) state.waiters.removeAt(0)
                     state.setProbe(priority, id)
-                    return Permit(origin,generation,id,true,priority)
+                    report(PlanA31OwnerTrace.Effect.GRANTED, accepted = true)
+                    return Permit(origin,generation,id,true,priority, ++admissions)
                 }
                 else -> {
                     val position=decision-4
                     state.waiters.add(position,Waiter(id,deadlineMs,priority))
                     if (position==0 && state.waiters.size>1) signal()
+                    report(PlanA31OwnerTrace.Effect.QUEUED, accepted = true)
                     return null
                 }
             }
             // Rejected or unavailable before mutation. Fall through once.
-        } else ownership.decision("origin.admit",generation,id,false,false,false,true,priority.name,
-            if (nativeRecoveryUnavailable) "NATIVE_UNAVAILABLE" else "PLATFORM_ROUTE")
+        }
         PlanA2ActivationEvidence.record(PlanA2ActivationEvidence.Metric.ORIGIN_RECOVERY_REFERENCE_DECISION)
-        if (state.waiters.none{it.id==id}) {
-            if (state.waiters.size >= maxWaiters) throw OriginAdmissionException(OriginAdmissionReason.WAITERS_FULL,"Media origin recovery waiters full",origin)
+        val newWaiter = state.waiters.none { it.id == id }
+        if (newWaiter) {
+            if (state.waiters.size >= maxWaiters) {
+                report(PlanA31OwnerTrace.Effect.FULL)
+                throw OriginAdmissionException(OriginAdmissionReason.WAITERS_FULL,"Media origin recovery waiters full",origin)
+            }
             val oldHead=state.waiters.firstOrNull()?.id
             val next=Waiter(id,deadlineMs,priority)
             val index=state.waiters.indexOfFirst{
@@ -174,27 +219,43 @@ internal class OriginRecoveryGate(
             }
             val grantsNow = (index == 0 || state.waiters.isEmpty()) &&
                 !busy && now >= nextProbe
-            if (priority == OriginRecoveryPriority.PREPARATION && state.waiters.size == maxWaiters-1 && !grantsNow)
+            if (priority == OriginRecoveryPriority.PREPARATION && state.waiters.size == maxWaiters-1 && !grantsNow) {
+                report(PlanA31OwnerTrace.Effect.FULL)
                 throw OriginAdmissionException(OriginAdmissionReason.WAITERS_FULL,
                     "Media origin recovery reserved for programme refill",origin)
+            }
             state.waiters.add(if(index<0)state.waiters.size else index,next)
             if(oldHead!=null && state.waiters.first().id!=oldHead)signal()
         }
-        if (busy || now < nextProbe || state.waiters.firstOrNull()?.id != id) return null
+        if (busy || now < nextProbe || state.waiters.firstOrNull()?.id != id) {
+            report(if (newWaiter) PlanA31OwnerTrace.Effect.QUEUED else PlanA31OwnerTrace.Effect.WAIT)
+            return null
+        }
         state.waiters.removeAt(0)
         state.setProbe(priority, id)
-        return Permit(origin, generation, id, true, priority)
+        report(PlanA31OwnerTrace.Effect.GRANTED)
+        return Permit(origin, generation, id, true, priority, ++admissions)
     }
 
     @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
     fun acquire(origin: String, observation: () -> Observation, speculative: Boolean = false,
                 nativeAdmission:Boolean=false,priority:OriginRecoveryPriority=OriginRecoveryPriority.PROGRAMME,
                 programmeSegmentGroup: Boolean = false,
+                retryAfterTransportFailure:Boolean = false,
                 cancelled:(()->Boolean)?=null): Permit {
         val id = ids.incrementAndGet()
         val started = clockMs()
-        val admissionBudget = if (programmeSegmentGroup && !speculative && priority == OriginRecoveryPriority.PROGRAMME)
-            maxOf(waitMs, PROGRAMME_GROUP_WAIT_MS) else waitMs
+        val admissionBudget = when {
+            programmeSegmentGroup && !speculative && priority == OriginRecoveryPriority.PROGRAMME ->
+                maxOf(waitMs, PROGRAMME_GROUP_WAIT_MS)
+            // Only the final candidate attempt, already behind an elected
+            // programme probe, may use the two admission windows together.
+            // No added wait on a healthy origin. Progress signals immediately.
+            retryAfterTransportFailure && !speculative && priority == OriginRecoveryPriority.PREPARATION &&
+                synchronized(this) { origins[origin]?.programmeProbe != null } ->
+                waitMs + minOf(2_000L,expiryMs-waitMs-1L,waitMs)
+            else -> waitMs
+        }
         val deadline=if(started>Long.MAX_VALUE-admissionBudget)Long.MAX_VALUE else started+admissionBudget
         fun isCancelled()=cancelled?.invoke()==true||Thread.currentThread().isInterrupted
         try {
@@ -258,24 +319,30 @@ internal class OriginRecoveryGate(
         if (!permit.probe || permit.generation != generation) return permit
         val state = origins[permit.origin]
         if (state?.probe(permit.priority) != permit.id) return permit
-        finishProbe(permit, state, Outcome.REACHABLE, clockMs())
-        return permit.copy(probe = false)
+        val bodyObserved = finishProbe(permit, state, Outcome.REACHABLE, clockMs(), bodyProgress = true)
+        return permit.copy(probe = false, recoveryBodyObserved = bodyObserved)
     }
 
-    private fun finishProbe(permit: Permit, state: Outage, outcome: Outcome, now: Long) {
+    private fun finishProbe(permit: Permit, state: Outage, outcome: Outcome, now: Long, bodyProgress: Boolean = false): Boolean {
+        val superseded = permit.priority == OriginRecoveryPriority.PREPARATION && state.preparationSuperseded
         state.setProbe(permit.priority, null)
         // Once the programme has its own probe, only its bytes can end that
-        // recovery. A candidate segment can succeed while the programme stalls.
+        // recovery. A superseded preparation socket still owns its lane
+        // until completion, but its result cannot mutate a later outage.
         if (!state.recovering) {
             origins.remove(permit.origin)
-        } else if (permit.priority == OriginRecoveryPriority.PROGRAMME || state.programmeProbe == null) {
+        } else if (!superseded && (permit.priority == OriginRecoveryPriority.PROGRAMME || state.programmeProbe == null)) {
             when (outcome) {
                 Outcome.REACHABLE -> {
+                    recovered.remove(permit.origin)
+                    if (recovered.size >= maxOrigins) recovered.remove(recovered.keys.first())
+                    recovered[permit.origin] = permit.admittedOrder
                     // Restore healthy admission but retain the older in-flight
                     // preparation permit across another outage, if one starts.
                     if (state.preparationProbe == null) origins.remove(permit.origin)
                     else {
                         state.recovering = false
+                        state.preparationSuperseded = true
                         state.waiters.clear()
                     }
                 }
@@ -284,6 +351,26 @@ internal class OriginRecoveryGate(
             }
         }
         signal()
+        if (PlanA31OwnerTrace.observingOperations) {
+            val effect = if (superseded) PlanA31OwnerTrace.Effect.CANCELLED else when (outcome) {
+                Outcome.REACHABLE -> if (bodyProgress) PlanA31OwnerTrace.Effect.BODY_PROGRESS
+                    else PlanA31OwnerTrace.Effect.RESPONSE_ONLY
+                Outcome.TRANSIENT_FAILURE -> PlanA31OwnerTrace.Effect.FAILED
+                Outcome.CANCELLED -> PlanA31OwnerTrace.Effect.CANCELLED
+            }
+            recordProbeEnd(permit.generation, permit.id, permit.priority, effect,
+                if (superseded) "SUPERSEDED" else "NONE")
+        }
+        return bodyProgress && !superseded
+    }
+
+    private fun recordProbeEnd(epoch: Long, id: Long, priority: OriginRecoveryPriority,
+                               effect: PlanA31OwnerTrace.Effect, reason: String) {
+        // A diagnostic failure cannot hold back a loader or network transition.
+        runCatching {
+            ownership.decision("origin.admit", epoch, id, false, false, false, false,
+                priority.name, reason, effect)
+        }
     }
 
     /** HTTP response means reachable, but 429/503 is explicit backpressure.
@@ -312,6 +399,7 @@ internal class OriginRecoveryGate(
         // A request started before an outage is not its elected recovery
         // probe. Its success cannot admit a retry herd during that probe.
         if (outcome != Outcome.TRANSIENT_FAILURE) return
+        if (permit.admittedOrder < (recovered[permit.origin] ?: Long.MIN_VALUE)) return
         if (state != null) {
             // In-flight requests from before the outage may fail in a burst.
             // The elected probe owns cooldown, so late failures cannot keep

@@ -22,6 +22,7 @@ internal class F1ArchiveFeedCapture(
     // Establish the generation when capture is created, not after a delayed
     // coroutine starts. A stop/sign-out invalidates all late publications.
     private val finiteReuseScope=finiteMetadataReuse?.takeIf{app.grandvisor.PlanRProduction.reuse}?.scope(userAgent,ascendon,entitlement)
+    private val pickerArchiveAccess = dataSourceFactory as? PickerArchiveAccess
     init { app.grandvisor.MediaOriginRecovery.configure(nativeContext) }
     private val factory = dataSourceFactory ?: app.grandvisor.MediaOriginRecovery.Factory(
         app.grandvisor.PlanRMediaTransport.factory(userAgent,mapOf("ascendontoken" to ascendon, "entitlementtoken" to entitlement)),
@@ -53,17 +54,23 @@ internal class F1ArchiveFeedCapture(
                            reservedAtlasSlots: Int? = null,
                            expandReservedAtlas: Boolean = false,
                            exactHeights: Map<String, Int> = emptyMap(),
+                           initialThermalStatus: Int = -1,
+                           programmeReserveMs: Long = -1L,
+                           incumbentLabels: Set<String> = emptySet(),
+                           currentReserve: (suspend () -> Long)? = null,
+                           earlyWindow: (suspend () -> F1HlsFeedCapture.PickerMediaWindow?)? = null,
+                           tvReplaySpeed: Float? = null,
                            ): HevcArchiveVodSession {
         // A cancellation/reset of an older capture cannot zero an in-flight preparation's maps.
-        val worker = F1HlsFeedCapture(factory, autoBandwidthBps = autoBandwidthBps,
-            finiteReuse = finiteReuseScope?.expectingReceipt(expectedWarmReceipt), actionTrace = actionTrace)
+        val worker = F1HlsFeedCapture(factory, autoBandwidthBps = autoBandwidthBps, tvReplaySpeed = tvReplaySpeed,
+            finiteReuse = finiteReuseScope?.expectingReceipt(expectedWarmReceipt, pickerArchiveAccess), actionTrace = actionTrace)
         // A context-backed production capture stays strict even when a
         // new caller omits the optional startup/cold-probe context.
         val productionContext = startupContext ?: nativeContext
         return prepareWithCaptureRetirement(
             prepare = { worker.prepareVod(feeds, positionMs, clockLabel, preferredHeight, commentary, minimumHeight,
                 preferredHeights, coldNativeProbe, primaryProgramme, compactTrialBaseline, startupClock, productionContext,
-                allowLocalCompatibleRung, reservedAtlasSlots, expandReservedAtlas, exactHeights) },
+                allowLocalCompatibleRung, reservedAtlasSlots, expandReservedAtlas, exactHeights, initialThermalStatus, programmeReserveMs, incumbentLabels, currentReserve, earlyWindow.takeIf { expectedWarmReceipt == null && pickerArchiveAccess == null }) },
             retire = {
                 val retirement=ArchiveRetirementSteps()
                 retirement.run { finiteOffers = worker.offeredSourceDimensions }

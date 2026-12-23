@@ -1,10 +1,13 @@
+import gzip
+import hashlib
 import unittest
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from plan_j_shizuku import identity_from_logs
 from plan_j_compare import read_capture
-from test_plan_j_export_e2e import CID,APK,seal,steady
+from plan_j_lifecycle import read_capture as lifecycle
+from test_plan_j_export_e2e import CID,APK,SOURCE,seal,steady,video
 
 def snapshots():
     lines=[]
@@ -16,6 +19,28 @@ def snapshots():
     return lines
 
 class ShizukuEvidenceTest(unittest.TestCase):
+    def test_gzip_lifecycle_identity_and_actions_use_sealed_archive(self):
+        lines = snapshots() + [
+            f"PLAN_J_LIFECYCLE_BEGIN captureId={CID} uptimeMs=0 profile=J-MOB-02 sourceSha={SOURCE} pid=1",
+            "PLAN_J_PLAYBACK " + json.dumps(video(10000)),
+            f"PitwallPlayback: feed=101 uptimeMs=1000 event=startup-created createdMs=900 planJCaptureId={CID}",
+            f"PitwallPlayback: feed=101 uptimeMs=1500 event=startup-rendered elapsedMs=600 planJCaptureId={CID}",
+            f"PLAN_J_LIFECYCLE_END captureId={CID} uptimeMs=120000 sealed=true",
+        ]
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            row = seal(root, lines)
+            row.pop("bundle")
+            path = root / "app.log.gz"
+            data = gzip.compress((root / "app.log").read_bytes())
+            path.write_bytes(data)
+            row.update(action="STARTUP", logs=[path.name],
+                       logSha256={path.name: hashlib.sha256(data).hexdigest()})
+            self.assertEqual(lifecycle(root, row)["status"], "QUALIFIED_DECODER_ACTIONS")
+            path.write_bytes(data[:-1])
+            with self.assertRaisesRegex(ValueError, "log seal"):
+                lifecycle(root, row)
+
     def test_exact_shell_identity_without_manual_bundle(self):
         rows=snapshots()
         meta,shell,apk=identity_from_logs(rows+rows,CID)

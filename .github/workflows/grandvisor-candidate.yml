@@ -2,15 +2,119 @@ name: GrandVisor signed candidate
 
 on:
   workflow_dispatch:
+    inputs:
+      device_farm:
+        description: Device Farm (verify builds locally on GitHub, inventory reads AWS, fixtures may incur charges)
+        type: choice
+        options: [disabled, verify, inventory, fixtures]
+        default: disabled
+      emulator_proof_only:
+        description: Run the A4 phone and TV fixtures without signing or uploading an APK
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  candidate-native:
+    if: github.ref == 'refs/heads/rustnativev2' && inputs.device_farm == 'disabled' && !inputs.emulator_proof_only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {abi: arm64-v8a, target: aarch64-linux-android}
+          - {abi: armeabi-v7a, target: armv7-linux-androideabi}
+          - {abi: x86, target: i686-linux-android}
+          - {abi: x86_64, target: x86_64-linux-android}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Restore locked Rust dependencies
+        # One writer populates the shared registry for all six Rust jobs.
+        uses: actions/cache@v4
+        if: matrix.abi == 'arm64-v8a'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: grandvisor-crates-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/architecture-g/Cargo.lock') }}
+      - name: Restore locked Rust dependencies for other targets
+        if: matrix.abi != 'arm64-v8a'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: grandvisor-crates-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/architecture-g/Cargo.lock') }}
+      - name: Reuse pinned cargo-ndk installation
+        id: cargo-ndk
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/cargo-ndk
+          key: grandvisor-cargo-ndk-4.1.2-rust-1.91.1-ubuntu24-${{ runner.arch }}
+      - name: Install NDK and Rust
+        env:
+          CARGO_NDK_CACHE_HIT: ${{ steps.cargo-ndk.outputs.cache-hit }}
+          RUST_ANDROID_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          python3 scripts/install_android_sdk_packages.py "ndk;28.2.13676358"
+          rustup toolchain install 1.91.1 --profile minimal --target "$RUST_ANDROID_TARGET"
+          if [[ "$CARGO_NDK_CACHE_HIT" != true ]]; then
+            cargo +1.91.1 install cargo-ndk --version 4.1.2 --locked --root "$RUNNER_TEMP/cargo-ndk"
+          fi
+      - name: Verify native policy and composition
+        if: matrix.abi == 'arm64-v8a'
+        working-directory: native/architecture-g
+        run: |
+          rustup component add clippy --toolchain 1.91.1
+          cargo +1.91.1 test --locked --lib
+          cargo +1.91.1 clippy --locked --lib -- -D warnings
+      - name: Build JNI library from this commit
+        working-directory: native/architecture-g
+        env:
+          ANDROID_ABI: ${{ matrix.abi }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/cargo-ndk/bin:$PATH"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          cargo +1.91.1 ndk --platform 29 -t "$ANDROID_ABI" -o "$RUNNER_TEMP/grandvisor-jni" build --locked --release --lib
+          test -s "$RUNNER_TEMP/grandvisor-jni/$ANDROID_ABI/libpitwall_g0.so"
+      - name: Verify host JNI phase planning and pixel copies
+        if: matrix.abi == 'arm64-v8a'
+        env:
+          RUSTUP_TOOLCHAIN: '1.91.1'
+        run: python3 scripts/a4_avc_plane.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-jni-${{ matrix.abi }}
+          path: ${{ runner.temp }}/grandvisor-jni/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 2
+      - name: Save pinned cargo-ndk installation
+        if: matrix.abi == 'arm64-v8a' && steps.cargo-ndk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/cargo-ndk
+          key: ${{ steps.cargo-ndk.outputs.cache-primary-key }}
+
   candidate:
-    if: github.ref == 'refs/heads/main'
+    needs: [candidate-native]
+    if: github.ref == 'refs/heads/rustnativev2' && inputs.device_farm == 'disabled' && !inputs.emulator_proof_only
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    outputs:
+      apk-sha256: ${{ steps.identity.outputs.apk-sha256 }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     env:
       PITWALL_CAST_RECEIVER_ID: ${{ vars.PITWALL_CAST_RECEIVER_ID }}
       PITWALL_ENABLE_HUD_SWAPPY: '1'
@@ -26,34 +130,393 @@ jobs:
         with:
           packages: platform-tools
       - uses: gradle/actions/setup-gradle@v4
-      - name: Install SDK, NDK and Rust
+        with:
+          # This dispatch is restricted to the development branch. Gradle's
+          # default only writes dependency caches from the default branch.
+          cache-read-only: false
+          gradle-home-cache-excludes: |
+            caches/build-cache-*
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: candidate-jni-*
+          path: ${{ runner.temp }}/grandvisor-jni
+          merge-multiple: true
+      - name: Install Android build tools and verify all JNI inputs
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+          python3 scripts/install_android_sdk_packages.py "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
           sdkmanager --list > "$RUNNER_TEMP/android-packages"
           if grep -qE '^[[:space:]]*platforms;android-37\.0[[:space:]]*\|' "$RUNNER_TEMP/android-packages"; then
-            sdkmanager "platforms;android-37.0"
+            python3 scripts/install_android_sdk_packages.py "platforms;android-37.0"
           elif grep -qE '^[[:space:]]*platforms;android-37[[:space:]]*\|' "$RUNNER_TEMP/android-packages"; then
-            sdkmanager "platforms;android-37"
+            python3 scripts/install_android_sdk_packages.py "platforms;android-37"
           fi
-          rustup toolchain install 1.91.1 --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
-          cargo +1.91.1 install cargo-ndk --version 4.1.2 --locked --root "$RUNNER_TEMP/cargo-ndk"
-      - name: Build JNI libraries from this commit
-        working-directory: native/architecture-g
-        shell: bash
-        run: |
-          set -euo pipefail
-          export PATH="$RUNNER_TEMP/cargo-ndk/bin:$PATH"
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-          cargo +1.91.1 ndk --platform 29 -t armeabi-v7a -t arm64-v8a -t x86 -t x86_64 -o "$RUNNER_TEMP/grandvisor-jni" build --locked --release --lib
+          for abi in armeabi-v7a arm64-v8a x86 x86_64; do
+            test -s "$RUNNER_TEMP/grandvisor-jni/$abi/libpitwall_g0.so"
+          done
+          echo "PITWALL_BUILT_AT=$(LC_ALL=C git show -s --date=format-local:'%b %-d, %H:%M' --format=%cd HEAD)" >> "$GITHUB_ENV"
           echo "PITWALL_G0_JNI_LIB_DIR=$RUNNER_TEMP/grandvisor-jni" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-ffmpeg
       - name: Verify login, updater and playback regressions
         run: |
-          ./gradlew --no-daemon :app:testDebugUnitTest \
-            --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' \
-            --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
-            --tests '*PlanA4*'
+          export GRANDVISOR_HEVC_FIXTURE_DIR="$GITHUB_WORKSPACE/tools/fixtures/a401"
+          export GRANDVISOR_HEVC_TILE_FIXTURE_DIR="$GRANDVISOR_HEVC_FIXTURE_DIR"
+          export GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR="$RUNNER_TEMP/a401-decoded"
+          mkdir -p "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR"
+          ./gradlew --daemon :app:testDebugUnitTest \
+            --tests '*AvcFragmentTimingTest' --tests '*AvcManifestBootstrapTest' --tests '*AvcArchiveSamplesTest' \
+            --tests '*DeferredFeedPlayerTest' --tests '*HudCombinedPanelTest' --tests '*OverlayTowerSamplerTest' \
+            --tests '*RibbonGeometryTest' --tests '*SceneReleaseStepsTest' --tests '*TrackMapControlsTest' --tests '*BakedCastCodecFramingTest' \
+            --tests '*AvcPickerProofTest' --tests '*AvcPickerFenceTest' --tests '*AvcSceneSinkTest' --tests '*AvcPictureProofTest' \
+            --tests '*AvcQueueReceiptTest' --tests '*AvcCpuCountersTest' --tests '*OverlayEdgeProjectionTest' \
+            --tests '*AvcLaterCutTest' --tests '*TowerTextWidthCacheTest' --tests '*AvcCommentaryTextTest' --tests '*PerFeedQualitySettingsTest' \
+            --tests '*AvcFetchRetirementTest' --tests '*MapSectorCacheTest' --tests '*LiveTimingTest' --tests '*ReplayStartupPublicationTest' \
+            --tests '*PickerFragmentTransferTest' --tests '*ArchiveDistantPressureTest' --tests '*PipHintTest' \
+            --tests '*ViewerFeedbackFenceTest' --tests '*TowerRegionVisualKeysTest' --tests '*ViewerPainterProjectionTest' \
+            --tests '*OverlayPerformanceProbeTest' --tests '*HevcFeedProfileProbeTest' --tests '*SceneGraphicsOwnersTest' \
+            --tests '*ArchiveAheadFetchTest' --tests '*DiagnosticHistoryTest' --tests '*PickerWindowTest' --tests '*PickerSupplyTest' --tests '*SceneBufferQueueEvidenceTest' \
+            --tests '*ArchiveSeekPairTest' --tests '*BoundedArchiveFragmentCacheTest' --tests '*ArchiveBufferPolicyTest' \
+            --tests '*SceneFenceDrainPolicyTest' --tests '*FeedPickerLayoutPolicyTest' --tests '*PlanA31PickerInputTest' \
+            --tests '*ArchiveMetadataFlightsTest' --tests '*ArchiveSourceRetentionTest' --tests '*CodecOutputOwnershipTest' \
+            --tests '*ArchiveMeasuredLoadControlMedia3Test' --tests '*A401*Test' --tests '*DynamicPolicyTest' --tests '*AvcCodecOwnersTest' --tests '*AvcFrameQueueTest' --tests '*AvcSampleWindowTest' --tests '*AvcProgrammeClockTest' --tests '*AvcClockLifecycleTest' --tests '*AvcArchiveWindowTest' --tests '*AvcPlaybackAdmissionTest' --tests '*AvcNextSegmentTest' --tests '*AvcHandoffEvidenceTest' --tests '*AvcRenditionsTest' --tests '*AvcPresentationPipeTest' --tests '*PrerequisiteWorkersTest' --tests '*A4ResourceRunTest' --tests '*PlanA31PublicationTest' --tests '*PlanA31RetirementTest' --tests '*SelectionTransitionCoordinatorTest' --tests '*BrowseLayoutPolicyTest' --tests '*RemoteFocusTest' --tests '*BrowseNavigationTest' \
+            --tests '*TowerAccessibilitySummaryTest' --tests '*TowerSampleVisualTest' \
+            --tests '*Login*Test' --tests '*UpdaterTest' --tests '*ArchiveCameraChangeTest' --tests '*ArchiveFetchOrderTest' \
+            --tests '*ArchivePreparedHandoffTest' --tests '*ArchiveVideoSpliceTest*' --tests '*RetainedArchiveProjectionTest' \
+            --tests '*PlaybackTimingWorkCoordinatorTest' --tests '*ArchiveCompositionSourcePolicyTest' --tests '*PlaybackOffersTest' \
+            --tests '*ArchiveFragmentFlightsTest' --tests '*PickerWarmSelectionPolicyTest' --tests '*CmafHttpReaderTest' --tests '*ArchiveResponseFreshnessTest' \
+            --tests '*AvcPhasedFramesTest' --tests '*AvcPhasedLookaheadTest' --tests '*HevcArchiveTraceTest' --tests '*ClearAtlasFillerAccountingTest' \
+            --tests '*FiniteHlsTimelineTest' --tests '*HevcMixedArchiveAtlasPlanTest' \
+            --tests '*MetadataIndexCandidateTest' --tests '*FiniteArchiveMetadataReuseTest' --tests '*PlanA4*' \
+            --tests '*OriginRecoveryGateTest' --tests '*OriginRecoveryDataSourceTest' \
+            --tests '*PlanRProductionProfileTest' \
+            --tests '*SelectionPresentationTraceTest' --tests '*PlanA22ContinuityEvidenceTest' \
+            --tests '*DiagnosticAppendQueueTest' --tests '*SceneCodecTimestampCorrelationTest' \
+            --tests '*NetworkBandwidthEvidenceTest' --tests '*PlanVOverlayComparisonTest' \
+            --tests '*OverlayPositionSamplerTest' --tests '*OverlayPoseSlotLanesTest' \
+            --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
+            --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest' --tests '*CodecReleaseTimingTest' --tests '*F1HlsFeedCaptureTest'
+          python3 - <<'PYTEST'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          required = {
+              "stalePreparationBodyCannotClearTheSecondProgrammeOutage",
+              "stalePreparationFailureCannotExtendTheSecondProgrammeCooldown",
+              "networkChangeRetiresEachProbeOnceWithoutCreditingOldBytes",
+              "bytesReturnedWhileEditIsCancelledDoNotFinishTheRecoveryProbe",
+              "exactDrawSnapshotAlsoSuppliesAHitSamplerWithNativeRequested",
+              "invalidTranslationsCannotProduceLeasedFramesAndReturnTheSlot",
+              "reusedRasterRetainsEachQueuedFramesOwnSurfaceRevision",
+              "eachPrerequisiteMustAlreadyExistUnderTheExactOwnerAndRange",
+              "transportChargesInBandHeadersOnceAndKeepsTheDemuxCopy",
+              "speedIntervalStopsAtIndependentGearSpeedExpiryAndSeekBoundaries",
+              "guardOnlyOneRenderQuantumWhileNearAnUnreadCut",
+              "repeatedRendererBurstsKeepTheSameUnreadBoundaryForAtMostOneFrame",
+              "phasedTransportBoundsScratchWithoutDroppingTheSuccessorOrBypassingAdmission",
+              "negativeEvidenceIsDistinguishedFromMissingInstrumentationAndLateHits",
+              "distinguishStagedRetainedVideoFromDelayedPublicationWithoutCountingItAsMotion",
+              "phaseSearchSkipsSeveralShortCutsBeforeLoadingTheFirstParent",
+              "phasedReplayStartWaitsForCompleteParentsOnBothSidesOfProgrammeOrigin",
+              "bindActualProgrammeAcrossRenditionClockAndDurationChanges",
+              "staggeredRolloverDecodesAheadAndWaitsForBorrowedPicturesWithinBudget",
+              "transportEvidenceKeepsCacheAndRangeFactsWithoutRawCredentialsOrIdentifiers",
+              "playbackShapeFindsNestedFieldsWithoutLoggingValues",
+              "countsExactRasterFillerEvenWhenItPrecedesSelectedTile",
+              "measuresReorderedFramesAndIncludesLastGroup",
+              "missingFlagsRequireSpaceForTheEntireFragment",
+              "rejectsUnsupportedGroupsAndPresentationTimes",
+              "rejectsInconsistentOrInexactCadence",
+              "timingTablePreservesExactOffsetsSizesAndMissingFields",
+              "shiftedExtractorOriginRequiresEverySampleIncludingReorderedTimesAndFinalEos",
+              "timingReceiptKeepsRelativeGroupsAndRejectsMalformedWireRecords",
+              "finalAlignedGroupUsesOriginalClockAcrossDifferentWireSizes",
+              "laterCutRequiresFreshClockAndRoomForTheNextProgrammeFetch",
+              "smallerOptionalLookupCannotEvictProgrammeOrRewindBeforeDemandShrinks",
+              "toggleDuringDispatchAndReturnNeverExposesUnrelatedCues",
+              "timedOutAlternateAfterCaptionToggleRestoresExactlyTheLastConfirmedCamera",
+              "globalChoiceAppliesOneBatchOnlyToInheritingFeeds",
+              "retiredFrameCannotPublishEvenWhenThePlatformSwapSucceeded",
+              "mixedResolutionProjectionKeepsEncodedTextureSlotsUntilRowRetires",
+              "tvMapDriverIdentityUsesTheAvailableSessionFields",
+              "tvMapLabelsFollowEachHostsTapAndHoldCallbacks",
+              "ambiguous357ByteUnitUsesOnlyThisEncodersPictureFraming",
+              "pendingFirstPictureIsOwnedAndEmittedBeforeTheFramingEvidence",
+              "pendingFirstPictureHasAFixedByteCapAndRejectsInvalidInput",
+              "rendererAbortInterruptsReadWaitBeforeRetiringDecoder",
+              "expiredSecondWaveRetiresPublishedBodiesWhileBlockedReaderKeepsItsCharge",
+              "malformedReplayTopicsStopWhileEmptyPublicationAndTransportHaveDifferentRetryBudgets",
+              "eightCamerasKeepOrderAndIndependentQualityWithoutAnyMediaRequests",
+              "reopeningSameFeedsReusesOnlyFreshNetworkAndAccountScopedPlaylists",
+              "pickerWarmsExplicitRenditionButLeavesAutoForTheFinalViewport",
+              "pickerWarmsAutoOnlyWhenTheOfferDeterminesItsRendition",
+              "noStorePlaylistsAreReadAgain",
+              "autoFollowsRenderedTileWithoutLimitingManualQuality",
+              "undeclaredRateStaysUnknownAndConflictingRatesDecline",
+              "resolvesConflictingLaddersAtTheProgrammeRateWithinEachQualityLimit",
+              "activeAutoFollowsTheViewportWithoutOverridingManualQuality",
+              "repeatedQualityChangesReuseOnlyFreshScopedPlaylists",
+              "rejectsUnsafeOrIncompleteReplayEvenIfFirstSegmentMatches",
+              "invalidOwnersOrStaleSelectionSendNoRequests",
+              "stagingCoversCompressedGroupAndWorstCasePacketHeaders",
+              "retirementInterruptsActiveLookaheadAndDiscardsEvenWhenTheReadReturns",
+              "supersessionAndIdrClaimCannotBothWin",
+              "reusedDataSourceAdoptsPromotionAtTheNextOpen",
+              "allSegmentsDirectionsCornersAndWrapKeepIdenticalPixelsAndNormals",
+              "terminalGlRetirementKeepsQueueOpenUntilIngressIsClosed",
+              "everyIncomingGroupMustAgreeAndFitIncludingWireHeader",
+              "staleOrReplacedPrerequisitesNeverCertifyStoredBytes",
+              "retiringOneRowTwiceCannotAliasAnotherRowsPlanes",
+              "layoutChangesReuseDirectSlotsInPainterOrderWithOriginalClipping",
+              "projectionBorrowsMatchingRowAndClearsSubsetReferencesEvenOnFailure",
+              "warmWindowMustBelongToTheCurrentAvcDecoderAndPrecedeApply",
+              "onlyOneUnsampledParentIsVisibleAcrossLookaheadTurns",
+              "scopedFlightChargesOnlyItsPrivateDeliveryAndDeclinesAnObsoleteNetwork",
+              "acceptsReorderedPacketsWithExactNextStart",
+              "rejectsInconsistentHeadersAndPacketOwners",
+              "reuseOnlyExactGeometryAndReadCurrentCarsOnEveryDraw",
+              "lowRamCanAdmitMeasuredBaseWithoutOptionalOverlap",
+              "completedStagesAccumulateIndependentlyAndKeepPriorSnapshotsStable",
+              "failedOperationsPropagateAndAnUnavailableClockCannotClaimZeroCpu",
+              "timingAccessWaitsForReplacementCredentialsWithoutReplacingTheSession",
+              "oldArchiveRefusalsAndMappingFailuresAreDistinctFromPublicationLag",
+              "correctedReferenceWakesSameOwnerWithoutClearingIndependentSpeedOwner",
+              "jvmRowReuseStopsAtFirstAppearanceLapTyreAndBackwardSeek",
+              "translatesOnceAndSharesOnlyMatchingPanelAndRowClips",
+              "build39CanCompareTheOuterArmsWithoutRelaxingReserveOrEpochChecks",
+              "explicitClearHevcSurvivesTheSiblingBudget",
+              "anotherHideCanShortenInstalledReuseWithoutSpendingProgrammeReserve",
+              "protectOnlyKnownUnreadCutsBeforeTheyReachTheRendererFence",
+              "mediaEffectsNeverReceiveNativeCreditAndSchedulingKeepsFallbackIdentity",
+              "transportSeparatesVerifiedOptionalRetirementFromForegroundFailure",
+              "onlyFirstDemandPromotesAnOptionalEntryAndDistantWorkHonorsCapacity",
+              "retiringCacheWipesDeliveredCopiesBeforeTheyCanLeaveTheOldEpoch",
+              "transportOptInAllowsUniformClearPlaylistsAndRejectsMixedContainers",
+              "legacyWindowsUseProgrammeTimeEvenWhenPlaylistOriginsDiffer",
+              "transportSamplesKeepReorderedPresentationTimeAndRejectShiftedOrigin",
+              "transportPacketsRejectScramblingAndTruncationBeforeExtraction",
+              "transportWindowRequiresOptInAndExactProgrammeAlignment",
+              "transportClockChecksConsecutiveSegmentAnchorsAndCounterWrap",
+              "retriesAtNextCommonTransportWindowOnlyWithRunwayAndCompatibleSuccessor",
+              "pickerCompositionBorrowsOnlyItsFreshExactParentAndTransfersOnce",
+              "preparedPickerDoesNotOpenTheOriginUntilTheForegroundTakesOwnership",
+              "preparedPickerRequiresAnIndexedPinnedGroupAndAnUnreadQueuedParent",
+              "releaseScreenKeepsLateCacheUseOutOfActivationReadiness",
+              "releaseScreenMeasuresIncomingUninstalledCamerasAndKeepsMissingAttempts",
+              "probeBodyAndResponseOnlyOutcomesHaveSeparateReceipts",
+              "mediaRecoveryRequiresBodyProgressFromTheSameNativeGrant",
+              "directReplayUsesOnlyACorroboratedProgramClockForWarmVideo",
+              "directVideoLeavesAPlaybackFloorAndDefersToProgrammeReads",
+              "directCompanionRequiresIdenticalWindowAndSpareProgrammeCapacity",
+              "sevenSelectedOnboardsUsesOneReceiptAndKeepsEachMediaIdentitySeparate",
+              "pickerEditsCoalesceAndPromotionWakesTheWaitingLane",
+              "postedFramesFromReplacedListenersCannotReachTheNewTimeline",
+              "overlapCountsBothAndLateReleaseCannotClearReplacement",
+              "trimRetiresOnlyFreeStorageWhileTheRendererOwnsAnotherRow",
+              "matchedAvcSwapsUseTheSameDeadlineAndNeverClaimPhysicalPresentation",
+              "expirationDoesNotSlideAndNoStoreCannotResurrectAPlaylist",
+              "swappedAvcRowsMustIncludeTheExpectedTilesAndAdvance",
+              "avcHeadersRejectIncompatibleInputsWithoutExposingMediaOrApprovingSamples",
+              "namedVariantsInheritParentChannelAndLicence",
+              "ordinaryAvcCanUseSameChannelHevcButCannotReuseItAfterWithdrawal",
+              "legacyAvcUsesSecondMasterOnlyForIncompatibleFirstLadder",
+              "alternativesBelongToOneOrdinaryChannelAndOnlyLocalReplay",
+              "initializationMustRemainFreshThroughThePrivateCopy",
+              "ambiguousFramesCannotReappearAsUniqueInTheOtherTimestampDomain",
+              "scalarSizingKeepsInvalidInputFallbackAndBreakpointCoverage",
+              "ptsHistorySurvivesSamplingButEndsAtSeek",
+              "countsPhysicalCopiesSeparatelyFromConsumptionAndMisses",
+              "directPressRequiresBufferedClearSingleReplay",
+              "terminalCleanupDoesNotIssueASecondReducerDecision",
+              "retirementRequiresTwoConsecutiveEmptySamplesInOneGeneration",
+              "resourceScreenRejectsMissingCountersAndKeepsEnergyIndependent",
+              "resourceCyclesRequireNewAddAndRemoveAndSeparateMemoryOwners",
+              "cycleSnapshotSeparatesPendingGraphicsFromFailedRelease",
+              "dpadKeepsFocusOnTheDockWhileChangingTabs",
+              "lateTvOverlayYieldsOnlyWhenBehindAndResumesAtNormalCadence",
+              "televisionTransportTakesOneDownToFeedsAndLeftBackToPlay",
+              "televisionLeftEdgeReturnsToSelectedTabWithoutInterceptingHorizontalCards",
+              "televisionRejectsPadded720AndRepacksThree540FeedsForFullHd",
+              "exactTenSecondOnboardBeatsOtherPlayedBodiesAtCapacity",
+              "cancelledEditDrainsBlockedProducersWithoutStartingRemainingFeeds",
+              "blockedFirstReadDoesNotHideFreedCapacity",
+              "wrongNetworkInitIsAMissWithoutRetiringIndex",
+              "onlyHealthySameOwnerMayWaitForResume",
+              "doNotSleepAcrossNearRetirementCut",
+              "preserveFirstComparableAdjacentPairAcrossAlternatingRetries",
+              "build30FailedHoldRequiresFreshContinuousProgressBeforeFurtherProbes",
+              "build30PauseBeforeClaimedCutDoesNotConsumePlaybackBudget",
+              "build30BufferingAndStalledOutputStillTimeOut",
+              "build30ProgrammeAdmissionPreservesCompanionsBeforeSpentOnboards",
+              "build29CameraUsesThePickersActiveCmafBodyWithOneNetworkOpen",
+              "build29PostClaimCloseKeepsThePublisherAndBothNewOnboards",
+              "build29ReselectionSurvivesRetirementClaimUntilApply",
+              "build29Trace7DistinguishesLostLeadFromUnverifiedStarts",
+              "coalescesOnlyGeometryChangesIncludingHeightWithoutRepublishingEqualBounds",
+              "deadlineHonoursRendererReserveQueueLeadAndBoundedFallback",
+              "delayedSeekRestartCannotContaminateNextEditOrPostRestoreWatch",
+              "distantPressureCannotReopenTheSameColdLoadOrHoldAudioAndSeeks",
+              "earlierCacheOnlyProbeMustReproveOrUsePreparedFallback",
+              "freshChangesProtectWideTierOnlyWithRealPressureAndHeadroom",
+              "initialPlaybackAndEligibilityUpdatesAreImmediate",
+              "installedAtIntentDoesNotProvePruneWasCancelled",
+              "irreversibleClaimRetiresOldPicturesWithoutRevokingPrefixOrPublishingEarly",
+              "lateCommitIsValidOnceForTheAlreadyDrawnEditOnly",
+              "lateCommitOnlyCreditsOriginalTraceAndHandler",
+              "laterDrawCannotReplaceAnUnobservedOrUnqualifiedFirstFrame",
+              "manualBuild29ReadsJoinAfterOldTimeoutWithoutACopyOrSecondCacheUse",
+              "newlyResidentProbeStillRequiresReserveAndFreshRendererEvidence",
+              "noExtraRestartRebufferTrackChangePcmHoleOrCounterErrorCanPass",
+              "onlyExactMediaOwnerRenditionClockAndNetworkCanSubscribe",
+              "pendingMaskRequiresExactSourceAndNeverAdmitsAnOldLatchOrReopensAWindow",
+              "pickerHoldExpiresWithSelectionAuthorityOrPlaybackHeadroom",
+              "queueOverlapUsesMatchingSceneIntervalsAndKeepsNativeStaleSeparateFromReturns",
+              "queuedDeliveryIsWipedOnRetirementExpiryOrPressureBeforeTake",
+              "recordSupersededHideWithoutCountingRevealFeedbackAsItsOwn",
+              "recoveryWindowDoesNotReplaceTheOriginalSeekTimingLimit",
+              "rejectedDeliveryKeepsProducerOwnershipAndUnblocksForegroundFallback",
+              "repeated253And254AreDistantEvenWhenAdjacentToTheDownloadHead",
+              "retirementCanUseMeasuredSingleReadWithoutSkippingReachableParent",
+              "samplePressureSeparatesYieldReasonsWithoutChangingAnyValidLatch",
+              "slowerPacingCutIsReportedRatherThanDiscarded",
+              "sortedTilesKeepTheirListAndChangedOrderUsesOnlyMatchingSubmittedWindows",
+              "staleCaptureOrRejectedRenderCannotCommitAClose",
+              "staleOrReleasedOwnersAndCancelledOrDetachedWindowsCannotQualify",
+              "towerReusesMeasuredEndTimeWithoutLosingRegionSamples",
+              "unchangedWorkerSectorsAreReusedWithoutMutatingPreviousLapText",
+              "groups450And14SurviveRecordedBodySizesAndTierReduction",
+              "tierReductionKeepsBothRewindGroupsAndTheProgrammeThroughItsNextParent",
+              "pairSurvivesTransientFourthOutputEvenWithoutRecentDeliveryCallbacks",
+              "stalledRetirementAndChangedOwnerCannotLookClean",
+              "rapidCloseMayStillNeedBothUnfinishedOnboards",
+              "cachedVideoWaitingForParentsCannotEnterFullyCachedCohort",
+              "measuresTheObservedCadenceAndMixedResolutionMemoryWithoutGrantingAdmission",
+              "programmeSpeedChangesOnlyTheWakeupAndLateRowsExpireTogether",
+              "pauseAndSeekNeverPublishAnObsoleteRow",
+              "programmeTimeAlignsDifferentSequencesAndIndexes",
+              "mixedSourcesChargeBothSegmentsAndRequireAggregateCapacity",
+              "missingCadenceOrTimebaseNeverTriggersHandoff",
+              "transferredAndStaleWindowsHaveExactlyOneOwner",
+              "oldSurfaceReleaseCannotCertifyOrInvalidateTheNewOwner",
+              "pickerWakeUsesTheSameMeasuredLeadAsWindowSelection",
+              "qualityChangesPreserveCameraAndTimelineAtTheNextSegment",
+              "asyncRowsStayInsideOneSharedBudgetDuringSizeChanges",
+              "producerDecodesAheadWithoutReusingThePresentedRow",
+              "rendererFailureReleasesBlockedProducerBeforeTeardown",
+              "decoderFaultCannotBeReportedAsCleanEnd",
+              "capacityAndClockChangesCannotReuseAnInvalidVariant",
+              "directPlaneStorageIsReusedWithoutLeakingThePreviousViewport",
+              "rejectsUnprovenOrProtectedArchiveIntervalsBeforeReading",
+              "metadataUsesSpareWorkersWithoutChangingVideoOrLowReserveLimits",
+              "noCreditForOffsetMissingOrOversizedWindows",
+              "reorderedMixedSizePicturesCannotPresentPartOfARow",
+              "ownershipAndBudgetFenceCameraPresentation",
+              "manualSampleCannotCrossSessionsOrJumpAcrossASeek",
+              "envelopeRespectsVendorLimitsAlignmentAndThroughput",
+              "catalogueUsesFourDigitYearsAndPreservesHistoricalVenueBoundaries",
+              "doNotAttributeAnotherGroupsFetchToASkippedCandidate",
+              "freshTransfersCanUseEarlierGroupWithoutOverridingSlowOrUnknownNetwork",
+              "firstStagedFrameCannotResurrectMaskedIncumbents",
+              "terminalVideoReturnsOnlyOutstandingUnflushedLeasesOnceAfterClosingAdmission",
+              "failedDiscardDuplicateAcquisitionAndNonTerminalReleaseNeverRetryAnIndex",
+              "rawQueueCountsStaySeparateFromApplicationLeasesAndFollowTerminalWindow",
+              "stagedTextureSubmissionsDoNotQualifyAnUnpublishedSwitch",
+              "clearLatchYieldsOncePerFenceThenKeepsBoundedBackoff",
+              "onlyLocalTouchReplayCanShareTheViewerWindow",
+              "backdropClosesOnlyThePickerAndPanelPressesStayInside",
+              "intentStartsOncePerPressAndCancelsOnlyForAnAbortedGesture",
+              "lateHandoffMayProbeLocal455ButOnlyADualProofCanArmIt",
+              "build28ProgrammeProofRequiresUnexpiredExactGraphNetworkAndOwner",
+              "rapidSixToThreeKeepsBothRequestedOnboardsAndExactOwners",
+              "expansionRejectsNewSourcesAudioTransferAndForeignTokensAtomically",
+              "immediateUndoIsProtectedButCannotRenewOrWaitForRefill",
+              "retirementKeeps455Alongside454ThroughCameraPressureAndRewind",
+              "urgentNearEndRestorationAndRewindOnlyRequestExactSuccessor",
+              "programmeRetirementCanJoinTheNextReadWithoutOpeningAnother",
+              "compactCameraManifestPreservesEveryMedia3Segment",
+              "refreshAtRawCapacityReplacesOnlyItsOwnBytes",
+              "longReplayKeepsEightVideoPlaylistsAt1800Segments",
+              "eightFeedReturnKeepsProgrammeAndVideoAt1396Segments",
+              "build28WideEditsKeepEightLongCameraPlaylistsAndVerifiedProgrammeTracks",
+              "build28SupersededBatchKeepsOnlyIndependentValidatedLaneMetadata",
+              "build28AlreadyCachedFirstCameraPermitsNextPickWithoutInventingAStore",
+              "installedRevealRequiresSameAdvancingGraph",
+              "joinedReadOverlapCountsOnce",
+              "unmatchedPrimingCannotCountAsControlOrReplaceAnAlreadyValidPair",
+              "eightFeedLocalManual1080UsesAuthorizedFittingRungWithoutFetchingImpossibleVariant",
+              "wideEditRetainsExactMasterWithoutExtendingExpiryOrClaimingAHit",
+              "onlyRungForIncumbentCanLoadDuringIncomingMasterWithoutRepeatingInit",
+              "build27ProtectsAudioDuringTrace15AndNeverHoldsAStaleClock",
+              "eightInstalledWindowsCanReturnTogetherWithoutRenewingTheirBudget",
+              "batchExchangesRetainOrderAndCannotInventCameraSlots",
+              "audioRecoveryOverridesSpeculationAndProductionPacingIsOff",
+              "cameraHoldStopsOnlyDistantWorkAndReleasesBeforeClaimOrExpiry",
+              "treatmentOrderDoesNotChangeComparisonAndUnmatchedInputsHaveNoEffectEstimate",
+              "recordedRewindTargetsSurviveClockSampleGapAndCommitOnDemand",
+              "build27TraceNineReusesFinitePrerequisitesAtTwentyPointTwoSecondsOnlyUntilOriginalDeadline",
+              "onlyOverlappingEquivalentReadsCanObtainAnIndependentBody",
+              "retiringAacOrVideoOwnerFencesAllCallbacksBeforeCodecRelease",
+              "movingCarTimeDoesNotRepublishUnchangedMapButFlagsAndSeekDo",
+              "sixteenMillisecondRemovalKeepsFirstAudioSampleAndChecksOneMorePcmWrite",
+              "textureViewSwapsQualifyWithoutASecondBenchmarkProbeOrDisplayTimestamps",
+              "groups450And14SurviveRecordedBodySizesAndTierReduction",
+              "sevenToOneAtRecordedPositionKeepsOnlyTheProgrammeAndCountsLateFeedback",
+              "uiWindowCannotChargeLateFramesOrAnOldFinishToAnotherEdit",
+              "completedSelectionDefersEncodingWithinCapacityAndCaptureLifetime",
+              "terminalSurfaceIsTakenOnceAndStaleViewDoesNotClearTheNewOne",
+              "build26RechecksWindowBeforeFirstPickerVideoRead",
+              "rendererFenceMovesIntoGroup449BeforePlaybackClock",
+              "inputPacingNeverHoldsAStalledOrResetCodec",
+              "partialUndoWithShrinkingReserveRevealsWithoutRenewingOtherSlots",
+              "rewindKeepsActualProgrammeGroupsThroughDistantPromotedDownloads",
+              "rewindPriorityCannotExceedCapsOrOutliveAuthority",
+              "build26FourthCameraAndInstalledRevealUseTheirOwnDeadlines",
+              "build23JoiningVariantOrInitAlsoTransfersParsedParentsOnce",
+              "providerParentKeepsOriginalPayloadAndSwitchesToGridAtFirstQueuedIdr",
+              "interruptedAdaptiveClaimRetiresQueuedAndOpenMedia3Readers",
+              "multipleCameraChangesKeepOneMedia3QueueAcrossExpansionAndShrink",
+              "conflictingSelectionOutcomesInvalidateInAppReceiptEvidence",
+              "nestedOverlayWakeAndReparkDeliverEachCallbackOnce",
+              "expiryDuringCopyCannotBecomeAHit",
+              "seekPreservesUnsampledReversalOnItsOriginalEpoch",
+              "matchedSteadyRunsUseIdenticalSectionsAcrossFeeds",
+              "oneClosedIdrProvesOnlyTheParentAndRejectsDamagedInput",
+              "shortParentOnlyAdvancesAnUnreadQueuedNormalSpeedBoundary",
+              "shortWindowRequiresLiveIndexedStorageInThisEpoch",
+              "fragmentLifetimeIncludesAdmissionWaitAndDoesNotDisplaceValidBytes",
+              "pendingAndFailedGraphicsOwnersCannotProveCleanRetirement",
+              "committedCameraChangesReplaceQueuedSamplesAtActualArchiveSizes",
+              "controlledReadPreparationAndCallbackDelaysAreIndependentlyVisible",
+              "exactBackSeekBeforeIndexedHeadResetsOnlyVideoMapping",
+              "build24Group274UsesEarlierDualIdrOnlyWhilePinned",
+              "regressingReleaseClockIsNotRegressingVideo",
+              "removedInputsOutliveLruButNeverExpiryOrMemoryPressure",
+              "build25KeepsPlayingGroupWhileDownloadsRunEightAhead",
+              "build25SkipsOnlyUnreachableColdParentsAndKeepsCachedCuts",
+              "rapidSupersessionReturnsMetadataLanesAfterOldReadsDrain",
+              "clearAudioHasNoLateDrmReferenceAndProtectedTracksStillDelegate",
+              "pickerReclaimsOnlyDistantUnreservedSameNetworkMedia",
+              "forecastsUseActualMissingLanesAndReserve",
+              "rewindReservationFollowsViewerInsteadOfLastDownloadedParent",
+              "failedReadBytesAndRejectedHandoffsAreAttributed",
+              "publishedVideoCleanupIsBoundedAndRejectionFallsBackExactlyOnce",
+              "stagedParentNeedsExactPromotionAndCannotOutliveItsOrigin",
+              "reselectDuringRetirementPreflightRevokesOnlyThatOwnerAndDrainsBeforeReuse",
+              "selectionCannotRevokeOrdinaryWorkOrClaimedRetirementEvenWithSameCameras",
+          }
+          for path in Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml"):
+              for case in ET.parse(path).iter("testcase"):
+                  if all(case.find(tag) is None for tag in ("skipped", "failure", "error")):
+                      required.discard(case.get("name"))
+          if required:
+              raise SystemExit(f"Missing or skipped camera regressions {sorted(required)}")
+          PYTEST
+          python3 scripts/a4_avc_slices.py
+          python3 scripts/a4_avc_temporal.py
+          python3 scripts/a4_avc_sequence.py
+          python3 scripts/a4_avc_extract.py
+          python3 scripts/a4_avc_ipb.py
+          python3 scripts/a401_verify_cuts.py "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR"
+          PYTHONPATH=scripts python3 -m unittest scripts.test_a4_literal_audit scripts.test_android12_audit scripts.test_a4_avc_temporal scripts.test_a4_dex_calls scripts.test_plan_a31_parity scripts.test_a401_switch_timing scripts.test_a4_resources scripts.test_a4_candidate_smoke scripts.test_pitwall_queue_ownership scripts.test_plan_a31_authority scripts.test_plan_a31_evidence scripts.test_plan_a31_routes scripts.test_pitwall_production_wiring.ProductionWiringTests.test_mandatory_instrumentation_footer_matches_each_junit_class
       - name: Build with the existing GrandVisor signing key
         shell: bash
         env:
@@ -74,8 +537,9 @@ jobs:
             "$keystore" "$APK_SIGNING_STORE_PASSWORD" "$APK_SIGNING_KEY_ALIAS" "$APK_SIGNING_KEY_PASSWORD" > keystore.properties
           mkdir -p app/src/main/assets/licenses
           cp LICENSE THIRD_PARTY_NOTICES LICENSES/F1-TV-Tizen-MIT.txt app/src/main/assets/licenses/
-          ./gradlew --no-daemon :app:assembleDebug
+          ./gradlew --daemon :app:assembleDebug
       - name: Verify the installed app identity, signer and version
+        id: identity
         shell: bash
         env:
           BASELINE_SIGNER_SHA256: ${{ vars.GRANDVISOR_BASELINE_SIGNER_SHA256 || 'c516e293e32336bb001975263e3f69665acf62b9fc674eb588fcd7e821089359' }}
@@ -86,6 +550,7 @@ jobs:
           apk=app/build/outputs/apk/debug/app-debug.apk
           expected="$(tr -d ':' <<< "$BASELINE_SIGNER_SHA256" | tr '[:upper:]' '[:lower:]')"
           [[ "$expected" =~ ^[a-f0-9]{64}$ && "$BASELINE_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
+          "$tools/zipalign" -c -P 16 4 "$apk"
           signer="$("$tools/apksigner" verify --print-certs "$apk")"
           actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$signer")"
           [[ "$actual" == "$expected" ]] || { echo "::error::Signing certificate differs from the installed build"; exit 1; }
@@ -94,16 +559,325 @@ jobs:
           code="${BASH_REMATCH[1]}"
           version="${BASH_REMATCH[2]}"
           ((code > BASELINE_VERSION_CODE)) || { echo "::error::Candidate version must exceed the installed version"; exit 1; }
+          python3 scripts/a4_dex_calls.py --dexdump "$tools/dexdump" "$apk" > "$RUNNER_TEMP/a4-dex.json" || {
+            cat "$RUNNER_TEMP/a4-dex.json"
+            exit 1
+          }
+          python3 scripts/plan_a31_authority.py --apk "$apk" > "$RUNNER_TEMP/a4-ownership.json"
           for abi in armeabi-v7a arm64-v8a x86 x86_64; do
-            unzip -Z1 "$apk" "lib/$abi/libpitwall_g0.so" >/dev/null
+            unzip -p "$apk" "lib/$abi/libpitwall_g0.so" > "$RUNNER_TEMP/$abi.so"
+            nm -D --defined-only "$RUNNER_TEMP/$abi.so" > "$RUNNER_TEMP/$abi.exports"
+            if grep -Ei 'A2CardProbe|nativeWidth|card_width' "$RUNNER_TEMP/$abi.exports"; then
+              echo "Unexpected native scalar sizing in $abi"
+              exit 1
+            fi
           done
+          python3 scripts/verify_native_hot_path_symbols.py app/src/main/java/app/grandvisor \
+            "$RUNNER_TEMP"/{armeabi-v7a,arm64-v8a,x86,x86_64}.exports
           mkdir -p "$RUNNER_TEMP/candidate"
           cp "$apk" "$RUNNER_TEMP/candidate/grandvisor-tv-$version.apk"
           cd "$RUNNER_TEMP/candidate"
           sha256sum "grandvisor-tv-$version.apk" > SHA256SUMS
+          echo "apk-sha256=$(cut -d' ' -f1 SHA256SUMS)" >> "$GITHUB_OUTPUT"
           printf 'APK %s, Android version code %s, signer %s\n' "$version" "$code" "$actual" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
+        id: upload
         with:
           name: grandvisor-signed-candidate
           path: ${{ runner.temp }}/candidate/
+          compression-level: 6
           if-no-files-found: error
+
+  signed-smoke-pair:
+    # The checks run independently, but both matrices must pass for the final receipt.
+    needs: [signed-smoke, a4-emulator]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: signed-smoke-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed-smoke
+      - name: Reconcile the phone and TV candidate receipts
+        run: |
+          set -euo pipefail
+          python3 scripts/a4_candidate_smoke.py --pair \
+            "$RUNNER_TEMP/signed-smoke/signed-smoke-phone31-$GITHUB_RUN_ATTEMPT/smoke-result.json" \
+            "$RUNNER_TEMP/signed-smoke/signed-smoke-tv31-lowram-$GITHUB_RUN_ATTEMPT/smoke-result.json" \
+            > "$RUNNER_TEMP/signed-smoke-pair.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-smoke-pair-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed-smoke-pair.json
+          if-no-files-found: error
+
+  a4-emulator:
+    if: github.ref == 'refs/heads/rustnativev2' && inputs.device_farm == 'disabled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {device: phone31, arch: x86_64, target: default, profile: pixel_4}
+          - {device: tv31-lowram, arch: x86, target: android-tv, profile: tv_1080p}
+    env:
+      PITWALL_TEST_PROFILE: ${{ matrix.device }}
+      PITWALL_ENABLE_HUD_SWAPPY: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - &a4-build-0
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - &a4-build-1
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - &a4-build-2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          # This dispatch is restricted to the development branch. Gradle's
+          # default only writes dependency caches from the default branch.
+          cache-read-only: false
+          gradle-home-cache-excludes: |
+            caches/build-cache-*
+      - &a4-build-3
+        name: Restore locked Rust dependencies
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: grandvisor-crates-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/architecture-g/Cargo.lock') }}
+      - &a4-build-4
+        name: Reuse pinned cargo-ndk installation
+        id: cargo-ndk
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/cargo-ndk
+          key: grandvisor-cargo-ndk-4.1.2-rust-1.91.1-ubuntu24-${{ runner.arch }}
+      - &a4-build-5
+        name: Install SDK, NDK and Rust
+        env:
+          CARGO_NDK_CACHE_HIT: ${{ steps.cargo-ndk.outputs.cache-hit }}
+          RUST_ANDROID_TARGET: ${{ matrix.arch == 'arm64-v8a' && 'aarch64-linux-android' || matrix.arch == 'x86' && 'i686-linux-android' || 'x86_64-linux-android' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/install_android_sdk_packages.py "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+          sdkmanager --list > "$RUNNER_TEMP/android-packages"
+          if grep -qE '^[[:space:]]*platforms;android-37\.0[[:space:]]*\|' "$RUNNER_TEMP/android-packages"; then
+            python3 scripts/install_android_sdk_packages.py "platforms;android-37.0"
+          elif grep -qE '^[[:space:]]*platforms;android-37[[:space:]]*\|' "$RUNNER_TEMP/android-packages"; then
+            python3 scripts/install_android_sdk_packages.py "platforms;android-37"
+          fi
+          rustup toolchain install 1.91.1 --profile minimal --target "$RUST_ANDROID_TARGET"
+          if [[ "$CARGO_NDK_CACHE_HIT" != true ]]; then
+            cargo +1.91.1 install cargo-ndk --version 4.1.2 --locked --root "$RUNNER_TEMP/cargo-ndk"
+          fi
+          echo "PITWALL_BUILT_AT=$(LC_ALL=C git show -s --date=format-local:'%b %-d, %H:%M' --format=%cd HEAD)" >> "$GITHUB_ENV"
+      - &a4-build-6
+        name: Build JNI libraries from this commit
+        working-directory: native/architecture-g
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/cargo-ndk/bin:$PATH"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          cargo +1.91.1 ndk --platform 29 -t "${{ matrix.arch }}" -o "$RUNNER_TEMP/grandvisor-jni" build --locked --release --lib
+          echo "PITWALL_G0_JNI_LIB_DIR=$RUNNER_TEMP/grandvisor-jni" >> "$GITHUB_ENV"
+      - &a4-build-7
+        uses: ./.github/actions/setup-ffmpeg
+      - &a4-build-8
+        name: Assemble isolated debug and instrumentation APKs
+        run: |
+          set -euo pipefail
+          test ! -e keystore.properties
+          export GRANDVISOR_HEVC_FIXTURE_DIR="$GITHUB_WORKSPACE/tools/fixtures/a401"
+          export GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR="$RUNNER_TEMP/composition"
+          ./gradlew --daemon :app:testDebugUnitTest --tests '*HevcClearCmafGridComposerTest.composesTwoTimedClearCmafFeedsIntoOneGridTrack'
+          export GRANDVISOR_HEVC_TILE_FIXTURE_DIR="$RUNNER_TEMP/media-assets"
+          mkdir -p "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
+          echo "GRANDVISOR_HEVC_TILE_FIXTURE_DIR=$GRANDVISOR_HEVC_TILE_FIXTURE_DIR" >> "$GITHUB_ENV"
+          python3 scripts/a4_avc_sequence.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
+          python3 scripts/a4_avc_extract.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
+          python3 scripts/a4_avc_ipb.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
+          python3 scripts/a4_avc_temporal.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
+          cp "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR/hevc_tizen_cmaf_grid.mp4" "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR/"
+          ./gradlew --daemon :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Enable emulator acceleration
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+      - name: Exercise Media3, JNI and HUD input on ${{ matrix.device }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 31
+          arch: ${{ matrix.arch }}
+          target: ${{ matrix.target }}
+          profile: ${{ matrix.profile }}
+          cores: 2
+          ram-size: 2048M
+          heap-size: 256M
+          disable-animations: true
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -no-metrics
+          script: bash scripts/run_rendernode_instrumentation.sh a4
+
+  signed-smoke:
+    needs: [candidate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {device: phone31, arch: x86_64, target: default, profile: pixel_4}
+          - {device: tv31-lowram, arch: x86, target: android-tv, profile: tv_1080p}
+    env:
+      CANDIDATE_SHA256: ${{ needs.candidate.outputs.apk-sha256 }}
+      CANDIDATE_ARTIFACT_ID: ${{ needs.candidate.outputs.artifact-id }}
+      SMOKE_DEVICE: ${{ matrix.device }}
+      SMOKE_ABI: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: grandvisor-signed-candidate
+          path: ${{ runner.temp }}/signed-candidate
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - name: Enable emulator acceleration
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+      - name: Verify installed candidate and signed-out launch on ${{ matrix.device }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 31
+          arch: ${{ matrix.arch }}
+          target: ${{ matrix.target }}
+          profile: ${{ matrix.profile }}
+          cores: 2
+          ram-size: 2048M
+          heap-size: 256M
+          disable-animations: true
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -no-metrics
+          script: python3 scripts/a4_candidate_smoke.py
+      - name: Record smoke job outcome including infrastructure failures
+        if: always()
+        run: |
+          printf '%s\n' "status=${{ job.status }}" "device=$SMOKE_DEVICE" "commit=$GITHUB_SHA" \
+            "run=$GITHUB_RUN_ID" "attempt=$GITHUB_RUN_ATTEMPT" "artifact=$CANDIDATE_ARTIFACT_ID" \
+            "apkSha256=$CANDIDATE_SHA256" > "$RUNNER_TEMP/smoke-status.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: signed-smoke-${{ matrix.device }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/smoke-status.txt
+            ${{ runner.temp }}/smoke-result.json
+          if-no-files-found: error
+
+  farm-package-check:
+    if: github.ref == 'refs/heads/rustnativev2' && inputs.device_farm == 'verify'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - {device: samsung, arch: arm64-v8a}
+    env:
+      PITWALL_ENABLE_HUD_SWAPPY: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - *a4-build-0
+      - *a4-build-1
+      - *a4-build-2
+      - *a4-build-3
+      - *a4-build-4
+      - *a4-build-5
+      - *a4-build-6
+      - *a4-build-7
+      - *a4-build-8
+      - name: Check ARM64 packages without connecting to AWS
+        run: python3 scripts/a4_device_farm.py verify
+
+  farm-inventory:
+    if: >-
+      github.repository == 'cooldarshak/GrandVisor' && github.event_name == 'workflow_dispatch' &&
+      (inputs.device_farm == 'inventory' || inputs.device_farm == 'fixtures')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - &farm-auth
+        name: Obtain short-lived access to the GrandVisor lab
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          aws-region: us-west-2
+          role-to-assume: ${{ fromJSON(secrets.AWS_DEVICE_FARM_CONNECTION).role }}
+          mask-aws-account-id: true
+          role-session-name: grandvisor-${{ github.run_id }}
+      - name: Check free trial balance and physical Samsung inventory
+        env:
+          GV_FARM_PROJECT: ${{ fromJSON(secrets.AWS_DEVICE_FARM_CONNECTION).project }}
+        run: python3 scripts/a4_device_farm.py inventory
+
+  farm-fixtures:
+    if: inputs.device_farm == 'fixtures' && github.run_attempt == '1'
+    needs: farm-inventory
+    concurrency:
+      group: grandvisor-device-farm
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - {device: samsung, arch: arm64-v8a}
+    env:
+      PITWALL_ENABLE_HUD_SWAPPY: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - *a4-build-0
+      - *a4-build-1
+      - *a4-build-2
+      - *a4-build-3
+      - *a4-build-4
+      - *a4-build-5
+      - *a4-build-6
+      - *a4-build-7
+      - *a4-build-8
+      - *farm-auth
+      - name: Run one physical device with generated media only
+        env:
+          GV_FARM_PROJECT: ${{ fromJSON(secrets.AWS_DEVICE_FARM_CONNECTION).project }}
+        run: python3 scripts/a4_device_farm.py fixtures

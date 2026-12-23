@@ -4,7 +4,7 @@
 set -euo pipefail
 
 mode="${1:-full}"
-case "$mode" in full|tls-only|integration|smoke25|smoke25-both|smoke25-map|smoke25-tower-off|cadence50-release|long50|history-cadence|history50|cadence50|hud50|surface50|hud-map50|hud-tower50|hud-combined50|hud-map25|hud-tower25|hud-combined25|raw50|raw25|minified|full25-both|full25-map|full25-tower|full25-off|full50-both|full50-map|full50-tower|full50-off|route-soak|route-smoke) ;; *) echo "Unknown instrumentation mode: $mode" >&2; exit 2;; esac
+case "$mode" in a4|full|tls-only|integration|smoke25|smoke25-both|smoke25-map|smoke25-tower-off|cadence50-release|long50|history-cadence|history50|cadence50|hud50|surface50|hud-map50|hud-tower50|hud-combined50|hud-map25|hud-tower25|hud-combined25|raw50|raw25|minified|full25-both|full25-map|full25-tower|full25-off|full50-both|full50-map|full50-tower|full50-off|route-soak|route-smoke) ;; *) echo "Unknown instrumentation mode: $mode" >&2; exit 2;; esac
 report="${RUNNER_TEMP:?}/pitwall-rendernode-instrumentation.txt"
 : > "$report"
 if [[ -n "${PITWALL_GATE_LEDGER:-}" ]]; then : > "$PITWALL_GATE_LEDGER"; fi
@@ -86,6 +86,13 @@ run_required_instrumentation() {
   local output="$3"
   local -a extra=()
   local runner=app.grandvisor.tiled.MinifiedNativeProofRunner
+  local named_gate=false
+  if [[ "$class_name" == app.grandvisor.tiled.AvcTemporalDecoderAndroidTest ||
+        "$class_name" == app.grandvisor.tiled.AvcPhasedTransportAndroidTest ||
+        "$class_name" == app.grandvisor.CampaignButtonsAndroidTest ]]; then
+    named_gate=true
+    extra+=(-r)
+  fi
   if [[ $# -ge 4 ]]; then extra+=(-e overlayScope "$4"); fi
   if [[ $# -ge 5 ]]; then extra+=(-e overlayProof "$5"); fi
   if [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]; then
@@ -113,11 +120,41 @@ run_required_instrumentation() {
         -e class "$class_name" "${extra[@]}" \
         "app.grandvisor.test/$runner" \
         > "$output" 2>&1 || rc=$?
+    if [[ "$class_name" == app.grandvisor.tiled.AvcTemporalDecoderAndroidTest ]]; then
+      timeout 10s adb logcat -d -s GrandVisorAvcFixture:I '*:S' || true
+    fi
     if [[ "$rc" == 0 ]]; then
       # A pipeline waits for both children. Process substitution here left a
       # tr child per case behind when the container init did not reap exits.
       if [[ "$(tr -d '\r' < "$output" | grep -Fxc "$expected_footer" || true)" == 1 ]] &&
          ! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|Process crashed' "$output"; then
+        if [[ "$named_gate" == true ]]; then
+          python3 - "$class_name" "$output" <<'PY' || return 1
+from pathlib import Path
+import re
+import sys
+from scripts.plan_v_phone_instrumentation import verify
+
+name, output = sys.argv[1:]
+source = Path("app/src/androidTest/java", *name.split(".")).with_suffix(".kt")
+methods = re.findall(r"^\s*@Test\s+fun\s+(\w+)\(", source.read_text(), re.M)
+required = {
+    "app.grandvisor.tiled.AvcTemporalDecoderAndroidTest": {
+        "moves1080pBetweenCamerasInMixedWideHeaderGroupsOnOneDecoder",
+        "cancelledPresentationJoinsCodecProducerBeforeExtractorTeardown",
+        "maplessTransportPlaylistsFeedOneDecoderAcrossSegmentBoundaries",
+        "staggeredTransportGroupsKeepOriginalTimestampsOnOneDecoder",
+    },
+    "app.grandvisor.tiled.AvcPhasedTransportAndroidTest": {
+        "keepsStaggeredPicturesAndRetiresOnlyAfterTheNextOriginalIdr",
+    },
+    "app.grandvisor.CampaignButtonsAndroidTest": {"fiveStartsAndTwoResumesExplainRefusalsWithoutPlayback"},
+}[name]
+if not required.issubset(methods):
+    raise ValueError("Missing required instrumentation case in " + name)
+verify(Path(output).read_text(), [name + "#" + method for method in methods])
+PY
+        fi
         if [[ "$class_name" == *HudPanelParityAndroidTest ]]; then
           timeout 15s adb logcat -d -s PitwallPlanI:I '*:S' >> "$output" || return 1
           python3 "$(dirname "${BASH_SOURCE[0]}")/plan_i_functional.py" oracle "$output" || return 1
@@ -245,7 +282,7 @@ run_g0_gate() {
   local a2_shadow_report="${RUNNER_TEMP:?}/pitwall-a2-shadow-observer-api-$sdk-instrumentation.txt"
   if ! run_required_instrumentation \
     app.grandvisor.PlanA2SelectionShadowObserverAndroidTest \
-    'OK (3 tests)' "$a2_shadow_report"; then
+    'OK (4 tests)' "$a2_shadow_report"; then
     failed_gates+=("PlanA2SelectionShadowObserverAndroidTest")
   fi
   cat "$a2_shadow_report" >> "$report"
@@ -335,6 +372,64 @@ run_plan_j_production_gate() {
   run_required_instrumentation app.grandvisor.PlanJProductionAndroidTest 'OK (7 tests)' "$output" || failed_gates+=("PlanJProductionAndroidTest")
   cat "$output" >> "$report"
 }
+
+run_extra_integration_gate() {
+  local class_name="$1" count="$2" output
+  output="${RUNNER_TEMP:?}/pitwall-extra-${class_name##*.}.txt"
+  adb logcat -c
+  run_required_instrumentation "$class_name" "$count" "$output" ||
+      failed_gates+=("${class_name##*.}")
+  case "$class_name" in
+    *HevcSingleDecoderInstrumentationTest)
+      adb logcat -d -s GrandVisorHevcProof:I '*:S' >> "$output"
+      for asset in reassembled.mp4 reassembled_2x2.mp4; do
+        pattern="SYNTHETIC_SINGLE_HARDWARE_DECODER_PASS asset=$asset decoder=.*hardwareAccelerated=true hardwareProof=PASS"
+        if [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]; then
+          pattern="$pattern|SYNTHETIC_SINGLE_EMULATOR_DECODER_PASS asset=$asset decoder=.*hardwareAccelerated=false hardwareProof=NOT_TESTED"
+        fi
+        [[ "$(grep -Ec "$pattern" "$output" || true)" == 1 ]] || failed_gates+=("SingleDecoderEvidence")
+      done ;;
+    *HevcComposedPlaybackInstrumentationTest)
+      adb logcat -d -s GrandVisorHevcMedia3:I '*:S' >> "$output"
+      pattern='MEDIA3_COMPOSED_CMAF_PASS decoder=.*hardwareAccelerated=true hardwareProof=PASS'
+      if [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]; then
+        pattern="$pattern|MEDIA3_COMPOSED_CMAF_EMULATOR_PASS decoder=.*hardwareAccelerated=false hardwareProof=NOT_TESTED"
+      fi
+      grep -Eq "$pattern" "$output" || failed_gates+=("ComposedDecoderEvidence") ;;
+    *ArchiveStartupPlaybackAndroidTest)
+      adb logcat -d -s PitwallArchiveProof:I '*:S' >> "$output"
+      for marker in ARCHIVE_MATCHED_SUMMARY ARCHIVE_VISIBLE_HANDOFF ARCHIVE_VISIBLE_ROLLBACK; do
+        grep -q "$marker" "$output" || failed_gates+=("$marker")
+      done ;;
+    *BakedCastEncodedAvAndroidTest)
+      adb logcat -d -s PitwallCastProof:I '*:S' >> "$output"
+      grep -q BAKED_REAL_AV_PROOF "$output" || failed_gates+=("BakedCastEncodedAvEvidence") ;;
+  esac
+  cat "$output" >> "$report"
+}
+
+if [[ "$mode" == a4 ]]; then
+  # Local synthetic data only. No account, protected streams or signing secrets.
+  sha256sum "$apk" "$tests"
+  for spec in Media3TimelinePreflightAndroidTest:1 PlanA2NativeSessionShadowAndroidTest:7 \
+      PlanA2SelectionShadowObserverAndroidTest:4 OverlayRetainedRenderNodeAndroidTest:2 HudPanelParityAndroidTest:3; do
+    name="${spec%:*}"
+    count="${spec##*:}"
+    expected="OK ($count tests)"
+    if [[ "$count" == 1 ]]; then expected="OK (1 test)"; fi
+    run_required_instrumentation "app.grandvisor.$name" "$expected" "$RUNNER_TEMP/$name.txt" || failed_gates+=("$name")
+  done
+  run_extra_integration_gate app.grandvisor.CampaignButtonsAndroidTest 'OK (1 test)'
+  run_extra_integration_gate app.grandvisor.tiled.AvcTemporalDecoderAndroidTest 'OK (14 tests)'
+  run_extra_integration_gate app.grandvisor.tiled.AvcPhasedTransportAndroidTest 'OK (1 test)'
+  run_extra_integration_gate app.grandvisor.tiled.ArchiveSegmentDeliveryAndroidTest 'OK (2 tests)'
+  run_extra_integration_gate app.grandvisor.tiled.HevcComposedPlaybackInstrumentationTest 'OK (1 test)'
+  run_extra_integration_gate app.grandvisor.tiled.ArchiveStartupPlaybackAndroidTest 'OK (4 tests)'
+  run_extra_integration_gate app.grandvisor.SingleFeedRelayoutAndroidTest 'OK (3 tests)'
+  run_extra_integration_gate app.grandvisor.scene.FiveSourceSceneRelayoutAndroidTest 'OK (1 test)'
+  finish_gates
+  exit 0
+fi
 
 if [[ "$mode" == "tls-only" ]]; then
   run_overlay_comparison_gate
@@ -651,40 +746,6 @@ cat "$delivery_report" >> "$report"
 
 # Every authored runtime proof must have its own exact class/footer ledger entry.
 # Keep the same order in serial and the integration shard.
-run_extra_integration_gate() {
-  local class_name="$1" count="$2" output
-  output="${RUNNER_TEMP:?}/pitwall-extra-${class_name##*.}.txt"
-  adb logcat -c
-  run_required_instrumentation "$class_name" "$count" "$output" ||
-      failed_gates+=("${class_name##*.}")
-  case "$class_name" in
-    *HevcSingleDecoderInstrumentationTest)
-      adb logcat -d -s GrandVisorHevcProof:I '*:S' >> "$output"
-      for asset in reassembled.mp4 reassembled_2x2.mp4; do
-        pattern="SYNTHETIC_SINGLE_HARDWARE_DECODER_PASS asset=$asset decoder=.*hardwareAccelerated=true hardwareProof=PASS"
-        if [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]; then
-          pattern="$pattern|SYNTHETIC_SINGLE_EMULATOR_DECODER_PASS asset=$asset decoder=.*hardwareAccelerated=false hardwareProof=NOT_TESTED"
-        fi
-        [[ "$(grep -Ec "$pattern" "$output" || true)" == 1 ]] || failed_gates+=("SingleDecoderEvidence")
-      done ;;
-    *HevcComposedPlaybackInstrumentationTest)
-      adb logcat -d -s GrandVisorHevcMedia3:I '*:S' >> "$output"
-      pattern='MEDIA3_COMPOSED_CMAF_PASS decoder=.*hardwareAccelerated=true hardwareProof=PASS'
-      if [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]; then
-        pattern="$pattern|MEDIA3_COMPOSED_CMAF_EMULATOR_PASS decoder=.*hardwareAccelerated=false hardwareProof=NOT_TESTED"
-      fi
-      grep -Eq "$pattern" "$output" || failed_gates+=("ComposedDecoderEvidence") ;;
-    *ArchiveStartupPlaybackAndroidTest)
-      adb logcat -d -s PitwallArchiveProof:I '*:S' >> "$output"
-      for marker in ARCHIVE_MATCHED_SUMMARY ARCHIVE_VISIBLE_HANDOFF ARCHIVE_VISIBLE_ROLLBACK; do
-        grep -q "$marker" "$output" || failed_gates+=("$marker")
-      done ;;
-    *BakedCastEncodedAvAndroidTest)
-      adb logcat -d -s PitwallCastProof:I '*:S' >> "$output"
-      grep -q BAKED_REAL_AV_PROOF "$output" || failed_gates+=("BakedCastEncodedAvEvidence") ;;
-  esac
-  cat "$output" >> "$report"
-}
 run_extra_integration_gate app.grandvisor.tiled.HevcSingleDecoderInstrumentationTest 'OK (2 tests)'
 run_extra_integration_gate app.grandvisor.tiled.HevcComposedPlaybackInstrumentationTest 'OK (1 test)'
 run_extra_integration_gate app.grandvisor.tiled.ArchiveStartupPlaybackAndroidTest 'OK (4 tests)'

@@ -5,6 +5,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanJDiagnosticCompressionTest {
+    @Test fun compressedReportsUseRegisteredFixedAndLegacyProfilesOnly() {
+        fun allowed(id: String) = PlanJCompressedLogs.eligible("pitwall-sample.log.txt", "Download/Pitwall/Benchmark/$id/")
+        assertTrue(allowed("J-TV-08"))
+        assertTrue(allowed("J-MOB-08"))
+        assertFalse(allowed("J-TV-07"))
+        assertFalse(allowed("J-MOB-09"))
+        assertFalse(allowed("other/J-TV-00"))
+    }
     private val raw=ByteArray(512*1024){(it%17).toByte()}
     private fun archive(data:ByteArray):ByteArray{
         val out=ByteArrayOutputStream()

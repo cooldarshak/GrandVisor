@@ -11,14 +11,22 @@ internal data class TowerRegionVisualKeys(
 ) {
     /** The first four groups replay in original painter order on the same
      * HWUI target: backdrop, identity, telemetry and lap/gap. No extra bitmap. */
-    fun commandGroups(): Array<Any> = arrayOf(
-        listOf(base.retired, base.selected, base.density),
-        listOf(base.name, base.position, base.positionChange, base.teamColor, base.density, base.fontScale),
-        listOf(base.gear, base.speed, base.density, base.fontScale),
-        listOf(base.lastLap, base.bestLap, base.interval, base.leader, base.lastPace, base.bestPace,
-            base.inPit, base.density, base.fontScale),
+    // Typed keys avoid temporary lists, vararg arrays and boxing every
+    // primitive in every timing row on each telemetry tick.
+    private data class Backdrop(val retired:Boolean,val selected:Boolean,val density:Float)
+    private data class Identity(val name:String,val position:String,val change:Int?,val color:Int?,
+        val density:Float,val fontScale:Float)
+    private data class Telemetry(val gear:String,val speed:String,val density:Float,val fontScale:Float)
+    private data class Times(val last:String,val best:String,val interval:String,val leader:String,
+        val lastPace:Pace?,val bestPace:Pace?,val pit:Boolean,val density:Float,val fontScale:Float)
+
+    fun commandGroups(): Array<Any> = with(base) { arrayOf(
+        Backdrop(retired, selected, density),
+        Identity(name, position, positionChange, teamColor, density, fontScale),
+        Telemetry(gear, speed, density, fontScale),
+        Times(lastLap, bestLap, interval, leader, lastPace, bestPace, inPit, density, fontScale),
         sectors, tyre,
-    )
+    ) }
 
     /** The retained row can skip reconstructing keys when its immutable text
      * snapshot is still current and the non-text painter inputs match. */
@@ -39,9 +47,37 @@ internal data class TowerRegionVisualKeys(
         val leader: String, val lastPace: Pace?, val bestPace: Pace?,
         val density: Float, val fontScale: Float,
     )
-    internal data class Sector(
+    /** Compare the painted fields directly on the published immutable cells.
+     * Previous lap text belongs to other views. Copying it out of each key
+     * allocated a list and new cells every time a speed-only update rebuilt a row. */
+    internal class Sector(
         val cells: List<SectorCell?>, val density: Float, val fontScale: Float,
-    )
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is Sector || density.toBits() != other.density.toBits() ||
+                fontScale.toBits() != other.fontScale.toBits() || cells.size != other.cells.size) return false
+            if (cells === other.cells) return true
+            for (index in cells.indices) {
+                val cell = cells[index]
+                val candidate = other.cells[index]
+                if (cell === candidate) continue
+                if (cell == null || candidate == null || cell.time != candidate.time ||
+                    cell.pace != candidate.pace || cell.segments != candidate.segments) return false
+            }
+            return true
+        }
+
+        override fun hashCode(): Int {
+            var cellHash = 1
+            for (cell in cells) {
+                val visible = if (cell == null) 0 else
+                    31 * (31 * cell.time.hashCode() + cell.pace.hashCode()) + cell.segments.hashCode()
+                cellHash = 31 * cellHash + visible
+            }
+            return 31 * (31 * cellHash + density.hashCode()) + fontScale.hashCode()
+        }
+    }
     internal data class TyreRegion(
         val compound: String?, val laps: Int?, val density: Float, val fontScale: Float,
     )
@@ -61,12 +97,7 @@ internal fun towerRegionVisualKeys(
         lastPace = state.lastLap?.pace, bestPace = state.bestLap?.pace,
         density = density, fontScale = fontScale,
     ),
-    sectors = TowerRegionVisualKeys.Sector(
-        // Previous-lap text is used elsewhere, never painted by this row.
-        // A previousTime-only update must not re-record visible mini-sectors.
-        prepared.sectors.map { cell -> if (cell == null || cell.previousTime.isEmpty()) cell else cell.copy(previousTime = "") },
-        density, fontScale,
-    ),
+    sectors = TowerRegionVisualKeys.Sector(prepared.sectors, density, fontScale),
     tyre = TowerRegionVisualKeys.TyreRegion(
         tyre?.compound, tyre?.laps, density, fontScale,
     ),

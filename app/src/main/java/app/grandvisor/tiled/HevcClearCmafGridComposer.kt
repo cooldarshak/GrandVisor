@@ -76,6 +76,7 @@ internal object HevcClearCmafGridComposer {
         val sourceNalCopyBytesAvoided: Long = 0,
         val rewrittenTailStagingBytesAvoided: Long = 0,
         val reusedSourceHeaders: Int = 0,
+        val sourcePieces: List<ArchiveGop> = emptyList(),
     )
 
     internal data class SourceSample(
@@ -89,7 +90,13 @@ internal object HevcClearCmafGridComposer {
 
     internal data class SourceFragment(
         val baseDecodeTime: Long,
-        val samples: List<SourceSample>
+        val samples: List<SourceSample>,
+        val splittableSequence: Int? = null,
+        val producerTime: ByteArray? = null,
+        val cutRejection: String? = null,
+        val trailingClock: Boolean = false,
+        val localIndexAt: Int = -1,
+        val typeAt: Int = -1,
     )
 
     internal data class ParsedFeed(
@@ -106,6 +113,7 @@ internal object HevcClearCmafGridComposer {
         val annexBEquivalentBytes: Int,
         val cmafInspectorNanos: Long,
         val nalInspectorNanos: Long,
+        val syncIdrsVerified: Boolean = false,
     )
 
     /** One-use source proof produced on its own feed worker. It is not an
@@ -138,7 +146,8 @@ internal object HevcClearCmafGridComposer {
             feed.validatedInitialization,feed.mediaFragments.toList(),parseFeed(feed,index))
 
     /** A single clear source needs no stitching. Keep its bytes, after the same protection/syntax checks. */
-    fun passThrough(feed: Feed, transferMediaOwnership: Boolean = false): Output {
+    fun passThrough(feed: Feed, transferMediaOwnership: Boolean = false,
+                    window: ArchiveGop.Window? = null): Output {
         val parsed = parseFeed(feed, 0, retainSpans = false)
         try {
             val sps = parsed.config.sps.single()
@@ -149,7 +158,16 @@ internal object HevcClearCmafGridComposer {
                 if (transferMediaOwnership) feed.mediaFragments.toList() else feed.mediaFragments.map { it.copyOf() },
                 sps.width, sps.height, sps.displayWidth, sps.displayHeight,
                 parsed.fragments.sumOf { it.samples.size }, parsed.fragments.size, emptyList(),
-                sourceNalCopyBytesAvoided = parsed.validatedNalBytes)
+                sourceNalCopyBytesAvoided = parsed.validatedNalBytes,
+                sourcePieces = if (window == null) emptyList() else {
+                    val seq = parsed.fragments.singleOrNull()?.splittableSequence
+                    when {
+                        feed.mediaFragments.size != 1 -> window.reject("MULTIPLE_FRAGMENTS")
+                        !parsed.syncIdrsVerified -> window.reject("NON_IDR_SYNC")
+                        seq == null -> window.reject(parsed.fragments.singleOrNull()?.cutRejection ?: "BOX_LAYOUT")
+                        else -> ArchiveGop.fromSource(parsed, window, seq)
+                    }
+                })
         } finally {
             releaseNalSpans(parsed)
         }
@@ -401,6 +419,7 @@ internal object HevcClearCmafGridComposer {
         val nalUnits = ArrayList<HevcBitstream.NalSpan>()
         val verifiedSliceHeaders = java.util.IdentityHashMap<HevcBitstream.NalSpan, HevcSliceHeaderParser.SliceHeader>()
         var firstVclType: Int? = null
+        var syncIdrsVerified = !retainSpans
         var validatedNalBytes = 0L
         var borrowedVclBytes = 0L
         var validatedAnnexBBytes = 0L
@@ -449,6 +468,9 @@ internal object HevcClearCmafGridComposer {
                         sampleLength = sample.length,
                         retainNalUnits = false
                     )
+                    if (syncIdrsVerified && (sample.flags and 0x10000L) == 0L &&
+                        (!accessUnit.isIdrPicture || accessUnit.slices.any { it.header.nalUnitType !in 19..20 }))
+                        syncIdrsVerified = false
                     var slice = 0
                     accessUnit.nalUnitRanges.forEachIndexed { nalIndex, nal ->
                         val verified = accessUnit.slices.getOrNull(slice)?.takeIf { it.nalIndex == nalIndex }
@@ -468,7 +490,8 @@ internal object HevcClearCmafGridComposer {
             return ParsedFeed(track, config, rawParameterSets, fragments, metadata,
                 nalUnits, verifiedSliceHeaders, firstVclType, validatedNalBytes, borrowedVclBytes, annexBEquivalentBytes,
                 cmafInspectorNanos = cmafInspectorNanos.coerceAtLeast(0L),
-                nalInspectorNanos = (System.nanoTime() - nalInspectStarted).coerceAtLeast(0L))
+                nalInspectorNanos = (System.nanoTime() - nalInspectStarted).coerceAtLeast(0L),
+                syncIdrsVerified = syncIdrsVerified)
         } catch (error: Throwable) {
             nalUnits.clear()
             throw error
@@ -552,7 +575,8 @@ internal object HevcClearCmafGridComposer {
         require(top.filter { it.type !in setOf("styp", "sidx", "emsg", "prft", "free") }.map { it.type } == listOf("moof", "mdat")) {
             "Expected one moof followed by one mdat with optional CMAF metadata boxes"
         }
-        val traf = boxes(bytes, moof.payloadStart, moof.end).singleOrNull { it.type == "traf" }
+        val moofChildren = boxes(bytes, moof.payloadStart, moof.end)
+        val traf = moofChildren.singleOrNull { it.type == "traf" }
             ?: error("Expected exactly one traf")
         val children = boxes(bytes, traf.payloadStart, traf.end)
         require(children.none { it.type in ENCRYPTION_BOXES }) {
@@ -638,7 +662,88 @@ internal object HevcClearCmafGridComposer {
         }
         require(!t.hasRemaining()) { "Unexpected trailing trun bytes" }
         require(cursor == mdat.end.toLong()) { "Sample sizes do not exactly cover the mdat payload" }
-        return SourceFragment(baseDecodeTime, samples)
+        // Do not discard events, clock references or unfamiliar metadata. A
+        // canonical fragment can only replace the known boxes checked above.
+        val mfhd = moofChildren.singleOrNull { it.type == "mfhd" }
+        // Preserve a standard absolute clock once, on its original side of
+        // the payload. Never move timed events or stale byte-range indexes.
+        val refs = top.filter { it.type == "prft" }
+        val ref = refs.singleOrNull()
+        val data = ByteBuffer.wrap(bytes)
+        val producerTime = ref?.takeIf {
+            (it.end <= moof.start || it.start >= mdat.end) && it.end - it.start in 28..32 &&
+                it.payloadStart == it.start + 8 &&
+                data.getInt(it.payloadStart + 4).toLong() and 0xffffffffL == trackId &&
+                when (data.getInt(it.payloadStart)) {
+                    0 -> it.end - it.start == 28
+                    0x01000000 -> it.end - it.start == 32 && data.getLong(it.payloadStart + 16) >= 0
+                    else -> false
+                }
+        }?.let { bytes.copyOfRange(it.start,it.end) }
+        val types = top.filter { it.type == "styp" && it.start >= mdat.end }
+        val validatedType = types.singleOrNull()?.takeIf {
+            segmentType(data,it)
+        }
+        val indexes = top.filter { it.type == "sidx" && it.start >= mdat.end }
+        val localIndex = indexes.singleOrNull()?.takeIf {
+            it.payloadStart == it.start+8 &&
+                directIndex(data, it, trackId)
+        }
+        val rejection = when {
+            mfhd == null || mfhd.end - mfhd.payloadStart != 8 || data.getInt(mfhd.payloadStart) != 0 -> "BOX_MFHD"
+            moofChildren.count { it.type != "free" } != 2 -> "BOX_MOOF_EXTRA"
+            children.count { it.type != "free" } != 3 -> "BOX_TRAF_EXTRA"
+            top.any { it.start >= mdat.end && it.type == "emsg" } -> "TRAILING_EVENT"
+            indexes.isNotEmpty() && localIndex == null -> "TRAILING_INDEX"
+            types.isNotEmpty() && validatedType == null -> "TRAILING_TYPE"
+            top.any { it.start >= mdat.end && it.type == "prft" } && producerTime == null -> "TRAILING_CLOCK_INVALID"
+            top.any { it.type == "emsg" } -> "BOX_EVENT"
+            refs.isNotEmpty() && producerTime == null -> "BOX_PRFT"
+            else -> null
+        }
+        val sequence = if (rejection == null) data.getInt(requireNotNull(mfhd).payloadStart + 4) else null
+        return SourceFragment(baseDecodeTime, samples, sequence, producerTime, rejection,
+            ref != null && ref.start >= mdat.end && producerTime != null, localIndex?.start ?: -1, validatedType?.start ?: -1)
+    }
+
+    // Validate a bounded ISO segment declaration. Major brand, opaque
+    // minor version and zero or more four-byte compatible brands. Preserve
+    // the provider object verbatim and use only the verified sample table
+    // for local pieces. A type declaration cannot authorize a new cut.
+    private fun segmentType(data:ByteBuffer, box:Box):Boolean {
+        val size = box.end-box.start
+        if (box.payloadStart != box.start+8 || size !in 16..272 ||
+            size%4 != 0 || data.getInt(box.start)!=size) return false
+        var known = false
+        for (offset in box.payloadStart until box.end step 4) {
+            if (offset == box.payloadStart+4) continue
+            for (i in 0..3) if (data.get(offset+i).toInt() !in 32..126) return false
+            when (data.getInt(offset)) {
+                0x6d736468, 0x6d736978, 0x636d6673, 0x636d6663, 0x69736f36, 0x69736f6d, 0x64617368 -> known=true
+            }
+        }
+        return known
+    }
+
+    // A trailing index points forward. Never use it as proof of random access
+    // inside the preceding mdat. Accept only structurally valid direct indexes.
+    private fun directIndex(data: ByteBuffer, box: Box, track: Long): Boolean {
+        val size = box.end - box.start
+        if (size !in 44..(40+12*2048) || data.getInt(box.start) != size) return false
+        val input = data.duplicate().apply { position(box.payloadStart); limit(box.end) }
+        val version = input.int
+        if (input.int.toLong() and 0xffffffffL != track || input.int == 0) return false
+        when (version) {
+            0 -> { input.long }
+            0x1000000 -> if (input.long < 0 || input.long < 0) return false
+            else -> return false
+        }
+        val count = input.int
+        if (count !in 1..2048 || input.remaining() != 12*count) return false
+        repeat(count) {
+            if (input.int <= 0 || input.int == 0 || (input.int ushr 28 and 7) == 7) return false
+        }
+        return true
     }
 
     private data class Box(val type: String, val start: Int, val payloadStart: Int, val end: Int)

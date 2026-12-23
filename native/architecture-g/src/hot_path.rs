@@ -17,27 +17,68 @@ impl Default for PositionCursor {
     }
 }
 
-/// Copy a clear AVC encoder access unit to its final Annex-B destination.
-/// Four-byte AVCC lengths and four-byte start codes occupy the same space.
-/// Preserve the previous Annex-B pass-through rule, including 3-byte prefixes.
-pub fn visit_avc_annex_b(input: &[u8], mut write: impl FnMut(usize, &[u8]) -> Option<()>) -> Option<()> {
-    if input.is_empty() || input.len() > 48 * 1024 * 1024 { return None; }
-    if input.len() >= 4 && input[0] == 0 && input[1] == 0 &&
-        (input[2] == 1 || (input[2] == 0 && input[3] == 1)) {
-        return write(0, input);
+const AMBIGUOUS: i32 = -2; // Preserve both interpretations without writing or rerunning Kotlin.
+const ANNEX_B: i32 = 1;
+const AVCC: i32 = 2;
+
+fn avc_header(byte: u8) -> bool {
+    byte < 128 && (1..=23).contains(&(byte & 31))
+}
+
+fn annex_framing(input: &[u8], established: bool) -> bool {
+    let Some(body) = input.strip_prefix(&[0, 0, 0, 1]).or_else(|| input.strip_prefix(&[0, 0, 1])) else {
+        return false;
+    };
+    if !body.first().is_some_and(|&b| avc_header(b)) { return false; }
+    if established { return true; }
+    // Only the initial framing decision needs to walk every start code.
+    let mut zeros = 0;
+    for (i, &b) in body.iter().enumerate() {
+        if b == 0 { zeros += 1; continue; }
+        if zeros >= 2 && (b == 2 || (b == 1 && !body.get(i + 1).is_some_and(|&h| avc_header(h)))) {
+            return false;
+        }
+        zeros = 0;
     }
-    let mut at: usize = 0;
+    true
+}
+
+fn avcc_framing(mut data: &[u8], established: bool) -> bool {
+    while !data.is_empty() {
+        let Some((len, rest)) = data.split_first_chunk::<4>() else { return false; };
+        let Some((nal, tail)) = rest.split_at_checked(u32::from_be_bytes(*len) as usize) else { return false; };
+        if !nal.first().is_some_and(|&b| avc_header(b)) ||
+            (!established && nal.windows(3).any(|v| v == [0, 0, 1])) { return false; }
+        data = tail;
+    }
+    true
+}
+
+/// Framing belongs to one encoder output format. An AVCC length such as
+/// 357 (00 00 01 65) can look exactly like an Annex B IDR. Without earlier
+/// evidence require a single complete interpretation before writing anything.
+pub fn visit_avc_annex_b(input: &[u8], framing: i32,
+                         mut write: impl FnMut(usize, &[u8]) -> Option<()>) -> Option<i32> {
+    if input.is_empty() || input.len() > 48 * 1024 * 1024 || !(0..=2).contains(&framing) {
+        return None;
+    }
+    let annex = framing != AVCC && annex_framing(input, framing == ANNEX_B);
+    let avcc = framing != ANNEX_B && avcc_framing(input, framing == AVCC);
+    if annex && avcc { return Some(AMBIGUOUS); }
+    if !annex && !avcc { return None; }
+    if annex {
+        write(0, input)?;
+        return Some(ANNEX_B);
+    }
+    let mut at = 0;
     while at < input.len() {
-        let header_end = at.checked_add(4)?;
-        let len = u32::from_be_bytes(input.get(at..header_end)?.try_into().ok()?) as usize;
-        if len == 0 { return None; }
-        let end = header_end.checked_add(len)?;
-        let payload = input.get(header_end..end)?;
+        let start = at + 4;
+        let len = u32::from_be_bytes(input[at..start].try_into().ok()?) as usize;
         write(at, &[0, 0, 0, 1])?;
-        write(header_end, payload)?;
-        at = end;
+        write(start, &input[start..start + len])?;
+        at = start + len;
     }
-    Some(())
+    Some(AVCC)
 }
 
 /// Last timestamp <= now, including duplicate timestamp runs.
@@ -508,17 +549,50 @@ mod timestamp_window_tests {
 mod avc_access_unit_tests {
     use super::*;
     #[test]
+    fn avcc_length_is_not_a_three_byte_start_code() {
+        let mut packet = [0x55; 260];
+        packet[..5].copy_from_slice(&[0, 0, 1, 0, 0x65]);
+        let mut out = [0; 260];
+        visit_avc_annex_b(&packet, 0, |at, bytes| {
+            out[at..at + bytes.len()].copy_from_slice(bytes);
+            Some(())
+        }).unwrap();
+        assert_eq!(&out[..5], &[0, 0, 0, 1, 0x65]);
+        assert_eq!(&out[5..], &packet[5..]);
+    }
+
+    #[test]
+    fn ambiguous_357_byte_nal_requires_encoder_framing() {
+        let mut packet = [0x55; 361];
+        packet[..5].copy_from_slice(&[0, 0, 1, 0x65, 0x41]);
+        assert_eq!(visit_avc_annex_b(&packet, 0, |_, _| panic!("ambiguous write")), Some(AMBIGUOUS));
+        for framing in [AVCC, ANNEX_B] {
+            let mut out = [0; 361];
+            assert_eq!(visit_avc_annex_b(&packet, framing, |at, bytes| {
+                out[at..at + bytes.len()].copy_from_slice(bytes);
+                Some(())
+            }), Some(framing));
+            let mut expected = packet;
+            if framing == AVCC { expected[..4].copy_from_slice(&[0, 0, 0, 1]); }
+            assert_eq!(out, expected);
+        }
+        // An embedded second start code rules out a single AVCC payload.
+        packet[90..94].copy_from_slice(&[0, 0, 1, 0x41]);
+        assert_eq!(visit_avc_annex_b(&packet, 0, |_, _| Some(())), Some(ANNEX_B));
+    }
+
+    #[test]
     fn framing_preserves_size_and_validates_all_nals() {
         let avcc = [0,0,0,2,0x65,0x11,0,0,0,2,0x06,0x12];
         let mut out = [0;12];
-        assert_eq!(visit_avc_annex_b(&avcc, |at, bytes| {
+        assert_eq!(visit_avc_annex_b(&avcc, 0, |at, bytes| {
             out[at..at+bytes.len()].copy_from_slice(bytes); Some(())
-        }), Some(()));
+        }), Some(AVCC));
         assert_eq!(out, [0,0,0,1,0x65,0x11,0,0,0,1,0x06,0x12]);
-        assert_eq!(visit_avc_annex_b(&out, |_,_| Some(())), Some(()));
+        assert_eq!(visit_avc_annex_b(&out, 0, |_,_| Some(())), Some(ANNEX_B));
         for bad in [&[0,0,0,0][..], &[0,0,0,2,0x65][..], &[0,0][..],
             &[0,0,0,2,0x65,0x11,0][..], &[][..]] {
-            assert_eq!(visit_avc_annex_b(bad, |_,_| Some(())), None);
+            assert_eq!(visit_avc_annex_b(bad, 0, |_,_| Some(())), None);
         }
     }
 }

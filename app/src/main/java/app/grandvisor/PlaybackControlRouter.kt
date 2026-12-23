@@ -40,7 +40,7 @@ internal class PlaybackControlRouter(
                  fallback: () -> Decision, apply: () -> Unit): Decision {
         val observer = PlanA2ActivationEvidence.controlObserver()
         val capture = PlanA31OwnerTrace.controlCapture
-        val ticket = if (DiagnosticLogs.recording) ++command else 0L
+        val ticket = if (PlanA31OwnerTrace.observingOperations) ++command else 0L
         val control = controlDecision(op, a, b, flags, fallback)
         val result = control.decision
         val metrics = observer?.metrics

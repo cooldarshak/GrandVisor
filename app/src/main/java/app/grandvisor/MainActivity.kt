@@ -56,6 +56,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.draw.clipToBounds
@@ -64,6 +66,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.ui.PlayerView
@@ -117,6 +120,10 @@ class MainActivity : FragmentActivity() {
         CrashReports.install(applicationContext)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // Initialize Coil's shared disk cache away from the first catalogue draw.
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            coil.Coil.imageLoader(applicationContext).diskCache
+        }
         playbackOwner = PlaybackLifetime.attach(applicationContext, this, browserIdentity = {
             val userAgent = WebSettings.getDefaultUserAgent(this).replace("; wv", "")
             val chromeMajor = WebView.getCurrentWebViewPackage()?.versionName?.substringBefore('.') ?: "140"
@@ -209,6 +216,9 @@ class MainActivity : FragmentActivity() {
         if (mediaControls?.handleKey(event) == true) return true
         if (!displayInteractive() && ForegroundMediaPolicy.command(event.keyCode) != null &&
             app.tiles.isNotEmpty() && !app.retainForCast()) return true
+        // A keyboard attached during a touch edit must reach Compose input-mode
+        // handling without seeking or toggling the underlying player.
+        if (app.picker != null) return super.dispatchKeyEvent(event)
         return app.onRemoteKey(event) || super.dispatchKeyEvent(event)
     }
 
@@ -243,14 +253,15 @@ class MainActivity : FragmentActivity() {
         if (!ownsController()) return
         controllerCompositionRetired = false
         setContent {
-            val appearance = app.settings.appearance
-            androidx.compose.runtime.SideEffect {
+            val appearance = app.settings.style.resolve(app.settings.appearance)
+            androidx.compose.runtime.DisposableEffect(window, appearance) {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
                     isAppearanceLightStatusBars = appearance == AppAppearance.LIGHT
                     isAppearanceLightNavigationBars = appearance == AppAppearance.LIGHT
                 }
+                onDispose { }
             }
-            AppTheme(appearance) { Root(app) }
+            AppTheme(appearance, app.settings.style) { Root(app) }
         }
     }
 
@@ -305,6 +316,11 @@ class MainActivity : FragmentActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (::app.isInitialized && ownsController() && !app.retainForCast() &&
+            (level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND))
+            app.onPlaybackMemoryPressure()
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
             trimOptionalPlaybackMemory()
     }
@@ -357,20 +373,23 @@ class MainActivity : FragmentActivity() {
  * 16:9, growing out of the tile's place on screen (the source rect), with auto-enter on swipe
  * home while watching.
  */
-fun pipParams(context: Context, tile: Tile?, autoEnter: Boolean, playing: Boolean): PictureInPictureParams =
+internal data class PipHint(val autoEnter: Boolean, val playing: Boolean, val bounds: IntRect?) {
+    enum class Update { IMMEDIATE, GEOMETRY, UNCHANGED }
+
+    fun updateFrom(prior: PipHint?): Update = when {
+        prior == null || prior.autoEnter != autoEnter || prior.playing != playing -> Update.IMMEDIATE
+        prior.bounds != bounds -> Update.GEOMETRY
+        else -> Update.UNCHANGED
+    }
+}
+
+private fun pipParams(hint: PipHint, actions: List<RemoteAction>): PictureInPictureParams =
     PictureInPictureParams.Builder()
         .setAspectRatio(Rational(16, 9))
-        .setActions(
-            listOf(
-                pipAction(context, R.drawable.ic_pip_back, "Back 10 seconds", PIP_BACK, 1),
-                if (playing) pipAction(context, R.drawable.ic_pip_pause, "Pause", PIP_PLAY, 2)
-                else pipAction(context, R.drawable.ic_pip_play, "Play", PIP_PLAY, 2),
-                pipAction(context, R.drawable.ic_pip_forward, "Forward 10 seconds", PIP_FORWARD, 3),
-            )
-        )
+        .setActions(actions)
         .apply {
-            tile?.let { setSourceRectHint(Rect(it.x.toInt(), it.y.toInt(), (it.x + it.w).toInt(), (it.y + it.h).toInt())) }
-            setAutoEnterEnabled(autoEnter)
+            hint.bounds?.let { setSourceRectHint(Rect(it.left, it.top, it.right, it.bottom)) }
+            setAutoEnterEnabled(hint.autoEnter)
             setSeamlessResizeEnabled(false)
         }
         .build()
@@ -386,14 +405,39 @@ private fun pipAction(context: Context, icon: Int, title: String, action: String
     PendingIntent.getBroadcast(context, code, Intent(action).setPackage(context.packageName), PendingIntent.FLAG_IMMUTABLE),
 )
 
-/** Keeps the pop-out settings in step with what's on screen. */
+/** Do not register three new PendingIntents on each camera edit or drag. The
+ * actions belong to this Activity configuration and never outlive its scope. */
 @Composable
 private fun PipSetup(app: AppState) {
     val activity = androidx.activity.compose.LocalActivity.current ?: return
-    val tile = app.pipTile()
-    // Rounded so a drag doesn't send an update every frame.
-    LaunchedEffect(app.canPip, app.playing, tile?.id, tile?.x?.div(40)?.toInt(), tile?.y?.div(40)?.toInt(), tile?.w?.div(40)?.toInt()) {
-        activity.setPictureInPictureParams(pipParams(activity, tile, app.canPip, app.playing))
+    LaunchedEffect(activity, app) {
+        val back = pipAction(activity, R.drawable.ic_pip_back, "Back 10 seconds", PIP_BACK, 1)
+        val forward = pipAction(activity, R.drawable.ic_pip_forward, "Forward 10 seconds", PIP_FORWARD, 3)
+        val playingActions by lazy(LazyThreadSafetyMode.NONE) {
+            listOf(back, pipAction(activity, R.drawable.ic_pip_pause, "Pause", PIP_PLAY, 2), forward)
+        }
+        val pausedActions by lazy(LazyThreadSafetyMode.NONE) {
+            listOf(back, pipAction(activity, R.drawable.ic_pip_play, "Play", PIP_PLAY, 2), forward)
+        }
+        var applied: PipHint? = null
+        snapshotFlow {
+            val enabled = app.canPip
+            val tile = if (enabled || app.inPip) app.pipTile() else null
+            PipHint(enabled, app.playing, tile?.let {
+                IntRect(it.x.toInt(), it.y.toInt(), (it.x + it.w).toInt(), (it.y + it.h).toInt())
+            })
+        }.collectLatest { hint ->
+            // Set auto-enter and play/pause immediately. Collapse geometry-only
+            // bursts to their final bounds, including height-only resizes.
+            when (hint.updateFrom(applied)) {
+                PipHint.Update.UNCHANGED -> return@collectLatest
+                PipHint.Update.GEOMETRY -> kotlinx.coroutines.delay(80L)
+                PipHint.Update.IMMEDIATE -> Unit
+            }
+            val actions = if (hint.playing) playingActions else pausedActions
+            activity.setPictureInPictureParams(pipParams(hint, actions))
+            applied = hint
+        }
     }
 }
 
@@ -409,6 +453,8 @@ private fun Root(app: AppState) {
     val reducedMotion = LocalReduceMotion.current
     PipSetup(app)
     val watching = app.tiles.isNotEmpty() && !app.browsing
+    val picker = if (app.inPip) null else app.picker
+    val inlinePicker = picker != null && rememberInlinePicker(app, picker, watching)
     val handlesBack = handlesRootBack(app.backStack.size, app.tiles.isNotEmpty(),
         app.picker != null, app.tileMenu != null, app.mapSheetOpen)
     BackHandler(enabled = app.auth == AuthState.CHECKING) { app.cancelLogin() }
@@ -430,6 +476,7 @@ private fun Root(app: AppState) {
             AuthState.SIGNED_IN -> {
                 AnimatedContent(
                     targetState = watching,
+                    modifier = if (inlinePicker) Modifier.clearAndSetSemantics { } else Modifier,
                     transitionSpec = {
                         fadeIn(tween(if (reducedMotion) 0 else Motion.SCREEN_MS, easing = EaseOut)) togetherWith
                             fadeOut(tween(if (reducedMotion) 0 else Motion.FADE_MS))
@@ -447,7 +494,7 @@ private fun Root(app: AppState) {
         if (!app.inPip && app.castPickerOpen) PitwallCastSheet(app)
         if (!app.inPip) app.castPairingCode?.let { PitwallPairingDialog(it, app::confirmCastPairing) }
         if (!app.inPip) app.castAwaitingTvApprovalCode?.let { PitwallAwaitingTvApprovalDialog(it, app::stopFullSceneCast) }
-        if (!app.inPip) app.picker?.let { FeedPickerSheet(app, it) }
+        if (picker != null) FeedPickerSheet(app, picker, inlinePicker)
         // Offered while browsing, never over a stream being watched.
         if (!app.inPip && !watching) UpdatePrompt(app.updater)
         if (!app.inPip) PlanPrompt(app)
@@ -460,60 +507,66 @@ private fun Root(app: AppState) {
  * old one fading out, and going back reverses it. Artwork marked with sharedArt travels between
  * the two (a weekend card grows into the weekend page's artwork). One curve, EaseOut, throughout.
  */
+@OptIn(ExperimentalComposeUiApi::class)
+internal fun Modifier.browseContentFocus(content:FocusRequester, dock:FocusRequester, tv:Boolean) =
+    focusRequester(content).focusProperties {
+        exit = { direction ->
+            if (direction == (if (tv) FocusDirection.Left else FocusDirection.Down)) dock else FocusRequester.Default
+        }
+    }.focusGroup()
+
 @OptIn(ExperimentalSharedTransitionApi::class, ExperimentalComposeUiApi::class)
 @Composable
 internal fun Browse(app: AppState) {
     PlanA31Terminal.Observe(app)
-    val reducedMotion = LocalReduceMotion.current
+    val reducedMotion = LocalReduceMotion.current || app.isTv
     val contentFocus = remember { FocusRequester() }
     val dockFocus = remember { FocusRequester() }
     var dockFocused by remember { mutableStateOf(false) }
-    Column(
+    androidx.compose.foundation.layout.Row(
         Modifier.fillMaxSize()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        SharedTransitionLayout(
-            Modifier.weight(1f).fillMaxSize().clipToBounds()
-                .focusRequester(contentFocus)
-                .focusProperties {
-                    exit = { direction ->
-                        if (direction == FocusDirection.Down) dockFocus else FocusRequester.Default
-                    }
-                }
-                .focusGroup(),
-        ) {
-            AnimatedContent(
-                targetState = app.backStack.toList(),
-                transitionSpec = {
-                    val forward = targetState.size >= initialState.size
-                    val enter = tween<Float>(
-                        if (reducedMotion) 0 else Motion.SCREEN_MS,
-                        delayMillis = if (reducedMotion) 0 else 60, easing = EaseOut)
-                    val exit = tween<Float>(if (reducedMotion) 0 else Motion.FADE_MS, easing = EaseOut)
-                    if (forward) {
-                        (fadeIn(enter) + scaleIn(enter, initialScale = 0.98f)) togetherWith fadeOut(exit)
-                    } else {
-                        fadeIn(enter) togetherWith (fadeOut(exit) + scaleOut(exit, targetScale = 0.98f))
-                    }
-                },
-                contentKey = { it.size to it.last() },
-                label = "browse",
-            ) { stack ->
-                CompositionLocalProvider(LocalSharedScope provides this@SharedTransitionLayout, LocalPageScope provides this) {
-                    when (val screen = stack.last()) {
-                        Screen.Home -> HomeScreen(app) { !dockFocused }
-                        Screen.Search -> CatalogueSearchScreen(app)
-                        is Screen.Weekend -> WeekendScreen(app, screen.weekend, screen.artKey)
-                        Screen.Settings -> SettingsScreen(app)
-                        Screen.Calendar -> CalendarScreen(app)
-                        is Screen.Collection -> CollectionScreen(app, screen.pageId, screen.title)
-                        Screen.Archive -> ArchiveScreen(app)
+        if (app.isTv) BrowseNavigation(app, contentFocus, dockFocus, { dockFocused = it },
+            Modifier.padding(horizontal = 8.dp))
+        Column(Modifier.weight(1f).fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            SharedTransitionLayout(
+                Modifier.weight(1f).fillMaxSize().clipToBounds()
+                    .browseContentFocus(contentFocus,dockFocus,app.isTv),
+            ) {
+                AnimatedContent(
+                    targetState = app.backStack.toList(),
+                    transitionSpec = {
+                        val forward = targetState.size >= initialState.size
+                        val enter = tween<Float>(
+                            if (reducedMotion) 0 else Motion.SCREEN_MS,
+                            delayMillis = if (reducedMotion) 0 else 60, easing = EaseOut)
+                        val exit = tween<Float>(if (reducedMotion) 0 else Motion.FADE_MS, easing = EaseOut)
+                        if (forward) {
+                            (fadeIn(enter) + scaleIn(enter, initialScale = 0.98f)) togetherWith fadeOut(exit)
+                        } else {
+                            fadeIn(enter) togetherWith (fadeOut(exit) + scaleOut(exit, targetScale = 0.98f))
+                        }
+                    },
+                    contentKey = { it.size to it.last() },
+                    label = "browse",
+                ) { stack ->
+                    CompositionLocalProvider(LocalSharedScope provides this@SharedTransitionLayout, LocalPageScope provides this) {
+                        when (val screen = stack.last()) {
+                            Screen.Home -> HomeScreen(app) { !dockFocused }
+                            Screen.Search -> CatalogueSearchScreen(app)
+                            is Screen.Weekend -> WeekendScreen(app, screen.weekend, screen.artKey)
+                            Screen.Settings -> SettingsScreen(app)
+                            Screen.Calendar -> CalendarScreen(app)
+                            is Screen.Collection -> CollectionScreen(app, screen.pageId, screen.title)
+                            Screen.Archive -> ArchiveScreen(app)
+                        }
                     }
                 }
             }
+            if (!app.isTv) BrowseNavigation(app, contentFocus, dockFocus, { dockFocused = it },
+                Modifier.padding(start = 12.dp, top = 6.dp, end = 12.dp, bottom = 12.dp))
         }
-        BrowseNavigation(app, contentFocus, dockFocus, { dockFocused = it },
-            Modifier.padding(start = 12.dp, top = 6.dp, end = 12.dp, bottom = 12.dp))
     }
 }

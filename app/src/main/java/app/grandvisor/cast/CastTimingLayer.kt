@@ -203,7 +203,7 @@ private fun ReceiverTower(state: CastTimingReceiver, scale: Float, onDriver: (St
                 val backend=vector?.tower
                 val legacy=OverlayRendererMode.fromPreference(receiverRendererPreference(LocalContext.current))
                 val content:@Composable ()->Unit={
-                    TimingTowerContents(timing, visibleTable.rows, f.header, visibleTable.tyres, visibleTable.speeds,
+                    TimingTowerContents(timing.drivers,timing.isRace, visibleTable.rows, f.header, visibleTable.tyres, visibleTable.speeds,
                         f.onTop, f.speedUnit, f.tvLayout, rendererMode=backend?.rendererMode()?:legacy,
                         preparedText=prepared?.text.orEmpty(),rowOffscreen=vector?.rowOffscreen?:true) { onDriver(it, if(f.explicitMapPolicy)CastDriverSelectionPolicy.TOWER else CastDriverSelectionPolicy.LEGACY) }
                 }
@@ -272,7 +272,9 @@ private fun ReceiverMap(timing: SessionTiming, frame: CastTimingProtocol.Frame, 
     val latestAllow=rememberUpdatedState(allowMap)
     val cars=if(allowMap||frame.stop!=null)hitCars.value else emptyList()
     val mapTargets:(@Composable (List<Pair<String,Offset>>)->Unit)?=if(allowMap){{ targets ->
-        DriverTargets(targets){if(latestAllow.value)onDriver(it,CastDriverSelectionPolicy.MAP)}
+        DriverTargets(targets, timing.drivers, DriverMapActions.RECEIVER_TRACK) {
+            if (latestAllow.value) onDriver(it, CastDriverSelectionPolicy.MAP)
+        }
     }}else null
     val scene=LocalPlanJScene.current
     val vector=scene?.vector
@@ -301,7 +303,9 @@ private fun ReceiverMap(timing: SessionTiming, frame: CastTimingProtocol.Frame, 
                 val radius = (min(right - left, bottom - top) / 2 - LABEL_ROOM.value * frame.density).coerceAtLeast(1f) * scale
                 PitCircleDrawing(timing, frame.circle, p.width * scale, p.height * scale, centre, radius,
                     frame.mapOpacity, rendererMode = legacy) { targets ->
-                    if(allowMap)DriverTargets(targets) { if(latestAllow.value)onDriver(it,CastDriverSelectionPolicy.PIT) }
+                    if (allowMap) DriverTargets(targets, timing.drivers, DriverMapActions.PIT_CIRCLE) {
+                        if (latestAllow.value) onDriver(it, CastDriverSelectionPolicy.PIT)
+                    }
                 }
             } else {
                 val content:@Composable ()->Unit={
@@ -327,8 +331,10 @@ private fun ReceiverMap(timing: SessionTiming, frame: CastTimingProtocol.Frame, 
 }
 
 @Composable
-private fun DriverTargets(targets: List<Pair<String, Offset>>, selected: (String) -> Unit) {
-    DriverFocusTargets(targets, with(LocalDensity.current) { 12.dp.toPx() }, selected, selected)
+private fun DriverTargets(targets: List<Pair<String, Offset>>, drivers: Map<String, DriverInfo>,
+    actions: DriverMapActions, selected: (String) -> Unit) {
+    DriverFocusTargets(targets, with(LocalDensity.current) { 12.dp.toPx() }, selected, selected,
+        drivers = drivers, actions = actions)
 }
 
 private fun receiverRendererPreference(context:android.content.Context):String? {

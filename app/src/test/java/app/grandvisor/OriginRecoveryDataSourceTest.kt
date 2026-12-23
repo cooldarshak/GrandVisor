@@ -64,6 +64,24 @@ class OriginRecoveryDataSourceTest {
     private fun wrap(source: Source, gate: OriginRecoveryGate, speculative: Boolean = false) =
         OriginRecoveryDataSource(source, gate, ::observe, speculative)
 
+    @Test fun forwardsOpenedHeadersThroughBothArchiveWrappers() {
+        val headers = mapOf("Cache-Control" to listOf("max-age=120"), "Accept-Ranges" to listOf("bytes"))
+        val transport = object : DataSource by Source(uri) {
+            override fun getResponseHeaders() = headers
+        }
+        val recovery = OriginRecoveryDataSource(transport, OriginRecoveryGate(), ::observe)
+        val access = app.grandvisor.tiled.PickerArchiveAccess(DataSource.Factory { recovery })
+        access.activate()
+        val active = access.createDataSource()
+        active.open(spec)
+        try {
+            assertEquals(headers, recovery.responseHeaders)
+            assertEquals(headers, active.responseHeaders)
+        } finally {
+            active.close()
+        }
+    }
+
     @Test fun cameraOpenRetriesTheSameRangeAfterClosingTheTimedOutRequest() {
         val gate = OriginRecoveryGate(cooldownMs = 0L)
         val attempted = mutableListOf<DataSpec>()
@@ -98,6 +116,29 @@ class OriginRecoveryDataSourceTest {
         upstream.closeFailure = null
         candidate.close()
         assertEquals(2, upstream.closes)
+    }
+
+    @Test fun reusedDataSourceAdoptsPromotionAtTheNextOpen() {
+        val gate = OriginRecoveryGate(cooldownMs = 0L)
+        var role = OriginRecoveryPriority.PREPARATION
+        var opens = 0
+        val upstream = object : DataSource by Source(uri) {
+            override fun open(dataSpec: DataSpec): Long {
+                opens++
+                if (opens != 2) {
+                    role = OriginRecoveryPriority.PROGRAMME
+                    throw SocketTimeoutException("no headers")
+                }
+                return 2L
+            }
+        }
+        val source = OriginRecoveryDataSource(upstream, gate, ::observe, priorityOnOpen = { role })
+        assertEquals(2L, source.open(spec))
+        assertEquals(2, source.read(ByteArray(2), 0, 2))
+        source.close()
+        assertThrows(SocketTimeoutException::class.java) { source.open(spec) }
+        assertEquals(3, opens)
+        source.close()
     }
 
     @Test fun programmeReadsWhileRecoveryProbeForNewCameraWaitsForHeaders() {
@@ -247,6 +288,28 @@ class OriginRecoveryDataSourceTest {
         assertFalse(gate.acquire(key, ::observe).probe)
     }
 
+    @Test fun bytesReturnedWhileEditIsCancelledDoNotFinishTheRecoveryProbe() {
+        val gate = OriginRecoveryGate(cooldownMs = 0L)
+        gate.complete(gate.acquire(key, ::observe), OriginRecoveryGate.Outcome.TRANSIENT_FAILURE, observe())
+        val transport = Source(uri)
+        var cancelled = false
+        val upstream = object : DataSource by transport {
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                val count = transport.read(buffer, offset, length)
+                cancelled = true
+                return count
+            }
+        }
+        val probe = OriginRecoveryDataSource(upstream, gate, ::observe, playbackReadCancelled = { cancelled })
+        assertEquals(2L, probe.open(spec))
+        val failure = assertThrows(InterruptedIOException::class.java) { probe.read(ByteArray(2), 0, 2) }
+        assertEquals(NetworkRetryBudget.Failure.CANCELLED, NetworkRetryBudget.classify(failure))
+        probe.close()
+        assertEquals(1, transport.reads)
+        assertEquals(1, transport.closes)
+        assertTrue(gate.acquire(key, ::observe).probe)
+    }
+
     @Test fun fatalAndCancelledOpenDoNotManufactureTransportOutages() {
         val gate = OriginRecoveryGate(cooldownMs = 0)
         for (failure in listOf(FileNotFoundException("fixture"), InterruptedIOException("fixture"))) {
@@ -256,6 +319,33 @@ class OriginRecoveryDataSourceTest {
             wrapped.close()
             assertFalse(gate.acquire(key, ::observe).probe)
         }
+    }
+
+    @Test fun supersededArchiveReadDoesNotElectARecoveryProbeForProgramme() {
+        val gate = OriginRecoveryGate(cooldownMs = 0)
+        val error = SocketTimeoutException("fixture body timeout")
+        var cancelled = false
+        val transport = Source(uri, onRead = error)
+        val upstream = object : DataSource by transport {
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                cancelled = true
+                return transport.read(buffer, offset, length)
+            }
+        }
+        val source = OriginRecoveryDataSource(upstream, gate, ::observe, playbackReadCancelled = { cancelled })
+        assertEquals(2L, source.open(spec))
+        val retired = assertThrows(InterruptedIOException::class.java) { source.read(ByteArray(2), 0, 2) }
+        assertSame(error, retired.cause)
+        assertEquals(NetworkRetryBudget.Failure.CANCELLED, NetworkRetryBudget.classify(retired))
+        assertEquals(1, transport.closes)
+        // A request cancelled before admission must not enter the wire.
+        val unopened = Source(uri)
+        val next = OriginRecoveryDataSource(unopened, gate, ::observe, playbackReadCancelled = { cancelled })
+        assertThrows(InterruptedIOException::class.java) { next.open(spec) }
+        assertNull(unopened.opened)
+        val programme = gate.acquire(key, ::observe)
+        assertFalse(programme.probe)
+        gate.complete(programme, OriginRecoveryGate.Outcome.REACHABLE, observe())
     }
 
     @Test fun admissionDeadlineNeverCallsUpstreamAndCannotBeMistakenForTransportFailure() {

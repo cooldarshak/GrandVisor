@@ -131,7 +131,7 @@ internal fun CatalogueSearchScreen(app: AppState) {
                         } else false
                     },
                 label = { Text("Race, circuit, location or season") },
-                placeholder = { Text("Silverstone 2025") },
+                placeholder = { Text("Silverstone ${app.season - 1}") },
                 singleLine = true,
                 shape = RoundedCornerShape(18.dp),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, showKeyboardOnFocus = !app.isTv),
@@ -144,7 +144,7 @@ internal fun CatalogueSearchScreen(app: AppState) {
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (query.empty || loading || matches.isEmpty()) item(key = "status") {
                     Text(when {
-                        query.empty -> "Try British 2023, 2025, or Dutch 2026."
+                        query.empty -> "Try British ${app.season - 3}, ${app.season - 1}, or Dutch ${app.season}."
                         loading -> "Searching seasons…"
                         missing -> "Some seasons could not be loaded."
                         else -> "No results for “$queryText”."

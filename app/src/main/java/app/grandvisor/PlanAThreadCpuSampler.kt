@@ -11,7 +11,7 @@ internal object PlanAThreadCpuSampler {
     private const val ENUMERATION_LIMIT=256
     internal enum class Role { MAIN, HUD_GL_MAP, HUD_GL_TOWER, HUD_GL_COMBINED, HUD_GL_OTHER,
         HUD_RAW_MAP, HUD_RAW_TOWER, HUD_RAW_COMBINED, HUD_RAW_OTHER,
-        HWUI_RENDER, MEDIA_CODEC, MEDIA3_PLAYBACK, NETWORK, ARCHIVE, RUNTIME_GC_FINALIZER, OTHER }
+        HWUI_RENDER, VIDEO_GL, VIDEO_TEXTURE_LATCH, MEDIA_CODEC, MEDIA3_PLAYBACK, NETWORK, ARCHIVE, RUNTIME_GC_FINALIZER, OTHER }
     internal data class ThreadSample(val tid:Int,val startTicks:Long,val cpuNs:Long,val queuedNs:Long,
                                      val role:Role=Role.OTHER)
     internal data class Snapshot(val threads:Map<Int,ThreadSample>,val observed:Int,val unavailable:Int,val omitted:Int)
@@ -21,7 +21,7 @@ internal object PlanAThreadCpuSampler {
      * map/tower without retaining any arbitrary thread names in receipts. */
     internal fun hudThreadName(role:String,raw:Boolean):String {
         val kind=when(role.substringBefore('-').lowercase()){
-            "map"->"map";"tower"->"tower";"combined","both"->"both";else->"other"
+            "map","track","edge","pit"->"map";"tower"->"tower";"combined","both"->"both";else->"other"
         }
         return "GV-${if(raw)"raw"else"gl"}-$kind"
     }
@@ -37,6 +37,8 @@ internal object PlanAThreadCpuSampler {
             name=="GV-raw-both"->Role.HUD_RAW_COMBINED
             name.startsWith("GV-raw-")||name.startsWith("PitwallRawHud")->Role.HUD_RAW_OTHER
             name.startsWith("RenderThread")->Role.HWUI_RENDER
+            name.startsWith("GrandVisorSingl")->Role.VIDEO_GL
+            name.startsWith("PitwallTextureL")->Role.VIDEO_TEXTURE_LATCH
             name.startsWith("ExoPlayer:Play")->Role.MEDIA3_PLAYBACK
             name.startsWith("MediaCodec")||name.startsWith("CodecLooper")->Role.MEDIA_CODEC
             name.startsWith("OkHttp")||name.startsWith("Cronet")||name.startsWith("tokio-runtime")||name.startsWith("PitwallPlanRQui")->Role.NETWORK

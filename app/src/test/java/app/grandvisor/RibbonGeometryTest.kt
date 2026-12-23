@@ -45,9 +45,12 @@ class RibbonGeometryTest {
             for (radius in listOf(0f, 4f, 24f, 80f)) {
                 val l = 6f; val t = 9f; val r = 201f; val b = 121f
                 val ribbon = Ribbon(l, t, r, b, radius, clockwise)
+                val normal = Ribbon.Normal()
                 for (step in -200..1_200) {
                     val f = step / 1_000f
                     val before = oldRibbonAt(l, t, r, b, radius, clockwise, f)
+                    assertEquals(before.first, ribbon.pointWithNormal(f, normal))
+                    assertEquals(before.second, normal.inward)
                     val point = ribbon.point(f)
                     val inward = ribbon.inward(f)
                     assertEquals("x f=$f radius=$radius clockwise=$clockwise",

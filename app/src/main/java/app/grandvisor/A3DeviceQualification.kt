@@ -13,8 +13,11 @@ import org.json.JSONObject
 /** Device families are independent test identities, not a promotion policy.
  * Advertised capabilities do not prove the GPU/decoder/secure output route. */
 internal object A3DeviceQualification {
+    fun requiresG09Workaround(manufacturer: String, device: String, sdk: Int) =
+        sdk == 31 && manufacturer.equals("TCL", true) && device.equals("G09", true)
+
     fun family(tv:Boolean,manufacturer:String,device:String,sdk:Int):String = when {
-        tv && manufacturer.equals("TCL",true) && device.equals("G09",true) && sdk==31 -> "TCL_G09_API31_TV"
+        tv && requiresG09Workaround(manufacturer, device, sdk) -> "TCL_G09_API31_TV"
         !tv && manufacturer.equals("Samsung",true) -> "SAMSUNG_PHONE_FAMILY"
         tv -> "OTHER_TV"
         else -> "OTHER_PHONE"

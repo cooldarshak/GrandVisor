@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -84,7 +85,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
@@ -103,20 +112,39 @@ private fun describe(channel: Channel): Pair<String, String?> = when (channel.ti
     else -> channel.title.lowercase().replaceFirstChar { it.uppercase() } to null
 }
 
+// These are event targets, not observable UI state. A recycled lazy row
+// must never leave a shortcut pointing at a detached camera.
+private class PickerFocus {
+    val apply = FocusRequester()
+    var returnTo: FocusRequester? = null
+    var entered = false
+}
+
 /** Broadcast, data and driver feeds in a single D-pad navigable grid. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun FeedPickerSheet(app: AppState, picker: FeedPicker) {
+fun FeedPickerSheet(app: AppState, picker: FeedPicker, inlinePicker: Boolean = false) {
     val fontScale = LocalDensity.current.fontScale
     PlayerOptionsPanel(app::closePicker, watching = app.tiles.isNotEmpty() && !app.browsing,
-        preferredWidth = FeedPickerLayoutPolicy.panelWidthDp(fontScale).dp) {
-        val firstAction = remember { androidx.compose.ui.focus.FocusRequester() }
-        LaunchedEffect(picker.contentId) { if (app.isTv) firstAction.requestFocus() }
+        preferredWidth = FeedPickerLayoutPolicy.panelWidthDp(fontScale).dp, inlinePicker = inlinePicker) {
+        val firstAction = remember { FocusRequester() }
+        val focus = remember(picker) { PickerFocus() }
+        val tv = app.isTv && !inlinePicker
+        if (!inlinePicker && (app.isTv ||
+                androidx.compose.ui.platform.LocalInputModeManager.current.inputMode == androidx.compose.ui.input.InputMode.Keyboard)) {
+            val unavailable = picker.channels.isNullOrEmpty() || picker.error != null
+            LaunchedEffect(picker, unavailable) {
+                if (!tv || unavailable) {
+                    focus.entered = false
+                    firstAction.requestFocus()
+                }
+            }
+        }
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Choose feeds", style = UiType.title2)
-                Text("${app.pickedCount(picker)} of ${app.feedSelectionLimit} selected", style = UiType.caption)
+                PickerSelectionCount(app, picker)
             }
             GlyphButton(Icons.Rounded.Close, "Close camera picker", Modifier.focusRequester(firstAction),
                 onClick = app::closePicker)
@@ -159,8 +187,33 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker) {
                                 Modifier.width(tileSize * columns + spacing * (columns - 1)),
                                 horizontalArrangement = Arrangement.spacedBy(spacing),
                             ) {
-                                for (channel in rows[index]) {
-                                    PickCard(app, picker, channel, Modifier.size(tileSize))
+                                val row = rows[index]
+                                for ((column, channel) in row.withIndex()) {
+                                    var cell = Modifier.size(tileSize)
+                                    if (tv && index == 0 && column == 0) {
+                                        // The lazy item must be attached before requesting focus.
+                                        val entry = remember { FocusRequester() }
+                                        cell = cell.focusRequester(entry)
+                                        LaunchedEffect(picker) {
+                                            if (!focus.entered) focus.entered = entry.requestFocus()
+                                        }
+                                    }
+                                    if (tv && column == row.lastIndex) {
+                                        val edge = remember(channel) { FocusRequester() }
+                                        DisposableEffect(edge, focus) {
+                                            onDispose { if (focus.returnTo === edge) focus.returnTo = null }
+                                        }
+                                        cell = cell.focusRequester(edge).onPreviewKeyEvent { event ->
+                                            if (event.type != KeyEventType.KeyDown || event.key != Key.DirectionRight ||
+                                                picker.live && app.tiles.isEmpty()) false
+                                            else if (app.layoutMode == LayoutMode.TILE_TEST && app.pickedCount(picker) != 2) false
+                                            else if (picker.selected.isEmpty() && picker.removing.isEmpty()) false
+                                            else focus.apply.requestFocus().also { moved ->
+                                                if (moved) focus.returnTo = edge
+                                            }
+                                        }
+                                    }
+                                    PickCard(app, picker, channel, cell)
                                 }
                             }
                         }
@@ -169,86 +222,112 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker) {
             }
         }
 
-        val adds = picker.selected.size
-        val drops = picker.removing.size
-        val context = LocalContext.current
-        val unaccepted: (PlanA31PickerInput.Touch) -> Unit = remember(picker, context) {
-            { touch ->
-                if (DiagnosticLogs.recording) {
-                    DiagnosticLogs.append(context, "A31_PICKER_INPUT " + org.json.JSONObject()
-                        .put("result", if (touch.upUptimeMs == null) "TOUCH_CANCELLED" else "TOUCH_UP_WITHOUT_HANDLER")
-                        .put("contentId", picker.contentId)
-                        .put("touchDownUptimeMs", touch.downUptimeMs)
-                        .put("touchDownDispatchNs", touch.downDispatchNs)
-                        .put("touchUpUptimeMs", touch.upUptimeMs ?: org.json.JSONObject.NULL)
-                        .put("touchUpDispatchNs", touch.upDispatchNs ?: org.json.JSONObject.NULL))
-                }
+        PickerActions(app, picker, focus)
+    }
+}
+
+// Observe selection in the counter and footer, leaving grid composition, row keys,
+// pointer input and D-pad focus independent of the overall selection count.
+@Composable
+private fun PickerSelectionCount(app: AppState, picker: FeedPicker) {
+    Text("${app.pickedCount(picker)} of ${app.feedSelectionLimit} selected", style = UiType.caption)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PickerActions(app: AppState, picker: FeedPicker, focus: PickerFocus) {
+    val adds = picker.selected.size
+    val drops = picker.removing.size
+    val context = LocalContext.current
+    val unaccepted: (PlanA31PickerInput.Touch) -> Unit = remember(picker, context) {
+        { touch ->
+            if (DiagnosticLogs.recording) {
+                DiagnosticLogs.append(context, "A31_PICKER_INPUT " + org.json.JSONObject()
+                    .put("result", if (touch.upUptimeMs == null) "TOUCH_CANCELLED" else "TOUCH_UP_WITHOUT_HANDLER")
+                    .put("contentId", picker.contentId)
+                    .put("touchDownUptimeMs", touch.downUptimeMs)
+                    .put("touchDownDispatchNs", touch.downDispatchNs)
+                    .put("touchUpUptimeMs", touch.upUptimeMs ?: org.json.JSONObject.NULL)
+                    .put("touchUpDispatchNs", touch.upDispatchNs ?: org.json.JSONObject.NULL))
             }
         }
-        if (picker.live && app.tiles.isEmpty()) {
-            FlowRow(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                val fromStart = remember(picker, unaccepted) { PlanA31PickerInput(unaccepted) }
-                val live = remember(picker, unaccepted) { PlanA31PickerInput(unaccepted) }
-                PrimaryButton("From the start", enabled = adds > 0,
-                    modifier = if (DiagnosticLogs.recording) fromStart.observe(Modifier) else Modifier) {
-                    app.watchPicked(fromStart = true, input = fromStart)
-                }
-                PrimaryButton("Watch live", enabled = adds > 0,
-                    modifier = if (DiagnosticLogs.recording) live.observe(Modifier) else Modifier) {
-                    app.watchPicked(input = live)
-                }
+    }
+    if (picker.live && app.tiles.isEmpty()) {
+        FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val fromStart = remember(picker, unaccepted) { PlanA31PickerInput(unaccepted) }
+            val live = remember(picker, unaccepted) { PlanA31PickerInput(unaccepted) }
+            PrimaryButton("From the start", enabled = adds > 0,
+                modifier = if (DiagnosticLogs.recording) fromStart.observe(Modifier) else Modifier) {
+                app.watchPicked(fromStart = true, input = fromStart)
             }
-        } else {
-            val tileTest = app.layoutMode == LayoutMode.TILE_TEST
-            val picked = app.pickedCount(picker)
-            val input = remember(picker, unaccepted) { PlanA31PickerInput(unaccepted) }
-            val applyModifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
-            PrimaryButton(
-                when {
-                    tileTest && picked == 2 -> "Test these 2 feeds"
-                    tileTest -> "Choose exactly 2 feeds ($picked/2)"
-                    adds == 0 && drops == 0 -> "Pick a feed"
-                    app.tiles.isEmpty() -> if (adds == 1) "Watch 1 feed" else "Watch $adds feeds"
-                    drops == 0 -> if (adds == 1) "Add 1 feed" else "Add $adds feeds"
-                    adds == 0 -> if (drops == 1) "Remove 1 feed" else "Remove $drops feeds"
-                    else -> "Update feeds"
-                },
-                modifier = if (DiagnosticLogs.recording) input.observe(applyModifier) else applyModifier,
-                enabled = if (tileTest) channels != null && picked == 2 else adds > 0 || drops > 0,
-                selection = true,
-                onClick = { app.watchPicked(input = input) },
-            )
+            PrimaryButton("Watch live", enabled = adds > 0,
+                modifier = if (DiagnosticLogs.recording) live.observe(Modifier) else Modifier) {
+                app.watchPicked(input = live)
+            }
         }
+    } else {
+        val tileTest = app.layoutMode == LayoutMode.TILE_TEST
+        val picked = app.pickedCount(picker)
+        val input = remember(picker, unaccepted) { PlanA31PickerInput(unaccepted) }
+        val shortcut = if (!app.isTv) Modifier else Modifier.onPreviewKeyEvent { event ->
+            event.type == KeyEventType.KeyDown && event.key == Key.DirectionLeft &&
+                focus.returnTo?.requestFocus() == true
+        }
+        val applyModifier = shortcut.focusRequester(focus.apply).fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+        PrimaryButton(
+            when {
+                tileTest && picked == 2 -> "Test these 2 feeds"
+                tileTest -> "Choose exactly 2 feeds ($picked/2)"
+                adds == 0 && drops == 0 -> "Pick a feed"
+                app.tiles.isEmpty() -> if (adds == 1) "Watch 1 feed" else "Watch $adds feeds"
+                drops == 0 -> if (adds == 1) "Add 1 feed" else "Add $adds feeds"
+                adds == 0 -> if (drops == 1) "Remove 1 feed" else "Remove $drops feeds"
+                else -> "Update feeds"
+            },
+            modifier = if (DiagnosticLogs.recording) input.observe(applyModifier) else applyModifier,
+            enabled = if (tileTest) picker.channels != null && picked == 2 else adds > 0 || drops > 0,
+            selection = true,
+            onClick = { app.watchPicked(input = input) },
+        )
     }
 }
 
 @Composable
 private fun PickCard(app: AppState, picker: FeedPicker, channel: Channel, modifier: Modifier) {
-    val playing = app.isPlaying(picker.contentId, channel)
-    val dropping = channel in picker.removing
-    // On screen counts as picked until unpicked.
-    val picked = channel in picker.selected || (playing && !dropping)
-    val (name, detail) = describe(channel)
-    val label = if (channel.racingNumber != null) channel.tla?.takeIf(String::isNotBlank)
-        ?: channel.racingNumber.toString()
-    else when (name) {
-        "International" -> "INT"
-        "Driver tracker" -> "Map"
-        else -> name
+    // One tap changes a snapshot list. Recompose only the affected card.
+    val playing by remember(app,picker,channel) {
+        derivedStateOf { app.isPlaying(picker.contentId, channel) }
     }
-    val description = if (channel.racingNumber != null)
-        listOfNotNull(label, channel.driverName ?: channel.title, "Car ${channel.racingNumber}").distinct().joinToString(", ")
-    else listOfNotNull(name, detail).joinToString(", ")
+    val dropping by remember(picker,channel) { derivedStateOf { channel in picker.removing } }
+    val selected by remember(picker,channel) { derivedStateOf { channel in picker.selected } }
+    val picked = selected || (playing && !dropping)
+    val (label, description) = remember(channel) {
+        val (name, detail) = describe(channel)
+        val label = if (channel.racingNumber != null) channel.tla?.takeIf(String::isNotBlank)
+            ?: channel.racingNumber.toString()
+        else when (name) {
+            "International" -> "INT"
+            "Driver tracker" -> "Map"
+            else -> name
+        }
+        val description = if (channel.racingNumber != null)
+            listOfNotNull(label, channel.driverName ?: channel.title, "Car ${channel.racingNumber}").distinct().joinToString(", ")
+        else listOfNotNull(name, detail).joinToString(", ")
+        label to description
+    }
     val reducedMotion = LocalReduceMotion.current
-    val background by animateColorAsState(
-        if (picked) UiInk.selectedSurface else UiInk.surfaceHigh,
-        tween(if (reducedMotion) 0 else Motion.PRESS_MS * 2, easing = EaseOut), label = "pick",
+    val target = if (picked) UiInk.selectedSurface else UiInk.surfaceHigh
+    // Remote input keeps its focus ring and activation feedback without a
+    // separate colour animation coroutine for every prefetched lazy item.
+    val background = if (reducedMotion || app.isTv) null else animateColorAsState(
+        target, tween(Motion.PRESS_MS * 2, easing = EaseOut), label = "pick",
     )
-    val shape = RoundedCornerShape(12.dp)
+    val shape = controlShape(12.dp)
     Box(
         modifier
             .semantics {
@@ -258,9 +337,13 @@ private fun PickCard(app: AppState, picker: FeedPicker, channel: Channel, modifi
                 if (dropping) stateDescription = "Will remove"
                 else if (playing) stateDescription = "Playing"
             }
-            .pressable(scaleTo = 1f, selection = true) { app.togglePick(channel) }
+            .then(if (app.isTv) Modifier.onFocusChanged {
+                app.pickerFocusIntent(picker, channel, it.isFocused)
+            } else Modifier)
+            .pressable(scaleTo = 1f, selection = true,
+                onPressIntent = { app.pickerPressIntent(picker, channel, it) }) { app.togglePick(channel) }
             .clip(shape)
-            .background(background)
+            .drawBehind { drawRect(background?.value ?: target) }.finish(14.dp)
             .border(1.dp, if (picked) UiInk.selection else UiInk.outline, shape),
         contentAlignment = Alignment.Center,
     ) {
@@ -333,9 +416,10 @@ private fun SettingRow(label: String, value: String? = null, valueColor: Color =
             .fillMaxWidth()
             .padding(horizontal = 6.dp, vertical = 2.dp)
             .then(if (onClick != null) Modifier.pressable(scaleTo = 0.99f, selection = trailing != null, feedbackRadius = 18.dp, onClick = onClick) else Modifier)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(controlShape(18.dp))
             .background(if (selected) UiInk.selectedSurface
                 else Color.Transparent)
+            .then(if (selected) Modifier.finish(18.dp) else Modifier)
             .heightIn(min = 60.dp)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -374,7 +458,8 @@ internal fun SwitchRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, style = UiType.body, modifier = Modifier.weight(1f))
-        Switch(
+        if (LocalAppStyle.current != AppStyle.DEFAULT) StyledSwitch(checked)
+        else Switch(
             checked = checked,
             onCheckedChange = null,
             modifier = Modifier.clearAndSetSemantics {},
@@ -387,6 +472,13 @@ internal fun SwitchRow(
                 uncheckedBorderColor = Color.Transparent,
             ),
         )
+    }
+}
+
+@Composable
+internal fun StyleChoices(settings: Settings) {
+    AppStyle.entries.forEach { style ->
+        ChoiceRow(style.label, settings.style == style) { settings.updateStyle(style) }
     }
 }
 
@@ -416,15 +508,16 @@ private fun SettingsSection(
 ) {
     Column(Modifier.widthIn(max = 860.dp).fillMaxWidth()
         .padding(horizontal = 20.dp, vertical = 5.dp)
-        .clip(RoundedCornerShape(18.dp))
+        .clip(controlShape(18.dp))
         .background(MaterialTheme.colorScheme.surfaceContainerLow)) {
         Row(
             Modifier.fillMaxWidth().padding(4.dp)
                 .pressable(scaleTo = 0.99f, onClick = onExpand)
                 .semantics { role = Role.Button; stateDescription = if (expanded) "Expanded" else "Collapsed" }
-                .clip(RoundedCornerShape(14.dp))
+                .clip(controlShape(14.dp))
                 .background(if (expanded) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.44f)
                     else Color.Transparent)
+                .then(if (LocalAppStyle.current.cornerLimit != null) Modifier.finish(14.dp) else Modifier)
                 .heightIn(min = 76.dp).padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -661,10 +754,18 @@ fun SettingsScreen(app: AppState) {
                 }
             }
             item(key = "appearance") {
-                SettingsSection("Appearance", s.appearance.label, Icons.Rounded.Palette,
+                SettingsSection("Appearance", "${s.style.label} · ${s.style.resolve(s.appearance).label}", Icons.Rounded.Palette,
                     openSection == "appearance", { toggle("appearance") }) {
-                    AppAppearance.entries.forEach { appearance ->
-                        ChoiceRow(appearance.label, s.appearance == appearance) { s.updateAppearance(appearance) }
+                    SettingsHint("Theme")
+                    StyleChoices(s)
+                    val fixed = s.style.fixedMode
+                    if (fixed == null) {
+                        SettingsHint("Color mode")
+                        AppAppearance.entries.forEach { appearance ->
+                            ChoiceRow(appearance.label, s.appearance == appearance) { s.updateAppearance(appearance) }
+                        }
+                    } else {
+                        SettingsHint("${s.style.label} uses ${fixed.label} mode. Your color preference is saved.")
                     }
                 }
             }
@@ -874,7 +975,7 @@ fun SettingsScreen(app: AppState) {
                 SettingsSection("Help", "Report a problem", Icons.Rounded.HelpOutline,
                     openSection == "help", { toggle("help") }) {
                     SettingRow("Report a problem", onClick = { CrashReports.reportProblem(context) })
-                    SettingsHint("Opens a GitHub issue with the app version and device model. Nothing is sent until you submit it.")
+                    SettingsHint("Opening the form sends your app version, device make and model, and Android version to GitHub. You can edit the report before posting it publicly.")
                 }
             }
             item(key = "version") {

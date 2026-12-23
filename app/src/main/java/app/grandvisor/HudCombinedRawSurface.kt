@@ -18,6 +18,31 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
 import kotlin.math.abs
 
+/** The map's unscissored sprites share the panel bounds. Adjacent tower
+ * cells share one row viewport. Translate each visible placement once, with
+ * its final clip, without retaining any frame or pose slot between calls. */
+internal fun appendHudPanel(out: MutableList<OverlaySpritePlacement>,
+    sprites: List<OverlaySpritePlacement>, panel: OverlaySpriteClip) {
+    if (panel.right <= panel.left || panel.bottom <= panel.top) return
+    var previous: OverlaySpriteClip? = null
+    var clipped: OverlaySpriteClip? = panel
+    for (sprite in sprites) {
+        val local = sprite.clip
+        if (local !== previous) {
+            previous = local
+            clipped = if (local == null) panel else {
+                val left = maxOf(panel.left, local.left + panel.left)
+                val top = maxOf(panel.top, local.top + panel.top)
+                val right = minOf(panel.right, local.right + panel.left)
+                val bottom = minOf(panel.bottom, local.bottom + panel.top)
+                if (right > left && bottom > top) OverlaySpriteClip(left, top, right, bottom) else null
+            }
+        }
+        val clip = clipped ?: continue
+        out.add(sprite.copy(x = sprite.x + panel.left, y = sprite.y + panel.top, clip = clip))
+    }
+}
+
 /** Main-thread owner of exactly two bounded panel sources. The registered
  * renderer receives one immutable frame, with both panel clocks captured
  * once. No new video producer, no drawing into the video decoder surface. */
@@ -109,15 +134,7 @@ internal class HudCombinedRawCoordinator(private val requiredRoles:Set<String> =
                 if(!frame.ready||frame.sprites.isEmpty())
                     return@OverlaySpriteSource OverlaySpriteFrame(width,height,emptyList(),ready=false)
                 val first=out.size
-                for(sprite in frame.sprites){
-                    val moved=sprite.copy(x=sprite.x+rect.left,y=sprite.y+rect.top)
-                    val old=sprite.clip
-                    val l=maxOf(rect.left,old?.let{it.left+rect.left}?:rect.left)
-                    val t=maxOf(rect.top,old?.let{it.top+rect.top}?:rect.top)
-                    val r=minOf(rect.right,old?.let{it.right+rect.left}?:rect.right)
-                    val btm=minOf(rect.bottom,old?.let{it.bottom+rect.top}?:rect.bottom)
-                    if(r>l&&btm>t)out+=moved.copy(clip=OverlaySpriteClip(l,t,r,btm))
-                }
+                appendHudPanel(out, frame.sprites, rect)
                 // A successful combined swap can prove both roles only if
                 // both contributed actual clipped sprites.
                 if(out.size==first)return@OverlaySpriteSource OverlaySpriteFrame(width,height,emptyList(),ready=false)

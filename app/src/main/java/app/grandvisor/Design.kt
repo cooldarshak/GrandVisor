@@ -13,6 +13,8 @@ import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.foundation.interaction.Interaction
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.MaterialExpressiveTheme
@@ -97,34 +99,41 @@ object Type {
     val caption = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.01.em, color = Ink.secondary)
 }
 
+// One device lookup per theme, shared across the picker grid, tower and player controls.
+// Isolated previews and tests without AppTheme still query their own display context.
+private val LocalControlTv = compositionLocalOf<Boolean?> { null }
+
+@Composable
+internal fun rememberControlTv(): Boolean {
+    LocalControlTv.current?.let { return it }
+    val context = LocalContext.current
+    return remember(context) { isTvDevice(context) }
+}
+
+internal val LocalAppStyle = compositionLocalOf { AppStyle.DEFAULT }
 internal val LocalAppearance = compositionLocalOf { AppAppearance.DARK }
 
 /** App surfaces follow the appearance setting. Video HUD drawing keeps its own contrast. */
 internal object UiInk {
-    val background @Composable @ReadOnlyComposable get() = tone(0xFFF9F8F6, 0xFF151517)
-    val surface @Composable @ReadOnlyComposable get() = tone(0xFFFCFBF9, 0xFF171719)
-    val surfaceLow @Composable @ReadOnlyComposable get() = tone(0xFFF0EFED, 0xFF1D1D20)
-    val surfaceHigh @Composable @ReadOnlyComposable get() = tone(0xFFE9E8E6, 0xFF28282B)
-    val outline @Composable @ReadOnlyComposable get() = tone(0xFFCECDCB, 0xFF48484C)
-    val primary @Composable @ReadOnlyComposable get() = tone(0xFF202023, 0xFFF5F5F4)
-    val secondary @Composable @ReadOnlyComposable get() = tone(0xFF515157, 0xFFC6C6CA)
-    val tertiary @Composable @ReadOnlyComposable get() = tone(0xFF66666C, 0xFFADADB3)
-    val accent @Composable @ReadOnlyComposable get() = tone(0xFF202023, 0xFFF1F1F3)
-    val onAccent @Composable @ReadOnlyComposable get() = tone(0xFFFFFFFF, 0xFF151518)
-    val selection @Composable @ReadOnlyComposable get() = tone(0xFF1757B5, 0xFF82B8FF)
-    val selectedSurface @Composable @ReadOnlyComposable get() = tone(0xFFF0F4FA, 0xFF292D35)
-    val live @Composable @ReadOnlyComposable get() = tone(0xFFB42119, 0xFFFF6258)
-
-    @Composable
-    @ReadOnlyComposable
-    private fun tone(light: Long, dark: Long): Color =
-        Color(if (LocalAppearance.current == AppAppearance.LIGHT) light else dark)
+    val background @Composable @ReadOnlyComposable get() = LocalPalette.current.background
+    val surface @Composable @ReadOnlyComposable get() = LocalPalette.current.surface
+    val surfaceLow @Composable @ReadOnlyComposable get() = LocalPalette.current.surfaceLow
+    val surfaceHigh @Composable @ReadOnlyComposable get() = LocalPalette.current.surfaceHigh
+    val outline @Composable @ReadOnlyComposable get() = LocalPalette.current.outline
+    val primary @Composable @ReadOnlyComposable get() = LocalPalette.current.primary
+    val secondary @Composable @ReadOnlyComposable get() = LocalPalette.current.secondary
+    val tertiary @Composable @ReadOnlyComposable get() = LocalPalette.current.tertiary
+    val accent @Composable @ReadOnlyComposable get() = LocalPalette.current.accent
+    val onAccent @Composable @ReadOnlyComposable get() = LocalPalette.current.onAccent
+    val selection @Composable @ReadOnlyComposable get() = LocalPalette.current.selection
+    val selectedSurface @Composable @ReadOnlyComposable get() = LocalPalette.current.selectedSurface
+    val live @Composable @ReadOnlyComposable get() = LocalPalette.current.live
 }
 
 internal object UiType {
-    val largeTitle @Composable @ReadOnlyComposable get() = Type.largeTitle.copy(color = UiInk.primary)
-    val title1 @Composable @ReadOnlyComposable get() = Type.title1.copy(color = UiInk.primary)
-    val title2 @Composable @ReadOnlyComposable get() = Type.title2.copy(color = UiInk.primary)
+    val largeTitle @Composable @ReadOnlyComposable get() = Type.largeTitle.copy(color = UiInk.primary, fontFamily = LocalAppStyle.current.displayFace ?: Type.largeTitle.fontFamily)
+    val title1 @Composable @ReadOnlyComposable get() = Type.title1.copy(color = UiInk.primary, fontFamily = LocalAppStyle.current.displayFace ?: Type.title1.fontFamily)
+    val title2 @Composable @ReadOnlyComposable get() = Type.title2.copy(color = UiInk.primary, fontFamily = LocalAppStyle.current.displayFace ?: Type.title2.fontFamily)
     val headline @Composable @ReadOnlyComposable get() = Type.headline.copy(color = UiInk.primary)
     val body @Composable @ReadOnlyComposable get() = Type.body.copy(color = UiInk.primary)
     val subhead @Composable @ReadOnlyComposable get() = Type.subhead.copy(color = UiInk.secondary)
@@ -160,12 +169,15 @@ internal val LocalReduceMotion = compositionLocalOf { false }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun AppTheme(appearance: AppAppearance = AppAppearance.DARK, content: @Composable () -> Unit) {
+fun AppTheme(appearance: AppAppearance = AppAppearance.DARK, style: AppStyle = AppStyle.DEFAULT, content: @Composable () -> Unit) {
     val reducedMotion = !android.animation.ValueAnimator.areAnimatorsEnabled()
     CompositionLocalProvider(
         LocalBringIntoViewSpec provides PhoneScrolling,
         LocalReduceMotion provides reducedMotion,
-        LocalAppearance provides appearance,
+        LocalAppearance provides style.resolve(appearance),
+        LocalPalette provides style.paletteFor(appearance),
+        LocalAppStyle provides style,
+        LocalControlTv provides rememberControlTv(),
     ) { Theme(content) }
 }
 
@@ -215,6 +227,32 @@ private fun Theme(content: @Composable () -> Unit) {
     )
 }
 
+/** Forward the original clickable interactions. Only the pressed cell notifies the
+ * picker, without a separate collecting coroutine for each visible and prefetched cell.
+ * Release is still handled by clickable, including keyboard and accessibility clicks. */
+internal class PressIntentSource(
+    private val source: MutableInteractionSource = MutableInteractionSource(),
+    private val onIntent: (Boolean) -> Unit,
+) : MutableInteractionSource by source {
+    private fun observe(event: Interaction) {
+        when (event) {
+            is PressInteraction.Press -> onIntent(true)
+            is PressInteraction.Cancel -> onIntent(false)
+        }
+    }
+
+    override suspend fun emit(interaction: Interaction) {
+        source.emit(interaction)
+        observe(interaction)
+    }
+
+    override fun tryEmit(interaction: Interaction): Boolean {
+        if (!source.tryEmit(interaction)) return false
+        observe(interaction)
+        return true
+    }
+}
+
 /**
  * Touch-down can shrink the target. Accepted touch, key and accessibility actions share the
  * same activation feedback, with a steady focus ring for keyboard and remote navigation.
@@ -224,32 +262,44 @@ fun Modifier.pressable(
     scaleTo: Float = 0.97f,
     selection: Boolean = false,
     feedbackRadius: Dp = 12.dp,
+    onPressIntent: ((Boolean) -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier = composed {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
+    val interaction = if (onPressIntent != null && enabled) {
+        val notify by androidx.compose.runtime.rememberUpdatedState(onPressIntent)
+        remember { PressIntentSource { notify(it) } }
+    } else remember { MutableInteractionSource() }
     var focused by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    val isTv = remember(context) { context.packageManager.hasSystemFeature("android.software.leanback") }
-    val ringed = focused && (isTv || LocalInputModeManager.current.inputMode == InputMode.Keyboard)
+    val isTv = rememberControlTv()
+    // Read transient focus in the draw phase for ordinary playback. The
+    // capture path additionally keys it for the separate recorded display.
+    val showFocus = isTv || LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val reducedMotion = LocalReduceMotion.current
     val feedback = if (enabled) rememberControlFeedback() else null
-    val scale by animateFloatAsState(
-        if (pressed && enabled && !reducedMotion) scaleTo else 1f,
-        tween(if (reducedMotion) 0 else Motion.PRESS_MS, easing = EaseOut),
-        label = "press",
-    )
+    // Picker cells already clip their background. An identity scale does
+    // not need another graphics layer or a per-cell animation collector.
+    val scale = if (scaleTo == 1f) null else {
+        val pressed by interaction.collectIsPressedAsState()
+        animateFloatAsState(
+            if (pressed && enabled && !reducedMotion) scaleTo else 1f,
+            tween(if (reducedMotion) 0 else Motion.PRESS_MS, easing = EaseOut),
+            label = "press",
+        )
+    }
     val visualRole=rememberBakedRole("press-feedback")
-    this
-        .graphicsLayer { scaleX = scale; scaleY = scale }
-        .bakedVisual(visualRole,listOf(enabled,scaleTo,ringed),read={listOf(scale,ringed)})
+    val focusColor = if (LocalAppStyle.current.cornerLimit == null) Color(0xFF168BFF) else UiInk.selection
+    val scaled = if (scale == null) this else graphicsLayer { scaleX = scale.value; scaleY = scale.value }
+    val observed = if (visualRole == null) scaled else scaled.bakedVisual(
+        visualRole, listOf(enabled,scaleTo,showFocus && focused,focusColor),
+        read={listOf(scale?.value ?: 1f,showFocus && focused)})
+    observed
         .onFocusChanged { focused = it.isFocused }
         .drawWithContent {
             drawContent()
-            if (ringed) {
+            if (showFocus && focused) {
                 val out = 3.dp.toPx()
                 drawRoundRect(
-                    Color(0xFF168BFF),
+                    focusColor,
                     Offset(-out, -out),
                     Size(size.width + 2 * out, size.height + 2 * out),
                     CornerRadius(12.dp.toPx()),
@@ -266,21 +316,22 @@ fun Modifier.pressable(
 
 /** A blue focus outline for native Compose controls such as sliders and map handles. */
 fun Modifier.tvFocusRing(): Modifier = composed {
-    val context = LocalContext.current
-    val isTv = remember(context) { context.packageManager.hasSystemFeature("android.software.leanback") }
+    val isTv = rememberControlTv()
     var focused by remember { mutableStateOf(false) }
     val keyboard = LocalInputModeManager.current.inputMode == InputMode.Keyboard
-    val ringed = focused && (isTv || keyboard)
+    val showFocus = isTv || keyboard
     val visualRole=rememberBakedRole("focus-ring")
-    this
-        .bakedVisual(visualRole,listOf(ringed),read={listOf(ringed)})
+    val focusColor = if (LocalAppStyle.current.cornerLimit == null) Color(0xFF168BFF) else UiInk.selection
+    val observed = if (visualRole == null) this else bakedVisual(
+        visualRole,listOf(showFocus && focused,focusColor),read={listOf(showFocus && focused)})
+    observed
         .onFocusChanged { focused = it.isFocused }
         .drawWithContent {
             drawContent()
-            if (ringed) {
+            if (showFocus && focused) {
                 val out = 3.dp.toPx()
                 drawRoundRect(
-                    Color(0xFF168BFF),
+                    focusColor,
                     Offset(-out, -out),
                     Size(size.width + 2 * out, size.height + 2 * out),
                     CornerRadius(8.dp.toPx()),
@@ -390,7 +441,7 @@ fun AppleSlider(
                     .size(22.dp)
                     .graphicsLayer { scaleX = thumbScale; scaleY = thumbScale }
                     .shadow(3.dp, androidx.compose.foundation.shape.CircleShape)
-                    .controlFeedback(feedback, radius = 11.dp)
+                    .controlFeedback(feedback, radius = 11.dp).finish(11.dp)
                     // The playback scrim stays dark in both themes. The perimeter also
                     // distinguishes the thumb from light settings and layout panels.
                     .background(Color.White, androidx.compose.foundation.shape.CircleShape)

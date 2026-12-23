@@ -4,6 +4,10 @@
 //! No URL, token, media body or authorization crosses this model.
 use std::sync::Mutex;
 const MAX:usize=32;
+// Keep in sync with FiniteArchiveMetadataReuse. Individual input limits
+// stay independent of the total for a full camera and programme set.
+const MAX_PLAYLIST_WEIGHT:i64=16_384;
+const MAX_SINGLE_WEIGHT:i64=12_000;
 #[derive(Clone, Copy)]
 struct Entry {key:i64,kind:i32,scope:i64,expires:i64,weight:i64,warm:bool,order:u64}
 #[derive(Default,Clone)]
@@ -18,7 +22,7 @@ impl Index {
         loop {
             let (count,weight)=self.entries.iter().flatten().filter(|e|e.kind==kind)
                 .fold((0,0),|(n,w),e|(n+1,w+e.weight));
-            if (kind==1&&count<=24&&weight<=12000)||(kind==2&&count<=8){break;}
+            if (kind==1&&count<=24&&weight<=MAX_PLAYLIST_WEIGHT)||(kind==2&&count<=8){break;}
             if let Some((i,_))=self.entries.iter().enumerate()
                 .filter_map(|(i,e)|e.filter(|e|e.kind==kind).map(|e|(i,e.order))).min_by_key(|(_,order)|*order){
                 self.entries[i]=None;
@@ -33,7 +37,7 @@ impl Index {
         if owned&&!keys.is_empty(){return None;}
         match effective{
             1=>{
-                if !matches!(kind,1|2)||key<=0||scope<0||at<=0||!(1..=12000).contains(&weight)||flags&!1!=0{return None;}
+                if !matches!(kind,1|2)||key<=0||scope<0||at<=0||!(1..=MAX_SINGLE_WEIGHT).contains(&weight)||flags&!1!=0{return None;}
                 let order=self.touch()?;
                 // At full total capacity, insert must evict within its own
                 // kind before reserving a slot; the other kind is independent.
@@ -151,9 +155,9 @@ mod tests{
     #[test]
     fn owned_mutations_return_exact_evictions_expiry_and_preserve_other_kind(){
         let mut i=Index::default();
-        let a=i.mutate(7,1,1,7,100,8000,1).unwrap();assert_eq!(&a[..3],&[0,1,100]);
+        let a=i.mutate(7,1,1,7,100,8200,1).unwrap();assert_eq!(&a[..3],&[0,1,100]);
         let b=i.mutate(7,2,2,0,200,1,0).unwrap();assert_eq!(&b[..3],&[0,2,100]);
-        let c=i.mutate(7,1,3,7,300,8000,0).unwrap();assert_eq!(&c[..4],&[1,2,200,1]);
+        let c=i.mutate(7,1,3,7,300,8200,0).unwrap();assert_eq!(&c[..4],&[1,2,200,1]);
         assert_eq!(i.command(6,1,1,7,50,0,1,&[]),Some(3));
         assert_eq!(i.command(6,1,3,7,50,0,1,&[]),Some(2));
         let d=i.mutate(8,0,0,0,200,0,0).unwrap();assert_eq!(&d[..4],&[1,1,300,2]);
@@ -172,11 +176,24 @@ mod tests{
         assert_eq!(i.command(3,0,0,0,100,0,0,&[]),Some(1));
     }
     #[test]
+    fn full_replay_set_survives_until_aggregate_limit() {
+        let mut i = Index::default();
+        for k in 1..=19 {
+            let weight = if k <= 8 { 20 } else { 1397 };
+            let mutation = i.mutate(7,1,k,7,100,weight,0).unwrap();
+            assert_eq!(mutation[0], 0);
+        }
+        let used = 8 * 20 + 11 * 1397;
+        assert_eq!(i.mutate(7,1,20,7,100,16384-used,0).unwrap()[0],0);
+        let overflow = i.mutate(7,1,21,7,100,1,0).unwrap();
+        assert_eq!(&overflow[..4], &[1,20,100,1]);
+    }
+    #[test]
     fn weighted_and_entry_limit_preserve_the_other_kind(){
         let mut i=Index::default();
         assert_eq!(i.command(1,2,1,0,100,1,0,&[1]),Some(1));
-        assert_eq!(i.command(1,1,2,0,100,8000,0,&[1,2]),Some(1));
-        assert_eq!(i.command(1,1,3,0,100,8000,0,&[1,3]),Some(1));
+        assert_eq!(i.command(1,1,2,0,100,8200,0,&[1,2]),Some(1));
+        assert_eq!(i.command(1,1,3,0,100,8200,0,&[1,3]),Some(1));
         assert_eq!(i.command(2,1,2,0,0,0,0,&[1,3]),Some(3));
         assert_eq!(i.command(2,1,3,0,0,0,0,&[1,3]),Some(2));
         assert_eq!(i.command(3,0,0,0,100,0,0,&[1]),None);

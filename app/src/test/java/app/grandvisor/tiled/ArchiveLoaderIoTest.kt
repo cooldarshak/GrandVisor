@@ -16,4 +16,19 @@ class ArchiveLoaderIoTest {
         assertSame(other, runCatching { archiveLoaderIo { throw other } }.exceptionOrNull())
         assertEquals(4, archiveLoaderIo { 4 })
     }
+
+    @Test fun cancelledWorkerDoesNotInterruptNextEditOnSameThread() {
+        try {
+            for (signal in listOf(InterruptedException(), java.util.concurrent.CancellationException(),
+                java.io.InterruptedIOException())) {
+                assertTrue(archivePreparationCancelled(java.util.concurrent.ExecutionException(signal), signal))
+                assertFalse(Thread.currentThread().isInterrupted)
+            }
+            val timeout = java.net.SocketTimeoutException()
+            assertFalse(archivePreparationCancelled(timeout, timeout))
+            val direct = InterruptedException()
+            assertTrue(archivePreparationCancelled(direct, direct))
+            assertTrue(Thread.currentThread().isInterrupted)
+        } finally { Thread.interrupted() }
+    }
 }

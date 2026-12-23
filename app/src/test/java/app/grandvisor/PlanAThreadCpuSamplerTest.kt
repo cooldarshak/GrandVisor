@@ -8,8 +8,13 @@ class PlanAThreadCpuSamplerTest {
         val source=PlanAThreadCpuSampler
         for(role in listOf("map","tower","combined","arbitrary-account-name"))
             for(raw in listOf(false,true))assertTrue(source.hudThreadName(role,raw).length<=15)
-        assertEquals(PlanAThreadCpuSampler.Role.HUD_GL_MAP,source.roleFor(source.hudThreadName("map",false)))
+        for (name in listOf("map", "track", "edge", "pit")) {
+            assertEquals(PlanAThreadCpuSampler.Role.HUD_GL_MAP,source.roleFor(source.hudThreadName(name,false)))
+            assertEquals(PlanAThreadCpuSampler.Role.HUD_RAW_MAP,source.roleFor(source.hudThreadName("$name-full-raw",true)))
+        }
         assertEquals(PlanAThreadCpuSampler.Role.HUD_RAW_TOWER,source.roleFor(source.hudThreadName("tower",true)))
+        assertEquals(PlanAThreadCpuSampler.Role.VIDEO_GL,source.roleFor("GrandVisorSingl"))
+        assertEquals(PlanAThreadCpuSampler.Role.VIDEO_TEXTURE_LATCH,source.roleFor("PitwallTextureL"))
         assertEquals(PlanAThreadCpuSampler.Role.OTHER,source.roleFor("arbitrary-private-name"))
         val before=PlanAThreadCpuSampler.Snapshot(mapOf(1 to PlanAThreadCpuSampler.ThreadSample(1,2,10,5,PlanAThreadCpuSampler.Role.HUD_GL_MAP)),1,0,0)
         val after=PlanAThreadCpuSampler.Snapshot(mapOf(1 to PlanAThreadCpuSampler.ThreadSample(1,2,40,8,PlanAThreadCpuSampler.Role.HUD_GL_MAP)),1,0,0)

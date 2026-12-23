@@ -28,6 +28,23 @@ internal object Media3MemoryOwners {
         owners[allocator] = Owner(prior.id, role, video, audio, items, forwardMs, backMs, loads, prior.sourceAllocations)
     }
     @Synchronized private fun ownerSnapshot() = owners.entries.map { it.key to it.value }
+    /** Diagnostic worker only. Never hold the registry lock while entering
+     * a Media3 allocator monitor. A retired allocator can still own blocks. */
+    fun cycleCounters(): Map<String,Long> {
+        reconcileRetired()
+        val (active, pending, failures) = synchronized(this) {
+            Triple(owners.keys.toList(),pendingRetirements.size,unverifiedRetirements)
+        }
+        var used = 0L
+        var free = 0L
+        for (allocator in active) synchronized(allocator) {
+            used += allocator.totalBytesAllocated.toLong()
+            free += allocator.unusedBytesAllocated.toLong()
+        }
+        return mapOf("allocatorOwners" to active.size.toLong(), "allocatorPending" to pending.toLong(),
+            "allocatorFailures" to failures, "allocatorUsedBytes" to used, "allocatorFreeBytes" to free)
+    }
+
     fun ownerFields(): String {
         reconcileRetired()
         val entries = ownerSnapshot()
@@ -126,6 +143,7 @@ internal object Media3MemoryOwners {
         }
     }
     fun trimUnused() {
+        app.grandvisor.tiled.AvcFrameQueue.requestTrim()
         ownerSnapshot().forEach { (allocator, owner) ->
             val inactive = owner.role == "RETIRE_PENDING" || (owner.videoDecoders == 0 && owner.audioDecoders == 0 &&
                 ((owner.role == "ARCHIVE_PARKED" && owner.items == 0) || owner.role == "REMOTE"))

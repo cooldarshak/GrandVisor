@@ -5,6 +5,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     app:surface_type="surface_view"
+    app:player_layout_id="@layout/player_tile_content"
     app:use_controller="false"
     app:resize_mode="fit"
     app:shutter_background_color="@android:color/black" />

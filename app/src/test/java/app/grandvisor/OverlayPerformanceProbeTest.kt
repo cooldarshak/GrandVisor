@@ -33,6 +33,19 @@ class OverlayPerformanceProbeTest {
         assertTrue(messages.last().contains("samples=1"))
     }
 
+    @Test fun towerReusesMeasuredEndTimeWithoutLosingRegionSamples() {
+        val reports = mutableListOf<String>()
+        val probe = OverlayPerformanceProbe("tower-region-record", { reports.add(it) }) {
+            error("The draw already measured its end")
+        }
+        probe.record(100_000, 1, 1, measuredEndNs = 300_000_000L)
+        probe.record(500_000, 1, 0, measuredEndNs = 5_300_000_000L)
+        assertEquals(1, reports.size)
+        assertTrue(reports.single().contains("samples=2"))
+        assertTrue(reports.single().contains("meanUs=300"))
+        assertTrue(reports.single().contains("changed=1"))
+    }
+
     @Test fun histogramsRemainFixedUnderLargeSamplesAndClockResets() {
         var now = 0L
         val reports = mutableListOf<String>()

@@ -6,6 +6,8 @@ package app.grandvisor.tiled
  * The codec, Widevine license and encrypted bytes are not changed.
  */
 internal object ProtectedHevcSceneGeometry {
+    data class DecoderRequirements(val width: Int, val height: Int, val frameRate: Double, val secure: Boolean)
+
     data class Layout(
         val atlasWidth: Int,
         val atlasHeight: Int,
@@ -13,7 +15,11 @@ internal object ProtectedHevcSceneGeometry {
         val frameRate: Double,
         val codedWidth: Int = atlasWidth,
         val codedHeight: Int = atlasHeight,
-    )
+    ) {
+        // Conformance cropping changes the displayed atlas, but the decoder still processes the full SPS picture.
+        fun decoderRequirements(clearOutput: Boolean, softwareDrm: Boolean) =
+            DecoderRequirements(codedWidth, codedHeight, frameRate, !clearOutput && !softwareDrm)
+    }
 
     fun fromWindow(window: ProtectedHevcLiveComposition.OutputWindow, feeds: Int,
                    clearOutput: Boolean = false): Layout {

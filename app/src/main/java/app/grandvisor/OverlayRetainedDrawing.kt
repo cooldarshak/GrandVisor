@@ -107,6 +107,17 @@ private const val OVERLAY_DRAW_INTERVAL_NS = 15_000_000L // 60 Hz cap on 120 Hz 
 
 /** Skip an immediately discarded 120Hz callback, subtracting time already
  * spent in the current frame. Keep the 15ms gate and the video clock intact. */
+internal fun tvOverlayYieldMs(tv:Boolean, frame:Long, now:Long, normal:Long):Long {
+    if (!tv || now < frame) return normal
+    // Let pending input and player callbacks run before more overlay work
+    // when the display is already several frames late. Never delay video.
+    return when {
+        now-frame >= 200_000_000L -> maxOf(normal,80L)
+        now-frame >= 50_000_000L -> maxOf(normal,32L)
+        else -> normal
+    }
+}
+
 internal fun overlayDrawRearmDelayMs(frameNanos: Long, nowNanos: Long): Long {
     if (nowNanos < frameNanos) return 0L
     val elapsed = nowNanos - frameNanos
@@ -131,12 +142,13 @@ internal fun rememberOverlayDrawClock(
     owner: Any, readVideoTimeMs: () -> Long,
     probeOwner: String = "overlay-motion-clock",
     intervalNs: Long = OVERLAY_DRAW_INTERVAL_NS,
+    television: Boolean = false,
 ): State<Long> {
     require(intervalNs in OVERLAY_DRAW_INTERVAL_NS..50_000_000L)
     val clock by rememberUpdatedState(readVideoTimeMs)
     val position = remember(owner) { mutableLongStateOf(clock()) }
     val probe = remember(probeOwner) { OverlayPerformanceProbe(probeOwner) }
-    LaunchedEffect(owner, intervalNs) {
+    LaunchedEffect(owner, intervalNs, television) {
         var previousFrame = Long.MIN_VALUE
         var unchanged = 0
         while (true) {
@@ -151,7 +163,9 @@ internal fun rememberOverlayDrawClock(
                     probe.record(System.nanoTime() - started, 1, changed)
                     // Paused/stalled media does not need 60Hz polling. A
                     // bounded 48ms poll still catches paused seeks and recovery.
-                    if (unchanged >= 4) 48L else overlayDrawRearmDelayMs(frame, System.nanoTime())
+                    val now = System.nanoTime()
+                    tvOverlayYieldMs(television,frame,now,
+                        if (unchanged >= 4) 48L else overlayDrawRearmDelayMs(frame, now))
                 } else 0L
             }
             if (rearm > 0L) delay(rearm)

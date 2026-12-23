@@ -26,6 +26,10 @@ internal class ArchiveAheadFetch<T:AutoCloseable>{
     fun lookupTotals(): Map<String, Long> =
         Outcome.entries.associate { it.name to outcomes.get(it.ordinal) }
     @Synchronized fun hasWork():Boolean=active!=null
+    // A scheduling hint only. The normal take() still owns promotion, epoch
+    // validation and transfer. A running or failed task has no usable bytes.
+    @Synchronized fun ready(number:Int,epoch:Long):Boolean =
+        active?.let { it.number==number && it.epoch==epoch && it.value!=null } == true
     @Synchronized fun start(number:Int,epoch:Long,lane:ThreadPoolExecutor,produce:(app.grandvisor.OptionalGroupReceipt)->T?):Boolean{
         if(active!=null){count(Outcome.BUSY);return false}
         val work=Work<T>(number,epoch,lane)

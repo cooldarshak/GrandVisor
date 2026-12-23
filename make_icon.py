@@ -20,7 +20,7 @@ def install(asset, destination):
 for density in ("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"):
     folder = f"mipmap-{density}"
     for icon in ("ic_launcher", "ic_launcher_round"):
-        install(source / folder / "gv_launcher.png", res / folder / f"{icon}.png")
+        install(source / folder / ("gv_round.png" if icon.endswith("_round") else "gv_launcher.png"), res / folder / f"{icon}.png")
     install(source / folder / "gv_foreground.png", res / folder / "ic_launcher_foreground.png")
     install(source / folder / "gv_monochrome.png", res / folder / "ic_launcher_monochrome.png")
 

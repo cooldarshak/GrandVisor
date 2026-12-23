@@ -5,6 +5,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VideoThermalBudgetTest {
+    @Test fun optionalArchiveWorkRespectsPreferenceAndCriticalPressure() {
+        assertEquals(0,VideoThermalBudget.archiveStatus(3,false))
+        assertEquals(3,VideoThermalBudget.archiveStatus(3,true))
+        assertEquals(4,VideoThermalBudget.archiveStatus(4,false))
+        assertEquals(-1,VideoThermalBudget.archiveStatus(-1,false))
+    }
     @Test fun everyStatusTracksLivePolicyAndRepeatedWritesPreserveGeneration() {
         val saved = VideoThermalBudget.adaptationEnabled
         try {

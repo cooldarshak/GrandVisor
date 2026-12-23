@@ -1,5 +1,17 @@
 # PITWALL TV: SINGLE CONSOLIDATED RELEASE AND ACCEPTANCE PLAN
 
+## A4 checkpoint · AVC readiness and candidate provenance
+
+- Preserve exact rendition, network, authorization, programme time and cache freshness for pre-Apply AVC reads. One stored fragment earns no decoder or moving-frame credit. Drain cancelled sibling reads before reclaiming their buffers.
+- Match resource samples to the player that owns the replay clock and match codec release receipts to the attempt that created the codec. Retain only the permitted idle backing when native fragment readers finish.
+- Keep the main race audio clock through a bounded last-onboard projection only when the selected survivor has an ordinary source ready to resume. Release the composed codec before enabling that source's decoder.
+- Smoke checks use the exact signed artifact on Android 12 phone and TV emulators. Qualification still needs authenticated production playback and physically observed performance.
+- The AVC emulator case list includes moving 1080p between cameras and cancelling while presentation is active. Retire lookahead tracking and cancel only the abandoned reads. Keep timing authentication, index mapping and parser errors separate from replay video outcomes.
+- Classify AVC bootstrap and optional picker work as preparation. Promote only demand from the installed video route to programme priority. A picker press can continue the current metadata request. Candidate storage records dedicated byte evidence and does not certify a foreground hit.
+- Match an AVC expansion claim and its subsequent media reads to the exact selection epoch. Retire unclaimed work without restarting the incumbent decoder. Match Rust archive claims to their queued lane admission before crediting ownership. Check each sampled replay interval for stalls even if the clock catches up by the end of the measurement.
+- Use handler-clock receipts for compressed incoming AVC group alignment. Preserve decoder-time checks and separate actual motion. Keep the protected scene's GL queue alive until ingress retirement and destruction finish.
+- Distinguish the actual AVC parent, producer sample, admission, and queued claim in switching reports. Resource samples may include per-stage app-thread CPU. Use separate evidence for hardware and physical output.
+
 ## Combined Samsung test build, December 8
 
 Use the manual `plan-t-phone-apk` phase with the run ID of a successful full release on this branch. The job builds the current Android application, executes focused JVM checks and four Android cases on the same API 31 Pixel 2 emulator profile as the release checks for picture edges, one-decoder recovery and clear Cast parity, verifies the installable upgrade and publishes one APK with its source and checksum. It preserves the four Rust ABIs, the Swappy frame-pacing backend and its C++ runtime, compares the complete packaged native inventory against the baseline, and reuses an HEVC metadata fixture from verified release artifacts. Changes to native sources, dependencies or native build steps require a full build. The phone build targets twenty minutes from dispatch to artifact availability. The complete release and emulator matrix remains available through `plan-j-release`.
@@ -7579,3 +7591,79 @@ Archive error paths now independently retire network capture, streamed result, p
 Updated all five-density adaptive/legacy/round launcher assets and TV 640×360 banner to the supplied helmet/open-wheel race-car mark and visor-style GrandVisor wordmark. Inline images were visible but original binary attachments unavailable; deterministic vector reconstruction follows the supplied outlines, rather than claiming an exact pixel extraction. Generator supports `--square-art` and `--wide-art` for exact originals if provided. Inspected actual rendered icon/banner, passed branding/density/manifest tests, checked every positive-alpha foreground point within adaptive safe circle. Application ID, launcher wiring and production theme unchanged; isolated prototype marks stay synthetic. Exact resource digest receipt recorded.
 
 The fresh native `76a1c246` root passed all 171 host tests and strict Clippy, linked all four Android ABIs, verified all 94 JNI exports and 16KiB 64-bit ELF LOAD alignment. Exact native receipt recorded. Explicitly retire optional metadata-index observer when diagnostics disable or viewer closes; normal disabled path does not take its cache lock.
+
+### GrandVisor A4 follow-up review
+
+Frame sampling must cover both playback phases. Include samples discarded at the collector limit in the missed report count. Exclude unavailable durations from valid frame totals. Retained playback ownership follows the original player when its display tile changes. Reject conflicting run identifiers even if one matches. The A4 plan records the remaining AVC startup and camera parity constraints. These are source changes pending validation.
+
+### AVC admission and evidence
+
+The first media group now supplies measured cadence and group length. Require retired source decoders before the AVC worker starts. Count standby player objects separately. Record fresh return-to-one output and distinguish a decoder rebuild from retained 8→1→8 evidence. Validation is pending.
+
+### Retained AVC evidence
+
+Keep the generation, visible source count, ordered scene proof, programme time and ownership at consumption for a brief AVC removal. The subsequent ordinary decoder restart belongs to retirement evidence. Never use its counters as proof of the earlier projection.
+
+### AVC memory and read attribution
+
+Charge decoded mapped planes to OS headroom and report their lifetime through AVC direct memory accounting. Carry the admitted rate into codec configuration. Attribute the initial master, video playlist, initialization and media reads to the selection trace. Defer consolidated validation until implementation is complete.
+
+### AVC cache and late windows
+
+Check exact network identity on AVC init lookups even when the legacy metadata cache permits unscoped entries for another route. Preserve the read deadline on reuse. Record the original preflight and rebase attempt under the same camera selection. Keep the incumbent decoder when the original media window passes during preflight.
+
+### AVC expansion fixture
+
+Exercise a change in lane count at a synchronized IDR. Require exact camera pixels throughout and successful retirement of the same decoder generation. A passing decoded-image fixture would still leave production handoff and presentation timing to qualify.
+
+### AVC picker metadata
+
+Use the existing picker cancellation, speculative memory and foreground admission controls for AVC metadata. Apply validates the final viewport and replay timeline. A warm manifest alone does not qualify a prepared addition.
+
+### Production AVC expansion boundary
+
+Reserve codec rate, mapped image storage and overlapping reads when admitting the decoder. Check a complete aligned GOP schedule before accepting extra lanes. Drop late optional reads and leave the incumbent group eligible. Publish camera controls from a matching scene submission. Verify generation, moving pictures, audio and retirement separately during device qualification.
+
+### AVC replacement boundary
+
+Preserve the verified programme and match each incoming camera to one available decoder slot. Count retired media until its owner releases. A replacement at full camera count needs read headroom even when decoder rate and image limits stay the same.
+
+### AVC commentary fallback
+
+Confirm the incoming audio track and replay clock while the old programme still plays. Treat successful audio handoff and future in-place track changes as distinct routes in the evidence. Do not reenable the former programme's video during AVC retirement.
+
+### AVC commentary on the existing player
+
+Verify each separate clear audio playlist against the finite programme timeline. Attach eligible tracks before creating the AVC clock. Confirm the original selected track and at least one supported alternate before publishing the attachment. Record attachment and rollback separately. Track changes are scoped to the active decoder lease, replay epoch and exact feed owner. Measure startup delay, audible audio gaps and retained codec generation independently.
+
+The optional discovery path stages only fresh verified manifests for the exact network and attempt. Report manifest loader hits separately from parsed metadata hits and ordinary media reads. Close the attempt's store on retirement.
+
+### AVC rendition handoff
+
+Keep current rendition media eligible while validating the replacement on the bounded optional worker. Camera edits take priority at a shared boundary. Report accepted, rejected, stale, late and unavailable overlap budget separately. When an AVC attempt starts, validate and pack the initial group before relinquishing the ordinary decoder, using the same prepared packets for playback. Keep MediaCodec acceptance, actual frame presentation, latency and device limits as separate evidence.
+
+Probe mixed-resolution admission in viewport order with a single codec-capability snapshot. Account for retained cameras at their admitted maximums and reserve full-size output only for new slots that permit it.
+
+### AVC first-camera removal
+
+Track the original audio owner separately from visible video lanes. Permit the first encoded lane to change only for the exact approved ordered subset, with the same origin and duration. Verify the old lane stops reading after the queued window, the surviving outputs match their sources, and the codec generation and audible commentary continue. A synthetic Android fixture checks the two surviving cameras after the first lane is removed. It does not measure network latency, audible output or physical display continuity.
+
+If the removed camera owns the selected commentary, wait for a verified attached successor track on the same player. Capture the selection epoch before dispatch and abandon superseded requests. During teardown, hold ordinary video roles until the AVC worker stops. Check background pause, saved replay position, seek, Cast handoff, and that the actual surviving source can restart with one media item.
+
+### AVC slot accounting and overlay sampling
+
+Compare terminal slot receipts within each codec generation and separate release acknowledgement from successful completion. Compare raw texture and submitted media timestamps within each surface attempt and retain the observation counts. Physical scanout and Android compositor slot ownership require separate evidence. Validate CPU and allocation deltas from the idle-map metadata gate and paused-tower wait on matched phone and TV runs.
+
+Record the AVC clock termination cause at retirement. Treat seek adjustment as an intentional clock epoch change, while preserving separate outcomes for other discontinuities, source transitions, source errors, completion and owner cancellation.
+
+### AVC fragments in the shared replay cache
+
+Require fresh, scoped entries with known initialization bytes and a matching rendition and replay window. Read in parallel with other preparation when the cache has no initialization proof. Charge private copies before use. Abandoned or rejected inputs produce neither useful-byte credit nor a cache write. Attribute a validated initial or incoming fragment to the applicable switch trace and preserve the existing latency limits. Distinguish provider responses that prevent retention from an actual zero-hit replay window.
+
+### Archive admission authority receipts
+
+Reattach a native admission lane only between groups with no waiting tickets. Retain a production generation and stable ticket across repeated waits. Distinguish a completed native grant from waiting or Kotlin fallback. The manifest and source verifier include the admission JNI entry. Runtime evidence requires separate foreground and prefetch observations for the same checked artifact.
+
+### Native AVC batch boundaries
+
+Match the packed AVC group to its first successfully queued packet and sample completed pooled I420 copies by generation. Verify both JNI exports across the packaged ABIs. Compare pixel equality for cropped and interleaved planes. Measure the three copy paths with the same host workload and qualify actual decode and display separately on Android.

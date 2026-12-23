@@ -108,7 +108,9 @@ internal class BakedCastPresentationOwner(
             display = virtual
             recordGraphicsOwner()
             val presentation = ProducerPresentation(context, virtual.display, width, height) { output, logicalWidth, logicalHeight ->
-                BakedPresentationCanvas(app, output, logicalWidth, logicalHeight, session)
+                AppTheme(app.settings.appearance, app.settings.style) {
+                    BakedPresentationCanvas(app, output, logicalWidth, logicalHeight, session)
+                }
             }
             window = presentation
             presentation.setOnDismissListener {
@@ -180,7 +182,7 @@ internal class BakedCastPresentationOwner(
             val view = ComposeView(context).apply {
                 setViewTreeLifecycleOwner(owner)
                 setViewTreeSavedStateRegistryOwner(owner)
-                setContent { AppTheme { renderContent(output, logicalWidth, logicalHeight) } }
+                setContent { renderContent(output, logicalWidth, logicalHeight) }
             }
             compose = view
             setContentView(view)

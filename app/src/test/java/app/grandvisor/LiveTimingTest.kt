@@ -235,6 +235,20 @@ class LiveTimingTest {
     }
 
     @Test
+    fun blankPositionTopicAndMalformedRowsAreNotVerifiedEmptyData() {
+        val blank = archive.parsePositionsDetailed("\uFEFF\n  \n")
+        assertEquals(0, blank.inputRecords)
+        assertEquals(false, blank.verifiedEmpty)
+        val malformed = archive.parsePositionsDetailed("not-a-record\n00:00:00.000\"not-base64!\"\n")
+        assertEquals(2, malformed.inputRecords)
+        assertEquals(2, malformed.malformedRecords)
+        assertEquals(false, malformed.verifiedEmpty)
+        val emptyPositions = stamp(0) + "\"" + deflate("""{"Position":[]}""") + "\""
+        assertTrue(archive.parsePositionsDetailed(emptyPositions).verifiedEmpty)
+        assertEquals(false, archive.parsePositionsDetailed(emptyPositions + "\nbad-row").verifiedEmpty)
+    }
+
+    @Test
     fun positionParserReportsMalformedRecordsWithoutDiscardingValidCars() {
         val report = archive.parsePositionsDetailed(positionStream() + "00:00:00.000\"not-base64!\"\n")
 

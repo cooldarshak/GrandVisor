@@ -162,6 +162,18 @@ class ProgressiveCmafLocalReadTest {
         stale.rendered(150)
         assertEquals(listOf(true,false,true),result)
     }
+    @Test fun staleRenderCannotHideAValidFrameWhileWaitingForParentProof() {
+        val result = mutableListOf<Long>()
+        val evidence = ProgressiveFirstFrameEvidence { _, _, at, _ -> result.add(at) }
+        evidence.rendered(90)
+        evidence.read(100)
+        evidence.rendered(150)
+        evidence.received(200)
+        assertTrue(result.isEmpty())
+        evidence.validated()
+        assertEquals(listOf(150L), result)
+    }
+
     @Test fun coldInitializerMustSucceedBeforeFirstUnitReady(){
         val read=ProgressiveCmafLocalRead(1,1,0,-1,{true},{fail("Unexpected poison")})
         unit(parent(),0).use{assertFalse(read.offer(0,it){false})}

@@ -62,6 +62,68 @@ import org.robolectric.annotation.Config
 class RemoteFocusTest {
     @get:Rule val rule = createComposeRule()
 
+    @Test fun televisionTransportTakesOneDownToFeedsAndLeftBackToPlay() {
+        val play=FocusRequester()
+        val feeds=FocusRequester()
+        rule.setContent {
+            val input=LocalInputModeManager.current
+            LaunchedEffect(Unit) { input.requestInputMode(InputMode.Keyboard) }
+            Row(Modifier.fillMaxSize(),verticalAlignment=Alignment.Bottom) {
+                Row(Modifier.remoteTransport(feeds)) {
+                    SecondaryButton("Play",Modifier.testTag("play").focusRequester(play)) {}
+                    SecondaryButton("Speed",Modifier.testTag("speed")) {}
+                }
+                Column(Modifier.remoteTools(play)) {
+                    SecondaryButton("Feeds",Modifier.testTag("feeds").focusRequester(feeds)) {}
+                    SecondaryButton("Layout",Modifier.testTag("layout")) {}
+                    SecondaryButton("Data",Modifier.testTag("data")) {}
+                }
+            }
+        }
+        rule.runOnIdle { play.requestFocus() }
+        press(Key.DirectionDown)
+        assertFocus("feeds")
+        press(Key.DirectionDown)
+        assertFocus("layout")
+        press(Key.DirectionDown)
+        assertFocus("data")
+        press(Key.DirectionLeft)
+        assertFocus("play")
+        press(Key.DirectionRight)
+        assertFocus("speed")
+        press(Key.DirectionDown)
+        assertFocus("feeds")
+    }
+
+    @Test fun televisionLeftEdgeReturnsToSelectedTabWithoutInterceptingHorizontalCards() {
+        val tab=FocusRequester()
+        val content=FocusRequester()
+        val second=FocusRequester()
+        rule.setContent {
+            val input=LocalInputModeManager.current
+            LaunchedEffect(Unit) { input.requestInputMode(InputMode.Keyboard) }
+            Row(Modifier.fillMaxSize()) {
+                Column(Modifier.tvNavigationFocus(content){}) {
+                    SecondaryButton("Home",Modifier.testTag("home")) {}
+                    SecondaryButton("Calendar",Modifier.testTag("calendar").focusRequester(tab)) {}
+                }
+                Row(Modifier.browseContentFocus(content,tab,true)) {
+                    SecondaryButton("First",Modifier.testTag("first")) {}
+                    SecondaryButton("Second",Modifier.testTag("second").focusRequester(second)) {}
+                }
+            }
+        }
+        rule.runOnIdle { second.requestFocus() }
+        press(Key.DirectionLeft)
+        assertFocus("first")
+        press(Key.DirectionLeft)
+        assertFocus("calendar")
+        press(Key.DirectionUp)
+        assertFocus("home")
+        press(Key.DirectionRight)
+        assertFocus("first")
+    }
+
     private fun press(key: Key) {
         rule.onRoot().performKeyInput { pressKey(key) }
         rule.waitForIdle()
@@ -316,7 +378,7 @@ class RemoteFocusTest {
         rule.setContent{
             AppTheme{
                 Box(Modifier.width(379.dp).height(180.dp)){
-                    TimingTowerContents(timing,rows,header,emptyMap(),emptyMap(),null,Settings.KMH,true,
+                    TimingTowerContents(timing.drivers,timing.isRace,rows,header,emptyMap(),emptyMap(),null,Settings.KMH,true,
                         onDriver={selected.add(it)})
                 }
             }

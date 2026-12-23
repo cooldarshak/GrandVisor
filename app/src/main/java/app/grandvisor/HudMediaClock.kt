@@ -47,23 +47,43 @@ internal class HudMediaClock(initial: Long, val metadata: MutableLongState, val 
 
     var paused = false
         private set
-    private val parked = LinkedHashSet<() -> Unit>()
-    fun park(wake: () -> Unit) { parked.add(wake) }
+    // Typically only the map and tower are parked. Retain their tiny
+    // buffers, never callback references after delivery.
+    private var parked = ArrayList<() -> Unit>(2)
+    private var spare: ArrayList<() -> Unit>? = ArrayList(2)
+    fun park(wake: () -> Unit) { if (wake !in parked) parked.add(wake) }
     fun unpark(wake: () -> Unit) { parked.remove(wake) }
     fun signalDemand() {
+        sampledEpoch=Long.MIN_VALUE
         if (parked.isEmpty()) return
-        val ready = parked.toTypedArray()
-        parked.clear()
-        for (wake in ready) wake()
+        val ready = parked
+        parked = spare ?: ArrayList(2)
+        spare = null
+        try {
+            for (index in ready.indices) ready[index]()
+        } finally {
+            ready.clear()
+            spare = ready
+        }
     }
     fun setPlaybackPaused(value: Boolean) {
         if (paused != value) { paused = value; signalDemand() }
     }
     var tick: ((Long) -> Long)? = null
+        set(value) {
+            if(field!==value) sampledEpoch=Long.MIN_VALUE
+            field=value
+        }
     var producerFrame = Long.MIN_VALUE
+    private var sampledEpoch=Long.MIN_VALUE
     fun beforeProducer(frame: Long): Long {
+        // Tower and map can run in one vsync. Preserve paused event delivery
+        // and invalidate on clock replacement, seek or explicit wake.
+        if (!paused && frame==producerFrame && sampledEpoch!=Long.MIN_VALUE && sampledEpoch==epoch.longValue) return current
         producerFrame = frame
-        tick?.invoke(frame)
+        val active=tick
+        active?.invoke(frame)
+        if(active!=null && active===tick) sampledEpoch=epoch.longValue
         return current
     }
 }
@@ -82,6 +102,21 @@ internal fun HudDrawSubscription(clock: HudMediaClock?, enabled: Boolean) {
 internal fun hudMediaSampleDue(frameNs:Long,priorNs:Long,motionRequired:Boolean,epochChanged:Boolean):Boolean =
     epochChanged || if(motionRequired) isOverlayDrawFrameDue(frameNs,priorNs)
     else isOverlayDrawFrameDue(frameNs,priorNs,MAP_RENDER_INTERVAL_MS*1_000_000L)
+
+// A stationary position cannot generate motion. Continue checking epochs
+// at every producer tick, without repeatedly querying Media3 for the same time.
+// Metadata is produced at 10 Hz. Wake one display interval before the
+// next deadline instead of dispatching two or three discarded clock reads.
+// A new epoch or motion subscription restarts the effect immediately.
+internal fun hudMetadataRearmMs(priorFrameNs: Long, nowNs: Long): Long {
+    if (priorFrameNs == Long.MIN_VALUE || nowNs < priorFrameNs) return 0L
+    val remaining = MAP_RENDER_INTERVAL_MS * 1_000_000L - (nowNs - priorFrameNs)
+    if (remaining <= 0L) return 0L
+    return ((remaining - 16_666_667L) / 1_000_000L).coerceAtLeast(0L)
+}
+
+internal fun stationaryHudDue(frame:Long, prior:Long, stationary:Int, epochChanged:Boolean) =
+    epochChanged || stationary < 4 || isOverlayDrawFrameDue(frame,prior,48_000_000L)
 
 internal fun hudMetadataDue(eventDriven:Boolean,motionRequired:Boolean,discontinuity:Boolean,
                             frame:Long,previous:Long,changed:Boolean,stationary:Int):Boolean =
@@ -133,6 +168,8 @@ internal fun rememberHudMediaClock(app:AppState, coordinated:Boolean=OverlayAtla
             // A tower/driver metadata consumer does not need an
             // animation-rate player read. Keep seek epoch checks bounded
             // and immediately re-arm at motion cadence when a map mounts.
+            if (!eventDriven && motionRequired && !stationaryHudDue(frame,previous,stationary,changedEpoch))
+                return@sample 16L
             if(eventDriven||hudMediaSampleDue(frame,previous,motionRequired,changedEpoch)){
                 val sampled=probe.wantsSample()
                 val started=if(sampled)System.nanoTime()else 0L
@@ -159,11 +196,10 @@ internal fun rememberHudMediaClock(app:AppState, coordinated:Boolean=OverlayAtla
                 stationary=if(changed)0 else (stationary+1).coerceAtMost(4)
                 previous=frame
                 if(sampled)probe.record(System.nanoTime()-started,1,if(changed)1 else 0)
-                if(!motionRequired)32L
+                if(!motionRequired) hudMetadataRearmMs(previous, System.nanoTime())
                 else if(stationary>=4)48L else overlayDrawRearmDelayMs(frame,System.nanoTime())
             }else if(!motionRequired) {
-                val remainingMs=(MAP_RENDER_INTERVAL_MS-(frame-previous)/1_000_000L).coerceAtLeast(1L)
-                minOf(32L,remainingMs)
+                hudMetadataRearmMs(previous, System.nanoTime())
             }else 0L
         }
         clock.tick = sample
@@ -180,7 +216,13 @@ internal fun rememberHudMediaClock(app:AppState, coordinated:Boolean=OverlayAtla
                     // A visible renderer fetches the clock immediately before building
                     // its frame. Keep a bounded fallback for detach/visibility changes.
                     if (!clock.hasDrawReader && clock.producerFrame != Long.MIN_VALUE &&
-                        frame - clock.producerFrame in 0L..48_000_000L) 32L else sample(frame)
+                        frame - clock.producerFrame in 0L..48_000_000L) {
+                        if (motionRequired) 32L else hudMetadataRearmMs(previous, System.nanoTime())
+                    } else {
+                        val normal = sample(frame)
+                        if (app.isTv && !app.castingActive && !app.castPlaybackHandedOff)
+                            tvOverlayYieldMs(true,frame,System.nanoTime(),normal) else normal
+                    }
                 }
                 if (rearm > 0L) delay(rearm)
             }

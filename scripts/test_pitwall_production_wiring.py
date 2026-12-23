@@ -15,6 +15,120 @@ def contents(path):
 
 
 class ProductionWiringTests(unittest.TestCase):
+    def test_failed_camera_run_recovers_under_ownership_guards_without_overwriting_failure(self):
+        benchmark = contents("app/src/main/java/app/grandvisor/PlanRProductionBenchmark.kt")
+        recovery = benchmark.split("runA401(channels,anchor)", 1)[1].split("else if(picker)", 1)[0]
+        self.assertIn("catch (failure: StageTimeout)", recovery)
+        self.assertIn("withTimeoutOrNull(30_000L)", recovery)
+        self.assertLess(recovery.index("guard()"), recovery.index("select(originalChannels"))
+        self.assertIn("app.a401SingleReady()", recovery)
+        self.assertIn("app.tiles.map { it.channel } == originalChannels", recovery)
+        self.assertIn("throw cancel", recovery)
+        self.assertIn("throw failure", recovery)
+        self.assertNotIn("switches.put", recovery)
+
+    def test_recheck_player_after_transient_buffering_before_admitting_handoff(self):
+        state = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        recovery = state.split("suspend fun protectActivePlayer(", 1)[1].split("fun compatibleHostHandoff", 1)[0]
+        for check in ("validateSelection()", "archiveSceneSession !== previousScene", "playerOrNull !== player",
+                      "STATE_BUFFERING", "recoveryLeftMs", "CameraBlock.BUFFERING"):
+            self.assertIn(check, recovery)
+        self.assertIn("protectActivePlayer(mediaAdmission = true)", state)
+        self.assertIn("protectActivePlayer()\n                        val spec=videoSplice", state)
+        self.assertIn("host.feed.canRetainArchiveDecoder", state)
+
+    def test_committed_archive_seeks_prime_only_the_exact_target(self):
+        base = "app/src/main/java/app/grandvisor/"
+        session = contents(base+"tiled/HevcArchiveVodSession.kt")
+        player = contents(base+"FeedPlayer.kt")
+        hint, commit = session.split("fun hintSeek(",1)[1].split("fun prioritizeSeek(",1)
+        self.assertNotIn("primeCommittedSeek",hint)
+        self.assertLess(commit.index("productionEpoch++"),commit.index("primeCommittedSeek(positionMs)"))
+        self.assertIn("if (budgetWarmLimit == 0) return@submit",session)
+        self.assertIn("number..number",session)
+        splice = player.split("fun seekArchiveSplice(",1)[1].split("fun seekFromControls(",1)[0]
+        self.assertLess(splice.index("check(ownsArchiveSeekProgramme"),splice.index("session.primeCommittedSeek"))
+        self.assertLess(splice.index("session.primeCommittedSeek"),splice.index("startArchiveVodPlayback("))
+
+    def test_camera_claim_retires_only_old_layout_and_refill_precedes_requests(self):
+        base = "app/src/main/java/app/grandvisor/"
+        chunks = contents(base + "tiled/AdaptiveArchiveChunks.kt")
+        claim = chunks.split("if (candidate != null) {", 1)[1].split("active = candidate", 1)[0]
+        self.assertIn("if (active !== candidate) {", claim)
+        self.assertLess(claim.index("active.retireVideoPrefetch()"),claim.index("active.retainRemovedInputs("))
+        session = contents(base + "tiled/HevcArchiveVodSession.kt")
+        retirement = session.split("fun retireVideoPrefetch()", 1)[1].split("}", 1)[0]
+        self.assertIn("videoPrefetchRetired = true", retirement)
+        self.assertIn("optionalDeferred(): Boolean = videoPrefetchRetired ||", session)
+        app = contents(base + "AppState.kt").split("fun protectProgramme(", 1)[1]
+        self.assertNotIn("delay(", app.split('protectProgramme("metadata")', 1)[0])
+        self.assertNotIn("refillRemaining", app)
+        self.assertLess(app.index('protectProgramme("metadata")'), app.index("capture.prepareVod("))
+        clock = app.split("startupClock =", 1)[1].split("app.grandvisor.tiled.ArchiveStartupClock(", 1)[0]
+        self.assertLess(clock.index("firstMediaCheck = false"), clock.index('protectProgramme("media")'))
+
+    def test_real_and_scripted_camera_edits_share_retirement_preemption(self):
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        picker = app.split("internal suspend fun planVScenarioPickerSelect(", 1)[1].split(
+            "internal val planRScenarioLayoutReady", 1)[0]
+        self.assertIn("planRPreparationActive && currentCameraRetirement(contentId) == null", picker)
+        self.assertEqual(2, picker.count("blocked()?.let"))
+        self.assertLess(picker.index("warmPickedMetadata(sheet"), picker.index("watchPicked(scripted = true)"))
+        warm = app.split("private fun warmPickedMetadata(", 1)[1].split("private fun promotePickerMetadata(", 1)[0]
+        self.assertLess(warm.index("prioritizeCameraEdit("), warm.index('"FOREGROUND_PREPARING"'))
+        apply = app.split("internal fun watchPicked(", 1)[1].split("private suspend fun awaitPreparedTimelines", 1)[0]
+        self.assertLess(apply.index("prioritizeCameraEdit("), apply.index("addFeeds("))
+        remove = app.split("private fun removeSelected(", 1)[1].split("private fun removeCommitted(", 1)[0]
+        self.assertLess(remove.index("prioritizeCameraEdit("), remove.index("projectFiniteArchiveSelection("))
+        capture = app.split("private fun startArchiveSingleDecoderComposition(", 1)[1]
+        self.assertLess(capture.index("markCameraRetirement"), capture.index("playbackWork.launchCapture("))
+        self.assertLess(capture.index("claimCameraHandoff"), capture.index("compositionHandoffOwner = capture"))
+        self.assertEqual(1, app.count("retirement = projection.retirement"))
+
+    def test_picker_readd_checks_the_owned_picture_before_starting_another_graph(self):
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        add = app.split("private fun addFeeds(", 1)[1].split("private suspend fun streamFor(", 1)[0]
+        restore = add.index("projectFiniteArchiveSelection(")
+        self.assertLess(add.index("awaitCameraPublication("), restore)
+        self.assertLess(restore, add.index("startArchiveSingleDecoderComposition("))
+        project, retirement = app.split("private fun projectFiniteArchiveSelection(", 1)[1].split(
+            "private fun scheduleCameraRetirement", 1)
+        decision = project.index("RetainedArchiveProjection.adaptiveRetention(")
+        for guard in ('it.channel == channel } ?: return decline("NOT_INSTALLED")',
+                      'if (hidden.offer != offer) return decline("OFFER_CHANGED")', "isInstalledClearSceneOwner(", "if (!fitsInstalledProjection(",
+                      "binding.atlas.ownsReplay("):
+            self.assertLess(project.index(guard), decision)
+        self.assertNotIn("RetainedArchiveProjection.undoDeadline(", project)
+        self.assertLess(decision, project.index("newFeed("))
+        self.assertLess(project.index("clearProjection = projection"), project.index("scheduleCameraRetirement("))
+        self.assertLess(retirement.index("cameraUndoJob?.cancel()"),
+                        retirement.index("projection.undoDeadlineMs ?: return"))
+
+    def test_build29_committed_picker_and_apply_share_projection_and_authority_guards(self):
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        fit = app.split("private fun fitsInstalledProjection(",1)[1].split("private fun reservePickerUndo(",1)[0]
+        for guard in ("settings::hasQualityOverride", "localHeights(", "archive.actualSourceDimensions",
+                      "return RetainedArchiveProjection.admitted(binding.tiles"):
+            self.assertIn(guard, fit)
+        reserve = app.split("private fun reservePickerUndo(",1)[1].split("private fun warmPickedMetadata(",1)[0]
+        for guard in ("sheet.selected.map", "slot.offer!=", "!fitsInstalledProjection(", "network==DefaultNetworkEpoch.snapshot()",
+                      "owner.archiveSceneSession===archive", "principal.entitlement==entitlement", "picker===sheet"):
+            self.assertIn(guard, reserve)
+        for method in ("fun togglePick(", "fun planVScenarioPickerSelect("):
+            body = app.split(method,1)[1].split("warmPickedMetadata(sheet",1)[0]
+            self.assertIn("sheet.undoReservation=reservePickerUndo(sheet)",body)
+        self.assertEqual(2, app.count("=reservePickerUndo(sheet)"))
+        self.assertIn("picker?.undoReservation?.remainingMs(projection.retirement", app)
+
+    def test_build29_staged_removal_requires_the_live_publication_and_active_splice(self):
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        stage = app.split("expansion.mask.staged(capture)",1)[1].split("expansion?.mask?.endStage(capture)",1)[0]
+        for guard in ("cameraPublication===publishing", "archiveSceneSession===previousScene",
+                      "archiveVideoGraph===previousVideoGraph", "reduceArchiveVideoSplice("):
+            self.assertIn(guard,stage)
+        remove = app.split("private fun hideDuringExpansion(",1)[1].split("private fun projectFiniteArchiveSelection(",1)[0]
+        self.assertLess(remove.index("ids, handoff)) return false"), remove.index("tiles.removeAll(remove)"))
+
     def test_single_camera_replacement_checks_existing_picture_before_composition(self):
         app = contents("app/src/main/java/app/grandvisor/AppState.kt")
         switch = app.split("private fun switchFeed(",1)[1].split("switchJob.invokeOnCompletion",1)[0]
@@ -25,8 +139,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(reuse,switch.index("startArchiveSingleDecoderComposition("))
         self.assertIn("selectionTransitions.accept(transition)",switch[reuse:switch.index("val old = requestedOwner")])
         project = app.split("private fun projectFiniteArchiveSelection(",1)[1].split("private fun scheduleCameraRetirement",1)[0]
-        self.assertLess(project.index("it.offer == offer"),project.index("exchangeSlot("))
-        self.assertLess(project.index("RetainedArchiveProjection.admitted"),project.index("tiles.remove(tile)"))
+        self.assertLess(project.index('if (hidden.offer != offer) return decline("OFFER_CHANGED")'),project.index("exchangeSlot("))
+        self.assertLess(project.index("if (!fitsInstalledProjection("),project.index("tiles.removeAll(freed)"))
 
     def test_a401_keeps_ordinary_owner_across_replay_seek_and_atlas_rebind(self):
         runner = contents("app/src/main/java/app/grandvisor/PlanRProductionBenchmark.kt")
@@ -115,7 +229,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if r.retirement.retiring(){return std::ptr::null_mut();}",native)
         archive=contents("app/src/main/java/app/grandvisor/tiled/HevcArchiveVodSession.kt")
         self.assertIn("retirement.run { synchronized(cacheLock) { preparedHandoff.clear() } }",archive)
-        self.assertIn("retirement.run { releaseOwner() }",archive)
+        self.assertIn("retirement.run { releaseOwner(publishedVideo) }",archive)
+        self.assertIn("if (!publishedVideo) return shutdown()",archive)
+        self.assertLess(archive.index("if (remaining == 0) { closed = true"),archive.index("ArchiveSpliceCleanup.process.retire"))
 
     def test_optional_playback_trim_keeps_cast_and_new_owner_generations(self):
         activity=contents("app/src/main/java/app/grandvisor/MainActivity.kt")
@@ -197,7 +313,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if (productionNative) nativeClear.composeProduction",rolling)
     def test_screenshot_progressive_direct_input_and_observed_fallback(self):
         jni=contents("native/architecture-g/src/jni_bridge.rs")
-        push=jni.split("fn Java_app_grandvisor_tiled_NativeProgressiveDownload_push(",1)[1].split("fn Java_app_grandvisor_tiled_NativeProgressiveDownload_finish(",1)[0]
+        push=jni.split("fn Java_app_grandvisor_tiled_NativeProgressiveDownload_push(",1)[1].split("fn Java_app_grandvisor_tiled_NativeProgressiveDownload_finishOwned(",1)[0]
+        self.assertNotIn("fn Java_app_grandvisor_tiled_NativeProgressiveDownload_finish(",jni)
         self.assertIn("stream.push_with",push)
         self.assertIn("get_byte_array_region(&data,offset,dst)",push)
         self.assertNotIn("vec![0u8;count as usize]",push)
@@ -536,13 +653,22 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("surface && supported && !existingHint", policy)
         self.assertIn("info.secure || configuration.crypto != null || format.drmInitData != null", factory)
         self.assertIn("CodecCapabilities.FEATURE_LowLatency", factory)
-        self.assertIn("if (!trial) return delegate.createAdapter(configuration)", factory)
+        self.assertIn("if (!trial) return pace(delegate.createAdapter(configuration))", factory)
         self.assertIn("MediaFormat(configuration.mediaFormat)", factory)
         self.assertIn("it.duplicate()", factory)
         self.assertIn("info, trialFormat, format, configuration.surface, configuration.crypto", factory)
         self.assertIn("baseline = { delegate.createAdapter(configuration) }", factory)
         self.assertIn("rejected = true", factory)
-        self.assertIn("ComposedCodecBufferFactory(DefaultMediaCodecAdapterFactory(context), outputCadence)", renderer)
+        self.assertIn("ComposedCodecBufferFactory(", renderer)
+        self.assertIn("OwnedCodecAdapterFactory(context, DefaultMediaCodecAdapterFactory(context), audio = false", renderer)
+        self.assertIn("outputCadence, archive?.readAhead",renderer)
+        self.assertIn("graph != null && untilMs > elapsedRealtimeUs / 1000L",renderer)
+        self.assertIn("active && !probe && !CameraPacing.comparing",renderer)
+        self.assertIn("CameraPacing.earliestUnreadCut(graph.rendererReadUs, queue.cuts, queue.parents)",renderer)
+        self.assertIn("CameraPacing.nearUnreadCut(guardedCutUs, queuedUs)",contents(base+"ArchiveCameraReadAhead.kt"))
+        self.assertIn("CameraPacing.comparing || active.totalBufferedDuration < 6000L -> 0L",player)
+        self.assertIn("graph.editReadAheadUntilMs = 0L",player)
+        self.assertIn("@Volatile var enabled = false", contents(base+"ArchiveCameraReadAhead.kt"))
         self.assertIn("decoderLowLatencyTrial = initialDecoderLowLatencyTrial", player)
         self.assertIn("initialDecoderLowLatencyTrial = settings.decoderLowLatencyTrial", app)
         self.assertIn("val decoderLowLatencyTrial: Boolean = false", settings)
@@ -693,8 +819,8 @@ class ProductionWiringTests(unittest.TestCase):
         receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
         design = contents("app/src/main/java/app/grandvisor/Design.kt")
         dependencies = contents("app/build.gradle.kts")
-        self.assertIn("AppTheme(appearance) { Root(app) }", activity)
-        self.assertIn("setContent { AppTheme { ReceiverScreen() } }", receiver)
+        self.assertIn("AppTheme(appearance, app.settings.style) { Root(app) }", activity)
+        self.assertIn("setContent { AppTheme(captionSettings.appearance, captionSettings.style) { ReceiverScreen() } }", receiver)
         self.assertIn("MaterialExpressiveTheme(", design)
         self.assertIn("LocalReduceMotion provides reducedMotion", design)
         self.assertIn('implementation("androidx.compose.material3:material3:1.5.0")', dependencies)
@@ -806,7 +932,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(reader.index("route.acceptsReader(graph, session, number)"),reader.index("source.completeLocalDelivery("))
         chunks = contents("app/src/main/java/app/grandvisor/tiled/AdaptiveArchiveChunks.kt")
         self.assertIn("session.videoChunkDataSource(graph)", chunks)
-        self.assertIn("graph.localVideoSplice.claimBoundary(index.toInt(), continuation)", chunks)
+        self.assertIn("graph.localVideoSplice.claimBoundary(index.toInt(), continuation, indexedHead)", chunks)
         self.assertIn("graph.localVideoSplice.discardTimeUs()", chunks)
         self.assertIn("it.startTimeUs == cut", chunks)
         self.assertIn("session.pieces(requireNotNull(deliveryNumber),body)", reader)
@@ -894,8 +1020,19 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("archiveForwardBuffers.unbindProduction()", player)
         load_control = contents(prefix + "ArchiveMeasuredLoadControl.kt")
         self.assertIn("archive && !parameters.rebuffering", load_control)
-        self.assertNotIn("archive && parameters.playWhenReady", load_control)
-        self.assertIn("protectedCompositionHost?.feed?.updateArchiveThermalStatus(playbackThermalStatus)", state)
+        self.assertNotIn("archive && parameters.playWhenReady", load_control.split("val reason = if (normal",1)[0])
+        self.assertIn("val reason = if (normal && archive && parameters.playWhenReady && !parameters.rebuffering",load_control)
+        self.assertIn("policy.distantLoadHold(now, parameters.bufferedDurationUs, parameters.playbackSpeed)",load_control)
+        forward = contents(prefix+"ArchiveForwardBufferPolicy.kt")
+        self.assertIn("bufferedUs<15_000_000L", forward)
+        self.assertIn("!pendingInventoryComplete || pending.isNotEmpty()) return null", forward)
+        self.assertIn("scheduler!=null && bufferedUs>=20_000_000L", forward)
+        self.assertIn("production?.recentDistantPressure(nowMs)==true", forward)
+        self.assertIn("if (schedulerAgrees(nowMs)) reason else null", forward)
+        self.assertIn("protectedCompositionHost?.feed?.updateArchiveThermalStatus(archiveWorkThermalStatus)", state)
+        self.assertIn("archiveWorkThermalStatus: Int get() = VideoThermalBudget.archiveStatus(thermal, settings.thermalPlaybackAdaptation)", state)
+        self.assertIn("initialThermalStatus = archiveWorkThermalStatus", state)
+        self.assertIn("session.updateThermalStatus(VideoThermalBudget.archiveStatus(archivePower?.currentThermalStatus ?: -1))", player)
         session = contents(prefix + "tiled/HevcArchiveVodSession.kt")
         self.assertIn("ArchiveTimelineSearch.floorIndex(", session)
         # Preserve thermal gating and require memory gating before scheduling
@@ -904,7 +1041,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("ArchiveBufferPolicy.speculativeWarmLimit(status)", session)
         # M19 combines the thermal cap with fresh local playback demand before
         # applying memory admission. Shared Cast owners retain the original cap.
-        self.assertRegex(session, r"val localLimit = ArchiveBufferPolicy\.demandWarmLimit\(1,warmLimit, nativeDemand,\s*android\.os\.SystemClock\.elapsedRealtime\(\), owners\.get\(\) == 1 && !baseReleased\.get\(\)\)")
+        self.assertRegex(session, r"val localLimit = ArchiveBufferPolicy\.demandWarmLimit\(1,warmLimit, nativeDemand,\s*android\.os\.SystemClock\.elapsedRealtime\(\), owners\.get\(\) == 1 && !baseReleased\.get\(\),\s*trace=archiveTrace,generation=requestEpoch,group=number\)")
         self.assertRegex(session, r"val memoryWarmLimit = if \(constrained\s*\|\|\s*!app\.grandvisor\.PlanRProduction\.prefetch\) 0 else\s+ArchiveBufferPolicy\.memoryWarmLimit\(localLimit, headroom, observed\.input, observed\.output\)")
         self.assertIn("NativeStitchingDeviceBudget.observePressure(headroom)", session)
         self.assertIn("if (NativeStitchingDeviceBudget.observePressure(currentMemory)) break", session)
@@ -915,13 +1052,14 @@ class ProductionWiringTests(unittest.TestCase):
         # An already scheduled second group must recheck the live local
         # demand, not just reuse the limit captured by the scheduling thread.
         worker = session.split("for (candidate in next)", 1)[1].split("private fun preemptUnrelatedWarmup", 1)[0]
-        self.assertRegex(worker, r"val currentLimit = ArchiveBufferPolicy\.demandWarmLimit\(1,warmLimit, nativeDemand,\s*android\.os\.SystemClock\.elapsedRealtime\(\), owners\.get\(\) == 1 && !baseReleased\.get\(\)\)")
-        self.assertIn("if (closed || requestEpoch != productionEpoch || Thread.currentThread().isInterrupted || candidate - number > currentLimit) break", worker)
+        self.assertRegex(worker, r"val currentLimit = ArchiveBufferPolicy\.demandWarmLimit\(1,warmLimit, nativeDemand,\s*android\.os\.SystemClock\.elapsedRealtime\(\), owners\.get\(\) == 1 && !baseReleased\.get\(\),\s*trace=archiveTrace,generation=requestEpoch,group=candidate\)")
+        self.assertIn("if (closed || requestEpoch != productionEpoch || Thread.currentThread().isInterrupted || currentLimit == 0 || candidate - number > currentLimit) break", worker)
         owner_delivery="delivery.obtain(candidate, copyForCaller = false, owner = receipt)"
         self.assertLess(worker.index("candidate - number > currentLimit"), worker.index(owner_delivery))
-        self.assertLess(worker.index("if (!app.grandvisor.PlanRProduction.prefetch || optionalDeferred()) break"),
+        self.assertIn("deferRead(seekTarget:Boolean) = videoPrefetchRetired || (!seekTarget && optionalDeferred())",session)
+        self.assertLess(worker.index("if (!app.grandvisor.PlanRProduction.prefetch || deferRead(seekTarget)) break"),
                         worker.index(owner_delivery))
-        self.assertRegex(session, r"if \(candidate - number > ArchiveBufferPolicy\.memoryWarmLimit\(warmLimit, currentMemory,\s*currentSizes\.input, currentSizes\.output\)\) break")
+        self.assertRegex(session, r"if \(maxOf\(1,candidate - number\) > ArchiveBufferPolicy\.memoryWarmLimit\(warmLimit, currentMemory,\s*currentSizes\.input, currentSizes\.output\)\) break")
         policy = contents(prefix + "tiled/ArchiveBufferPolicy.kt")
         self.assertIn("nativeArchiveWarmLimit", policy)
         self.assertIn("if(accepted)return actual", policy)
@@ -983,7 +1121,13 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if(tile !in tiles)return",remove)
         self.assertIn("canStageDirectSurvivor(survivor)",remove)
         self.assertIn("traceSelection(tile.contentId",remove)
-        self.assertIn("applyPickedFeedBatch(tile.contentId, listOf(tile), emptyList(), fromStart = false, actionTrace = actionTrace)",remove)
+        self.assertIn("removeTileAction(tile, false)", remove.split("internal fun benchmarkRemoveTile", 1)[0])
+        handler = remove.split("private fun removeTileAction(", 1)[1].split("private fun removeSelected(", 1)[0]
+        self.assertLess(handler.index("val actionTrace = traceSelection(tile.contentId"), handler.index("removeSelected(tile, actionTrace)"))
+        selected = remove.split("private fun removeSelected(", 1)[1].split("private fun stageAvcProgrammeRemoval(", 1)[0]
+        self.assertIn("removeSelected(tile, actionTrace, allowProgrammeAudioStage = false)", selected)
+        self.assertIn("applyPickedFeedBatch(tile.contentId, listOf(tile), emptyList(), fromStart = false, "
+                      "actionTrace = actionTrace, allowClearProjection = allowProgrammeAudioStage)", " ".join(selected.split()))
         admissible=state.split("private fun canStageDirectSurvivor(",1)[1].split("private fun presentedSurvivor(",1)[0]
         self.assertIn("observedActiveVideoDecoders == 1",admissible)
         self.assertIn("host.hasRenderedFirstFrame",admissible)
@@ -1671,7 +1815,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("streams.any { it === audio.feed.sourceStream }",app)
         self.assertIn("val programmeClockFeed = programmeClockTile.feed",finite)
         self.assertIn("capture.prepareVod(sourcePlan.feeds, capturePosition, programmeClockFeed.sourceStream.profileLabel",finite)
-        self.assertIn("previousVideoGraph?.nextPickerMediaWindow(player.currentPosition, player.playbackParameters.speed) == window",finite)
+        self.assertIn("PickerWarmSelectionPolicy.sameParent(window,", finite)
+        self.assertIn("previousVideoGraph?.nextPickerMediaWindow(player.currentPosition, player.playbackParameters.speed)", finite)
         self.assertIn("warmConsumption?.upcoming?.takeIf",finite)
         self.assertIn("previousVideoGraph.adaptiveVideoEligible",finite)
         self.assertIn("}?.positionMs ?: probePositionMs",finite)
@@ -1708,17 +1853,40 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("observedActiveVideoDecoders",transfer)
         self.assertIn("feed.activeVideoDecoderCount",transfer)
 
-    def test_camera_selection_retains_submitted_geometry_and_requires_explicit_restart(self):
+    def test_camera_selection_preserves_programme_on_capacity_miss(self):
         app=contents("app/src/main/java/app/grandvisor/AppState.kt")
         scene=app.split("internal fun videoScene(",1)[1].split("private fun logStitchingEngine",1)[0]
         self.assertIn("owner === atlas",scene)
         self.assertIn("!selectionMatchesInstalledAtlas(atlas)",scene)
-        self.assertIn("previous.copy(windows = previous.windows.filter { it.source in retainedSlots })",scene)
+        self.assertIn("previous.copy(windows=previous.windows.filter",scene)
+        self.assertIn("mask?.isHidden(it.id)!=true",scene)
+        self.assertIn("retainedSlots==null || it.source in retainedSlots",scene)
+        self.assertIn("it.binding.atlas===atlas",scene)
+        self.assertIn("playbackWork.ownsCapture(it.ticket)",scene)
         finite=app.split("private fun startArchiveSingleDecoderComposition(",1)[1].split("private fun startRollingArchiveSingleDecoderComposition(",1)[0]
         release=finite.split("releaseSources = release@{",1)[1].split("replaceHost = { session ->",1)[0]
-        self.assertLess(release.index("if (preserveProgramme || reservedReplacement)"),release.index("clearHandoff.freezeClock()"))
+        renderer = contents("app/src/main/java/app/grandvisor/FrameThinning.kt")
+        self.assertIn("it.codecFormatId == format.id", renderer)
+        self.assertIn("AdaptiveCodecEnvelope.playbackRate(", renderer)
+        self.assertIn("session?.frameRate", renderer)
+        self.assertNotIn("REPLACE_FOR_CAPACITY", release)
+        self.assertLess(release.index("if (preserveProgramme || reservedReplacement)"),
+                        release.index("clearHandoff.freezeClock()"))
+        self.assertLess(release.index("session.tryRetainCachedHandoffAt(target)"),
+                        release.index("clearHandoff.beginDecoderRelease()"))
         retry=app.split("fun retrySingleDecoder()",1)[1].split("fun chooseDecoderMode",1)[0]
         self.assertIn("allowPersistentVideoSplice = false",retry)
+
+    def test_picker_activation_queries_the_authorized_cache_scope(self):
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        picker = app.split("private fun pickerReadiness(", 1)[1].split("private class AvcPickerPrepared", 1)[0]
+        self.assertIn("val dataScope = PlanRMediaTransport.metadataCacheScope()", picker)
+        self.assertIn("warm.receipt.readyBefore(dataScope, handlerNs,", picker)
+        self.assertIn("graph.nextPickerMediaWindow(positionMs, speed)", picker)
+        self.assertIn("owner.archiveSceneSession?.residentPickerIncumbents(target, retained, dataScope, handlerNs) == true", picker)
+        apply = app.split("val warmBeforeApply = pickerMetadataWarm", 1)[1].split("if (actionTrace != null", 1)[0]
+        self.assertIn("residentMetadata(dataScope)", apply)
+        self.assertIn("residentFragments(dataScope)", apply)
 
     def test_plan_r_progressive_aligned_picture_plans_require_full_proof(self):
         prefix="app/src/main/java/app/grandvisor/tiled/"
@@ -2288,7 +2456,9 @@ class ProductionWiringTests(unittest.TestCase):
         policy = contents("app/src/main/java/app/grandvisor/AdaptivePlaybackCadence.kt")
         self.assertIn("outputCadence.outputFps(thinner.estimatedSourceFps(), playbackSpeed)", video)
         self.assertIn("AdaptivePlaybackCadenceObserver(context)", video)
-        self.assertIn("ThinningRenderersFactory(context, outputCadence, programmeTrace)", player)
+        self.assertIn("ThinningRenderersFactory(context, outputCadence, programmeTrace, archiveRenderer)", player)
+        self.assertIn("archiveRenderer.terminal = directTerminal", player)
+        self.assertIn("ArchiveProgrammeDrm(drmManager)", player)
         self.assertIn("outputCadence.composedSingle = true", player)
         self.assertIn("outputCadence.composedSingle = false", player)
         self.assertIn("composedSingle && pipelineHealthy && canDisplayAll && thermalStatus in 0..1", policy)
@@ -2530,7 +2700,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("runCatching { source.close() }",reader)
         self.assertIn("compositionBandwidthMeter.addEventListener(", app)
         self.assertIn("compositionBandwidthMeter.removeEventListener(compositionBandwidthListener)", app)
-        self.assertIn("compositionBandwidthEvidence.current(compositionConnectivity?.activeNetwork)", app)
+        self.assertIn("compositionBandwidthEvidence.current(DefaultNetworkEpoch.snapshot())", app)
+        self.assertIn("compositionBandwidthEvidence.sample(DefaultNetworkEpoch.snapshot(),", app)
+        bandwidth_section=app.split("private val compositionBandwidthMeter",1)[1].split("private fun readThermalStatus",1)[0]
+        self.assertNotIn("activeNetwork",bandwidth_section)
         network=contents(base+"NetworkBandwidthEvidence.kt")
         self.assertIn("active != network",network)
         self.assertIn("bytes < 64L * 1024",network)
@@ -2945,6 +3118,57 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("tools/validate_baked_rust_ts.py", workflow)
         self.assertIn("PITWALL_BAKED_TS_FIXTURE_DIR", workflow)
 
+    def test_every_candidate_junit_requirement_has_a_selected_class(self):
+        from fnmatch import fnmatchcase
+        workflow = contents(".github/workflows/grandvisor-candidate.yml")
+        selection, check = workflow.split(":app:testDebugUnitTest",1)[1].split("<<'PYTEST'",1)
+        patterns = re.findall(r"--tests '([^']+)'",selection)
+        required = set(re.findall(r'^ +"(\w+)",',check.split("PYTEST",1)[0],re.M))
+        self.assertIn("cycleSnapshotSeparatesPendingGraphicsFromFailedRelease",required)
+        self.assertIn("avcHeadersRejectIncompatibleInputsWithoutExposingMediaOrApprovingSamples",required)
+        # Gradle selects classes. One Kotlin file can contain differently
+        # named test classes, and a selected sibling cannot cover another.
+        for path in (ROOT/"app/src/test").rglob("*.kt"):
+            source = path.read_text()
+            classes = list(re.finditer(r"^(?:(?:internal|public|private|open) +)*class +(\w+)\b", source, re.M))
+            for index, cls in enumerate(classes):
+                if any(fnmatchcase(cls[1], p) for p in patterns):
+                    end = classes[index + 1].start() if index + 1 < len(classes) else len(source)
+                    required.difference_update(re.findall(
+                        r"@(?:org\.junit\.)?Test\b(?:\([^)]*\))?\s+"
+                        r"(?:@Config\([^)]*\)\s+)?fun\s+(\w+)\(", source[cls.end():end]))
+        self.assertEqual(set(),required,"Required tests outside the candidate Gradle filters")
+
+    def test_candidate_acceptance_requires_both_emulator_routes(self):
+        workflow = contents(".github/workflows/grandvisor-candidate.yml")
+        native, remaining = workflow.split("\n  candidate:", 1)
+        candidate, remaining = remaining.split("\n  signed-smoke-pair:", 1)
+        acceptance, remaining = remaining.split("\n  a4-emulator:", 1)
+        matrix, smoke = remaining.split("\n  signed-smoke:", 1)
+        self.assertIn("needs: [candidate-native]", candidate)
+        self.assertIn("pattern: candidate-jni-*", candidate)
+        self.assertIn('test -s "$RUNNER_TEMP/grandvisor-jni/$abi/libpitwall_g0.so"', candidate)
+        for abi in ("arm64-v8a", "armeabi-v7a", "x86", "x86_64"):
+            self.assertIn("abi: "+abi+",", native)
+        self.assertIn("cargo +1.91.1 test --locked --lib", native)
+        self.assertIn("cargo +1.91.1 clippy --locked --lib -- -D warnings", native)
+        self.assertNotIn("APK_SIGNING_", native)
+        self.assertNotIn("needs:", matrix)
+        self.assertIn("needs: [candidate]", smoke)
+        self.assertIn("needs: [signed-smoke, a4-emulator]", acceptance)
+        self.assertIn("scripts/a4_candidate_smoke.py --pair", acceptance)
+        self.assertNotIn("always()", acceptance)
+        self.assertIn("actions/upload-artifact@", candidate)
+        self.assertIn("APK_SIGNING_KEYSTORE_BASE64", candidate)
+        self.assertNotIn("APK_SIGNING_", matrix)
+        self.assertNotIn("continue-on-error: true", workflow)
+        self.assertNotIn("always()", candidate)
+        for target in ("phone31", "tv31-lowram"):
+            self.assertIn("device: "+target+",", matrix)
+            self.assertIn("device: "+target+",", smoke)
+        self.assertIn("script: bash scripts/run_rendernode_instrumentation.sh a4", matrix)
+        self.assertIn("script: python3 scripts/a4_candidate_smoke.py", smoke)
+
     def test_mandatory_instrumentation_footer_matches_each_junit_class(self):
         runner = contents("scripts/run_rendernode_instrumentation.sh")
         classes = re.findall(
@@ -2974,6 +3198,18 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("plan_j_playback_matrix:",contents(".github/workflows/android-debug-apk.yml"))
         counts["PlanJPlaybackMatrixAndroidTest"]=("1","test")
         counts["A1ComposedRelayoutAndroidTest"]=("1","test")
+        a4 = runner.split('if [[ "$mode" == a4 ]]; then', 1)[1].split("  finish_gates", 1)[0]
+        avc = re.findall(r"run_extra_integration_gate app\.grandvisor\.tiled\.AvcTemporalDecoderAndroidTest 'OK \((\d+) tests\)'", a4)
+        self.assertEqual(len(avc), 1)
+        self.assertIn("@Test fun directPlaneCropStrideAndOwnership()", contents(
+            "app/src/androidTest/java/app/grandvisor/tiled/AvcTemporalDecoderAndroidTest.kt"))
+        self.assertIn('python3 scripts/a4_avc_temporal.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"',
+                      contents(".github/workflows/grandvisor-candidate.yml"))
+        counts["AvcTemporalDecoderAndroidTest"]=(avc[0],"tests")
+        phased = re.findall(
+            r"run_extra_integration_gate app\.grandvisor\.tiled\.AvcPhasedTransportAndroidTest 'OK \((\d+) test\)'", a4)
+        self.assertEqual(len(phased), 1)
+        counts["AvcPhasedTransportAndroidTest"] = (phased[0], "test")
         # The exact phone candidate has its own named-case inventory.
         phone_manifest=contents("scripts/plan_v_phone_instrumentation_manifest.json")
         self.assertIn("app.grandvisor.Media3TimelinePreflightAndroidTest#realAndroidSamePlayerTimelineLeaseTransfersWithoutRepreparing",phone_manifest)
@@ -2981,6 +3217,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("app.grandvisor.PlanA25RustStreamAndroidTest#rustRangeRecoveryFeedsIdenticalSeekableAndroidSamples",phone_manifest)
         counts["PlanA25RustStreamAndroidTest"]=("1","test")
         self.assertIn("app.grandvisor.CampaignButtonsAndroidTest#fiveStartsAndTwoResumesExplainRefusalsWithoutPlayback",phone_manifest)
+        self.assertEqual(1, a4.count("run_extra_integration_gate app.grandvisor.CampaignButtonsAndroidTest 'OK (1 test)'"))
+        self.assertIn('"app.grandvisor.CampaignButtonsAndroidTest": {"fiveStartsAndTwoResumesExplainRefusalsWithoutPlayback"}', runner)
+        self.assertIn('verify(Path(output).read_text(), [name + "#" + method for method in methods])', runner)
         counts["CampaignButtonsAndroidTest"]=("1","test")
         self.assertIn('"$device" == phone && "$n" == 5',matrix)
         self.assertIn('"$device" == tv && "$n" == 4',matrix)

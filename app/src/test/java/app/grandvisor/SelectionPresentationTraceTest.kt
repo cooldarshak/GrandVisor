@@ -9,6 +9,56 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SelectionPresentationTraceTest {
+    @Test fun singleAvcRequiresRetainedProjectionAndFreshSwaps() {
+        val labels = setOf("programme")
+        val trace = SelectionPresentationTrace(7, 42, 100_000_000L, labels, null)
+        val proof = AvcSwapPair.PairProof(115_000_000L, 135_000_000L, 0, 20_000, 95_000_000L)
+        trace.avcMotion(labels, 5, proof, 140_000_000L)
+        assertFalse(trace.observedMovement())
+        trace.avcMotion(labels, 5, proof, 140_000_000L, projected = true)
+        val report = trace.report("IN_PROGRESS")
+        assertEquals("REMOVE", report.getString("operation"))
+        assertTrue(report.getJSONObject("avcMotion").getBoolean("retainedProjection"))
+        assertEquals(20.0, report.getDouble("longestObservedEglGapWithinInteractionMs"), 0.0)
+        assertEquals(15.0, report.getDouble("firstMatchingLayoutMs"), 0.0)
+    }
+
+    @Test fun rapidAvcEditNeedsTheRequestedCamerasAndAdvancingSwapsBeforeTheTextureUpdate() {
+        val labels = setOf("main", "left", "right")
+        val trace = SelectionPresentationTrace(7, 42, 100_000_000L, labels, null)
+        val proof = AvcSwapPair.PairProof(110_000_000L, 130_000_000L, 0, 20_000)
+        trace.avcMotion(labels - "left", 2, proof, 140_000_000)
+        trace.avcMotion(labels, 0, proof, 140_000_000)
+        trace.avcMotion(labels, 2, proof.copy(firstNs = 99_999_999), 140_000_000)
+        trace.avcMotion(labels, 2, proof.copy(firstUs = proof.confirmedUs), 140_000_000)
+        trace.avcMotion(labels, 2, proof, proof.confirmedNs - 1)
+        assertFalse(trace.observedMovement())
+
+        trace.avcMotion(labels, 2, proof, 140_000_000)
+        trace.avcMotion(labels, 3, proof, 150_000_000)
+        assertEquals("MOVING_REQUESTED_AVC", trace.motionOutcome())
+        val report = trace.report(requireNotNull(trace.motionOutcome()))
+        assertTrue(report.isNull("firstMovingRequestedAtlasEglMs"))
+        assertTrue(report.isNull("firstMovingCodecEpoch"))
+        assertEquals("UNKNOWN", report.getString("physicalPictureVerdict"))
+        val motion = report.getJSONObject("avcMotion")
+        assertEquals(2L, motion.getLong("generation"))
+        assertEquals(30.0, motion.getDouble("confirmedMs"), 0.0)
+        assertEquals(40.0, motion.getDouble("textureMs"), 0.0)
+
+        fun rapid(id: Long) = org.json.JSONObject().put("traceId", id).put("feeds", labels.size).also {
+            PlanA401.rapidEvidence(it, report, true)
+        }
+        assertTrue(rapid(6).isNull("motionMs"))
+        val event = rapid(7)
+        assertEquals("MATCHED_MOTION", event.getString("motionEvidence"))
+        assertEquals(10.0, event.getDouble("motionMs"), 0.0)
+        motion.put("textureMs", 29.0)
+        assertTrue(rapid(7).isNull("motionMs"))
+        motion.put("textureMs", 40.0).getJSONArray("sources").put(1, "retired")
+        assertTrue(rapid(7).isNull("motionMs"))
+    }
+
     @Test fun rollingCommandIsFirstOnlyAndDoesNotProveAudioOrPicture() {
         val trace = SelectionPresentationTrace(1,42,100,setOf("main","onboard"),null)
         trace.rollingPause("OLD",99)
@@ -254,10 +304,11 @@ class SelectionPresentationTraceTest {
             val ns=n*1_000_000L
             timing.onCodecFrame(n*1000,ns+100_000,ns-100_000,"grid")
             timing.onTextureLatched(surface,ns+100_000,ns+200_000)
-            timing.observeSelectionSubmission(scene,1,ns+300_000,target,ns+200_000,texture)
+            timing.observeSelectionSubmission(scene,1,ns+300_000,target,ns+200_000,texture,trackSwap=true)
         }
         submit(1,Any())
         submit(2,texture=false)
+        assertTrue(timing.latestTextureSubmission()==null)
         submit(3)
         assertFalse(trace.observedMovement())
         submit(4)
@@ -267,5 +318,63 @@ class SelectionPresentationTraceTest {
         assertEquals(3.2999,row.getDouble("firstMatchingLayoutMs"),0.001)
         assertEquals("UNKNOWN",row.getString("physicalPictureVerdict"))
         assertTrue(timing.latestPresentation()==null)
+        timing.selectionTrace=null
+        submit(5)
+        assertEquals(5_300_000L,timing.latestTextureSubmission())
+        val next=SelectionPresentationTrace(18,1000010464,5_500_000,setOf("main"),null,
+            outgoingTextureSwapNs=timing.latestTextureSubmission())
+        next.bindWindowIdentities(mapOf(1 to "main"))
+        timing.selectionTrace=next
+        submit(6)
+        submit(7)
+        assertEquals(0.8,next.report("MOVING_REQUESTED_ATLAS")
+            .getDouble("longestObservedEglGapWithinInteractionMs"),0.001)
+        timing.reset()
+        assertTrue(timing.latestTextureSubmission()==null)
+    }
+
+    @Test fun distinguishStagedRetainedVideoFromDelayedPublicationWithoutCountingItAsMotion() {
+        val atlas = InstalledAtlasDescriptor(Any(),listOf("main"),128,64,128,64,
+            1,128,64,128,64,emptyList(),50.0,"new")
+        val scene = atlas.scene(128f,64f,listOf(VideoWindow(0,0,0f,0f,128f,64f,0f)))
+        fun frame(i:Long) = FrameIdentity(1,100+i*1_000_000L,i,100,"new")
+        for (id in 0..1) {
+            val trace = SelectionPresentationTrace(1,42,100,setOf("main"),null,
+                retainedAtTap=mapOf(id to "main"),outgoingTextureSwapNs=100)
+            trace.bindWindowIdentities(mapOf(0 to "main"))
+            for (i in listOf(30L,50L,80L,110L,140L))
+                trace.stagedSwap(scene.sourceRevision,frame(i),frame(i).latchNs,atlas,scene)
+            assertFalse(trace.observedMovement())
+            trace.presented(atlas,scene,frame(155),frame(155).latchNs,textureSwap=true)
+            val evidence = trace.report("IN_PROGRESS").getJSONObject("stagedEgl")
+            assertEquals(id == 0, evidence.getBoolean("retainedMoving"))
+            if (id == 0) assertEquals(30.0,evidence.getDouble("maxBridgedSwapGapMs"),0.0)
+            else assertTrue(evidence.isNull("maxBridgedSwapGapMs"))
+            assertFalse(trace.observedMovement())
+        }
+    }
+
+    @Test fun stagedTextureSubmissionsDoNotQualifyAnUnpublishedSwitch() {
+        val atlas = InstalledAtlasDescriptor(Any(),listOf("main"),128,64,128,64,
+            1,128,64,128,64,emptyList(),50.0,"new")
+        val scene = atlas.scene(128f,64f,listOf(VideoWindow(0,0,0f,0f,128f,64f,0f)))
+        val trace = SelectionPresentationTrace(1,42,100,setOf("main"),null)
+        trace.bindWindowIdentities(mapOf(0 to "main"))
+        fun frame(i:Long) = FrameIdentity(1,100+i*1_000_000L,i,100,"new")
+        for (i in listOf(1L,21L,21L,41L))
+            trace.stagedSwap(scene.sourceRevision,frame(i),frame(i).latchNs)
+        val before = trace.report("IN_PROGRESS")
+        assertEquals(0L,before.getLong("qualifiedEglFrames"))
+        val info = before.getJSONObject("stagedEgl")
+        assertEquals(3,info.getInt("uniqueFrames"))
+        assertEquals(20.0,info.getDouble("maxGapMs"),0.0)
+        assertTrue(info.isNull("firstToPublishedSwapMs"))
+        trace.presented(atlas,scene,frame(61),frame(61).latchNs,textureSwap=true)
+        assertFalse(trace.observedMovement())
+        trace.presented(atlas,scene,frame(81),frame(81).latchNs,textureSwap=true)
+        assertTrue(trace.observedMovement())
+        val after = trace.report("MOVING_REQUESTED_ATLAS")
+        assertEquals(61.0,after.getDouble("firstMovingRequestedAtlasEglMs"),0.0)
+        assertEquals(60.0,after.getJSONObject("stagedEgl").getDouble("firstToPublishedSwapMs"),0.0)
     }
 }

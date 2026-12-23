@@ -3,7 +3,6 @@ package app.grandvisor
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.io.IOException
 import app.grandvisor.tiled.NativeHotPath
 
 /** Single IO owner for the incoming raw position topic. Sparse offsets are
@@ -30,7 +29,7 @@ internal class ReplayPositionSpool(private val file: File, nativeRequested: Bool
         check(!closed)
         val bytes = line.toByteArray(Charsets.UTF_8)
         val next = Math.addExact(bytesWritten, bytes.size.toLong() + 1L)
-        if (next > MAX_BYTES) throw IOException("Position archive exceeds 64 MiB")
+        if (next > MAX_BYTES) throw TimingArchiveFormatException("Position archive exceeds 64 MiB", TimingArchiveTopic.POSITIONS)
         val prefix = streamPrefixLength(line)
         if (prefix < line.length) {
             val time = streamOffsetMs(line, prefix)

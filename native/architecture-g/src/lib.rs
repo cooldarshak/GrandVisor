@@ -3,6 +3,8 @@
 #![deny(unsafe_code)]
 
 mod annex_b;
+#[cfg(any(target_os = "android", test))]
+mod hud_upload;
 #[cfg(any(all(target_os = "android", feature = "programme-audio-probe"), test))]
 mod av_probe_clock;
 #[cfg(any(all(target_os = "android", feature = "programme-audio-probe"), test))]
@@ -18,6 +20,15 @@ mod media_http;
 mod media_delivery;
 mod bmff;
 pub mod clear_atlas;
+pub mod avc_interleave;
+pub mod avc_sequence;
+#[cfg(any(target_os = "android", test))]
+mod avc_fragment;
+#[cfg(any(target_os = "android", test))]
+mod avc_phase;
+#[cfg(any(target_os = "android", test))]
+mod avc_plane;
+pub mod avc_wire;
 pub mod cbcs_metadata;
 pub mod protected_header;
 #[cfg(any(target_os = "android", test))]

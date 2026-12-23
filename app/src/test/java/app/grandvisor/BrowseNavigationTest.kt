@@ -17,6 +17,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
@@ -75,19 +76,45 @@ class BrowseNavigationTest {
         rule.onNodeWithContentDescription("Search catalogue").assertIsFocused()
         tab("Home").performSemanticsAction(SemanticsActions.RequestFocus)
         for ((label, screen) in tabs.drop(1)) {
-            rule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
+            rule.onRoot().performKeyInput { pressKey(Key.DirectionDown) }
             tab(label).assertIsFocused()
             rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
             rule.runOnIdle { assertEquals(screen, app.backStack.last()) }
             tab(label).assertIsFocused().assertIsSelected()
         }
         for ((label, _) in tabs.dropLast(1).asReversed()) {
-            rule.onRoot().performKeyInput { pressKey(Key.DirectionLeft) }
+            rule.onRoot().performKeyInput { pressKey(Key.DirectionUp) }
             tab(label).assertIsFocused()
         }
         rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
         tab("Home").assertIsFocused().assertIsSelected()
         rule.runOnIdle { assertEquals(listOf(Screen.Home), app.backStack.toList()) }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television")
+    fun remoteReachesTheLastThemeAndReturnsToDefault() = withBrowse(AppAppearance.DARK, television = true) { app ->
+        val initial = app.settings.style
+        try {
+            tab("Settings").performSemanticsAction(SemanticsActions.RequestFocus)
+            rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
+            rule.onNodeWithText("Appearance").performSemanticsAction(SemanticsActions.RequestFocus)
+            rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
+            for (style in AppStyle.entries) {
+                rule.onRoot().performKeyInput { pressKey(Key.DirectionDown) }
+                rule.onNodeWithText(style.label).assertIsFocused().assertIsDisplayed()
+            }
+            rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
+            rule.onNodeWithText("Risograph Print").assertIsFocused().assertIsSelected()
+            for (style in AppStyle.entries.dropLast(1).asReversed()) {
+                rule.onRoot().performKeyInput { pressKey(Key.DirectionUp) }
+                rule.onNodeWithText(style.label).assertIsFocused()
+            }
+            rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
+            rule.onNodeWithText("Default").assertIsFocused().assertIsSelected()
+        } finally {
+            rule.runOnIdle { app.settings.updateStyle(initial) }
+        }
     }
 
     private fun withBrowse(appearance: AppAppearance, television: Boolean = false, test: (AppState) -> Unit) {
@@ -101,7 +128,7 @@ class BrowseNavigationTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val app = AppState(context, scope, "GrandVisorNavigationTest", "0") {}
         try {
-            rule.setContent { AppTheme(appearance) { Browse(app) } }
+            rule.setContent { AppTheme(appearance, app.settings.style) { Browse(app) } }
             test(app)
         } finally {
             app.close()

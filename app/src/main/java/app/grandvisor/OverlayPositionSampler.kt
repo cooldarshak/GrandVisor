@@ -276,23 +276,29 @@ internal class OverlayPositionSampler(
     nativeRequested: Boolean = false,
 ) : AutoCloseable {
     override fun close() {
-        native?.close()
+        nativeBatch?.takeIf { it.isInitialized() }?.value?.close()
+        nativeBatch = null
         fusedCandidate=null
     }
 
-    private class Entry(val id: String, val cursor: OverlayPositionCursor,
+    private class Entry(val id: String, track: DriverTrack,
         private val states: StateLog?, private val laps: DriverLaps?) {
         var previousCar: Car? = null
         val drawCar = OverlayDrawCar(id)
-        private val stateCursor = OverlayMetadataCursor(states?.timeline)
-        private val lapCursor = OverlayMetadataCursor(laps?.snapshotTimeline)
+        private val reference = lazy(LazyThreadSafetyMode.NONE) { OverlayPositionCursor(track) }
+        val cursor get() = reference.value
+        val seekCount get() = if (reference.isInitialized()) reference.value.seekCount else 0L
+        private val stateCursor by lazy(LazyThreadSafetyMode.NONE) { OverlayMetadataCursor(states?.timeline) }
+        private val lapCursor by lazy(LazyThreadSafetyMode.NONE) { OverlayMetadataCursor(laps?.snapshotTimeline) }
         fun retired(now: Long): Boolean = laps?.retiredAtSnapshot(lapCursor.sample(now)) == true
         fun state(now: Long): LapState = states?.s?.getOrNull(stateCursor.sample(now)) ?: LapState.UNKNOWN
     }
     private val entries = timing.tracks.map { (id, track) ->
-        Entry(id, OverlayPositionCursor(track), timing.states[id], timing.laps[id])
+        Entry(id, track, timing.states[id], timing.laps[id])
     }
-    private val native = if (nativeRequested) NativePositionBatch(timing) else null
+    // Hit testing frequently borrows an exact draw snapshot or never runs at all.
+    // Bind a separate native owner only when this sampler actually needs one.
+    private var nativeBatch = if (nativeRequested) lazy(LazyThreadSafetyMode.NONE) { NativePositionBatch(timing) } else null
     private var lastMs = Long.MIN_VALUE
     private var lastBeforePositions = false
     private var previous: List<Car> = emptyList()
@@ -318,18 +324,17 @@ internal class OverlayPositionSampler(
         lastDrawBeforePositions = before
         drawCars.clear()
         if (before) return drawCars
-        val sampledNative = native?.sample(atMs) == true
+        val native = nativeBatch?.value?.takeIf { it.sample(atMs) }
         for (index in entries.indices) {
             val entry = entries[index]
-            if (if (sampledNative) native!!.retired(index) else entry.retired(atMs)) continue
-            if (sampledNative) {
-                if (native!!.active[index] == 0) continue
-            } else if (!entry.cursor.sample(atMs)) continue
+            if (native != null) {
+                if (native.active[index] == 0 || native.retired(index)) continue
+            } else if (entry.retired(atMs) || !entry.cursor.sample(atMs)) continue
             val car = entry.drawCar
             car.sourceIndex = index
-            car.x = if (sampledNative) native!!.xy[2 * index] else entry.cursor.x
-            car.y = if (sampledNative) native!!.xy[2 * index + 1] else entry.cursor.y
-            car.state = if (sampledNative) native!!.state(index) else entry.state(atMs)
+            car.x = if (native != null) native.xy[2 * index] else entry.cursor.x
+            car.y = if (native != null) native.xy[2 * index + 1] else entry.cursor.y
+            car.state = native?.state(index) ?: entry.state(atMs)
             drawCars.add(car)
         }
         return drawCars
@@ -347,15 +352,16 @@ internal class OverlayPositionSampler(
      * packet path for the same timestamp. */
     internal fun drawForNativePose(atMs:Long,candidate:NativeMapPoseCandidate,epoch:Long,lag:Float,
             present:(OverlayMotionCar,Float,Float)->Unit):List<OverlayMotionCar>? {
-        if(closedOrBefore(atMs))return null
+        if(timing.beforePositions(atMs))return null
+        val native = nativeBatch ?: return null
         if(fusedCandidate!==candidate){
             fusedCandidate=candidate
             fusedSlots=IntArray(entries.size){candidate.slotFor(entries[it].id)}.takeUnless { slots -> slots.any { it < 0 } }
         }
         val slots=fusedSlots?:return null
-        val batch=native?:return null
         val owner=candidate.nativeOwner
         if(owner<=0L)return null
+        val batch=native.value
         if(!batch.sampleMapPose(atMs,owner,epoch,lag,slots))return null
         lastDrawMs=atMs
         lastDrawBeforePositions=false
@@ -375,8 +381,6 @@ internal class OverlayPositionSampler(
         }
         return null
     }
-
-    private fun closedOrBefore(atMs:Long)=timing.beforePositions(atMs)||native==null
 
     fun sample(atMs: Long): List<Car> = sample(atMs,null)
 
@@ -398,7 +402,7 @@ internal class OverlayPositionSampler(
         // Reuse unchanged Car objects so a stationary dot is not invalidated.
         var changed = 0
         val shared=drawPeer?.cachedDraw(atMs,timing)
-        val sampledNative = shared==null&&native?.sample(atMs) == true
+        val native = if (shared == null) nativeBatch?.value?.takeIf { it.sample(atMs) } else null
         for (index in entries.indices) {
             val entry = entries[index]
             val sharedCar=if(shared!=null){
@@ -409,14 +413,13 @@ internal class OverlayPositionSampler(
                 value
             }else null
             if(shared==null){
-                if (if (sampledNative) native!!.retired(index) else entry.retired(atMs)) continue
-                if (sampledNative) {
-                    if (native!!.active[index] == 0) continue
-                } else if (!entry.cursor.sample(atMs)) continue
+                if (native != null) {
+                    if (native.active[index] == 0 || native.retired(index)) continue
+                } else if (entry.retired(atMs) || !entry.cursor.sample(atMs)) continue
             }
-            val x = sharedCar?.x ?: if (sampledNative) native!!.xy[2 * index] else entry.cursor.x
-            val y = sharedCar?.y ?: if (sampledNative) native!!.xy[2 * index + 1] else entry.cursor.y
-            val state = sharedCar?.state ?: if (sampledNative) native!!.state(index) else entry.state(atMs)
+            val x = sharedCar?.x ?: if (native != null) native.xy[2 * index] else entry.cursor.x
+            val y = sharedCar?.y ?: if (native != null) native.xy[2 * index + 1] else entry.cursor.y
+            val state = sharedCar?.state ?: native?.state(index) ?: entry.state(atMs)
             // The published list is compacted when earlier drivers retire or
             // leave position history, so its indices cannot key source drivers.
             val old = entry.previousCar
@@ -436,7 +439,7 @@ internal class OverlayPositionSampler(
             next?.add(car)
             count++
         }
-        val currentSeeks = if(shared!=null)seeks else if (sampledNative) native!!.seekCount() else entries.sumOf { it.cursor.seekCount }
+        val currentSeeks = if (shared != null) seeks else native?.seekCount() ?: entries.sumOf { it.seekCount }
         probe?.record(System.nanoTime() - started, count, changed,
             max(0L, currentSeeks - seeks), mediaTimeMs=atMs)
         seeks = currentSeeks

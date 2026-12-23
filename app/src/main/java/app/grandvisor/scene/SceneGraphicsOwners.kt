@@ -72,6 +72,16 @@ internal class SceneGraphicsOwners(private val onChange: (Long, Owner?, Owner?) 
         pending.remove(id)
         owners.remove(id)?.let { onChange(id, it, null) }
     }
+    // One monitor snapshot. Object counts do not estimate driver bytes.
+    @Synchronized fun cycleCounters(): Map<String,Long> = mapOf(
+        "graphicsOwners" to owners.size.toLong(),
+        "graphicsPending" to pending.size.toLong(),
+        "graphicsFailures" to unverifiedRetirements,
+        "eglContexts" to owners.values.sumOf { it.contexts.toLong() },
+        "eglWindows" to owners.values.sumOf { it.windows.toLong() },
+        "decoderTextures" to owners.values.sumOf { it.decoderTextures.toLong() },
+    )
+
     data class RetirementCheckpoint(val ids: Set<Long>, val failures: Long)
     @Synchronized fun retirementCheckpoint() = RetirementCheckpoint((owners.keys + pending).toSet(), unverifiedRetirements)
     @Synchronized fun retiredSince(checkpoint: RetirementCheckpoint): Boolean =

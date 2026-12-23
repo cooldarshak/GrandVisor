@@ -18,7 +18,9 @@ internal class SelectionPresentationTrace(
     retainedAtTap:Map<Int,String> = emptyMap(),
     private val inputReceipt:PlanA31InputReceipt? = null,
     private val selectionPositionMs:Long? = null,
+    outgoingTextureSwapNs:Long? = null,
 ) {
+    val switchTiming = A4SwitchTiming(startNs)
     private val actionStages=PlanAActionTrace(id,-1,-1,-1,startNs)
     // Keep pending metadata on the short-lived action. A retired player must
     // never retain a session through an unanswered codec callback.
@@ -63,7 +65,8 @@ internal class SelectionPresentationTrace(
         rollingPauseCause = reason
         rollingPauseNs = nowNs
     }
-    private var lastNs = outgoing?.presentNs?.takeIf { it in 1..startNs }
+    private val textureEdge = outgoingTextureSwapNs?.takeIf { it in 1..startNs && outgoing == null }
+    private var lastNs = outgoing?.presentNs?.takeIf { it in 1..startNs } ?: textureEdge
     private val hasTapEdge = lastNs != null
     private var longestGapNs: Long? = null
     private var clippedGapNs: Long? = null
@@ -73,11 +76,49 @@ internal class SelectionPresentationTrace(
     private var candidateEpoch = -1L
     private var candidatePtsUs = -1L
     private var candidateNs = -1L
+    // A local texture can present the staged scene while the host is still
+    // committing it. Track this time separately. It never satisfies motion,
+    // continuity or publication gates, even when the operation succeeds.
+    private class Staged(val revision: Long, val epoch: Long, val first: Long) {
+        var last = 0L
+        var ptsUs = -1L
+        var frames = 0
+        var largestGap = 0L
+        var published: Long? = null
+        var retainedVerified = true
+        var firstPtsUs = -1L
+        var precedingNs: Long? = null
+    }
+    private var staged: Staged? = null
+
+    @Synchronized fun stagedSwap(revision: Long, frame: SceneCodecTimestampCorrelation.FrameIdentity, ns: Long,
+                                 target: InstalledAtlasDescriptor? = null, scene: VideoScene? = null) {
+        if (revision <= 0L || frame.latchNs !in startNs..ns || frame.callbackNs > ns || frame.ptsUs < 0) return
+        val entry = staged?.takeIf { it.revision == revision && it.epoch == frame.generation }
+            ?: Staged(revision,frame.generation,ns).also { staged = it }
+        if (ns <= entry.last || frame.ptsUs <= entry.ptsUs || entry.published != null) return
+        if (entry.frames > 0) entry.largestGap = maxOf(entry.largestGap,ns-entry.last)
+        if (entry.frames == 0) {
+            entry.firstPtsUs = frame.ptsUs
+            entry.precedingNs = lastNs
+        }
+        entry.retainedVerified = entry.retainedVerified && retained.isNotEmpty() && target != null &&
+            scene != null && target.generation == scene.atlasGeneration && target.sourceRevision == revision &&
+            scene.sourceRevision == revision && target.codecFormatId == frame.formatId &&
+            retained.all { old -> scene.windows.any { window ->
+                window.id == old.id && target.sourceLabels.getOrNull(window.source) == old.label
+            } }
+        entry.last = ns
+        entry.ptsUs = frame.ptsUs
+        entry.frames++
+    }
+
     private var firstMovingNs: Long? = null
     private var firstMovingEpoch: Long? = null
     private var firstMovingPtsUs: Long? = null
     private var firstMovingAtlasGeneration: Long? = null
     private var directFrame:DirectSelectionFrameReceipt?=null
+    val windowTiming = CameraWindowTiming(startNs)
     private val cameraGroups = org.json.JSONArray()
     private val startupCameraGroups = org.json.JSONArray()
     @Synchronized fun recordStartupCameraGroup(group:Int,beginNs:Long,endNs:Long,budgetMs:Long,outcome:String) {
@@ -93,12 +134,18 @@ internal class SelectionPresentationTrace(
             .put("elapsedUs",(endNs-beginNs)/1000).put("budgetMs",budgetMs).put("outcome",outcome))
     }
     private var cameraQueue: JSONObject? = null
-    @Synchronized fun recordCameraQueue(timing: app.grandvisor.tiled.ArchiveVideoSplice.Timing?) {
+    @Synchronized fun recordCameraQueue(timing: app.grandvisor.tiled.ArchiveVideoSplice.Timing?, resumedNs: Long = 0L) {
         if (timing == null || timing.armed < startNs || cameraQueue != null) return
         cameraQueue = JSONObject().put("group",timing.group).put("submittedPtsUs",timing.ptsUs)
             .put("armedFromTapNs",timing.armed-startNs).put("claimFromTapNs",timing.claimed-startNs)
             .put("openedFromTapNs",timing.opened-startNs).put("submittedFromTapNs",timing.submitted-startNs)
+            .put("swapToResumeNs", if (timing.swapNs > 0 && resumedNs >= timing.swapNs)
+                resumedNs - timing.swapNs else JSONObject.NULL)
+            .put("verifiedFromTapNs", System.nanoTime() - startNs)
             .put("scope","MEDIA3_QUEUE_TO_CODEC_CALLBACK_NOT_DISPLAY")
+    }
+    @Synchronized fun publishedCameraQueue() {
+        cameraQueue?.put("publishedFromTapNs", System.nanoTime() - startNs)
     }
     private var warmedMetadataConsumption:JSONObject?=null
     private var pickerOutput:JSONObject?=null
@@ -118,10 +165,10 @@ internal class SelectionPresentationTrace(
         pickerDelivery = read
     }
     @Synchronized fun recordWarmedMetadataConsumption(epoch:Long,playlists:Int,initializations:Int,fragments:Int,
-                                                     receipt:Long=0L,prepared:Boolean=false){
+                                                     receipt:Long=0L,prepared:Boolean=false,joined:Int=0){
         if(epoch<=0||playlists<0||initializations<0||fragments<0)return
         warmedMetadataConsumption=JSONObject().put("scope","EXACT_PROMOTED_PICKER_RECEIPT")
-            .put("receipt",receipt).put("preparedFragment",prepared)
+            .put("receipt",receipt).put("preparedFragment",prepared).put("joinedReads",joined)
             .put("cacheEpoch",epoch).put("playlists",playlists).put("initializations",initializations).put("fragments",fragments)
     }
     @Synchronized fun directRendered(receipt:DirectSelectionFrameReceipt):Boolean {
@@ -201,8 +248,11 @@ internal class SelectionPresentationTrace(
 
     @Synchronized fun uiFrame(nowNs: Long) { viewCallbackNs = nowNs }
     fun inputFrameCommitted(nowNs:Long) { inputReceipt?.frameCommitted(nowNs) }
+    // An already-drawn frame can commit after a subsequent Apply closes
+    // this trace. Expose only its own input snapshot, never the next trace.
+    fun inputSnapshot():JSONObject? = inputReceipt?.json("ACCEPTED")
 
-    private var textureEvidence: Boolean? = null
+    private var textureEvidence: Boolean? = if (hasTapEdge) textureEdge != null else null
     private var firstLayoutNs: Long? = null
     @Synchronized fun presented(
         atlas: InstalledAtlasDescriptor?, scene: VideoScene?,
@@ -210,9 +260,14 @@ internal class SelectionPresentationTrace(
     ) {
         if (nowNs < startNs || nowNs <= (lastNs ?: 0L) || atlas == null || scene == null ||
             atlas.codecFormatId == null || atlas.codecFormatId != identity.formatId ||
-            atlas.generation != scene.atlasGeneration) return
+            atlas.generation != scene.atlasGeneration || atlas.sourceRevision != scene.sourceRevision) return
         if (textureEvidence != null && textureEvidence != textureSwap) return
         textureEvidence = textureSwap
+        if (textureSwap) staged?.let { pending ->
+            if (pending.published == null && pending.revision == atlas.sourceRevision &&
+                pending.revision == scene.sourceRevision && pending.epoch == identity.generation &&
+                nowNs >= pending.last && identity.ptsUs >= pending.ptsUs) pending.published = nowNs
+        }
         val previous = lastNs
         if (previous != null) {
             longestGapNs = maxOf(longestGapNs ?: 0L, nowNs - previous)
@@ -281,14 +336,51 @@ internal class SelectionPresentationTrace(
         candidatePtsUs = identity.ptsUs
     }
 
-    @Synchronized fun observedMovement() = firstMovingNs != null
+    // AVC draws one complete, ordered camera row per swap. It owns no HEVC
+    // atlas. Never manufacture an atlas generation or per-source codec PTS.
+    private var avcAtMotion: JSONObject? = null
+    @Synchronized fun captureAvcOwners(generation: Long, snapshot: JSONObject) {
+        if (avcMotionNs != null && generation == avcGeneration && avcAtMotion == null) avcAtMotion = snapshot
+    }
+    private var retainedAvc = false
+    private var avcMotionNs: Long? = null
+    private var avcTextureNs: Long? = null
+    private var avcConfirmedNs: Long? = null
+    private var avcGeneration: Long? = null
+    private var avcMediaUs: Long? = null
+    @Synchronized fun avcMotion(labels: Set<String>, generation: Long, proof: AvcSwapPair.PairProof, textureNs: Long, projected: Boolean = false) {
+        val (firstNs, confirmedNs, firstUs, mediaUs) = proof
+        if (observedMovement() || labels != requested || labels.isEmpty() || (labels.size == 1 && !projected) || generation <= 0 ||
+            firstNs < startNs || confirmedNs <= firstNs || firstUs < 0 || mediaUs <= firstUs ||
+            textureNs < confirmedNs) return
+        firstLayoutNs = firstNs
+        if (projected && proof.previousNs in 1 until firstNs) {
+            // Upper bound includes any old-scene swaps during the UI change.
+            clippedGapNs = maxOf(firstNs - maxOf(startNs, proof.previousNs), confirmedNs - firstNs)
+            longestGapNs = maxOf(firstNs - proof.previousNs, confirmedNs - firstNs)
+        }
+        retainedAvc = projected
+        avcTextureNs = textureNs
+        avcMotionNs = firstNs
+        avcConfirmedNs = confirmedNs
+        avcGeneration = generation
+        avcMediaUs = mediaUs
+    }
+
+    @Synchronized fun motionOutcome() = when {
+        avcMotionNs != null -> "MOVING_REQUESTED_AVC"
+        firstMovingNs != null -> "MOVING_REQUESTED_ATLAS"
+        else -> null
+    }
+
+    @Synchronized fun observedMovement() = firstMovingNs != null || avcMotionNs != null
 
     private companion object { val nextOwnerId=java.util.concurrent.atomic.AtomicLong() }
 
     @Synchronized fun report(outcome: String): JSONObject {
         if(outcome!="IN_PROGRESS") pendingCodec=null
         if(outcome!="IN_PROGRESS")actionStages.finish(when(outcome) {
-            "MOVING_REQUESTED_ATLAS" -> PlanAActionTrace.End.COMPLETE
+            "MOVING_REQUESTED_AVC", "MOVING_REQUESTED_ATLAS" -> PlanAActionTrace.End.COMPLETE
             "SUPERSEDED", "LOGGING_STOPPED", "OUTPUT_CHANGED" -> PlanAActionTrace.End.CANCELLED
             else -> PlanAActionTrace.End.MISSED
         })
@@ -307,6 +399,29 @@ internal class SelectionPresentationTrace(
             .put("outputCallbacksBefore",outputCallbacksBefore ?: JSONObject.NULL)
             .put("nextUiFrameCallbackMs", fromTap(viewCallbackNs))
             .put("lastOutgoingEglRelativeToTapMs", fromTap(lastOutgoingNs))
+            .put("stagedEgl", staged?.let { pending ->
+                JSONObject().put("scope","STAGED_TEXTURE_SWAPS_NOT_QUALIFICATION")
+                    .put("sourceRevision",pending.revision).put("codecEpoch",pending.epoch)
+                    .put("retainedMoving",pending.retainedVerified && pending.frames >= 2)
+                    .put("ptsAdvanceUs",pending.ptsUs-pending.firstPtsUs)
+                    .put("maxBridgedSwapGapMs",pending.precedingNs?.let { prior ->
+                        pending.published?.takeIf { pending.retainedVerified && pending.frames >= 2 &&
+                            prior <= pending.first }?.let { published -> maxOf(pending.first - prior,
+                                pending.largestGap, published - pending.last) / 1e6 }
+                    } ?: JSONObject.NULL)
+                    .put("uniqueFrames",pending.frames).put("firstMs",fromTap(pending.first))
+                    .put("lastMs",fromTap(pending.last)).put("maxGapMs",
+                        if (pending.frames > 1) pending.largestGap / 1e6 else JSONObject.NULL)
+                    .put("firstToPublishedSwapMs",pending.published?.let { (it-pending.first)/1e6 } ?: JSONObject.NULL)
+            } ?: JSONObject.NULL)
+            .apply { if (retainedAvc && requested.size == 1) put("operation","REMOVE") }
+            .put("avcAtMotion", avcAtMotion ?: JSONObject.NULL)
+            .put("avcMotion", avcMotionNs?.let {
+                JSONObject().put("scope","AVC_MATCHED_EGL_SWAPS").put("retainedProjection",retainedAvc)
+                    .put("firstMs",fromTap(it)).put("confirmedMs",fromTap(avcConfirmedNs))
+                    .put("textureMs",fromTap(avcTextureNs)).put("generation",avcGeneration).put("latestProgrammeUs",avcMediaUs)
+                    .put("sources",org.json.JSONArray(requested.toList()))
+            } ?: JSONObject.NULL)
             .put("firstMovingRequestedAtlasEglMs", fromTap(firstMovingNs))
             .put("firstMatchingLayoutMs", fromTap(firstLayoutNs))
             .put("frameEvidenceScope",when(textureEvidence) {
@@ -348,6 +463,7 @@ internal class SelectionPresentationTrace(
             .put("longestObservedEglGapMs", longestGapNs?.let { it / 1_000_000.0 } ?: JSONObject.NULL)
             .put("longestObservedEglGapWithinInteractionMs", clippedGapNs?.let { it / 1_000_000.0 } ?: JSONObject.NULL)
             .put("hasTapEglEdge", hasTapEdge)
+            .put("tapTextureSwapAgeMs",textureEdge?.let { (startNs-it)/1e6 } ?: JSONObject.NULL)
             .put("hasMovingRequestedEglEdge", firstMovingNs != null)
             .put("qualifiedEglFrames", observed)
             .put("eglMotionEvidence", when {
@@ -357,6 +473,8 @@ internal class SelectionPresentationTrace(
                 else -> "SECOND_ADVANCING_FRAME_MISSING"
             })
             .put("cameraStartupPreparation",org.json.JSONArray((0 until startupCameraGroups.length()).map { startupCameraGroups.getJSONObject(it) }))
+            .put("switchTiming",switchTiming.snapshot())
+            .put("uiWindow",windowTiming.snapshot())
             .put("cameraQueue",cameraQueue ?: JSONObject.NULL)
             .put("cameraPreparation",org.json.JSONArray((0 until cameraGroups.length()).map { cameraGroups.getJSONObject(it) }))
             .put("warmedMetadataConsumption",warmedMetadataConsumption?:JSONObject.NULL)

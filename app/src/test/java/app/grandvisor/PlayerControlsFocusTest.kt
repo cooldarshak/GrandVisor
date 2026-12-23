@@ -1,6 +1,8 @@
 package app.grandvisor
 
 import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.Text
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.material.icons.Icons
@@ -21,6 +23,12 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.requestFocus
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import org.junit.Assert.assertEquals
@@ -39,11 +47,123 @@ import org.robolectric.annotation.Config
 class PlayerControlsFocusTest {
     @get:Rule val rule = createComposeRule()
 
+    @Test fun tvPickerEntersFirstCameraAndJumpsFromRowEdgeToApply() {
+        val context = RuntimeEnvironment.getApplication()
+        val pm = org.robolectric.Shadows.shadowOf(context.packageManager)
+        pm.setSystemFeature("android.software.leanback", true)
+        val job = kotlinx.coroutines.SupervisorJob()
+        val owner = AppState(context, kotlinx.coroutines.CoroutineScope(job + kotlinx.coroutines.Dispatchers.Main.immediate),
+            "OfflinePicker", "0") {}
+        try {
+            val first = Channel("Driver A", 1, racingNumber = 1, tla = "AAA")
+            val second = Channel("Driver B", 2, racingNumber = 2, tla = "BBB")
+            val picker = FeedPicker(1L, "Replay", false)
+            rule.setContent { AppTheme { FeedPickerSheet(owner, picker) } }
+            rule.onNodeWithContentDescription("Close camera picker").assertIsFocused()
+            rule.runOnIdle {
+                picker.channels = listOf(first, second)
+                picker.selected.add(first)
+            }
+            val left = rule.onNodeWithContentDescription("AAA", substring = true)
+            left.assertIsDisplayed().assertIsFocused()
+            left.performKeyInput { pressKey(Key.DirectionRight) }
+            val right = rule.onNodeWithContentDescription("BBB", substring = true)
+            right.assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
+            val apply = rule.onNodeWithText("Watch 1 feed")
+            apply.assertIsDisplayed().assertIsFocused().performKeyInput { pressKey(Key.DirectionLeft) }
+            right.assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
+            apply.assertIsFocused()
+            rule.runOnIdle { picker.channels = listOf(first) }
+            // The old row-end target has been recycled. Left must not call it.
+            apply.performKeyInput { pressKey(Key.DirectionLeft) }
+            rule.runOnIdle { picker.channels = emptyList() }
+            rule.onNodeWithContentDescription("Close camera picker").assertIsFocused()
+            rule.runOnIdle { picker.channels = listOf(first, second) }
+            left.assertIsFocused()
+            assertEquals(listOf(first), picker.selected.toList())
+        } finally {
+            owner.close()
+            job.cancel()
+            pm.setSystemFeature("android.software.leanback", false)
+        }
+    }
+
+    @Test fun styleSelectionKeepsRemoteFocusAndIndependentColorMode() {
+        val context = RuntimeEnvironment.getApplication()
+        val settings = Settings(context)
+        val initial = settings.appearance
+        val originalStyle = settings.style
+        try {
+            rule.setContent {
+                AppTheme(settings.appearance, settings.style) {
+                    LazyColumn {
+                        item {
+                            Column {
+                                StyleChoices(settings)
+                                SwitchRow("Test switch", true) {}
+                            }
+                        }
+                    }
+                }
+            }
+            for (mode in AppAppearance.entries) {
+                rule.runOnIdle { settings.updateAppearance(mode) }
+                rule.onNodeWithText("Default").requestFocus()
+                for (style in AppStyle.entries) {
+                    if (style != AppStyle.DEFAULT) rule.onRoot().performKeyInput { pressKey(Key.DirectionDown) }
+                    rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
+                    rule.onNodeWithText(style.label).assertIsFocused().assertIsSelected().assertIsDisplayed()
+                    rule.runOnIdle {
+                        val restored = Settings(context)
+                        assertEquals(mode, restored.appearance)
+                        assertEquals(style, restored.style)
+                    }
+                }
+            }
+        } finally {
+            rule.runOnIdle {
+                settings.updateStyle(originalStyle)
+                settings.updateAppearance(initial)
+            }
+        }
+    }
+
+    @Test fun changingThemesKeepsTheSameFocusedActionAndPanelControls() {
+        val style = mutableStateOf(AppStyle.DEFAULT)
+        val mode = mutableStateOf(AppAppearance.DARK)
+        val focus = FocusRequester()
+        var activations = 0
+        rule.setContent {
+            AppTheme(mode.value, style.value) {
+                Column(Modifier.panelFinish(22.dp)) {
+                    Text("Belgian Grand Prix", style = UiType.largeTitle)
+                    PrimaryButton("Watch race", modifier = Modifier.focusRequester(focus)) { activations++ }
+                    PlayerSheetTabs(listOf("Track map", "Timing tower"), "Track map", {})
+                    SwitchRow("Team radio", true) {}
+                }
+            }
+        }
+        rule.runOnIdle { focus.requestFocus() }
+        val action = rule.onNodeWithText("Watch race")
+        val initialBounds = action.fetchSemanticsNode().boundsInRoot.size
+        for (appearance in AppAppearance.entries) for (theme in AppStyle.entries) {
+            rule.runOnIdle { mode.value = appearance; style.value = theme }
+            action.assertIsDisplayed().assertIsFocused()
+            assertEquals(initialBounds, action.fetchSemanticsNode().boundsInRoot.size)
+            rule.onNodeWithText("Track map").assertIsSelected().assertIsDisplayed()
+            rule.onNodeWithText("Team radio").assertIsOn().assertIsDisplayed()
+            rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
+        }
+        rule.runOnIdle { assertEquals(AppAppearance.entries.size * AppStyle.entries.size, activations) }
+    }
+
     @Test fun compactControlsNavigateAndActivateWithTheRemote() {
         val play = FocusRequester()
         val actions = mutableListOf<String>()
+        val style = mutableStateOf(AppStyle.DEFAULT)
+        val appearance = mutableStateOf(AppAppearance.LIGHT)
         rule.setContent {
-            AppTheme(AppAppearance.LIGHT) {
+            AppTheme(appearance.value, style.value) {
                 Row {
                     PlaybackControl("Pause", Modifier.focusRequester(play), icon = Icons.Rounded.Pause) { actions += "pause" }
                     PlaybackControl("Video quality 1080p", value = "1080p") { actions += "quality" }
@@ -52,13 +172,20 @@ class PlayerControlsFocusTest {
                 }
             }
         }
-        rule.runOnIdle { play.requestFocus() }
-        for (label in listOf("Video quality 1080p", "Closed captions off", "Audio")) {
-            rule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
-            rule.onNodeWithContentDescription(label).assertIsFocused()
-            rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
+        for (mode in AppAppearance.entries) for (theme in AppStyle.entries) {
+            rule.runOnIdle {
+                style.value = theme
+                appearance.value = mode
+                actions.clear()
+            }
+            rule.runOnIdle { play.requestFocus() }
+            for (label in listOf("Video quality 1080p", "Closed captions off", "Audio")) {
+                rule.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
+                rule.onNodeWithContentDescription(label).assertIsFocused()
+                rule.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
+            }
+            rule.runOnIdle { assertEquals(listOf("quality", "captions", "audio"), actions) }
         }
-        rule.runOnIdle { assertEquals(listOf("quality", "captions", "audio"), actions) }
     }
 
     @Test fun mapAndTowerQuickTogglesStayFocusableAndReportState() {

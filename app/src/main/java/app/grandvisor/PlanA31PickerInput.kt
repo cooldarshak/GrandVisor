@@ -1,10 +1,13 @@
 package app.grandvisor
 
 import android.os.SystemClock
+import android.view.KeyEvent
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import org.json.JSONObject
@@ -13,9 +16,45 @@ import org.json.JSONObject
 internal class PlanA31PickerInput(private val onUnaccepted: (Touch) -> Unit = {}) {
     data class Touch(val downUptimeMs: Long, val upUptimeMs: Long?, val upDispatchUptimeMs: Long?,
                      val upDispatchNs: Long?, val downDispatchNs: Long)
+    private data class KeyDown(val code: Int, val uptimeMs: Long, val dispatchNs: Long)
+    data class RemoteKey(val code: Int, val downUptimeMs: Long, val upUptimeMs: Long,
+                         val downDispatchNs: Long, val upDispatchNs: Long)
     private var touch:Touch? = null
+    private var keyDown: KeyDown? = null
+    private var remoteKey: RemoteKey? = null
 
-    fun observe(modifier: Modifier): Modifier = modifier.pointerInput(this) {
+    fun observe(modifier: Modifier): Modifier = modifier.onFocusChanged {
+        if (!it.isFocused) {
+            keyDown = null
+            remoteKey = null
+        }
+    }.onPreviewKeyEvent {
+        val event = it.nativeKeyEvent
+        if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER ||
+            event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            when (event.action) {
+                KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0 && !event.isCanceled) {
+                    keyDown = KeyDown(event.keyCode, event.downTime, System.nanoTime())
+                    remoteKey = null
+                }
+                KeyEvent.ACTION_UP -> {
+                    val down = keyDown
+                    keyDown = null
+                    if (down != null && !event.isCanceled && event.keyCode == down.code &&
+                        event.downTime == down.uptimeMs && event.eventTime >= down.uptimeMs) {
+                        val completed = RemoteKey(down.code, down.uptimeMs, event.eventTime, down.dispatchNs, System.nanoTime())
+                        remoteKey = completed
+                        // The click runs inside this key dispatch. Expire any
+                        // unmatched release before another handler can claim it.
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            if (remoteKey === completed) remoteKey = null
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }.pointerInput(this) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             touch = null
@@ -50,10 +89,16 @@ internal class PlanA31PickerInput(private val onUnaccepted: (Touch) -> Unit = {}
         touch = null
         return observed?.takeIf { nowNs >= (it.upDispatchNs ?: Long.MAX_VALUE) }
     }
+
+    fun takeRemoteKey(nowNs: Long): RemoteKey? {
+        val observed = remoteKey
+        remoteKey = null
+        return observed?.takeIf { nowNs >= it.upDispatchNs }
+    }
 }
 
 internal class PlanA31InputReceipt(private val touch:PlanA31PickerInput.Touch?,private val handlerNs:Long,
-                                   private val source:String) {
+                                   private val source:String, private val remoteKey: PlanA31PickerInput.RemoteKey? = null) {
     @Volatile private var committedNs:Long? = null
     fun frameCommitted(nowNs:Long) {
         if (nowNs >= handlerNs && committedNs == null) committedNs = nowNs
@@ -72,9 +117,16 @@ internal class PlanA31InputReceipt(private val touch:PlanA31PickerInput.Touch?,p
             .put("touchUpDispatchNs",touch?.upDispatchNs ?: JSONObject.NULL)
             .put("touchUpDispatchUptimeMs",touch?.upDispatchUptimeMs ?: JSONObject.NULL)
             .put("gestureMs",touch?.upUptimeMs?.let { it-touch.downUptimeMs } ?: JSONObject.NULL)
+            .put("remoteKeyCode",remoteKey?.code ?: JSONObject.NULL)
+            .put("remoteKeyDownUptimeMs",remoteKey?.downUptimeMs ?: JSONObject.NULL)
+            .put("remoteKeyUpUptimeMs",remoteKey?.upUptimeMs ?: JSONObject.NULL)
+            .put("remoteKeyDownDispatchNs",remoteKey?.downDispatchNs ?: JSONObject.NULL)
+            .put("remoteKeyUpDispatchNs",remoteKey?.upDispatchNs ?: JSONObject.NULL)
+            .put("remoteKeyUpDispatchToHandlerMs",remoteKey?.let { (handlerNs-it.upDispatchNs)/1_000_000.0 } ?: JSONObject.NULL)
             .put("handlerNs",handlerNs).put("feedbackFrameCommitNs",commit ?: JSONObject.NULL)
             .put("feedbackScope",when {
                 commit == null -> JSONObject.NULL
+                source.startsWith("MAP_") || source=="TILE_MENU" -> "VIEWER_HWUI_FRAME_AFTER_CAMERA_INPUT"
                 source.endsWith("TILE_HANDLER") -> "VIEWER_HWUI_FRAME_SUBMITTED_AFTER_TILE_REMOVAL"
                 else -> "VIEWER_HWUI_FRAME_SUBMITTED_AFTER_PICKER_CLOSED"
             })

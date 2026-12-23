@@ -11,7 +11,6 @@ final class NativeProgressiveDownload {
     static native byte[] deliveryUnitOwned(long handle, int ordinal, int maxBytes, long startTicks,
         long durationTicks, long stepTicks, long incrementalHeadroom);
     static native byte[] splitParentHeaders(byte[] init, byte[] header, int total, int sequence);
-    static native byte[] finish(long handle);
     static native byte[] finishOwned(long handle, long incrementalHeadroom);
     static native boolean close(long handle);
 }

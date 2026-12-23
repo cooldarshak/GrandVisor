@@ -260,7 +260,26 @@ internal class BoundedArchiveFragmentCache(
     }
     /** A seek or shared relay owner invalidates previous local delivery proof.
      * Clear deferred decisions without changing the cache or touching active readers. */
+    private var rewindAnchor: Int? = null
+
+    /** Reserve the exact two programme groups, not every unrelated output
+     * in the LRU. Four 4 MiB parents briefly exceed 16 MiB *before* eviction.
+     * The old total-bytes gate dropped the requested pair in that case. */
+    @Synchronized fun reserveRewindPair(first:Int) {
+        if (rewindAnchor==first) return
+        rewindAnchor=first.takeIf { it>=0 && maxEntries>=3 }
+        val anchor=rewindAnchor ?: return
+        for ((group,entry) in entries) if (group-anchor in 0..1) entry.retireAfterLastReader=false
+    }
+
+    private fun protectedAnchor():Int? {
+        val anchor=rewindAnchor ?: return null
+        var total=0L
+        for ((group,entry) in entries) if (group-anchor in 0..1) total+=entry.size
+        return anchor.takeIf { total<=minOf(maxBytes,16L*1024*1024) }
+    }
     @Synchronized fun invalidateLocalDelivery() {
+        rewindAnchor = null
         for (entry in entries.values) {
             entry.localDeliveryEpoch = null
             entry.retireAfterLastReader = false
@@ -271,10 +290,14 @@ internal class BoundedArchiveFragmentCache(
      * delivered resource for retry, including out-of-order close callbacks.
      * Older fully delivered readers retire only after their last lease closes.
      * Never evict unread warm-ahead or an active reader here. */
-    @Synchronized fun completeLocalDelivery(number: Int, lease: ArchiveFragmentLease, epoch: Long): Long {
+    @Synchronized fun completeLocalDelivery(number: Int, lease: ArchiveFragmentLease, epoch: Long, rewind: Boolean = false, rewindGroup: Int? = null): Long {
         val current = entries[number] ?: return 0L
         if (current.identity !== lease.storageIdentity) return 0L
         current.localDeliveryEpoch = epoch
+        if (rewind && rewindGroup!=null) reserveRewindPair(rewindGroup)
+        // A committed seek invalidates the old anchor and installs a new one.
+        // Until playback submits a new clock, keep that pair during delivery.
+        val anchor=protectedAnchor()
         // An older reader may complete after a newer one. Retain the newest
         // proven delivery, not whichever callback happened to arrive last.
         val newest = entries.entries.asSequence()
@@ -285,6 +308,9 @@ internal class BoundedArchiveFragmentCache(
         while (iterator.hasNext()) {
             val entry = iterator.next()
             if (entry.key >= newest || entry.value.localDeliveryEpoch != epoch) continue
+            if (anchor!=null && entry.key-anchor in 0..1) continue
+            if (rewind && rewindGroup==null && newest-entry.key<=2 &&
+                bytesRetained<=minOf(maxBytes,16L*1024*1024)) continue
             if (entry.value.readers != 0) {
                 entry.value.retireAfterLastReader = true
                 continue
@@ -315,6 +341,11 @@ internal class BoundedArchiveFragmentCache(
         return freed
     }
     @Synchronized fun contains(number: Int): Boolean = entries.containsKey(number)
+    // Match the first post-seek read to the exact pre-existing composition
+    // without leasing or keeping the underlying fragment alive.
+    @Synchronized fun identityAt(number:Int):java.lang.ref.WeakReference<Any>? =
+        entries.entries.firstOrNull { it.key==number }?.let { java.lang.ref.WeakReference(it.value.identity) }
+
     @Synchronized fun readCopy(number: Int): ByteArray? = entries[number]?.copyBytes()
 
     @Synchronized fun readLease(number: Int): ArchiveFragmentLease? {
@@ -399,15 +430,25 @@ internal class BoundedArchiveFragmentCache(
         bytesRetained += entry.size
         if (entry.bytes != null) heapOwned += entry.size
         while (entries.size > maxEntries || bytesRetained > maxBytes) {
-            val eldest = entries.entries.iterator()
-            val victim = eldest.next()
-            eldest.remove()
-            retire(victim.value)
+            // The download head can run several groups ahead. Prefer
+            // replacing the previous head over the viewer's rewind window.
+            val anchor = protectedAnchor()
+            // A stale, unread forecast can be the only other victim after
+            // a seek. Prefer a completed unused group, then an unrelated
+            // cache entry. A leased reader retains ownership in retire().
+            val replace = if (anchor == null) null else {
+                entries.entries.firstOrNull { (group, old) ->
+                    group != number && group-anchor !in 0..1 && old.localDeliveryEpoch != null && old.readers == 0
+                } ?: entries.entries.firstOrNull { (group,_) -> group!=number && group-anchor !in 0..1 }
+            }
+            val victim = replace ?: entries.entries.first()
+            retire(checkNotNull(entries.remove(victim.key)))
         }
         recordMemory()
     }
 
     @Synchronized fun clear() {
+        rewindAnchor=null
         entries.values.forEach(::retire)
         entries.clear()
         check(bytesRetained == 0L)
@@ -423,12 +464,17 @@ internal class BoundedArchiveFragmentCache(
  */
 internal class ArchiveWorkAdmission(
     private val maxWaiters: Int,
-    nativeLane:ArchiveLaneCandidate?=if(ArchiveLaneCandidate.enabled)ArchiveLaneCandidate(maxWaiters)else null,
+    nativeLane: ArchiveLaneCandidate? = null,
+    private val prefetch: Boolean = false,
+    private val enabled: () -> Boolean = { ArchiveLaneCandidate.enabled },
+    private val openLane: (Int) -> ArchiveLaneCandidate = { ArchiveLaneCandidate(it) },
 ) : AutoCloseable {
     init { require(maxWaiters >= 0) }
     private val lock = java.util.concurrent.locks.ReentrantLock(true)
     private val changed = lock.newCondition()
     private var nativeLane:ArchiveLaneCandidate?=nativeLane
+    private val owner = app.grandvisor.PlanA31OwnerTrace.Owner()
+    private var admissionSerial = 0L
     private var busy = false
     // A fair mutex alone does not order condition waiters against arrivals
     // after signalAll. Explicit tickets prevent a new foreground group from
@@ -481,20 +527,54 @@ internal class ArchiveWorkAdmission(
         }
     }
 
-    fun <T> run(timeoutNs: Long, work: () -> T): T {
+    // A native model numbers its tickets from one on each open. Keep a
+    // separate identity across retries, including calls made on fallback.
+    private fun recordDecision(generation: Long, id: Long, enter: Boolean, result: Int) {
+        val status = nativeLane?.lastDecision
+        val accepted = status == ArchiveLaneCandidate.Decision.ACCEPTED
+        val invoked = accepted || status == ArchiveLaneCandidate.Decision.REFUSED
+        val reason = when {
+            accepted -> "NONE"
+            invoked -> "NATIVE_REFUSED"
+            status == ArchiveLaneCandidate.Decision.DISABLED || !enabled() -> "PLATFORM_ROUTE"
+            else -> "NATIVE_UNAVAILABLE"
+        }
+        val route = if (prefetch) {
+            if (enter) "PREFETCH_ENTER" else "PREFETCH_TRY_CLAIM"
+        } else {
+            if (enter) "FOREGROUND_ENTER" else "FOREGROUND_TRY_CLAIM"
+        }
+        val effect = when (result) {
+            ArchiveLaneCandidate.ACTIVE -> app.grandvisor.PlanA31OwnerTrace.Effect.ACTIVE
+            ArchiveLaneCandidate.QUEUED -> app.grandvisor.PlanA31OwnerTrace.Effect.QUEUED
+            ArchiveLaneCandidate.FULL -> app.grandvisor.PlanA31OwnerTrace.Effect.FULL
+            ArchiveLaneCandidate.CLOSED -> app.grandvisor.PlanA31OwnerTrace.Effect.CLOSED
+            ArchiveLaneCandidate.WAIT -> app.grandvisor.PlanA31OwnerTrace.Effect.WAIT
+            else -> return
+        }
+        // A logging failure must never strand a native grant or waiter.
+        runCatching {
+            owner.decision("archive.admit", generation, id, invoked, accepted, accepted,
+                !accepted, route, reason, effect)
+        }
+    }
+
+    // Standalone lane probes have no production generation to attribute.
+    fun <T> run(timeoutNs: Long, generation: Long = -1L, work: () -> T): T {
         require(timeoutNs >= 0)
         var nativeTicket=0L
         lock.lockInterruptibly()
         try {
             if (closed) throw IOException("Archive work admission closed")
             if(timeoutNs==0L)throw ArchiveVodMediaException("Archive work admission timed out",retryable=true)
-            // Attach only before the first callable in an empty lane. Enabling
-            // the diagnostic while a producer is active cannot create a
-            // second model that misses that incumbent owner.
-            if(nativeLane==null&&ArchiveLaneCandidate.enabled&&!busy&&waiting.isEmpty())
-                nativeLane=ArchiveLaneCandidate(maxWaiters)
+            // A retired model has no handle. Retry once per idle admission,
+            // never while a local producer or any queued waiter owns state.
+            if (!busy && waiting.isEmpty() && nativeLane?.attached != true && enabled())
+                nativeLane = openLane(maxWaiters)
+            val id = ++admissionSerial
             nativeTicket=nativeLane?.ticket()?:0L
             val admission=enterAdmission(nativeTicket)
+            if (generation >= 0) recordDecision(generation, id, true, admission)
             if(admission==ArchiveLaneCandidate.FULL)throw ArchiveVodMediaException(
                 "Archive work admission queue full",retryable=true)
             if(admission==ArchiveLaneCandidate.CLOSED)throw IOException("Archive work admission closed")
@@ -510,7 +590,9 @@ internal class ArchiveWorkAdmission(
                             if (closed) throw IOException("Archive work admission closed")
                             throw ArchiveVodMediaException("Archive work admission timed out",retryable=true)
                         }
-                        when (tryClaim(nativeTicket,ticket)) {
+                        val claim = tryClaim(nativeTicket,ticket)
+                        if (generation >= 0) recordDecision(generation, id, false, claim)
+                        when (claim) {
                             ArchiveLaneCandidate.CLOSED -> throw IOException("Archive work admission closed")
                             ArchiveLaneCandidate.ACTIVE -> break
                         }
@@ -602,6 +684,20 @@ internal object ArchiveBufferPolicy {
         return (STARTUP_LEAD_US * 2.0 * maxOf(1.0, speed.toDouble())).toLong()
     }
 
+    /** One exact successor for local, single-programme committed seeks.
+     * A rewind needs a pair even when the first parent is already resident.
+     * At the end of a parent, measure the remaining runway at playback speed.
+     * Other seeks use the ordinary one-at-a-time loader. */
+    fun seekSuccessor(target:Int,last:Int,targetUs:Long,parentStartUs:Long,parentDurationUs:Long,
+                      speed:Float,rewind:Boolean):Int? {
+        if (target<0 || target>=last || parentStartUs<0 || targetUs<parentStartUs ||
+            parentDurationUs<=0L || !speed.isFinite() || speed<=0f) return null
+        val offset=targetUs-parentStartUs
+        if (offset>=parentDurationUs) return null
+        val remainingUs=parentDurationUs-offset
+        return if (rewind || remainingUs<=STARTUP_LEAD_US*maxOf(1.0,speed.toDouble())) target+1 else null
+    }
+
     /** A finite, cache-sized warm window. Never prefetch beyond the advertised archive. */
     fun warmFollowing(number: Int, lastIndex: Int, limit: Int = RETAINED_SEGMENTS - 1): IntRange {
         require(number >= 0 && lastIndex >= number && limit in 0 until RETAINED_SEGMENTS)
@@ -646,7 +742,22 @@ internal object ArchiveBufferPolicy {
     /** Candidate receives the exact existing platform observations; a valid
      * native result is authoritative and never runs the reference policy. */
     fun demandWarmLimit(op:Int,limit:Int,demand:NativeDemand?,nowMs:Long,localOnly:Boolean,
-                        cacheBytes:Long=0L,forecastBytes:Long?=null):Int {
+                        cacheBytes:Long=0L,forecastBytes:Long?=null,
+                        trace:app.grandvisor.PlanA31OwnerTrace.Owner?=null,
+                        generation:Long=0L,group:Int=0):Int {
+        // These states cannot change the upstream budget. Avoid calling
+        // either scheduler when there is no decision to make.
+        val skip = when {
+            limit == 0 -> "NO_OPTIONAL_CAPACITY"
+            op == 1 && limit == 1 -> "ONE_GROUP_LIMIT"
+            !localOnly -> "NONLOCAL_ROUTE"
+            demand == null -> "CLOCK_UNAVAILABLE"
+            else -> null
+        }
+        if (skip != null) {
+            trace?.schedule(generation,group.toLong(),op,false,false,skip)
+            return limit
+        }
         if(ArchiveLaneCandidate.enabled&&demand!=null){
             val start=app.grandvisor.PlanA2ActivationEvidence.boundaryStart()
             val actual=try{app.grandvisor.NativeSessionShadow.nativeArchiveWarmLimit(app.grandvisor.NativeSessionShadow.VERSION,
@@ -656,9 +767,10 @@ internal object ArchiveBufferPolicy {
             val accepted=actual in 0..limit
             app.grandvisor.PlanA2ActivationEvidence.boundaryFinish(app.grandvisor.PlanA2ActivationEvidence.BoundaryOp.ARCHIVE_DEMAND_JNI,
                 start,accepted,82L,4L)
+            trace?.schedule(generation,group.toLong(),op,true,accepted)
             if(accepted)return actual
             app.grandvisor.PlanA2ActivationEvidence.mark(app.grandvisor.PlanA2ActivationEvidence.Event.LANE_FALLBACK)
-        }
+        } else trace?.schedule(generation,group.toLong(),op,false,false)
         return if(op==1)localWarmLimit(limit,demand,nowMs,localOnly)
             else optionalWarmLimit(limit,demand,nowMs,localOnly,cacheBytes,forecastBytes)
     }

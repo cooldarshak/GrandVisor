@@ -25,7 +25,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -61,7 +60,7 @@ internal class TowerRemoteSelection {
  * A change in one driver's row must not invalidate every other Canvas merely
  * to carry the tower sample's timestamp. */
 internal class TowerRowDrawClock(initial:Long?){
-    private var stamp=initial
+    @Volatile private var stamp=initial
     fun update(value:Long?){stamp=value}
     fun read():Long?=stamp
 }
@@ -75,44 +74,60 @@ internal fun TvTowerRow(
     driver: DriverInfo?, number: String, state: CardState, tyre: Tyre?, kmh: Int?, gear: Int?,
     speedUnit: String, highlight: Boolean, rowHeight: Dp,
     drawProbe: OverlayPerformanceProbe? = null, normalizedSectors: List<SectorCell?>? = null,
-    renderContent: Boolean = true, rowOffscreen: Boolean = true, onVisualInteraction:(()->Unit)?=null, sampleMediaTimeMs:Long?=null, showPitInLast:Boolean=true, preparedText:TowerRowText?=null, drawClock:TowerRowDrawClock?=null, stripeSlot: Int? = null, onClick: () -> Unit,
+    renderContent: Boolean = true, rowOffscreen: Boolean = true, onVisualInteraction:(()->Unit)?=null, sampleMediaTimeMs:Long?=null, showPitInLast:Boolean=true, preparedText:TowerRowText?=null, drawClock:TowerRowDrawClock?=null, stripeSlot: Int? = null,
+    widthCache: TowerTextWidthCache, onClick: () -> Unit,
 ) {
     val visualInteraction=rememberUpdatedState(onVisualInteraction)
-    val context=LocalContext.current
-    val television=remember(context){isTvDevice(context)}
+    val television = rememberControlTv()
     val latestClick=rememberUpdatedState(onClick)
     val remote=remember{TowerRemoteSelection()}
-    val remoteKeys=if(television)Modifier.onFocusChanged{if(!it.isFocused)remote.reset()}
-        .onPreviewKeyEvent{event->
-            if(event.key!=Key.DirectionCenter&&event.key!=Key.Enter&&event.key!=Key.NumPadEnter)return@onPreviewKeyEvent false
-            when(event.type){
-                KeyEventType.KeyDown->{remote.down(number);true}
-                KeyEventType.KeyUp->{if(remote.up(number,event.nativeKeyEvent.isCanceled))latestClick.value();true}
-                else->false
+    val remoteKeys = remember(television, number) {
+        if (!television) Modifier else Modifier
+            .onFocusChanged { if (!it.isFocused) remote.reset() }
+            .onPreviewKeyEvent { event ->
+                if (event.key != Key.DirectionCenter && event.key != Key.Enter &&
+                    event.key != Key.NumPadEnter) return@onPreviewKeyEvent false
+                when (event.type) {
+                    KeyEventType.KeyDown -> { remote.down(number); true }
+                    KeyEventType.KeyUp -> {
+                        if (remote.up(number,event.nativeKeyEvent.isCanceled)) latestClick.value()
+                        true
+                    }
+                    else -> false
+                }
             }
-        }else Modifier
-    val watch=if(onVisualInteraction==null)Modifier else Modifier.onFocusChanged{if(it.isFocused)visualInteraction.value?.invoke()}.pointerInput(Unit){
-        awaitEachGesture{
-            awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
-            while(awaitPointerEvent(PointerEventPass.Final).changes.any{it.pressed}){}
-            visualInteraction.value?.invoke()
-        }
+    }
+    val watch = remember(onVisualInteraction != null) {
+        if (onVisualInteraction == null) Modifier else Modifier
+            .onFocusChanged { if (it.isFocused) visualInteraction.value?.invoke() }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    while (awaitPointerEvent(PointerEventPass.Final).changes.any { it.pressed }) {}
+                    visualInteraction.value?.invoke()
+                }
+            }
     }
     val summary = remember(driver?.tla, number, state.position, state.inPit, state.retired, state.stopped,
         state.lastLap?.time, state.bestLap?.time, state.ahead, state.toLeader, tyre?.compound, tyre?.laps) {
         TowerAccessibilitySummary.prepare(driver?.tla ?: number, state, tyre)
     }
-    val interaction=rememberBakedInteractionSource("tower-row:$number")
-    val click=if(interaction==null)Modifier.clickable(onClick=onClick)
-        else Modifier.clickable(interactionSource=interaction,indication=null,onClick=onClick)
+    // Gear/speed and short sector snapshots can change many times without altering
+    // the action or spoken text. Don't invalidate TalkBack/content capture for each one.
+    val accessibility = remember(summary) { Modifier.semantics { contentDescription = summary } }
+    val role = remember(number) { "tower-row:$number" }
+    val interaction=rememberBakedInteractionSource(role)
+    val click = remember(number, interaction) {
+        if (interaction == null) Modifier.clickable { latestClick.value() }
+        else Modifier.clickable(interactionSource = interaction, indication = null) { latestClick.value() }
+    }
     // Keep the same semantic, focus and clickable node when the raw plane
     // gives way to Compose, including during the first DOWN event.
     Box(Modifier.fillMaxWidth().height(rowHeight).then(watch).then(remoteKeys).tvFocusRing().then(click)
-        .bakedFeedback("tower-row:$number:feedback",interaction)
-        .semantics { contentDescription = summary }.clipToBounds()) {
+        .bakedFeedback(remember(role) { "$role:feedback" },interaction)
+        .then(accessibility).clipToBounds()) {
         if(renderContent) {
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
-    val widthCache = remember { TowerTextWidthCache() }
     val split = OverlayAtlasExperiment.splitTowerCommands
     val retained = remember(number, split) { RetainedTowerRowLayers(split) }
     val recordProbe = remember { OverlayPerformanceProbe("tower-region-record") }
@@ -121,17 +136,19 @@ internal fun TvTowerRow(
     val currentDensity = LocalDensity.current
     // A tower sample can be republished while this driver's fields stay identical. Keep the
     // formatted text, synthesized strip cells and accessibility description across those draws.
-    val sectorsForDraw = normalizedSectors ?: remember(state.sectors, state.lapSectors) {
-        List(3, state::towerSector)
-    }
-    // runningMs changes without changing any tower text. Keep formatting
-    // tied to the exact visible inputs, not the full timing snapshot.
-    val content = remember(number, driver?.tla, state.position, state.positionChange, state.retired, state.stopped,
-        state.inPit, state.lastLap?.time, state.bestLap?.time, state.ahead, state.toLeader,
-        kmh, gear, speedUnit, sectorsForDraw, showPitInLast, preparedText) {
-        Trace.beginSection("PitwallTowerTextPrepare")
-        try { preparedText ?: TowerRowText.prepare(driver?.tla ?: number, state, kmh, gear, speedUnit, sectorsForDraw, showPitInLast) }
-        finally { Trace.endSection() }
+    // The worker normally provided the complete row. Bypass the fallback's
+    // list synthesis, vararg keys and trace section on every speed update.
+    val content = preparedText ?: run {
+        val sectorsForDraw = normalizedSectors ?: remember(state.sectors, state.lapSectors) {
+            List(3, state::towerSector)
+        }
+        remember(number, driver?.tla, state.position, state.positionChange, state.retired, state.stopped,
+            state.inPit, state.lastLap?.time, state.bestLap?.time, state.ahead, state.toLeader,
+            kmh, gear, speedUnit, sectorsForDraw, showPitInLast, preparedText) {
+            Trace.beginSection("PitwallTowerTextPrepare")
+            try { TowerRowText.prepare(driver?.tla ?: number, state, kmh, gear, speedUnit, sectorsForDraw, showPitInLast) }
+            finally { Trace.endSection() }
+        }
     }
     // Keep dirty-field keys in a testable pure contract: sector-only changes
     // cannot invalidate the speed/position display list, and vice versa.
@@ -203,19 +220,26 @@ internal fun TvTowerRow(
                     )
                     if (tracing) Trace.endSection()
                 }
-                if (recordSample) recordProbe.record(System.nanoTime() - recordingStarted, 1, 1)
+                if (recordSample) {
+                    val end = System.nanoTime()
+                    recordProbe.record(end - recordingStarted, 1, 1, measuredEndNs = end)
+                }
             }
             if (hardware) {
                 val replayStarted = if (replaySample) System.nanoTime() else 0L
                 destination.drawRenderNode(retainedRegion.node)
-                if (replaySample) replayProbe.record(System.nanoTime() - replayStarted, 1, 0)
+                if (replaySample) {
+                    val end = System.nanoTime()
+                    replayProbe.record(end - replayStarted, 1, 0, measuredEndNs = end)
+                }
             }
         }
         // On hardware, changedRegions=0 means all three RenderNodes were
         // replayed with NO Kotlin text measuring or per-sector draw commands.
-        val elapsed=if(drawSample || traceActive)System.nanoTime()-startedNs else 0L
+        val endNs = if (drawSample || traceActive) System.nanoTime() else 0L
+        val elapsed = endNs - startedNs
         val mediaStamp=if(drawSample || traceActive)drawClock?.read()?:sampleMediaTimeMs else null
-        if(drawSample)drawProbe?.record(elapsed, fieldKeys.size, changedRegions,mediaTimeMs=mediaStamp)
+        if(drawSample)drawProbe?.record(elapsed, fieldKeys.size, changedRegions, mediaTimeMs=mediaStamp, measuredEndNs=endNs)
         if(destination.isHardwareAccelerated)hostedProof?.drawn("tower")
         if(planJ?.vector?.tower==PlanJProfileRegistry.TowerBackend.COMPOSE)
             planJ.activate("tower","COMPOSE",if(hardware)"retained_regions" else "direct_draw")
@@ -476,14 +500,24 @@ internal class TowerSpriteCache(private val density: Density, private val direct
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val widthCache = TowerTextWidthCache()
     private val textCache = TowerVisibleTextCache(showPitInLast=showPitInLast)
-    private var stripeSize = 0 to 0
+    private var stripeWidth = 0
+    private var stripeHeight = 0
+    // Only the common single-slice case is retained. Cache by display slot,
+    // so a driver changing position does not move the stripe with the car.
+    private val stripes = arrayOfNulls<OverlaySpritePlacement>(32)
     private val stripeAssets = mutableMapOf<Pair<Int, Int>, OverlaySpriteAsset>()
 
     private fun appendStripe(out: MutableList<OverlaySpritePlacement>, width: Int, height: Int, top: Int, slot: Int) {
-        val size = width to height
-        if (stripeSize != size) {
-            stripeSize = size
+        if (stripeWidth!=width || stripeHeight!=height) {
+            stripeWidth=width
+            stripeHeight=height
             stripeAssets.clear()
+            stripes.fill(null)
+        }
+        val single=slot in stripes.indices && width<=1024
+        if (single) stripes[slot]?.takeIf { it.y==top.toFloat() }?.let {
+            out.add(it)
+            return
         }
         val parity = slot % 2
         var left = 0
@@ -495,7 +529,9 @@ internal class TowerSpriteCache(private val density: Density, private val direct
             }
             // Native and legacy renderers can treat a stripe as a translated
             // shared asset during scrolling, just like the row text.
-            out += OverlaySpritePlacement(asset, left.toFloat(), top.toFloat())
+            val placement=OverlaySpritePlacement(asset, left.toFloat(), top.toFloat())
+            if (single) stripes[slot]=placement
+            out += placement
             left += slice
         }
     }

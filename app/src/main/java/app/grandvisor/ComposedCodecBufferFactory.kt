@@ -21,6 +21,7 @@ import app.grandvisor.tiled.HevcParameterSets
 internal class ComposedCodecBufferFactory(
     private val delegate: MediaCodecAdapter.Factory,
     private val cadence: AdaptivePlaybackCadenceObserver,
+    private val readAhead: ArchiveCameraReadAhead? = null,
 ) : MediaCodecAdapter.Factory {
     private var rejected = false
 
@@ -111,7 +112,28 @@ internal class ComposedCodecBufferFactory(
                 Log.i("PitwallGraphics", "CODEC_ATLAS_CONFIGURED elapsedMs=${android.os.SystemClock.elapsedRealtime()} $it scope=ACTUAL_CREATED_CODEC_NOT_PRESENTATION")
             }
         }
-        if (!trial) return delegate.createAdapter(configuration).also { reportConfigured() }
+        fun pace(adapter: MediaCodecAdapter): MediaCodecAdapter {
+            val window = readAhead ?: return adapter
+            if (!hevc || protected || trialSession == null || !info.hardwareAccelerated ||
+                configuration.surface == null) return adapter
+            window.reset()
+            return object : androidx.media3.exoplayer.mediacodec.ForwardingMediaCodecAdapter(adapter) {
+                override fun dequeueInputBufferIndex(): Int =
+                    if (window.deferInput()) android.media.MediaCodec.INFO_TRY_AGAIN_LATER
+                    else super.dequeueInputBufferIndex()
+
+                override fun queueInputBuffer(index: Int, offset: Int, size: Int, ptsUs: Long, flags: Int) {
+                    super.queueInputBuffer(index, offset, size, ptsUs, flags)
+                    if (size > 0) window.queued(ptsUs)
+                }
+
+                override fun flush() {
+                    window.reset()
+                    super.flush()
+                }
+            }
+        }
+        if (!trial) return pace(delegate.createAdapter(configuration)).also { reportConfigured() }
         // MediaFormat copy constructor is public from API 29. This is a new
         // configuration with the exact same codec, format, surface and crypto.
         val trialFormat = MediaFormat(configuration.mediaFormat).apply {
@@ -136,6 +158,6 @@ internal class ComposedCodecBufferFactory(
         )
         if (!rejected) Log.i("PitwallGraphics", "CODEC_LOW_LATENCY_CONFIGURED codec=${info.name} actualPool=NOT_MEASURED")
         reportConfigured()
-        return result
+        return pace(result)
     }
 }

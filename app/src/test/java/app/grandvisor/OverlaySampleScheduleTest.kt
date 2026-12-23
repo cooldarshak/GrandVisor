@@ -6,6 +6,71 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlaySampleScheduleTest {
+    @Test fun metadataOnlyFallbackSleepsUntilTheNextUsefulDisplayInterval() {
+        assertEquals(83L, hudMetadataRearmMs(0L, 0L))
+        assertEquals(53L, hudMetadataRearmMs(0L, 30_000_000L))
+        assertEquals(0L, hudMetadataRearmMs(0L, 88_000_000L))
+        assertEquals(0L, hudMetadataRearmMs(0L, 200_000_000L))
+        assertEquals(0L, hudMetadataRearmMs(Long.MIN_VALUE, 15L))
+        assertEquals(0L, hudMetadataRearmMs(15L, 10L))
+        assertTrue(hudMediaSampleDue(32_000_000L, 0L, false, true))
+    }
+
+    @Test fun nestedOverlayWakeAndReparkDeliverEachCallbackOnce() {
+        val clock=HudMediaClock(0L,androidx.compose.runtime.mutableLongStateOf(0L),
+            androidx.compose.runtime.mutableLongStateOf(0L))
+        val seen=mutableListOf<Int>()
+        val next:()->Unit={ seen.add(3) }
+        val first:()->Unit={
+            seen.add(1)
+            clock.park { seen.add(2) }
+            clock.signalDemand()
+            clock.park(next)
+        }
+        clock.park(first)
+        clock.park(first)
+        clock.park { seen.add(4) }
+        clock.signalDemand()
+        assertEquals(listOf(1,2,4),seen)
+        clock.signalDemand()
+        clock.park(next)
+        clock.unpark(next)
+        clock.signalDemand()
+        assertEquals(listOf(1,2,4,3),seen)
+    }
+
+    @Test fun lateTvOverlayYieldsOnlyWhenBehindAndResumesAtNormalCadence() {
+        assertEquals(9L,tvOverlayYieldMs(false,0L,500_000_000L,9L))
+        assertEquals(32L,tvOverlayYieldMs(true,0L,60_000_000L,0L))
+        assertEquals(80L,tvOverlayYieldMs(true,0L,500_000_000L,0L))
+        assertEquals(9L,tvOverlayYieldMs(true,0L,0L,9L))
+    }
+
+    @Test fun mapAndTowerShareOneTickButSeekPauseAndReplacementAreImmediate() {
+        val epoch=androidx.compose.runtime.mutableLongStateOf(1L)
+        val clock=HudMediaClock(0L,androidx.compose.runtime.mutableLongStateOf(0L),epoch)
+        var calls=0L
+        clock.tick={ ++calls }
+        repeat(3){clock.beforeProducer(100)}
+        assertEquals(1L,calls)
+        epoch.longValue++
+        clock.beforeProducer(100)
+        clock.signalDemand()
+        clock.beforeProducer(100)
+        clock.tick={ ++calls }
+        clock.beforeProducer(100)
+        assertEquals(4L,calls)
+        clock.setPlaybackPaused(true)
+        repeat(2){clock.beforeProducer(100)}
+        assertEquals(6L,calls)
+    }
+
+    @Test fun stationaryClockStillRespondsImmediatelyToSeekAndNormalPlayback() {
+        assertFalse(stationaryHudDue(20_000_000L,0L,4,false))
+        assertTrue(stationaryHudDue(20_000_000L,0L,0,false))
+        assertTrue(stationaryHudDue(1L,0L,4,true))
+        assertTrue(stationaryHudDue(48_000_000L,0L,4,false))
+    }
     @Test fun pausedClockDemandOnlySamplesOncePerExplicitEvent() {
         val demand=PausedHudSampleDemand()
         assertTrue(demand.consume())

@@ -38,7 +38,8 @@ internal object PlanRProduction {
     @Volatile var current: Trial?=null
         private set
     val mode get()=current?.profile?:PlanRProductionProfile.STANDARD
-    fun select(profile:PlanRProductionProfile):Trial=Trial(sequence.incrementAndGet(),profile).also{current=it}
+    fun select(profile: PlanRProductionProfile, productionPicker: Boolean = false): Trial =
+        Trial(sequence.incrementAndGet(), profile, productionPicker = productionPicker).also { current = it }
     fun compare(pipeline: PlanRProductionProfile, attempt: PlanVTransportAttempt): Trial {
         require(pipeline == PlanRProductionProfile.STANDARD || pipeline == PlanRProductionProfile.PROGRESSIVE_NATIVE)
         return Trial(sequence.incrementAndGet(), pipeline, attempt).also { current = it }
@@ -53,7 +54,12 @@ internal object PlanRProduction {
     val reuse get()=mode!=PlanRProductionProfile.NO_REUSE
     val earlyInspection get()=mode!=PlanRProductionProfile.NO_EARLY_INSPECTION
 
-    internal class Trial(val id:Long,val profile:PlanRProductionProfile,val comparison:PlanVTransportAttempt?=null) {
+    fun allowsPreparedPicker(trial: Trial?): Boolean =
+        current === trial && (trial == null || trial.productionPicker &&
+            trial.profile == PlanRProductionProfile.STANDARD && trial.comparison == null)
+
+    internal class Trial(val id:Long,val profile:PlanRProductionProfile,val comparison:PlanVTransportAttempt?=null,
+                         val productionPicker: Boolean = false) {
         val transportProfile get() = comparison?.arm?.profile ?: profile
         @Volatile var terminalStartupFailure:String?=null
             private set
@@ -71,6 +77,19 @@ internal object PlanRProduction {
         private var complete=0L
         private var failed=0L
         private val requestFailureKinds = mutableMapOf<String, Long>()
+        private class RequestCounts(var requests: Long = 0, var bodyBytes: Long = 0) {
+            fun record(read: Long) { requests++; bodyBytes += read }
+            fun json() = JSONObject().put("requests", requests).put("bodyBytes", bodyBytes)
+        }
+        private class RoleTraffic {
+            val complete = RequestCounts()
+            val partial = RequestCounts()
+            val failed = RequestCounts()
+            val cancellationsOrInterrupts = RequestCounts()
+        }
+        private val requestTraffic = Array(PlanVRequestRole.entries.size) { RoleTraffic() }
+        private val retiredOptionalCandidates = mutableMapOf<OptionalGroupReceipt, RequestCounts>()
+        private val omittedOptionalRetirements = RequestCounts()
         private var partial=0L
         private var bytes=0L
         private var matchedBytes=0L
@@ -163,10 +182,29 @@ internal object PlanRProduction {
         private var peakInFlight=0L
         @Synchronized fun opened(){opened++;peakInFlight=maxOf(peakInFlight,opened-closed)}
         @Synchronized fun record(protocol:String,read:Long,wall:Long,first:Long,done:Boolean,error:Boolean,
-                                 fallbackRoute:Boolean=false,failureKind:String="UNCLASSIFIED"){
+                                 fallbackRoute:Boolean=false,failureKind:String="UNCLASSIFIED",
+                                 role:PlanVRequestRole=PlanVRequestRole.UNCLASSIFIED,
+                                 optionalReceipt:OptionalGroupReceipt?=null){
             closed++;bytes+=read
             if(error) requestFailureKinds[failureKind] = requestFailureKinds.getOrDefault(failureKind,0L) + 1L
             if(error)failed++ else if(done)complete++ else partial++
+            val traffic = requestTraffic[role.ordinal]
+            when {
+                error -> traffic.failed
+                done -> traffic.complete
+                else -> traffic.partial
+            }.record(read)
+            if (error && OptionalGroupReceipt.cancellationOutcome(failureKind)) {
+                traffic.cancellationsOrInterrupts.record(read)
+                // Retirement must precede provider close. A late seal may
+                // establish that the original owner had no foreground joiner.
+                if (role == PlanVRequestRole.SPECULATIVE && !fallbackRoute && optionalReceipt?.isRetired() == true) {
+                    val counts = retiredOptionalCandidates[optionalReceipt] ?: if (retiredOptionalCandidates.size < 256) {
+                        RequestCounts().also { retiredOptionalCandidates[optionalReceipt] = it }
+                    } else omittedOptionalRetirements
+                    counts.record(read)
+                }
+            }
             val actual=when{
                 protocol=="http/1.1"||protocol=="http/1.0"->protocol
                 protocol=="h2"->"h2"
@@ -233,6 +271,30 @@ internal object PlanRProduction {
             rollingGroups++
             rollingEarlyInspectedFeeds+=earlyInspected.coerceAtLeast(0)
         }
+        // Called with the trial lock. Candidate receipts carry only group
+        // state, and are re-evaluated at export after late joins have resolved.
+        private fun requestTrafficSnapshot(): JSONObject {
+            val byRole = JSONObject()
+            for (role in PlanVRequestRole.entries) {
+                val counts = requestTraffic[role.ordinal]
+                byRole.put(role.name, JSONObject()
+                    .put("complete", counts.complete.json())
+                    .put("partial", counts.partial.json())
+                    .put("failed", counts.failed.json())
+                    .put("cancellationsOrInterrupts", counts.cancellationsOrInterrupts.json()))
+            }
+            val retired = RequestCounts()
+            for ((receipt, counts) in retiredOptionalCandidates) {
+                if (receipt.retiredWithoutPromotion()) {
+                    retired.requests += counts.requests
+                    retired.bodyBytes += counts.bodyBytes
+                }
+            }
+            return JSONObject().put("scope", "CLIENT_BODY_READS_AT_PROVIDER_CLOSE")
+                .put("byRoleAtOpen", byRole)
+                .put("verifiedRetiredOptional", retired.json())
+                .put("omittedOptionalRetirementCandidates", omittedOptionalRetirements.json())
+        }
         private fun percentile(sorted:List<Long>,p:Double):Long{
             if(sorted.isEmpty())return -1
             return sorted[(kotlin.math.ceil(sorted.size*p).toInt()-1).coerceIn(0,sorted.lastIndex)]
@@ -248,6 +310,7 @@ internal object PlanRProduction {
             .put("requestedTransportProvider",when { transportProfile.rustProtocol>0 -> "REQWEST_0.13.2_TOKIO_RUSTLS"; transportProfile.cronet -> "CRONET"; else -> "OKHTTP" })
             .put("partial",partial).put("failed",failed).put("bytes",bytes)
             .put("requestFailureKinds",JSONObject(requestFailureKinds as Map<*,*>))
+            .put("requestTraffic",requestTrafficSnapshot())
             .put("protocolMatchedRequests",matched).put("protocolMatchedBytes",matchedBytes)
             .put("protocolFallbackOrUnknown",fallback).put("actualProtocols",JSONObject(protocols as Map<*,*>))
             .put("okHttpConnectionEvents",JSONObject().put("callsObserved",connectionCallsObserved)

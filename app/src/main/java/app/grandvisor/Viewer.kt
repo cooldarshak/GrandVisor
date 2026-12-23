@@ -139,6 +139,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
@@ -155,6 +156,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -268,12 +270,17 @@ private fun isPopOutSized(view: android.view.View, width: Float, height: Float):
 }
 
 /** Room a row of controls between [top] and [bottom] leaves at its start and end for the camera. */
-private class Clearance(val start: Float, val end: Float)
+private data class Clearance(val start: Float, val end: Float)
+
+// Keep independent control clusters out of each other's spatial sort.
+// Do not merge or hide any actions, or intercept keyboard / remote focus.
+private val ControlCluster = Modifier.semantics { isTraversalGroup = true }
 
 private fun clearOf(cutouts: List<android.graphics.Rect>, width: Float, top: Float, bottom: Float): Clearance {
     var start = 0f
     var end = 0f
-    cutouts.filter { it.bottom > top && it.top < bottom }.forEach { r ->
+    cutouts.forEach { r ->
+        if (r.bottom <= top || r.top >= bottom) return@forEach
         // Only a camera near a side pushes the buttons in. One near the middle (the cover
         // screen's) sits over the title; treating it as a right-side camera padded half the bar
         // away and pushed the map button off the screen.
@@ -304,23 +311,124 @@ internal fun OrdinaryReplayOwners(app: AppState) {
     }
 }
 
-@Composable
-fun ViewerScreen(app: AppState) {
-    val view = LocalView.current
-    OrdinaryReplayOwners(app)
-    val pickerFeedback = app.selectionFeedbackTrace
-    DisposableEffect(view, pickerFeedback) {
-        val observer = view.viewTreeObserver
-        val callback = Runnable {
-            if (pickerFeedback != null && app.selectionFeedbackTrace === pickerFeedback && app.picker == null)
-                pickerFeedback.inputFrameCommitted(System.nanoTime())
-        }.takeIf { pickerFeedback != null && view.isHardwareAccelerated && observer.isAlive }
-        if (callback != null) {
-            observer.registerFrameCommitCallback(callback)
-            view.invalidate()
-        }
-        onDispose { if (callback != null && observer.isAlive) observer.unregisterFrameCommitCallback(callback) }
+/** The frame callback belongs to the first draw after registration. A second edit
+ * can retire the diagnostic trace while that draw is waiting for RenderThread.
+ * Never let a later edit supply a missing draw for its predecessor. */
+internal class ViewerFeedbackFence(private val owner: Any) {
+    var drawNs: Long? = null
+        private set
+    private var open = true
+
+    fun observeDraw(atNs: Long, current: Any?, sameTrace: Boolean, pickerClosed: Boolean) {
+        if (!open || drawNs != null) return
+        if (owner !== current || !sameTrace || !pickerClosed) open = false else drawNs = atNs
     }
+
+    fun cancel() { open = false }
+
+    fun consume(atNs: Long, current: Any?, attached: Boolean): Boolean {
+        val draw = drawNs
+        val accept = open && attached && current === owner && draw != null && atNs >= draw
+        open = false
+        return accept
+    }
+}
+
+@Composable
+private fun ViewerFeedbackObserver(app: AppState, view: android.view.View) {
+    val pending = remember(view) { mutableSetOf<Runnable>() }
+    DisposableEffect(view) {
+        onDispose { pending.toList().forEach { it.run() } }
+    }
+    val trace = app.selectionFeedbackTrace ?: return
+    DisposableEffect(view, trace) {
+        val observer = view.viewTreeObserver
+        val token = view.windowToken
+        val applied = System.nanoTime()
+        fun liveOwner(): FeedPlayer? {
+            if (app.browsing || app.inPip || app.castPlaybackHandedOff || app.castingActive ||
+                app.externalDisplayActive || app.tiles.none { it.contentId == trace.contentId }) return null
+            return app.benchmarkPlaybackOwner?.takeUnless { it.terminalPlayerReleased }
+        }
+        val owner = liveOwner()
+        if (owner == null || token == null || !view.isHardwareAccelerated || !observer.isAlive) {
+            return@DisposableEffect onDispose { }
+        }
+        val fence = ViewerFeedbackFence(owner)
+        val firstDraw = android.view.ViewTreeObserver.OnDrawListener {
+            if (fence.drawNs == null) fence.observeDraw(System.nanoTime(), liveOwner(),
+                app.selectionFeedbackTrace === trace, app.picker == null)
+        }
+        lateinit var retire: Runnable
+        val callback = Runnable {
+            val at = System.nanoTime()
+            val attached = observer.isAlive && view.isAttachedToWindow && view.windowToken === token
+            if (fence.consume(at, liveOwner(), attached)) {
+                val drawn = checkNotNull(fence.drawNs)
+                trace.inputFrameCommitted(at)
+                android.util.Log.i("PitwallFrames", "CAMERA_FEEDBACK trace=${trace.id} " +
+                    "applyToDrawUs=${(drawn-applied)/1000} drawToCommitUs=${(at-drawn)/1000} " +
+                    "lateReceipt=${app.selectionFeedbackTrace !== trace}")
+            }
+            retire.run()
+        }
+        retire = Runnable {
+            if (pending.remove(retire)) {
+                fence.cancel()
+                view.removeCallbacks(retire)
+                if (observer.isAlive) {
+                    observer.removeOnDrawListener(firstDraw)
+                    observer.unregisterFrameCommitCallback(callback)
+                }
+            }
+        }
+        pending.add(retire)
+        observer.addOnDrawListener(firstDraw)
+        observer.registerFrameCommitCallback(callback)
+        view.invalidate()
+        onDispose {
+            // Only retain an already observed draw, bounded even if the OS drops
+            // the callback. Disposing the viewer itself cancels every pending one.
+            if (retire in pending && (fence.drawNs == null || !view.postDelayed(retire, 1_000L))) retire.run()
+        }
+    }
+}
+
+@Composable
+private fun ViewerSessionEffects(app: AppState, view: android.view.View) {
+    if (DiagnosticLogs.recording) {
+        val feeds = app.tiles.size
+        val timingReady = app.timing != null
+        val started = remember(feeds,timingReady) { System.nanoTime() }
+        DisposableEffect(view,started) {
+            val observer = view.viewTreeObserver
+            val applied = System.nanoTime()
+            var drawing=0L
+            val draw=android.view.ViewTreeObserver.OnDrawListener {
+                if(drawing==0L)drawing=System.nanoTime()
+            }
+            val callback = Runnable {
+                if(observer.isAlive)observer.removeOnDrawListener(draw)
+                val committed=System.nanoTime()
+                android.util.Log.i("PitwallFrames","VIEWER_FIRST_COMMIT feeds=$feeds timing=$timingReady " +
+                    "composeUs=${(applied-started)/1000} commitUs=${(committed-applied)/1000} heat=${app.thermal} " +
+                    "applyToDrawUs=${if(drawing>=applied)(drawing-applied)/1000 else -1} " +
+                    "drawToCommitUs=${if(drawing>=applied)(committed-drawing)/1000 else -1}")
+            }
+            if (view.isHardwareAccelerated && observer.isAlive) {
+                observer.addOnDrawListener(draw)
+                observer.registerFrameCommitCallback(callback)
+            }
+            onDispose {
+                if (observer.isAlive) {
+                    observer.removeOnDrawListener(draw)
+                    observer.unregisterFrameCommitCallback(callback)
+                }
+            }
+        }
+    }
+    OrdinaryReplayOwners(app)
+    ViewerFeedbackObserver(app, view)
     LaunchedEffect(app,PlanRBenchmarkRequest.request){
         PlanRBenchmarkRequest.executeIfRequested(app,view)
     }
@@ -352,6 +460,7 @@ fun ViewerScreen(app: AppState) {
             delay(if (app.isTv) TV_CHROME_HIDE_MS else CHROME_HIDE_MS)
             if (app.isTv) {
                 app.wantPlayFocus = false
+                app.wantFeedFocus = false
                 chromeFocusManager.clearFocus(force = true)
                 app.controlsFocused = false
             }
@@ -384,8 +493,10 @@ fun ViewerScreen(app: AppState) {
             var lastPositionMs = -1L
             while (true) {
                 val tile = app.tiles.singleOrNull()
-                if (tile != null && app.towerOpen && app.mapMode != MapMode.OFF) {
-                    val p = tile.feed.player
+                // A retained AVC programme can keep playing while its only
+                // visible descriptor has no Media3 player of its own.
+                val p = tile?.feed?.playerOrNull?.takeUnless { it.isReleased }
+                if (tile != null && p != null && app.towerOpen && app.mapMode != MapMode.OFF) {
                     val size = p.videoSize
                     val counters = p.videoDecoderCounters
                     val rendered = counters?.renderedOutputBufferCount ?: -1
@@ -424,8 +535,16 @@ fun ViewerScreen(app: AppState) {
     }
 
     // A remote has nothing to point with, so a TV starts on play/pause.
-    LaunchedEffect(Unit) { if (app.isTv) app.wantPlayFocus = true }
+    LaunchedEffect(Unit) { if (app.isTv) { app.wantFeedFocus = false; app.wantPlayFocus = true } }
 
+}
+
+// Isolate feedback receipt, panel focus, auto-hide and diagnostics. Updating
+// those observers alone must not recompose the video and HUD layout.
+@Composable
+fun ViewerScreen(app: AppState) {
+    val view = LocalView.current
+    ViewerSessionEffects(app, view)
     val cornerRadius = rememberScreenCornerRadius()
     val cutouts = rememberCutouts()
     // The controls and the feeds move together: one curve, one duration. While arranging the
@@ -433,7 +552,7 @@ fun ViewerScreen(app: AppState) {
     val reducedMotion = LocalReduceMotion.current
     val screenMotionMs = if (reducedMotion) 0 else Motion.SCREEN_MS
     val chromeMotionMs = if (reducedMotion) 0 else Motion.CHROME_MS
-    val motion = tween<Float>(screenMotionMs, easing = EaseOut)
+    val motion = remember(screenMotionMs) { tween<Float>(screenMotionMs, easing = EaseOut) }
     // Laptop mode keeps the stream still: the controls lie over its top edge instead.
     // SurfaceView is the recommended Android TV output, but scaling its parent while the
     // controls animate can desynchronise its surface from Compose. TV chrome overlays in place.
@@ -441,22 +560,26 @@ fun ViewerScreen(app: AppState) {
         app.radioDockArea != null
     // A fitted single picture already accounts for its reserved panels. Put the
     // controls over it so revealing them cannot shrink the picture a second time.
-    val lift by animateFloatAsState(
+    val liftState = animateFloatAsState(
         if (!fixedVideoGeometry && !app.automaticSingleFeedLayout && app.chromeVisible && !app.castControllerOnly && !app.arranging && !app.laptopActive) 1f else 0f,
         motion,
         label = "lift",
     )
 
     val window = (view.context as Activity).window
-    var viewerBounds by remember { mutableStateOf<Rect?>(null) }
+    // Local camera edits do not copy the window. Only replay capture needs
+    // this geometry. Baked Cast has its own independently measured presentation.
+    val needsBounds = app.replayClipRequested || app.replayClipRunning
+    var viewerBounds by remember(needsBounds) { mutableStateOf<Rect?>(null) }
+    val measureCapture = if (!needsBounds) Modifier else Modifier.onGloballyPositioned { coordinates ->
+        val bounds = coordinates.boundsInWindow()
+        viewerBounds = Rect(bounds.left.roundToInt(), bounds.top.roundToInt(),
+            bounds.right.roundToInt(), bounds.bottom.roundToInt())
+    }
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
-            .onGloballyPositioned { coordinates ->
-                val bounds = coordinates.boundsInWindow()
-                viewerBounds = Rect(bounds.left.roundToInt(), bounds.top.roundToInt(),
-                    bounds.right.roundToInt(), bounds.bottom.roundToInt())
-            }
+            .then(measureCapture)
             .background(Ink.background)
             .onFocusChanged { app.controlsFocused = it.hasFocus }
             .focusGroup()
@@ -483,7 +606,8 @@ fun ViewerScreen(app: AppState) {
         // The pop-out's tiny window says nothing about the layout; it picks up again on return.
         // Android doesn't change the window's size and report leaving the pop-out at the same moment,
         // so its size also counts by itself. Taken for the screen, it left the feeds laid out small.
-        val popOutSized = isPopOutSized(view, width, height)
+        val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+        val popOutSized = remember(view, width, height, configuration) { isPopOutSized(view, width, height) }
         LaunchedEffect(app.radioDocked, app.radioOpen, app.timing != null, app.inPip,
             app.laptopActive, app.castControllerOnly, app.externalDisplayActive) {
             app.refreshRadioDock()
@@ -505,7 +629,7 @@ fun ViewerScreen(app: AppState) {
         val videoTransform = if (fixedVideoGeometry) Modifier else Modifier
             .graphicsLayer {
                 val side = 1f - sheetSide * AppState.VOTE_SHEET_WIDTH
-                val liftScale = if (app.inPip) 1f else 1f - lift * band / height
+                val liftScale = if (app.inPip) 1f else 1f - liftState.value * band / height
                 // Outer left-centre scale times inner bottom-centre scale and lift.
                 scaleX = side * liftScale
                 scaleY = scaleX
@@ -524,18 +648,18 @@ fun ViewerScreen(app: AppState) {
                         Text("Use this phone to control playback and arrange the TV video windows.", style = Type.subhead)
                     }
                 }
-            } else PlaybackVideoCanvas(app, width, height, window, viewerBounds, viewerOutput = output)
+            } else {
+                PlaybackVideoCanvas(app, width, height, window, viewerBounds, viewerOutput = output)
+                app.avcArchiveSelection(retainWhileLayout = true)?.let { cameras ->
+                    ArchiveAvcLayer(app, cameras, width, height)
+                }
+            }
 
         }
 
-        if (!controllerOnly) ViewerLayers(app, width, height, videoTransform, lift, band, edgeInset,
-            cornerRadius, screenMotionMs, chromeMotionMs, cutouts, compactWidth, false, null, false, viewerOutput = output)
-        if (PlanRBenchmarkRequest.running && !app.layoutSheetOpen) {
-            Text(PlanRProductionBenchmark.status, Modifier.align(Alignment.TopCenter)
-                .zIndex(CHROME_Z + 1).background(Color.Black.copy(alpha = .75f)).padding(6.dp)
-                .semantics { liveRegion = LiveRegionMode.Polite }, color = Color.White,
-                style = Type.footnote, maxLines = 2)
-        }
+        if (!controllerOnly) ViewerLayers(app, width, height, videoTransform, 0f, band, edgeInset,
+            cornerRadius, screenMotionMs, chromeMotionMs, cutouts, compactWidth, false, null, false, viewerOutput = output, liftState = liftState)
+        PlaybackBenchmarkBanner(app, Modifier.align(Alignment.TopCenter))
         // Sibling of the retained Cast overlay; never recorded into TV output.
         if (controllerOnly) {
             Box(Modifier.fillMaxSize().zIndex(CHROME_Z + 10).background(Ink.background)
@@ -616,16 +740,16 @@ fun ViewerScreen(app: AppState) {
 @Composable
 internal fun ViewerLayers(
     app: AppState, width: Float, height: Float, videoTransform: Modifier,
-    lift: Float, band: Float, edgeInset: Float, cornerRadius: Float,
+    initialLift: Float, band: Float, edgeInset: Float, cornerRadius: Float,
     screenMotionMs: Int, chromeMotionMs: Int, cutouts: List<Rect>,
     compactWidth: Boolean, controllerOnly: Boolean, captureOverlay: BakedCastOverlay?,
     captureCaptions: Boolean,
     captureOwnership:BakedViewerRevisions?=null,
     viewerOutput: ViewerOutput? = null,
+    liftState: androidx.compose.runtime.State<Float>? = null,
 ) {
     val density = LocalDensity.current
-    val railFocus = remember { FocusRequester() }
-    val audioFocus = remember { FocusRequester() }
+    val lift = liftState ?: remember(initialLift) { androidx.compose.runtime.mutableFloatStateOf(initialLift) }
     // Only HUD ownership changes. The video composition and its player
     // remain outside the renderer generation and keep their stable keys.
     val localEligible=!controllerOnly && captureOverlay==null && captureOwnership==null && !app.castingActive && !app.externalDisplayActive && !app.castPlaybackHandedOff && app.bakedCastSession==null
@@ -691,7 +815,10 @@ internal fun ViewerLayers(
     // remain above fading controls. Only mount once the actual animation ends.
     val wantsIndependent=profile?.let{it.raw||it.panel!=PlanJProfileRegistry.PanelStrategy.INLINE}==true
     val surfaceReady=if(wantsIndependent){
-        val settled=!app.chromeVisible&&!app.arranging&&!app.voteSheetOpen&&!app.layoutSheetOpen&&!app.inPip&&kotlin.math.abs(lift)<.0001f&&!app.replayClipRequested&&!app.bakedQualityTransitionActive
+        val atRest by remember(lift) {
+            androidx.compose.runtime.derivedStateOf { kotlin.math.abs(lift.value) < .0001f }
+        }
+        val settled=!app.chromeVisible&&!app.arranging&&!app.voteSheetOpen&&!app.layoutSheetOpen&&!app.inPip&&atRest&&!app.replayClipRequested&&!app.bakedQualityTransitionActive
         var ready by remember(localScene,settled){mutableStateOf(false)}
         LaunchedEffect(localScene,settled){if(settled){delay(maxOf(screenMotionMs,chromeMotionMs).toLong()+48L);ready=true}}
         ready&&settled
@@ -703,10 +830,15 @@ internal fun ViewerLayers(
     val combinedGeometry:PlanJCombinedGeometry?=null
     // Cast must not certify a new root epoch with old independently sampled
     // map metadata. One clock publishes motion and metadata atomically on seek.
+    val visibleOnboards = if (app.inPip || app.timing==null) 0 else
+        app.tiles.count { !it.protectedCompositionHidden && it.channel.racingNumber != null }
     val hasLegacyHudClockConsumer = !app.inPip && (app.laptopActive || app.mapMode != MapMode.OFF ||
-        app.towerOpen || app.tiles.any { !it.protectedCompositionHidden && it.channel.racingNumber != null }) ||
-        app.radioOpen && !controllerOnly && app.timing != null
-    val sharedHudClock = rememberHudMediaClock(app, captureOwnership != null ||
+        app.towerOpen || visibleOnboards>0 || app.radioOpen && !controllerOnly && app.timing != null)
+    // Legacy controls normally keep independent draw clocks. While a local
+    // replay is paused share the event-driven HUD clock, including seek wakeups.
+    val pausedHud = profile == null && hasLegacyHudClockConsumer && !app.playing && !app.isLive &&
+        !app.castingActive && !app.castPlaybackHandedOff && app.hudLocalClockPlayer != null
+    val sharedHudClock = rememberHudMediaClock(app, captureOwnership != null || pausedHud ||
         (profile?.let { (it.coordinated || combinedRequested) && (activeRoles.isNotEmpty() || hasLegacyHudClockConsumer) }
             ?: (OverlayAtlasExperiment.coordinated && hasLegacyHudClockConsumer)),
         motionRequired = captureOwnership != null || (!app.inPip &&
@@ -735,7 +867,7 @@ internal fun ViewerLayers(
             app.mapLocked,app.towerLocked,app.inPip,app.laptopActive,app.layoutMode,
             app.trackLogoAnchored,app.chromeVisible,app.arranging,app.settings.overlayRendererMode,
             app.pitDriver,app.pitGapsToLeader,app.pitCircleFlipped,app.mapDotSizeDp,app.mapLabelSizeSp,
-            app.hinge,app.settings.mapDriverSelection,app.targetCount,lift,band,edgeInset,cornerRadius,
+            app.hinge,app.settings.mapDriverSelection,app.targetCount,lift.value,band,edgeInset,cornerRadius,
             app.countdownOverScreen,app.settings.captionAppearance,app.settings.subtitles,
             app.combinedOverlayPlan,app.castPlaybackHandedOff,app.externalDisplayActive,
             viewerOutput?.submitted,
@@ -765,29 +897,34 @@ internal fun ViewerLayers(
             // surface, so its decoder carries on rather than restarting from the next keyframe.
             val popped = if (app.inPip) app.pipTile() else null
             val badgeClock = if (shouldShareOnboardBadgeClock(app.inPip, app.timing != null,
-                    app.tiles.count { !it.protectedCompositionHidden && it.channel.racingNumber != null })) {
+                    visibleOnboards)) {
                 rememberMapTimeState(app)
             } else null
             val host = app.protectedRollingScenePlayer ?: app.singleDecoderScenePlayer
             val atlas = host?.let(app::installedAtlasFor)
-            val submitted = viewerOutput?.submitted?.takeIf { it.atlasGeneration == atlas?.generation }
+            val submitted = viewerOutput?.submitted?.takeIf {
+                atlas != null && it.atlasGeneration == atlas.generation && it.sourceRevision == atlas.sourceRevision
+            }
             // Baked Capture owns an independent video plane; a local
             // multi-feed activation state cannot suppress its tile painters.
             // When that route has a tracked atlas, exact submitted windows
             // are still the required camera/geometry evidence.
             val independentCapture = captureOverlay != null || controllerOnly
             val preview = if(independentCapture) null else app.preparingPreviewTile
-            val painterProjection = remember(submitted?.windows, atlas?.sourceLabels) {
-                ViewerPainterProjection(submitted?.windows, atlas?.sourceLabels)
+            val avcPresentation = app.avcHandoff.presentation.takeUnless { independentCapture || app.inPip }
+            val displayedWindows = submitted?.windows ?: avcPresentation?.scene?.windows
+            val displayedLabels = atlas?.sourceLabels ?: avcPresentation?.labels
+            val painterProjection = remember(displayedWindows, displayedLabels) {
+                ViewerPainterProjection(displayedWindows, displayedLabels)
             }
             fun presentedWindow(tile: Tile) = painterProjection.window(tile.id, tile.feed.sourceStream.profileLabel)
             fun visible(tile: Tile, window: app.grandvisor.scene.VideoWindow?) =
                 viewerTileControlVisible(hidden=tile.protectedCompositionHidden,
-                    pipVisible=popped==null||tile===popped, tracksAtlasOutput=host!=null&&viewerOutput!=null,
+                    pipVisible=popped==null||tile===popped, tracksAtlasOutput=host!=null&&viewerOutput!=null || avcPresentation != null,
                     hasSubmittedWindow=window!=null, independentCapture=independentCapture,
                     awaitingLocalMultiview=app.awaitingLocalMultiview, localPreview=tile===preview)
             fun presentedSlot(tile: Tile, window: app.grandvisor.scene.VideoWindow?) = when {
-                preview === tile -> previewSlot(width, height)
+                preview === tile -> app.retainedDirectPreviewSlot(tile, width, height) ?: previewSlot(width, height)
                 window != null && (window.x != tile.x || window.y != tile.y || window.width != tile.w) ->
                     Slot(window.x, window.y, window.width)
                 else -> if(independentCapture)null else tvStartupSlot(app, width, height)
@@ -796,12 +933,8 @@ internal fun ViewerLayers(
             // capture explicitly move keyed children into that order as well:
             // a retained parent RenderNode must record the exact changed order,
             // not merely a new root revision with old child stacking.
-            val paintTiles = if (captureOverlay != null || submitted != null)
-                app.tiles.mapIndexed { index, tile ->
-                    Triple(tile, presentedWindow(tile)?.z ?: tile.z,
-                        painterProjection.index(tile.id, tile.feed.sourceStream.profileLabel) ?: index)
-                }.sortedWith(compareBy<Triple<Tile, Float, Int>> { it.second }.thenBy { it.third })
-                    .map { it.first }
+            val paintTiles = if (captureOverlay != null || displayedWindows != null)
+                painterProjection.painterOrder(app.tiles, { it.id }, { it.feed.sourceStream.profileLabel }, { it.z })
             else app.tiles
             // The requested Tile may already have been replaced or removed,
             // while the installed atlas still displays its previous picture.
@@ -817,7 +950,7 @@ internal fun ViewerLayers(
                 if (visible(tile, window)) {
                     key(tile.id) { TileView(app, tile, controlsOnly = true,
                         presetSlot = presentedSlot(tile, window), presentedHeight = window?.height,
-                        presentedWindow = window, presentedWindows = submitted?.windows, badgeClock = badgeClock) }
+                        presentedWindow = window, presentedWindows = displayedWindows, badgeClock = badgeClock) }
                 }
             }
             retainedTiles.forEach { (tile, window) -> key("retained-content",tile.id) {
@@ -832,13 +965,17 @@ internal fun ViewerLayers(
             // The last hinge seen, so the panel still knows its place while it leaves.
             var lastHinge by remember { mutableStateOf(app.hinge) }
             app.hinge?.let { lastHinge = it }
-            val swap = tween<Float>(screenMotionMs, easing = EaseOut)
-            val slide = tween<IntOffset>(screenMotionMs, easing = EaseOut)
+            val swap = remember(screenMotionMs) { tween<Float>(screenMotionMs, easing = EaseOut) }
+            val slide = remember(screenMotionMs) { tween<IntOffset>(screenMotionMs, easing = EaseOut) }
+            val showMap = remember(swap) { fadeIn(swap) }
+            val hideMap = remember(swap) { fadeOut(swap) }
+            val showLaptop = remember(swap) { showMap + slideInVertically(slide) { it / 2 } }
+            val hideLaptop = remember(swap) { hideMap + slideOutVertically(slide) { it / 2 } }
             AnimatedVisibility(
                 laptop,
                 Modifier.zIndex(1e9f),
-                enter = fadeIn(swap) + slideInVertically(slide) { it / 2 },
-                exit = fadeOut(swap) + slideOutVertically(slide) { it / 2 },
+                enter = showLaptop,
+                exit = hideLaptop,
             ) {
                 if(transition.isRunning)BakedUnknownLayer()
                 val top = lastHinge?.second ?: height
@@ -917,13 +1054,13 @@ internal fun ViewerLayers(
             }
             if (app.trackLogoAnchored && app.towerOpen) app.timing?.takeIf { it.laps.isNotEmpty() }?.let { timing ->
                 // Keep the tracker visible and movable over the sidebar as well as over video.
-                Box(Modifier.zIndex(5e8f)) {
-                    TowerPanel(app, timing, width, height, feedScale = if (app.isTv) 1f else 1f - lift * band / height)
+                Box(ControlCluster.zIndex(5e8f)) {
+                    ScaledTowerPanel(app, timing, width, height, lift, band)
                 }
             }
             // Above every tile (their z grows by one per touch), below the controls.
             app.timing?.let { timing ->
-                AnimatedVisibility(!laptop && combinedGeometry==null, Modifier.fillMaxSize().zIndex(1e9f), enter = fadeIn(swap), exit = fadeOut(swap)) {
+                AnimatedVisibility(!laptop && combinedGeometry==null, ControlCluster.fillMaxSize().zIndex(1e9f), enter = showMap, exit = hideMap) {
                     if(transition.isRunning)BakedUnknownLayer()
                     if(combinedGeometry==null)when (app.mapMode) {
                         MapMode.TRACK -> Box(Modifier.fillMaxSize()) { MapPanelView(app, timing) }
@@ -959,7 +1096,7 @@ internal fun ViewerLayers(
         if (app.radioOpen && !controllerOnly) app.timing?.let { timing ->
             val docked = app.radioDockArea != null
             Box(Modifier.zIndex(CHROME_Z - 1).then(if (docked) Modifier.fillMaxSize().then(videoTransform) else Modifier)) {
-                RadioPanel(app, timing, width, height, feedScale = if (app.isTv) 1f else 1f - lift * band / height)
+                ScaledRadioPanel(app, timing, width, height, lift, band)
             }
         }
         // Laptop mode has the tower below the hinge already.
@@ -971,11 +1108,11 @@ internal fun ViewerLayers(
                     Modifier.fillMaxSize().then(videoTransform)
                         .zIndex(CHROME_Z - 1)
                 ) {
-                    TowerPanel(app, timing, width, height, feedScale = if (app.isTv) 1f else 1f - lift * band / height)
+                    ScaledTowerPanel(app, timing, width, height, lift, band)
                 }
             } else {
                 Box(Modifier.zIndex(CHROME_Z - 1)) {
-                    TowerPanel(app, timing, width, height, feedScale = if (app.isTv) 1f else 1f - lift * band / height)
+                    ScaledTowerPanel(app, timing, width, height, lift, band)
                 }
             }
         }
@@ -1001,25 +1138,7 @@ internal fun ViewerLayers(
                 .padding(top = safeTop, start = 8.dp, end = 8.dp).fillMaxWidth(), baked = captureOverlay != null)
         }
 
-        val fade = tween<Float>(chromeMotionMs, easing = EaseOut)
-        val topBand = with(density) { 64.dp.toPx() }
-        val bottomBand = with(density) { 150.dp.toPx() }
-        AnimatedVisibility(
-            app.chromeVisible && !controllerOnly,
-            Modifier.zIndex(CHROME_Z).align(Alignment.TopCenter),
-            enter = fadeIn(fade), exit = fadeOut(fade),
-        ) { TopChrome(app, clearOf(cutouts, width, 0f, topBand)) }
-        AnimatedVisibility(
-            app.chromeVisible && !controllerOnly,
-            Modifier.zIndex(CHROME_Z).align(Alignment.CenterEnd),
-            enter = fadeIn(fade), exit = fadeOut(fade),
-        ) { PlayerRail(app, entryFocus = railFocus, returnFocus = audioFocus.takeUnless { app.arranging }) }
-        // The playback controls step aside while arranging, so the bottom feeds can be seen.
-        AnimatedVisibility(
-            app.chromeVisible && !app.arranging && !controllerOnly,
-            Modifier.zIndex(CHROME_Z).align(Alignment.BottomCenter),
-            enter = fadeIn(fade), exit = fadeOut(fade),
-        ) { BottomChrome(app, clearOf(cutouts, width, height - bottomBand, height), railFocus, audioFocus) }
+        ViewerChrome(app, controllerOnly, chromeMotionMs, cutouts, width, height)
 
         if (!app.replayClipRunning && !controllerOnly) Messages(app, Modifier.zIndex(CHROME_Z + 1).align(Alignment.Center))
         else if (app.replayClipRunning && !controllerOnly) Box(Modifier.fillMaxSize().zIndex(CHROME_Z + 3)
@@ -1032,7 +1151,7 @@ internal fun ViewerLayers(
 
         // The explanation overlay, above everything. Shown once by itself, the first time.
         if (!controllerOnly) Box(Modifier.fillMaxSize().zIndex(CHROME_Z + 2)) {
-            HelpOverlay(app, width, height, feedScale = if (app.isTv) 1f else 1f - lift * band / height, compact = with(density) { minOf(width, height).toDp() } < 600.dp)
+            HelpOverlay(app, width, height, feedScale = { if (app.isTv) 1f else 1f - lift.value * band / height }, compact = with(density) { minOf(width, height).toDp() } < 600.dp)
         }
         LaunchedEffect(Unit) {
             if (!controllerOnly && !app.helpSeen && !app.isTv) {
@@ -1044,6 +1163,56 @@ internal fun ViewerLayers(
         }
 
     }
+}
+
+// Read the lift animation only in the two panel owners that need drag geometry.
+// A camera edit or a moving panel must not rebuild every focusable playback control.
+@Composable
+private fun ScaledTowerPanel(app: AppState, timing: SessionTiming, width: Float, height: Float,
+    lift: androidx.compose.runtime.State<Float>, band: Float) {
+    TowerPanel(app, timing, width, height, if (app.isTv) 1f else 1f - lift.value * band / height)
+}
+
+@Composable
+private fun ScaledRadioPanel(app: AppState, timing: SessionTiming, width: Float, height: Float,
+    lift: androidx.compose.runtime.State<Float>, band: Float) {
+    RadioPanel(app, timing, width, height, if (app.isTv) 1f else 1f - lift.value * band / height)
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.ViewerChrome(
+    app: AppState, controllerOnly: Boolean, chromeMotionMs: Int, cutouts: List<Rect>,
+    width: Float, height: Float,
+) {
+    val density = LocalDensity.current
+    val railFocus = remember { FocusRequester() }
+    val playFocus = remember { FocusRequester() }
+    val audioFocus = remember { FocusRequester() }
+    val fade = remember(chromeMotionMs) { tween<Float>(chromeMotionMs, easing = EaseOut) }
+    val showChrome = remember(fade) { fadeIn(fade) }
+    val hideChrome = remember(fade) { fadeOut(fade) }
+    val topBand = with(density) { 64.dp.toPx() }
+    val bottomBand = with(density) { 150.dp.toPx() }
+    val top = remember(cutouts, width, topBand) { clearOf(cutouts, width, 0f, topBand) }
+    val bottom = remember(cutouts, width, height, bottomBand) {
+        clearOf(cutouts, width, height - bottomBand, height)
+    }
+    AnimatedVisibility(
+        app.chromeVisible && !controllerOnly,
+        ControlCluster.zIndex(CHROME_Z).align(Alignment.TopCenter),
+        enter = showChrome, exit = hideChrome,
+    ) { TopChrome(app, top) }
+    AnimatedVisibility(
+        app.chromeVisible && !controllerOnly,
+        ControlCluster.zIndex(CHROME_Z).align(Alignment.CenterEnd),
+        enter = showChrome, exit = hideChrome,
+    ) { PlayerRail(app, entryFocus = railFocus, returnFocus = (if (app.isTv) playFocus else audioFocus).takeUnless { app.arranging }) }
+    // The playback controls step aside while arranging, so the bottom feeds can be seen.
+    AnimatedVisibility(
+        app.chromeVisible && !app.arranging && !controllerOnly,
+        ControlCluster.zIndex(CHROME_Z).align(Alignment.BottomCenter),
+        enter = showChrome, exit = hideChrome,
+    ) { BottomChrome(app, bottom, railFocus, audioFocus, playFocus) }
 }
 
 @Composable
@@ -1077,7 +1246,7 @@ internal fun BakedPresentationCanvas(app: AppState, window: android.view.Window,
  * so a touch anywhere else in the map's box reaches the feed underneath.
  */
 private fun Modifier.mapGestures(app: AppState, density: androidx.compose.ui.unit.Density): Modifier {
-    val timing = app.timing
+    if (app.mapLocked) return this
     // The map's window: the regular one in Track or Pit style, or laptop mode's own.
     val circle = !app.laptopActive && app.mapMode == MapMode.PIT
     val window = app.laptopActive || app.mapMode.inWindow
@@ -1089,7 +1258,8 @@ private fun Modifier.mapGestures(app: AppState, density: androidx.compose.ui.uni
         shouldShowMapControls(app.isTv || app.layoutMode == LayoutMode.TV, app.arranging,
             app.combinedOverlaysFloating, app.combinedOverlaysDocked && !app.trackLogoAnchored) &&
         (!app.combinedOverlaysDocked || app.trackLogoAnchored || app.layoutMode == LayoutMode.TV)
-    if (app.mapLocked || !window || timing == null || (!lineGestures && !trackHandles)) return this
+    if (!window || (!lineGestures && !trackHandles)) return this
+    val timing = app.timing ?: return this
     // Keyed on circuit, not the changing live timing snapshot or panel dimensions.
     return pointerInput(timing.circuitKey, timing.outline.size, lineGestures, trackHandles, app.mapLocked, app.laptopActive, circle) {
         val reach = with(density) { 22.dp.toPx() }
@@ -1257,6 +1427,19 @@ internal fun PlayerOverlayToggle(
     }
 }
 
+private fun Modifier.remoteJump(key:Key, destination:FocusRequester?):Modifier =
+    if (destination == null) focusGroup() else onPreviewKeyEvent { event ->
+        if (event.type != KeyEventType.KeyDown || event.key != key) false
+        else {
+            destination.requestFocus()
+            true
+        }
+    }.focusGroup()
+
+internal fun Modifier.remoteTransport(rail:FocusRequester?) = remoteJump(Key.DirectionDown,rail)
+
+internal fun Modifier.remoteTools(transport:FocusRequester?) = remoteJump(Key.DirectionLeft,transport)
+
 @Composable
 private fun PlayerRail(
     app: AppState,
@@ -1264,19 +1447,25 @@ private fun PlayerRail(
     entryFocus: FocusRequester? = null,
     returnFocus: FocusRequester? = null,
 ) {
+    LaunchedEffect(app.wantFeedFocus, entryFocus) {
+        if (app.wantFeedFocus && entryFocus != null) {
+            entryFocus.requestFocus()
+            app.wantFeedFocus = false
+        }
+    }
     Column(modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
-        .padding(end = 10.dp).shadow(3.dp, CircleShape, clip = false).background(UiInk.surface, CircleShape)
-        .padding(3.dp).focusProperties { if (returnFocus != null) left = returnFocus }.focusGroup(),
+        .padding(end = 10.dp).shadow(3.dp, controlShape(), clip = false).background(UiInk.surface, controlShape()).finish(24.dp)
+        .padding(3.dp).remoteTools(returnFocus),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        PlaybackControl("Cameras", icon = Icons.Rounded.Videocam,
+        PlaybackControl("Cameras", icon = Icons.Rounded.Videocam, value = if (app.isTv) "Feeds" else null,
             modifier = Modifier.helpAnchor(app, "add")
                 .then(if (entryFocus != null) Modifier.focusRequester(entryFocus) else Modifier),
             onClick = app::openPickerForPlaying)
-        PlaybackControl("Layout", icon = Icons.Rounded.GridView, modifier = Modifier.helpAnchor(app, "layout")) {
+        PlaybackControl("Layout", icon = Icons.Rounded.GridView, value = if (app.isTv) "Layout" else null, modifier = Modifier.helpAnchor(app, "layout")) {
             app.layoutSheetOpen = true
             app.showChrome()
         }
-        PlaybackControl("Race data", icon = Icons.Rounded.FormatListNumbered,
+        PlaybackControl("Race data", icon = Icons.Rounded.FormatListNumbered, value = if (app.isTv) "Race data" else null,
             modifier = Modifier.helpAnchor(app, "map")) {
             app.mapSheetOpen = true
             app.showChrome()
@@ -1312,13 +1501,19 @@ internal fun PlaybackControl(
             contentAlignment = Alignment.Center,
         ) {
             Box(
-                Modifier.height(30.dp).widthIn(min = 36.dp).clip(CircleShape)
-                    .background(background)
+                Modifier.height(30.dp).widthIn(min = 36.dp).clip(controlShape())
+                    .background(background).finish(15.dp)
                     .padding(horizontal = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                if (icon != null) Icon(icon, null, tint = foreground, modifier = Modifier.size(21.dp))
-                if (value != null) Text(value, style = UiType.footnote.copy(color = foreground,
+                if (icon != null && value != null) {
+                    Row(Modifier.width(96.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(icon, null, tint = foreground, modifier = Modifier.size(20.dp).matrixGlyph())
+                        Text(value, style = UiType.caption.copy(color = foreground), maxLines = 1)
+                    }
+                } else if (icon != null) Icon(icon, null, tint = foreground, modifier = Modifier.size(21.dp).matrixGlyph())
+                else if (value != null) Text(value, style = UiType.footnote.copy(color = foreground,
                     fontWeight = FontWeight.SemiBold), maxLines = 1)
             }
         }
@@ -1332,8 +1527,8 @@ private fun BottomChrome(
     cutout: Clearance,
     railFocus: FocusRequester? = null,
     audioFocus: FocusRequester? = null,
+    playButton: FocusRequester = remember { FocusRequester() },
 ) {
-    val playButton = remember { FocusRequester() }
     LaunchedEffect(app.wantPlayFocus) {
         if (app.wantPlayFocus) {
             playButton.requestFocus()
@@ -1352,8 +1547,8 @@ private fun BottomChrome(
             // Keep the visual pill slim while each button gets a full remote and touch target.
             Box(Modifier.horizontalScroll(rememberScrollState())) {
                 Box(Modifier.matchParentSize().padding(vertical = 5.dp)
-                    .shadow(4.dp, CircleShape).background(UiInk.surface, CircleShape))
-                Row(Modifier.focusGroup().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    .shadow(4.dp, controlShape()).background(UiInk.surface, controlShape()).finish(24.dp))
+                Row(Modifier.remoteTransport(railFocus.takeIf { app.isTv }).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     PlaybackControl("Back 10 seconds", icon = Icons.Rounded.Replay10) { app.skip(-10_000) }
                     PlaybackControl(if (app.playing) "Pause" else "Play",
                         modifier = Modifier.focusRequester(playButton), emphasized = true,
@@ -1647,9 +1842,10 @@ internal fun PlaybackVideoCanvas(
         // A pending resize uses the next scene's full-canvas coordinates on
         // the first new texture, before Compose can negotiate another region.
         val adaptiveOutput = host.archiveVideoGraph?.adaptiveVideoEligible == true
-        val bounds = scene.boundedOutput(!adaptiveOutput && host.archiveVideoGraph?.reservedAtlasSlots == null &&
+        val canBound = !adaptiveOutput && host.archiveVideoGraph?.reservedAtlasSlots == null &&
             (app.isTv || app.layoutMode == LayoutMode.TV) &&
-            !windowCaptureRequired && !app.arranging && !app.inPip)
+            !windowCaptureRequired && !app.arranging && !app.inPip
+        val bounds = remember(scene, canBound) { scene.boundedOutput(canBound) }
         val outputScene = remember(scene, bounds) { bounds?.let(scene::translatedTo) ?: scene }
         val outputModifier = if (bounds == null) Modifier.fillMaxSize() else Modifier.fillMaxSize()
             .layout { measurable, constraints ->
@@ -1754,6 +1950,7 @@ internal fun PlaybackVideoCanvas(
         DisposableEffect(view, bakedSession) {
             onDispose { if (bakedSession != null) view?.stopBakedCast(bakedSession) }
         }
+        val latestClipBounds by androidx.compose.runtime.rememberUpdatedState(viewerBounds)
         LaunchedEffect(view, app.replayClipRequested) {
             val target = view ?: return@LaunchedEffect
             val window = captureWindow ?: return@LaunchedEffect
@@ -1765,7 +1962,7 @@ internal fun PlaybackVideoCanvas(
                     while (!composedGlReady) delay(40L)
                     true
                 } ?: false
-            val bounds = viewerBounds
+            val bounds = latestClipBounds
             val source = host.archiveSceneSession
             app.replayClipRequested = false
             if (!clearOutputReady || bounds == null || bounds.isEmpty || source == null || !app.canMakeReplayClip ||
@@ -1996,7 +2193,7 @@ private fun TileView(
     presentedWindows: List<app.grandvisor.scene.VideoWindow>? = null,
     badgeClock: State<Long>? = null,
 ) {
-    if (videoOnly && presetSlot == null && !tile.hasLayoutSlot && !app.inPip) return
+    if (videoOnly && (tile.feed.isDescriptorOnly || presetSlot == null && !tile.hasLayoutSlot && !app.inPip)) return
     val density = LocalDensity.current
     val presentedFeed = app.singleDecoderScenePlayer ?: app.protectedRollingScenePlayer ?: tile.feed
     if (!videoOnly) LaunchedEffect(tile.id) {
@@ -2176,7 +2373,9 @@ private fun TileView(
 
         if (tile.heldForDecoder) {
             BakedVisualText(
-                role="tile:${tile.id}:decoder",text="TV decoder limit reached. Audio and sync continue; select fewer visible feeds or use a device with more video decoders.",
+                role="tile:${tile.id}:decoder",
+                text=if (app.isTv) "TV decoder limit reached. Audio and sync continue; select fewer visible feeds or use a device with more video decoders."
+                    else "AVC feed limit reached. Select fewer visible feeds.",
                 style = Type.subhead.copy(color = Ink.primary, shadow = overlayShadow, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
                 modifier = Modifier.align(Alignment.Center).padding(horizontal = 24.dp).widthIn(max = 420.dp),
             )
@@ -2301,9 +2500,10 @@ private class DirectTileBinding {
     private var owner: FeedPlayer? = null
 
     fun attach(view: PlayerView, next: FeedPlayer) {
+        val nextPlayer = next.playerOrNull?.takeUnless { it.isReleased } ?: return
         if (owner !== next) {
             owner?.detachDirectPresentation(view)
-            if (view.player != null && view.player !== next.player) return
+            if (view.player != null && view.player !== nextPlayer) return
             owner = next
         }
         next.attachDirectPresentation(view)
@@ -2391,31 +2591,33 @@ private fun Modifier.arrangeGestures(app: AppState, tile: Tile) = pointerInput(t
 @Composable
 private fun TargetGlow(on: Boolean, role:String) {
     val reducedMotion = LocalReduceMotion.current
+    if (!on && reducedMotion) return
     val alpha by animateFloatAsState(if (on) 1f else 0f,
         tween(if (reducedMotion) 0 else Motion.SCREEN_MS * 2, easing = EaseOut), label = "glow")
     if (alpha == 0f) return
     // A static bright focus border is still visible when Android removes
     // animations, but no infinite frame scheduling/CPU work remains.
-    val angle = if (reducedMotion) 0f else {
+    val rotation = if (reducedMotion) null else {
         val spin = rememberInfiniteTransition(label = "glow-spin")
-        val animated by spin.animateFloat(
+        spin.animateFloat(
             0f, 360f,
             infiniteRepeatable(tween(2_400, easing = androidx.compose.animation.core.LinearEasing)),
             label = "glow-angle",
         )
-        animated
     }
-    Canvas(Modifier.fillMaxSize().bakedVisual(role,listOf(alpha,angle,reducedMotion))) {
-        // A sweep gradient can't be turned, so the bright stretch is moved round by building the
-        // gradient's stops from the angle: bright at the angle, fading to nothing opposite it.
-        val sweep = Brush.sweepGradient(
-            colors = List(GLOW_STOPS + 1) { i ->
-                val f = (i / GLOW_STOPS.toFloat() - angle / 360f).mod(1f)
-                val d = minOf(f, 1f - f)
-                GLOW.copy(alpha = (1f - d * 3f).coerceIn(0f, 1f))
-            },
-            center = center,
-        )
+    val matrix=remember { android.graphics.Matrix() }
+    val colors=remember {
+        IntArray(GLOW_STOPS+1) { i ->
+            val fraction=i/GLOW_STOPS.toFloat()
+            GLOW.copy(alpha=(1f-minOf(fraction,1f-fraction)*3f).coerceIn(0f,1f)).toArgb()
+        }
+    }
+    val shader=remember { android.graphics.SweepGradient(0f,0f,colors,null) }
+    val sweep=remember(shader){ androidx.compose.ui.graphics.ShaderBrush(shader) }
+    Canvas(Modifier.fillMaxSize().bakedVisual(role,listOf(alpha,reducedMotion)) { listOf(rotation?.value) }) {
+        matrix.setRotate(rotation?.value ?: 0f)
+        matrix.postTranslate(center.x,center.y)
+        shader.setLocalMatrix(matrix)
         val inset = 2.dp.toPx()
         val at = Offset(inset, inset)
         val frame = androidx.compose.ui.geometry.Size(size.width - 2 * inset, size.height - 2 * inset)
@@ -2682,7 +2884,7 @@ internal fun <T> Segments(
     onPick: (T) -> Unit,
 ) {
     Row(modifier.clip(RoundedCornerShape(12.dp)).background(UiInk.surfaceLow).padding(3.dp)) {
-        val choiceShape = RoundedCornerShape(9.dp)
+        val choiceShape = controlShape(9.dp)
         options.forEach { option ->
             val on = option == chosen
             Box(
@@ -2692,7 +2894,7 @@ internal fun <T> Segments(
                     .pressable(scaleTo = 1f, selection = true, feedbackRadius = 9.dp) { onPick(option) }
                     .heightIn(min = 48.dp)
                     .clip(choiceShape)
-                    .background(if (on) UiInk.selectedSurface else Color.Transparent)
+                    .background(if (on) UiInk.selectedSurface else Color.Transparent).finish(9.dp)
                     .border(1.dp, if (on) UiInk.selection else Color.Transparent, choiceShape)
                     .padding(horizontal = 18.dp, vertical = 9.dp),
                 contentAlignment = Alignment.Center,
@@ -2807,7 +3009,7 @@ private fun ClosedCaptionsSheet(app: AppState) {
                         .pressable(scaleTo = 1f, selection = true, feedbackRadius = 16.dp) { app.setCaptionLanguage(track.language) }
                         .heightIn(min = 56.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(if (isSelected) UiInk.selectedSurface else Color.Transparent)
+                        .background(if (isSelected) UiInk.selectedSurface else Color.Transparent).finish(16.dp)
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -2948,6 +3150,15 @@ private fun VideoQualitySheet(app: AppState) {
 }
 
 @Composable
+private fun PlaybackBenchmarkBanner(app: AppState, modifier: Modifier) {
+    if (!PlanRBenchmarkRequest.running || app.layoutSheetOpen) return
+    Text(PlanRProductionBenchmark.status,
+        modifier.zIndex(CHROME_Z + 1).background(Color.Black.copy(alpha = .75f)).padding(6.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite }, color = Color.White,
+        style = Type.footnote, maxLines = 2)
+}
+
+@Composable
 internal fun CampaignDiagnosticsControls(app: AppState) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
@@ -2961,11 +3172,31 @@ internal fun CampaignDiagnosticsControls(app: AppState) {
         PlayerSecondaryButton("Stop and save benchmark") { PlanRProductionBenchmark.stop() }
         return
     }
+    Text("Installed GrandVisor ${BuildConfig.VERSION_NAME} · ${BuildConfig.SOURCE_SHA.take(7)}",style=Type.footnote)
     PlayerSecondaryButton("Run A4-01 feed switching test") {
         PlanRProductionBenchmark.startA401(app)
     }
     Text(PlanRProductionBenchmark.lastA401 ?: "Enable diagnostic logging. Start an F1 Live replay at 1× in single-decoder mode. Adds up to seven driver onboards. Results in Download/Pitwall/Benchmark/PlanR.",
         Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = Type.footnote)
+    var showResources by remember { mutableStateOf(false) }
+    PlayerSecondaryButton(if(showResources)"Hide resource tests" else "A4 resource tests") {
+        showResources = !showResources
+    }
+    if(showResources) {
+        PlayerSecondaryButton("Quick check · add two onboards at a time") {
+            PlanRProductionBenchmark.startA401(app, pairedPicks = true)
+        }
+        PlayerSecondaryButton("Compare map and tower CPU · 1 feed") {
+            PlanRProductionBenchmark.startA4HudScreen(app, feeds = 1)
+        }
+        PlayerSecondaryButton("Compare map and tower CPU · 4 feeds") {
+            PlanRProductionBenchmark.startA4HudScreen(app, feeds = 4)
+        }
+        Text("Start with F1 Live alone. These tests stream real onboards and can use substantial data. Race length runs to the final five seconds.",style=Type.footnote)
+        for(mode in A4ResourceRun.entries) PlayerSecondaryButton(mode.label) {
+            PlanRProductionBenchmark.startResources(app,mode)
+        }
+    }
     PlayerSecondaryButton("Run A3.1 qualification (up to 10 min)") {
         PlanRProductionBenchmark.startA22(app, context, PlanA22CampaignMode.QUALIFICATION)
     }
@@ -3146,7 +3377,7 @@ private fun LayoutSheet(app: AppState) {
                 }
                 app.lastPlaybackActionError?.let { Text("Last playback error · $it", style = UiType.footnote) }
                 app.lastCompositionFailure?.takeIf { app.lastPlaybackActionError == null }?.let { Text("Last replay composition error · $it", style = UiType.footnote) }
-                app.singleDecoderDiagnostic?.let { diagnostic ->
+                app.viewerDecoderDiagnostic()?.let { diagnostic ->
                     Text(diagnostic, style = UiType.footnote)
                 }
                 Text("Active video decoders (app callbacks): ${app.observedActiveVideoDecoders}", style = UiType.footnote)
@@ -3267,9 +3498,9 @@ private fun LayoutSheet(app: AppState) {
                         Column(Modifier.then(hint).width(112.dp)
                             .semantics { role = Role.RadioButton; selected = app.layoutMode == mode }
                             .pressable(scaleTo = 1f, selection = true) { app.chooseLayout(mode) }
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (app.layoutMode == mode) UiInk.selectedSurface else UiInk.surfaceLow)
-                            .border(1.dp, if (app.layoutMode == mode) UiInk.selection else UiInk.outline, RoundedCornerShape(12.dp))
+                            .clip(controlShape(12.dp))
+                            .background(if (app.layoutMode == mode) UiInk.selectedSurface else UiInk.surfaceLow).finish(12.dp)
+                            .border(1.dp, if (app.layoutMode == mode) UiInk.selection else UiInk.outline, controlShape(12.dp))
                             .padding(8.dp)) {
                             LayoutPreview(mode, n, app.canvasSize.second >= app.canvasSize.first,
                                 app.towerOpen, app.mapMode == MapMode.TRACK, app.layoutMode == mode,

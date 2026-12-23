@@ -319,6 +319,12 @@ impl Arena {
         }
         self.viewed.remove(&id);
         let atlas=self.ranges.remove(&id).is_some();
+        // Generic idle backing has no independent permit. The final reader
+        // may be an over-limit atlas or a lease from before a pressure trim.
+        // Preserve any separately admitted atlas backing.
+        if self.live.is_empty() {
+            self.trim_generic();
+        }
         // Final Java owner has retired every view before calling release.
         // Wipe spare capacity as well, before any reuse across outputs.
         // Wipe initialized bytes once and initialize the spare tail once.
@@ -336,13 +342,6 @@ impl Arena {
         if id <= self.discard_through {
             self.stale_releases=self.stale_releases.saturating_add(1);
             self.charged -= bytes.capacity();
-            // The last live lease can itself predate the pressure watermark.
-            // New generic idle buffers may have accumulated while it was
-            // pinned. Retire those too when no live owner remains, but keep
-            // any separately admitted post-pressure atlas idle backing.
-            if self.live.is_empty() {
-                self.trim_generic();
-            }
             return true;
         }
         if atlas {
@@ -359,9 +358,6 @@ impl Arena {
         }
         if self.atlas_idle.is_some() || self.live.is_empty() {
             self.charged-=bytes.capacity();
-            // Generic cache has no independent lifetime. Do not destroy
-            // the active clear atlas permit merely because a generic reader ends.
-            for free in self.free.drain(..){self.charged-=free.capacity();}
             return true;
         }
         // Prefer recent size observations over a stale backing that survived
@@ -726,6 +722,30 @@ mod tests {
         assert_eq!(a.free.len(),1);
         assert!(a.release(sentinel));
         assert_eq!(a.snapshot()[0],0);
+    }
+
+    #[test]
+    fn final_atlas_reader_reclaims_generic_idle_backing_even_without_atlas_reuse() {
+        for limit in [0, 2047, 2048] {
+            let mut arena = Arena::default();
+            arena.set_atlas_idle_limit(limit);
+            let output = arena.take_output(2048, 2048).unwrap();
+            let capacity = output.capacity();
+            let atlas = arena.adopt(capacity, 2048, 16, 2032, MAX_BYTES, || Some(output)).unwrap();
+            let first = arena.allocate(64).unwrap();
+            let second = arena.allocate(128).unwrap();
+            assert!(arena.release(first));
+            assert!(arena.release(second));
+            assert_eq!(arena.free.len(), 2);
+            assert_eq!(arena.snapshot(), [2240, 2048, 2032, 1, 2]);
+            assert!(arena.release(atlas));
+            assert!(!arena.release(atlas));
+            assert!(arena.free.is_empty());
+            let retained = if limit >= capacity { capacity as u64 } else { 0 };
+            assert_eq!(arena.snapshot(), [retained, 0, 0, 0, 2]);
+            assert_eq!(arena.atlas_idle.is_some(), retained != 0);
+            assert_eq!(arena.release_wiped_bytes, 2240);
+        }
     }
 
     #[test]

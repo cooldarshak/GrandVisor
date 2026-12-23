@@ -27,7 +27,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -59,25 +58,21 @@ internal fun layoutHint(mode: LayoutMode) = when (mode) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlayerHint(message: String, content: @Composable (Modifier) -> Unit) {
-    val context = LocalContext.current
-    val tv = remember(context) { context.packageManager.hasSystemFeature("android.software.leanback") }
+    val tv = rememberControlTv()
     var focused by remember { mutableStateOf(false) }
     var hovered by remember { mutableStateOf(false) }
-    var passiveVisible by remember(message) { mutableStateOf(false) }
+    var passiveVisible by remember(message, focused, hovered) { mutableStateOf(false) }
     var touchVisible by remember(message) { mutableStateOf(false) }
     var touchGeneration by remember { mutableIntStateOf(0) }
-    LaunchedEffect(focused, hovered, message) {
-        passiveVisible = false
-        if (focused || hovered) {
-            delay(if (focused) 850L else 500L)
-            passiveVisible = true
-        }
+    // Idle chrome has no pending tooltip timers. Leaving a target cancels its
+    // pending hint and resets visibility in the same composition.
+    if (focused || hovered) LaunchedEffect(focused, hovered, message) {
+        delay(if (focused) 850L else 500L)
+        passiveVisible = true
     }
-    LaunchedEffect(touchGeneration, message) {
-        if (touchVisible) {
-            delay(1500)
-            touchVisible = false
-        }
+    if (touchVisible) LaunchedEffect(touchGeneration, message) {
+        delay(1500)
+        touchVisible = false
     }
     val pointer = Modifier.pointerInput(message) {
         awaitPointerEventScope {
@@ -191,10 +186,10 @@ internal fun F1PresetGallery(app: AppState) {
                 Column(Modifier.then(hint).width(148.dp)
                     .semantics { role = Role.RadioButton; selected = chosen }
                     .pressable(selection = true, feedbackRadius = 14.dp) { app.chooseLayout(mode); app.layoutSheetOpen = false }
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (chosen) UiInk.selectedSurface else UiInk.surfaceLow)
+                    .clip(controlShape(14.dp))
+                    .background(if (chosen) UiInk.selectedSurface else UiInk.surfaceLow).finish(14.dp)
                     .border(1.dp, if (chosen) UiInk.selection else UiInk.outline,
-                        RoundedCornerShape(14.dp)).padding(10.dp)) {
+                        controlShape(14.dp)).padding(10.dp)) {
                     LayoutPreview(mode, preferred, app.canvasSize.second >= app.canvasSize.first,
                         app.towerOpen, app.mapMode == MapMode.TRACK, chosen, Modifier.fillMaxWidth().height(70.dp))
                     Text(mode.label, style = UiType.subhead.copy(color = UiInk.primary),

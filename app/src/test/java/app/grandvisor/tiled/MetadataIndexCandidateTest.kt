@@ -9,6 +9,22 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class MetadataIndexCandidateTest {
+
+    @Test fun wrongNetworkInitIsAMissWithoutRetiringIndex() {
+        val backend=Backend()
+        val cache=FiniteArchiveMetadataReuse(indexMode={FiniteArchiveMetadataReuse.IndexMode.CANDIDATE},
+            indexFactory={MetadataIndexShadow(backend)},replaySnapshots=true,nowMs={100L})
+        val scope=cache.scope("ua","auth","ticket")
+        val key=FiniteArchiveMetadataReuse.InitKey("fixture",0,1)
+        assertTrue(scope.rememberInit(key,byteArrayOf(9),100,networkScope="wifi"))
+        assertNull(scope.initialization(key))
+        assertNull(scope.initializationHit(key,networkScope="mobile"))
+        assertNotNull(scope.initializationHit(key,networkScope="wifi"))
+        assertEquals(0,backend.closes)
+        assertEquals(0L,cache.lookupTotals()["INDEX_CANDIDATE_FALLBACK"])
+        cache.clear()
+    }
+
     /** Independent injected result at the JNI boundary. The native index now
      * owns hit/miss; Kotlin still supplies only its exact membership keys and
      * payload owner. */
@@ -158,6 +174,31 @@ class MetadataIndexCandidateTest {
         val scope=cache.scope("ua","auth","entitlement")
         val key=FiniteArchiveMetadataReuse.InitKey("fixture",0,3)
     }
+    @Test fun membershipReceiptsSeparateColdAndKnownMissFromInvalidNativeHit() {
+        val f = Fixture()
+        assertTrue(f.scope.rememberInit(f.key, byteArrayOf(1,2,3), 50, networkScope = "wifi"))
+        val capture = checkNotNull(app.grandvisor.PlanA31OwnerTrace.beginOperations())
+        val report = try {
+            assertNull(f.scope.initialization(f.key.copy(offset = 1)))
+            assertNull(f.scope.initializationHit(f.key, networkScope = "mobile", requireNetworkScope = true))
+            assertArrayEquals(byteArrayOf(1,2,3), f.scope.initialization(f.key))
+            f.backend.lookupOverride = 2
+            assertNull(f.scope.initialization(f.key.copy(offset = 1)))
+            assertArrayEquals(byteArrayOf(1,2,3), f.scope.initialization(f.key))
+            capture.finish()
+        } finally {
+            capture.finish()
+            f.cache.clear()
+        }
+        assertEquals(1, report.getInt("findings"))
+        assertEquals(1, report.getInt("metadataPayloadMismatches"))
+        val routes = report.getJSONObject("operations").getJSONObject("metadata.lookup")
+        for (outcome in listOf("INIT_COLD_MISS", "INIT_KNOWN_MISS", "INIT_HIT"))
+            assertEquals(1, routes.getJSONObject(outcome).getInt("consumed"))
+        assertEquals(1, routes.getJSONObject("INIT_REFERENCE").getInt("reference"))
+        assertFalse(routes.has("INIT_PAYLOAD_MISMATCH"))
+    }
+
     @Test fun sustainedCacheHitsDoNotRetireTheNativeMembershipOwner() {
         val f = Fixture()
         try {

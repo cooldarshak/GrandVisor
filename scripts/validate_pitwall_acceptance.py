@@ -33,21 +33,20 @@ def validate(body: str, accepted_sha: str, accepted_run: str) -> None:
         raise ValueError("Invalid accepted commit SHA")
     if not re.fullmatch(r"[0-9]+", str(accepted_run)):
         raise ValueError("Invalid accepted debug run")
-    if not re.search(
-        r"^Accepted commit:\s*" + re.escape(accepted_sha) + r"\s*$",
-        body, re.IGNORECASE | re.MULTILINE,
-    ):
-        raise ValueError("Acceptance issue does not bind the accepted source commit")
-    if not re.search(
-        r"^Accepted debug run:\s*" + re.escape(str(accepted_run)) + r"\s*$",
-        body, re.IGNORECASE | re.MULTILINE,
-    ):
-        raise ValueError("Acceptance issue does not bind the successful debug workflow")
+    lines = body.splitlines()
+    for label, expected in (("Accepted commit", accepted_sha),
+                            ("Accepted debug run", str(accepted_run))):
+        prefix = re.compile(r"^\s*" + r"\s+".join(label.split()) + r"\s*:", re.IGNORECASE)
+        headers = [line for line in lines if prefix.match(line)]
+        if len(headers) != 1 or not re.fullmatch(
+            label + r":\s*" + re.escape(expected) + r"\s*", headers[0], re.IGNORECASE
+        ):
+            raise ValueError(f"Expected exactly one matching {label} header")
     lower = body.casefold()
     for required in REQUIRED_PATHS:
         if required.casefold() not in lower:
             raise ValueError(f"Device/playback matrix is missing {required}")
-    rows = [line.strip() for line in body.splitlines()
+    rows = [line.strip() for line in lines
             if re.match(r"^\s*GATE\b", line, re.IGNORECASE)]
     if len(rows) != len(GATES):
         raise ValueError(f"Expected 16 individually documented gates, found {len(rows)}")
