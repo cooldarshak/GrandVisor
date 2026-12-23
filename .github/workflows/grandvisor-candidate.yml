@@ -203,7 +203,7 @@ jobs:
             --tests '*NetworkBandwidthEvidenceTest' --tests '*PlanVOverlayComparisonTest' \
             --tests '*OverlayPositionSamplerTest' --tests '*OverlayPoseSlotLanesTest' \
             --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
-            --tests '*SmartDirectorTest' --tests '*PlayerControlsFocusTest' --tests '*PlanVPickerComparisonTest' --tests '*Media3MemoryOwnersTest' \
+            --tests '*SmartDirectorTest' --tests '*DirectorPitStopsTest' --tests '*PlayerControlsFocusTest' --tests '*PlanVPickerComparisonTest' --tests '*Media3MemoryOwnersTest' \
             --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest' --tests '*CodecReleaseTimingTest' --tests '*F1HlsFeedCaptureTest'
           python3 - <<'PYTEST'
           from pathlib import Path

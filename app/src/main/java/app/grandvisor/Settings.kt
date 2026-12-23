@@ -428,6 +428,14 @@ class Settings(context: Context) {
         prefs.edit().putString("smartDirectorMode", mode.name).apply()
     }
 
+    internal var directorPitOnboards by mutableStateOf(prefs.getBoolean("directorPitOnboards", true))
+        private set
+
+    internal fun updateDirectorPitOnboards(enabled: Boolean) {
+        directorPitOnboards = enabled
+        prefs.edit().putBoolean("directorPitOnboards", enabled).apply()
+    }
+
     internal var overtakeOptions by mutableStateOf(OvertakeOptions(
         predictor=prefs.getBoolean("overtakePredictor",true),
         confirmed=prefs.getBoolean("overtakeConfirmed",true),

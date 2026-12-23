@@ -31,10 +31,14 @@ internal fun SmartDirectorOptions(app: AppState) {
             Text("Suggestions only for this playback route.", style = Type.footnote)
         }
     }
+    if (mode == DirectorMode.AUTO && app.directorAutomaticPolicy()?.pitOnboards == true) {
+        PlayerSwitchRow("Open pit-stop onboards", app.settings.directorPitOnboards, onChange = app.settings::updateDirectorPitOnboards)
+    }
     when (mode) {
         DirectorMode.OFF -> Unit
         DirectorMode.SHADOW -> Text("Records recommendations when diagnostic logging is enabled.", style = Type.footnote)
         DirectorMode.SUGGEST, DirectorMode.AUTO -> {
+            SmartDirectorPitStatus(app)
             val slots = app.directorSlots()
             if (slots.isEmpty()) {
                 Text("Add a secondary onboard with its audio off and leave it unpinned.", style = Type.footnote)
@@ -54,6 +58,18 @@ internal fun SmartDirectorOptions(app: AppState) {
             if (app.directorUndoAvailable()) PlayerSecondaryButton("Undo last Director change", app::undoDirectorEdit)
         }
     }
+}
+
+@Composable
+internal fun SmartDirectorPitStatus(app: AppState, modifier: Modifier = Modifier) {
+    if (app.settings.directorMode !in listOf(DirectorMode.SUGGEST, DirectorMode.AUTO)) return
+    val visits = app.directorPitVisits
+    if (visits.isEmpty()) return
+    val drivers = app.timing?.drivers.orEmpty()
+    val names = visits.joinToString(", ") { drivers[it.driver]?.tla ?: it.driver }
+    Text("In the pits · $names", style = Type.footnote,
+        modifier = modifier.background(UiInk.surface, RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 4.dp).semantics { liveRegion = LiveRegionMode.Polite })
 }
 
 @Composable

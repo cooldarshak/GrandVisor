@@ -110,7 +110,8 @@ private data class OvertakeTick(val timing:SessionTiming?,val utc:Long,val epoch
 internal fun OvertakeOverlay(app:AppState,modifier:Modifier=Modifier,baked:Boolean=false){
     val o=app.settings.overtakeOptions
     val director = !baked && !app.isLive && app.settings.directorMode != DirectorMode.OFF
-    if((!o.enabled && !director)||app.inPip||app.timing==null||!LocalView.current.isHardwareAccelerated)return
+    val pitDirector = director || !baked && app.directorHasTemporaryOnboards
+    if((!o.enabled && !pitDirector)||app.inPip||app.timing==null||!LocalView.current.isHardwareAccelerated)return
     BoxWithConstraints(modifier,contentAlignment=Alignment.TopCenter){
         val fit=overtakeStripFit(maxWidth.value,o.size,LocalDensity.current.fontScale)
         val effective=o.copy(size=fit.size)
@@ -125,7 +126,7 @@ internal fun OvertakeOverlay(app:AppState,modifier:Modifier=Modifier,baked:Boole
         )
         val currentOptions by rememberUpdatedState(detectorOptions)
         val currentDuration by rememberUpdatedState(o.durationMs)
-        LaunchedEffect(owner,detectorOptions,capacity,baked,director,o.predictor,o.confirmed){
+        LaunchedEffect(owner,detectorOptions,capacity,baked,director,pitDirector,o.predictor,o.confirmed){
             val engine=OvertakeEngine(detectorOptions);val queue=OvertakeQueue(capacity,o.thresholdMs);val sampler=OvertakeFrameSampler()
             var epoch:Long?=null
             var lastSound:Long?=null
@@ -149,6 +150,10 @@ internal fun OvertakeOverlay(app:AppState,modifier:Modifier=Modifier,baked:Boole
                     val sampleDue=lastTiming!==t||lastProcessedUtc==Long.MIN_VALUE||tick.utc<lastProcessedUtc||tick.utc/100L!=lastProcessedUtc/100L
                     if(!sampleDue)return@collect
                     lastProcessedUtc=tick.utc;lastTiming=t
+                    if (pitDirector) {
+                        val pits = withContext(Dispatchers.Default) { directorPitFrame(t.laps, tick.utc) }
+                        if (app.hudClockEpoch == tick.epoch && app.overtakePlaybackReady()) app.directorPitTick(tick.epoch, pits)
+                    }
                     val forDirector = director && app.directorPlaybackReady()
                     if (!o.enabled && !forDirector) {
                         directorUtc = null
@@ -229,12 +234,17 @@ internal fun OvertakeOverlay(app:AppState,modifier:Modifier=Modifier,baked:Boole
                 android.util.Log.i("PitwallOvertake","PLAN_O expiry id="+item.id+" lifetimeMs="+lifetime+" durationMs="+item.durationMs)
             }
         }}
-        if(o.enabled&&visible.isNotEmpty()&&app.overtakePlaybackReady()){
-            if(baked)BakedLiveLayer("overtake-strip")
-            OvertakeStrip(visible,app.timing?.drivers.orEmpty(),effective,false)
-        } else if (director && !app.mapSheetOpen && app.picker == null &&
-            !app.layoutSheetOpen && !app.helpOpen && app.directorPlaybackReady()) {
-            SmartDirectorSuggestion(app)
+        val showOvertakes = o.enabled && visible.isNotEmpty() && app.overtakePlaybackReady()
+        val showDirector = director && !app.mapSheetOpen && app.picker == null &&
+            !app.layoutSheetOpen && !app.helpOpen && app.directorPlaybackReady()
+        if (showOvertakes || showDirector) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (showOvertakes) {
+                    if (baked) BakedLiveLayer("overtake-strip")
+                    OvertakeStrip(visible, app.timing?.drivers.orEmpty(), effective, false)
+                } else if (showDirector) SmartDirectorSuggestion(app)
+                if (showDirector) SmartDirectorPitStatus(app, Modifier.padding(top = 4.dp))
+            }
         }
     }
 }
