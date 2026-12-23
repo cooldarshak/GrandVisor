@@ -262,13 +262,17 @@ class ProductionWiringTests(unittest.TestCase):
     def test_optional_playback_trim_keeps_cast_and_new_owner_generations(self):
         activity=contents("app/src/main/java/app/grandvisor/MainActivity.kt")
         start=activity.split("override fun onStart()",1)[1].split("override fun onStop()",1)[0]
-        trim=activity.split("private fun trimOptionalPlaybackMemory()",1)[1].split("override fun onTrimMemory",1)[0]
+        trim=activity.split("private fun trimOptionalPlaybackMemory(",1)[1].split("override fun onTrimMemory",1)[0]
         memory=activity.split("override fun onTrimMemory",1)[1].split("/** Back in front",1)[0]
         self.assertIn("optionalTrimGeneration++",start)
+        self.assertIn("if (!ownsController()) return",trim)
         self.assertIn("if (!::app.isInitialized || app.retainForCast()) return",trim)
+        self.assertLess(trim.index("generation != optionalTrimGeneration"),trim.index("Media3MemoryOwners.trimMedia3Pools()"))
         self.assertLess(trim.index("generation != optionalTrimGeneration"),trim.index("Media3MemoryOwners.trimUnused()"))
         self.assertIn("idle && generation == optionalTrimGeneration",trim)
-        self.assertIn("if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)",memory)
+        self.assertIn("level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> trimOptionalPlaybackMemory()",memory)
+        self.assertIn("foregroundPressure -> trimOptionalPlaybackMemory(media3Only = true)",memory)
+        self.assertIn("::app.isInitialized && ownsController() && !app.retainForCast()",memory)
 
     def test_local_progressive_delivery_is_generation_fenced_and_native_packaged(self):
         base = "app/src/main/java/app/grandvisor/tiled/"
@@ -1190,7 +1194,13 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("tile.channel==requestedChannel", switch)
         self.assertIn("startWithVideo = false", switch)
         self.assertLess(switch.index("val feed = preloaded ?: newFeed("), switch.index("restoreCompositionForSelection("))
-        self.assertLess(switch.index("directCandidate?.take(stream,start)"), switch.index("old.release()"))
+        verified_preload = switch.split("val verifiedPreload =", 1)[1].split("val old = requestedOwner", 1)[0]
+        self.assertIn("it.stream == stream && it.prepared && it.valid() && tiles.size == 1", verified_preload)
+        self.assertIn("!singleDecoderSceneActive && !protectedRollingSceneActive", verified_preload)
+        self.assertLess(verified_preload.index("it.revalidateNetwork(context)"), verified_preload.index("if (!currentSwitch())"))
+        self.assertLess(switch.index("verifiedPreload?.take(stream,start)"), switch.index("old.release()"))
+        self.assertIn("if (preloaded == null) directCandidate?.close()", switch)
+        self.assertIn("else actionTrace?.directPreloadConsumed()", switch)
         self.assertLess(switch.index("feed.setAudible(false)"), switch.index("old.release()"))
         self.assertLess(switch.index("old.release()"), switch.index("tile.feed = feed"))
         self.assertIn("if (tile.feed !== feed) retirePlaybackOwners", switch)
