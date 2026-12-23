@@ -6177,12 +6177,11 @@ class AppState(
         val qualities = labels.map(settings::videoQualityForFeed)
         val desired = labels.zip(qualities.map { it.targetHeight }).toMap()
         val overrides = labels.filter(settings::hasQualityOverride)
-        if (slots == null && (overrides.size != labels.size || desired.values.any { it <= 0 }) ||
-            slots != null && (streams.size > slots || desired.values.any { it != 0 && it != reservedHeight })) return
+        if (slots != null && (streams.size > slots || desired.values.any { it != 0 && it != reservedHeight })) return
         // Auto is exact here only with a running reserved atlas. Its ordinary
         // Apply path also uses the installed rendition for every new lane.
         val preferred = reservedHeight
-            ?: PerFeedQualityPolicy.commonDecoderQuality(qualities)?.targetHeight?.takeIf { it > 0 } ?: return
+            ?: PickerWarmSelectionPolicy.exactClearPreferredHeight(qualities, overrides.size == labels.size) ?: return
         val commentary = settings.commentary
         val heights = reservedHeight?.let { height -> desired.mapValues { height } } ?: desired
         if (heights[warm.label] != warm.height) return
@@ -6209,7 +6208,9 @@ class AppState(
         }
         val inputs = residentInputs() ?: return
         val sourceBytes = inputs.values.sumOf(Int::toLong)
-        val outputReserve = maxOf(sourceBytes, PickerWarmSelectionPolicy.videoLimit(preferred).toLong() * (slots ?: streams.size))
+        val outputReserve = maxOf(sourceBytes,
+            heights.values.sumOf { PickerWarmSelectionPolicy.videoLimit(it).toLong() },
+            PickerWarmSelectionPolicy.videoLimit(preferred).toLong() * (slots ?: streams.size))
         val charge = app.grandvisor.tiled.SpeculativeMemoryAdmission.charge(sourceBytes, outputReserve) ?: return
         fun requested() = picker === sheet && sheet.selected.toList() == channels && sheet.removing.isEmpty()
         fun authorized(): Boolean {
@@ -6259,7 +6260,7 @@ class AppState(
                 val prepared = kotlinx.coroutines.withTimeoutOrNull((deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(1L)) {
                     session = capture.prepareVod(plan.feeds, window.positionMs, programme,
                         preferred, commentary,
-                        minimumHeight = reservedHeight ?: if (preferred == VideoQuality.P1080.targetHeight) preferred else 0,
+                        minimumHeight = reservedHeight ?: if (qualities.all { it == VideoQuality.P1080 }) preferred else 0,
                         preferredHeights = heights, autoBandwidthBps = compositionBandwidthBudget(qualities),
                         coldNativeProbe = context, primaryProgramme = programme, startupContext = context,
                         expectedWarmReceipt = warm.receipt, reservedAtlasSlots = slots,

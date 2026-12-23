@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PickerWarmSelectionPolicyTest {
+    @Test fun mixedExplicitClearRenditionsCanStageWithTheProgrammeHeight() {
+        val high = VideoQuality.P1080
+        val low = VideoQuality.P540
+        val auto = VideoQuality.AUTO
+        val policy = PickerWarmSelectionPolicy
+        assertEquals(1080, policy.exactClearPreferredHeight(listOf(high, low), allPinned = true))
+        assertEquals(540, policy.exactClearPreferredHeight(listOf(low, high), allPinned = true))
+        assertNull(policy.exactClearPreferredHeight(listOf(high, low), allPinned = false))
+        assertNull(policy.exactClearPreferredHeight(listOf(high, auto), allPinned = true))
+        assertNull(policy.exactClearPreferredHeight(emptyList(), allPinned = true))
+    }
+
     @Test fun pendingBytesUseExactRangeOrBoundedBitrateAndFailSafeOnUnknownLengths() {
         val policy = PickerWarmSelectionPolicy
         val limit = policy.videoLimit(720)

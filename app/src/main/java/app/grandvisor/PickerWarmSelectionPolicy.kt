@@ -12,6 +12,13 @@ internal object PickerWarmSelectionPolicy {
     private const val PLAYBACK_FLOOR_MS = 6_000L
     private const val MIN_COMPANION_MS = 500L
 
+    /** Clear local staging passes an exact height for every lane. The lead
+     * height sizes preparation and never replaces a camera's explicit pin. */
+    fun exactClearPreferredHeight(qualities: List<VideoQuality>, allPinned: Boolean): Int? {
+        if (!allPinned || qualities.any { it.targetHeight <= 0 }) return null
+        return qualities.firstOrNull()?.targetHeight
+    }
+
     /** Leave time for an actual read. A closed picker always wakes the
      * listener sooner. The timeout is measured from the original choice. */
     fun companionWaitMs(elapsedMs: Long): Long =
