@@ -150,40 +150,28 @@ internal fun OvertakeOverlay(app:AppState,modifier:Modifier=Modifier,baked:Boole
                     val sampleDue=lastTiming!==t||lastProcessedUtc==Long.MIN_VALUE||tick.utc<lastProcessedUtc||tick.utc/100L!=lastProcessedUtc/100L
                     if(!sampleDue)return@collect
                     lastProcessedUtc=tick.utc;lastTiming=t
-                    if (pitDirector) {
-                        val pits = withContext(Dispatchers.Default) { directorPitFrame(t.laps, tick.utc) }
-                        if (app.hudClockEpoch == tick.epoch && app.overtakePlaybackReady()) app.directorPitTick(tick.epoch, pits)
-                    }
                     val forDirector = director && app.directorPlaybackReady()
-                    if (!o.enabled && !forDirector) {
+                    if (!o.enabled && !forDirector && !pitDirector) {
                         directorUtc = null
                         app.clearDirectorSuggestion()
                         return@collect
                     }
-                    val batch: OvertakeFrameSampler.Batch?
-                    val moments: List<DirectorMoment>
-                    if (forDirector) {
-                        val priorDirectorUtc = directorUtc
-                        val sample = withContext(Dispatchers.Default) {
-                            val result = sampler.through(t, tick.utc, native, engine)
-                            val events = if (result == null) emptyList() else buildList {
-                                addAll(directorOvertakeMoments(result))
-                                val through = result.frame.utc
-                                if (priorDirectorUtc != null && through - priorDirectorUtc in 1..2_500L) {
-                                    t.laps.forEach { (driver, laps) ->
-                                        addAll(directorTimingMoments(laps, driver, priorDirectorUtc, through))
-                                    }
+                    val priorDirectorUtc = directorUtc
+                    val (batch, moments, pits) = withContext(Dispatchers.Default) {
+                        val result = if (o.enabled || forDirector) sampler.through(t, tick.utc, native, engine) else null
+                        val events = if (!forDirector || result == null) emptyList() else buildList {
+                            addAll(directorOvertakeMoments(result))
+                            val through = result.frame.utc
+                            if (priorDirectorUtc != null && through - priorDirectorUtc in 1..2_500L) {
+                                t.laps.forEach { (driver, laps) ->
+                                    addAll(directorTimingMoments(laps, driver, priorDirectorUtc, through))
                                 }
                             }
-                            result to events
                         }
-                        batch = sample.first
-                        moments = sample.second
-                    } else {
-                        batch = withContext(Dispatchers.Default) { sampler.through(t, tick.utc, native, engine) }
-                        moments = emptyList()
+                        Triple(result, events, if (pitDirector) directorPitFrame(t.laps, tick.utc) else null)
                     }
                     if(app.hudClockEpoch!=tick.epoch||!app.overtakePlaybackReady()||currentOptions!=detectorOptions)return@collect
+                    if (pits != null) app.directorPitTick(tick.epoch, pits)
                     if(director){
                         directorUtc = batch?.frame?.utc?.takeIf { forDirector }
                         if(forDirector && batch != null)app.directorTick(tick.epoch,tick.utc,moments)

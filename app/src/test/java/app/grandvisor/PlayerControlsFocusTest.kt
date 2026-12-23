@@ -76,6 +76,29 @@ class PlayerControlsFocusTest {
         }
     }
 
+    @Test fun smartDirectorKeepsEveryPitVisitVisibleUntilItsOwnExit() {
+        val context = RuntimeEnvironment.getApplication()
+        val job = kotlinx.coroutines.SupervisorJob()
+        val owner = AppState(context, kotlinx.coroutines.CoroutineScope(job + kotlinx.coroutines.Dispatchers.Main.immediate),
+            "OfflinePitStops", "0") {}
+        val initialMode = owner.settings.directorMode
+        val first = DirectorPitVisit("4", 2_000L)
+        val second = DirectorPitVisit("16", 2_050L)
+        try {
+            owner.setDirectorMode(DirectorMode.SUGGEST)
+            rule.setContent { AppTheme { SmartDirectorPitStatus(owner) } }
+            rule.runOnIdle { owner.directorPitTick(owner.hudClockEpoch, DirectorPitFrame(listOf(first, second), emptySet())) }
+            rule.onNodeWithText("In the pits · 4, 16").assertExists()
+            rule.runOnIdle { owner.directorPitTick(owner.hudClockEpoch, DirectorPitFrame(listOf(second), setOf("4"))) }
+            rule.onNodeWithText("In the pits · 16").assertExists()
+            rule.onNodeWithText("In the pits · 4, 16").assertDoesNotExist()
+        } finally {
+            owner.setDirectorMode(initialMode)
+            owner.close()
+            job.cancel()
+        }
+    }
+
     @Test fun tvPickerEntersFirstCameraAndJumpsFromRowEdgeToApply() {
         val context = RuntimeEnvironment.getApplication()
         val pm = org.robolectric.Shadows.shadowOf(context.packageManager)

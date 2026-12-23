@@ -28,21 +28,29 @@ class DirectorPitStopsTest {
     @Test fun chargesAvailableSlotsWithoutDisplacingOrReopeningManuallyClosedFeeds() {
         val admission = DirectorPitAdmission()
         val active = DirectorPitFrame(listOf(first, second), emptySet())
-        assertEquals(emptyList<DirectorPitVisit>(), admission.available(1, active, emptySet(), DRIVERS, 0))
-        assertEquals(listOf(first), admission.available(1, active, emptySet(), DRIVERS, 1))
+        admission.observe(1, active, emptySet())
+        assertEquals(emptyList<DirectorPitVisit>(), admission.available(active, DRIVERS, 0))
+        assertEquals(listOf(first), admission.available(active, DRIVERS, 1))
         admission.requested(listOf(first))
-        assertEquals(listOf(second), admission.available(1, active, emptySet(), DRIVERS, 2))
-        assertEquals(emptyList<DirectorPitVisit>(), admission.available(1, active, setOf("16"), DRIVERS, 2))
-        assertEquals(emptyList<DirectorPitVisit>(), admission.available(1, active, emptySet(), DRIVERS, 2))
+        assertEquals(listOf(second), admission.available(active, DRIVERS, 2))
+        // The manually selected onboard was observed with no vacant slots.
+        admission.observe(1, active, setOf("16"))
+        assertEquals(emptyList<DirectorPitVisit>(), admission.available(active, DRIVERS, 0))
+        admission.observe(1, active, emptySet())
+        assertEquals(emptyList<DirectorPitVisit>(), admission.available(active, DRIVERS, 2))
     }
 
     @Test fun admitsASecondVisitAndResetsOnAReplaySeek() {
         val admission = DirectorPitAdmission()
         val laterVisit = first.copy(enteredUtc = 6_000)
-        admission.requested(admission.available(1, DirectorPitFrame(listOf(first), emptySet()), emptySet(), DRIVERS, 1))
-        assertEquals(listOf(laterVisit), admission.available(1, DirectorPitFrame(listOf(laterVisit), emptySet()),
-            emptySet(), DRIVERS, 1))
-        assertEquals(listOf(first), admission.available(2, DirectorPitFrame(listOf(first), emptySet()), emptySet(), DRIVERS, 1))
+        val before = DirectorPitFrame(listOf(first), emptySet())
+        val after = DirectorPitFrame(listOf(laterVisit), emptySet())
+        admission.observe(1, before, emptySet())
+        admission.requested(admission.available(before, DRIVERS, 1))
+        admission.observe(1, after, emptySet())
+        assertEquals(listOf(laterVisit), admission.available(after, DRIVERS, 1))
+        admission.observe(2, before, emptySet())
+        assertEquals(listOf(first), admission.available(before, DRIVERS, 1))
     }
 
     private fun history(enter: Long, exit: Long): DriverLaps {

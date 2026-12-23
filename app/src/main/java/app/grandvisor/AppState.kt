@@ -12444,8 +12444,12 @@ class AppState(
                                     val from: Channel, val to: Channel, val expiresUtc: Long, val canUndo: Boolean)
     private var directorEdit by mutableStateOf<DirectorEdit?>(null)
 
-    private fun isDirectorSlot(tile: Tile): Boolean = tile.channel.racingNumber != null && !tile.audible &&
-        !tile.pinned && !isMainTile(tile) && tile !== protectedCompositionHost
+    private fun isMutedDirectorOnboard(tile: Tile): Boolean = tile.channel.racingNumber != null &&
+        !tile.audible && !tile.pinned && tile !== protectedCompositionHost
+
+    private fun isDirectorSlot(tile: Tile): Boolean = isMutedDirectorOnboard(tile) && !isMainTile(tile)
+
+    private fun isTemporaryDirectorOnboard(tile: Tile): Boolean = isMutedDirectorOnboard(tile) && tile.id != bigTileId
 
     private fun isDirectorTarget(tile: Tile): Boolean = isDirectorSlot(tile) && tile !in directorPitFeeds
 
@@ -12495,9 +12499,11 @@ class AppState(
         // Removing, pinning, promoting or changing a temporary tile gives it
         // back to the viewer. Retain the visit receipt to avoid reopening it.
         directorPitFeeds.entries.removeAll { (tile, ownership) ->
-            tile !in tiles || tile.channel != ownership.channel || !isDirectorSlot(tile)
+            tile !in tiles || tile.channel != ownership.channel || !isTemporaryDirectorOnboard(tile)
         }
-        if (!directorPlaybackReady() || busy || chromeVisible || controlsFocused || layoutSheetOpen || mapSheetOpen) return
+        val installed = tiles.mapNotNull { it.channel.racingNumber?.toString() }.toSet()
+        directorPitAdmission.observe(epoch, frame, installed)
+        if (!directorPlaybackReady() || busy || layoutSheetOpen || mapSheetOpen) return
         val programme = tiles.singleOrNull { it.audible } ?: return
         val automatic = mode == DirectorMode.AUTO && settings.directorPitOnboards
         val expired = directorPitFeeds.filter { (_, owned) ->
@@ -12511,7 +12517,8 @@ class AppState(
             }
             return
         }
-        if (!automatic || frame.visits.isEmpty() || directorAutomaticPolicy()?.pitOnboards != true || roomForFeeds == 0) return
+        if (chromeVisible || controlsFocused || !automatic || frame.visits.isEmpty() ||
+            directorAutomaticPolicy()?.pitOnboards != true || roomForFeeds == 0) return
         val owner = runningClearProgramme(programme.contentId) ?: return
         val graph = owner.archiveVideoGraph?.takeIf { it.adaptiveVideoEligible } ?: return
         val freeSlots = minOf(roomForFeeds, (graph.reservedAtlasSlots ?: feedSelectionLimit) - tiles.size)
@@ -12533,19 +12540,22 @@ class AppState(
         }.groupBy({ it.first }, { it.second }).mapNotNull { (driver, matching) ->
             matching.singleOrNull()?.let { driver to it }
         }.toMap()
-        val installed = tiles.mapNotNull { it.channel.racingNumber?.toString() }.toSet()
-        val admitted = directorPitAdmission.available(epoch, frame, installed, offers.keys, freeSlots)
-        if (admitted.isEmpty()) return
         val retained = directorRetainedProjection(programme.contentId)?.removed.orEmpty()
-        val ready = admitted.filter { visit ->
-            val (channel, offer) = offers.getValue(visit.driver)
-            retained.any { it.channel == channel && it.offer == offer }
+        fun isReady(visit: DirectorPitVisit): Boolean {
+            val (channel, offer) = offers[visit.driver] ?: return false
+            return retained.any { it.channel == channel && it.offer == offer }
         }
+        val readyFirst = frame.copy(visits = frame.visits.sortedByDescending(::isReady))
+        val admitted = directorPitAdmission.available(readyFirst, offers.keys, freeSlots)
+        if (admitted.isEmpty()) return
+        val ready = admitted.filter(::isReady)
         val batch = ready.ifEmpty { admitted }
         val selected = batch.map { offers.getValue(it.driver) }
         val channels = selected.map { it.first }
         val request = DirectorPitAddition(selected.toMap()) {
             settings.directorMode == DirectorMode.AUTO && settings.directorPitOnboards && hudClockEpoch == epoch &&
+                auth == AuthState.SIGNED_IN && !browsing && !laptopActive && focusTileId == null &&
+                tileMenu == null && !qualitySheetOpen && !PlanRBenchmarkRequest.running &&
                 api === principal && principal.ascendon == token && principal.entitlement == entitlement &&
                 sessions[programme.contentId] === session && DefaultNetworkEpoch.snapshot() == network &&
                 playOfferEpoch.owns(permission) && runningClearProgramme(programme.contentId) === owner &&
@@ -12568,7 +12578,7 @@ class AppState(
         if (binding == null || owner == null || singleDecoderScenePlayer !== owner ||
             currentInstalledSceneBinding() !== binding || owner.installedArchiveAtlas !== binding.atlas) return false
         val unpublished = tiles.filter { tile ->
-            tile in directorPitFeeds && isDirectorSlot(tile) && staged[tile.channel] === tile.feed &&
+            tile in directorPitFeeds && isTemporaryDirectorOnboard(tile) && staged[tile.channel] === tile.feed &&
                 binding.tiles.source(tile.id, tile.feed.sourceStream.profileLabel) == null
         }
         if (unpublished.isEmpty()) return false
@@ -12614,6 +12624,9 @@ class AppState(
         if (slot != null && choice != null && settings.directorMode == DirectorMode.AUTO &&
             !userControlsOpen && directorLastAutomaticAttempt != choice) {
             val policy = directorAutomaticPolicy()
+            if (policy?.pitOnboards == true && settings.directorPitOnboards && directorPitVisits.any {
+                    it.driver == slot.channel.racingNumber?.toString()
+                }) return
             val retained = installed.singleOrNull { it.channel.racingNumber?.toString() == choice.driver }
             if (policy != null && retained != null && smartDirector.automaticCutReady(choice, utc, policy)) {
                 directorLastAutomaticAttempt = choice

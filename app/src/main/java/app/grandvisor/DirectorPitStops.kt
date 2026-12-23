@@ -32,8 +32,7 @@ internal class DirectorPitAdmission {
     private var epoch: Long? = null
     private val covered = mutableMapOf<String, DirectorPitVisit>()
 
-    fun available(clockEpoch: Long, frame: DirectorPitFrame, installedDrivers: Set<String>,
-                  eligibleDrivers: Set<String>, freeSlots: Int): List<DirectorPitVisit> {
+    fun observe(clockEpoch: Long, frame: DirectorPitFrame, installedDrivers: Set<String>) {
         if (clockEpoch != epoch) {
             epoch = clockEpoch
             covered.clear()
@@ -42,6 +41,9 @@ internal class DirectorPitAdmission {
         for (visit in frame.visits) {
             if (visit.driver in installedDrivers) covered[visit.driver] = visit
         }
+    }
+
+    fun available(frame: DirectorPitFrame, eligibleDrivers: Set<String>, freeSlots: Int): List<DirectorPitVisit> {
         return frame.visits.asSequence()
             .filter { it.driver in eligibleDrivers && covered[it.driver] != it }
             .take(freeSlots.coerceAtLeast(0))
