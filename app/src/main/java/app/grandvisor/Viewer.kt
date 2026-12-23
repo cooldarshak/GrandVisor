@@ -3363,7 +3363,13 @@ private fun LayoutSheet(app: AppState) {
     val dismiss = { app.layoutSheetOpen = false; app.showChrome() }
     PlayerOptionsPanel(onDismiss = dismiss, tvTrace = app.tvPanelTrace(), tvRoute = "layout") {
         val selectedLayout = remember { FocusRequester() }
-        LaunchedEffect(Unit) { runCatching { selectedLayout.requestFocus() } }
+        val canFocus = !app.isTv || androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+        var placedInitialFocus by remember { mutableStateOf(false) }
+        LaunchedEffect(canFocus) {
+            if (canFocus && !placedInitialFocus) {
+                placedInitialFocus = runCatching { selectedLayout.requestFocus() }.getOrDefault(false)
+            }
+        }
         Column(
             Modifier.navigationBarsPadding().verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp).padding(bottom = 24.dp)
