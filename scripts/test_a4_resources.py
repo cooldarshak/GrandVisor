@@ -46,7 +46,7 @@ def hud_fixture():
     return dict(schema=5, kind="A4_HUD_SCREEN", measurementScope="SCREENING_ONLY", windowMs=12000,
                 restoredOriginalSelectionAndVisualMode=True, result="COMPLETE", networkRouteStable=True,
                 networkAtStart=dict(validated=True), sourceSha="a"*40, apkSha256="b"*64, device="phone", run=123,
-                tv=False, contentId=1, playbackSpeed=1.5, cells=cells,
+                tv=False, contentId=1, playbackSpeed=1.5, layout="FEATURED", profile="STANDARD", cells=cells,
                 cpuEffects=[dict(overlay=name, cpuPercentagePointDelta=delta, feeds=4, block=0, matched=True)
                             for name, delta in (("MAP", 20), ("TOWER", 25), ("BOTH", 50))])
 
@@ -55,7 +55,10 @@ def raw_hud_windows(report):
     envelopes = {}
     for index, row in enumerate(report["cells"], 1):
         samples = [dict(thermalStatus=row["observedThermalStatuses"][0], thermalPlaybackAdaptation=row["thermal"] != "OFF",
-                        pssKiB=row["peakSampledProcessPssKiB"]) for _ in range(max(1, row["observedPssSamples"]))]
+                        pssKiB=row["peakSampledProcessPssKiB"], deviceEvidence=dict(networkValidated=True,
+                            networkTransports=["WIFI"], brightnessSetting=80, brightnessMode=0, batteryPlugged=0,
+                            displayId=0, displayModeId=1, displayRefreshHz=60.0,
+                            powerSaveMode=False)) for _ in range(max(1, row["observedPssSamples"]))]
         window = dict(row, windowStartMediaMs=row["targetMeasurementStartMs"]+row["startOffsetMs"], systemSamples=samples,
                       overlayWork=dict(owners=[dict(owner=owner, samples=1)
                                                for owner in ("map", "tower") if row[owner]]))
@@ -134,8 +137,47 @@ class Resources(unittest.TestCase):
         self.assertIsNone(result["windows"]["MAP"]["peakSampledProcessPssKiB"])
         self.assertEqual("SCREENING_ONLY", result["measurementScope"])
         self.assertEqual("UNVERIFIED", result["physicalAcceptance"])
-        with self.assertRaisesRegex(ValueError, "Unmatched workload"):
+        with self.assertRaisesRegex(ValueError, "distinct captures"):
             compare(report, report, experiment="repeat")
+
+    def test_hud_comparison_uses_raw_windows_and_keeps_screen_scope(self):
+        control, candidate = hud_fixture(), hud_fixture()
+        candidate.update(run=124, sourceSha="c"*40, apkSha256="d"*64)
+        candidate["cells"][2].update(cpuMs=16800, cpuPercentOneCore=140,
+                                      peakSampledProcessPssKiB=351000, observedPssSamples=4)
+        next(effect for effect in candidate["cpuEffects"] if effect["overlay"] == "BOTH")["cpuPercentagePointDelta"] = 40
+        left, right = raw_hud_windows(control), raw_hud_windows(candidate)
+        result = compare(control, candidate, control_raw=left, candidate_raw=right)
+        self.assertEqual("MATCHED_SCREEN_ONLY", result["comparisonStatus"])
+        self.assertEqual("UNVERIFIED", result["physicalAcceptance"])
+        self.assertEqual(dict(cpuPctPoints=-10, cpuPctPointsVsOff=-10, peakSampledProcessPssKiB=None),
+                         result["candidateMinusControl"]["BOTH"])
+        del right[4]
+        incomplete = compare(control, candidate, control_raw=left, candidate_raw=right)
+        self.assertEqual(["Both screens need all four raw windows"], incomplete["reasons"])
+        self.assertNotIn("candidateMinusControl", incomplete)
+
+    def test_hud_comparison_detects_moved_clock_order_heat_and_power(self):
+        control, candidate = hud_fixture(), hud_fixture()
+        candidate.update(run=124, sourceSha="c"*40, apkSha256="d"*64)
+        rows = candidate["cells"]
+        rows[0], rows[3] = rows[3], rows[0]
+        for index, row in enumerate(rows):
+            row.update(windowStartElapsedMs=index*20000, windowEndElapsedMs=index*20000+12000,
+                       targetMeasurementStartMs=42000, observedThermalStatuses=[1], thermal="OFF")
+        for row in control["cells"]:
+            row["thermal"] = "OFF"
+        left, right = raw_hud_windows(control), raw_hud_windows(candidate)
+        right[1]["window"]["systemSamples"][0]["deviceEvidence"]["powerSaveMode"] = True
+        result = compare(control, candidate, control_raw=left, candidate_raw=right)
+        self.assertEqual("UNMATCHED", result["comparisonStatus"])
+        self.assertEqual([
+            "Overlay order differs", "Replay starts differ by over 1 s",
+            "Observed thermal status differs, changed or is unverified",
+            "Observed network, display, brightness, charging or power policy changed or is unverified",
+        ], result["reasons"])
+        self.assertEqual(2000, result["maxReplayStartDifferenceMs"])
+        self.assertNotIn("candidateMinusControl", result)
 
     def test_hud_screen_rejects_unmatched_or_inconsistent_observations(self):
         changes = [
@@ -459,8 +501,20 @@ class Resources(unittest.TestCase):
         self.assertEqual(result["candidateMinusControl"][0]["cpuPctPoints"]["mean"],-10)
         self.assertEqual(result["candidateMinusControl"][5]["cpuPctPoints"]["mean"],0)
         self.assertFalse(result["pairedEnergyAvailable"])
-        self.assertEqual(compare(a,a,"repeat")["experiment"],"repeat")
+        from copy import deepcopy
+        a['run'] = 1
+        repeat = deepcopy(a)
+        repeat['run'] = 2
+        self.assertEqual(compare(a,repeat,"repeat")["experiment"],"repeat")
+        with self.assertRaisesRegex(ValueError, 'distinct captures'):
+            compare(a,deepcopy(a),"repeat")
+        duplicate = deepcopy(repeat)
+        duplicate['run'] = 1
+        duplicate['resourceWindows'][0]['positionMs'] += 1
+        with self.assertRaisesRegex(ValueError, 'distinct captures'):
+            compare(a,duplicate,"repeat")
         off=dict(a,mapMode="OFF",tower=False,bothOverlays=False)
+        off['run'] = 3
         self.assertEqual(compare(off,a,"overlays")["experiment"],"overlays")
         with self.assertRaises(ValueError):
             compare(a,a,"overlays")

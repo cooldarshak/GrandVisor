@@ -474,6 +474,7 @@ def audit_hud_screen(report, raw_windows=None):
     check(all(isinstance(report.get(key), str) and re.fullmatch(f"[0-9a-f]{{{size}}}", report[key])
               for key, size in (("sourceSha", 40), ("apkSha256", 64)))
           and type(report.get("contentId")) is int and report["contentId"] > 0
+          and type(report.get("run")) is int and report["run"] > 0
           and isinstance(report.get("device"), str) and report["device"].strip()
           and type(report.get("tv")) is bool, "Missing HUD build, replay or device identity")
     speed = report.get("playbackSpeed")
@@ -704,10 +705,98 @@ def audit(report, raw_windows=None):
     return result
 
 
-def compare(control, candidate, experiment="build"):
+def independent_runs(control, candidate):
+    if control == candidate:
+        return False
+    runs = control.get("run"), candidate.get("run")
+    if any(run is None for run in runs):
+        return True
+    return runs[0] != runs[1] or control.get("bootCount") != candidate.get("bootCount")
+
+
+def hud_pair_conditions(raw_windows):
+    conditions = set()
+    for envelope in raw_windows.values():
+        for sample in envelope["window"]["systemSamples"]:
+            evidence = sample.get("deviceEvidence")
+            if not isinstance(evidence, dict) or evidence.get("networkValidated") is not True:
+                return None
+            transports = evidence.get("networkTransports")
+            if not isinstance(transports, list) or not transports or not all(isinstance(t, str) and t for t in transports):
+                return None
+            settings = tuple(evidence.get(k) for k in ("brightnessSetting", "brightnessMode", "batteryPlugged",
+                                                         "displayId", "displayModeId"))
+            refresh = evidence.get("displayRefreshHz")
+            power_save = evidence.get("powerSaveMode")
+            if not (all(type(value) is int and value >= 0 for value in settings) and type(power_save) is bool
+                    and type(refresh) in (int, float) and math.isfinite(refresh) and refresh > 0):
+                return None
+            conditions.add((tuple(sorted(transports)), *settings, refresh, power_save))
+    return conditions
+
+
+def compare_hud_screens(control, candidate, baseline, trial, control_raw, candidate_raw, experiment):
+    check(experiment in ("build", "repeat"), "Compare complete HUD screens by build or repeat")
+    check(independent_runs(control, candidate), "Comparison requires distinct captures")
+    same_apk = control["apkSha256"] == candidate["apkSha256"]
+    check(same_apk == (experiment == "repeat"), "Wrong APK comparison")
+    if same_apk:
+        check(control["sourceSha"] == candidate["sourceSha"], "Identical APK, conflicting source")
+
+    candidate_cells = {(row["map"], row["tower"]): row for row in candidate["cells"]}
+    pairs = [(row, candidate_cells[row["map"], row["tower"]]) for row in control["cells"]]
+    start_deltas = [abs((right["targetMeasurementStartMs"] + right["startOffsetMs"])
+                        - (left["targetMeasurementStartMs"] + left["startOffsetMs"])) for left, right in pairs]
+    reasons = []
+    for key in ("device", "tv", "contentId", "playbackSpeed", "windowMs", "networkAtStart"):
+        if control[key] != candidate[key]:
+            reasons.append("Changed " + key)
+    for key in ("layout", "profile"):
+        if not control.get(key) or control[key] != candidate.get(key):
+            reasons.append("Changed or unverified " + key)
+    if baseline["overlayOrder"] != trial["overlayOrder"]:
+        reasons.append("Overlay order differs")
+    for key in ("routeEvidence", "displayEvidence", "thermal"):
+        if control["cells"][0][key] != candidate["cells"][0][key]:
+            reasons.append("Changed " + key)
+    if max(start_deltas) > 1000 or abs(candidate["cells"][0]["targetMeasurementStartMs"]
+                                      - control["cells"][0]["targetMeasurementStartMs"]) > 1000:
+        reasons.append("Replay starts differ by over 1 s")
+    if len(baseline["reconciledRawWindows"]) != 4 or len(trial["reconciledRawWindows"]) != 4:
+        reasons.append("Both screens need all four raw windows")
+    else:
+        if baseline["thermalSampleMatch"] != "STABLE" or trial["thermalSampleMatch"] != "STABLE" or any(
+                left["observedThermalStatuses"] != right["observedThermalStatuses"] for left, right in pairs):
+            reasons.append("Observed thermal status differs, changed or is unverified")
+        conditions_control, conditions_candidate = hud_pair_conditions(control_raw), hud_pair_conditions(candidate_raw)
+        if conditions_control is None or len(conditions_control) != 1 or conditions_control != conditions_candidate:
+            reasons.append("Observed network, display, brightness, charging or power policy changed or is unverified")
+
+    result = dict(experiment=experiment, workload="HUD_SCREEN", measurementScope="SCREENING_ONLY",
+                  physicalAcceptance="UNVERIFIED", control=baseline["identity"], candidate=trial["identity"],
+                  controlOverlayOrder=baseline["overlayOrder"], candidateOverlayOrder=trial["overlayOrder"],
+                  maxReplayStartDifferenceMs=max(start_deltas),
+                  comparisonStatus="UNMATCHED" if reasons else "MATCHED_SCREEN_ONLY", reasons=reasons)
+    if not reasons:
+        deltas = {}
+        for name, left in baseline["windows"].items():
+            right = trial["windows"][name]
+            pss_left, pss_right = left["peakSampledProcessPssKiB"], right["peakSampledProcessPssKiB"]
+            deltas[name] = dict(cpuPctPoints=right["cpuPercentOneCore"]-left["cpuPercentOneCore"],
+                                peakSampledProcessPssKiB=None if None in (pss_left, pss_right) else pss_right-pss_left)
+            if name != "OFF":
+                deltas[name]["cpuPctPointsVsOff"] = (trial["cpuPercentagePointsVsOff"][name]
+                                                        - baseline["cpuPercentagePointsVsOff"][name])
+        result["candidateMinusControl"] = deltas
+    return result
+
+
+def compare(control, candidate, experiment="build", *, control_raw=None, candidate_raw=None):
     """Compare repeat positions, never pool reversed order or impute missing power."""
-    baseline, trial = audit(control), audit(candidate)
+    baseline, trial = audit(control, control_raw), audit(candidate, candidate_raw)
     mode = baseline["workload"]
+    if mode == trial["workload"] == "HUD_SCREEN":
+        return compare_hud_screens(control, candidate, baseline, trial, control_raw, candidate_raw, experiment)
     check(mode == trial["workload"] and mode in ("STEADY", "ENDURANCE", "RACE"), "Unmatched workload")
     check(baseline["thermalAdaptationEvidence"] == trial["thermalAdaptationEvidence"] == "VERIFIED",
           "Unverified thermal adaptation policy")
@@ -724,6 +813,7 @@ def compare(control, candidate, experiment="build"):
     check(len(set(control["inputChannels"][:count])) == count, "Missing channel identities")
     same = control["apkSha256"] == candidate["apkSha256"]
     check(same == (experiment != "build"), "Wrong APK comparison")
+    check(independent_runs(control, candidate), "Comparison requires distinct captures")
     if same:
         check(control["sourceSha"] == candidate["sourceSha"], "Identical APK, conflicting source")
     if experiment == "overlays":
@@ -817,7 +907,8 @@ if __name__ == '__main__':
         if args.candidate:
             candidates = list(load_reports(args.candidate))
             check(len(reports) == len(candidates) == 1, "Select one A4 report per side of a comparison")
-            result = compare(reports[0][1], candidates[0][1], experiment=args.experiment)
+            result = compare(reports[0][1], candidates[0][1], experiment=args.experiment,
+                             control_raw=reports[0][2], candidate_raw=candidates[0][2])
         elif len(reports) == 1:
             _, report, raw_windows = reports[0]
             result = audit(report, raw_windows)
@@ -830,6 +921,8 @@ if __name__ == '__main__':
                     result.append(dict(report=name, status="UNVERIFIED", reason=str(error)))
         print(json.dumps(result, indent=2, allow_nan=False))
         if isinstance(result, list) and any(row.get("status") == "UNVERIFIED" for row in result):
+            sys.exit(1)
+        if isinstance(result, dict) and result.get("comparisonStatus") == "UNMATCHED":
             sys.exit(1)
     except (OSError, BadZipFile, TypeError, KeyError, IndexError, ValueError) as error:
         sys.exit("UNVERIFIED "+str(error))

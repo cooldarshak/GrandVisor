@@ -26,6 +26,8 @@ The manual map add recorded 306 ms from handler entry to the playback window's f
 
 CPU is normalized to one core. The HUD windows ran in a different order from build 81 and OS thermal status was stable within each four-window screen. Both overlays cost 35.6 CPU points over off, versus 41.1 in build 81. The map-only cost above off was 34.4 points, versus 33.1. The tower-only cost decreased from 15.3 to 6.4 points. App video cadence stayed near 50 unique submissions/s. With both overlays, four-feed CPU and PSS still exceeded the 130% and 475 MiB steady targets. Graphics alone reached 319.6 MiB sampled PSS with both overlays. The high off baseline and the map's incremental cost need separate process/thread measurements. The four 12-second windows establish a short screen only.
 
+The paired resource audit classifies the build 81 and 82 screens as `UNMATCHED`. Measured starts differed by up to 33.199 seconds, Android thermal status was 2 on build 81 and 1 on build 82, and overlay order differed. The per-build values above remain valid individual observations.
+
 ## Closure by milestone
 
 | Milestone | Established by build 82 | Still required |
