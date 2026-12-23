@@ -12533,9 +12533,16 @@ class AppState(
         // Removing, pinning, promoting or changing a temporary tile gives it
         // back to the viewer. Retain the visit receipt to avoid reopening it.
         directorPitFeeds.entries.removeAll { (tile, ownership) ->
-            tile !in tiles || tile.channel != ownership.channel || !isTemporaryDirectorOnboard(tile)
+            val released = tile !in tiles || tile.channel != ownership.channel || !isTemporaryDirectorOnboard(tile)
+            if (released && ownership.epoch == epoch) directorPitAdmission.viewerTookOver(epoch, ownership.visit)
+            released
         }
-        val installed = tiles.mapNotNull { it.channel.racingNumber?.toString() }.toSet()
+        val binding = if (directorPitFeeds.isEmpty()) null else currentInstalledSceneBinding()
+        val installed = tiles.mapNotNull { tile ->
+            val directorDraft = tile in directorPitFeeds &&
+                binding?.tiles?.source(tile.id, tile.feed.sourceStream.profileLabel) == null
+            if (directorDraft) null else tile.channel.racingNumber?.toString()
+        }.toSet()
         directorPitAdmission.observe(epoch, frame, installed)
         if (!directorPlaybackReady() || busy || layoutSheetOpen || mapSheetOpen) return
         val programme = tiles.singleOrNull { it.audible } ?: return

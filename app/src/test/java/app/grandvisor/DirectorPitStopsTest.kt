@@ -23,11 +23,13 @@ class DirectorPitStopsTest {
         assertTrue(afterFirstExit.hasExited(first))
         assertFalse(afterFirstExit.hasExited(second))
         assertFalse(directorPitFrame(mapOf("4" to firstCar), 5_000).hasExited(second))
+        assertFalse(directorPitFrame(laps, 1_000).hasExited(first))
+        assertFalse(DirectorPitFrame(listOf(first.copy(enteredUtc = 1_500)), emptyMap()).hasExited(first))
     }
 
     @Test fun chargesAvailableSlotsWithoutDisplacingOrReopeningManuallyClosedFeeds() {
         val admission = DirectorPitAdmission()
-        val active = DirectorPitFrame(listOf(first, second), emptySet())
+        val active = DirectorPitFrame(listOf(first, second), emptyMap())
         admission.observe(1, active, emptySet())
         assertEquals(emptyList<DirectorPitVisit>(), admission.available(active, DRIVERS, 0))
         assertEquals(listOf(first), admission.available(active, DRIVERS, 1))
@@ -43,14 +45,38 @@ class DirectorPitStopsTest {
     @Test fun admitsASecondVisitAndResetsOnAReplaySeek() {
         val admission = DirectorPitAdmission()
         val laterVisit = first.copy(enteredUtc = 6_000)
-        val before = DirectorPitFrame(listOf(first), emptySet())
-        val after = DirectorPitFrame(listOf(laterVisit), emptySet())
+        val before = DirectorPitFrame(listOf(first), emptyMap())
+        val after = DirectorPitFrame(listOf(laterVisit), emptyMap())
         admission.observe(1, before, emptySet())
         admission.requested(admission.available(before, DRIVERS, 1))
         admission.observe(1, after, emptySet())
         assertEquals(listOf(laterVisit), admission.available(after, DRIVERS, 1))
         admission.observe(2, before, emptySet())
         assertEquals(listOf(first), admission.available(before, DRIVERS, 1))
+    }
+
+    @Test fun anExitDuringPreparationAllowsTheRemainingPitOnboardToOpen() {
+        val admission = DirectorPitAdmission()
+        val active = DirectorPitFrame(listOf(first, second), emptyMap())
+        admission.observe(1, active, emptySet())
+        admission.requested(admission.available(active, DRIVERS, 2))
+        val afterExit = DirectorPitFrame(listOf(second), mapOf("4" to 4_000L))
+        admission.observe(1, afterExit, emptySet())
+        assertEquals(listOf(second), admission.available(afterExit, DRIVERS, 2))
+        admission.requested(listOf(second))
+        admission.observe(1, afterExit, emptySet())
+        assertEquals(emptyList<DirectorPitVisit>(), admission.available(afterExit, DRIVERS, 2))
+    }
+
+    @Test fun anInterruptedBatchDoesNotReopenAPreviouslyCoveredOnboard() {
+        val admission = DirectorPitAdmission()
+        val active = DirectorPitFrame(listOf(first, second), emptyMap())
+        admission.observe(1, active, emptySet())
+        admission.requested(admission.available(active, DRIVERS, 2))
+        admission.viewerTookOver(1, second)
+        val afterExit = DirectorPitFrame(listOf(second), mapOf("4" to 4_000L))
+        admission.observe(1, afterExit, emptySet())
+        assertEquals(emptyList<DirectorPitVisit>(), admission.available(afterExit, DRIVERS, 2))
     }
 
     private fun history(enter: Long, exit: Long): DriverLaps {

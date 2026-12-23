@@ -87,9 +87,9 @@ class PlayerControlsFocusTest {
         try {
             owner.setDirectorMode(DirectorMode.SUGGEST)
             rule.setContent { AppTheme { SmartDirectorPitStatus(owner) } }
-            rule.runOnIdle { owner.directorPitTick(owner.hudClockEpoch, DirectorPitFrame(listOf(first, second), emptySet())) }
+            rule.runOnIdle { owner.directorPitTick(owner.hudClockEpoch, DirectorPitFrame(listOf(first, second), emptyMap())) }
             rule.onNodeWithText("In the pits · 4, 16").assertExists()
-            rule.runOnIdle { owner.directorPitTick(owner.hudClockEpoch, DirectorPitFrame(listOf(second), setOf("4"))) }
+            rule.runOnIdle { owner.directorPitTick(owner.hudClockEpoch, DirectorPitFrame(listOf(second), mapOf("4" to 3_000L))) }
             rule.onNodeWithText("In the pits · 16").assertExists()
             rule.onNodeWithText("In the pits · 4, 16").assertDoesNotExist()
         } finally {
