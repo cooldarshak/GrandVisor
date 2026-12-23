@@ -21,6 +21,8 @@ Run the missing routes directly. A short phone or TV capture can cover one local
 
 For resources, select **1, 4 and 8 feeds · 60 s per window** after the short screen. Check `parkedArchivePlayers` alongside decoder and allocator counts. Empty parked shells can coexist with one active decoder. The thread CPU evidence covers matched app threads at two endpoints. The process CPU and PSS thresholds still apply to the complete measured window.
 
+For a matched resource run on a phone, use fixed brightness. Run `python3 scripts/a4_resources.py --describe-confounds <Benchmark.zip>` if capture conditions change. It preserves measured windows that pass playback and counter checks, lists the differing conditions, and keeps the overall comparison unverified.
+
 For the active parity inventory, run `python3 scripts/plan_a31_parity.py --a4 --exclude-avc`. Use the same flags when reviewing receipts. The report keeps legacy AVC-specific cases under `held`. With `--run-installed-fixtures`, this scope runs the existing Media3, Rust, archive, HUD, and relayout fixtures on a matching application and test APK. These results establish fixture coverage. Physical acceptance still depends on the on-device observations below.
 
 To resume an interrupted installed-fixture sweep, reuse the original command and output directory with `--resume`. The runner checks the same source, APKs, device, boot, and fixture list, and revalidates each successful log before reusing it. It runs the failed and unattempted cases, preserving their earlier logs. The checkpoint lists both unattempted cases under `remaining` and all unfinished cases under `pending`.

@@ -543,7 +543,7 @@ def audit_hud_screen(report, raw_windows=None):
                 rawResourceObservations=raw_resource_observations)
 
 
-def audit(report, raw_windows=None):
+def audit(report, raw_windows=None, *, describe_confounds=False):
     check(isinstance(report, dict), "A4 report must be a JSON object")
     if report.get("kind") == "A4_HUD_SCREEN":
         return audit_hud_screen(report, raw_windows)
@@ -625,7 +625,9 @@ def audit(report, raw_windows=None):
     dropped = []
     routes = set()
     windows = []
-    for row in rows:
+    condition_fields = ("networkTransports", "displayRefreshHz", "brightnessSetting", "brightnessMode", "batteryPlugged")
+    for index, row in enumerate(rows, 1):
+        window_conditions = set()
         m, samples, n = row['metrics'], row['samples'], row['feeds']
         check(len(samples) >= 3 and m['feeds'] == n, 'Missing observations')
         check(len(row['sourceHeights']) == n and all(x > 0 for x in row['sourceHeights'])
@@ -643,8 +645,7 @@ def audit(report, raw_windows=None):
             e = sample['deviceEvidence']
             check(e['networkValidated'] and e['networkTransports'] and e['displayRefreshHz'] > 0
                   and e['brightnessSetting'] >= 0 and e['batteryPlugged'] >= 0, 'Missing conditions')
-            conditions.add((tuple(e['networkTransports']), e['displayRefreshHz'], e['brightnessSetting'],
-                            e['brightnessMode'], e['batteryPlugged']))
+            window_conditions.add((tuple(e["networkTransports"]), *(e[key] for key in condition_fields[1:])))
             check(owner_generation(sample['owners'], parked=parked) == generation and sample['audioUnderruns'] == 0
                   and sample['pssKiB'] > 0, 'Playback or memory invalid')
             if i:
@@ -683,22 +684,35 @@ def audit(report, raw_windows=None):
         stages = avc_app_cpu(samples, details)
         if stages is not None:
             details["avcAppCpu"] = stages
+        conditions.update(window_conditions)
+        if describe_confounds:
+            details.update(window=index, feeds=n, wallMs=wall, cpuPct=percent, peakPssKiB=peak,
+                           framesPerSecond=m["renderedFrames"]*1000/wall, resourceScreen=m["resourceScreen"],
+                           startingThermal=row["startingThermal"],
+                           sampledConditions=[dict(zip(condition_fields, value)) for value in sorted(window_conditions)])
         windows.append(details)
         dropped.append(details["dropped"])
         cpu.append(percent)
         energy.append(m['batteryNwhPerFrame'])
         limits.append(within)
-    check(len(conditions)==1, 'Conditions changed')
+    confounds = []
+    if len(conditions) != 1:
+        changed = [key for index, key in enumerate(condition_fields) if len({row[index] for row in conditions}) > 1]
+        confounds.append("Conditions changed" + (": " + ", ".join(changed) if changed else ""))
     result.update(windowTelemetry=windows, withinCpuAndPss=all(limits) if result['bothOverlays'] else None,
                   observedCpuPct=cpu, observedDrops=dropped, energyAvailable=all(x and x>0 for x in energy))
     if mode == 'STEADY':
-        check(len({row['startingThermal'] for row in rows})==1 and rows[0]['startingThermal']>=0,
-              'Starting thermal state unmatched')
+        if len({row['startingThermal'] for row in rows}) != 1 or rows[0]['startingThermal'] < 0:
+            confounds.append("Starting thermal state unmatched")
         if any("matchedAnchorMs" in r for r in rows):
             for index, row in enumerate(rows):
                 anchor = row["matchedAnchorMs"]
                 check(anchor == rows[index//6*6]["matchedAnchorMs"] and 0 <= row["positionMs"]-anchor <= 500,
                       "Steady window drift")
+    if confounds:
+        check(describe_confounds, confounds[0])
+        return dict(result, measurementScope="UNMATCHED_DIAGNOSTIC", confounds=confounds, withinCpuAndPss=None)
+    if mode == 'STEADY':
         result['cpuPctByPosition'] = [dict(feeds=order[i], **interval(cpu[i::6])) for i in range(6)]
         result['reverseMinusForwardPctPoints'] = {
             order[i]:interval([cpu[j+5-i]-cpu[j+i] for j in (0,6,12)]) for i in range(3)}
@@ -899,9 +913,13 @@ if __name__ == '__main__':
     parser.add_argument("report")
     parser.add_argument("candidate", nargs="?")
     parser.add_argument("--experiment", choices=("build","repeat","overlays"), default="build")
+    parser.add_argument("--describe-confounds", action="store_true",
+                        help="Show independently checked windows when conditions defeat matched resource qualification.")
     args = parser.parse_args()
     if args.experiment != "build" and not args.candidate:
         parser.error("A paired comparison requires two reports")
+    if args.describe_confounds and args.candidate:
+        parser.error("--describe-confounds applies to a single export")
     try:
         reports = list(load_reports(args.report))
         if args.candidate:
@@ -911,18 +929,20 @@ if __name__ == '__main__':
                              control_raw=reports[0][2], candidate_raw=candidates[0][2])
         elif len(reports) == 1:
             _, report, raw_windows = reports[0]
-            result = audit(report, raw_windows)
+            result = audit(report, raw_windows, describe_confounds=args.describe_confounds)
         else:
             result = []
             for name, report, raw_windows in reports:
                 try:
-                    result.append(dict(report=name, audit=audit(report, raw_windows)))
+                    result.append(dict(report=name, audit=audit(report, raw_windows, describe_confounds=args.describe_confounds)))
                 except (TypeError, KeyError, IndexError, ValueError) as error:
                     result.append(dict(report=name, status="UNVERIFIED", reason=str(error)))
         print(json.dumps(result, indent=2, allow_nan=False))
-        if isinstance(result, list) and any(row.get("status") == "UNVERIFIED" for row in result):
+        if isinstance(result, list) and any(row.get("status") == "UNVERIFIED"
+                                            or row["audit"].get("measurementScope") == "UNMATCHED_DIAGNOSTIC" for row in result):
             sys.exit(1)
-        if isinstance(result, dict) and result.get("comparisonStatus") == "UNMATCHED":
+        if isinstance(result, dict) and (result.get("comparisonStatus") == "UNMATCHED"
+                                         or result.get("measurementScope") == "UNMATCHED_DIAGNOSTIC"):
             sys.exit(1)
     except (OSError, BadZipFile, TypeError, KeyError, IndexError, ValueError) as error:
         sys.exit("UNVERIFIED "+str(error))

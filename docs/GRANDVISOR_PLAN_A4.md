@@ -8,7 +8,16 @@ signed phone and TV install checks. APK SHA-256 is
 `d186d2f8d64377fa3d74c323823b3f3572913a16399edb5edcea3843ca32cf77`.
 The [workflow](https://github.com/cooldarshak/GrandVisor/actions/runs/51313648874)
 contains the install receipts. The candidate includes the recovery fixes below
-and the build 83 HUD changes. The latest physical evidence is from build 82.
+and the build 83 HUD changes.
+
+### Latest device capture · build 84
+
+The [phone review](A4_BUILD_84_REVIEW.md) covers all 18 one-minute resource
+windows. The replay sustained about 50 fps on one video decoder with zero
+reported drops or audio underruns. Every window exceeded both resource
+ceilings. Adaptive brightness and starting thermal state differed, so the
+matched run remains unverified. The export contains no separate network
+recovery or TV capture.
 
 ### Previous signed candidate · build 83
 

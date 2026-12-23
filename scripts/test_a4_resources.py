@@ -566,6 +566,35 @@ class Resources(unittest.TestCase):
         with self.assertRaises(ValueError):
             audit(report)
 
+    def test_resource_confounds_preserve_windows_without_qualifying_the_run(self):
+        report = dict(fixture(), mapMode="TRACK", tower=True)
+        report["resourceWindows"][1]["samples"][0]["deviceEvidence"]["brightnessSetting"] = 42
+        report["resourceWindows"][5]["startingThermal"] = 1
+        with self.assertRaisesRegex(ValueError, "Conditions changed: brightnessSetting"):
+            audit(report)
+        observed = audit(report, describe_confounds=True)
+        self.assertEqual("UNMATCHED_DIAGNOSTIC", observed["measurementScope"])
+        self.assertEqual("UNVERIFIED", observed["physicalAcceptance"])
+        self.assertIsNone(observed["withinCpuAndPss"])
+        self.assertNotIn("cpuPctByPosition", observed)
+        self.assertNotIn("reverseMinusForwardPctPoints", observed)
+        self.assertEqual(["Conditions changed: brightnessSetting", "Starting thermal state unmatched"],
+                         observed["confounds"])
+        row = observed["windowTelemetry"][1]
+        self.assertEqual((2, 4, 100, 300000, 24), tuple(row[k] for k in (
+            "window", "feeds", "cpuPct", "peakPssKiB", "framesPerSecond")))
+        self.assertEqual([42, 80], [sample["brightnessSetting"] for sample in row["sampledConditions"]])
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "resource.json"
+            path.write_text(json.dumps(report))
+            cli = subprocess.run([sys.executable, str(Path(__file__).with_name("a4_resources.py")),
+                                  str(path), "--describe-confounds"], capture_output=True, text=True)
+            self.assertEqual(1, cli.returncode)
+            self.assertEqual(observed["confounds"], json.loads(cli.stdout)["confounds"])
+        report["resourceWindows"][1]["metrics"]["peakPssKiB"] = 42
+        with self.assertRaisesRegex(ValueError, "Invalid counters"):
+            audit(report, describe_confounds=True)
+
     def test_no_overlay_or_energy_credit_without_evidence(self):
         report=fixture()
         legacy = audit(report)
