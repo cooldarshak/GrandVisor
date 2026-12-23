@@ -148,6 +148,19 @@ class PickerWarmSelectionPolicyTest {
         assertFalse(matches(position=-1))
     }
 
+    @Test fun expiredChoicePositionCanUseOnlyAProvedForwardResidentParent() {
+        val policy = PickerWarmSelectionPolicy
+        fun matches(position:Long, height:Int=540, sameTrial:Boolean=true, proof:()->Boolean) =
+            policy.sameSourceWindow(true,true,sameTrial,540,height,10_000,position,proof)
+        assertFalse(matches(12_524) { false })
+        assertTrue(matches(12_524) { true })
+        assertTrue(matches(12_533) { true })
+        assertFalse(matches(12_533, height=1080) { error("Changed rendition cannot be checked") })
+        assertFalse(matches(12_533, sameTrial=false) { error("Changed trial cannot be checked") })
+        assertFalse(matches(7_467) { error("Backward jump cannot reuse the aged choice") })
+        assertTrue(matches(12_500) { error("Current choice needs no extra proof") })
+    }
+
     @Test fun progressingPairKeepsForegroundRunwayAndNeverExtendsOtherSpeeds() {
         fun budget(delta:Long, speed:Float=1f) =
             PickerWarmSelectionPolicy.joinBudgetMs(1000L+delta,1000L,speed,true)

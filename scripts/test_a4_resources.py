@@ -1,5 +1,11 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
-from a4_resources import AVC_CPU_STAGES, audit, avc_app_cpu, compare
+from zipfile import ZipFile
+from a4_resources import AVC_CPU_STAGES, audit, avc_app_cpu, compare, load_reports
 
 
 def fixture():
@@ -22,7 +28,81 @@ def fixture():
                 resourceWindows=rows,workload='STEADY',order=order)
 
 
+def hud_fixture():
+    cells = []
+    states = (("TOWER", False, True, 15000), ("OFF", False, False, 12000),
+              ("BOTH", True, True, 18000), ("MAP", True, False, 14400))
+    for index, (name, map_on, tower_on, cpu) in enumerate(states):
+        start = index * 20000
+        cells.append(dict(cell=name, feeds=4, block=0, map=map_on, tower=tower_on, requestedWindowMs=12000,
+                          playbackSpeed=1.5, detailedObserver=False, result="OBSERVED", qualification="QUALIFIED_INTERNAL",
+                          geometryVerdict="PASS", mapWorkObserved=map_on, towerWorkObserved=tower_on,
+                          routeEvidence="LOCAL|ATLAS|0|1=1080,2=540,3=540,4=540", displayEvidence="0|1|60.0", thermal=0,
+                          targetMeasurementStartMs=40000, startOffsetMs=80, windowStartElapsedMs=start,
+                          windowEndElapsedMs=start+12000, durationMs=12000, advancedMs=18040, cpuMs=cpu,
+                          cpuPercentOneCore=cpu/120, peakSampledProcessPssKiB=None if map_on else 345000,
+                          observedPssSamples=0 if map_on else 4))
+    return dict(schema=5, kind="A4_HUD_SCREEN", measurementScope="SCREENING_ONLY", windowMs=12000,
+                restoredOriginalSelectionAndVisualMode=True, result="COMPLETE", networkRouteStable=True,
+                networkAtStart=dict(validated=True), sourceSha="a"*40, apkSha256="b"*64, device="phone",
+                tv=False, contentId=1, playbackSpeed=1.5, cells=cells,
+                cpuEffects=[dict(overlay=name, cpuPercentagePointDelta=delta, feeds=4, block=0, matched=True)
+                            for name, delta in (("MAP", 20), ("TOWER", 25), ("BOTH", 50))])
+
+
 class Resources(unittest.TestCase):
+    def test_hud_screen_recomputes_deltas_without_physical_or_memory_inference(self):
+        report = hud_fixture()
+        result = audit(report)
+        self.assertEqual(["TOWER", "OFF", "BOTH", "MAP"], result["overlayOrder"])
+        self.assertEqual(dict(MAP=20, TOWER=25, BOTH=50), result["cpuPercentagePointsVsOff"])
+        self.assertIsNone(result["windows"]["MAP"]["peakSampledProcessPssKiB"])
+        self.assertEqual("SCREENING_ONLY", result["measurementScope"])
+        self.assertEqual("UNVERIFIED", result["physicalAcceptance"])
+        with self.assertRaisesRegex(ValueError, "Unmatched workload"):
+            compare(report, report, experiment="repeat")
+
+    def test_hud_screen_rejects_unmatched_or_inconsistent_observations(self):
+        changes = [
+            ("routeEvidence", "different feeds", "Unmatched HUD"),
+            ("mapWorkObserved", True, "Unverified HUD geometry"),
+            ("playbackSpeed", True, "Unmatched HUD"),
+            ("targetMeasurementStartMs", 50000, "Unmatched HUD"),
+            ("advancedMs", 100, "sampling or playback clock"),
+            ("cpuPercentOneCore", 60, "HUD CPU differs"),
+            ("observedPssSamples", 0, "Inconsistent HUD process PSS"),
+        ]
+        for field, value, error in changes:
+            with self.subTest(field=field):
+                report = hud_fixture()
+                report["cells"][1][field] = value
+                with self.assertRaisesRegex(ValueError, error):
+                    audit(report)
+        report = hud_fixture()
+        report["cells"][1]["tower"] = True
+        with self.assertRaisesRegex(ValueError, "Duplicate HUD"):
+            audit(report)
+        report = hud_fixture()
+        report["cpuEffects"][0]["cpuPercentagePointDelta"] = 22
+        with self.assertRaisesRegex(ValueError, "effect differs"):
+            audit(report)
+
+    def test_hud_zip_keeps_an_incomplete_run_beside_a_valid_run(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "device.zip"
+            with ZipFile(path, "w") as bundle:
+                bundle.writestr("phone-a4-hud-screen.json", json.dumps(hud_fixture()))
+                bundle.writestr("tv-a4-hud-screen.json", json.dumps(dict(hud_fixture(), tv=True, result="PARTIAL")))
+                bundle.writestr("unrelated.json", "not a report")
+            self.assertEqual(2, len(list(load_reports(path))))
+            run = subprocess.run([sys.executable, str(Path(__file__).with_name("a4_resources.py")), str(path)],
+                                 capture_output=True, text=True, check=False)
+            self.assertEqual(1, run.returncode)
+            result = json.loads(run.stdout)
+            self.assertEqual("SCREENING_ONLY", result[0]["audit"]["measurementScope"])
+            self.assertEqual("UNVERIFIED", result[1]["status"])
+            self.assertIn("Incomplete", result[1]["reason"])
+
     def test_avc_texture_transfer_reports_only_window_deltas(self):
         window = dict(frameSource="AVC_MOVING_TEXTURE", mediaOwnerId=9, avcProgrammeOwnerId=9)
         first = dict(scope="APP_THREAD_CPU", available=True,

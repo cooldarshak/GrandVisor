@@ -1,6 +1,14 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-### Current checkpoint · build 77
+### Current checkpoint · build 79
+
+The [build 79 device review](A4_BUILD_79_REVIEW.md) records 20/20 scripted
+submission results on both supplied replays and the remaining picker handoff,
+lifecycle, cache, Rust, HUD and resource checks. The follow-up preserves an
+exact resident upcoming parent across a late Apply while keeping full foreground
+validation. Keep AVC single-decoder on hold.
+
+### Previous checkpoint · build 77
 
 The [build 77 review](A4_BUILD_77_REVIEW.md) covers every milestone. The two
 HEVC replay runs met 18/20 and 20/20 revised submission limits. The candidate

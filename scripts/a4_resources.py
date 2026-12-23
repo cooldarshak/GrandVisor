@@ -1,8 +1,11 @@
 """Audit GrandVisor resource exports. Never infer a physical pass from a screen."""
 import json
 import math
+from pathlib import Path
+import re
 import statistics
 import sys
+from zipfile import BadZipFile, ZipFile
 
 
 def interval(values):
@@ -359,7 +362,83 @@ def thermal_evidence(report, samples):
     return "UNVERIFIED_LEGACY" if declared is None else "VERIFIED"
 
 
+HUD_STATES = {(False, False): "OFF", (True, False): "MAP", (False, True): "TOWER", (True, True): "BOTH"}
+HUD_MATCH_FIELDS = ("routeEvidence", "displayEvidence", "thermal", "targetMeasurementStartMs")
+
+
+def audit_hud_screen(report):
+    """Reconcile the short-screen summary without treating it as steady-state evidence."""
+    check(report.get("schema") == 5 and report.get("measurementScope") == "SCREENING_ONLY"
+          and report.get("windowMs") == 12000, "Unknown HUD screen schema or duration")
+    check(report.get("result") == "COMPLETE" and report.get("restoredOriginalSelectionAndVisualMode") is True,
+          "Incomplete or unrestored HUD screen")
+    network = report.get("networkAtStart")
+    check(report.get("networkRouteStable") is True and isinstance(network, dict) and network.get("validated") is True,
+          "Unverified HUD network")
+    check(all(isinstance(report.get(key), str) and re.fullmatch(f"[0-9a-f]{{{size}}}", report[key])
+              for key, size in (("sourceSha", 40), ("apkSha256", 64)))
+          and type(report.get("contentId")) is int and report["contentId"] > 0
+          and isinstance(report.get("device"), str) and report["device"].strip()
+          and type(report.get("tv")) is bool, "Missing HUD build, replay or device identity")
+    speed = report.get("playbackSpeed")
+    check(type(speed) in (int, float) and speed in (1, 1.5), "Unknown HUD replay speed")
+    rows = report["cells"]
+    check(isinstance(rows, list) and len(rows) == 4 and all(isinstance(row, dict) for row in rows),
+          "A short HUD screen needs four overlay windows")
+    reference = tuple(rows[0].get(key) for key in HUD_MATCH_FIELDS)
+    check(isinstance(reference[0], str) and reference[0].strip()
+          and isinstance(reference[1], str) and reference[1].strip()
+          and (reference[2] == "OFF" or type(reference[2]) is int and reference[2] in range(4))
+          and type(reference[3]) is int and reference[3] >= 0, "Unverified HUD comparison conditions")
+    observed = {}
+    last_end = 0
+    for row in rows:
+        state = (row.get("map"), row.get("tower"))
+        check(all(type(flag) is bool for flag in state), "Missing HUD overlay state")
+        name = HUD_STATES[state]
+        check(name not in observed, "Duplicate HUD overlay state")
+        check(type(row.get("feeds")) is int and row["feeds"] == 4 and type(row.get("block")) is int and row["block"] == 0
+              and row.get("requestedWindowMs") == report["windowMs"]
+              and type(row.get("playbackSpeed")) in (int, float) and row["playbackSpeed"] == speed
+              and row.get("detailedObserver") is False
+              and tuple(row.get(key) for key in HUD_MATCH_FIELDS) == reference, "Unmatched HUD comparison conditions")
+        check(row.get("result") == "OBSERVED" and row.get("qualification") == "QUALIFIED_INTERNAL"
+              and row.get("geometryVerdict") == "PASS" and row.get("mapWorkObserved") is state[0]
+              and row.get("towerWorkObserved") is state[1], "Unverified HUD geometry or overlay work")
+        start, end, wall, cpu, advance, offset = (row.get(key) for key in (
+            "windowStartElapsedMs", "windowEndElapsedMs", "durationMs", "cpuMs", "advancedMs", "startOffsetMs"))
+        check(all(type(value) is int for value in (start, end, wall, cpu, advance, offset))
+              and start >= last_end and end-start == wall and wall >= report["windowMs"]-250 and cpu >= 0
+              and abs(offset) <= 500 and abs(advance-wall*speed) <= max(500, wall*speed*.02),
+              "Inconsistent HUD sampling or playback clock")
+        cpu_percent = 100.0 * cpu / wall
+        check(type(row.get("cpuPercentOneCore")) in (int, float)
+              and math.isclose(row["cpuPercentOneCore"], cpu_percent, abs_tol=1e-6), "HUD CPU differs from elapsed counters")
+        samples, pss = row.get("observedPssSamples"), row.get("peakSampledProcessPssKiB")
+        check(type(samples) is int and samples >= 0
+              and (pss is None if samples == 0 else type(pss) is int and pss > 0), "Inconsistent HUD process PSS samples")
+        observed[name] = dict(cpuPercentOneCore=cpu_percent, peakSampledProcessPssKiB=pss, observedPssSamples=samples)
+        last_end = end
+
+    effects = report.get("cpuEffects")
+    check(isinstance(effects, list) and len(effects) == 3 and all(isinstance(row, dict) for row in effects)
+          and {row.get("overlay") for row in effects} == {"MAP", "TOWER", "BOTH"}, "Missing HUD comparisons")
+    deltas = {name: point["cpuPercentOneCore"] - observed["OFF"]["cpuPercentOneCore"]
+              for name, point in observed.items() if name != "OFF"}
+    for effect in effects:
+        check(effect.get("matched") is True and effect.get("feeds") == 4 and type(effect.get("block")) is int
+              and effect["block"] == 0 and type(effect.get("cpuPercentagePointDelta")) in (int, float)
+              and math.isclose(effect["cpuPercentagePointDelta"],
+                  deltas[effect["overlay"]], abs_tol=1e-6), "HUD CPU effect differs from recomputed difference")
+    return dict(workload="HUD_SCREEN", measurementScope="SCREENING_ONLY", physicalAcceptance="UNVERIFIED",
+                identity={key: report[key] for key in ("sourceSha", "apkSha256", "device", "tv", "contentId", "playbackSpeed")},
+                overlayOrder=list(observed), windows=observed, cpuPercentagePointsVsOff=deltas)
+
+
 def audit(report):
+    check(isinstance(report, dict), "A4 report must be a JSON object")
+    if report.get("kind") == "A4_HUD_SCREEN":
+        return audit_hud_screen(report)
     check(report['kind'] == 'A4_RESOURCES' and report['result'] == 'Resource sampling completed'
           and report['restoredOriginalSelectionAndVisualMode'] is True, 'Incomplete or unrestored')
     check(all(report.get(k) for k in ('device', 'contentId', 'sourceSha', 'apkSha256')), 'Missing identity')
@@ -587,6 +666,22 @@ def compare(control, candidate, experiment="build"):
                     **{k: interval([row[k] for row in deltas[i::6]]) for k in deltas[0]}) for i in range(6)])
 
 
+def load_reports(path):
+    path = Path(path)
+    if path.suffix.lower() != ".zip":
+        with path.open(encoding="utf8") as stream:
+            yield path.name, json.load(stream)
+        return
+    with ZipFile(path) as archive:
+        entries = [entry for entry in archive.infolist()
+                   if entry.filename.endswith(("-a4-resources.json", "-a4-hud-screen.json"))]
+        check(entries, "No A4 resource or HUD reports in ZIP")
+        check(len({entry.filename for entry in entries}) == len(entries), "Duplicate A4 report paths in ZIP")
+        for entry in entries:
+            check(entry.file_size <= 32 * 1024 * 1024, "Oversized A4 report in ZIP")
+            yield entry.filename, json.loads(archive.read(entry))
+
+
 if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser()
@@ -597,10 +692,22 @@ if __name__ == '__main__':
     if args.experiment != "build" and not args.candidate:
         parser.error("A paired comparison requires two reports")
     try:
-        reports = []
-        for path in filter(None, (args.report, args.candidate)):
-            with open(path, encoding="utf8") as stream:
-                reports.append(json.load(stream))
-        print(json.dumps(compare(*reports, experiment=args.experiment) if len(reports)==2 else audit(reports[0]), indent=2, allow_nan=False))
-    except (OSError, TypeError, KeyError, IndexError, ValueError) as error:
+        reports = list(load_reports(args.report))
+        if args.candidate:
+            candidates = list(load_reports(args.candidate))
+            check(len(reports) == len(candidates) == 1, "Select one A4 report per side of a comparison")
+            result = compare(reports[0][1], candidates[0][1], experiment=args.experiment)
+        elif len(reports) == 1:
+            result = audit(reports[0][1])
+        else:
+            result = []
+            for name, report in reports:
+                try:
+                    result.append(dict(report=name, audit=audit(report)))
+                except (TypeError, KeyError, IndexError, ValueError) as error:
+                    result.append(dict(report=name, status="UNVERIFIED", reason=str(error)))
+        print(json.dumps(result, indent=2, allow_nan=False))
+        if isinstance(result, list) and any(row.get("status") == "UNVERIFIED" for row in result):
+            sys.exit(1)
+    except (OSError, BadZipFile, TypeError, KeyError, IndexError, ValueError) as error:
         sys.exit("UNVERIFIED "+str(error))

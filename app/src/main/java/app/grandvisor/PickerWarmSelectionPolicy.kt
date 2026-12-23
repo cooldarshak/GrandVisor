@@ -124,11 +124,13 @@ internal object PickerWarmSelectionPolicy {
             app.grandvisor.tiled.ArchiveCameraChange.QUEUE_LEAD_MS).coerceIn(50L,2500L)
     }
 
-    fun sameSourceWindow(sourceStillSelected:Boolean,sameContent:Boolean,sameTrial:Boolean,
-                         originalHeight:Int,currentHeight:Int,originalPositionMs:Long,currentPositionMs:Long):Boolean =
+    inline fun sameSourceWindow(sourceStillSelected:Boolean,sameContent:Boolean,sameTrial:Boolean,
+                         originalHeight:Int,currentHeight:Int,originalPositionMs:Long,currentPositionMs:Long,
+                         exactResidentParent: () -> Boolean = { false }):Boolean =
         sourceStillSelected&&sameContent&&sameTrial&&originalHeight>0&&originalHeight==currentHeight&&
             originalPositionMs>=0&&currentPositionMs>=0&&
-            kotlin.math.abs(currentPositionMs-originalPositionMs)<=2_500L
+            (kotlin.math.abs(currentPositionMs-originalPositionMs)<=PICKER_BUDGET_MS ||
+                currentPositionMs>originalPositionMs && exactResidentParent())
 
     /** Never spend the queue lead waiting on speculative work. The picker
      * rounded the group start up to milliseconds. Reserve that rounding
