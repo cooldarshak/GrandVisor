@@ -364,9 +364,45 @@ def thermal_evidence(report, samples):
 
 HUD_STATES = {(False, False): "OFF", (True, False): "MAP", (False, True): "TOWER", (True, True): "BOTH"}
 HUD_MATCH_FIELDS = ("routeEvidence", "displayEvidence", "thermal", "targetMeasurementStartMs")
+HUD_RAW_FIELDS = ("cell", "feeds", "block", "map", "tower", "result", "playbackSpeed", "detailedObserver",
+                  "durationMs", "cpuMs", "windowStartElapsedMs", "windowEndElapsedMs", "advancedMs",
+                  "geometryVerdict", "targetMeasurementStartMs", "requestedWindowMs")
 
 
-def audit_hud_screen(report):
+def verify_hud_window(report, summary, envelope):
+    """Cross-check a HUD cell against its separately exported observations."""
+    check(isinstance(envelope, dict) and envelope.get("kind") == "OVERLAY_CPU_WINDOW"
+          and all(envelope.get(key) == report[key] for key in ("run", "sourceSha", "apkSha256", "device"))
+          and envelope.get("orderSeed") == report["run"], "Raw HUD window belongs to a different run or candidate")
+    raw = envelope.get("window")
+    check(isinstance(raw, dict) and all(raw.get(key) == summary.get(key) and key in raw and key in summary
+                                     for key in HUD_RAW_FIELDS), "Raw HUD window differs from the summary")
+    check(raw["windowStartMediaMs"] - raw["targetMeasurementStartMs"] == summary["startOffsetMs"],
+          "Raw HUD start differs from the summary")
+
+    owners = raw["overlayWork"]["owners"]
+    check(isinstance(owners, list) and all(isinstance(owner, dict) and isinstance(owner.get("owner"), str)
+          and type(owner.get("samples")) is int and owner["samples"] >= 0 for owner in owners),
+          "Invalid raw HUD owner counters")
+    active = [owner["owner"] for owner in owners if owner["samples"]]
+    check(any(any(marker in owner for marker in ("track", "map", "edge")) for owner in active) is summary["map"]
+          and any("tower" in owner for owner in active) is summary["tower"], "Raw HUD work differs from the summary")
+
+    samples = raw["systemSamples"]
+    check(isinstance(samples, list) and samples and all(isinstance(sample, dict) for sample in samples),
+          "Missing raw HUD system samples")
+    pss = [sample["pssKiB"] for sample in samples if type(sample.get("pssKiB")) is int and sample["pssKiB"] > 0]
+    check(len(pss) == summary["observedPssSamples"] and max(pss, default=None) == summary["peakSampledProcessPssKiB"],
+          "Raw HUD PSS differs from the summary")
+    thermal = {sample.get("thermalStatus") for sample in samples}
+    check(thermal == set(summary["observedThermalStatuses"]), "Raw HUD thermal readings differ from the summary")
+    policy = summary["thermal"] != "OFF"
+    check(all(sample.get("thermalPlaybackAdaptation") is policy for sample in samples)
+          and (not policy or thermal == {summary["thermal"]}), "Raw HUD thermal policy differs from the summary")
+    return thermal
+
+
+def audit_hud_screen(report, raw_windows=None):
     """Reconcile the short-screen summary without treating it as steady-state evidence."""
     check(report.get("schema") == 5 and report.get("measurementScope") == "SCREENING_ONLY"
           and report.get("windowMs") == 12000, "Unknown HUD screen schema or duration")
@@ -391,8 +427,10 @@ def audit_hud_screen(report):
           and (reference[2] == "OFF" or type(reference[2]) is int and reference[2] in range(4))
           and type(reference[3]) is int and reference[3] >= 0, "Unverified HUD comparison conditions")
     observed = {}
+    raw_windows = raw_windows or {}
+    verified_thermal = {}
     last_end = 0
-    for row in rows:
+    for index, row in enumerate(rows, 1):
         state = (row.get("map"), row.get("tower"))
         check(all(type(flag) is bool for flag in state), "Missing HUD overlay state")
         name = HUD_STATES[state]
@@ -418,6 +456,8 @@ def audit_hud_screen(report):
         check(type(samples) is int and samples >= 0
               and (pss is None if samples == 0 else type(pss) is int and pss > 0), "Inconsistent HUD process PSS samples")
         observed[name] = dict(cpuPercentOneCore=cpu_percent, peakSampledProcessPssKiB=pss, observedPssSamples=samples)
+        if index in raw_windows:
+            verified_thermal[name] = verify_hud_window(report, row, raw_windows[index])
         last_end = end
 
     effects = report.get("cpuEffects")
@@ -430,15 +470,20 @@ def audit_hud_screen(report):
               and effect["block"] == 0 and type(effect.get("cpuPercentagePointDelta")) in (int, float)
               and math.isclose(effect["cpuPercentagePointDelta"],
                   deltas[effect["overlay"]], abs_tol=1e-6), "HUD CPU effect differs from recomputed difference")
+    all_raw = len(verified_thermal) == len(rows)
+    thermal = set().union(*verified_thermal.values())
+    thermal_match = ("UNVERIFIED" if not all_raw or any(type(value) is not int or value not in range(7) for value in thermal)
+                     else "STABLE" if len(thermal) == 1 else "CHANGED")
     return dict(workload="HUD_SCREEN", measurementScope="SCREENING_ONLY", physicalAcceptance="UNVERIFIED",
                 identity={key: report[key] for key in ("sourceSha", "apkSha256", "device", "tv", "contentId", "playbackSpeed")},
-                overlayOrder=list(observed), windows=observed, cpuPercentagePointsVsOff=deltas)
+                overlayOrder=list(observed), windows=observed, cpuPercentagePointsVsOff=deltas,
+                reconciledRawWindows=list(verified_thermal), thermalSampleMatch=thermal_match)
 
 
-def audit(report):
+def audit(report, raw_windows=None):
     check(isinstance(report, dict), "A4 report must be a JSON object")
     if report.get("kind") == "A4_HUD_SCREEN":
-        return audit_hud_screen(report)
+        return audit_hud_screen(report, raw_windows)
     check(report['kind'] == 'A4_RESOURCES' and report['result'] == 'Resource sampling completed'
           and report['restoredOriginalSelectionAndVisualMode'] is True, 'Incomplete or unrestored')
     check(all(report.get(k) for k in ('device', 'contentId', 'sourceSha', 'apkSha256')), 'Missing identity')
@@ -670,16 +715,27 @@ def load_reports(path):
     path = Path(path)
     if path.suffix.lower() != ".zip":
         with path.open(encoding="utf8") as stream:
-            yield path.name, json.load(stream)
+            yield path.name, json.load(stream), {}
         return
     with ZipFile(path) as archive:
-        entries = [entry for entry in archive.infolist()
+        files = archive.infolist()
+        entries = [entry for entry in files
                    if entry.filename.endswith(("-a4-resources.json", "-a4-hud-screen.json"))]
         check(entries, "No A4 resource or HUD reports in ZIP")
         check(len({entry.filename for entry in entries}) == len(entries), "Duplicate A4 report paths in ZIP")
         for entry in entries:
             check(entry.file_size <= 32 * 1024 * 1024, "Oversized A4 report in ZIP")
-            yield entry.filename, json.loads(archive.read(entry))
+            raw_windows = {}
+            prefix = entry.filename.removesuffix("-a4-hud-screen.json")
+            if prefix != entry.filename:
+                for index in range(1, len(HUD_STATES)+1):
+                    name = f"{prefix}-overlay-{index}.json"
+                    matching = [window for window in files if window.filename == name]
+                    if matching:
+                        check(len(matching) == 1 and matching[0].file_size <= 32 * 1024 * 1024,
+                              "Duplicate or oversized raw HUD window")
+                        raw_windows[index] = json.loads(archive.read(matching[0]))
+            yield entry.filename, json.loads(archive.read(entry)), raw_windows
 
 
 if __name__ == '__main__':
@@ -698,12 +754,13 @@ if __name__ == '__main__':
             check(len(reports) == len(candidates) == 1, "Select one A4 report per side of a comparison")
             result = compare(reports[0][1], candidates[0][1], experiment=args.experiment)
         elif len(reports) == 1:
-            result = audit(reports[0][1])
+            _, report, raw_windows = reports[0]
+            result = audit(report, raw_windows)
         else:
             result = []
-            for name, report in reports:
+            for name, report, raw_windows in reports:
                 try:
-                    result.append(dict(report=name, audit=audit(report)))
+                    result.append(dict(report=name, audit=audit(report, raw_windows)))
                 except (TypeError, KeyError, IndexError, ValueError) as error:
                     result.append(dict(report=name, status="UNVERIFIED", reason=str(error)))
         print(json.dumps(result, indent=2, allow_nan=False))

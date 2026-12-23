@@ -38,16 +38,30 @@ def hud_fixture():
                           playbackSpeed=1.5, detailedObserver=False, result="OBSERVED", qualification="QUALIFIED_INTERNAL",
                           geometryVerdict="PASS", mapWorkObserved=map_on, towerWorkObserved=tower_on,
                           routeEvidence="LOCAL|ATLAS|0|1=1080,2=540,3=540,4=540", displayEvidence="0|1|60.0", thermal=0,
+                          observedThermalStatuses=[0],
                           targetMeasurementStartMs=40000, startOffsetMs=80, windowStartElapsedMs=start,
                           windowEndElapsedMs=start+12000, durationMs=12000, advancedMs=18040, cpuMs=cpu,
                           cpuPercentOneCore=cpu/120, peakSampledProcessPssKiB=None if map_on else 345000,
                           observedPssSamples=0 if map_on else 4))
     return dict(schema=5, kind="A4_HUD_SCREEN", measurementScope="SCREENING_ONLY", windowMs=12000,
                 restoredOriginalSelectionAndVisualMode=True, result="COMPLETE", networkRouteStable=True,
-                networkAtStart=dict(validated=True), sourceSha="a"*40, apkSha256="b"*64, device="phone",
+                networkAtStart=dict(validated=True), sourceSha="a"*40, apkSha256="b"*64, device="phone", run=123,
                 tv=False, contentId=1, playbackSpeed=1.5, cells=cells,
                 cpuEffects=[dict(overlay=name, cpuPercentagePointDelta=delta, feeds=4, block=0, matched=True)
                             for name, delta in (("MAP", 20), ("TOWER", 25), ("BOTH", 50))])
+
+
+def raw_hud_windows(report):
+    envelopes = {}
+    for index, row in enumerate(report["cells"], 1):
+        samples = [dict(thermalStatus=row["observedThermalStatuses"][0], thermalPlaybackAdaptation=row["thermal"] != "OFF",
+                        pssKiB=row["peakSampledProcessPssKiB"]) for _ in range(max(1, row["observedPssSamples"]))]
+        window = dict(row, windowStartMediaMs=row["targetMeasurementStartMs"]+row["startOffsetMs"], systemSamples=samples,
+                      overlayWork=dict(owners=[dict(owner=owner, samples=1)
+                                               for owner in ("map", "tower") if row[owner]]))
+        envelopes[index] = dict(kind="OVERLAY_CPU_WINDOW", orderSeed=report["run"], window=window,
+                                **{key: report[key] for key in ("run", "sourceSha", "apkSha256", "device")})
+    return envelopes
 
 
 class Resources(unittest.TestCase):
@@ -90,8 +104,11 @@ class Resources(unittest.TestCase):
     def test_hud_zip_keeps_an_incomplete_run_beside_a_valid_run(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "device.zip"
+            report = hud_fixture()
             with ZipFile(path, "w") as bundle:
-                bundle.writestr("phone-a4-hud-screen.json", json.dumps(hud_fixture()))
+                bundle.writestr("phone-a4-hud-screen.json", json.dumps(report))
+                for index, window in raw_hud_windows(report).items():
+                    bundle.writestr(f"phone-overlay-{index}.json", json.dumps(window))
                 bundle.writestr("tv-a4-hud-screen.json", json.dumps(dict(hud_fixture(), tv=True, result="PARTIAL")))
                 bundle.writestr("unrelated.json", "not a report")
             self.assertEqual(2, len(list(load_reports(path))))
@@ -100,8 +117,31 @@ class Resources(unittest.TestCase):
             self.assertEqual(1, run.returncode)
             result = json.loads(run.stdout)
             self.assertEqual("SCREENING_ONLY", result[0]["audit"]["measurementScope"])
+            self.assertEqual(["TOWER", "OFF", "BOTH", "MAP"], result[0]["audit"]["reconciledRawWindows"])
+            self.assertEqual("STABLE", result[0]["audit"]["thermalSampleMatch"])
             self.assertEqual("UNVERIFIED", result[1]["status"])
             self.assertIn("Incomplete", result[1]["reason"])
+
+    def test_hud_raw_scope_and_counters_reject_mixed_windows(self):
+        for field, value, error in (("run", 124, "different run"), ("cpuMs", 1, "differs from the summary"),
+                                    ("windowStartMediaMs", 1, "start differs"),
+                                    ("overlayWork", dict(owners=[dict(owner="track", samples=1)]), "work differs"),
+                                    ("systemSamples", [dict(thermalStatus=0, pssKiB=123)], "PSS differs")):
+            with self.subTest(field=field):
+                report = hud_fixture()
+                raw = raw_hud_windows(report)
+                target = raw[2] if field == "run" else raw[2]["window"]
+                target[field] = value
+                with self.assertRaisesRegex(ValueError, error):
+                    audit(report, raw)
+
+    def test_hud_heat_remains_visible_when_adaptation_is_off(self):
+        report = hud_fixture()
+        for row, thermal in zip(report["cells"], (1, 1, 2, 3)):
+            row.update(thermal="OFF", observedThermalStatuses=[thermal])
+        raw = raw_hud_windows(report)
+        self.assertEqual("CHANGED", audit(report, raw)["thermalSampleMatch"])
+        self.assertEqual("UNVERIFIED", audit(report, {1: raw[1]})["thermalSampleMatch"])
 
     def test_avc_texture_transfer_reports_only_window_deltas(self):
         window = dict(frameSource="AVC_MOVING_TEXTURE", mediaOwnerId=9, avcProgrammeOwnerId=9)
