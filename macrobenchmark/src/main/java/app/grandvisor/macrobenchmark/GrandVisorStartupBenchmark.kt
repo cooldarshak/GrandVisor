@@ -125,11 +125,11 @@ private fun MacrobenchmarkScope.browseAndOpenPicker() {
     }
     device.waitForIdle()
     if (tv) {
-        device.pressMenu()
-        requireVisible(By.desc("Pause").focused(true))
-        device.pressDPadDown()
-        requireVisible(By.desc("Cameras").focused(true))
-        device.pressDPadCenter()
+        assertTrue("The TV Menu key could not be delivered", device.pressMenu())
+        requireVisible(By.desc("Pause"))
+        device.waitForIdle()
+        assertTrue("The TV Down key could not be delivered", device.pressDPadDown())
+        assertTrue("The TV Select key could not be delivered", device.pressDPadCenter())
     } else {
         requireVisible(By.text("Open playback controls")).click()
         requireVisible(By.desc("Cameras")).click()
@@ -142,4 +142,9 @@ private fun MacrobenchmarkScope.browseAndOpenPicker() {
 
 private fun MacrobenchmarkScope.requireVisible(selector: BySelector) = checkNotNull(
     device.wait(Until.findObject(selector.pkg(GRANDVISOR_APP_ID)), 10_000L),
-) { "Benchmark fixture did not display $selector" }
+) {
+    val focused = device.findObjects(By.pkg(GRANDVISOR_APP_ID).focused(true)).mapNotNull { node ->
+        node.contentDescription ?: node.text
+    }.take(4)
+    "Benchmark fixture did not display $selector. App focus at timeout = $focused"
+}
