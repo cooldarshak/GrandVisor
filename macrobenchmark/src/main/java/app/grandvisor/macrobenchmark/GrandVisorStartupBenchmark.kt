@@ -124,11 +124,16 @@ private fun MacrobenchmarkScope.browseAndOpenPicker() {
         device.swipe(x, device.displayHeight * 3 / 4, x, device.displayHeight / 3, 18)
     }
     device.waitForIdle()
-    requireVisible(By.text("Open playback controls")).click()
     if (tv) {
+        device.pressMenu()
+        requireVisible(By.desc("Pause").focused(true))
+        device.pressDPadDown()
         requireVisible(By.desc("Cameras").focused(true))
         device.pressDPadCenter()
-    } else requireVisible(By.desc("Cameras")).click()
+    } else {
+        requireVisible(By.text("Open playback controls")).click()
+        requireVisible(By.desc("Cameras")).click()
+    }
     requireVisible(By.text("Choose feeds"))
     if (tv) device.pressBack() else requireVisible(By.desc("Close camera picker")).click()
     assertTrue("The camera picker remained visible after dismissal",

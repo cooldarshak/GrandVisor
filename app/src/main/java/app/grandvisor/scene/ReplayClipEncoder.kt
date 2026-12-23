@@ -183,11 +183,16 @@ internal class ReplayClipEncoder(
         GLES20.glUniform1i(overlayUniform, 0)
         GLES20.glEnableVertexAttribArray(positionAttribute)
         GLES20.glEnableVertexAttribArray(uvAttribute)
-        quad.position(0)
-        GLES20.glVertexAttribPointer(positionAttribute, 2, GLES20.GL_FLOAT, false, 16, quad)
-        quad.position(2)
-        GLES20.glVertexAttribPointer(uvAttribute, 2, GLES20.GL_FLOAT, false, 16, quad)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        try {
+            quad.position(0)
+            GLES20.glVertexAttribPointer(positionAttribute, 2, GLES20.GL_FLOAT, false, 16, quad)
+            quad.position(2)
+            GLES20.glVertexAttribPointer(uvAttribute, 2, GLES20.GL_FLOAT, false, 16, quad)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        } finally {
+            GLES20.glDisableVertexAttribArray(positionAttribute)
+            GLES20.glDisableVertexAttribArray(uvAttribute)
+        }
     }
 
     fun frame(timestampNs: Long, draw: () -> Unit) {

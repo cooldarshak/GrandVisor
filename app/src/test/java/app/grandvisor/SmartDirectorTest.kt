@@ -46,6 +46,9 @@ class SmartDirectorTest {
         assertEquals(DirectorCutPolicy(1_500, 20), directorRouteQualification(manifest(rule), key))
         rule.put("pitEvidenceSha256", "c".repeat(64))
         assertEquals(DirectorCutPolicy(1_500, 20, pitOnboards = true), directorRouteQualification(manifest(rule), key))
+        rule.put("preparedCutEvidenceSha256", "d".repeat(64))
+        assertEquals(DirectorCutPolicy(1_500, 20, pitOnboards = true, preparedCuts = true),
+            directorRouteQualification(manifest(rule), key))
     }
 
     @Test fun choosesConfirmedOvertakeAndExcludesUnknownFutureAndStaleCameras() {

@@ -27,11 +27,12 @@ grep -Eq '^OK \(2 tests\)$' < <(tr -d '\r' < "$scratch/instrumentation.txt")
 adb pull "$remote/." "$scratch/profile"
 
 shopt -s globstar nullglob
-baseline=("$scratch/profile/"**/*-baseline-prof.txt)
-startup=("$scratch/profile/"**/*-startup-prof.txt)
-[[ ${#baseline[@]} == 2 && ${#startup[@]} == 1 && -s "${baseline[0]}" && -s "${baseline[1]}" && -s "${startup[0]}" ]]
+navigation=("$scratch/profile/"**/GrandVisorBaselineProfile_recordBrowseAndPlayerControls-baseline-prof.txt)
+startup=("$scratch/profile/"**/GrandVisorBaselineProfile_recordSignedOutStartup-startup-prof.txt)
+[[ ${#navigation[@]} == 1 && ${#startup[@]} == 1 && -s "${navigation[0]}" && -s "${startup[0]}" ]]
 mkdir -p "$out"
-LC_ALL=C sort -u "${baseline[@]}" | awk '!/Lapp\/grandvisor\/A5UiBenchmarkActivity[$;]/' > "$out/baseline-prof.txt"
+LC_ALL=C sort -u "${navigation[0]}" "${startup[0]}" |
+    awk '!/Lapp\/grandvisor\/[^;]*A5UiBenchmarkActivity/' > "$out/baseline-prof.txt"
 test -s "$out/baseline-prof.txt"
 cp "${startup[0]}" "$out/startup-prof.txt"
 {

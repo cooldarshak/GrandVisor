@@ -1,6 +1,7 @@
 package app.grandvisor
 
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -12,18 +13,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 
 /** An offline entry point packaged only in the profileable benchmark variant. */
 class A5UiBenchmarkActivity : ComponentActivity() {
     private lateinit var owner: AppState
+    private var viewer by mutableStateOf(false)
+
+    // The offline fixture uses Menu to enter the viewer after browsing with a
+    // remote. A touch injection here would switch Android back to touch mode.
+    @android.annotation.SuppressLint("RestrictedApi")
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (::owner.isInitialized && owner.isTv && !viewer && event.keyCode == KeyEvent.KEYCODE_MENU) {
+            if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) viewer = true
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,12 +53,9 @@ class A5UiBenchmarkActivity : ComponentActivity() {
         }
         setContent {
             AppTheme {
-                var viewer by remember { mutableStateOf(false) }
-                val inputMode = LocalInputModeManager.current
                 LaunchedEffect(viewer) {
                     if (viewer && owner.isTv) {
-                        inputMode.requestInputMode(InputMode.Keyboard)
-                        owner.wantFeedFocus = true
+                        owner.wantPlayFocus = true
                     }
                 }
                 BackHandler(viewer && owner.picker == null) { viewer = false }

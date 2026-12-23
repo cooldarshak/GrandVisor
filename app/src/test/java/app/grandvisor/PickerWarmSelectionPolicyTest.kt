@@ -4,6 +4,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PickerWarmSelectionPolicyTest {
+    @Test fun preparedLayoutAppendsOrReplacesExactlyOneSecondaryLane() {
+        val policy = PickerWarmSelectionPolicy
+        val incumbent = listOf("F1 Live", "VER", "NOR")
+        assertEquals(listOf("F1 Live", "VER", "NOR", "LEC", "PIA"),
+            policy.preparedOrder(incumbent, listOf("LEC", "PIA"), null))
+        assertEquals(listOf("F1 Live", "LEC", "NOR"), policy.preparedOrder(incumbent, listOf("LEC"), 1))
+        assertNull(policy.preparedOrder(incumbent, listOf("LEC"), 0))
+        assertNull(policy.preparedOrder(incumbent, listOf("LEC", "PIA"), 1))
+        assertNull(policy.preparedOrder(incumbent, listOf("LEC"), 3))
+    }
+
+    @Test fun preparedLayoutAdoptsTheCommittedCountAndRequiresTheOriginalTiles() {
+        val policy = PickerWarmSelectionPolicy
+        val main = Any()
+        val oldOnboard = Any()
+        val added = Any()
+        val original = listOf(main, oldOnboard)
+        assertTrue(policy.retainsPreparedTiles(original, original, 2))
+        assertTrue(policy.retainsPreparedTiles(original, listOf(main, oldOnboard, added), 3))
+        assertFalse(policy.retainsPreparedTiles(original, original, 3))
+        assertFalse(policy.retainsPreparedTiles(original, listOf(Any(), oldOnboard, added), 3))
+        assertFalse(policy.retainsPreparedTiles(original, listOf(main, added, oldOnboard), 3))
+    }
+
     @Test fun mixedExplicitClearRenditionsCanStageWithTheProgrammeHeight() {
         val high = VideoQuality.P1080
         val low = VideoQuality.P540

@@ -351,9 +351,9 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                     "Unable to bind clear Cast video output"
                 }
                 if (changed) EGL14.eglSwapInterval(display, 0)
+                bindVideoProgram()
                 fun clearTarget() {
                     GLES20.glViewport(0, 0, target.width, target.height)
-                    GLES20.glClearColor(0f, 0f, 0f, 1f)
                     GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                 }
                 val independent=asyncInput
@@ -451,6 +451,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                     if (clip === encoder && !released) {
                         try {
                             check(status == PixelCopy.SUCCESS) { "Viewer capture failed (PixelCopy $status)" }
+                            videoShader.borrowedContext()
                             encoder.frame(requestedAt)
                             val delayMs = (40L - (System.nanoTime() - requestedAt) / 1_000_000L).coerceAtLeast(0L)
                             gl.postDelayed({ if (clip === encoder) copyReplayFrame(source, bounds, encoder) }, delayMs)
@@ -494,6 +495,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
     private var decoderTexture: SurfaceTexture? = null
     private var texture = 0
     private var program = 0
+    private var imageUniform = -1
     private var transformUniform = -1
     private var positionAttribute = -1
     private var uvAttribute = -1
@@ -504,6 +506,8 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
     private var outputWidth = 0
     private var outputHeight = 0
     private val transform = FloatArray(16)
+    private val videoShader = SceneVideoShaderState()
+    private var transformUploads = 0L
     private var cachedModel: VideoScene? = null
     // Shared by clear archive, authorized Widevine and the TV Cast receiver.
     // Reuses small native vertex buffers during dragging and layout transitions.
@@ -863,7 +867,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         val linked = IntArray(1); GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linked, 0)
         check(linked[0] != 0) { "Scene shader link failed" }
         GLES20.glDeleteShader(vertex); GLES20.glDeleteShader(fragment)
-        val imageUniform = GLES20.glGetUniformLocation(program, "image")
+        imageUniform = GLES20.glGetUniformLocation(program, "image")
         transformUniform = GLES20.glGetUniformLocation(program, "st")
         positionAttribute = GLES20.glGetAttribLocation(program, "p")
         uvAttribute = GLES20.glGetAttribLocation(program, "uv")
@@ -872,11 +876,8 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         }
         // This context uses one program for the local and Cast output windows.
         // The independent decoder latch has its own shared context and state.
-        GLES20.glUseProgram(program)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glUniform1i(imageUniform, 0)
-        GLES20.glEnableVertexAttribArray(positionAttribute)
-        GLES20.glEnableVertexAttribArray(uvAttribute)
+        videoShader.reset()
+        bindVideoProgram()
         createDecoderTexture()
         val independent = if (asyncLatchDisabled) null else try {
             SceneAsyncTextureLatch.tryCreate(display, selected, contextGl, texture, false, gl)
@@ -1104,6 +1105,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         val model = renderScene ?: return null
         if (!outputReadiness.matches(surfaceEpoch) || !atlasCurrent(model)) return null
         if (window == EGL14.EGL_NO_SURFACE || !EGL14.eglMakeCurrent(display, window, window, contextGl)) return null
+        bindVideoProgram()
         val producerOnly = suppressLocalPreview()
         // Retain the previous front buffer until a real fenced sample arrives.
         if (allowClearAtlasOwnerReuse && !producerOnly && !hasFrame && model.atlasGeneration != 0L) return null
@@ -1113,7 +1115,6 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         Trace.beginSection("PitwallGlDraw")
         fun clearOutput(){
             GLES20.glViewport(0, 0, outputWidth, outputHeight)
-            GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         }
         val sampledAt = try {
@@ -1286,12 +1287,14 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                     "owner=$graphicsOwnerId epoch=$surfaceEpoch route=TEXTURE latched=${metrics.latched} uniqueSubmits=${metrics.presented} "+
                     "maxGapMs=${metrics.maxDisplayGapMs} maxLatchMs=${metrics.maxLatchMs} maxSwapMs=${metrics.maxSwapMs} "+
                     "callbackGaps=${metrics.callbackGaps} duplicateDraws=${metrics.noNewVideoDraws} deferrals=${metrics.pacingDeferrals} "+
+                    "transformUploads=$transformUploads "+
                     "unavailableDraws=${metrics.unavailableDraws} timestampRegressions=${metrics.surfaceTimestampRegressions} "+
                     "codecCallbacks=${correlation?.codecFrames?:-1L} codecMatchedLatches=${correlation?.matchedLatches?:-1L} "+
                     "latchP95Ms=${metrics.latchDurations.percentileUpperMs(95)} submitP95Ms=${metrics.glDrawDurations.percentileUpperMs(95)} "+
                     "swapP95Ms=${metrics.eglSwapDurations.percentileUpperMs(95)} physicalPresentation=UNKNOWN")
             }
             lastPlanJStageCaptureId=captureId
+            transformUploads = 0L
             latchContentionDraws=0L
             lastLogNs = now
         }
@@ -1307,10 +1310,24 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         codecCorrelation?.atlasFence?.allows(input, model.atlasGeneration, timestampNs, latchNs)
             ?: (model.atlasGeneration == 0L)
 
+    private fun bindVideoProgram() {
+        if (!videoShader.bindingRequired) return
+        GLES20.glUseProgram(program)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glUniform1i(imageUniform, 0)
+        GLES20.glEnableVertexAttribArray(positionAttribute)
+        GLES20.glEnableVertexAttribArray(uvAttribute)
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        videoShader.markBound()
+    }
+
     private fun drawVideoGl(requested: VideoScene): VideoScene {
         val model = codecCorrelation?.atlasFence?.sceneForSample(requested) ?: requested
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
-        GLES20.glUniformMatrix4fv(transformUniform, 1, false, transform, 0)
+        if (videoShader.updateTransform(transform)) {
+            GLES20.glUniformMatrix4fv(transformUniform, 1, false, transform, 0)
+            transformUploads++
+        }
         if (cachedModel != model) {
             trianglesAvailable = triangleBatch.update(model)
             cachedQuads = if (trianglesAvailable) emptyList() else quadBuffers.update(model)
@@ -1471,8 +1488,10 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         quadBuffers.clear()
         triangleBatch.clear()
         trianglesAvailable = false
+        videoShader.reset()
+        transformUploads = 0L
         texture = 0; program = 0
-        transformUniform = -1; positionAttribute = -1; uvAttribute = -1
+        imageUniform = -1; transformUniform = -1; positionAttribute = -1; uvAttribute = -1
         graphicsLifetime = -1L
         graphicsAtlasWidth = 0; graphicsAtlasHeight = 0
         SceneGraphicsOwners.process.remove(graphicsOwnerId, steps.failedCount)

@@ -12,6 +12,17 @@ internal object PickerWarmSelectionPolicy {
     private const val PLAYBACK_FLOOR_MS = 6_000L
     private const val MIN_COMPANION_MS = 500L
 
+    /** The programme occupies the first lane. A replacement preserves every other lane's order. */
+    fun <T> preparedOrder(incumbent: List<T>, incoming: List<T>, replacementIndex: Int?): List<T>? {
+        if (incumbent.isEmpty() || incoming.isEmpty()) return null
+        if (replacementIndex == null) return incumbent + incoming
+        if (replacementIndex !in 1..incumbent.lastIndex || incoming.size != 1) return null
+        return incumbent.toMutableList().apply { this[replacementIndex] = incoming.single() }
+    }
+
+    fun <T : Any> retainsPreparedTiles(incumbent: List<T>, selected: List<T>, expectedCount: Int): Boolean =
+        selected.size == expectedCount && incumbent.indices.all { selected.getOrNull(it) === incumbent[it] }
+
     /** Clear local staging passes an exact height for every lane. The lead
      * height sizes preparation and never replaces a camera's explicit pin. */
     fun exactClearPreferredHeight(qualities: List<VideoQuality>, allPinned: Boolean): Int? {

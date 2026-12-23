@@ -28,6 +28,19 @@ class ProductionWiringTests(unittest.TestCase):
         cancel = arm.index("selectionTransitions.cancel(transition)")
         self.assertTrue(begin < exchange < accept < cancel)
 
+    def test_director_prepared_cut_requires_the_armed_cut_and_uses_the_current_offer(self):
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        stage = app.split("private class PickerPreparedArchive(", 1)[1].split("private class DirectPickerPreload(", 1)[0]
+        self.assertIn("cut(applied = false)", stage)
+        self.assertIn("cut(applied = true)?.startUs != armedCut", stage)
+        auto = app.split("private fun advanceDirectorPreparedCut(", 1)[1].split("internal fun directorTick(", 1)[0]
+        self.assertLess(auto.index("promotePickerMetadata("), auto.index("switchFeed("))
+        self.assertNotIn("streamFor(", auto)
+        switch = app.split("val switchJob = taskWithJob(", 1)[1].split("switchJob.invokeOnCompletion", 1)[0]
+        self.assertIn("val stream = directorCut?.offer ?: try", switch)
+        self.assertIn("requirePreparedArchive = directorCut != null", switch)
+        self.assertLess(app.index("if (adopted == null && requirePreparedArchive)"), app.index("adopted ?: capture.prepareVod("))
+
     def test_failed_camera_run_recovers_under_ownership_guards_without_overwriting_failure(self):
         benchmark = contents("app/src/main/java/app/grandvisor/PlanRProductionBenchmark.kt")
         recovery = benchmark.split("runA401(channels,anchor)", 1)[1].split("else if(picker)", 1)[0]
