@@ -186,6 +186,20 @@ class OwnershipManifestTest(unittest.TestCase):
         self.assertEqual({"PROGRAMME": 1}, result["coverage"]["nativeOriginBodyProgressByRoute"])
         self.assertNotIn("origin.admit/PROGRAMME", result["coverage"]["missingNativeRoutes"])
 
+    def test_retired_origin_probes_are_terminal_without_body_credit(self):
+        grant = ("A31_OWNER session=s operation=origin.admit owner=1 generation=3 ticket=1 sequence=1 "
+                 "invoked=true accepted=true consumed=true reference=false route=PREPARATION reason=NONE effect=GRANTED")
+        terminal = ("A31_OWNER session=s operation=origin.admit owner=1 generation=3 ticket=1 sequence=2 "
+                    "invoked=false accepted=false consumed=false reference=false route=PREPARATION ")
+        self.assertEqual(1, reconcile(self.manifest, [grant])["coverage"]["unfinishedOriginProbes"])
+        for reason in ("SUPERSEDED", "NETWORK_CHANGED"):
+            result = reconcile(self.manifest, [grant, terminal + f"reason={reason} effect=CANCELLED"])
+            self.assertEqual([], result["findings"])
+            self.assertEqual(0, result["coverage"]["unfinishedOriginProbes"])
+            self.assertEqual({}, result["coverage"]["nativeOriginBodyProgressByRoute"])
+            forged = reconcile(self.manifest, [grant, terminal + f"reason={reason} effect=BODY_PROGRESS"])
+            self.assertEqual("FAIL", forged["status"])
+
     def test_publications_are_independent_of_selection_terminal_and_handle_snapshot(self):
         def publish(seq, ticket, route="ORDINARY"):
             return (f"A31_OWNER session=s operation=selection.publish owner=1 sequence={seq} generation=0 "

@@ -38,12 +38,13 @@ internal class OriginRecoveryGate(
     enum class Outcome { REACHABLE, TRANSIENT_FAILURE, CANCELLED }
     data class Permit internal constructor(val origin: String, val generation: Long, val id: Long,
                                            val probe: Boolean, val priority: OriginRecoveryPriority,
-                                           val admittedOrder: Long)
+                                           val admittedOrder: Long, val recoveryBodyObserved: Boolean = false)
     private data class Waiter(val id:Long,val deadlineMs:Long,val priority:OriginRecoveryPriority)
     private class Outage(var lastFailure: Long, var nextProbe: Long) {
         var recovering = true
         var programmeProbe: Long? = null
         var preparationProbe: Long? = null
+        var preparationSuperseded = false
         val waiters = mutableListOf<Waiter>()
 
         fun probe(priority: OriginRecoveryPriority) =
@@ -53,7 +54,11 @@ internal class OriginRecoveryGate(
             priority == OriginRecoveryPriority.PREPARATION && preparationProbe != null
 
         fun setProbe(priority: OriginRecoveryPriority, id: Long?) {
-            if (priority == OriginRecoveryPriority.PROGRAMME) programmeProbe = id else preparationProbe = id
+            if (priority == OriginRecoveryPriority.PROGRAMME) programmeProbe = id
+            else {
+                preparationProbe = id
+                preparationSuperseded = false
+            }
         }
     }
     private val origins = linkedMapOf<String, Outage>()
@@ -92,6 +97,18 @@ internal class OriginRecoveryGate(
         lastObservation = observation.sequence
         if (observation.handle == null) return
         if (networkHandle != observation.handle) {
+            if (PlanA31OwnerTrace.observingOperations) {
+                for (state in origins.values) {
+                    state.programmeProbe?.let { id ->
+                        recordProbeEnd(generation, id, OriginRecoveryPriority.PROGRAMME,
+                            PlanA31OwnerTrace.Effect.CANCELLED, "NETWORK_CHANGED")
+                    }
+                    state.preparationProbe?.let { id ->
+                        recordProbeEnd(generation, id, OriginRecoveryPriority.PREPARATION,
+                            PlanA31OwnerTrace.Effect.CANCELLED, "NETWORK_CHANGED")
+                    }
+                }
+            }
             networkHandle = observation.handle
             generation++
             origins.clear()
@@ -302,17 +319,19 @@ internal class OriginRecoveryGate(
         if (!permit.probe || permit.generation != generation) return permit
         val state = origins[permit.origin]
         if (state?.probe(permit.priority) != permit.id) return permit
-        finishProbe(permit, state, Outcome.REACHABLE, clockMs(), bodyProgress = true)
-        return permit.copy(probe = false)
+        val bodyObserved = finishProbe(permit, state, Outcome.REACHABLE, clockMs(), bodyProgress = true)
+        return permit.copy(probe = false, recoveryBodyObserved = bodyObserved)
     }
 
-    private fun finishProbe(permit: Permit, state: Outage, outcome: Outcome, now: Long, bodyProgress: Boolean = false) {
+    private fun finishProbe(permit: Permit, state: Outage, outcome: Outcome, now: Long, bodyProgress: Boolean = false): Boolean {
+        val superseded = permit.priority == OriginRecoveryPriority.PREPARATION && state.preparationSuperseded
         state.setProbe(permit.priority, null)
         // Once the programme has its own probe, only its bytes can end that
-        // recovery. A candidate segment can succeed while the programme stalls.
+        // recovery. A superseded preparation socket still owns its lane
+        // until completion, but its result cannot mutate a later outage.
         if (!state.recovering) {
             origins.remove(permit.origin)
-        } else if (permit.priority == OriginRecoveryPriority.PROGRAMME || state.programmeProbe == null) {
+        } else if (!superseded && (permit.priority == OriginRecoveryPriority.PROGRAMME || state.programmeProbe == null)) {
             when (outcome) {
                 Outcome.REACHABLE -> {
                     recovered.remove(permit.origin)
@@ -323,6 +342,7 @@ internal class OriginRecoveryGate(
                     if (state.preparationProbe == null) origins.remove(permit.origin)
                     else {
                         state.recovering = false
+                        state.preparationSuperseded = true
                         state.waiters.clear()
                     }
                 }
@@ -332,14 +352,24 @@ internal class OriginRecoveryGate(
         }
         signal()
         if (PlanA31OwnerTrace.observingOperations) {
-            val effect = when (outcome) {
+            val effect = if (superseded) PlanA31OwnerTrace.Effect.CANCELLED else when (outcome) {
                 Outcome.REACHABLE -> if (bodyProgress) PlanA31OwnerTrace.Effect.BODY_PROGRESS
                     else PlanA31OwnerTrace.Effect.RESPONSE_ONLY
                 Outcome.TRANSIENT_FAILURE -> PlanA31OwnerTrace.Effect.FAILED
                 Outcome.CANCELLED -> PlanA31OwnerTrace.Effect.CANCELLED
             }
-            ownership.decision("origin.admit", permit.generation, permit.id, false, false, false, false,
-                permit.priority.name, effect = effect)
+            recordProbeEnd(permit.generation, permit.id, permit.priority, effect,
+                if (superseded) "SUPERSEDED" else "NONE")
+        }
+        return bodyProgress && !superseded
+    }
+
+    private fun recordProbeEnd(epoch: Long, id: Long, priority: OriginRecoveryPriority,
+                               effect: PlanA31OwnerTrace.Effect, reason: String) {
+        // A diagnostic failure cannot hold back a loader or network transition.
+        runCatching {
+            ownership.decision("origin.admit", epoch, id, false, false, false, false,
+                priority.name, reason, effect)
         }
     }
 

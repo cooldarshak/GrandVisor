@@ -168,7 +168,9 @@ internal object PlanA31OwnerTrace {
                 }
                 val valid = generation >= 0 && ticket > 0 &&
                     (route == "PROGRAMME" || route == "PREPARATION") && if (terminal) {
-                    !invoked && !accepted && !consumed && !reference && reason == "NONE" &&
+                    val terminalReason = reason == "NONE" || effect == Effect.CANCELLED &&
+                        (reason == "NETWORK_CHANGED" || reason == "SUPERSEDED" && route == "PREPARATION")
+                    !invoked && !accepted && !consumed && !reference && terminalReason &&
                         (prior == null || prior.route == route && !prior.ended)
                 } else {
                     prior == null && (effect == Effect.GRANTED || effect == Effect.QUEUED ||
@@ -298,6 +300,7 @@ internal object PlanA31OwnerTrace {
                 .put("originProbeEffectsByRoute", JSONObject(originProbeEffects))
                 .put("nativeOriginBodyProgressByRoute", JSONObject(nativeOriginBodyProgress))
                 .put("unmatchedOriginProbes", unmatchedOriginProbes)
+                .put("unfinishedOriginProbes", originProbes.values.count { !it.ended })
                 .put("unmatchedArchiveClaims", unmatchedArchiveClaims)
                 .put("unmatchedPermissions", unmatchedPermissions)
                 .put("operations", operations)

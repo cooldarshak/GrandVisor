@@ -11,6 +11,17 @@ binds the install checks to that APK. The candidate defers unused map sampling
 work and fences queued HUD frames across surface revisions. The physical
 resource, lifecycle, network, session authority, and parity checks remain open.
 
+### Network recovery follow-up · A4-03 and A4-05
+
+A preparation probe can still hold a transport lane after the programme has
+recovered. Retain that reservation until the probe returns bytes or terminates.
+Treat its completion as a retirement and preserve the later outage's retry delay.
+When the default network changes, retire every elected probe against its original
+generation in both evidence paths. An archive edit cancelled during an in-flight
+read discards the probe result and closes the request. Capture reports distinguish
+ended probes from probes still open at export. A real authorized network change
+and resumed picture and sound remain the physical check.
+
 ### Previous signed candidate · build 82
 
 GrandVisor 1.0.2636 at `264c47a20df7681ebbef9965c3d24c407c28dc6b`

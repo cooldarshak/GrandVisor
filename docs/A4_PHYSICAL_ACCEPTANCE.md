@@ -23,6 +23,8 @@ For the active parity inventory, run `python3 scripts/plan_a31_parity.py --a4 --
 
 For Rust authority coverage, run `python3 scripts/plan_a31_authority.py --exclude-avc --apk <signed.apk> --logs <Benchmark.zip>`. The audit reports held AVC single-decoder routes separately from missing active routes and still validates every supplied receipt. A correctly scoped report remains observational until the authorized workload supplies the required effects.
 
+During the network recovery check, retain the trace through renewed programme video and audio. On a network replacement, an elected old-network probe should end as `CANCELLED` with `NETWORK_CHANGED`. A preparation probe superseded by programme recovery should end with `SUPERSEDED`. Require a matching native grant and `BODY_PROGRESS` from the same current probe to credit Rust recovery. The audit lists probes still open at the end of a bounded capture under `unfinishedOriginProbes`.
+
 | Milestone | Remaining physical evidence |
 |---|---|
 | **A4-01 — Camera editing** | On each target route and device, collect at least 20 independent attempts per readiness class, direction and speed being qualified. Include cancelled, rejected, superseded and unverified attempts. Verify p95 against the table below. Include same-position cold and warm edits, a resident retained tile, exact prepared cut, expired or partially prepared add, cold add, and bulk changes. Measure real picture and audio and the decoder count through each change. Compare identical phone or TV manual edits to scripted edits separately. |

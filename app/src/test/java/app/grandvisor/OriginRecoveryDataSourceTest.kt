@@ -288,6 +288,28 @@ class OriginRecoveryDataSourceTest {
         assertFalse(gate.acquire(key, ::observe).probe)
     }
 
+    @Test fun bytesReturnedWhileEditIsCancelledDoNotFinishTheRecoveryProbe() {
+        val gate = OriginRecoveryGate(cooldownMs = 0L)
+        gate.complete(gate.acquire(key, ::observe), OriginRecoveryGate.Outcome.TRANSIENT_FAILURE, observe())
+        val transport = Source(uri)
+        var cancelled = false
+        val upstream = object : DataSource by transport {
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                val count = transport.read(buffer, offset, length)
+                cancelled = true
+                return count
+            }
+        }
+        val probe = OriginRecoveryDataSource(upstream, gate, ::observe, playbackReadCancelled = { cancelled })
+        assertEquals(2L, probe.open(spec))
+        val failure = assertThrows(InterruptedIOException::class.java) { probe.read(ByteArray(2), 0, 2) }
+        assertEquals(NetworkRetryBudget.Failure.CANCELLED, NetworkRetryBudget.classify(failure))
+        probe.close()
+        assertEquals(1, transport.reads)
+        assertEquals(1, transport.closes)
+        assertTrue(gate.acquire(key, ::observe).probe)
+    }
+
     @Test fun fatalAndCancelledOpenDoNotManufactureTransportOutages() {
         val gate = OriginRecoveryGate(cooldownMs = 0)
         for (failure in listOf(FileNotFoundException("fixture"), InterruptedIOException("fixture"))) {
@@ -303,14 +325,19 @@ class OriginRecoveryDataSourceTest {
         val gate = OriginRecoveryGate(cooldownMs = 0)
         val error = SocketTimeoutException("fixture body timeout")
         var cancelled = false
-        val upstream = Source(uri, onRead = error)
+        val transport = Source(uri, onRead = error)
+        val upstream = object : DataSource by transport {
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                cancelled = true
+                return transport.read(buffer, offset, length)
+            }
+        }
         val source = OriginRecoveryDataSource(upstream, gate, ::observe, playbackReadCancelled = { cancelled })
         assertEquals(2L, source.open(spec))
-        cancelled = true
         val retired = assertThrows(InterruptedIOException::class.java) { source.read(ByteArray(2), 0, 2) }
         assertSame(error, retired.cause)
         assertEquals(NetworkRetryBudget.Failure.CANCELLED, NetworkRetryBudget.classify(retired))
-        assertEquals(1, upstream.closes)
+        assertEquals(1, transport.closes)
         // A request cancelled before admission must not enter the wire.
         val unopened = Source(uri)
         val next = OriginRecoveryDataSource(unopened, gate, ::observe, playbackReadCancelled = { cancelled })

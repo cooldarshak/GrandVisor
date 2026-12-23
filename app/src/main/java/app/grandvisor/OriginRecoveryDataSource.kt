@@ -257,7 +257,11 @@ internal class OriginRecoveryDataSource(
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         try {
+            if (playbackReadCancelled?.invoke() == true) throw InterruptedIOException("Playback media read cancelled")
             val count = upstream.read(buffer, offset, length)
+            // A cancelled edit may still receive bytes from an in-flight
+            // provider read. Those bytes cannot finish a recovery probe.
+            if (playbackReadCancelled?.invoke() == true) throw InterruptedIOException("Playback media read cancelled")
             if (count == C.RESULT_END_OF_INPUT && remainingBodyBytes > 0L)
                 throw OriginTruncatedBodyException(checkNotNull(bodyOrigin))
             if (count > 0 && remainingBodyBytes >= 0L)
@@ -266,7 +270,7 @@ internal class OriginRecoveryDataSource(
             if (count > 0 || count == C.RESULT_END_OF_INPUT) reachable = true
             if (count > 0 && permit?.probe == true) permit = permit?.let { owned ->
                 val next = gate.progressed(owned, observation())
-                if (owned.probe && !next.probe && DiagnosticLogs.recording)
+                if (next.recoveryBodyObserved && DiagnosticLogs.recording)
                     android.util.Log.i("PitwallPlayback", "ORIGIN_RECOVERY_PROGRESS requestId=$requestId " +
                         "permitId=${owned.id} generation=${owned.generation} firstBodyBytes=$count " +
                         "bodyWaitMs=${(now() - probeStartedMs).coerceAtLeast(0L)}")

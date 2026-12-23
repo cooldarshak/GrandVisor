@@ -200,6 +200,10 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "stalePreparationBodyCannotClearTheSecondProgrammeOutage",
+              "stalePreparationFailureCannotExtendTheSecondProgrammeCooldown",
+              "networkChangeRetiresEachProbeOnceWithoutCreditingOldBytes",
+              "bytesReturnedWhileEditIsCancelledDoNotFinishTheRecoveryProbe",
               "exactDrawSnapshotAlsoSuppliesAHitSamplerWithNativeRequested",
               "invalidTranslationsCannotProduceLeasedFramesAndReturnTheSlot",
               "reusedRasterRetainsEachQueuedFramesOwnSurfaceRevision",

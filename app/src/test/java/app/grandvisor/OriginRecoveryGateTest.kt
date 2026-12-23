@@ -278,6 +278,37 @@ class OriginRecoveryGateTest {
         assertTrue(gate.acquire(origin, ::observe).probe)
     }
 
+    @Test fun stalePreparationBodyCannotClearTheSecondProgrammeOutage() {
+        val gate = OriginRecoveryGate(cooldownMs = 0L)
+        outage(gate)
+        val oldPreparation = gate.acquire(origin, ::observe, priority = OriginRecoveryPriority.PREPARATION)
+        val programme = gate.acquire(origin, ::observe)
+        assertTrue(gate.progressed(programme, observe()).recoveryBodyObserved)
+        outage(gate)
+
+        val retired = gate.progressed(oldPreparation, observe())
+        assertFalse(retired.probe)
+        assertFalse(retired.recoveryBodyObserved)
+        assertTrue(gate.acquire(origin, ::observe).probe)
+    }
+
+    @Test fun stalePreparationFailureCannotExtendTheSecondProgrammeCooldown() {
+        val clock = AtomicLong(100L)
+        val gate = OriginRecoveryGate(clockMs = clock::get, waitMs = 100L, cooldownMs = 250L)
+        outage(gate)
+        clock.set(350L)
+        val oldPreparation = gate.acquire(origin, ::observe, priority = OriginRecoveryPriority.PREPARATION)
+        val programme = gate.acquire(origin, ::observe)
+        gate.progressed(programme, observe())
+        outage(gate)
+        clock.set(599L)
+        gate.complete(oldPreparation, OriginRecoveryGate.Outcome.TRANSIENT_FAILURE, observe())
+
+        clock.set(600L)
+        val next = gate.acquire(origin, ::observe, cancelled = { clock.incrementAndGet() > 605L })
+        assertTrue(next.probe)
+    }
+
     @Test fun eightConcurrentRequestsHaveOneRecoveryProbeUntilReachable() {
         val gate = OriginRecoveryGate(waitMs = 4_000, cooldownMs = 0)
         outage(gate)
@@ -430,6 +461,31 @@ class OriginRecoveryGateTest {
             gate.complete(old,OriginRecoveryGate.Outcome.TRANSIENT_FAILURE,observe())
             assertFalse(gate.acquire(origin,::observe).probe)
         }finally{pool.shutdownNow()}
+    }
+
+    @Test fun networkChangeRetiresEachProbeOnceWithoutCreditingOldBytes() {
+        val gate = OriginRecoveryGate(cooldownMs = 0L)
+        val capture = checkNotNull(PlanA31OwnerTrace.beginOperations())
+        try {
+            outage(gate)
+            val preparation = gate.acquire(origin, ::observe, priority = OriginRecoveryPriority.PREPARATION)
+            val programme = gate.acquire(origin, ::observe)
+            network.set(2)
+            gate.networkChanged(observe())
+            assertFalse(gate.progressed(programme, observe()).recoveryBodyObserved)
+            gate.complete(preparation, OriginRecoveryGate.Outcome.TRANSIENT_FAILURE, observe())
+            gate.networkChanged(observe())
+            assertFalse(gate.acquire(origin, ::observe).probe)
+            val report = capture.finish()
+            val effects = report.getJSONObject("originProbeEffectsByRoute")
+            assertEquals(1, effects.getInt("PROGRAMME/CANCELLED"))
+            assertEquals(1, effects.getInt("PREPARATION/CANCELLED"))
+            assertFalse(effects.has("PROGRAMME/BODY_PROGRESS"))
+            assertEquals(0, report.getInt("unfinishedOriginProbes"))
+            assertEquals(0, report.getInt("findings"))
+        } finally {
+            capture.finish()
+        }
     }
 
     @Test fun earliestDeadlineWinsEvenWhenItsNetworkObservationFinishesLater() {

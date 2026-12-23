@@ -268,7 +268,10 @@ def reconcile(manifest, lines, *, exclude_avc=False):
             )
             valid = route in ("PROGRAMME", "PREPARATION") and int(event["ticket"]) > 0
             if terminal:
-                valid = valid and authority == ("false", "false", "false", "false", "NONE")
+                terminal_reason = authority[-1] == "NONE" or effect == "CANCELLED" and (
+                    authority[-1] == "NETWORK_CHANGED" or authority[-1] == "SUPERSEDED" and route == "PREPARATION"
+                )
+                valid = valid and authority[:4] == ("false", "false", "false", "false") and terminal_reason
                 valid = valid and (prior is None or (prior[0] == route and not prior[2]))
             else:
                 valid = valid and prior is None and (native or reference_decision)
@@ -457,6 +460,7 @@ def reconcile(manifest, lines, *, exclude_avc=False):
                          "unmatchedArchiveClaims": unmatched_claims,
                          "unmatchedPermissions": unmatched_permissions,
                          "unmatchedOriginProbes": unmatched_origin_probes,
+                         "unfinishedOriginProbes": sum(not ended for _, _, ended in origin_probes.values()),
                          "nativeOriginBodyProgressByRoute": dict(native_origin_progress),
                          "unverifiedAvcReceipts": dict(unverified_avc),
                          "matchedOrdinarySelections": paired,
