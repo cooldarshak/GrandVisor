@@ -33,6 +33,16 @@ For Rust authority coverage, run `python3 scripts/plan_a31_authority.py --exclud
 
 During the network recovery check, retain the trace through renewed programme video and audio. On a network replacement, an elected old-network probe should end as `CANCELLED` with `NETWORK_CHANGED`. A preparation probe superseded by programme recovery should end with `SUPERSEDED`. Require a matching native grant and `BODY_PROGRESS` from the same current probe to credit Rust recovery. The audit lists probes still open at the end of a bounded capture under `unfinishedOriginProbes`.
 
+Use this route checklist for the ten active receipts absent from the build 84 phone export. Record the time of each action so the next audit can pair it with the owner and resulting picture or sound.
+
+| Action on a clear HEVC replay | Receipt to check |
+|---|---|
+| Apply a camera change, then supersede it while it is preparing. Include an attempt where the incumbent survives or is restored. | `selection.cancel/ORDINARY` and `selection.restore/ORDINARY`. Dismissing a picker before Apply never starts a selection transition. |
+| Change an actual feed quality while two or more feeds are playing, and let the new quality settle. | `session.reserve/ORDINARY_QUALITY` followed by `session.claim/ORDINARY_QUALITY` and the new rendition. An unchanged quality does not exercise this route. |
+| Right after adding an onboard, use its speaker control while that source's audio is still being validated. Confirm which feed becomes audible. | `session.reserve/ORDINARY_COMMENTARY` followed by `session.claim/ORDINARY_COMMENTARY`. This route only runs for deferred audio selection. Changing the global commentary preference or switching to already-ready audio does not exercise it. |
+| During a cold add, interrupt Wi-Fi while media is loading and reconnect. Capture recovery through moving video and audible programme. | `origin.admit/PREPARATION` or `origin.admit/PROGRAMME` only when an actual recovery probe is elected. Keep body progress, cancellation and epoch evidence. |
+| Reconcile any requests that waited for an occupied archive lane during the same capture. | `archive.admit/FOREGROUND_TRY_CLAIM` or `archive.admit/PREFETCH_TRY_CLAIM` require an actual queued request. Keep immediate grants and uncontested runs visible as separate evidence. |
+
 | Milestone | Remaining physical evidence |
 |---|---|
 | **A4-01 — Camera editing** | On each target route and device, collect at least 20 independent attempts per readiness class, direction and speed being qualified. Include cancelled, rejected, superseded and unverified attempts. Verify p95 against the table below. Include same-position cold and warm edits, a resident retained tile, exact prepared cut, expired or partially prepared add, cold add, and bulk changes. Measure real picture and audio and the decoder count through each change. Compare identical phone or TV manual edits to scripted edits separately. |
