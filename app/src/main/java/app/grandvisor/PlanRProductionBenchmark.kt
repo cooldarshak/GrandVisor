@@ -1351,7 +1351,9 @@ internal object PlanRProductionBenchmark {
         val progressive=progressiveScenarios
         val deviceWindows=deviceWindowsOnly
         val selectedOverlay=PlanRScenarioSchedule.Overlay(if(deviceWindows)"DEVICE" else "PROGRESSIVE",originalVisual.second!=MapMode.OFF,originalVisual.third)
-        val overlayEntries=overlay?.let{PlanVOverlayComparison.schedule(it,selectedOverlay,run)}.orEmpty()
+        // Repeat screens for the same replay need the same overlay order across APKs.
+        val overlayOrderSeed = if (overlay?.screenFeeds != null && contentId != null) contentId else run
+        val overlayEntries=overlay?.let{PlanVOverlayComparison.schedule(it,selectedOverlay,overlayOrderSeed)}.orEmpty()
         val plannedCells=if(overlay!=null || picker || automatic)emptyList() else if(progressive||deviceWindows)PlanRScenarioSchedule.counts.map{PlanRScenarioSchedule.Cell(it,selectedOverlay)}
             else PlanRScenarioSchedule.cells
         val rows=JSONArray()
@@ -2327,7 +2329,7 @@ internal object PlanRProductionBenchmark {
                         windowCounts.getInt("qualifiedInternalWindows")!=overlayEntries.size))
                         result="PARTIAL: HUD screen evidence incomplete"
                 }
-                report.put("orderSeed",run).put("detailedObserver",if(overlay.observerFeeds==null)overlay.detailed else JSONObject.NULL)
+                report.put("orderSeed",overlayOrderSeed).put("detailedObserver",if(overlay.observerFeeds==null)overlay.detailed else JSONObject.NULL)
                     .put("windowCounts",windowCounts)
                     .put("cpuEffects",effects ?: JSONObject.NULL)
                     .put("physicalAcceptance","UNVERIFIED")
@@ -3919,7 +3921,7 @@ internal object PlanRProductionBenchmark {
                     },
                     publish={ index,row->withContext(NonCancellable+Dispatchers.IO){
                         save(context,run,JSONObject().put("kind","OVERLAY_CPU_WINDOW").put("sourceSha",BuildConfig.SOURCE_SHA)
-                            .put("run",run).put("device",Build.FINGERPRINT).put("orderSeed",run)
+                            .put("run",run).put("device",Build.FINGERPRINT).put("orderSeed",overlayOrderSeed)
                             .put("apkSha256",observerApkSha?:JSONObject.NULL).put("window",row),"-overlay-${index+1}")
                     }},renderer={entry->entry.rendererArm?.let{arm->
                         guard()

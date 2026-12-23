@@ -418,6 +418,16 @@ class Settings(context: Context) {
         prefs.edit().putStringSet("onboardMetrics", onboardMetrics.map { it.name }.toSet()).apply()
     }
 
+    internal var directorMode by mutableStateOf(
+        DirectorMode.entries.firstOrNull { it.name == prefs.getString("smartDirectorMode", null) } ?: DirectorMode.OFF
+    )
+        private set
+
+    internal fun updateDirectorMode(mode: DirectorMode) {
+        directorMode = mode
+        prefs.edit().putString("smartDirectorMode", mode.name).apply()
+    }
+
     internal var overtakeOptions by mutableStateOf(OvertakeOptions(
         predictor=prefs.getBoolean("overtakePredictor",true),
         confirmed=prefs.getBoolean("overtakeConfirmed",true),

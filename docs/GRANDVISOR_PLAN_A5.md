@@ -1,6 +1,6 @@
 # GrandVisor Plan A5 — Faster TV, smoother playback and smarter replays
 
-**Status.** Draft for review. Scope is the attached GitHub research, checked against GrandVisor's `rustnativev2` branch and the outstanding A4 gates. A5 adds two product features, Smart Director and Intelligent Replay Timeline. Virtual Race Engineer, Driver Telemetry Comparison, Battle Map, Advanced Stats for Nerds and the other product ideas in research section 6 are outside this plan. Existing app features and the current Media3 playback architecture remain in scope for regression testing. AVC single-decoder and the Rust NDK player remain on hold.
+**Status.** Implementation on `rustnativev2`. Scope is the attached GitHub research and the outstanding A4 gates. Smart Director is the new product feature in this implementation. The Intelligent Replay Timeline, Virtual Race Engineer, Driver Telemetry Comparison, Battle Map, Advanced Stats for Nerds and the other product ideas in research section 6 are outside the current implementation. Existing app features and the current Media3 playback architecture remain in scope for regression testing. AVC single-decoder and the Rust NDK player remain on hold.
 
 ## What the branch already has
 
@@ -23,11 +23,21 @@ Code reviewed for this crosswalk includes [the viewer](../app/src/main/java/app/
 | **A5-02 · TV responsiveness** | Predictable focus, lower nav and picker delay, cheaper browsing, Baseline Profiles | Complete all remote routes in default, light and dark themes, including in-playback sheets. Show a repeatable improvement in affected inputs and startup on TV without playback or phone regressions. |
 | **A5-03 · Playback and cache** | Isolate cadence, decoder retirement, network recovery and preloading opportunities | Isolated comparisons for direct Media3, clear one-slot HEVC and four/eight-feed HEVC. Meet all applicable A4 switching, audio, decoder and authorization gates before promotion. |
 | **A5-04 · HUD and resources** | Reduce map, tower and video composition CPU and allocation cost | Compare overlays off, map only, tower only and both. Test one, four and eight feeds with repeatable reductions and identical layout, frame cadence and picture quality. Retain A4's sustained resource gates. |
-| **A5-05 · Intelligent Replay Timeline** | Reliable race-event navigation tied to the video clock | Verify labelled event categories, actual seek landing, spoiler behavior, missing data, multi-feed sync and phone/TV navigation against annotated replay windows. |
+| **A5-05 · Intelligent Replay Timeline** | Excluded from the current implementation. | Retained below as a design reference. |
 | **A5-06 · Smart Director** | Optional recommendations, then guarded automatic onboard selection | Progress from shadow decisions to suggestions and finally opt-in automatic switching. Prove manual override, race-clock correctness and incumbent continuity before each rollout stage. |
 | **A5-07 · Release and interoperability** | Capability and license decisions, format fixtures, reproducible CPU/heap and route results | Preserve supported Android ABIs, existing app features, phone/TV parity and signed upgrade. Publish distinct decisions for accepted work, failed experiments and unverified device routes. |
 
-TV profiling, file-format fixtures and timeline event indexing can proceed independently. Director depends on the event clock from A5-05 and proven selection, cache and lifecycle gates from A4. Keep it in shadow or suggestion mode while the automatic switching gate is open.
+TV profiling and file-format fixtures can proceed independently. Director uses the existing verified race clock and a bounded set of events observed by that clock. Automatic switching requires the selection, cache and lifecycle gates from A4. Keep Director in shadow or suggestion mode while that gate is open.
+
+### Implementation checkpoint
+
+| Work | Available for verification |
+|---|---|
+| Smart Director | The switch sits next to Overtake Predictor under **Race data → Overtakes**. Suggestions use the in-session clock, target an explicitly chosen muted secondary onboard, and go through the regular camera change path on acceptance. Diagnostic mode records choices without a camera change. |
+| TV controls | Failed focus jumps fall through to ordinary Compose navigation. Diagnostic captures include app-side DPAD dispatch and focus callbacks for the browse rail and core player controls. |
+| Startup | The candidate workflow's `startup_profile_only` option collects startup and baseline rules from a clean, signed-out phone emulator. Cold and warm startup benchmarks can compare a packaged profile separately. Browse and playback-control profiles still require their own reproducible fixtures. |
+| HUD resource proof | The short HUD screen measures each overlay state at one, four or eight feeds and uses a stable order for the same replay across builds. The host verifier binds raw windows to the run, APK and schedule. |
+| Clear HEVC format verification | The candidate checks the relative decode and presentation schedules of local fixtures with different timescales. The tool can compare top-level boxes with Bento4 and reports shared sync sample times. Pixel equality, independent fragment decoding and device presentation use separate checks. |
 
 ## A5-01 and A5-02 · TV and startup
 

@@ -62,7 +62,7 @@ def raw_hud_windows(report):
         window = dict(row, windowStartMediaMs=row["targetMeasurementStartMs"]+row["startOffsetMs"], systemSamples=samples,
                       overlayWork=dict(owners=[dict(owner=owner, samples=1)
                                                for owner in ("map", "tower") if row[owner]]))
-        envelopes[index] = dict(kind="OVERLAY_CPU_WINDOW", orderSeed=report["run"], window=window,
+        envelopes[index] = dict(kind="OVERLAY_CPU_WINDOW", orderSeed=report.get("orderSeed", report["run"]), window=window,
                                 **{key: report[key] for key in ("run", "sourceSha", "apkSha256", "device")})
     return envelopes
 
@@ -168,6 +168,17 @@ class Resources(unittest.TestCase):
         self.assertEqual("UNVERIFIED", result["physicalAcceptance"])
         with self.assertRaisesRegex(ValueError, "distinct captures"):
             compare(report, report, experiment="repeat")
+
+    def test_eight_feed_hud_screen_reconciles_replay_order_seed(self):
+        report = hud_fixture()
+        report.update(screenFeeds=8, orderSeed=report["contentId"])
+        for row in report["cells"] + report["cpuEffects"]:
+            row["feeds"] = 8
+        raw = raw_hud_windows(report)
+        self.assertEqual(8, audit(report, raw)["feeds"])
+        raw[1]["orderSeed"] = report["run"]
+        with self.assertRaisesRegex(ValueError, "different run, schedule or candidate"):
+            audit(report, raw)
 
     def test_hud_comparison_uses_raw_windows_and_keeps_screen_scope(self):
         control, candidate = hud_fixture(), hud_fixture()

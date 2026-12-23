@@ -169,6 +169,17 @@ jobs:
           ./gradlew --no-daemon testDebugUnitTest assembleRelease
           apk="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)"
           test -n "$apk" && test -s "$apk"
+          if [[ -s app/src/main/baseline-prof.txt ]]; then
+            python3 - "$apk" <<'PY'
+          from sys import argv
+          from zipfile import ZipFile
+
+          with ZipFile(argv[1]) as apk:
+              for path in ("assets/dexopt/baseline.prof", "assets/dexopt/baseline.profm"):
+                  if path not in apk.namelist() or apk.getinfo(path).file_size == 0:
+                      raise SystemExit(f"Release APK is missing its baseline profile entry {path}")
+          PY
+          fi
           mkdir -p "$RUNNER_TEMP/pitwall-candidate"
           dest="$RUNNER_TEMP/pitwall-candidate/grandvisor-tv-$PITWALL_VERSION.apk"
           cp "$apk" "$dest"

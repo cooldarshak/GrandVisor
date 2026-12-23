@@ -137,6 +137,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.isTraversalGroup
@@ -1429,11 +1430,8 @@ internal fun PlayerOverlayToggle(
 
 private fun Modifier.remoteJump(key:Key, destination:FocusRequester?):Modifier =
     if (destination == null) focusGroup() else onPreviewKeyEvent { event ->
-        if (event.type != KeyEventType.KeyDown || event.key != key) false
-        else {
-            destination.requestFocus()
-            true
-        }
+        event.type == KeyEventType.KeyDown && event.key == key &&
+            runCatching { destination.requestFocus(FocusDirection.Enter) }.getOrDefault(false)
     }.focusGroup()
 
 internal fun Modifier.remoteTransport(rail:FocusRequester?) = remoteJump(Key.DirectionDown,rail)
@@ -1458,15 +1456,16 @@ private fun PlayerRail(
         .padding(3.dp).remoteTools(returnFocus),
         horizontalAlignment = Alignment.CenterHorizontally) {
         PlaybackControl("Cameras", icon = Icons.Rounded.Videocam, value = if (app.isTv) "Feeds" else null,
-            modifier = Modifier.helpAnchor(app, "add")
+            modifier = Modifier.helpAnchor(app, "add").tvFocusReceipt(app, "Feeds")
                 .then(if (entryFocus != null) Modifier.focusRequester(entryFocus) else Modifier),
             onClick = app::openPickerForPlaying)
-        PlaybackControl("Layout", icon = Icons.Rounded.GridView, value = if (app.isTv) "Layout" else null, modifier = Modifier.helpAnchor(app, "layout")) {
+        PlaybackControl("Layout", icon = Icons.Rounded.GridView, value = if (app.isTv) "Layout" else null,
+            modifier = Modifier.helpAnchor(app, "layout").tvFocusReceipt(app, "Layout")) {
             app.layoutSheetOpen = true
             app.showChrome()
         }
         PlaybackControl("Race data", icon = Icons.Rounded.FormatListNumbered, value = if (app.isTv) "Race data" else null,
-            modifier = Modifier.helpAnchor(app, "map")) {
+            modifier = Modifier.helpAnchor(app, "map").tvFocusReceipt(app, "Race data")) {
             app.mapSheetOpen = true
             app.showChrome()
         }
@@ -1551,7 +1550,7 @@ private fun BottomChrome(
                 Row(Modifier.remoteTransport(railFocus.takeIf { app.isTv }).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     PlaybackControl("Back 10 seconds", icon = Icons.Rounded.Replay10) { app.skip(-10_000) }
                     PlaybackControl(if (app.playing) "Pause" else "Play",
-                        modifier = Modifier.focusRequester(playButton), emphasized = true,
+                        modifier = Modifier.tvFocusReceipt(app, "Transport").focusRequester(playButton), emphasized = true,
                         icon = if (app.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         onClick = app::togglePlay)
                     PlaybackControl("Forward 10 seconds", icon = Icons.Rounded.Forward10) { app.skip(10_000) }
@@ -3186,11 +3185,11 @@ internal fun CampaignDiagnosticsControls(app: AppState) {
         PlayerSecondaryButton("Quick check · add two onboards at a time") {
             PlanRProductionBenchmark.startA401(app, pairedPicks = true)
         }
-        PlayerSecondaryButton("Compare map and tower CPU · 1 feed") {
-            PlanRProductionBenchmark.startA4HudScreen(app, feeds = 1)
-        }
-        PlayerSecondaryButton("Compare map and tower CPU · 4 feeds") {
-            PlanRProductionBenchmark.startA4HudScreen(app, feeds = 4)
+        for (feeds in PlanRScenarioSchedule.counts) {
+            val label = if (feeds == 1) "1 feed" else "$feeds feeds"
+            PlayerSecondaryButton("Compare map and tower CPU · $label") {
+                PlanRProductionBenchmark.startA4HudScreen(app, feeds)
+            }
         }
         Text("Start with F1 Live alone. These tests stream real onboards and can use substantial data. Race length runs to the final five seconds.",style=Type.footnote)
         for(mode in A4ResourceRun.entries) PlayerSecondaryButton(mode.label) {

@@ -47,6 +47,35 @@ import org.robolectric.annotation.Config
 class PlayerControlsFocusTest {
     @get:Rule val rule = createComposeRule()
 
+    @Test fun smartDirectorTogglesIndependentlyNextToOvertakePredictorWithDpad() {
+        val context = RuntimeEnvironment.getApplication()
+        val job = kotlinx.coroutines.SupervisorJob()
+        val owner = AppState(context, kotlinx.coroutines.CoroutineScope(job + kotlinx.coroutines.Dispatchers.Main.immediate),
+            "OfflineOvertakes", "0") {}
+        val initialMode = owner.settings.directorMode
+        val initialOptions = owner.settings.overtakeOptions
+        try {
+            owner.setDirectorMode(DirectorMode.OFF)
+            rule.setContent { AppTheme { Column { OvertakeSettingsPanel(owner) } } }
+            rule.onNodeWithText("Overtake predictor").requestFocus()
+            rule.onRoot().performKeyInput { pressKey(Key.DirectionDown) }
+            val director = rule.onNodeWithText("Smart Director")
+            director.assertIsOff().assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+            director.assertIsOn().assertIsFocused()
+            rule.runOnIdle {
+                assertEquals(DirectorMode.SUGGEST, Settings(context).directorMode)
+                assertEquals(initialOptions, owner.settings.overtakeOptions)
+            }
+            director.performKeyInput { pressKey(Key.DirectionCenter) }
+            director.assertIsOff().assertIsFocused()
+            rule.runOnIdle { assertEquals(DirectorMode.OFF, Settings(context).directorMode) }
+        } finally {
+            owner.setDirectorMode(initialMode)
+            owner.close()
+            job.cancel()
+        }
+    }
+
     @Test fun tvPickerEntersFirstCameraAndJumpsFromRowEdgeToApply() {
         val context = RuntimeEnvironment.getApplication()
         val pm = org.robolectric.Shadows.shadowOf(context.packageManager)

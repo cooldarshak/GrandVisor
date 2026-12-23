@@ -435,7 +435,8 @@ def verify_hud_window(report, summary, envelope):
     """Cross-check a HUD cell against its separately exported observations."""
     check(isinstance(envelope, dict) and envelope.get("kind") == "OVERLAY_CPU_WINDOW"
           and all(envelope.get(key) == report[key] for key in ("run", "sourceSha", "apkSha256", "device"))
-          and envelope.get("orderSeed") == report["run"], "Raw HUD window belongs to a different run or candidate")
+          and envelope.get("orderSeed") == report.get("orderSeed", report["run"]),
+          "Raw HUD window belongs to a different run, schedule or candidate")
     raw = envelope.get("window")
     check(isinstance(raw, dict) and all(raw.get(key) == summary.get(key) and key in raw and key in summary
                                      for key in HUD_RAW_FIELDS), "Raw HUD window differs from the summary")
@@ -504,7 +505,10 @@ def audit_hud_screen(report, raw_windows=None):
     speed = report.get("playbackSpeed")
     check(type(speed) in (int, float) and speed in (1, 1.5), "Unknown HUD replay speed")
     feeds = report.get("screenFeeds", 4)
-    check(type(feeds) is int and feeds in (1, 4), "Unknown HUD screen feed count")
+    check(type(feeds) is int and feeds in (1, 4, 8), "Unknown HUD screen feed count")
+    order_seed = report.get("orderSeed", report["run"])
+    check(type(order_seed) is int and order_seed in (report["run"], report["contentId"]),
+          "HUD overlay order seed does not identify the run or replay")
     rows = report["cells"]
     check(isinstance(rows, list) and len(rows) == 4 and all(isinstance(row, dict) for row in rows),
           "A short HUD screen needs four overlay windows")

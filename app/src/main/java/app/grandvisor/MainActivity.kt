@@ -213,6 +213,15 @@ class MainActivity : FragmentActivity() {
     @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (!ownsController()) return super.dispatchKeyEvent(event)
+        if (app.isTv && DiagnosticLogs.recording) {
+            val route = if (app.picker != null) "picker" else if (app.browsing) "browse" else "player"
+            return app.tvNavigationTrace.dispatch(event, route) { deliverControllerKey(event) }
+        }
+        return deliverControllerKey(event)
+    }
+
+    @android.annotation.SuppressLint("RestrictedApi")
+    private fun deliverControllerKey(event: android.view.KeyEvent): Boolean {
         if (mediaControls?.handleKey(event) == true) return true
         if (!displayInteractive() && ForegroundMediaPolicy.command(event.keyCode) != null &&
             app.tiles.isNotEmpty() && !app.retainForCast()) return true

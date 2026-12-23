@@ -1123,6 +1123,7 @@ internal fun BrowseNavigation(
                 val chosen = screen == selectedTab
                 val ink = if (chosen) UiInk.selection else UiInk.primary
                 Column(Modifier.fillMaxWidth().height(58.dp)
+                    .tvFocusReceipt(app, label)
                     .then(if (chosen) Modifier.focusRequester(selectedTabFocus) else Modifier)
                     .semantics { selected = chosen; role = Role.Tab }
                     .pressable(scaleTo = 1f, selection = true, feedbackRadius = 18.dp) {

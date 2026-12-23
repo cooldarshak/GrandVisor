@@ -1,0 +1,59 @@
+name: GrandVisor startup profile
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  startup-profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build local benchmark APKs
+        run: |
+          set -euo pipefail
+          sdkmanager --list > "$RUNNER_TEMP/android-packages"
+          if grep -qE '^[[:space:]]*platforms;android-37\.0[[:space:]]*\|' "$RUNNER_TEMP/android-packages"; then
+            platform='platforms;android-37.0'
+          else
+            platform='platforms;android-37'
+          fi
+          python3 scripts/install_android_sdk_packages.py "$platform" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+          ./gradlew --daemon :app:assembleBenchmark :macrobenchmark:assembleBenchmark
+      - name: Enable emulator acceleration
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+      - name: Collect a signed-out startup profile
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          profile: pixel_4
+          cores: 2
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -no-metrics
+          script: bash scripts/a5_collect_startup_profile.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grandvisor-startup-profile
+          path: |
+            ${{ runner.temp }}/grandvisor-startup-profile/baseline-prof.txt
+            ${{ runner.temp }}/grandvisor-startup-profile/startup-prof.txt
+            ${{ runner.temp }}/grandvisor-startup-profile/provenance.txt
+          if-no-files-found: error
+          retention-days: 14

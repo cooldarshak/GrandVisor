@@ -12,13 +12,21 @@ on:
         description: Run the A4 phone and TV fixtures without signing or uploading an APK
         type: boolean
         default: false
+      startup_profile_only:
+        description: Capture signed-out startup profile rules without signing or uploading an APK
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  startup-profile:
+    if: github.ref == 'refs/heads/rustnativev2' && inputs.startup_profile_only
+    uses: ./.github/workflows/grandvisor-startup-profile.yml
+
   candidate-native:
-    if: github.ref == 'refs/heads/rustnativev2' && inputs.device_farm == 'disabled' && !inputs.emulator_proof_only
+    if: github.ref == 'refs/heads/rustnativev2' && inputs.device_farm == 'disabled' && !inputs.emulator_proof_only && !inputs.startup_profile_only
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -109,7 +117,7 @@ jobs:
 
   candidate:
     needs: [candidate-native]
-    if: github.ref == 'refs/heads/rustnativev2' && inputs.device_farm == 'disabled' && !inputs.emulator_proof_only
+    if: github.ref == 'refs/heads/rustnativev2' && inputs.device_farm == 'disabled' && !inputs.emulator_proof_only && !inputs.startup_profile_only
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
@@ -195,11 +203,14 @@ jobs:
             --tests '*NetworkBandwidthEvidenceTest' --tests '*PlanVOverlayComparisonTest' \
             --tests '*OverlayPositionSamplerTest' --tests '*OverlayPoseSlotLanesTest' \
             --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
+            --tests '*SmartDirectorTest' --tests '*PlayerControlsFocusTest' \
             --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest' --tests '*CodecReleaseTimingTest' --tests '*F1HlsFeedCaptureTest'
           python3 - <<'PYTEST'
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "smartDirectorTogglesIndependentlyNextToOvertakePredictorWithDpad",
+              "choosesConfirmedOvertakeAndExcludesUnknownFutureAndStaleCameras",
               "stalePreparationBodyCannotClearTheSecondProgrammeOutage",
               "stalePreparationFailureCannotExtendTheSecondProgrammeCooldown",
               "networkChangeRetiresEachProbeOnceWithoutCreditingOldBytes",
@@ -516,6 +527,14 @@ jobs:
           python3 scripts/a4_avc_extract.py
           python3 scripts/a4_avc_ipb.py
           python3 scripts/a401_verify_cuts.py "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR"
+          for timescale in 12000 90000; do
+            ffmpeg -nostdin -v error -r 50 -i tools/fixtures/a401/feed_a.hevc -c:v copy -tag:v hvc1 \
+              -video_track_timescale "$timescale" -movflags +frag_keyframe+empty_moov+default_base_moof \
+              "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR/a5-clock-$timescale.mp4"
+          done
+          python3 tools/a5_hevc_fixture_timing.py --require-equal-clock \
+            "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR/a5-clock-12000.mp4" \
+            "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR/a5-clock-90000.mp4"
           PYTHONPATH=scripts python3 -m unittest scripts.test_a4_literal_audit scripts.test_android12_audit scripts.test_a4_avc_temporal scripts.test_a4_dex_calls scripts.test_plan_a31_parity scripts.test_a401_switch_timing scripts.test_a4_resources scripts.test_a4_candidate_smoke scripts.test_pitwall_queue_ownership scripts.test_plan_a31_authority scripts.test_plan_a31_evidence scripts.test_plan_a31_routes scripts.test_pitwall_production_wiring.ProductionWiringTests.test_mandatory_instrumentation_footer_matches_each_junit_class
       - name: Build with the existing GrandVisor signing key
         shell: bash
@@ -615,7 +634,7 @@ jobs:
           if-no-files-found: error
 
   a4-emulator:
-    if: github.ref == 'refs/heads/rustnativev2' && inputs.device_farm == 'disabled'
+    if: github.ref == 'refs/heads/rustnativev2' && inputs.device_farm == 'disabled' && !inputs.startup_profile_only
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     strategy:
@@ -795,7 +814,7 @@ jobs:
           if-no-files-found: error
 
   farm-package-check:
-    if: github.ref == 'refs/heads/rustnativev2' && inputs.device_farm == 'verify'
+    if: github.ref == 'refs/heads/rustnativev2' && inputs.device_farm == 'verify' && !inputs.startup_profile_only
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -823,7 +842,7 @@ jobs:
   farm-inventory:
     if: >-
       github.repository == 'cooldarshak/GrandVisor' && github.event_name == 'workflow_dispatch' &&
-      (inputs.device_farm == 'inventory' || inputs.device_farm == 'fixtures')
+      !inputs.startup_profile_only && (inputs.device_farm == 'inventory' || inputs.device_farm == 'fixtures')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -847,7 +866,7 @@ jobs:
         run: python3 scripts/a4_device_farm.py inventory
 
   farm-fixtures:
-    if: inputs.device_farm == 'fixtures' && github.run_attempt == '1'
+    if: inputs.device_farm == 'fixtures' && github.run_attempt == '1' && !inputs.startup_profile_only
     needs: farm-inventory
     concurrency:
       group: grandvisor-device-farm

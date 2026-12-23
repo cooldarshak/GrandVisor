@@ -1,0 +1,57 @@
+package app.grandvisor
+
+import android.os.SystemClock
+import android.os.Trace
+import android.util.Log
+import android.view.KeyEvent
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+
+/** App-side timing. A focus callback can precede presentation on the TV. */
+internal class TvNavigationTrace {
+    private var sequence = 0L
+    private var lastDispatchNs = 0L
+
+    fun dispatch(event: KeyEvent, route: String, deliver: () -> Boolean): Boolean {
+        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0 || !navigationKey(event.keyCode)) {
+            return deliver()
+        }
+        val queuedMs = (SystemClock.uptimeMillis() - event.eventTime).coerceAtLeast(0L)
+        val id = ++sequence
+        val startNs = System.nanoTime()
+        lastDispatchNs = startNs
+        Trace.beginSection("GrandVisor.tvKey.$route")
+        return try {
+            deliver().also { handled ->
+                Log.i(TAG, "TV_KEY id=$id route=$route code=${event.keyCode} queuedMs=$queuedMs " +
+                    "dispatchUs=${(System.nanoTime() - startNs) / 1_000} handled=$handled")
+            }
+        } finally {
+            Trace.endSection()
+        }
+    }
+
+    fun focus(owner: String) {
+        val sinceKeyNs = System.nanoTime() - lastDispatchNs
+        val nearbyKey = sequence.takeIf { lastDispatchNs != 0L && sinceKeyNs in 0..FOCUS_CORRELATION_NS }
+        Log.i(TAG, "TV_FOCUS owner=$owner nearbyKey=${nearbyKey ?: "none"} " +
+            "sinceKeyUs=${nearbyKey?.let { sinceKeyNs / 1_000 } ?: -1}")
+    }
+
+    private fun navigationKey(code: Int): Boolean = when (code) {
+        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT,
+        KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_MENU,
+        KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> true
+        else -> false
+    }
+
+    private companion object {
+        const val TAG = "GrandVisorTvInput"
+        const val FOCUS_CORRELATION_NS = 500_000_000L
+    }
+}
+
+internal fun Modifier.tvFocusReceipt(app: AppState, owner: String): Modifier =
+    if (!app.isTv || !app.settings.diagnosticLogging) this else onFocusChanged {
+        if (it.isFocused && DiagnosticLogs.recording) app.tvNavigationTrace.focus(owner)
+    }

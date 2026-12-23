@@ -12376,6 +12376,132 @@ class AppState(
 
     fun channelsFor(tile: Tile): List<Channel> = channelsByContent[tile.contentId].orEmpty()
 
+    private val smartDirector = SmartDirector()
+    internal var directorSlot by mutableStateOf<Tile?>(null)
+        private set
+    internal var directorSuggestion by mutableStateOf<DirectorMoment?>(null)
+        private set
+    private data class DirectorEdit(val epoch: Long, val clockEpoch: Long, val contentId: Long,
+                                    val from: Channel, val to: Channel, val expiresUtc: Long, val canUndo: Boolean)
+    private var directorEdit by mutableStateOf<DirectorEdit?>(null)
+
+    private fun isDirectorSlot(tile: Tile): Boolean = tile.channel.racingNumber != null && !tile.audible &&
+        !tile.pinned && !isMainTile(tile) && tile !== protectedCompositionHost
+
+    internal fun directorSlots(): List<Tile> = tiles.filter(::isDirectorSlot)
+
+    internal fun setDirectorMode(mode: DirectorMode) {
+        settings.updateDirectorMode(mode)
+        smartDirector.reset()
+        directorSuggestion = null
+        directorEdit = null
+        if (mode == DirectorMode.OFF) directorSlot = null
+    }
+
+    internal fun selectDirectorSlot(tile: Tile?) {
+        if (tile != null && tile !in directorSlots()) return
+        directorSlot = tile
+        smartDirector.reset()
+        directorSuggestion = null
+        directorEdit = null
+    }
+
+    internal fun directorPlaybackReady(): Boolean {
+        val broadcast = tiles.singleOrNull { it.audible } ?: return false
+        return auth == AuthState.SIGNED_IN && broadcast.channel.hasBroadcastGraphics &&
+            runningClearProgramme(broadcast.contentId) != null && observedActiveVideoDecoders == 1 &&
+            !arranging && !browsing && !laptopActive && focusTileId == null &&
+            picker == null && tileMenu == null && !qualitySheetOpen && !PlanRBenchmarkRequest.running &&
+            cameraPublication == null && planA22SelectionSettled && overtakePlaybackReady()
+    }
+
+    private fun directorTarget(): Tile? {
+        val original = directorSlot ?: return null
+        val edit = directorEdit?.takeIf { it.epoch == selectionTransitions.currentEpoch() && it.clockEpoch == hudClockEpoch }
+        if (edit != null) {
+            tiles.singleOrNull { it.contentId == edit.contentId && it.channel == edit.to && isDirectorSlot(it) }?.let { return it }
+        }
+        return original.takeIf { it in tiles && isDirectorSlot(it) }
+    }
+
+    internal fun directorTick(epoch: Long, utc: Long, moments: Iterable<DirectorMoment>) {
+        if (settings.directorMode == DirectorMode.OFF || epoch != hudClockEpoch || !directorPlaybackReady()) {
+            directorSuggestion = null
+            if (epoch != hudClockEpoch) smartDirector.reset()
+            return
+        }
+        val slot = directorTarget()
+        val available = slot?.let(::channelsFor) ?: leaderTile()?.let(::channelsFor).orEmpty()
+        val drivers = available.asSequence().filter { channel -> tiles.none { it.channel == channel } }
+            .mapNotNull { it.racingNumber?.toString() }.toSet()
+        val choice = smartDirector.suggest(epoch, utc, moments, drivers)
+        if (directorSuggestion != choice && choice != null && DiagnosticLogs.recording) {
+            android.util.Log.i("GrandVisorDirector", "DIRECTOR_SUGGEST mode=${settings.directorMode} driver=${choice.driver} reason=${choice.reason} epoch=$epoch ageMs=${utc - choice.utc}")
+        }
+        directorSuggestion = choice
+        if (slot != null && slot !== directorSlot) directorSlot = slot
+        if (directorEdit?.let { utc > it.expiresUtc } == true) directorEdit = null
+    }
+
+    internal fun clearDirectorSuggestion() {
+        directorSuggestion = null
+    }
+
+    internal fun directorCandidate(choice: DirectorMoment): Channel? = directorTarget()?.let { slot ->
+        channelsFor(slot).singleOrNull { it.racingNumber?.toString() == choice.driver && tiles.none { tile -> tile.channel == it } }
+    }
+
+    internal fun applyDirectorSuggestion(choice: DirectorMoment) {
+        if (settings.directorMode != DirectorMode.SUGGEST || directorSuggestion != choice || !directorPlaybackReady()) return
+        val now = mapTimeMs() ?: return
+        if (mapClockEstimated || now - choice.utc !in 0..SmartDirector.MAX_AGE_MS) return
+        val target = directorTarget() ?: return
+        val from = target.channel
+        val to = directorCandidate(choice) ?: return
+        val oldEpoch = selectionTransitions.currentEpoch()
+        switchFeed(target, to, "DIRECTOR_ACCEPT")
+        val newEpoch = selectionTransitions.currentEpoch()
+        if (newEpoch == oldEpoch) return
+        directorEdit = DirectorEdit(newEpoch, hudClockEpoch, target.contentId, from, to,
+            now + SmartDirector.COOLDOWN_MS, canUndo = true)
+        if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorDirector",
+            "DIRECTOR_ACCEPT driver=${choice.driver} reason=${choice.reason} selectionEpoch=$newEpoch")
+        reactToDirectorSuggestion(now)
+    }
+
+    internal fun dismissDirectorSuggestion(choice: DirectorMoment) {
+        if (directorSuggestion != choice) return
+        reactToDirectorSuggestion(mapTimeMs() ?: choice.utc)
+        if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorDirector", "DIRECTOR_DISMISS driver=${choice.driver} reason=${choice.reason}")
+    }
+
+    private fun reactToDirectorSuggestion(utc: Long) {
+        smartDirector.react(utc)
+        directorSuggestion = null
+    }
+
+    internal fun directorUndoAvailable(): Boolean {
+        val edit = directorEdit ?: return false
+        return edit.canUndo && edit.epoch == selectionTransitions.currentEpoch() && edit.clockEpoch == hudClockEpoch &&
+            directorPlaybackReady() && directorTarget()?.channel == edit.to && tiles.none { it.channel == edit.from }
+    }
+
+    internal fun undoDirectorEdit() {
+        if (!directorUndoAvailable()) return
+        val edit = directorEdit ?: return
+        val now = mapTimeMs() ?: return
+        val target = directorTarget()?.takeIf { it.channel == edit.to } ?: return
+        directorEdit = null
+        if (mapClockEstimated || now > edit.expiresUtc) return
+        switchFeed(target, edit.from, "DIRECTOR_UNDO")
+        val newEpoch = selectionTransitions.currentEpoch()
+        if (newEpoch != edit.epoch) {
+            directorEdit = DirectorEdit(newEpoch, hudClockEpoch, edit.contentId, edit.to, edit.from,
+                now + SmartDirector.COOLDOWN_MS, canUndo = false)
+        }
+        reactToDirectorSuggestion(now)
+    }
+
     fun openTileMenu(tile: Tile) {
         tileMenu = tile
     }
@@ -15726,6 +15852,7 @@ class AppState(
     // Match the same Leanback detection used by the focus-ring and remote controls. Some TV
     // launchers report NORMAL from UiModeManager even though the device exposes the TV feature.
     val isTv = isTvDevice(context)
+    internal val tvNavigationTrace = TvNavigationTrace()
     /** Whether something in the viewer has the remote's focus; arrows then move between controls. */
     var controlsFocused by mutableStateOf(false)
     /** Asks the viewer to put the remote's focus on play/pause. */

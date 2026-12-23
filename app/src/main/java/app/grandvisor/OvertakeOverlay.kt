@@ -37,6 +37,10 @@ internal fun OvertakeSettingsPanel(app:AppState){
     fun update(v:OvertakeOptions)=app.settings.updateOvertakeOptions(v)
     Text("Overtakes",style=Type.headline,modifier=Modifier.padding(top=18.dp))
     PlayerSwitchRow("Overtake predictor",o.predictor){update(o.copy(predictor=it))}
+    PlayerSwitchRow("Smart Director", app.settings.directorMode != DirectorMode.OFF) { enabled ->
+        app.setDirectorMode(if (enabled) DirectorMode.SUGGEST else DirectorMode.OFF)
+    }
+    if (app.settings.directorMode != DirectorMode.OFF) SmartDirectorOptions(app)
     if(o.predictor){
         var input by remember{mutableStateOf(OvertakeGap.format(o.thresholdMs))}
         val value=OvertakeGap.setting(input)
@@ -102,7 +106,8 @@ private data class OvertakeTick(val timing:SessionTiming?,val utc:Long,val epoch
 @Composable
 internal fun OvertakeOverlay(app:AppState,modifier:Modifier=Modifier,baked:Boolean=false){
     val o=app.settings.overtakeOptions
-    if(!o.enabled||app.inPip||app.timing==null||!LocalView.current.isHardwareAccelerated)return
+    val director = !baked && !app.isLive && app.settings.directorMode != DirectorMode.OFF
+    if((!o.enabled && !director)||app.inPip||app.timing==null||!LocalView.current.isHardwareAccelerated)return
     BoxWithConstraints(modifier,contentAlignment=Alignment.TopCenter){
         val fit=overtakeStripFit(maxWidth.value,o.size,LocalDensity.current.fontScale)
         val effective=o.copy(size=fit.size)
@@ -110,10 +115,14 @@ internal fun OvertakeOverlay(app:AppState,modifier:Modifier=Modifier,baked:Boole
         val clock=rememberMapTimeState(app)
         val owner=app.timing?.let{timingOverlayKey(app.timingOverlayOwner,it,it.radioBase,it.live,it.startUtcMs)}
         var visible by remember(owner,o.copy(durationMs=OvertakeDuration.DEFAULT),capacity){mutableStateOf(emptyList<OvertakeQueue.Visible>())}
-        val detectorOptions=o.copy(durationMs=OvertakeDuration.DEFAULT)
+        val detectorOptions = o.copy(
+            predictor = o.predictor || director,
+            confirmed = o.confirmed || director,
+            durationMs = OvertakeDuration.DEFAULT,
+        )
         val currentOptions by rememberUpdatedState(detectorOptions)
         val currentDuration by rememberUpdatedState(o.durationMs)
-        LaunchedEffect(owner,detectorOptions,capacity,baked){
+        LaunchedEffect(owner,detectorOptions,capacity,baked,director,o.predictor,o.confirmed){
             val engine=OvertakeEngine(detectorOptions);val queue=OvertakeQueue(capacity,o.thresholdMs);val sampler=OvertakeFrameSampler()
             var epoch:Long?=null
             var lastSound:Long?=null
@@ -122,11 +131,14 @@ internal fun OvertakeOverlay(app:AppState,modifier:Modifier=Modifier,baked:Boole
             var lastDiagnostic=0L
             var lastProcessedUtc=Long.MIN_VALUE
             var lastTiming:SessionTiming?=null
+            var directorUtc: Long? = null
             try{
                 snapshotFlow{OvertakeTick(app.timing,clock.value,app.hudClockEpoch,app.overtakePlaybackReady())}.collect{tick->
                     if(!tick.ready||tick.timing==null||tick.utc<=0||epoch!=tick.epoch){
                         engine.reset();sampler.reset();queue.reset();visible=emptyList();last=emptyList();epoch=tick.epoch
                         lastProcessedUtc=Long.MIN_VALUE;lastTiming=null
+                        directorUtc=null
+                        if(director)app.clearDirectorSuggestion()
                         if(!tick.ready||tick.timing==null||tick.utc<=0)return@collect
                     }
                     val t=tick.timing?:return@collect
@@ -134,13 +146,50 @@ internal fun OvertakeOverlay(app:AppState,modifier:Modifier=Modifier,baked:Boole
                     val sampleDue=lastTiming!==t||lastProcessedUtc==Long.MIN_VALUE||tick.utc<lastProcessedUtc||tick.utc/100L!=lastProcessedUtc/100L
                     if(!sampleDue)return@collect
                     lastProcessedUtc=tick.utc;lastTiming=t
-                    val batch=withContext(Dispatchers.Default){sampler.through(t,tick.utc,native,engine)}
+                    val forDirector = director && app.directorPlaybackReady()
+                    if (!o.enabled && !forDirector) {
+                        directorUtc = null
+                        app.clearDirectorSuggestion()
+                        return@collect
+                    }
+                    val batch: OvertakeFrameSampler.Batch?
+                    val moments: List<DirectorMoment>
+                    if (forDirector) {
+                        val priorDirectorUtc = directorUtc
+                        val sample = withContext(Dispatchers.Default) {
+                            val result = sampler.through(t, tick.utc, native, engine)
+                            val events = if (result == null) emptyList() else buildList {
+                                addAll(directorOvertakeMoments(result))
+                                val through = result.frame.utc
+                                if (priorDirectorUtc != null && through - priorDirectorUtc in 1..2_500L) {
+                                    t.laps.forEach { (driver, laps) ->
+                                        addAll(directorTimingMoments(laps, driver, priorDirectorUtc, through))
+                                    }
+                                }
+                            }
+                            result to events
+                        }
+                        batch = sample.first
+                        moments = sample.second
+                    } else {
+                        batch = withContext(Dispatchers.Default) { sampler.through(t, tick.utc, native, engine) }
+                        moments = emptyList()
+                    }
                     if(app.hudClockEpoch!=tick.epoch||!app.overtakePlaybackReady()||currentOptions!=detectorOptions)return@collect
+                    if(director){
+                        directorUtc = batch?.frame?.utc?.takeIf { forDirector }
+                        if(forDirector && batch != null)app.directorTick(tick.epoch,tick.utc,moments)
+                        else app.clearDirectorSuggestion()
+                    }
+                    if(!o.enabled)return@collect
                     if(batch==null||!engine.allowed(batch.frame.condition)){
                         engine.reset();sampler.reset();queue.reset();visible=emptyList();last=emptyList();return@collect
                     }
                     val frame=batch.frame
-                    queue.offer(batch.events)
+                    val notices = if (director && !(o.predictor && o.confirmed)) {
+                        batch.events.filter { if (it.kind == OvertakeKind.PREDICTION) o.predictor else o.confirmed }
+                    } else batch.events
+                    queue.offer(notices)
                     val now=SystemClock.elapsedRealtime()
                     val next=queue.advance(tick.utc,now,frame,currentDuration)
                     if(DiagnosticLogs.recording&&now-lastDiagnostic>=5000L){
@@ -162,6 +211,7 @@ internal fun OvertakeOverlay(app:AppState,modifier:Modifier=Modifier,baked:Boole
                     }
                 }
             }finally{
+                if(director)app.clearDirectorSuggestion()
                 tone?.release();visible=emptyList()
                 android.util.Log.i("PitwallOvertake","PLAN_O retire predicted="+engine.predictions+
                     " confirmed="+engine.confirmations+" provider="+engine.providerMatches+
@@ -176,9 +226,12 @@ internal fun OvertakeOverlay(app:AppState,modifier:Modifier=Modifier,baked:Boole
                 android.util.Log.i("PitwallOvertake","PLAN_O expiry id="+item.id+" lifetimeMs="+lifetime+" durationMs="+item.durationMs)
             }
         }}
-        if(visible.isNotEmpty()&&app.overtakePlaybackReady()){
+        if(o.enabled&&visible.isNotEmpty()&&app.overtakePlaybackReady()){
             if(baked)BakedLiveLayer("overtake-strip")
             OvertakeStrip(visible,app.timing?.drivers.orEmpty(),effective,false)
+        } else if (director && !app.mapSheetOpen && app.picker == null &&
+            !app.layoutSheetOpen && !app.helpOpen && app.directorPlaybackReady()) {
+            SmartDirectorSuggestion(app)
         }
     }
 }
