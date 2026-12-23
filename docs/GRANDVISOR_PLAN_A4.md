@@ -10,6 +10,11 @@ alignment passed, and its SHA-256 is
 `1641e19cac8ae2ebd38b0d52f84705d064c698fa7d6c74c1674ee536f8a5682e`.
 The [workflow](https://github.com/cooldarshak/GrandVisor/actions/runs/51329754444)
 contains the paired install receipts.
+The [phone](https://github.com/cooldarshak/GrandVisor/actions/runs/51329754444/job/158573661517)
+and [TV](https://github.com/cooldarshak/GrandVisor/actions/runs/51329754444/job/158573662028)
+emulator jobs each recorded 29 passing non-AVC instrumentation cases across
+11 classes. This verifies the automated fixture gate for build 86. The latest
+physical evidence remains the build 84 capture below.
 
 Build 85 packaged and installed, then failed the combined gate because both
 emulator tests searched for the old HUD screen button label. Build 86 tests
