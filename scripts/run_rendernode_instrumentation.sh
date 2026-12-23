@@ -282,7 +282,7 @@ run_g0_gate() {
   local a2_shadow_report="${RUNNER_TEMP:?}/pitwall-a2-shadow-observer-api-$sdk-instrumentation.txt"
   if ! run_required_instrumentation \
     app.grandvisor.PlanA2SelectionShadowObserverAndroidTest \
-    'OK (3 tests)' "$a2_shadow_report"; then
+    'OK (4 tests)' "$a2_shadow_report"; then
     failed_gates+=("PlanA2SelectionShadowObserverAndroidTest")
   fi
   cat "$a2_shadow_report" >> "$report"
@@ -412,7 +412,7 @@ if [[ "$mode" == a4 ]]; then
   # Local synthetic data only. No account, protected streams or signing secrets.
   sha256sum "$apk" "$tests"
   for spec in Media3TimelinePreflightAndroidTest:1 PlanA2NativeSessionShadowAndroidTest:7 \
-      PlanA2SelectionShadowObserverAndroidTest:3 OverlayRetainedRenderNodeAndroidTest:2 HudPanelParityAndroidTest:3; do
+      PlanA2SelectionShadowObserverAndroidTest:4 OverlayRetainedRenderNodeAndroidTest:2 HudPanelParityAndroidTest:3; do
     name="${spec%:*}"
     count="${spec##*:}"
     expected="OK ($count tests)"

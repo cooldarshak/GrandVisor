@@ -1,6 +1,12 @@
 package app.grandvisor
 
+import android.net.Uri
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.ByteArrayDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.net.SocketTimeoutException
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -41,10 +47,59 @@ class PlanA2SelectionShadowObserverAndroidTest {
         assertEquals(0, publications.getInt("reference"))
         assertEquals(0, report.getInt("unmatchedPermissions"))
         val operations = report.getJSONObject("operations")
+        assertEquals(1, operations.getJSONObject("selection.cancel").getJSONObject("CANDIDATE").getInt("consumed"))
         assertEquals(1, operations.getJSONObject("selection.restore").getJSONObject("CANDIDATE").getInt("consumed"))
         for (op in listOf("session.reserve", "session.claim"))
             assertEquals(1, operations.getJSONObject(op).getJSONObject("CANDIDATE_QUALITY").getInt("consumed"))
         assertFalse(operations.has("session.control"))
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    @Test fun originRecoveryConsumesRustAdmissionOnFirstBodyRead() {
+        val gate = OriginRecoveryGate(cooldownMs = 0L)
+        var sequence = 0L
+        val media = DataSpec(Uri.parse("https://fixture.invalid/segment.m4s"))
+        val bytes = byteArrayOf(17, 18)
+        fun source(upstream: DataSource, speculative: Boolean = false) = OriginRecoveryDataSource(
+            upstream, gate, { OriginRecoveryGate.Observation(++sequence, 1L) },
+            speculative = speculative, nativeAdmission = true)
+        val failure = source(object : DataSource by ByteArrayDataSource(bytes) {
+            override fun open(dataSpec: DataSpec): Long = throw SocketTimeoutException("Fixture open timeout")
+        })
+        val capture = checkNotNull(PlanA31OwnerTrace.beginOperations())
+        val report = try {
+            assertThrows(SocketTimeoutException::class.java) { failure.open(media) }
+            val optional = source(ByteArrayDataSource(bytes), speculative = true)
+            try {
+                val blocked = assertThrows(OriginAdmissionException::class.java) { optional.open(media) }
+                assertEquals(OriginAdmissionReason.SPECULATIVE_RECOVERY, blocked.reason)
+                assertNull(optional.uri)
+            } finally {
+                optional.close()
+            }
+            repeat(2) {
+                val programme = source(ByteArrayDataSource(bytes))
+                try {
+                    assertEquals(2L, programme.open(media))
+                    val received = ByteArray(2)
+                    assertEquals(2, programme.read(received, 0, received.size))
+                    assertArrayEquals(bytes, received)
+                } finally {
+                    programme.close()
+                }
+            }
+            capture.finish()
+        } finally {
+            failure.close()
+            capture.finish()
+        }
+        assertEquals(0, report.getInt("findings"))
+        assertEquals(0, report.getInt("unmatchedOriginProbes"))
+        val admission = report.getJSONObject("operations").getJSONObject("origin.admit").getJSONObject("PROGRAMME")
+        assertEquals(1, admission.getInt("invoked"))
+        assertEquals(1, admission.getInt("consumed"))
+        assertEquals(0, admission.getInt("reference"))
+        assertEquals(1, report.getJSONObject("nativeOriginBodyProgressByRoute").getInt("PROGRAMME"))
     }
 
     @Test fun stoppingAndReopeningSameReplayRejectsPriorReceiptsAndSeekTargets() {

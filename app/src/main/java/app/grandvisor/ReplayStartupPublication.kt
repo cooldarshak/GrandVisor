@@ -7,8 +7,10 @@ internal class ReplayStartupPublication {
     private var saved: SessionTiming? = null
     private var topics: SessionTiming? = null
     private var visible: SessionTiming? = null
+    private var visibleAt: ReplayPlayhead? = null
     private var shape: TrackGeometry? = null
     private var shapeHasLine = false
+    private var shapeCorners: List<Corner> = emptyList()
     private var measuredMapClock: Long? = null
     private data class MapPanel(val tracks: Map<String, DriverTrack>, val indexed: Boolean)
     private data class TowerPanel(val laps: Map<String, DriverLaps>, val states: Map<String, StateLog>,
@@ -31,6 +33,7 @@ internal class ReplayStartupPublication {
             clear()
             return next
         }
+        visibleAt = null
         next.previewMapClockUtc?.let { measuredMapClock = it }
         if (next.publicationStage == ReplayTimingStage.SAVED_WINDOW) {
             // Do not keep an old disk owner over two completed topics.
@@ -44,11 +47,15 @@ internal class ReplayStartupPublication {
         if ((shape == null || next.positionsIndexed) && next.outline.size >= 8) {
             shape = next.geometry
             shapeHasLine = next.hasStartFinish
+            shapeCorners = next.corners
         }
         return requireNotNull(at(playhead))
     }
 
     fun at(playhead: ReplayPlayhead): SessionTiming? {
+        // The clock monitor and topic installer can inspect the same paused
+        // playhead. Coverage is unchanged until the clock or a topic moves.
+        if (visibleAt == playhead) return visible
         val indexed = topics
         val window = saved
         val current = indexed ?: window ?: return null
@@ -112,12 +119,14 @@ internal class ReplayStartupPublication {
         val towerComplete = tower?.indexed == true
         val positionsComplete = map?.indexed == true
         val prev = visible
+        visibleAt = playhead
         if (prev != null && prev.tracks === tracks && prev.states === states && prev.laps === laps &&
             prev.geometry === geometry && prev.drivers === current.drivers && prev.startUtcMs == start &&
+            prev.corners == shapeCorners && prev.hasStartFinish == shapeHasLine &&
             prev.previewTowerFromUtc == towerFrom && prev.towerThroughUtc == towerThrough &&
             prev.towerIndexed == towerComplete && prev.positionsIndexed == positionsComplete) return prev
         return SessionTiming(current.type, current.drivers, tracks, states, geometry.outline,
-            shapeHasLine, emptyList(), start, circuitKey = current.circuitKey,
+            shapeHasLine, shapeCorners, start, circuitKey = current.circuitKey,
             laps = laps, radioBase = current.radioBase, geometry = geometry).apply {
             archivePartial = true
             publicationStage = ReplayTimingStage.TOPICS
@@ -171,8 +180,10 @@ internal class ReplayStartupPublication {
         saved = null
         topics = null
         visible = null
+        visibleAt = null
         shape = null
         shapeHasLine = false
+        shapeCorners = emptyList()
         measuredMapClock = null
         lastMap = null
         lastTower = null

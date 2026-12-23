@@ -335,15 +335,26 @@ def thermal_evidence(report, samples):
     # export or a contradictory sample must never be interpreted as legacy.
     declared = report.get("thermalAdaptation")
     check("thermalAdaptation" not in report or type(declared) is bool, "Invalid thermal adaptation header")
+    generation = report.get("thermalPolicyGenerationNs")
+    if "thermalPolicyGenerationNs" in report:
+        check(type(generation) is int and generation > 0 and samples, "Invalid thermal policy generation")
     if (report["workload"] == "CYCLES" and declared is None
             and not any("thermalPlaybackAdaptation" in sample for sample in samples)):
         return "UNVERIFIED_LEGACY"
     previous = None
+    sample_generation = generation
+    stamped = generation is not None or any("thermalPolicyGenerationNs" in sample for sample in samples)
     for sample in samples:
         observed = sample.get("thermalPlaybackAdaptation")
         check(type(observed) is bool, "Missing or invalid thermal adaptation sample")
         check(declared is None or observed is declared, "Thermal adaptation differs from declared policy")
         check(previous is None or observed is previous, "Thermal adaptation changed during sampling")
+        if stamped:
+            observed_generation = sample.get("thermalPolicyGenerationNs")
+            check(type(observed_generation) is int and observed_generation > 0, "Missing thermal policy generation")
+            check(sample_generation is None or observed_generation == sample_generation,
+                  "Thermal policy generation changed during sampling")
+            sample_generation = observed_generation
         previous = observed
     return "UNVERIFIED_LEGACY" if declared is None else "VERIFIED"
 

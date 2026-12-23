@@ -3910,9 +3910,14 @@ class AppState(
         var waitAtApplyMs: Double? = null
             private set
 
+        private fun cutWaitMs(startUs: Long): Double =
+            (startUs - owner.player.currentPosition * 1_000L) / 1_000.0
+
+        fun verifiesUpcomingCut(): Boolean = cut()?.let { cutWaitMs(it.startUs) in 0.0..500.0 } == true
+
         fun admissibleAtApply(): Boolean {
             val cut = cut() ?: return false
-            val wait = (cut.startUs - owner.player.currentPosition * 1_000L) / 1_000.0
+            val wait = cutWaitMs(cut.startUs)
             if (wait in 0.0..500.0) {
                 cutAtApplyUs = cut.startUs
                 waitAtApplyMs = wait
@@ -6132,7 +6137,7 @@ class AppState(
         val channels = sheet.selected.toList()
         if (picker !== sheet || warm.channel !in channels || sheet.removing.isNotEmpty() ||
             channels.size > roomForFeeds ||
-            !PlanRProduction.reuse || PlanRProduction.current != null ||
+            !PlanRProduction.reuse || !PlanRProduction.allowsPreparedPicker(warm.trial) ||
             archiveCompositionStarting || cameraPublication != null || isTclG09() ||
             settings.compactClearAtlasTrial || !settings.nativeRustStitching) return
         val existing = tiles.toList()
@@ -6212,7 +6217,7 @@ class AppState(
             return android.os.SystemClock.elapsedRealtime() < deadline &&
                 ordinaryArchiveEpoch === playbackEpoch && hudClockEpoch == clockEpoch && auth == AuthState.SIGNED_IN &&
                 api === principal && principal.ascendon == token && principal.entitlement == entitlement &&
-                PlanRProduction.current == null && PlanRProduction.reuse && settings.nativeRustStitching &&
+                PlanRProduction.allowsPreparedPicker(warm.trial) && PlanRProduction.reuse && settings.nativeRustStitching &&
                 !settings.compactClearAtlasTrial && archiveAudioSelectionJob?.isActive != true &&
                 pendingArchiveAudioIntent == null &&
                 sessions[warm.contentId] === offer && pickerWarmStillOwned(warm.epoch) &&
@@ -6298,6 +6303,7 @@ class AppState(
                 if (DiagnosticLogs.recording) android.util.Log.i("PitwallPlanT",
                     "PICKER_ARCHIVE_PREPARATION_DECLINED type=${failure.javaClass.simpleName}")
             } finally {
+                if (pickerArchiveTarget === target) pickerArchiveTarget = null
                 if (pickerPreparedArchive === offerToApply) pickerPreparedArchive = null
                 offerToApply?.close()
                 val unreleased = session
@@ -17150,7 +17156,8 @@ class AppState(
      * batch-only scenario route. Cold vs bounded warm dwell retains the
      * same requested selection and owner. No additional authorization. */
     internal suspend fun planVScenarioPickerSelect(contentId:Long,channels:List<Channel>,
-        dwellMs:Long,warm:Boolean,expirePrepared:Boolean=false,sequentialPicks:Boolean=false):Boolean {
+        dwellMs:Long,warm:Boolean,expirePrepared:Boolean=false,sequentialPicks:Boolean=false,
+        awaitPreparedCut: Boolean = false):Boolean {
         fun reject(reason: String): Boolean {
             android.util.Log.i("PitwallPlanT", "PICKER_ADMISSION result=REJECTED reason=$reason")
             return false
@@ -17183,6 +17190,8 @@ class AppState(
         val additions = channels.filter { it !in current }
         if (sequentialPicks && (!warm || additions.size != 2 || removed.isNotEmpty()))
             return reject("PAIRED_PICK_SCOPE")
+        if (awaitPreparedCut && (!warm || sequentialPicks || expirePrepared || additions.size != 1 || removed.isNotEmpty() ||
+                PlanRProduction.current?.productionPicker != true)) return reject("PREPARED_PROBE_SCOPE")
         if (!sequentialPicks) sheet.selected.addAll(additions)
         picker=sheet
         sheet.undoReservation=reservePickerUndo(sheet)
@@ -17201,7 +17210,14 @@ class AppState(
                     return reject("PAIRED_PICK_CHANGED")
             } else {
                 if(warm)warmPickedMetadata(sheet,allowDiagnosticWarm=true)
-                if(dwellMs>0)kotlinx.coroutines.delay(dwellMs)
+                if (awaitPreparedCut) {
+                    val deadline = android.os.SystemClock.elapsedRealtime() + dwellMs
+                    while (picker === sheet && blocked() == null &&
+                        android.os.SystemClock.elapsedRealtime() < deadline &&
+                        pickerPreparedArchive?.verifiesUpcomingCut() != true) {
+                        kotlinx.coroutines.delay(25L)
+                    }
+                } else if(dwellMs>0)kotlinx.coroutines.delay(dwellMs)
             }
             if(expirePrepared){
                 if(!warm)return reject("NO_WARMUP")

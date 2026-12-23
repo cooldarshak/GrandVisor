@@ -171,7 +171,7 @@ jobs:
             --tests '*AvcPickerProofTest' --tests '*AvcPickerFenceTest' --tests '*AvcSceneSinkTest' --tests '*AvcPictureProofTest' \
             --tests '*AvcQueueReceiptTest' --tests '*AvcCpuCountersTest' --tests '*OverlayEdgeProjectionTest' \
             --tests '*AvcLaterCutTest' --tests '*TowerTextWidthCacheTest' --tests '*AvcCommentaryTextTest' --tests '*PerFeedQualitySettingsTest' \
-            --tests '*AvcFetchRetirementTest' --tests '*MapSectorCacheTest' --tests '*LiveTimingTest' \
+            --tests '*AvcFetchRetirementTest' --tests '*MapSectorCacheTest' --tests '*LiveTimingTest' --tests '*ReplayStartupPublicationTest' \
             --tests '*PickerFragmentTransferTest' --tests '*ArchiveDistantPressureTest' --tests '*PipHintTest' \
             --tests '*ViewerFeedbackFenceTest' --tests '*TowerRegionVisualKeysTest' --tests '*ViewerPainterProjectionTest' \
             --tests '*OverlayPerformanceProbeTest' --tests '*HevcFeedProfileProbeTest' --tests '*SceneGraphicsOwnersTest' \

@@ -391,6 +391,20 @@ class Resources(unittest.TestCase):
         self.assertEqual("VERIFIED", result["thermalAdaptationEvidence"])
         self.assertEqual("UNVERIFIED", result["physicalAcceptance"])
 
+    def test_thermal_policy_generation_rejects_off_on_off_between_samples(self):
+        report = fixture()
+        report.update(thermalAdaptation=False, thermalPolicyGenerationNs=42)
+        samples = [sample for row in report["resourceWindows"] for sample in row["samples"]]
+        for sample in samples:
+            sample["thermalPolicyGenerationNs"] = 42
+        self.assertEqual("VERIFIED", audit(report)["thermalAdaptationEvidence"])
+        samples[-1]["thermalPolicyGenerationNs"] = 44
+        with self.assertRaisesRegex(ValueError, "generation changed during sampling"):
+            audit(report)
+        del samples[-1]["thermalPolicyGenerationNs"]
+        with self.assertRaisesRegex(ValueError, "Missing thermal policy generation"):
+            audit(report)
+
     def test_sustained_pairs_do_not_invent_thermal_or_energy_deltas(self):
         from copy import deepcopy
         for mode in ("ENDURANCE", "RACE"):

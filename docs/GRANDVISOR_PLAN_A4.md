@@ -1687,3 +1687,11 @@ Build #72 restored the 2026 replay's authorized source reuse (275 benchmark hits
 ### AVC playback default after build #73
 
 Build #73's Imola capture showed two `NO_VERIFIED_PICTURE` outcomes during single-decoder activation. Ordinary AVC playback now uses independent Media3 decoders, even with the global Single decoder preference selected. The AVC compositor and its tests remain available in source. The HEVC archive route keeps the existing single-decoder policy. A4-04 single-decoder qualification remains on hold.
+
+### Post-#74 coding and physical acceptance
+
+The A4-01 camera suite may stage the same checked HEVC picker cut as ordinary playback. The supplemental `preparedPickerProbe` can activate once a verified cut enters the 500 ms window. A normal fixed-dwell action still follows its original input schedule. The new probe retains an unverified readiness result if the cut is unavailable or lost before Apply, and needs moving output on the claimed cut for a time result. Staging failures release the exact target so a newer eligible attempt can stage. The account, transport, network epoch, rendition, input residency, programme reserve and renderer fences still apply.
+
+The Android native integration gate observes an eligible origin-recovery grant consumed for a real `DataSource` read against fixture bytes. Assertions cover the first body progress, speculative rejection and no additional native decision on the next healthy open. The existing coordinator fixture checks native cancel, restore, reserve and claim receipts. These gates exercise the consumer on Android. Authorized app sessions still need separate receipts from the actual interruption, restore and playback effects.
+
+Replay timing preserves circuit corner labels as soon as their geometry can be published. Repeated reads at the same playhead reuse the visible panel choices until a timing topic, clock or session changes. Camera and resource runs also fence the temperature adjustment policy by generation. Toggling it off and back on between samples can no longer qualify a mixed policy run. Media3 and the production AVC hold remain in effect. See the [physical acceptance checklist](A4_PHYSICAL_ACCEPTANCE.md) for the device tests and required evidence.

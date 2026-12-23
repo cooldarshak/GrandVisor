@@ -38,7 +38,8 @@ internal object PlanRProduction {
     @Volatile var current: Trial?=null
         private set
     val mode get()=current?.profile?:PlanRProductionProfile.STANDARD
-    fun select(profile:PlanRProductionProfile):Trial=Trial(sequence.incrementAndGet(),profile).also{current=it}
+    fun select(profile: PlanRProductionProfile, productionPicker: Boolean = false): Trial =
+        Trial(sequence.incrementAndGet(), profile, productionPicker = productionPicker).also { current = it }
     fun compare(pipeline: PlanRProductionProfile, attempt: PlanVTransportAttempt): Trial {
         require(pipeline == PlanRProductionProfile.STANDARD || pipeline == PlanRProductionProfile.PROGRESSIVE_NATIVE)
         return Trial(sequence.incrementAndGet(), pipeline, attempt).also { current = it }
@@ -53,7 +54,12 @@ internal object PlanRProduction {
     val reuse get()=mode!=PlanRProductionProfile.NO_REUSE
     val earlyInspection get()=mode!=PlanRProductionProfile.NO_EARLY_INSPECTION
 
-    internal class Trial(val id:Long,val profile:PlanRProductionProfile,val comparison:PlanVTransportAttempt?=null) {
+    fun allowsPreparedPicker(trial: Trial?): Boolean =
+        current === trial && (trial == null || trial.productionPicker &&
+            trial.profile == PlanRProductionProfile.STANDARD && trial.comparison == null)
+
+    internal class Trial(val id:Long,val profile:PlanRProductionProfile,val comparison:PlanVTransportAttempt?=null,
+                         val productionPicker: Boolean = false) {
         val transportProfile get() = comparison?.arm?.profile ?: profile
         @Volatile var terminalStartupFailure:String?=null
             private set

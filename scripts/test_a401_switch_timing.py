@@ -10,6 +10,25 @@ from scripts.a401_switch_timing import analyze, next_cut_ms, summaries, runtime_
 
 
 class A401SwitchTimingTest(unittest.TestCase):
+    def test_prepared_picker_probe_requires_an_independent_exact_cut_and_motion(self):
+        from scripts.a401_switch_timing import prepared_picker_observation
+        cut = dict(state="VERIFIED_CUT", cutWaitMs=490)
+        row = dict(traceId=21, operation="ADD", verdict="WITHIN_INTERNAL_LIMIT",
+                   handlerToMovingLayoutSubmissionMs=499, observedVideoDecoders=1,
+                   allRequestedFramesVerified=True, eglMotionEvidence="MATCHED_ATLAS_MOTION",
+                   switchTiming=dict(verifiedReadinessAtActivation=cut))
+        report = dict(switches=[], preparedPickerProbe=dict(measurement=row))
+        score = prepared_picker_observation(report)
+        self.assertEqual("WITHIN_SUBMISSION_LIMIT", score["outcome"])
+        self.assertEqual("UNVERIFIED", score["physicalAcceptance"])
+        row["handlerToMovingLayoutSubmissionMs"] = 501
+        self.assertEqual("OVER_LIMIT", prepared_picker_observation(report)["outcome"])
+        report["switches"] = [dict(traceId=21)]
+        self.assertEqual("UNVERIFIED", prepared_picker_observation(report)["outcome"])
+        report["switches"] = []
+        cut["state"] = "ALL_INPUTS_RESIDENT"
+        self.assertEqual("NO_PROVED_CUT_AT_APPLY", prepared_picker_observation(report)["outcome"])
+
     def test_revised_screen_counts_separate_from_legacy_and_physical_results(self):
         from scripts.a401_switch_timing import intent_class, legacy_intent_class, revised_submission_counts, revised_cohorts
         policy = "A4_01_READINESS_V1"

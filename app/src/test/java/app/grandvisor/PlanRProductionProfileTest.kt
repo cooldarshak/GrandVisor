@@ -4,6 +4,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanRProductionProfileTest {
+    @Test fun productionPickerRejectsUnrelatedAndReplacedTrials() {
+        PlanRProduction.reset()
+        try {
+            assertTrue(PlanRProduction.allowsPreparedPicker(null))
+            val comparison = PlanRProduction.select(PlanRProductionProfile.STANDARD)
+            assertFalse(PlanRProduction.allowsPreparedPicker(null))
+            assertFalse(PlanRProduction.allowsPreparedPicker(comparison))
+            val camera = PlanRProduction.select(PlanRProductionProfile.STANDARD, productionPicker = true)
+            assertTrue(PlanRProduction.allowsPreparedPicker(camera))
+            assertFalse(PlanRProduction.allowsPreparedPicker(comparison))
+            val progressive = PlanRProduction.select(PlanRProductionProfile.PROGRESSIVE_NATIVE, productionPicker = true)
+            assertFalse(PlanRProduction.allowsPreparedPicker(camera))
+            assertFalse(PlanRProduction.allowsPreparedPicker(progressive))
+        } finally {
+            PlanRProduction.reset()
+        }
+    }
+
     @Test fun transportSeparatesVerifiedOptionalRetirementFromForegroundFailure() {
         val trial = PlanRProduction.Trial(1, PlanRProductionProfile.STANDARD)
         val optional = OptionalGroupReceipt().apply { retire() }

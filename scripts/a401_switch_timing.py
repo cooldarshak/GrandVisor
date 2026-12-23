@@ -1640,6 +1640,29 @@ def receipt_budget_v1(row):
     return "UNVERIFIED", limit
 
 
+def prepared_picker_observation(report):
+    """Independently score the supplemental probe without crediting a ladder row."""
+    probe = report.get("preparedPickerProbe")
+    if not isinstance(probe, dict):
+        return None
+    row = probe.get("measurement") or {}
+    readiness, limit = receipt_budget_v1(row)
+    cut = (row.get("switchTiming") or {}).get("verifiedReadinessAtActivation") or {}
+    if not row or row.get("failureReason") or row.get("reason") == "ACTION_FAILED":
+        return dict(outcome=probe.get("status", "UNVERIFIED"), physicalAcceptance="UNVERIFIED")
+    result = dict(readiness=readiness, cutWaitMs=cut.get("cutWaitMs"), physicalAcceptance="UNVERIFIED")
+    if readiness != "PREPARED":
+        return dict(result, outcome="NO_PROVED_CUT_AT_APPLY")
+    trace = row.get("traceId")
+    elapsed = row.get("handlerToMovingLayoutSubmissionMs")
+    if (type(trace) is not int or trace <= 0 or any(x.get("traceId") == trace for x in report.get("switches", []))
+            or row.get("allRequestedFramesVerified") is not True or row.get("observedVideoDecoders") != 1
+            or row.get("verdict") not in ("WITHIN_INTERNAL_LIMIT", "SLOW") or not matched_submission(row)
+            or type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed < 0):
+        return dict(result, outcome="UNVERIFIED")
+    return dict(result, outcome="WITHIN_SUBMISSION_LIMIT" if elapsed <= limit else "OVER_LIMIT", submissionMs=elapsed)
+
+
 def revised_submission_counts(report):
     """Check the versioned release screen without changing legacy scores."""
     summary = report.get("releaseTiming")
@@ -2101,6 +2124,9 @@ def analyze(reports, cadence_ms=None, lead_ms=350):
                       "underruns",action.get("audioUnderrunDelta"),"verdict",action.get("programmeVerdict"))
         if report.get("pacingComparison"):
             print("Supplemental pacing comparison", report["run"], report["pacingComparison"])
+        prepared = prepared_picker_observation(report)
+        if prepared is not None:
+            print("Supplemental prepared picker", report["run"], prepared)
         for row in report.get("pacingEdits", []):
             print("Pacing probe", report["run"], row["action"], "deferred", row.get("pacedRenders"),
                   "video", row.get("videoReadPath"), "prerequisites", row.get("prerequisiteReadPath"),

@@ -1322,6 +1322,7 @@ internal object PlanRProductionBenchmark {
         val resource=resourceSuite
         val a401=a401Suite
         private val pairedPicks=pairedPickerSuite
+        private val initialThermalPolicy = VideoThermalBudget.policy
         fun configurationNow()=listOf(if(rendererExperiment){if(a3)"A3_RENDERER_SCREEN" else "A2_RENDERER_PAIR"} else app.settings.planJSelection.canonicalized().id,app.settings.softwareDrm,
             app.settings.videoQuality,app.settings.subtitles,app.settings.captionLanguage,app.settings.commentary,
             app.settings.platform,app.settings.independentTextureLatch,app.mutedAll,
@@ -1398,7 +1399,8 @@ internal object PlanRProductionBenchmark {
         var observerApkSha:String?=null
         private var initialCaptureId: String? = null
         val trialProfile=if(progressive)PlanRProductionProfile.PROGRESSIVE_NATIVE else PlanRProductionProfile.STANDARD
-        val initialTrial=if(a22==null)PlanRProduction.select(trialProfile)else null
+        val initialTrial = if (a22 == null) PlanRProduction.select(trialProfile,
+            productionPicker = a401 && resource == null) else null
         val trial by lazy { initialTrial ?: PlanRProduction.select(trialProfile) }
         val diagnosticRun=if(progressive)PlanSProgressiveDiagnostics.begin(trial.id)else null
         val startingNetwork=if(progressive||deviceWindows||overlay!=null||picker||automatic)PlanSProgressiveNetwork.observe(context)else null
@@ -1447,6 +1449,7 @@ internal object PlanRProductionBenchmark {
                 contentId==null||originalChannel==null->"Playback route changed"
                 !app.planRScenarioRouteAllowed(contentId)->app.planRScenarioRouteStopReason(contentId)
                 app.playbackSpeed!=initialSpeed->"Playback speed changed"
+                a401 && VideoThermalBudget.policy !== initialThermalPolicy -> "Temperature adjustment setting changed"
                 configurationNow()!=configuration||app.settings.clearSceneSurfaceExperiment!=requestedClearSurface->"Playback configuration changed"
                 rendererExperiment&&(app.settings.planJSelection!=expectedRenderer||app.settings.planJRequestEpoch!=expectedRendererEpoch)->"Renderer request changed"
                 Triple(app.layoutMode,app.mapMode,app.towerOpen)!=visual->"Layout or overlays changed"
@@ -1785,7 +1788,8 @@ internal object PlanRProductionBenchmark {
                     } else if(pickerRequest==null)app.planRScenarioSelect(checkNotNull(contentId),channels,
                         allowClearProjection=a22!=null && PlanA22CampaignMode.productionSelection(name))
                         else app.planVScenarioPickerSelect(checkNotNull(contentId),channels,pickerRequest.dwellMs,
-                            pickerRequest.warm,pickerRequest.invalidate, sequentialPicks=pairedPicks && pickerRequest.warm)
+                            pickerRequest.warm,pickerRequest.invalidate, sequentialPicks=pairedPicks && pickerRequest.warm,
+                            awaitPreparedCut = pickerRequest.awaitPreparedCut)
                     if(!admitted) {
                         explicitActionFailure="SELECTION_NOT_ADMITTED"
                     } else {
@@ -2761,7 +2765,8 @@ internal object PlanRProductionBenchmark {
             val evidence=JSONArray()
             report.put("workload",mode.name).put("resourceWindows",evidence)
                 .put("orderSeed",orderSeed).put("order",JSONArray(windows))
-                .put("appVersion",BuildConfig.VERSION_NAME).put("thermalAdaptation",VideoThermalBudget.adaptationEnabled)
+                .put("appVersion",BuildConfig.VERSION_NAME).put("thermalAdaptation",initialThermalPolicy.enabled)
+                .put("thermalPolicyGenerationNs",initialThermalPolicy.generationNs)
             // The retirement fence records Rust authority, which normally
             // stays enabled during playback. Sample actual transitions separately.
             fun PlanA31Retirement.OwnerFence.resourceJson() = json()
@@ -3067,7 +3072,7 @@ internal object PlanRProductionBenchmark {
             val boot = runCatching { android.provider.Settings.Global.getInt(context.contentResolver,
                 android.provider.Settings.Global.BOOT_COUNT) }.getOrNull()?.takeIf { it >= 0 }
             val qualityOverrides = app.settings.planA22QualitySignature()
-            val thermalAdaptation = VideoThermalBudget.adaptationEnabled
+            val thermalAdaptation = initialThermalPolicy.enabled
             report.put("appVersion",BuildConfig.VERSION_NAME).put("appVersionCode",BuildConfig.VERSION_CODE)
                 .put("testSchemaVersion", 1).put("bootCount", boot ?: JSONObject.NULL)
                 .put("qualityOverrides", qualityOverrides).put("thermalAdaptation", thermalAdaptation)
@@ -3343,6 +3348,63 @@ internal object PlanRProductionBenchmark {
                 seek(currentMs-10_000L,"A4_BACKWARD_SEEK")
             if(capacity>=8)runInstalledProbe(channels.take(8))
             compareCameraPacing(channels.take(2),capturedStart ?: anchor)
+            runPreparedPickerProbe(channels.take(3))
+        }
+
+        /** Supplemental readiness-triggered activation. The fixed-input and
+         * pacing samples keep their original dwell and denominators. */
+        private suspend fun runPreparedPickerProbe(channels: List<Channel>) {
+            val row = JSONObject().put("status", "INSUFFICIENT_RUNWAY_OR_BASELINE")
+            report.put("preparedPickerProbe", row)
+            if (SystemClock.elapsedRealtime() - run >= 260_000L ||
+                app.durationMs - app.castFramePositionMs < 30_000L ||
+                !app.a401SingleReady() || originalChannels != channels.take(1)) return
+            val targetCount = if (app.benchmarkPlaybackOwner?.archiveSceneSession == null) 3 else 2
+            if (channels.size < targetCount || app.feedSelectionLimit < targetCount) return
+            if (targetCount == 3) {
+                pickerAction = PlanVPickerComparison.Input(0L, false)
+                val setup = try { selectOutcome(channels.take(2), "A4_PREPARED_CUT_SETUP") }
+                finally { pickerAction = null }
+                if (setup != null || app.benchmarkPlaybackOwner?.archiveSceneSession == null) {
+                    row.put("status", "NO_CLEAR_ARCHIVE_BASELINE").put("setupFailure", setup ?: JSONObject.NULL)
+                    if (app.tiles.map { it.channel } != originalChannels)
+                        retireSingle(originalChannels, "A4_PREPARED_CUT_RETURN")
+                    return
+                }
+            }
+            val target = channels.take(targetCount)
+            val action = "A4_PREPARED_CUT_PROBE"
+            val previous = app.latestSelectionId
+            val dwell = PickerWarmSelectionPolicy.PICKER_BUDGET_MS
+            val step = PlanA401.Step("ADD", target.indices.toList(), dwell)
+            row.put("status", "INCOMPLETE").put("maxPickerDwellMs", dwell)
+            pickerAction = PlanVPickerComparison.Input(dwell, true, awaitPreparedCut = true)
+            val problem = try {
+                selectOutcome(target, action)
+            } finally {
+                pickerAction = null
+            }
+            if (problem == null) {
+                val deadline = SystemClock.elapsedRealtime() + 4_000L
+                while (!app.selectionMeasurementDone(previous) && SystemClock.elapsedRealtime() < deadline) {
+                    guard()
+                    delay(50L)
+                }
+            }
+            val labels = app.tiles.map { it.feed.sourceStream.profileLabel }.toSet()
+            val measured = PlanA401.measure(step, previous, app.planVLatestSelectionTrace(), labels,
+                problem == null && app.tiles.map { it.channel }.toSet() == target.toSet(), priorFeeds = targetCount - 1)
+                .put("observedVideoDecoders", app.observedActiveVideoDecoders)
+                .put("failureReason", problem ?: JSONObject.NULL)
+            val score = PlanA401.releaseTiming(measured)
+            val prepared = score.optString("readiness") == "PREPARED"
+            row.put("measurement", measured).put("releaseTiming", score)
+                .put("status", when {
+                    problem != null -> "SELECTION_FAILED"
+                    prepared -> score.optString("outcome", "UNVERIFIED")
+                    else -> "NO_PROVED_CUT_AT_APPLY"
+                })
+            if (app.tiles.map { it.channel } != originalChannels) retireSingle(originalChannels, "A4_PREPARED_CUT_RETURN")
         }
 
         private suspend fun observeRestoredPlayback(name:String) {

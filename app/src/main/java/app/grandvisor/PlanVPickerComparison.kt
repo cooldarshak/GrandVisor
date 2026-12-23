@@ -6,7 +6,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal object PlanVPickerComparison {
-    data class Input(val dwellMs:Long, val warm:Boolean, val invalidate:Boolean=false)
+    data class Input(val dwellMs:Long, val warm:Boolean, val invalidate:Boolean=false,
+                     val awaitPreparedCut: Boolean = false)
     internal fun fragmentProof(input:Input,fresh:Boolean,receipt:JSONObject?,output:JSONObject?):String {
         if(!input.warm || input.invalidate || !fresh || receipt==null) return "NO_CURRENT_PICKER_OWNER"
         if (!receipt.optBoolean("preparedFragment")) return "NOT_PREPARED"
