@@ -58,6 +58,60 @@ class Parity(unittest.TestCase):
         with self.assertRaises(ValueError):
             run_fixture(device,manifest,self.source,self.root/"another",run)
 
+    def test_resume_keeps_verified_cases_and_preserves_interrupted_log(self):
+        expected = ["a.One#first", "a.Two#second", "a.Three#third"]
+        candidate = dict(sourceSha=self.source, apkSha256=self.apk, testApkSha256="c"*64)
+        directory = self.root/"resume"
+        device = Mock(command=["adb", "shell"], device_tag="device")
+        device.boot_epoch.return_value = "boot"
+        device.apk_digest.side_effect = lambda package: "c"*64 if package.endswith(".test") else self.apk
+        ran = []
+        interrupted = True
+
+        def run(cmd, stdout, **options):
+            case = cmd[-2]
+            ran.append(case)
+            cls, method = case.split("#")
+            if interrupted and method == "third":
+                stdout.write(b"partial third test")
+                raise KeyboardInterrupt()
+            code = -3 if interrupted and method == "second" else 0
+            stdout.write((f"INSTRUMENTATION_STATUS: class={cls}\nINSTRUMENTATION_STATUS: test={method}\n"
+                          f"INSTRUMENTATION_STATUS_CODE: {code}\nOK (1 test)\n").encode())
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with patch("plan_a31_parity.a4_cases", return_value=expected):
+            with self.assertRaises(KeyboardInterrupt):
+                run_fixture(device, candidate, self.source, directory, run, a4=True, exclude_avc=True)
+            checkpoint = json.loads((directory/"checkpoint.json").read_text())
+            self.assertEqual(expected[1:], checkpoint["pending"])
+            self.assertEqual(expected[2:], checkpoint["remaining"])
+            # Confirm a checkpoint from before the resume feature can be resumed.
+            for key in ("attempts", "expected", "pending"):
+                checkpoint.pop(key)
+            (directory/"checkpoint.json").write_text(json.dumps(checkpoint))
+            interrupted = False
+            result = run_fixture(device, candidate, self.source, directory, run, a4=True, exclude_avc=True, resume=True)
+
+            self.assertEqual("OBSERVED", result["outcome"])
+            self.assertEqual([], result["pending"])
+            self.assertEqual("PENDING", result["physicalAcceptance"])
+            self.assertEqual(expected+expected[1:], ran)
+            self.assertEqual(["OBSERVED", "FAILED", "OBSERVED", "OBSERVED"],
+                             [row["outcome"] for row in result["attempts"]])
+            self.assertEqual("02-attempt-2.txt", result["cases"][1]["artifact"])
+            self.assertEqual("03-attempt-2.txt", result["cases"][2]["artifact"])
+            self.assertEqual(b"partial third test", (directory/"03.txt").read_bytes())
+
+            device.boot_epoch.return_value = "new boot"
+            with self.assertRaisesRegex(ValueError, "device or boot changed"):
+                run_fixture(device, candidate, self.source, directory, run, a4=True, exclude_avc=True, resume=True)
+            device.boot_epoch.return_value = "boot"
+            (directory/"01.txt").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "log missing or changed"):
+                run_fixture(device, candidate, self.source, directory, run, a4=True, exclude_avc=True, resume=True)
+            self.assertEqual(expected+expected[1:], ran)
+
     def test_no_credit_for_phone_on_tv_or_for_last_failure(self):
         self.assertEqual(len(inventory()), len(set(inventory())))
         first = self.sample(0)

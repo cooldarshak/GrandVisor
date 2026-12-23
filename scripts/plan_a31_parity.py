@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+from tempfile import NamedTemporaryFile
 from plan_a31_capture import Android, PACKAGE
 from plan_v_phone_instrumentation import cases, verify
 from plan_a2_qualification import digest, hex_id, require
@@ -192,7 +193,54 @@ def installed_pair(device):
                 bootEpochTag=device.boot_epoch(), deviceTag=device.device_tag)
 
 
-def run_fixture(device, candidate, source, directory, invoke=subprocess.run, *, a4=False, exclude_avc=False):
+def resume_fixture(directory, expected, scope, source, identity, held_fixtures):
+    checkpoint = json.loads((directory/"checkpoint.json").read_text())
+    require(checkpoint["scope"] == scope and checkpoint["sourceSha"] == source
+            and checkpoint["installed"] == identity and checkpoint.get("heldFixtures", []) == held_fixtures,
+            "Checkpoint scope, source, installed APKs, device or boot changed")
+    # Older checkpoints store their attempted prefix plus the unattempted suffix.
+    cases = checkpoint["cases"]
+    recorded = checkpoint.get("expected", [row["case"] for row in cases] + checkpoint["remaining"])
+    require(recorded == expected, "Checkpoint fixture list changed")
+    attempts = checkpoint.get("attempts", cases[:])
+    latest, artifacts = {}, set()
+    for row in attempts:
+        case, name = row["case"], row["artifact"]
+        require(case in expected and row["outcome"] in ("OBSERVED", "FAILED")
+                and name == Path(name).name and name not in artifacts, "Invalid checkpoint fixture receipt")
+        path = directory/name
+        require(path.resolve().is_relative_to(directory.resolve()) and path.is_file()
+                and digest(path) == row["sha256"], "Checkpoint fixture log missing or changed")
+        if row["outcome"] == "OBSERVED":
+            verify(path.read_text(errors="replace"), [case])
+        artifacts.add(name)
+        latest[case] = row
+    require(cases == [latest[case] for case in expected if case in latest]
+            and checkpoint["remaining"] == [case for case in expected if case not in latest],
+            "Inconsistent checkpoint fixture history")
+    return latest, attempts
+
+
+def fixture_progress(expected, scope, source, identity, held_fixtures, latest, attempts):
+    return dict(scope=scope, sourceSha=source, installed=identity, expected=expected, heldFixtures=held_fixtures,
+                cases=[latest[case] for case in expected if case in latest], attempts=attempts,
+                remaining=[case for case in expected if case not in latest],
+                pending=[case for case in expected if latest.get(case, {}).get("outcome") != "OBSERVED"])
+
+
+def save_fixture_checkpoint(directory, progress):
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as temp:
+            temporary = Path(temp.name)
+            json.dump(progress, temp, indent=2)
+        temporary.replace(directory/"checkpoint.json")
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def run_fixture(device, candidate, source, directory, invoke=subprocess.run, *, a4=False, exclude_avc=False, resume=False):
     require(hex_id(source,40) and candidate.get("sourceSha")==source and
             candidate.get("testSourceSha",source)==source, "Source differs from verified candidate metadata")
     keys=("apkSha256","testApkSha256")
@@ -202,14 +250,25 @@ def run_fixture(device, candidate, source, directory, invoke=subprocess.run, *, 
     held_fixtures = sorted(A4_AVC_FIXTURES) if exclude_avc else []
     identity=installed_pair(device)
     require(all(candidate[k]==identity[k] for k in keys), "Installed app or tests differ from candidate")
-    directory.mkdir(parents=True,exist_ok=False)
-    rows=[]
+    if resume:
+        latest, attempts = resume_fixture(directory, expected, scope, source, identity, held_fixtures)
+    else:
+        directory.mkdir(parents=True, exist_ok=False)
+        latest, attempts = {}, []
     identity_changed=False
+    progress = fixture_progress(expected, scope, source, identity, held_fixtures, latest, attempts)
+    save_fixture_checkpoint(directory, progress)
     for ordinal,case in enumerate(expected,1):
+        if latest.get(case, {}).get("outcome") == "OBSERVED":
+            continue
         path=directory/f"{ordinal:02d}.txt"
+        attempt = 1
+        while path.exists():
+            attempt += 1
+            path = directory/f"{ordinal:02d}-attempt-{attempt}.txt"
         command=device.command+["am","instrument","-w","-r","-e","class",case,RUNNER]
         reason=None
-        with path.open("wb") as log:
+        with path.open("xb") as log:
             try:
                 result=invoke(command,stdout=log,stderr=subprocess.STDOUT,timeout=120,check=False)
                 if result.returncode:
@@ -229,20 +288,17 @@ def run_fixture(device, candidate, source, directory, invoke=subprocess.run, *, 
                 verify(path.read_text(errors="replace"),[case])
             except ValueError:
                 reason="MISSING_FAILED_OR_SKIPPED_CASE"
-        rows.append(dict(case=case,outcome="OBSERVED" if reason is None else "FAILED",reason=reason,
-                         artifact=path.name,sha256=digest(path)))
+        row = dict(case=case, outcome="OBSERVED" if reason is None else "FAILED", reason=reason,
+                   artifact=path.name, sha256=digest(path))
+        latest[case] = row
+        attempts.append(row)
         # Preserve completed rows even if the client itself is interrupted.
-        checkpoint=directory/"checkpoint.json"
-        temporary=checkpoint.with_suffix(".tmp")
-        temporary.write_text(json.dumps(dict(scope=scope,sourceSha=source,installed=identity,cases=rows,
-                                             remaining=expected[len(rows):],heldFixtures=held_fixtures),indent=2))
-        temporary.replace(checkpoint)
+        progress = fixture_progress(expected, scope, source, identity, held_fixtures, latest, attempts)
+        save_fixture_checkpoint(directory, progress)
         if identity_changed:
             break
-    return dict(scope=scope,physicalAcceptance="PENDING",providerAcceptance="PENDING",
-                sourceSha=source,installed=identity,cases=rows,remaining=expected[len(rows):],heldFixtures=held_fixtures,
-                outcome="OBSERVED" if not identity_changed and all(r["outcome"]=="OBSERVED" for r in rows)
-                    else "INCOMPLETE",promotion="NONE")
+    return dict(**progress, physicalAcceptance="PENDING", providerAcceptance="PENDING",
+                outcome="INCOMPLETE" if identity_changed or progress["pending"] else "OBSERVED", promotion="NONE")
 
 
 if __name__ == "__main__":
@@ -258,16 +314,19 @@ if __name__ == "__main__":
     parser.add_argument("--adb",default="adb")
     parser.add_argument("--serial")
     parser.add_argument("--output",type=Path)
+    parser.add_argument("--resume", action="store_true", help="Resume an installed fixture sweep in its output directory.")
     parser.add_argument("--source")
     parser.add_argument("--apk")
     args = parser.parse_args()
     if args.exclude_avc and not args.a4:
         parser.error("--exclude-avc requires --a4")
+    if args.resume and not args.run_installed_fixtures:
+        parser.error("--resume requires --run-installed-fixtures")
     if args.run_installed_fixtures:
         if not args.serial or not args.output:
             parser.error("--run-installed-fixtures requires --serial and --output")
         result=run_fixture(Android(args.adb,args.serial),json.loads(args.run_installed_fixtures.read_text()),
-                           args.source,args.output,a4=args.a4,exclude_avc=args.exclude_avc)
+                           args.source,args.output,a4=args.a4,exclude_avc=args.exclude_avc,resume=args.resume)
         (args.output/"summary.json").write_text(json.dumps(result,indent=2))
     elif args.receipts:
         result = review(json.loads(args.receipts.read_text()),args.receipts.parent,args.source,args.apk,args.a4,
