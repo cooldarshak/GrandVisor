@@ -19,6 +19,16 @@ ceilings. Adaptive brightness and starting thermal state differed, so the
 matched run remains unverified. The export contains no separate network
 recovery or TV capture.
 
+### Resource follow-up · A4-06 and A4-07
+
+The stable build 84 one-feed route used a one-slot atlas through TextureView.
+Four and eight feeds used the same atlas dimensions. Move constant clear
+TextureView shader state to EGL-context setup so a frame updates only the
+state it needs. Add a one-feed four-state overlay screen with app-thread CPU
+endpoints. Steady reports identify direct Media3 versus installed atlas output
+and retain the atlas dimensions. These changes leave the resource limits and
+the required phone and TV measurements in force.
+
 ### Previous signed candidate · build 83
 
 GrandVisor 1.0.2638 at `d0dd3fb1fa40ca37f68ee9d42c4dcb0d416b0e77`

@@ -494,7 +494,6 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
     private var decoderTexture: SurfaceTexture? = null
     private var texture = 0
     private var program = 0
-    private var imageUniform = -1
     private var transformUniform = -1
     private var positionAttribute = -1
     private var uvAttribute = -1
@@ -864,13 +863,20 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         val linked = IntArray(1); GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linked, 0)
         check(linked[0] != 0) { "Scene shader link failed" }
         GLES20.glDeleteShader(vertex); GLES20.glDeleteShader(fragment)
-        imageUniform = GLES20.glGetUniformLocation(program, "image")
+        val imageUniform = GLES20.glGetUniformLocation(program, "image")
         transformUniform = GLES20.glGetUniformLocation(program, "st")
         positionAttribute = GLES20.glGetAttribLocation(program, "p")
         uvAttribute = GLES20.glGetAttribLocation(program, "uv")
         check(imageUniform >= 0 && transformUniform >= 0 && positionAttribute >= 0 && uvAttribute >= 0) {
             "Scene shader input locations are unavailable"
         }
+        // This context uses one program for the local and Cast output windows.
+        // The independent decoder latch has its own shared context and state.
+        GLES20.glUseProgram(program)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glUniform1i(imageUniform, 0)
+        GLES20.glEnableVertexAttribArray(positionAttribute)
+        GLES20.glEnableVertexAttribArray(uvAttribute)
         createDecoderTexture()
         val independent = if (asyncLatchDisabled) null else try {
             SceneAsyncTextureLatch.tryCreate(display, selected, contextGl, texture, false, gl)
@@ -1303,11 +1309,8 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
 
     private fun drawVideoGl(requested: VideoScene): VideoScene {
         val model = codecCorrelation?.atlasFence?.sceneForSample(requested) ?: requested
-        GLES20.glUseProgram(program)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
-        GLES20.glUniform1i(imageUniform, 0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
         GLES20.glUniformMatrix4fv(transformUniform, 1, false, transform, 0)
-        GLES20.glEnableVertexAttribArray(positionAttribute); GLES20.glEnableVertexAttribArray(uvAttribute)
         if (cachedModel != model) {
             trianglesAvailable = triangleBatch.update(model)
             cachedQuads = if (trianglesAvailable) emptyList() else quadBuffers.update(model)
@@ -1469,7 +1472,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         triangleBatch.clear()
         trianglesAvailable = false
         texture = 0; program = 0
-        imageUniform = -1; transformUniform = -1; positionAttribute = -1; uvAttribute = -1
+        transformUniform = -1; positionAttribute = -1; uvAttribute = -1
         graphicsLifetime = -1L
         graphicsAtlasWidth = 0; graphicsAtlasHeight = 0
         SceneGraphicsOwners.process.remove(graphicsOwnerId, steps.failedCount)

@@ -3186,8 +3186,11 @@ internal fun CampaignDiagnosticsControls(app: AppState) {
         PlayerSecondaryButton("Quick check · add two onboards at a time") {
             PlanRProductionBenchmark.startA401(app, pairedPicks = true)
         }
-        PlayerSecondaryButton("Compare map and tower CPU · short screen") {
-            PlanRProductionBenchmark.startA4HudScreen(app)
+        PlayerSecondaryButton("Compare map and tower CPU · 1 feed") {
+            PlanRProductionBenchmark.startA4HudScreen(app, feeds = 1)
+        }
+        PlayerSecondaryButton("Compare map and tower CPU · 4 feeds") {
+            PlanRProductionBenchmark.startA4HudScreen(app, feeds = 4)
         }
         Text("Start with F1 Live alone. These tests stream real onboards and can use substantial data. Race length runs to the final five seconds.",style=Type.footnote)
         for(mode in A4ResourceRun.entries) PlayerSecondaryButton(mode.label) {

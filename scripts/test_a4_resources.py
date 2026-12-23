@@ -68,6 +68,35 @@ def raw_hud_windows(report):
 
 
 class Resources(unittest.TestCase):
+    def test_media3_resource_route_distinguishes_atlas_from_direct(self):
+        report = fixture()
+        for row in report["resourceWindows"]:
+            count = row["feeds"]
+            row.update(videoRoute="MEDIA3_ATLAS", installedAtlas=dict(slots=count,
+                displayWidth=1920, displayHeight=1080, codedWidth=1920, codedHeight=1088))
+        row = report["resourceWindows"][0]
+        self.assertEqual("MEDIA3_ATLAS", audit(report)["windowTelemetry"][0]["videoRoute"])
+        row["installedAtlas"]["slots"] = 4
+        with self.assertRaisesRegex(ValueError, "different feed count"):
+            audit(report)
+        for row in report["resourceWindows"]:
+            if row["feeds"] == 1:
+                row["videoRoute"] = "MEDIA3_DIRECT"
+                del row["installedAtlas"]
+        self.assertEqual("MEDIA3_DIRECT", audit(report)["windowTelemetry"][0]["videoRoute"])
+
+    def test_one_feed_hud_screen_preserves_feed_count_in_all_arm_evidence(self):
+        report = hud_fixture()
+        report["screenFeeds"] = 1
+        for row in report["cells"] + report["cpuEffects"]:
+            row["feeds"] = 1
+        result = audit(report, raw_hud_windows(report))
+        self.assertEqual(1, result["feeds"])
+        self.assertEqual(4, len(result["reconciledRawWindows"]))
+        report["cpuEffects"][0]["feeds"] = 4
+        with self.assertRaisesRegex(ValueError, "HUD CPU effect"):
+            audit(report)
+
     def test_steady_measurement_accepts_only_verified_parked_archive_players(self):
         report = fixture()
         row = report['resourceWindows'][1]

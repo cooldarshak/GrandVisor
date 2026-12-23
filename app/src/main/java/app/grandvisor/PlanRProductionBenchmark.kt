@@ -168,10 +168,10 @@ internal object PlanRProductionBenchmark {
     fun startProgressiveScenarios(app:AppState)=startScenarios(app,true)
     fun startDeviceWindows(app:AppState)=startScenarios(app,false,true)
     fun startOverlayComparison(app:AppState,config:PlanVOverlayConfig)=startScenarios(app,false,overlay=config)
-    fun startA4HudScreen(app:AppState) {
+    fun startA4HudScreen(app:AppState, feeds:Int) {
         val busy=campaignBusyReason()
         if(busy!=null){lastA401=busy;return}
-        startOverlayComparison(app,PlanVOverlayConfig(screenFeeds=4))
+        startOverlayComparison(app,PlanVOverlayConfig(screenFeeds=feeds))
         lastA401=if(running)null else status
     }
     internal fun startResources(app:AppState, mode:A4ResourceRun) {
@@ -1386,6 +1386,7 @@ internal object PlanRProductionBenchmark {
         init {
             if(overlay?.screenFeeds!=null)report.put("appVersion",BuildConfig.VERSION_NAME)
                 .put("appVersionCode",BuildConfig.VERSION_CODE)
+                .put("screenFeeds", overlay.screenFeeds)
             if(automatic)report.put("budgetMs",budgetMs)
                 .put("measurementScope","SHORT_MATCHED_SCREEN_NOT_QUALIFICATION_OR_PROMOTION")
                 .put("originalTransientFlags",originalA2Flags.json())
@@ -2973,6 +2974,16 @@ internal object PlanRProductionBenchmark {
                 var priorPosition=startPosition
                 var sampleClockValid=true
                 val installed=app.installedAtlasFor(owner)
+                val videoRoute=when {
+                    avc != null -> "AVC_MOVING_TEXTURE"
+                    installed != null -> "MEDIA3_ATLAS"
+                    else -> "MEDIA3_DIRECT"
+                }
+                row.put("videoRoute",videoRoute)
+                if (avc == null && installed != null) row.put("installedAtlas",JSONObject()
+                    .put("slots",installed.encodedSlots)
+                    .put("displayWidth",installed.displayWidth).put("displayHeight",installed.displayHeight)
+                    .put("codedWidth",installed.codedWidth).put("codedHeight",installed.codedHeight))
                 val sourceHeights=app.tiles.map { app.actualSourceRendition(it.feed.sourceStream.profileLabel)?.second }
                 row.put("sourceHeights",JSONArray(sourceHeights)).put("startingThermal",startedThermal)
                 val underruns=owner.observedAudioUnderruns
@@ -3903,7 +3914,8 @@ internal object PlanRProductionBenchmark {
                         observeOverlayWithCpu(app,view,context,trial,cell,row,{
                             guard()
                             if(arm>=0&&!PlanVOverlayComparison.rendererQualified(app.settings.planJRuntimeStatus,arm,overlay.rendererPair?.needsTower==true))throw Stopped("Renderer activation changed during window")
-                        },overlay.windowMs,!detailed,compactNetwork=overlay.screenFeeds!=null)
+                        },overlay.windowMs,!detailed,threadEndpoints=detailed || overlay.screenFeeds==1,
+                            compactNetwork=overlay.screenFeeds!=null)
                     },
                     publish={ index,row->withContext(NonCancellable+Dispatchers.IO){
                         save(context,run,JSONObject().put("kind","OVERLAY_CPU_WINDOW").put("sourceSha",BuildConfig.SOURCE_SHA)

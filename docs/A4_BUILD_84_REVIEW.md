@@ -16,6 +16,8 @@ The full matched comparison is unverified. Adaptive brightness changed from 128 
 
 In those 12 windows, the HWUI render thread and main thread together used roughly 50.6, 51.4 and 54.4 percentage points of one CPU core at 1, 4 and 8 feeds, respectively, using medians of the matched thread roles. Video GL used roughly 12 points. Graphics PSS was about 197 MiB at one feed and 338 MiB with four and eight feeds. These samples point toward shared Android rendering and the graphics baseline. Separate the one-feed overlays-off workload from the map and tower contribution before attributing it to a specific renderer. App-thread attribution does not measure GPU execution or SurfaceFlinger CPU.
 
+The `SINGLE_DECODER_SCENE` logs identify a 1920×1080 single-source atlas through clear TextureView and a 2880×2176 atlas at both four and eight sources. All used a 2316×1080 output. Across 92 single-source scene summaries, the median was 250 new video submissions per five-second interval and zero draws without new video. Repeated delivery of unchanged pictures is a poor explanation for this run. The one-feed figures measure the composed one-slot route. Direct Media3 playback has no atlas and needs its own baseline. Equal atlas dimensions at four and eight feeds are consistent with the similar graphics PSS, with vendor allocation size still unmeasured.
+
 ## Other A4 evidence
 
 | Area | What the export establishes |

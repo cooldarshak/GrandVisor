@@ -281,6 +281,25 @@ def frame_ownership(row):
                 avcDescriptors=descriptors, avcGapsAtStart=gaps, **programme)
 
 
+def resource_video_route(row, frame_source):
+    route = row.get("videoRoute")
+    atlas = row.get("installedAtlas")
+    if "videoRoute" not in row:
+        check(atlas is None, "Atlas without a resource video route")
+        return {"videoRoute": "UNVERIFIED_LEGACY"}
+    if frame_source == "AVC_MOVING_TEXTURE":
+        check(route == frame_source and atlas is None, "Invalid AVC resource video route")
+    elif route == "MEDIA3_DIRECT":
+        check(row["feeds"] == 1 and atlas is None, "Direct video unexpectedly has multiple feeds or an atlas")
+    else:
+        check(route == "MEDIA3_ATLAS" and isinstance(atlas, dict), "Missing Media3 atlas route")
+        check(type(atlas.get("slots")) is int and atlas["slots"] == row["feeds"], "Atlas encodes a different feed count")
+        for axis in ("Width", "Height"):
+            display, coded = atlas.get("display" + axis), atlas.get("coded" + axis)
+            check(type(display) is int and type(coded) is int and 0 < display <= coded, "Invalid atlas dimensions")
+    return dict(videoRoute=route, installedAtlas=atlas)
+
+
 MEDIA_KINDS = ("ARCHIVE_CACHE", "SHARED_FRAGMENT", "RELAY_EXCLUSIVE", "DASH_EXCLUSIVE",
                "SIDECAR", "CLEAR_SOURCE", "PROTECTED_SOURCE", "BAKED_QUEUE")
 AVC_KINDS = ("AVC_DIRECT", "AVC_TEXTURE_PAYLOAD")
@@ -445,6 +464,11 @@ def verify_hud_window(report, summary, envelope):
     evidence = [sample.get("deviceEvidence") for sample in samples]
     evidence = [item if isinstance(item, dict) else {} for item in evidence]
     detail = {}
+    endpoints = raw.get("threadCpuEvidence")
+    if endpoints is not None:
+        check(isinstance(endpoints, dict) and endpoints == summary.get("threadCpuEvidence"),
+              "Raw HUD thread endpoints differ from the summary")
+        detail["threadCpuEvidence"] = endpoints
     frames = raw.get("uniqueComposedFrameSubmissions")
     if type(frames) is int and frames >= 0:
         detail["uniqueAppFrameSubmissionsPerSecond"] = frames * 1000.0 / raw["durationMs"]
@@ -479,6 +503,8 @@ def audit_hud_screen(report, raw_windows=None):
           and type(report.get("tv")) is bool, "Missing HUD build, replay or device identity")
     speed = report.get("playbackSpeed")
     check(type(speed) in (int, float) and speed in (1, 1.5), "Unknown HUD replay speed")
+    feeds = report.get("screenFeeds", 4)
+    check(type(feeds) is int and feeds in (1, 4), "Unknown HUD screen feed count")
     rows = report["cells"]
     check(isinstance(rows, list) and len(rows) == 4 and all(isinstance(row, dict) for row in rows),
           "A short HUD screen needs four overlay windows")
@@ -497,7 +523,7 @@ def audit_hud_screen(report, raw_windows=None):
         check(all(type(flag) is bool for flag in state), "Missing HUD overlay state")
         name = HUD_STATES[state]
         check(name not in observed, "Duplicate HUD overlay state")
-        check(type(row.get("feeds")) is int and row["feeds"] == 4 and type(row.get("block")) is int and row["block"] == 0
+        check(type(row.get("feeds")) is int and row["feeds"] == feeds and type(row.get("block")) is int and row["block"] == 0
               and row.get("requestedWindowMs") == report["windowMs"]
               and type(row.get("playbackSpeed")) in (int, float) and row["playbackSpeed"] == speed
               and row.get("detailedObserver") is False
@@ -528,7 +554,8 @@ def audit_hud_screen(report, raw_windows=None):
     deltas = {name: point["cpuPercentOneCore"] - observed["OFF"]["cpuPercentOneCore"]
               for name, point in observed.items() if name != "OFF"}
     for effect in effects:
-        check(effect.get("matched") is True and effect.get("feeds") == 4 and type(effect.get("block")) is int
+        check(effect.get("matched") is True and type(effect.get("feeds")) is int and effect["feeds"] == feeds
+              and type(effect.get("block")) is int
               and effect["block"] == 0 and type(effect.get("cpuPercentagePointDelta")) in (int, float)
               and math.isclose(effect["cpuPercentagePointDelta"],
                   deltas[effect["overlay"]], abs_tol=1e-6), "HUD CPU effect differs from recomputed difference")
@@ -536,7 +563,7 @@ def audit_hud_screen(report, raw_windows=None):
     thermal = set().union(*verified_thermal.values())
     thermal_match = ("UNVERIFIED" if not all_raw or any(type(value) is not int or value not in range(7) for value in thermal)
                      else "STABLE" if len(thermal) == 1 else "CHANGED")
-    return dict(workload="HUD_SCREEN", measurementScope="SCREENING_ONLY", physicalAcceptance="UNVERIFIED",
+    return dict(workload="HUD_SCREEN", feeds=feeds, measurementScope="SCREENING_ONLY", physicalAcceptance="UNVERIFIED",
                 identity={key: report[key] for key in ("sourceSha", "apkSha256", "device", "tv", "contentId", "playbackSpeed")},
                 overlayOrder=list(observed), windows=observed, cpuPercentagePointsVsOff=deltas,
                 reconciledRawWindows=list(verified_thermal), thermalSampleMatch=thermal_match,
@@ -633,7 +660,8 @@ def audit(report, raw_windows=None, *, describe_confounds=False):
         check(len(row['sourceHeights']) == n and all(x > 0 for x in row['sourceHeights'])
               and heights.setdefault(n,row['sourceHeights']) == row['sourceHeights'], 'Rendition changed')
         ownership = frame_ownership(row)
-        source = ownership["frameSource"], ownership.get("detachedAvcProgramme", False)
+        video_route = resource_video_route(row, ownership["frameSource"])
+        source = ownership["frameSource"], ownership.get("detachedAvcProgramme", False), video_route
         check(frame_sources.setdefault(n, source) == source, "Frame source or programme route changed between repeats")
         parked = ownership.get("parkedAvcPlayers", ownership.get("parkedArchivePlayers", 0))
         generation = owner_generation(samples[0]['owners'], parked=parked)
@@ -678,6 +706,7 @@ def audit(report, raw_windows=None, *, describe_confounds=False):
         if sampled:
             details.update(verify_sample_clock(report, row, ownership))
         details.update(ownership)
+        details.update(video_route)
         thread_cpu = resource_thread_cpu(row)
         if thread_cpu is not None:
             details["threadCpuEvidence"] = thread_cpu
@@ -762,6 +791,8 @@ def compare_hud_screens(control, candidate, baseline, trial, control_raw, candid
     start_deltas = [abs((right["targetMeasurementStartMs"] + right["startOffsetMs"])
                         - (left["targetMeasurementStartMs"] + left["startOffsetMs"])) for left, right in pairs]
     reasons = []
+    if baseline["feeds"] != trial["feeds"]:
+        reasons.append("Feed count differs")
     for key in ("device", "tv", "contentId", "playbackSpeed", "windowMs", "networkAtStart"):
         if control[key] != candidate[key]:
             reasons.append("Changed " + key)
@@ -840,6 +871,9 @@ def compare(control, candidate, experiment="build", *, control_raw=None, candida
               "Changed frame source")
         check(baseline["windowTelemetry"][i].get("detachedAvcProgramme", False) ==
               trial["windowTelemetry"][i].get("detachedAvcProgramme", False), "Changed AVC programme route")
+        route_a, route_b = (report["windowTelemetry"][i]["videoRoute"] for report in (baseline, trial))
+        if "UNVERIFIED_LEGACY" not in (route_a, route_b):
+            check(route_a == route_b, "Changed Media3 video route")
         check(0 <= a["startingThermal"] == b["startingThermal"] <= 6 and a["sourceHeights"] == b["sourceHeights"]
               and a["requestedMs"] == b["requestedMs"], "Thermal or rendition mismatch")
         check(abs(a["positionMs"] - b["positionMs"]) <= 1000, "Replay positions differ by over 1 s")

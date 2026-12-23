@@ -7,6 +7,14 @@ import org.junit.Test
 
 class PlanVOverlayComparisonTest {
     private val original=PlanRScenarioSchedule.Overlay("CURRENT",true,true)
+    @Test fun oneFeedHudScreenKeepsF1LiveAcrossAllFourOverlayStates() {
+        val config = PlanVOverlayConfig(screenFeeds = 1)
+        val entries = PlanVOverlayComparison.schedule(config, original, 21)
+        assertEquals(12_000L, config.windowMs)
+        assertEquals(4, entries.size)
+        assertTrue(entries.all { it.block == 0 && it.cell.count == 1 })
+        assertEquals(PlanRScenarioSchedule.overlays.toSet(), entries.map { it.cell.overlay }.toSet())
+    }
     @Test fun shortHudScreenUsesOneFourFeedBlockAndMatchesOnlyEquivalentWindows() {
         val config=PlanVOverlayConfig(screenFeeds=4)
         val entries=PlanVOverlayComparison.schedule(config,original,21)
