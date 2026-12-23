@@ -44,6 +44,19 @@ The candidate workflow accepts `startup_profile_only=true` with `startup_profile
 
 The first [phone and TV collection](https://github.com/cooldarshak/GrandVisor/actions/runs/51368107290) passed both recording tests on each emulator at `4b147b7`. The committed [Baseline Profile](../app/src/main/baseline-prof.txt) has 2,089 GrandVisor rules, and the [Startup Profile](../app/src/main/startup-prof.txt) has 1,412. The import merged phone and TV flags by class or method descriptor, retained rules owned by `app/grandvisor`, and removed the benchmark entry point and picker bridge. Dependencies continue to supply their own packaged profiles. Compare the compiled profiles before attributing any startup or frame-time change to these rules.
 
+The [first packaged comparison](https://github.com/cooldarshak/GrandVisor/actions/runs/51372680113) verified the compiled ART files in the minified benchmark APK at `0ba442b`. Each emulator completed 10 iterations per arm. The arms share the same APK and DEX layout. Startup time measures initial display. Navigation measures CPU frame duration over the browse and picker sequence. Values are median and p95 in milliseconds.
+
+| Emulator and scenario | ART without packaged rules | ART using packaged rules |
+|---|---:|---:|
+| Phone cold launch | 1,372.5 / 1,439.3 | 1,413.7 / 1,516.1 |
+| Phone warm launch | 444.2 / 587.1 | 498.9 / 879.2 |
+| Phone browse and picker | 79.1 / 149.7 | 69.0 / 142.9 |
+| TV cold launch | 1,390.5 / 1,431.7 | 1,386.6 / 1,445.8 |
+| TV warm launch | 370.7 / 440.6 | 351.4 / 675.6 |
+| TV browse and picker | 61.6 / 141.0 | 58.1 / 159.6 |
+
+Both browse medians fell. The TV browse p95 and both warm launch p95s rose. This one paired run leaves startup speed and production profile promotion open. Repeat on a physical phone and TV before crediting a startup or navigation improvement. The candidate branch retains the profiles for comparison.
+
 ## A5-01 and A5-02 · TV and startup
 
 1. Instrument key dispatch, focus commitment, first app-side feedback and focus restoration. Measure physical input-to-display separately on TV. Use fixed replay quality, display mode, thermal state and network for comparisons.
