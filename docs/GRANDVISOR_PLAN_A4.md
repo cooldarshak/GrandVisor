@@ -1,6 +1,17 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
-### Current test candidate · build 82
+### Current test candidate · build 83
+
+GrandVisor 1.0.2638 at `d0dd3fb1fa40ca37f68ee9d42c4dcb0d416b0e77`
+passed all four native builds, both Android fixture suites, and the paired
+signed phone and TV install checks. APK SHA-256 is
+`271edf1abf74973a47ea2870eae0522a74250c78a418bcfb9f25b2562268f85d`.
+The [workflow](https://github.com/cooldarshak/GrandVisor/actions/runs/51306846656)
+binds the install checks to that APK. The candidate defers unused map sampling
+work and fences queued HUD frames across surface revisions. The physical
+resource, lifecycle, network, session authority, and parity checks remain open.
+
+### Previous signed candidate · build 82
 
 GrandVisor 1.0.2636 at `264c47a20df7681ebbef9965c3d24c407c28dc6b`
 passed the phone and TV fixtures and signed install checks. APK SHA-256 is
