@@ -309,7 +309,7 @@ class MainActivity : FragmentActivity() {
         trimOptionalPlaybackMemory()
     }
 
-    private fun trimOptionalPlaybackMemory() {
+    private fun trimOptionalPlaybackMemory(media3Only: Boolean = false) {
         // A hidden Activity is not a stopped Cast session. Keep its measured
         // producer horizon and warm native backing available to the process owner.
         if (!ownsController()) return
@@ -318,20 +318,22 @@ class MainActivity : FragmentActivity() {
         val idle = app.tiles.isEmpty()
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             if (generation != optionalTrimGeneration) return@launch
-            Media3MemoryOwners.trimUnused()
+            if (media3Only) Media3MemoryOwners.trimMedia3Pools() else Media3MemoryOwners.trimUnused()
             if (idle && generation == optionalTrimGeneration) NativeFragmentLease.trim()
         }
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        val foregroundPressure = level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         if (::app.isInitialized && ownsController() && !app.retainForCast() &&
-            (level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-                level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
-                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND))
+            (foregroundPressure || level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND))
             app.onPlaybackMemoryPressure()
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
-            trimOptionalPlaybackMemory()
+        when {
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> trimOptionalPlaybackMemory()
+            foregroundPressure -> trimOptionalPlaybackMemory(media3Only = true)
+        }
     }
 
     /** Back in front: anything that lay over the app (the vote sheet) has gone. */

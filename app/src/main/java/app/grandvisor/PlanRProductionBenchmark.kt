@@ -3503,6 +3503,10 @@ internal object PlanRProductionBenchmark {
                 seek(anchor, "${name}_ANCHOR")
                 if (!app.a5DirectPreloadReplay() || app.tiles.singleOrNull()?.channel != original)
                     throw Stopped("The direct HEVC programme did not return to the matched baseline")
+                await("The direct programme did not reach the preload buffer floor", 5_000L) {
+                    val buffer = app.benchmarkPlaybackOwner?.playerOrNull?.totalBufferedDuration ?: 0L
+                    buffer >= DirectSourcePreload.MIN_PROGRAMME_BUFFER_MS
+                }
                 val beforeId = app.latestSelectionId
                 val beforePss = withContext(Dispatchers.IO) { android.os.Debug.getPss() }
                 val beforeSize = app.tiles.single().feed.sourceStream.profileLabel.let(app::actualSourceRendition)

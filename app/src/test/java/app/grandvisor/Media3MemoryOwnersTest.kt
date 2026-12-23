@@ -4,6 +4,23 @@ import org.junit.Assert.*
 import org.junit.Test
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class Media3MemoryOwnersTest {
+    @Test fun pressureTrimRetiresReturnedBlocksWithoutDroppingOutstandingOwnership() {
+        val allocator = androidx.media3.exoplayer.upstream.DefaultAllocator(false, 1024)
+        Media3MemoryOwners.register(allocator, "foreground-pressure-test")
+        val owned = allocator.allocate()
+        try {
+            Media3MemoryOwners.retire(allocator, true)
+            Media3MemoryOwners.trimMedia3Pools()
+            assertTrue(Media3MemoryOwners.isRetirementPending(allocator))
+            assertEquals(1024, allocator.totalBytesAllocated)
+        } finally {
+            allocator.release(owned)
+            Media3MemoryOwners.trimMedia3Pools()
+        }
+        assertFalse(Media3MemoryOwners.isRetirementPending(allocator))
+        assertEquals(0, allocator.unusedBytesAllocated)
+    }
+
     @Test fun realSourceBlocksRemainAttributedUntilReturnedToTheSameAllocator() {
         val backing = DefaultAllocator(true, 1024)
         val ledger = Media3SourceAllocationLedger()

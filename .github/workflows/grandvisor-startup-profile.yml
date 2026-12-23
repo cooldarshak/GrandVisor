@@ -9,7 +9,7 @@ permissions:
 jobs:
   startup-profile:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       GRANDVISOR_GENERATE_BASELINE_PROFILE: '1'
     steps:
@@ -34,12 +34,12 @@ jobs:
             platform='platforms;android-37'
           fi
           python3 scripts/install_android_sdk_packages.py "$platform" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
-          ./gradlew --daemon :app:assembleBenchmark :macrobenchmark:assembleBenchmark
+          ./gradlew --daemon -Pkotlin.daemon.jvmargs=-Xmx4g :app:assembleBenchmark :macrobenchmark:assembleBenchmark
       - name: Enable emulator acceleration
         run: |
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
-      - name: Collect a signed-out startup profile
+      - name: Collect the phone startup and navigation profile
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -49,13 +49,24 @@ jobs:
           cores: 2
           disable-animations: true
           emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -no-metrics
-          script: bash scripts/a5_collect_startup_profile.sh
+          script: bash scripts/a5_collect_startup_profile.sh phone
+      - name: Collect the TV startup and remote navigation profile
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86
+          target: android-tv
+          profile: tv_1080p
+          cores: 2
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -no-metrics
+          script: bash scripts/a5_collect_startup_profile.sh tv
       - uses: actions/upload-artifact@v4
         with:
           name: grandvisor-startup-profile
           path: |
-            ${{ runner.temp }}/grandvisor-startup-profile/baseline-prof.txt
-            ${{ runner.temp }}/grandvisor-startup-profile/startup-prof.txt
-            ${{ runner.temp }}/grandvisor-startup-profile/provenance.txt
+            ${{ runner.temp }}/grandvisor-startup-profile/*/baseline-prof.txt
+            ${{ runner.temp }}/grandvisor-startup-profile/*/startup-prof.txt
+            ${{ runner.temp }}/grandvisor-startup-profile/*/provenance.txt
           if-no-files-found: error
           retention-days: 14

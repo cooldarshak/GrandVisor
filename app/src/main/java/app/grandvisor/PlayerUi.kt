@@ -222,5 +222,10 @@ internal fun PlayerSecondaryButton(text: String, onClick: () -> Unit) {
 
 @Composable
 internal fun PlayerSwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    PlayerHint(label) { hint -> SwitchRow(label, checked, hint, onChange) }
+    PlayerSwitchRow(label, checked, Modifier, onChange)
+}
+
+@Composable
+internal fun PlayerSwitchRow(label: String, checked: Boolean, modifier: Modifier, onChange: (Boolean) -> Unit) {
+    PlayerHint(label) { hint -> SwitchRow(label, checked, modifier.then(hint), onChange) }
 }

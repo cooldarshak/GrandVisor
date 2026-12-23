@@ -203,7 +203,7 @@ jobs:
             --tests '*NetworkBandwidthEvidenceTest' --tests '*PlanVOverlayComparisonTest' \
             --tests '*OverlayPositionSamplerTest' --tests '*OverlayPoseSlotLanesTest' \
             --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
-            --tests '*SmartDirectorTest' --tests '*PlayerControlsFocusTest' --tests '*PlanVPickerComparisonTest' \
+            --tests '*SmartDirectorTest' --tests '*PlayerControlsFocusTest' --tests '*PlanVPickerComparisonTest' --tests '*Media3MemoryOwnersTest' \
             --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest' --tests '*CodecReleaseTimingTest' --tests '*F1HlsFeedCaptureTest'
           python3 - <<'PYTEST'
           from pathlib import Path
@@ -212,6 +212,9 @@ jobs:
               "smartDirectorTogglesIndependentlyNextToOvertakePredictorWithDpad",
               "choosesConfirmedOvertakeAndExcludesUnknownFutureAndStaleCameras",
               "directPairRequiresAnExactConsumedTimelineAndMatchedVideo",
+              "automaticCutNeedsStableLeadAndManualControlsRestartTheDwell",
+              "onlyExactQualifiedClearOutputExposesAutomaticMode",
+              "pressureTrimRetiresReturnedBlocksWithoutDroppingOutstandingOwnership",
               "stalePreparationBodyCannotClearTheSecondProgrammeOutage",
               "stalePreparationFailureCannotExtendTheSecondProgrammeCooldown",
               "networkChangeRetiresEachProbeOnceWithoutCreditingOldBytes",
@@ -533,10 +536,10 @@ jobs:
               -video_track_timescale "$timescale" -movflags +frag_keyframe+empty_moov+default_base_moof \
               "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR/a5-clock-$timescale.mp4"
           done
-          python3 tools/a5_hevc_fixture_timing.py --require-equal-clock \
+          python3 tools/a5_hevc_fixture_timing.py --require-equal-clock --require-equal-pictures \
             "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR/a5-clock-12000.mp4" \
             "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR/a5-clock-90000.mp4"
-          PYTHONPATH=scripts python3 -m unittest scripts.test_a4_literal_audit scripts.test_android12_audit scripts.test_a4_avc_temporal scripts.test_a4_dex_calls scripts.test_plan_a31_parity scripts.test_a401_switch_timing scripts.test_a4_resources scripts.test_a4_candidate_smoke scripts.test_pitwall_queue_ownership scripts.test_plan_a31_authority scripts.test_plan_a31_evidence scripts.test_plan_a31_routes scripts.test_pitwall_production_wiring.ProductionWiringTests.test_mandatory_instrumentation_footer_matches_each_junit_class
+          PYTHONPATH=scripts python3 -m unittest scripts.test_a4_literal_audit scripts.test_android12_audit scripts.test_a4_avc_temporal scripts.test_a4_dex_calls scripts.test_plan_a31_parity scripts.test_a401_switch_timing scripts.test_a4_resources scripts.test_a4_candidate_smoke scripts.test_pitwall_queue_ownership scripts.test_plan_a31_authority scripts.test_plan_a31_evidence scripts.test_plan_a31_routes scripts.test_pitwall_production_wiring.ProductionWiringTests.test_mandatory_instrumentation_footer_matches_each_junit_class scripts.test_pitwall_production_wiring.ProductionWiringTests.test_director_automation_uses_an_owned_installed_exchange
       - name: Build with the existing GrandVisor signing key
         shell: bash
         env:

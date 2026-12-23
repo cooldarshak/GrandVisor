@@ -1,6 +1,7 @@
 package app.grandvisor.macrobenchmark
 
 import android.content.Intent
+import android.content.pm.PackageManager
 import androidx.benchmark.macro.BaselineProfileMode
 import androidx.benchmark.macro.CompilationMode
 import androidx.benchmark.macro.ExperimentalMacrobenchmarkApi
@@ -12,6 +13,7 @@ import androidx.benchmark.macro.junit4.BaselineProfileRule
 import androidx.benchmark.macro.junit4.MacrobenchmarkRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.Until
@@ -114,13 +116,21 @@ private fun MacrobenchmarkScope.launchNavigationFixture() {
 }
 
 private fun MacrobenchmarkScope.browseAndOpenPicker() {
-    val x = device.displayWidth / 2
-    device.swipe(x, device.displayHeight * 3 / 4, x, device.displayHeight / 3, 18)
+    val tv = InstrumentationRegistry.getInstrumentation().context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    if (tv) {
+        repeat(3) { device.pressDPadDown() }
+    } else {
+        val x = device.displayWidth / 2
+        device.swipe(x, device.displayHeight * 3 / 4, x, device.displayHeight / 3, 18)
+    }
     device.waitForIdle()
     requireVisible(By.text("Open playback controls")).click()
-    requireVisible(By.desc("Cameras")).click()
+    if (tv) {
+        requireVisible(By.desc("Cameras").focused(true))
+        device.pressDPadCenter()
+    } else requireVisible(By.desc("Cameras")).click()
     requireVisible(By.text("Choose feeds"))
-    requireVisible(By.desc("Close camera picker")).click()
+    if (tv) device.pressBack() else requireVisible(By.desc("Close camera picker")).click()
     assertTrue("The camera picker remained visible after dismissal",
         device.wait(Until.gone(By.text("Choose feeds").pkg(GRANDVISOR_APP_ID)), 10_000L) == true)
 }

@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.os.Trace
 import android.util.Log
 import android.view.KeyEvent
+import android.view.Window
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 
@@ -38,6 +39,17 @@ internal class TvNavigationTrace {
             "sinceKeyUs=${nearbyKey?.let { sinceKeyNs / 1_000 } ?: -1}")
     }
 
+    fun observeWindow(window: Window, route: String): () -> Unit {
+        val original = window.callback ?: return {}
+        val observer = object : Window.Callback by original {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean = if (DiagnosticLogs.recording) {
+                dispatch(event, route) { original.dispatchKeyEvent(event) }
+            } else original.dispatchKeyEvent(event)
+        }
+        window.callback = observer
+        return { if (window.callback === observer) window.callback = original }
+    }
+
     private fun navigationKey(code: Int): Boolean = when (code) {
         KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT,
         KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_MENU,
@@ -50,6 +62,9 @@ internal class TvNavigationTrace {
         const val FOCUS_CORRELATION_NS = 500_000_000L
     }
 }
+
+internal fun AppState.tvPanelTrace(): TvNavigationTrace? =
+    tvNavigationTrace.takeIf { isTv && settings.diagnosticLogging }
 
 internal fun Modifier.tvFocusReceipt(app: AppState, owner: String): Modifier =
     if (!app.isTv || !app.settings.diagnosticLogging) this else onFocusChanged {

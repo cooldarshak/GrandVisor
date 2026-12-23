@@ -80,6 +80,7 @@ internal class DirectSourcePreload private constructor(
 
     companion object {
         const val TTL_MS = 2_500L
+        const val MIN_PROGRAMME_BUFFER_MS = 4_000L
 
         fun build(
             context: Context,

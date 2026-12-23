@@ -152,6 +152,7 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -1453,9 +1454,10 @@ private fun PlayerRail(
             app.wantFeedFocus = false
         }
     }
+    val restoreFocus = if (app.isTv && entryFocus != null) Modifier.focusRestorer(entryFocus) else Modifier
     Column(modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
         .padding(end = 10.dp).shadow(3.dp, controlShape(), clip = false).background(UiInk.surface, controlShape()).finish(24.dp)
-        .padding(3.dp).remoteTools(returnFocus),
+        .padding(3.dp).then(restoreFocus).remoteTools(returnFocus),
         horizontalAlignment = Alignment.CenterHorizontally) {
         PlaybackControl("Cameras", icon = Icons.Rounded.Videocam, value = if (app.isTv) "Feeds" else null,
             modifier = Modifier.helpAnchor(app, "add").tvFocusReceipt(app, "Feeds")
@@ -3346,7 +3348,7 @@ private fun LayoutSheet(app: AppState) {
         )
     }
     val dismiss = { app.layoutSheetOpen = false; app.showChrome() }
-    PlayerOptionsPanel(onDismiss = dismiss) {
+    PlayerOptionsPanel(onDismiss = dismiss, tvTrace = app.tvPanelTrace(), tvRoute = "layout") {
         val selectedLayout = remember { FocusRequester() }
         LaunchedEffect(Unit) { runCatching { selectedLayout.requestFocus() } }
         Column(
@@ -3683,7 +3685,7 @@ private fun LayoutSheet(app: AppState) {
 private fun MapSheet(app: AppState) {
     var overlayTab by rememberSaveable { mutableStateOf("Track map") }
     val dismiss = { app.mapSheetOpen = false; app.showChrome() }
-    PlayerOptionsPanel(onDismiss = dismiss) {
+    PlayerOptionsPanel(onDismiss = dismiss, tvTrace = app.tvPanelTrace(), tvRoute = "race-data") {
         val density = LocalDensity.current
         val config = LocalConfiguration.current
         val selectedMapMode = remember { FocusRequester() }

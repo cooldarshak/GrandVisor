@@ -1,11 +1,50 @@
 package app.grandvisor
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.json.JSONArray
+import org.json.JSONObject
 
 class SmartDirectorTest {
     private val drivers = setOf("4", "16")
+
+    @Test fun automaticCutNeedsStableLeadAndManualControlsRestartTheDwell() {
+        val director = SmartDirector()
+        val policy = DirectorCutPolicy(dwellMs = 1_500, minimumScoreGap = 25)
+        val installed = setOf("16")
+        val pit = DirectorMoment("4", 20_000, DirectorReason.PIT_STOP)
+        val incident = DirectorMoment("16", 20_000, DirectorReason.INCIDENT)
+        val pass = DirectorMoment("4", 21_400, DirectorReason.OVERTAKE)
+        assertEquals(incident, director.suggest(1, 20_000, listOf(pit, incident), drivers, installed))
+        assertFalse(director.automaticCutReady(incident, 20_000, policy))
+        director.suggest(1, 21_500, listOf(pass), drivers, installed)
+        assertFalse(director.automaticCutReady(incident, 21_500, policy))
+        val refreshedIncident = incident.copy(utc = 29_000)
+        director.suggest(1, 27_000, emptyList(), drivers, installed)
+        director.suggest(1, 29_000, listOf(refreshedIncident), drivers, installed)
+        director.deferAutomaticCut(29_000)
+        director.suggest(1, 30_500, emptyList(), drivers, installed)
+        assertTrue(director.automaticCutReady(refreshedIncident, 30_500, policy))
+        director.pauseAutomaticCut()
+        director.suggest(1, 31_000, emptyList(), drivers, installed)
+        assertFalse(director.automaticCutReady(refreshedIncident, 31_000, policy))
+    }
+
+    @Test fun onlyExactQualifiedClearOutputExposesAutomaticMode() {
+        val key = DirectorRouteKey("test-fingerprint", "hardware-decoder", "COMPOSED_TEXTURE_VIEW", "a".repeat(64))
+        val rule = JSONObject().put("fingerprint", key.fingerprint).put("decoder", key.decoder)
+            .put("output", key.output).put("workload", key.workload).put("evidenceSha256", "b".repeat(64))
+            .put("dwellMs", 1_500).put("minimumScoreGap", 20)
+        fun manifest(vararg rows: JSONObject) = JSONObject().put("schema", 1).put("qualifiedRoutes", JSONArray(rows.toList()))
+        assertNull(directorRouteQualification(manifest(), key))
+        assertNull(directorRouteQualification(manifest(rule, rule), key))
+        assertNull(directorRouteQualification(manifest(rule), key.copy(output = "COMPOSED_SURFACE_VIEW")))
+        assertNull(directorRouteQualification(manifest(rule), key.copy(workload = "c".repeat(64))))
+        assertEquals(DirectorCutPolicy(1_500, 20), directorRouteQualification(manifest(rule), key))
+    }
 
     @Test fun choosesConfirmedOvertakeAndExcludesUnknownFutureAndStaleCameras() {
         val director = SmartDirector()
@@ -62,5 +101,9 @@ class SmartDirectorTest {
         assertEquals(emptyList<DirectorMoment>(), directorTimingMoments(history, "4", 2_000, 2_100))
         assertEquals(listOf(DirectorMoment("4", 3_000, DirectorReason.FASTEST_LAP)),
             directorTimingMoments(history, "4", 2_900, 3_000))
+        assertEquals(listOf(DirectorMoment("4", 2_000, DirectorReason.PIT_STOP),
+            DirectorMoment("4", 3_000, DirectorReason.FASTEST_LAP)),
+            directorTimingMoments(history, "4", 1_000, 3_000))
+        assertEquals(emptyList<DirectorMoment>(), directorTimingMoments(history, "4", 3_000, 2_000))
     }
 }

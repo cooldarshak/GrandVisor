@@ -76,7 +76,8 @@ androidComponents {
 val planJWorkloadKey = run {
     val excluded = setOf("PlanJAutoBenchmark.kt", "PlanJBenchmarkSafety.kt", "PlanJDiagnosticCompression.kt", "PlanJCompressedLogs.kt",
         "PitwallShellDiagnosticsService.kt", "ShizukuDiagnostics.kt", "PlanJTraceCoverage.kt",
-        "DiagnosticLogs.kt", "PlanJBatteryCapture.kt", "PlanJBatteryEvidence.kt")
+        "DiagnosticLogs.kt", "PlanJBatteryCapture.kt", "PlanJBatteryEvidence.kt",
+        "grandvisor-director-qualified-routes.json")
     val digest = MessageDigest.getInstance("SHA-256")
     val root = rootProject.projectDir
     val sources = listOf("app/src/main", "app/src/debug", "native/architecture-g/src")

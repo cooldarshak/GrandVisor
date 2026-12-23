@@ -126,7 +126,8 @@ private class PickerFocus {
 fun FeedPickerSheet(app: AppState, picker: FeedPicker, inlinePicker: Boolean = false) {
     val fontScale = LocalDensity.current.fontScale
     PlayerOptionsPanel(app::closePicker, watching = app.tiles.isNotEmpty() && !app.browsing,
-        preferredWidth = FeedPickerLayoutPolicy.panelWidthDp(fontScale).dp, inlinePicker = inlinePicker) {
+        preferredWidth = FeedPickerLayoutPolicy.panelWidthDp(fontScale).dp, inlinePicker = inlinePicker,
+        tvTrace = app.tvPanelTrace(), tvRoute = "picker") {
         val firstAction = remember { FocusRequester() }
         val focus = remember(picker) { PickerFocus() }
         val tv = app.isTv && !inlinePicker
@@ -189,7 +190,7 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker, inlinePicker: Boolean = f
                             ) {
                                 val row = rows[index]
                                 for ((column, channel) in row.withIndex()) {
-                                    var cell = Modifier.size(tileSize)
+                                    var cell = Modifier.size(tileSize).tvFocusReceipt(app, "Picker camera")
                                     if (tv && index == 0 && column == 0) {
                                         // The lazy item must be attached before requesting focus.
                                         val entry = remember { FocusRequester() }

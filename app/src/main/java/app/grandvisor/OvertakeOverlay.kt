@@ -36,8 +36,11 @@ internal fun OvertakeSettingsPanel(app:AppState){
     val o=app.settings.overtakeOptions
     fun update(v:OvertakeOptions)=app.settings.updateOvertakeOptions(v)
     Text("Overtakes",style=Type.headline,modifier=Modifier.padding(top=18.dp))
-    PlayerSwitchRow("Overtake predictor",o.predictor){update(o.copy(predictor=it))}
-    PlayerSwitchRow("Smart Director", app.settings.directorMode != DirectorMode.OFF) { enabled ->
+    PlayerSwitchRow("Overtake predictor", o.predictor, Modifier.tvFocusReceipt(app, "Overtake predictor")) {
+        update(o.copy(predictor = it))
+    }
+    PlayerSwitchRow("Smart Director", app.settings.directorMode != DirectorMode.OFF,
+        Modifier.tvFocusReceipt(app, "Smart Director")) { enabled ->
         app.setDirectorMode(if (enabled) DirectorMode.SUGGEST else DirectorMode.OFF)
     }
     if (app.settings.directorMode != DirectorMode.OFF) SmartDirectorOptions(app)

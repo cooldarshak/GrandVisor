@@ -12,7 +12,7 @@ from zipfile import ZipFile, is_zipfile
 
 
 TRACE = re.compile(r"^\S+\s+\S+\s+(\d+)\s+\d+\s+I\s+GrandVisorTvInput\s*:\s+(TV_KEY|TV_FOCUS) (.*)$")
-KEY = re.compile(r"id=(\d+) route=(browse|picker|player) code=(\d+) queuedMs=(\d+) dispatchUs=(\d+) handled=(true|false)")
+KEY = re.compile(r"id=(\d+) route=(browse|picker|player|layout|race-data) code=(\d+) queuedMs=(\d+) dispatchUs=(\d+) handled=(true|false)")
 FOCUS = re.compile(r"owner=(.+?) nearbyKey=(\d+|none) sinceKeyUs=(-?\d+)")
 NAMES = {4: "Back", 19: "Up", 20: "Down", 21: "Left", 22: "Right", 23: "Select", 66: "Enter", 82: "Menu", 160: "Numpad enter"}
 

@@ -5362,7 +5362,8 @@ class AppState(
         cancelPickerWarmup()
         if (trial?.profile != PlanRProductionProfile.DIRECT_SOURCE_PRELOAD || controlledPlaybackExperiment ||
             sheet.live || isLive || isTv || !playing || tile == null || candidate == null ||
-            tile.feed.player.isCurrentMediaItemLive || tile.feed.buffering || tile.feed.player.totalBufferedDuration < 4_000L ||
+            tile.feed.player.isCurrentMediaItemLive || tile.feed.buffering ||
+            tile.feed.player.totalBufferedDuration < DirectSourcePreload.MIN_PROGRAMME_BUFFER_MS ||
             singleDecoderSceneActive || protectedRollingSceneActive || archiveCompositionStarting ||
             planRPreparationActive || benchmarkSeekPending || busy || pickerWarmupAttempts >= 2 ||
             castBusy || castingActive || castPlaybackHandedOff || externalDisplayActive || externalDisplayRequested ||
@@ -6976,6 +6977,7 @@ class AppState(
         freed: List<Tile>,
         additions: Map<Channel, PlayInfo> = emptyMap(),
         pendingOffer: Boolean = false,
+        revealControls: Boolean = true,
     ): List<Tile>? {
         fun decline(reason: String): List<Tile>? {
             selectionTrace?.takeIf { it.contentId == contentId }?.switchTiming?.projectionDeclined(reason)
@@ -7150,7 +7152,7 @@ class AppState(
             retirePlaybackOwners(freed.map { it.feed }, { it.release() }) { error ->
                 android.util.Log.w("PitwallPlayback", "PROJECTED_REMOVAL_RETIRE_FAILED type=${error.javaClass.simpleName}")
             }
-            showChrome()
+            if (revealControls) showChrome()
             selectionTrace?.takeIf { it.contentId == contentId }?.switchTiming
                 ?.projectionCommitted(binding.atlas.generation, staged.size, tiles.size)
             android.util.Log.i("PitwallPlayback", "A25_PROJECTED_CLEAR_SELECTION generation=${binding.atlas.generation} " +
@@ -12394,6 +12396,12 @@ class AppState(
     fun channelsFor(tile: Tile): List<Channel> = channelsByContent[tile.contentId].orEmpty()
 
     private val smartDirector = SmartDirector()
+    private val directorQualifications by lazy(LazyThreadSafetyMode.NONE) {
+        runCatching {
+            context.assets.open("grandvisor-director-qualified-routes.json").bufferedReader().use { JSONObject(it.readText()) }
+        }.getOrNull()
+    }
+    private var directorLastAutomaticAttempt: DirectorMoment? = null
     private var directorSlotId by mutableStateOf<Int?>(null)
     internal val directorSlot: Tile?
         get() = directorSlotId?.let { id -> tiles.singleOrNull { it.id == id && isDirectorSlot(it) } }
@@ -12409,10 +12417,12 @@ class AppState(
     internal fun directorSlots(): List<Tile> = tiles.filter(::isDirectorSlot)
 
     internal fun setDirectorMode(mode: DirectorMode) {
+        if (mode == DirectorMode.AUTO && directorAutomaticPolicy() == null) return
         settings.updateDirectorMode(mode)
         smartDirector.reset()
         directorSuggestion = null
         directorEdit = null
+        directorLastAutomaticAttempt = null
     }
 
     internal fun selectDirectorSlot(tile: Tile?) {
@@ -12421,6 +12431,17 @@ class AppState(
         smartDirector.reset()
         directorSuggestion = null
         directorEdit = null
+        directorLastAutomaticAttempt = null
+    }
+
+    internal fun directorAutomaticPolicy(): DirectorCutPolicy? {
+        val programme = tiles.singleOrNull { it.audible } ?: return null
+        val owner = runningClearProgramme(programme.contentId) ?: return null
+        if (owner.playerOrNull?.videoFormat?.sampleMimeType != F1_VIDEO_MIME_TYPE ||
+            owner.activeVideoDecoderCount != 1 || observedActiveVideoDecoders != 1) return null
+        val decoder = owner.activeVideoDecoderName ?: return null
+        return directorRouteQualification(directorQualifications,
+            DirectorRouteKey(android.os.Build.FINGERPRINT, decoder, owner.planSOutputPath(), BuildConfig.PLAN_J_WORKLOAD_KEY))
     }
 
     internal fun directorPlaybackReady(): Boolean {
@@ -12442,7 +12463,7 @@ class AppState(
 
     internal fun directorTick(epoch: Long, utc: Long, moments: Iterable<DirectorMoment>) {
         if (settings.directorMode == DirectorMode.OFF || epoch != hudClockEpoch || !directorPlaybackReady()) {
-            directorSuggestion = null
+            clearDirectorSuggestion()
             if (epoch != hudClockEpoch) smartDirector.reset()
             return
         }
@@ -12450,17 +12471,82 @@ class AppState(
         val available = slot?.let(::channelsFor) ?: leaderTile()?.let(::channelsFor).orEmpty()
         val drivers = available.asSequence().filter { channel -> tiles.none { it.channel == channel } }
             .mapNotNull { it.racingNumber?.toString() }.toSet()
-        val choice = smartDirector.suggest(epoch, utc, moments, drivers)
+        val installed = slot?.let { directorRetainedProjection(it.contentId) }?.removed.orEmpty()
+        val retainedDrivers = installed.mapNotNull { it.channel.racingNumber?.toString() }.toSet()
+        val choice = smartDirector.suggest(epoch, utc, moments, drivers, retainedDrivers)
         if (directorSuggestion != choice && choice != null && DiagnosticLogs.recording) {
-            android.util.Log.i("GrandVisorDirector", "DIRECTOR_SUGGEST mode=${settings.directorMode} driver=${choice.driver} reason=${choice.reason} epoch=$epoch ageMs=${utc - choice.utc}")
+            android.util.Log.i("GrandVisorDirector", "DIRECTOR_SUGGEST mode=${settings.directorMode} driver=${choice.driver} " +
+                "reason=${choice.reason} epoch=$epoch ageMs=${utc - choice.utc} retainedCandidate=${choice.driver in retainedDrivers}")
         }
         directorSuggestion = choice
         if (slot != null && slot.id != directorSlotId) directorSlotId = slot.id
         if (directorEdit?.let { utc > it.expiresUtc } == true) directorEdit = null
+        val userControlsOpen = chromeVisible || controlsFocused || layoutSheetOpen || mapSheetOpen
+        if (settings.directorMode == DirectorMode.AUTO && userControlsOpen) smartDirector.deferAutomaticCut(utc)
+        if (slot != null && choice != null && settings.directorMode == DirectorMode.AUTO &&
+            !userControlsOpen && directorLastAutomaticAttempt != choice) {
+            val policy = directorAutomaticPolicy()
+            val retained = installed.singleOrNull { it.channel.racingNumber?.toString() == choice.driver }
+            if (policy != null && retained != null && smartDirector.automaticCutReady(choice, utc, policy)) {
+                directorLastAutomaticAttempt = choice
+                applyInstalledDirectorCut(slot, retained, choice, utc)
+            }
+        }
+    }
+
+    private fun directorRetainedProjection(contentId: Long): ClearProjection? {
+        if (clearProjection?.removed.isNullOrEmpty()) return null
+        return currentCameraRetirement(contentId)?.takeIf { projection ->
+            projection.layoutOnly && projection.undoDeadlineMs?.let { android.os.SystemClock.elapsedRealtime() < it } == true
+        }
+    }
+
+    /** Use the existing authorized session and the same projection as a manual camera exchange. */
+    private fun applyInstalledDirectorCut(slot: Tile, hidden: RemovedAtlasFeed, choice: DirectorMoment, utc: Long) {
+        if (!playOfferMutex.tryLock()) return
+        try {
+            val network = DefaultNetworkEpoch.snapshot()
+            val permission = playOfferEpoch.ticket()
+            if (!network.known || api.ascendon == null || api.entitlement == null ||
+                !directorPlaybackReady() || directorTarget() !== slot ||
+                directorRetainedProjection(slot.contentId)?.removed?.contains(hidden) != true) return
+            val session = sessions[slot.contentId] ?: return
+            val offer = runCatching { session.channelStream(hidden.channel, slot.contentId) }.getOrNull()
+            if (offer != hidden.offer || DefaultNetworkEpoch.snapshot() != network || !playOfferEpoch.owns(permission)) return
+            val channels = tiles.map { if (it === slot) hidden.channel else it.channel }
+            cameraInput(slot.contentId, channels, "DIRECTOR_AUTO_INSTALLED")
+            val from = slot.channel
+            val transition = beginCameraSelection(currentInstalledSceneBinding(),
+                BatchSelectionIntent(listOf(slot.id), listOf(hidden.channel)))
+            if (!selectionTransitions.isPending(transition)) return
+            val opened = try {
+                projectFiniteArchiveSelection(slot.contentId, listOf(slot), mapOf(hidden.channel to hidden.offer),
+                    pendingOffer = true, revealControls = false)?.singleOrNull()?.also { selectionTransitions.accept(transition) }
+            } finally {
+                selectionTransitions.cancel(transition)
+            }
+            if (opened == null) {
+                if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorDirector", "DIRECTOR_AUTO result=PROJECTION_DECLINED")
+                return
+            }
+            directorSlotId = opened.id
+            directorEdit = DirectorEdit(selectionTransitions.currentEpoch(), hudClockEpoch, slot.contentId, from,
+                hidden.channel, utc + SmartDirector.COOLDOWN_MS, canUndo = true)
+            reactToDirectorSuggestion(utc)
+            if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorDirector",
+                "DIRECTOR_AUTO result=INSTALLED_PROJECTION driver=${choice.driver} reason=${choice.reason}")
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            android.util.Log.w("GrandVisorDirector", "DIRECTOR_AUTO result=PROJECTION_FAILED type=${error.javaClass.simpleName}")
+        } finally {
+            playOfferMutex.unlock()
+        }
     }
 
     internal fun clearDirectorSuggestion() {
         directorSuggestion = null
+        smartDirector.pauseAutomaticCut()
     }
 
     internal fun directorCandidate(choice: DirectorMoment): Channel? = directorTarget()?.let { slot ->
@@ -12468,7 +12554,9 @@ class AppState(
     }
 
     internal fun applyDirectorSuggestion(choice: DirectorMoment) {
-        if (settings.directorMode != DirectorMode.SUGGEST || directorSuggestion != choice || !directorPlaybackReady()) return
+        val mode = settings.directorMode
+        if ((mode != DirectorMode.SUGGEST && mode != DirectorMode.AUTO) ||
+            directorSuggestion != choice || !directorPlaybackReady()) return
         val now = mapTimeMs() ?: return
         if (mapClockEstimated || now - choice.utc !in 0..SmartDirector.MAX_AGE_MS) return
         val target = directorTarget() ?: return

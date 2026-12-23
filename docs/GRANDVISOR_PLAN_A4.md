@@ -52,6 +52,8 @@ endpoints. Steady reports identify direct Media3 versus installed atlas output
 and retain the atlas dimensions. These changes leave the resource limits and
 the required phone and TV measurements in force.
 
+The short HUD screen supports one, four and eight feeds with repeatable overlay order. The resource verifier can now compare matched one-feed direct and one-slot atlas screens on the same surface backend. The A5 direct preload comparison also separates source-timeline reuse from codec callbacks and reports per-arm process memory samples. Foreground memory-pressure callbacks trim released Media3 pool blocks off the UI thread and reconcile completed retirements. Active decoder allocations and loading targets keep their original ownership. Use the existing steady and endurance limits to accept resource changes.
+
 ### Previous signed candidate · build 83
 
 GrandVisor 1.0.2638 at `d0dd3fb1fa40ca37f68ee9d42c4dcb0d416b0e77`

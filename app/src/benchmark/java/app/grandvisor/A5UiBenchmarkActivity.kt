@@ -9,12 +9,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 
@@ -41,6 +44,13 @@ class A5UiBenchmarkActivity : ComponentActivity() {
         setContent {
             AppTheme {
                 var viewer by remember { mutableStateOf(false) }
+                val inputMode = LocalInputModeManager.current
+                LaunchedEffect(viewer) {
+                    if (viewer && owner.isTv) {
+                        inputMode.requestInputMode(InputMode.Keyboard)
+                        owner.wantFeedFocus = true
+                    }
+                }
                 BackHandler(viewer && owner.picker == null) { viewer = false }
                 if (viewer) {
                     BoxWithConstraints(Modifier.fillMaxSize().background(UiInk.background)) {

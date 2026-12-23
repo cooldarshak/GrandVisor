@@ -4,11 +4,19 @@ set -euo pipefail
 apk=app/build/outputs/apk/benchmark/app-benchmark.apk
 benchmark_apk=macrobenchmark/build/outputs/apk/benchmark/macrobenchmark-benchmark.apk
 runner=app.grandvisor.macrobenchmark/androidx.test.runner.AndroidJUnitRunner
-remote=/sdcard/Android/media/app.grandvisor.macrobenchmark/a5-profile
-out="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/grandvisor-startup-profile"
+surface="${1:-phone}"
+[[ "$surface" == phone || "$surface" == tv ]]
+remote="/sdcard/Android/media/app.grandvisor.macrobenchmark/a5-profile-$surface"
+out="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/grandvisor-startup-profile/$surface"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
+adb shell pm list features > "$scratch/features.txt"
+if grep -q '^feature:android\.software\.leanback' "$scratch/features.txt"; then
+    [[ "$surface" == tv ]]
+else
+    [[ "$surface" == phone ]]
+fi
 adb install -t "$apk"
 adb install -t "$benchmark_apk"
 adb shell "rm -rf '$remote' && mkdir -p '$remote'"
@@ -28,6 +36,7 @@ test -s "$out/baseline-prof.txt"
 cp "${startup[0]}" "$out/startup-prof.txt"
 {
     printf 'Source %s\n' "$(git rev-parse HEAD)"
+    printf 'Target %s\n' "$surface"
     printf 'Device %s\n' "$(adb shell getprop ro.build.fingerprint | tr -d '\r')"
     printf 'Scope signed-out startup, offline browse and player controls\n'
     printf 'Variant profileable benchmark with source names\n'

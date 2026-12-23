@@ -15,6 +15,19 @@ def contents(path):
 
 
 class ProductionWiringTests(unittest.TestCase):
+    def test_director_automation_uses_an_owned_installed_exchange(self):
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        arm = app.split("private fun applyInstalledDirectorCut(", 1)[1].split("internal fun clearDirectorSuggestion()", 1)[0]
+        self.assertIn("playOfferMutex.tryLock()", arm)
+        self.assertIn("session.channelStream(hidden.channel, slot.contentId)", arm)
+        self.assertNotIn("streamFor(", arm)
+        self.assertIn("pendingOffer = true, revealControls = false", arm)
+        begin = arm.index("beginCameraSelection(")
+        exchange = arm.index("projectFiniteArchiveSelection(")
+        accept = arm.index("selectionTransitions.accept(transition)")
+        cancel = arm.index("selectionTransitions.cancel(transition)")
+        self.assertTrue(begin < exchange < accept < cancel)
+
     def test_failed_camera_run_recovers_under_ownership_guards_without_overwriting_failure(self):
         benchmark = contents("app/src/main/java/app/grandvisor/PlanRProductionBenchmark.kt")
         recovery = benchmark.split("runA401(channels,anchor)", 1)[1].split("else if(picker)", 1)[0]

@@ -23,10 +23,18 @@ internal fun SmartDirectorOptions(app: AppState) {
             app.setDirectorMode(if (shadow) DirectorMode.SHADOW else DirectorMode.SUGGEST)
         }
     }
+    if (mode == DirectorMode.AUTO || mode == DirectorMode.SUGGEST && app.directorAutomaticPolicy() != null) {
+        PlayerSwitchRow("Automatic onboard selection", mode == DirectorMode.AUTO) { enabled ->
+            app.setDirectorMode(if (enabled) DirectorMode.AUTO else DirectorMode.SUGGEST)
+        }
+        if (mode == DirectorMode.AUTO && app.directorAutomaticPolicy() == null) {
+            Text("Suggestions only for this playback route.", style = Type.footnote)
+        }
+    }
     when (mode) {
         DirectorMode.OFF -> Unit
         DirectorMode.SHADOW -> Text("Records recommendations when diagnostic logging is enabled.", style = Type.footnote)
-        DirectorMode.SUGGEST -> {
+        DirectorMode.SUGGEST, DirectorMode.AUTO -> {
             val slots = app.directorSlots()
             if (slots.isEmpty()) {
                 Text("Add a secondary onboard with its audio off and leave it unpinned.", style = Type.footnote)
@@ -50,8 +58,20 @@ internal fun SmartDirectorOptions(app: AppState) {
 
 @Composable
 internal fun SmartDirectorSuggestion(app: AppState, modifier: Modifier = Modifier) {
-    if (app.settings.directorMode != DirectorMode.SUGGEST) return
-    val choice = app.directorSuggestion ?: return
+    val mode = app.settings.directorMode
+    if (mode != DirectorMode.SUGGEST && mode != DirectorMode.AUTO) return
+    val choice = app.directorSuggestion
+    if (choice == null) {
+        if (mode == DirectorMode.AUTO && app.directorUndoAvailable()) {
+            Column(modifier.background(UiInk.surface, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Smart Director · ${app.directorSlot?.channel?.title.orEmpty()}", style = Type.footnote,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                PlayerSecondaryButton("Undo last Director change", app::undoDirectorEdit)
+            }
+        }
+        return
+    }
     val candidate = app.directorCandidate(choice) ?: return
     Column(modifier.background(UiInk.surface, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {

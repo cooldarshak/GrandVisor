@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.dialog
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -37,6 +38,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 
 /** A background service (e.g. password manager) may enable accessibility without
  * asking for touch exploration. Preserve the platform window for actual exploration,
@@ -106,6 +108,8 @@ internal fun PlayerOptionsPanel(
     watching: Boolean = true,
     preferredWidth: Dp? = null,
     inlinePicker: Boolean = false,
+    tvTrace: TvNavigationTrace? = null,
+    tvRoute: String = "panel",
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (inlinePicker) {
@@ -121,6 +125,11 @@ internal fun PlayerOptionsPanel(
         }
     } else {
         Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+            if (window != null && tvTrace != null) DisposableEffect(window, tvTrace, tvRoute) {
+                val restore = tvTrace.observeWindow(window, tvRoute)
+                onDispose(restore)
+            }
             KeepSystemBarsHidden(watching)
             Box(Modifier.fillMaxSize()) { OptionsPanelContent(onDismiss, preferredWidth, content) }
         }
