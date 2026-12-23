@@ -13,9 +13,14 @@ on:
         type: boolean
         default: false
       startup_profile_only:
-        description: Capture signed-out startup profile rules without signing or uploading an APK
+        description: Run the startup profiling workflow without signing or uploading an APK
         type: boolean
         default: false
+      startup_profile_mode:
+        description: Generate profile rules or compare the committed rules on phone and TV
+        type: choice
+        options: [collect, compare]
+        default: collect
 
 permissions:
   contents: read
@@ -24,6 +29,8 @@ jobs:
   startup-profile:
     if: github.ref == 'refs/heads/rustnativev2' && inputs.startup_profile_only
     uses: ./.github/workflows/grandvisor-startup-profile.yml
+    with:
+      mode: ${{ inputs.startup_profile_mode }}
 
   candidate-native:
     if: github.ref == 'refs/heads/rustnativev2' && inputs.device_farm == 'disabled' && !inputs.emulator_proof_only && !inputs.startup_profile_only
@@ -210,6 +217,9 @@ jobs:
           import xml.etree.ElementTree as ET
           required = {
               "smartDirectorTogglesIndependentlyNextToOvertakePredictorWithDpad",
+              "smartDirectorKeepsEveryPitVisitVisibleUntilItsOwnExit",
+              "anExitDuringPreparationAllowsTheRemainingPitOnboardToOpen",
+              "anInterruptedBatchDoesNotReopenAPreviouslyCoveredOnboard",
               "choosesConfirmedOvertakeAndExcludesUnknownFutureAndStaleCameras",
               "directPairRequiresAnExactConsumedTimelineAndMatchedVideo",
               "automaticCutNeedsStableLeadAndManualControlsRestartTheDwell",

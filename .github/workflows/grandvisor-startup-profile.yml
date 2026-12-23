@@ -2,6 +2,10 @@ name: GrandVisor startup profile
 
 on:
   workflow_call:
+    inputs:
+      mode:
+        type: string
+        default: collect
 
 permissions:
   contents: read
@@ -11,7 +15,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      GRANDVISOR_GENERATE_BASELINE_PROFILE: '1'
+      GRANDVISOR_GENERATE_BASELINE_PROFILE: ${{ inputs.mode == 'collect' && '1' || '0' }}
+      STARTUP_PROFILE_MODE: ${{ inputs.mode }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -24,10 +29,22 @@ jobs:
         with:
           packages: platform-tools
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+          gradle-home-cache-excludes: |
+            caches/build-cache-*
       - name: Build local benchmark APKs
         id: benchmark_apks
         run: |
           set -euo pipefail
+          case "$STARTUP_PROFILE_MODE" in
+            collect) ;;
+            compare)
+              test -s app/src/main/baseline-prof.txt
+              test -s app/src/main/startup-prof.txt
+              ;;
+            *) exit 2 ;;
+          esac
           sdkmanager --list > "$RUNNER_TEMP/android-packages"
           if grep -qE '^[[:space:]]*platforms;android-37\.0[[:space:]]*\|' "$RUNNER_TEMP/android-packages"; then
             platform='platforms;android-37.0'
@@ -38,11 +55,21 @@ jobs:
           ./gradlew --daemon -Pkotlin.daemon.jvmargs=-Xmx4g :app:assembleBenchmark :macrobenchmark:assembleBenchmark
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify app/build/outputs/apk/benchmark/app-benchmark.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify macrobenchmark/build/outputs/apk/benchmark/macrobenchmark-benchmark.apk
+          if [[ "$STARTUP_PROFILE_MODE" == compare ]]; then
+            python3 - <<'PY'
+          from zipfile import ZipFile
+
+          with ZipFile("app/build/outputs/apk/benchmark/app-benchmark.apk") as apk:
+              for name in ("baseline.prof", "baseline.profm"):
+                  if not apk.getinfo(f"assets/dexopt/{name}").file_size:
+                      raise SystemExit(f"Packaged ART profile is empty: {name}")
+          PY
+          fi
       - name: Enable emulator acceleration
         run: |
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
-      - name: Collect the phone startup and navigation profile
+      - name: Profile phone startup and navigation
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -53,7 +80,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -no-metrics
           script: bash scripts/a5_collect_startup_profile.sh phone
-      - name: Collect the TV startup and remote navigation profile
+      - name: Profile TV startup and remote navigation
         if: ${{ !cancelled() && steps.benchmark_apks.outcome == 'success' }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -66,11 +93,13 @@ jobs:
           emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -no-metrics
           script: bash scripts/a5_collect_startup_profile.sh tv
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.benchmark_apks.outcome == 'success' }}
         with:
-          name: grandvisor-startup-profile
+          name: ${{ inputs.mode == 'collect' && 'grandvisor-startup-profile' || 'grandvisor-startup-comparison' }}
           path: |
             ${{ runner.temp }}/grandvisor-startup-profile/*/baseline-prof.txt
             ${{ runner.temp }}/grandvisor-startup-profile/*/startup-prof.txt
             ${{ runner.temp }}/grandvisor-startup-profile/*/provenance.txt
+            ${{ runner.temp }}/grandvisor-startup-profile/*/benchmarkData.json
           if-no-files-found: error
           retention-days: 14
