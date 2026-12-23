@@ -100,7 +100,7 @@ internal fun rememberInlinePicker(app: AppState, sheet: FeedPicker, watching: Bo
     return inline
 }
 
-/** Keep the existing D-pad modal for all panels except the local touch camera picker. */
+/** Panels can share the viewer window when their overlays and input allow it. */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 internal fun PlayerOptionsPanel(
@@ -110,15 +110,15 @@ internal fun PlayerOptionsPanel(
     inlinePicker: Boolean = false,
     tvTrace: TvNavigationTrace? = null,
     tvRoute: String = "panel",
+    inlinePanelTitle: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    if (inlinePicker) {
-        // A separate dialog creates and destroys another ViewRoot and BufferQueue on
-        // every Apply. Keep touch dismissal and drawing in the existing player window.
+    if (inlinePicker || inlinePanelTitle != null) {
+        // Keep modal drawing and input in the viewer's ViewRoot.
         BackHandler(onBack = onDismiss)
         Box(Modifier.fillMaxSize()
             .background(Color.Black.copy(alpha = .32f))
-            .semantics { dialog(); paneTitle = "Choose feeds" }
+            .semantics { dialog(); paneTitle = inlinePanelTitle ?: "Choose feeds" }
             .focusProperties { exit = { FocusRequester.Cancel } }
             .focusGroup()) {
             OptionsPanelContent(onDismiss, preferredWidth, content)

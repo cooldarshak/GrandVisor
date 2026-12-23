@@ -214,7 +214,12 @@ class MainActivity : FragmentActivity() {
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (!ownsController()) return super.dispatchKeyEvent(event)
         if (app.isTv && DiagnosticLogs.recording) {
-            val route = if (app.picker != null) "picker" else if (app.browsing) "browse" else "player"
+            val route = when {
+                app.picker != null -> "picker"
+                app.layoutSheetOpen && app.inlineTvLayout -> "layout"
+                app.browsing -> "browse"
+                else -> "player"
+            }
             return app.tvNavigationTrace.dispatch(event, route) { deliverControllerKey(event) }
         }
         return deliverControllerKey(event)
@@ -227,7 +232,7 @@ class MainActivity : FragmentActivity() {
             app.tiles.isNotEmpty() && !app.retainForCast()) return true
         // A keyboard attached during a touch edit must reach Compose input-mode
         // handling without seeking or toggling the underlying player.
-        if (app.picker != null) return super.dispatchKeyEvent(event)
+        if (app.picker != null || app.layoutSheetOpen && app.inlineTvLayout) return super.dispatchKeyEvent(event)
         return app.onRemoteKey(event) || super.dispatchKeyEvent(event)
     }
 

@@ -260,6 +260,11 @@ class AppState(
             castingActive || castBusy || castPlaybackHandedOff || externalDisplayActive || externalDisplayRequested,
             inPip || replayClipRunning || replayClipRequested)
 
+    internal val inlineTvLayout: Boolean
+        get() = isTv && ordinaryNativeHud && !castControllerOnly &&
+            settings.planJSelection.vector?.raw != true && !OverlayAtlasExperiment.rawSurface &&
+            !settings.clearSceneSurfaceExperiment && protectedRollingScene == null
+
     internal val ordinaryNativeReplay: Boolean
         get() = settings.nativeRustStitching && !controlledPlaybackExperiment &&
             !PlanJBenchmarkRequest.running && !planA23ReplayProbePreparing && !inPip && !replayClipRunning && !replayClipRequested &&

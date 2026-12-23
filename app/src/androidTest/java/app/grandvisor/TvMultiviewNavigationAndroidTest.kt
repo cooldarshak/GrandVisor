@@ -76,6 +76,7 @@ class TvMultiviewNavigationAndroidTest {
                 app.closeHelp()
                 feed = app.installOfflinePlanJArchiveProof(archive, offlineHudTiming(sessionName = "Race"),
                     activity.root.width.toFloat(), activity.root.height.toFloat())
+                assertTrue("The ordinary TV fixture must use the player window for Layout", app.inlineTvLayout)
                 app.setOfflinePlanJArchiveScope(map = true, tower = true)
                 repeat(8) { app.saveNamedLayout("TV fixture layout ${it + 1}") }
                 app.showChrome()

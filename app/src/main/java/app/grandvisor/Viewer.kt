@@ -142,6 +142,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.role
@@ -589,6 +590,7 @@ fun ViewerScreen(app: AppState) {
         Modifier
             .fillMaxSize()
             .then(measureCapture)
+            .then(if (app.layoutSheetOpen && app.inlineTvLayout) Modifier.clearAndSetSemantics { } else Modifier)
             .background(Ink.background)
             .onFocusChanged { app.controlsFocused = it.hasFocus }
             .focusGroup()
@@ -3377,9 +3379,15 @@ private fun LayoutSheet(app: AppState) {
             dismissButton = { TextButton(onClick = { deleteId = null }) { Text("Cancel") } }
         )
     }
-    val dismiss = { app.layoutSheetOpen = false; app.showChrome() }
+    val inline = app.inlineTvLayout
+    val dismiss = {
+        app.layoutSheetOpen = false
+        app.showChrome()
+        if (inline) app.wantFeedFocus = true
+    }
     val trace = app.tvPanelTrace()
-    PlayerOptionsPanel(onDismiss = dismiss, tvTrace = trace, tvRoute = "layout") {
+    PlayerOptionsPanel(onDismiss = dismiss, tvTrace = trace, tvRoute = "layout",
+        inlinePanelTitle = if (inline) "Layout" else null) {
         val selectedLayout = remember { FocusRequester() }
         val canFocus = !app.isTv || androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
         var placedInitialFocus by remember { mutableStateOf(false) }
