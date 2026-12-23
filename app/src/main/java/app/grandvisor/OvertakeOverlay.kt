@@ -230,8 +230,11 @@ internal fun OvertakeOverlay(app:AppState,modifier:Modifier=Modifier,baked:Boole
                 if (showOvertakes) {
                     if (baked) BakedLiveLayer("overtake-strip")
                     OvertakeStrip(visible, app.timing?.drivers.orEmpty(), effective, false)
-                } else if (showDirector) SmartDirectorSuggestion(app)
-                if (showDirector) SmartDirectorPitStatus(app, Modifier.padding(top = 4.dp))
+                }
+                if (showDirector) {
+                    SmartDirectorSuggestion(app, Modifier.padding(top = if (showOvertakes) 4.dp else 0.dp))
+                    SmartDirectorPitStatus(app, Modifier.padding(top = 4.dp))
+                }
             }
         }
     }

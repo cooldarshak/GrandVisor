@@ -289,11 +289,12 @@ private fun ArtCard(
     val compactPortrait = BrowseLayoutPolicy.compactPortrait(
         portrait, config.screenWidthDp.toFloat(),
     ) && fontScale < 1.75f
+    val artwork = rememberCardArtwork(image, width - 16.dp, 640, 360)
     Column(
         Modifier
             .width(width)
             .pressable(enabled = !upcoming, onClick = onClick)
-            .graphicsLayer { alpha = if (dimmed || upcoming) 0.55f else 1f }
+            .then(if (dimmed || upcoming) Modifier.graphicsLayer { alpha = 0.55f } else Modifier)
             .clip(controlShape(if (compactPortrait) 20.dp else 24.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .panelFinish(if (compactPortrait) 20.dp else 24.dp)
@@ -301,7 +302,7 @@ private fun ArtCard(
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).sharedArt(artKey, cornerRadius = 18).clip(controlShape(18.dp)).background(UiInk.surface)) {
             AsyncImage(
-                model = F1TvApi.picture(image, 640, 360),
+                model = artwork,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 colorFilter = if (upcoming) Grayscale else null,
@@ -1196,7 +1197,13 @@ private fun pickImage(pick: Pick) = pick.item?.image ?: pick.resume?.image ?: pi
 @Composable
 private fun VideoShelf(app: AppState, title: String, items: List<CatalogItem>, key: String = title, posters: Boolean = false, action: Pair<String, () -> Unit>? = null) {
     if (items.isEmpty()) return
-    Shelf(app, title, items, key = key, posters = posters, action = action) { item, width ->
+    // Provider shelves can repeat an item. Keep identity on ordinary shelves while
+    // preserving every occurrence in a shelf with duplicate catalogue IDs.
+    val stableKey: ((CatalogItem) -> Any)? = remember(items) {
+        val ids = HashSet<Long>(items.size)
+        if (items.all { ids.add(it.contentId) }) ({ item: CatalogItem -> item.contentId }) else null
+    }
+    Shelf(app, title, items, key = key, posters = posters, action = action, itemKey = stableKey) { item, width ->
         if (posters) PosterCard(item, width) { app.watch(item) }
         else ArtCard(item.image, item.title, sessionLine(item), width, live = item.live, upcoming = item.upcoming) { app.watch(item) }
     }
@@ -1206,6 +1213,7 @@ private fun VideoShelf(app: AppState, title: String, items: List<CatalogItem>, k
 /** A show's or documentary's portrait artwork, which carries its own title. */
 @Composable
 private fun PosterCard(item: CatalogItem, width: Dp, onClick: () -> Unit) {
+    val artwork = rememberCardArtwork(item.image, width, 400, 600)
     Box(
         Modifier
             .width(width)
@@ -1215,11 +1223,28 @@ private fun PosterCard(item: CatalogItem, width: Dp, onClick: () -> Unit) {
             .background(UiInk.surface)
     ) {
         AsyncImage(
-            model = F1TvApi.picture(item.image, 400, 600),
+            model = artwork,
             contentDescription = item.title,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
         )
+    }
+}
+
+/** Request at least the displayed pixel width, up to the original CDN ceiling.
+ * Bucket sizes so nearby viewport widths reuse the same encoded image. */
+internal fun tvArtworkWidth(displayedPx: Int, maximumPx: Int): Int =
+    ((displayedPx.coerceIn(1, maximumPx) + 63) / 64 * 64).coerceAtMost(maximumPx)
+
+@Composable
+private fun rememberCardArtwork(image: String?, displayedWidth: Dp, maxWidth: Int, maxHeight: Int): String? {
+    val requestedWidth = if (rememberControlTv()) {
+        val displayedPx = with(LocalDensity.current) { displayedWidth.roundToPx() }
+        tvArtworkWidth(displayedPx, maxWidth)
+    } else maxWidth
+    val requestedHeight = (requestedWidth * maxHeight + maxWidth - 1) / maxWidth
+    return remember(image, requestedWidth, requestedHeight) {
+        F1TvApi.picture(image, requestedWidth, requestedHeight)
     }
 }
 

@@ -181,7 +181,7 @@ jobs:
           mkdir -p "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR"
           ./gradlew --daemon :app:testDebugUnitTest \
             --tests '*AvcFragmentTimingTest' --tests '*AvcManifestBootstrapTest' --tests '*AvcArchiveSamplesTest' \
-            --tests '*DeferredFeedPlayerTest' --tests '*HudCombinedPanelTest' --tests '*OverlayTowerSamplerTest' \
+            --tests '*DeferredFeedPlayerTest' --tests '*HudCombinedPanelTest' --tests '*OverlayTowerSamplerTest' --tests '*TvPlaybackResponsivenessTest' \
             --tests '*RibbonGeometryTest' --tests '*SceneReleaseStepsTest' --tests '*TrackMapControlsTest' --tests '*BakedCastCodecFramingTest' \
             --tests '*AvcPickerProofTest' --tests '*AvcPickerFenceTest' --tests '*AvcSceneSinkTest' --tests '*AvcPictureProofTest' \
             --tests '*AvcQueueReceiptTest' --tests '*AvcCpuCountersTest' --tests '*OverlayEdgeProjectionTest' \
@@ -216,6 +216,8 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "tvFocusScrollSettlesSoonerWithoutChangingTheFocusDestination",
+              "remoteRepeatsExtendOneDeadlineAndPanelDismissalRestartsTheIdleWindow",
               "smartDirectorTogglesIndependentlyNextToOvertakePredictorWithDpad",
               "smartDirectorKeepsEveryPitVisitVisibleUntilItsOwnExit",
               "anExitDuringPreparationAllowsTheRemainingPitOnboardToOpen",
@@ -744,6 +746,14 @@ jobs:
           python3 scripts/a4_avc_ipb.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
           python3 scripts/a4_avc_temporal.py --android-assets "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR"
           cp "$GRANDVISOR_HEVC_OUTPUT_PARAMETER_DIR/hevc_tizen_cmaf_grid.mp4" "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR/"
+          if [[ "$PITWALL_TEST_PROFILE" == tv31-lowram ]]; then
+            sources=(feed_a.hevc feed_b.hevc)
+            for camera in 0 1; do
+              ffmpeg -nostdin -v error -r 25 -i "$GRANDVISOR_HEVC_FIXTURE_DIR/${sources[camera]}" -c:v copy -tag:v hvc1 \
+                -movflags +frag_keyframe+empty_moov+default_base_moof+skip_trailer \
+                "$GRANDVISOR_HEVC_TILE_FIXTURE_DIR/tv-navigation-camera-$camera.mp4"
+            done
+          fi
           ./gradlew --daemon :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Enable emulator acceleration
         run: |

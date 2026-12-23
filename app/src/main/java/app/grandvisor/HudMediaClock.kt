@@ -13,6 +13,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import androidx.media3.common.Player
 
+/** A tower alone already samples less frequently than the shared metadata clock. */
+internal fun shouldShareTvReplayHudClock(mapVisible: Boolean, towerVisible: Boolean, badgesVisible: Boolean): Boolean =
+    if (mapVisible) towerVisible || badgesVisible else towerVisible && badgesVisible
+
 /** Main-looper-only conflated demand. A paused renderer may still draw
  * independent effects but must not repeatedly read the player clock. */
 internal class PausedHudSampleDemand {

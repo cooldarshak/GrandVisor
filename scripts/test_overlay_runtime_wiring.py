@@ -591,7 +591,10 @@ class LiveOverlayWiringTest(unittest.TestCase):
         hide = viewer.split("val chromeFocusManager =", 1)[1].split("LaunchedEffect(Unit)", 1)[0]
         self.assertIn("app.arranging, app.castControllerOnly", hide)
         self.assertNotIn("!(app.isTv && app.controlsFocused)", hide)
-        self.assertIn("delay(if (app.isTv) TV_CHROME_HIDE_MS else CHROME_HIDE_MS)", hide)
+        self.assertIn("val timeout = if (app.isTv) TV_CHROME_HIDE_MS else CHROME_HIDE_MS", hide)
+        self.assertIn("app.chromeIdleDeadline.remainingMs(visibleSince, timeout,", hide)
+        self.assertIn("delay(remaining)", hide)
+        self.assertIn("chromeIdleDeadline.onInput(android.os.SystemClock.uptimeMillis())", app)
         self.assertIn("chromeFocusManager.clearFocus(force = true)", hide)
         self.assertIn("app.controlsFocused = false", hide)
         focused = app.split("else if (controlsFocused || arranging) {", 1)[1].split("return false", 1)[0]

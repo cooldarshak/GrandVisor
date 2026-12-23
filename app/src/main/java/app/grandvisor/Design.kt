@@ -4,7 +4,10 @@ import app.grandvisor.scene.rememberBakedRole
 import app.grandvisor.scene.bakedVisual
 
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -164,6 +167,14 @@ object Motion {
 @OptIn(ExperimentalFoundationApi::class)
 internal val PhoneScrolling = object : BringIntoViewSpec {}
 
+/** Use the same nearest-edge destination with less settling time between remote presses. */
+@OptIn(ExperimentalFoundationApi::class)
+@Suppress("OVERRIDE_DEPRECATION") // Compose 1.13's ContentInViewNode still reads this spec.
+internal class TvFocusScrolling(reducedMotion: Boolean) : BringIntoViewSpec {
+    override val scrollAnimationSpec = if (reducedMotion) snap<Float>() else
+        spring<Float>(stiffness = Spring.StiffnessHigh)
+}
+
 /** Accessibility: respect Android's system-wide Remove Animations setting. */
 internal val LocalReduceMotion = compositionLocalOf { false }
 
@@ -171,13 +182,14 @@ internal val LocalReduceMotion = compositionLocalOf { false }
 @Composable
 fun AppTheme(appearance: AppAppearance = AppAppearance.DARK, style: AppStyle = AppStyle.DEFAULT, content: @Composable () -> Unit) {
     val reducedMotion = !android.animation.ValueAnimator.areAnimatorsEnabled()
+    val television = rememberControlTv()
     CompositionLocalProvider(
-        LocalBringIntoViewSpec provides PhoneScrolling,
+        LocalBringIntoViewSpec provides if (television) remember(reducedMotion) { TvFocusScrolling(reducedMotion) } else PhoneScrolling,
         LocalReduceMotion provides reducedMotion,
         LocalAppearance provides style.resolve(appearance),
         LocalPalette provides style.paletteFor(appearance),
         LocalAppStyle provides style,
-        LocalControlTv provides rememberControlTv(),
+        LocalControlTv provides television,
     ) { Theme(content) }
 }
 

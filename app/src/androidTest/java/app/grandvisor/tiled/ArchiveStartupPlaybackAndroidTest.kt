@@ -34,6 +34,60 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
+internal data class ClearArchivePlaybackFixture(val init: ByteArray, val media: List<ByteArray>, val playlist: HlsMediaPlaylist)
+internal fun clearArchivePlaybackFixture(dir: File, repetitions: Int = 1,
+    asset: String = "hevc_tizen_cmaf_grid.mp4"): ClearArchivePlaybackFixture {
+    val instrument = InstrumentationRegistry.getInstrumentation()
+    val bytes = instrument.context.assets.open(asset).use { it.readBytes() }
+    val boxes = mutableListOf<Triple<String, Int, Int>>()
+    var at = 0
+    while (at < bytes.size) {
+        require(at + 8 <= bytes.size)
+        val size = ByteBuffer.wrap(bytes, at, 4).int
+        require(size >= 8 && size <= bytes.size - at)
+        boxes += Triple(String(bytes, at + 4, 4, Charsets.US_ASCII), at, at + size)
+        at += size
+    }
+    val first = boxes.indexOfFirst { it.first == "moof" }
+    require(first > 0)
+    val init = bytes.copyOfRange(0, boxes[first].second)
+    val report = CmafBoxInspector.inspect(init)
+    val encodedFragments = boxes.drop(first).chunked(2).map {
+        require(it.size == 2 && it[0].first == "moof" && it[1].first == "mdat")
+        bytes.copyOfRange(it[0].second, it[1].third)
+    }
+    val fragments = if (repetitions == 1) encodedFragments else {
+        val durations = encodedFragments.map { media ->
+            requireNotNull(CmafBoxInspector.inspect(media, report).fragments.single().totalDurationTicks)
+        }
+        var decodeTime = 0L
+        List(encodedFragments.size * repetitions) { index ->
+            val source = index % encodedFragments.size
+            app.grandvisor.RustFeedBenchmarkFixture.retime(encodedFragments[source], index + 1, decodeTime)
+                .also { decodeTime += durations[source] }
+        }
+    }
+    val durationUs = fragments.map { media ->
+        val fragment = CmafBoxInspector.inspect(media, report).fragments.single()
+        require(fragment.sampleTimings.first().sampleFlags?.let { it and 0x10000L == 0L } == true)
+        (requireNotNull(fragment.totalDurationTicks) * 1_000_000L / requireNotNull(fragment.timescale))
+    }
+    File(dir, "init.mp4").writeBytes(init)
+    fragments.forEachIndexed { i, b -> File(dir, "source-$i.m4s").writeBytes(b) }
+    val playlist = buildString {
+        append("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n")
+        append("#EXT-X-TARGETDURATION:${(durationUs.maxOrNull()!! + 999_999L) / 1_000_000L}\n")
+        append("#EXT-X-MAP:URI=\"init.mp4\"\n")
+        durationUs.forEachIndexed { i, us ->
+            append("#EXTINF:${String.format(Locale.US, "%.6f", us / 1_000_000.0)},\nsource-$i.m4s\n")
+        }
+        append("#EXT-X-ENDLIST\n")
+    }
+    val parsed = HlsPlaylistParser().parse(Uri.fromFile(File(dir, "fixture.m3u8")),
+        ByteArrayInputStream(playlist.toByteArray())) as HlsMediaPlaylist
+    return ClearArchivePlaybackFixture(init, fragments, parsed)
+}
+
 /**
  * Real finite archive path from the same clear generated HEVC fixture,
  * through actual HLS parsing, CmafHttpReader, archive composition/leases,
@@ -42,64 +96,11 @@ import org.junit.runner.RunWith
 @OptIn(UnstableApi::class)
 @RunWith(AndroidJUnit4::class)
 class ArchiveStartupPlaybackAndroidTest {
-    private data class Fixture(val init: ByteArray, val media: List<ByteArray>, val playlist: HlsMediaPlaylist)
-    private fun fixture(dir: File, repetitions: Int = 1): Fixture {
-        val instrument = InstrumentationRegistry.getInstrumentation()
-        val bytes = instrument.context.assets.open("hevc_tizen_cmaf_grid.mp4").use { it.readBytes() }
-        val boxes = mutableListOf<Triple<String, Int, Int>>()
-        var at = 0
-        while (at < bytes.size) {
-            require(at + 8 <= bytes.size)
-            val size = ByteBuffer.wrap(bytes, at, 4).int
-            require(size >= 8 && size <= bytes.size - at)
-            boxes += Triple(String(bytes, at + 4, 4, Charsets.US_ASCII), at, at + size)
-            at += size
-        }
-        val first = boxes.indexOfFirst { it.first == "moof" }
-        require(first > 0)
-        val init = bytes.copyOfRange(0, boxes[first].second)
-        val report = CmafBoxInspector.inspect(init)
-        val encodedFragments = boxes.drop(first).chunked(2).map {
-            require(it.size == 2 && it[0].first == "moof" && it[1].first == "mdat")
-            bytes.copyOfRange(it[0].second, it[1].third)
-        }
-        val fragments = if (repetitions == 1) encodedFragments else {
-            val durations = encodedFragments.map { media ->
-                requireNotNull(CmafBoxInspector.inspect(media, report).fragments.single().totalDurationTicks)
-            }
-            var decodeTime = 0L
-            List(encodedFragments.size * repetitions) { index ->
-                val source = index % encodedFragments.size
-                app.grandvisor.RustFeedBenchmarkFixture.retime(encodedFragments[source], index + 1, decodeTime)
-                    .also { decodeTime += durations[source] }
-            }
-        }
-        val durationUs = fragments.map { media ->
-            val fragment = CmafBoxInspector.inspect(media, report).fragments.single()
-            require(fragment.sampleTimings.first().sampleFlags?.let { it and 0x10000L == 0L } == true)
-            (requireNotNull(fragment.totalDurationTicks) * 1_000_000L / requireNotNull(fragment.timescale))
-        }
-        File(dir, "init.mp4").writeBytes(init)
-        fragments.forEachIndexed { i, b -> File(dir, "source-$i.m4s").writeBytes(b) }
-        val playlist = buildString {
-            append("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n")
-            append("#EXT-X-TARGETDURATION:${(durationUs.maxOrNull()!! + 999_999L) / 1_000_000L}\n")
-            append("#EXT-X-MAP:URI=\"init.mp4\"\n")
-            durationUs.forEachIndexed { i, us ->
-                append("#EXTINF:${String.format(Locale.US, "%.6f", us / 1_000_000.0)},\nsource-$i.m4s\n")
-            }
-            append("#EXT-X-ENDLIST\n")
-        }
-        val parsed = HlsPlaylistParser().parse(Uri.fromFile(File(dir, "fixture.m3u8")),
-            ByteArrayInputStream(playlist.toByteArray())) as HlsMediaPlaylist
-        return Fixture(init, fragments, parsed)
-    }
-
     @Test fun preparedLeaseDemandSchedulesBoundedFollowingFragment() {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val dir = java.nio.file.Files.createTempDirectory(instrument.targetContext.cacheDir.toPath(), "prepared-warm").toFile()
         try {
-            val fixture = fixture(dir, repetitions = 2)
+            val fixture = clearArchivePlaybackFixture(dir, repetitions = 2)
             val secondMs = (fixture.playlist.segments[1].relativeStartTimeUs + 999L) / 1000L
             fun archive() = HevcArchiveVodSession(CmafHttpReader(FileDataSource.Factory()), listOf(
                 HevcArchiveVodSession.Input("fixture", fixture.playlist, null, fixture.init.copyOf(),
@@ -138,7 +139,7 @@ class ArchiveStartupPlaybackAndroidTest {
         val dir = java.nio.file.Files.createTempDirectory(instrument.targetContext.cacheDir.toPath(), "archive-handoff").toFile()
         val samples = mutableListOf<Pair<Boolean, Long>>()
         try {
-            val fixture = fixture(dir)
+            val fixture = clearArchivePlaybackFixture(dir)
             fun session() = HevcArchiveVodSession(CmafHttpReader(FileDataSource.Factory()), listOf(
                 HevcArchiveVodSession.Input("fixture", fixture.playlist, null, fixture.init.copyOf(),
                     CmafBoxInspector.inspect(fixture.init), requireNotNull(fixture.playlist.segments.first().initializationSegment))
@@ -280,7 +281,7 @@ class ArchiveStartupPlaybackAndroidTest {
             assertTrue("Real visible fallback SurfaceView not created",surfaceReady.await(10,TimeUnit.SECONDS))
             // The two-second source would wrap during the real SurfaceView check.
             // Use a longer, monotonic fixture so returning to zero cannot pass the clock test.
-            val data = fixture(dir, repetitions = 12)
+            val data = clearArchivePlaybackFixture(dir, repetitions = 12)
             fun createArchive() = HevcArchiveVodSession(CmafHttpReader(FileDataSource.Factory()), listOf(
                 HevcArchiveVodSession.Input("fixture", data.playlist, null, data.init.copyOf(),
                     CmafBoxInspector.inspect(data.init), requireNotNull(data.playlist.segments.first().initializationSegment))
@@ -509,7 +510,7 @@ class ArchiveStartupPlaybackAndroidTest {
             }.isSuccess
         }
         try {
-            val data = fixture(dir)
+            val data = clearArchivePlaybackFixture(dir)
             val factory = FileDataSource.Factory()
             val reader = CmafHttpReader(factory)
             val session = HevcArchiveVodSession(reader,listOf(

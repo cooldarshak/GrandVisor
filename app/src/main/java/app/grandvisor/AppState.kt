@@ -4105,9 +4105,7 @@ class AppState(
 
     // Shared playback controls, driven by the leading tile.
     var chromeVisible by mutableStateOf(true)
-    /** Bumped on every interaction with the viewer; the chrome hides a few seconds after. */
-    var chromeTouch by mutableIntStateOf(0)
-        private set
+    internal val chromeIdleDeadline = ChromeIdleDeadline()
     var playing by mutableStateOf(true)
         private set
     var positionMs by mutableLongStateOf(0L)
@@ -16298,8 +16296,8 @@ class AppState(
     // Chrome: the controls fade away while watching and come back on touch.
 
     fun showChrome() {
+        chromeIdleDeadline.onInput(android.os.SystemClock.uptimeMillis())
         chromeVisible = true
-        chromeTouch++
     }
 
     fun toggleChrome() {

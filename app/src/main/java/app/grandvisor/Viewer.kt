@@ -457,9 +457,16 @@ private fun ViewerSessionEffects(app: AppState, view: android.view.View) {
     val chromeFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val panelOpen = app.picker != null || app.mapSheetOpen || app.layoutSheetOpen || app.audioSheetOpen ||
         app.captionsSheetOpen || app.speedSheetOpen || app.qualitySheetOpen || app.tileMenu != null
-    LaunchedEffect(app.chromeTouch, app.chromeVisible, app.playing, app.helpOpen, app.arranging, app.castControllerOnly, panelOpen) {
+    LaunchedEffect(app, app.chromeVisible, app.playing, app.helpOpen, app.arranging, app.castControllerOnly, panelOpen) {
         if (!app.castControllerOnly && app.chromeVisible && app.playing && !app.arranging && !app.helpOpen && !panelOpen) {
-            delay(if (app.isTv) TV_CHROME_HIDE_MS else CHROME_HIDE_MS)
+            val visibleSince = android.os.SystemClock.uptimeMillis()
+            val timeout = if (app.isTv) TV_CHROME_HIDE_MS else CHROME_HIDE_MS
+            while (true) {
+                val remaining = app.chromeIdleDeadline.remainingMs(visibleSince, timeout,
+                    android.os.SystemClock.uptimeMillis())
+                if (remaining == 0L) break
+                delay(remaining)
+            }
             if (app.isTv) {
                 app.wantPlayFocus = false
                 app.wantFeedFocus = false
@@ -840,7 +847,13 @@ internal fun ViewerLayers(
     // replay is paused share the event-driven HUD clock, including seek wakeups.
     val pausedHud = profile == null && hasLegacyHudClockConsumer && !app.playing && !app.isLive &&
         !app.castingActive && !app.castPlaybackHandedOff && app.hudLocalClockPlayer != null
-    val sharedHudClock = rememberHudMediaClock(app, captureOwnership != null || pausedHud ||
+    val localTvHud = app.isTv && localEligible && profile == null && !app.isLive && !app.inPip &&
+        app.hudLocalClockPlayer != null && shouldShareTvReplayHudClock(
+            mapVisible = app.mapMode != MapMode.OFF || app.laptopActive,
+            towerVisible = app.towerOpen || app.laptopActive,
+            badgesVisible = visibleOnboards > 0,
+        )
+    val sharedHudClock = rememberHudMediaClock(app, captureOwnership != null || pausedHud || localTvHud ||
         (profile?.let { (it.coordinated || combinedRequested) && (activeRoles.isNotEmpty() || hasLegacyHudClockConsumer) }
             ?: (OverlayAtlasExperiment.coordinated && hasLegacyHudClockConsumer)),
         motionRequired = captureOwnership != null || (!app.inPip &&

@@ -3259,6 +3259,12 @@ class ProductionWiringTests(unittest.TestCase):
             r"run_extra_integration_gate app\.grandvisor\.tiled\.AvcPhasedTransportAndroidTest 'OK \((\d+) test\)'", a4)
         self.assertEqual(len(phased), 1)
         counts["AvcPhasedTransportAndroidTest"] = (phased[0], "test")
+        self.assertIn('if [[ "${PITWALL_TEST_PROFILE:-}" == tv31-lowram ]]; then\n'
+                      "    run_tv_multiview_gate", a4)
+        self.assertIn("run_tv_multiview_gate() {\n"
+                      "  run_extra_integration_gate app.grandvisor.TvMultiviewNavigationAndroidTest 'OK (1 test)'",
+                      runner)
+        counts["TvMultiviewNavigationAndroidTest"] = ("1", "test")
         # The exact phone candidate has its own named-case inventory.
         phone_manifest=contents("scripts/plan_v_phone_instrumentation_manifest.json")
         self.assertIn("app.grandvisor.Media3TimelinePreflightAndroidTest#realAndroidSamePlayerTimelineLeaseTransfersWithoutRepreparing",phone_manifest)

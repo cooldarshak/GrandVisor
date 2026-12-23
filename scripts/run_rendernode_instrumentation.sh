@@ -408,6 +408,10 @@ run_extra_integration_gate() {
   cat "$output" >> "$report"
 }
 
+run_tv_multiview_gate() {
+  run_extra_integration_gate app.grandvisor.TvMultiviewNavigationAndroidTest 'OK (1 test)'
+}
+
 if [[ "$mode" == a4 ]]; then
   # Local synthetic data only. No account, protected streams or signing secrets.
   sha256sum "$apk" "$tests"
@@ -427,6 +431,9 @@ if [[ "$mode" == a4 ]]; then
   run_extra_integration_gate app.grandvisor.tiled.ArchiveStartupPlaybackAndroidTest 'OK (4 tests)'
   run_extra_integration_gate app.grandvisor.SingleFeedRelayoutAndroidTest 'OK (3 tests)'
   run_extra_integration_gate app.grandvisor.scene.FiveSourceSceneRelayoutAndroidTest 'OK (1 test)'
+  if [[ "${PITWALL_TEST_PROFILE:-}" == tv31-lowram ]]; then
+    run_tv_multiview_gate
+  fi
   finish_gates
   exit 0
 fi
