@@ -5,7 +5,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
-from a4_resources import AVC_CPU_STAGES, audit, avc_app_cpu, compare, load_reports
+from a4_resources import AVC_CPU_STAGES, audit, avc_app_cpu, compare, load_reports, select_reports
 
 
 def fixture():
@@ -185,6 +185,53 @@ class Resources(unittest.TestCase):
         incomplete = compare(control, candidate, control_raw=left, candidate_raw=right)
         self.assertEqual(["Both screens need all four raw windows"], incomplete["reasons"])
         self.assertNotIn("candidateMinusControl", incomplete)
+
+    def test_hud_video_output_compares_only_an_observed_clear_renderer_change(self):
+        control, candidate = hud_fixture(), hud_fixture()
+        control.update(clearSurfaceRequested=False, matchedConfiguration="same", bootCount=1)
+        candidate.update(run=124, clearSurfaceRequested=True, matchedConfiguration="same", bootCount=1)
+        raw = []
+        for report, path in ((control, "COMPOSED_TEXTURE_VIEW"), (candidate, "COMPOSED_SURFACE_VIEW")):
+            for row in report["cells"]:
+                row["routeEvidence"] = f"CLEAR_FINITE|{path}|0|1=1080,2=540,3=540,4=540"
+            windows = raw_hud_windows(report)
+            for envelope in windows.values():
+                stamp = dict(route="CLEAR_FINITE", videoProtection="CLEAR", presentationPath=path,
+                             decodedAtlasSourceCount=4, installedAtlasGeneration=10,
+                             codedWidth=2880, codedHeight=2176, displayWidth=2880, displayHeight=2176)
+                envelope["window"].update(start=dict(stamp), samples=[dict(stamp)], end=dict(stamp))
+            raw.append(windows)
+
+        def result(experiment="video-output"):
+            return compare(control, candidate, experiment, control_raw=raw[0], candidate_raw=raw[1])
+
+        self.assertEqual("MATCHED_SCREEN_ONLY", result()["comparisonStatus"])
+        self.assertEqual("UNVERIFIED", result()["physicalAcceptance"])
+        self.assertIn("Changed routeEvidence", result("repeat")["reasons"])
+        raw[1][3]["window"]["samples"][0]["presentationPath"] = "COMPOSED_TEXTURE_VIEW"
+        self.assertEqual(["Changed or unverified clear atlas geometry or output path"], result()["reasons"])
+        self.assertNotIn("candidateMinusControl", result())
+        raw[1][3]["window"]["samples"][0]["presentationPath"] = "COMPOSED_SURFACE_VIEW"
+        candidate["matchedConfiguration"] = "different"
+        self.assertEqual(["Changed or unverified playback settings or boot"], result()["reasons"])
+
+    def test_hud_run_selection_preserves_each_raw_capture_from_combined_zip(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "Benchmark.zip"
+            with ZipFile(path, "w") as bundle:
+                for run in (123, 124):
+                    report = dict(hud_fixture(), run=run)
+                    prefix = f"pitwall-plan-r-{run}"
+                    bundle.writestr(f"{prefix}-a4-hud-screen.json", json.dumps(report))
+                    for index, window in raw_hud_windows(report).items():
+                        bundle.writestr(f"{prefix}-overlay-{index}.json", json.dumps(window))
+            self.assertEqual(2, len(select_reports(path, None)))
+            [(name, report, raw)] = select_reports(path, 124)
+            self.assertIn("124", name)
+            self.assertEqual(124, report["run"])
+            self.assertEqual(4, len(audit(report, raw)["reconciledRawWindows"]))
+            with self.assertRaisesRegex(ValueError, "one resource or HUD report"):
+                select_reports(path, 125)
 
     def test_hud_comparison_detects_moved_clock_order_heat_and_power(self):
         control, candidate = hud_fixture(), hud_fixture()

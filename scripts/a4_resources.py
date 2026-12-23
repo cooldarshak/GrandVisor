@@ -778,11 +778,38 @@ def hud_pair_conditions(raw_windows):
     return conditions
 
 
+def hud_clear_output(raw_windows, path, feeds):
+    """Verify observed clear atlas output and its geometry across a short HUD screen."""
+    shapes = set()
+    for envelope in raw_windows.values():
+        window = envelope["window"]
+        snapshots = [window.get("start"), *window.get("samples", []), window.get("end")]
+        generations = set()
+        for sample in snapshots:
+            if not isinstance(sample, dict) or any(sample.get(key) != value for key, value in (
+                    ("route", "CLEAR_FINITE"), ("videoProtection", "CLEAR"),
+                    ("presentationPath", path), ("decodedAtlasSourceCount", feeds))):
+                return None
+            generation = sample.get("installedAtlasGeneration")
+            if type(sample.get("decodedAtlasSourceCount")) is not int or type(generation) is not int or generation <= 0:
+                return None
+            generations.add(generation)
+            display = tuple(sample.get("display" + axis) for axis in ("Width", "Height"))
+            coded = tuple(sample.get("coded" + axis) for axis in ("Width", "Height"))
+            if not all(type(d) is int and type(c) is int and 0 < d <= c for d, c in zip(display, coded)):
+                return None
+            shapes.add((display, coded))
+        if len(generations) != 1:
+            return None
+    return next(iter(shapes)) if len(shapes) == 1 else None
+
+
 def compare_hud_screens(control, candidate, baseline, trial, control_raw, candidate_raw, experiment):
-    check(experiment in ("build", "repeat"), "Compare complete HUD screens by build or repeat")
+    check(experiment in ("build", "repeat", "video-output"),
+          "Compare complete HUD screens by build, repeat or video output")
     check(independent_runs(control, candidate), "Comparison requires distinct captures")
     same_apk = control["apkSha256"] == candidate["apkSha256"]
-    check(same_apk == (experiment == "repeat"), "Wrong APK comparison")
+    check(same_apk == (experiment != "build"), "Wrong APK comparison")
     if same_apk:
         check(control["sourceSha"] == candidate["sourceSha"], "Identical APK, conflicting source")
 
@@ -801,9 +828,24 @@ def compare_hud_screens(control, candidate, baseline, trial, control_raw, candid
             reasons.append("Changed or unverified " + key)
     if baseline["overlayOrder"] != trial["overlayOrder"]:
         reasons.append("Overlay order differs")
-    for key in ("routeEvidence", "displayEvidence", "thermal"):
+    route_keys = ("displayEvidence", "thermal") if experiment == "video-output" else (
+        "routeEvidence", "displayEvidence", "thermal")
+    for key in route_keys:
         if control["cells"][0][key] != candidate["cells"][0][key]:
             reasons.append("Changed " + key)
+    if experiment == "video-output":
+        paths = ("COMPOSED_TEXTURE_VIEW", "COMPOSED_SURFACE_VIEW")
+        routes = [r["cells"][0]["routeEvidence"].split("|", 3) for r in (control, candidate)]
+        if (control.get("clearSurfaceRequested") is not False or candidate.get("clearSurfaceRequested") is not True
+                or any(len(route) != 4 or route[:2] != ["CLEAR_FINITE", path] for route, path in zip(routes, paths))):
+            reasons.append("Expected a clear TextureView control and a clear SurfaceView candidate")
+        elif routes[0][2:] != routes[1][2:]:
+            reasons.append("Changed display or source renditions")
+        configuration, boot = control.get("matchedConfiguration"), control.get("bootCount")
+        if (not isinstance(configuration, str) or not configuration
+                or configuration != candidate.get("matchedConfiguration") or type(boot) is not int
+                or boot < 0 or boot != candidate.get("bootCount")):
+            reasons.append("Changed or unverified playback settings or boot")
     if max(start_deltas) > 1000 or abs(candidate["cells"][0]["targetMeasurementStartMs"]
                                       - control["cells"][0]["targetMeasurementStartMs"]) > 1000:
         reasons.append("Replay starts differ by over 1 s")
@@ -816,6 +858,11 @@ def compare_hud_screens(control, candidate, baseline, trial, control_raw, candid
         conditions_control, conditions_candidate = hud_pair_conditions(control_raw), hud_pair_conditions(candidate_raw)
         if conditions_control is None or len(conditions_control) != 1 or conditions_control != conditions_candidate:
             reasons.append("Observed network, display, brightness, charging or power policy changed or is unverified")
+        if experiment == "video-output":
+            before = hud_clear_output(control_raw, paths[0], baseline["feeds"])
+            after = hud_clear_output(candidate_raw, paths[1], trial["feeds"])
+            if before is None or before != after:
+                reasons.append("Changed or unverified clear atlas geometry or output path")
 
     result = dict(experiment=experiment, workload="HUD_SCREEN", measurementScope="SCREENING_ONLY",
                   physicalAcceptance="UNVERIFIED", control=baseline["identity"], candidate=trial["identity"],
@@ -941,23 +988,36 @@ def load_reports(path):
             yield entry.filename, json.loads(archive.read(entry)), raw_windows
 
 
+def select_reports(path, run):
+    reports = list(load_reports(path))
+    if run is None:
+        return reports
+    matches = [report for report in reports if isinstance(report[1], dict) and report[1].get("run") == run]
+    check(len(matches) == 1, f"Expected one resource or HUD report for run {run}")
+    return matches
+
+
 if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("report")
     parser.add_argument("candidate", nargs="?")
-    parser.add_argument("--experiment", choices=("build","repeat","overlays"), default="build")
+    parser.add_argument("--experiment", choices=("build","repeat","overlays","video-output"), default="build")
+    parser.add_argument("--run", type=int, help="Select a run from the first export")
+    parser.add_argument("--candidate-run", type=int, help="Select a run from the comparison export")
     parser.add_argument("--describe-confounds", action="store_true",
                         help="Show independently checked windows when conditions defeat matched resource qualification.")
     args = parser.parse_args()
     if args.experiment != "build" and not args.candidate:
         parser.error("A paired comparison requires two reports")
+    if args.candidate_run is not None and not args.candidate:
+        parser.error("--candidate-run requires a second export")
     if args.describe_confounds and args.candidate:
         parser.error("--describe-confounds applies to a single export")
     try:
-        reports = list(load_reports(args.report))
+        reports = select_reports(args.report, args.run)
         if args.candidate:
-            candidates = list(load_reports(args.candidate))
+            candidates = select_reports(args.candidate, args.candidate_run)
             check(len(reports) == len(candidates) == 1, "Select one A4 report per side of a comparison")
             result = compare(reports[0][1], candidates[0][1], experiment=args.experiment,
                              control_raw=reports[0][2], candidate_raw=candidates[0][2])
