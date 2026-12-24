@@ -105,11 +105,12 @@ internal class FcastConnection(
         }
     }
 
-    fun send(opcode: Int, body: JSONObject? = null) {
+    fun send(opcode: Int, body: JSONObject? = null): Boolean {
+        if (closed.get()) return false
         val outgoingBody = if (opcode == FcastProtocol.VERSION && body != null) JSONObject(body.toString()).put("pitwallTraceId", connectionId) else body
-        if (!closed.get() && outgoing.trySend(Outbound(listOf(FcastProtocol.Packet(opcode, outgoingBody)))).isFailure) {
-            finish("CONTROL_QUEUE_FULL")
-        }
+        if (outgoing.trySend(Outbound(listOf(FcastProtocol.Packet(opcode, outgoingBody)))).isSuccess) return true
+        finish("CONTROL_QUEUE_FULL")
+        return false
     }
 
     /** A scene publisher can retry the newest layout when the ordered queue is full. */

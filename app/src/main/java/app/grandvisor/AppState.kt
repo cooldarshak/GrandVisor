@@ -1365,11 +1365,16 @@ class AppState(
         data class Paired(val connection: app.grandvisor.cast.local.FcastConnection) : ExternalArchiveReceiver
         data class Google(val client: com.google.android.gms.cast.framework.media.RemoteMediaClient) : ExternalArchiveReceiver
     }
+    private sealed interface ExternalArchiveOrigin {
+        data class Composed(val relay: app.grandvisor.cast.SceneCastRelay) : ExternalArchiveOrigin
+        data class Direct(val route: app.grandvisor.cast.DirectCastRoute, val source: PlayInfo,
+                          val protectedVideo: Boolean, val isAuthorized: () -> Boolean) : ExternalArchiveOrigin
+    }
     private class ExternalArchiveHandoff(
         val output: ExternalPresentationOutput,
         val receiver: ExternalArchiveReceiver,
         val loadId: String,
-        val relay: app.grandvisor.cast.SceneCastRelay,
+        val origin: ExternalArchiveOrigin,
         val feed: FeedPlayer,
         val programme: Tile,
         val clockEpoch: Long,
@@ -1405,11 +1410,17 @@ class AppState(
     }
     internal fun activateExternalDisplay(output: ExternalPresentationOutput, name: String): Boolean {
         if (!externalDisplayRequested || tiles.isEmpty()) return false
-        val handoff = clearArchiveHandback(output)
+        val handoff = clearArchiveHandback(output) ?: directArchiveHandback(output)
         if (handoff != null) {
             setExternalDisplay(output, name)
             stageExternalArchiveHandback(handoff)
             return true
+        }
+        val pairedReplay = directCast != null && tiles.singleOrNull()?.let { !isLiveCastSource(it) } == true
+        if (castPlaybackHandedOff && (castRelay != null || pairedReplay)) {
+            clearExternalDisplayRequest()
+            message = "The wireless display could not prepare this replay. Playback stayed on the TV."
+            return false
         }
         if (castingActive || castPlaybackHandedOff || castBusy || localChosen) stopCasting(resumeLocal = true)
         setExternalDisplay(output, name)
@@ -1434,19 +1445,74 @@ class AppState(
             ?: return null
         if (id.isEmpty() || feed.playerOrNull == null || feed.installedArchiveProgrammeLabel != relay.programmeLabel ||
             feed.archiveSpliceSeekSource(externalArchivePosition(feed)) != null) return null
-        return ExternalArchiveHandoff(output, receiver, id, relay, feed, programme, hudClockEpoch)
+        return ExternalArchiveHandoff(output, receiver, id, ExternalArchiveOrigin.Composed(relay), feed, programme, hudClockEpoch)
+    }
+
+    private fun directArchiveHandback(output: ExternalPresentationOutput): ExternalArchiveHandoff? {
+        val route = directCast ?: return null
+        if (!localChosen || !localReady || !localOutputHandoffMuteSupported || !castPlaybackHandedOff ||
+            !castSceneConfirmed || castBusy || castReplacementPending || castRemoteBuffering || localLoadId.isBlank() ||
+            protectedCompositionHost != null || detachedAvcProgramme != null) return null
+        val connection = localConnection?.takeIf { it.secureSession != null } ?: return null
+        val programme = tiles.singleOrNull()?.takeIf { it.audible && it.id == route.tileId &&
+            it.contentId == route.contentId && it.channel.channelId == route.channel && !isLiveCastSource(it) } ?: return null
+        val feed = programme.feed
+        val source = feed.sourceStream
+        if (source.profileLabel != route.label || feed.isDescriptorOnly || feed.playerOrNull == null) return null
+        val protectedVideo = showsCastProtection(programme)
+        if (protectedVideo && (!output.supportsProtectedEdits() || feed.usesSoftwareDrm)) return null
+        val account = api
+        val token = account.ascendon ?: return null
+        val entitlement = account.entitlement ?: return null
+        val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return null
+        val permission = playOfferEpoch.ticket()
+        val origin = ExternalArchiveOrigin.Direct(route, source, protectedVideo) {
+            auth == AuthState.SIGNED_IN && api === account && token == account.ascendon && entitlement == account.entitlement &&
+                DefaultNetworkEpoch.snapshot() == network && playOfferEpoch.owns(permission)
+        }
+        if (!origin.isAuthorized()) return null
+        return ExternalArchiveHandoff(output, ExternalArchiveReceiver.Paired(connection), localLoadId, origin,
+            feed, programme, hudClockEpoch)
     }
 
     private fun externalArchivePosition(feed: FeedPlayer): Long = app.grandvisor.cast.local.ReceiverTimeline.restorePosition(
         remoteWallClockBaseMs ?: castSourceWallClockBaseMs, remoteCastClock.positionMs(), feed.windowStartMs())
 
-    private fun ownsExternalArchiveReceiver(handoff: ExternalArchiveHandoff): Boolean =
-        castRelay === handoff.relay && castPlaybackHandedOff && when (val receiver = handoff.receiver) {
+    private fun ownsExternalArchiveReceiver(handoff: ExternalArchiveHandoff): Boolean {
+        val ownsMedia = when (val origin = handoff.origin) {
+            is ExternalArchiveOrigin.Composed -> castRelay === origin.relay
+            is ExternalArchiveOrigin.Direct -> directCast === origin.route
+        }
+        return ownsMedia && castPlaybackHandedOff && when (val receiver = handoff.receiver) {
             is ExternalArchiveReceiver.Paired -> localChosen && localConnection === receiver.connection &&
                 castCoordinator.accepts(handoff.loadId)
             is ExternalArchiveReceiver.Google -> !localChosen && googleLoadId == handoff.loadId &&
                 ownedGoogleRemoteClient() === receiver.client
         }
+    }
+
+    private fun ownsExternalArchiveProgramme(handoff: ExternalArchiveHandoff): Boolean {
+        val programme = handoff.programme
+        val feed = handoff.feed
+        if (programme !in tiles || !programme.audible) return false
+        return when (val origin = handoff.origin) {
+            is ExternalArchiveOrigin.Composed -> singleDecoderScenePlayer === feed &&
+                feed.archiveSessionForCast() === origin.relay.session &&
+                feed.installedArchiveProgrammeLabel == origin.relay.programmeLabel &&
+                programme.feed.sourceStream.profileLabel == origin.relay.programmeLabel && hasVerifiedClearCastScene(tiles)
+            is ExternalArchiveOrigin.Direct -> tiles.singleOrNull() === programme && programme.feed === feed &&
+                feed.sourceStream == origin.source && programme.channel.channelId == origin.route.channel &&
+                !isLiveCastSource(programme) && origin.isAuthorized() &&
+                (if (origin.protectedVideo) handoff.output.supportsProtectedEdits() && !feed.usesSoftwareDrm
+                else !showsCastProtection(programme))
+        }
+    }
+
+    private fun hasExternalHandoffFrame(handoff: ExternalArchiveHandoff): Boolean = when (val origin = handoff.origin) {
+        is ExternalArchiveOrigin.Composed -> externalProgrammeFrameReady(handoff.programme)
+        is ExternalArchiveOrigin.Direct -> (!origin.protectedVideo || handoff.feed.hasLoadedDrmKeys) &&
+            handoff.feed.hasDirectFrameOnDisplay(handoff.output.displayId, requireSurfaceView = origin.protectedVideo)
+    }
 
     private fun stageExternalArchiveHandback(handoff: ExternalArchiveHandoff) {
         val feed = handoff.feed
@@ -1454,17 +1520,14 @@ class AppState(
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             fun current() = externalArchiveHandoff === handoff && externalDisplayOutput === handoff.output &&
                 externalDisplayRequested && ownsExternalArchiveReceiver(handoff) && castSceneConfirmed && !castBusy &&
-                hudClockEpoch == handoff.clockEpoch && singleDecoderScenePlayer === feed &&
-                feed.archiveSessionForCast() === handoff.relay.session && handoff.programme in tiles &&
-                handoff.programme.audible && feed.installedArchiveProgrammeLabel == handoff.relay.programmeLabel &&
-                handoff.programme.feed.sourceStream.profileLabel == handoff.relay.programmeLabel
+                hudClockEpoch == handoff.clockEpoch && ownsExternalArchiveProgramme(handoff)
             try {
                 if (!current()) return@launch
                 val player = feed.player
                 player.playWhenReady = false
                 feed.suspendForRemotePlayback(false)
-                feed.setProtectedCompositionVideoRole(true, canvasW.toInt(), canvasH.toInt())
                 feed.prepareMutedOutputAudio()
+                feed.setProtectedCompositionVideoRole(true, canvasW.toInt(), canvasH.toInt())
                 feed.seekFromControls(externalArchivePosition(feed))
                 feed.prepareAfterRemoteHandback()
                 val ready = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
@@ -1473,7 +1536,7 @@ class AppState(
                         val drift = player.currentPosition - externalArchivePosition(feed)
                         if (player.playbackState == Player.STATE_READY && !castRemoteBuffering &&
                             feed.activeVideoDecoderCount == 1 && (mutedAll || feed.observedAudioDecoderCount > 0) &&
-                            externalProgrammeFrameReady(handoff.programme)) {
+                            hasExternalHandoffFrame(handoff)) {
                             if (abs(drift) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS) return@withTimeoutOrNull true
                             feed.setSpeed(FeedSyncPolicy.decide(drift, player.currentPosition, playing).speedMultiplier)
                         }
@@ -1481,16 +1544,18 @@ class AppState(
                     }
                     false
                 } == true
-                if (!ready || !current() || !hasVerifiedClearCastScene(tiles)) return@launch
+                if (!ready || !current()) return@launch
                 val muted = muteExternalArchiveReceiver(handoff)
-                if (!muted || !current() || !hasVerifiedClearCastScene(tiles) ||
-                    !externalProgrammeFrameReady(handoff.programme) || player.playbackState != Player.STATE_READY ||
+                if (!muted || !current() || castRemoteBuffering || !hasExternalHandoffFrame(handoff) ||
+                    player.playbackState != Player.STATE_READY ||
                     abs(player.currentPosition - externalArchivePosition(feed)) > CAST_EXTERNAL_HANDOFF_DRIFT_MS) return@launch
                 externalArchiveHandoff = null
                 feed.setSpeed(1f)
                 stopCasting(resumeLocal = true, preparedExternalFeed = feed)
                 message = "Playing on $externalDisplayName."
-                android.util.Log.i("PitwallCast", "WIRELESS_PRESENTATION_HANDOFF load=${handoff.loadId} destination=ANDROID_PRESENTATION")
+                val route = if (handoff.origin is ExternalArchiveOrigin.Direct) "DIRECT_REPLAY" else "CLEAR_ARCHIVE"
+                android.util.Log.i("PitwallCast", "WIRELESS_PRESENTATION_HANDOFF load=${handoff.loadId} " +
+                    "destination=ANDROID_PRESENTATION route=$route secure=${handoff.output.secure}")
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (error: Exception) {
                 android.util.Log.w("PitwallCast", "WIRELESS_PRESENTATION_PREPARE_FAILED type=${error.javaClass.simpleName}")
@@ -1527,7 +1592,7 @@ class AppState(
         val handoff = externalArchiveHandoff ?: return
         externalArchiveHandoff = null
         handoff.job?.cancel()
-        if (singleDecoderScenePlayer === handoff.feed) {
+        if (singleDecoderScenePlayer === handoff.feed || handoff.programme.feed === handoff.feed && handoff.programme in tiles) {
             handoff.feed.setSpeed(1f)
             handoff.feed.suspendForRemotePlayback(true)
         }
@@ -2157,7 +2222,7 @@ class AppState(
         // periods. Parked video feeds must not compete with the returning
         // composed decoder or the one ordinary preview.
         returning.forEach {
-            if (it === finiteHost && it.feed === preparedExternalFeed) return@forEach
+            if (it.feed === preparedExternalFeed) return@forEach
             it.feed.playerOrNull?.playWhenReady=false
             it.feed.suspendForRemotePlayback(false)
             if(single&&returning.size>=2)it.feed.setProtectedCompositionVideoRole(false,1,1)
@@ -2192,7 +2257,7 @@ class AppState(
             // Non-host finite players are parked and must stay parked.
             // Ordinary sources retain their existing future track-switch
             // readiness even when currently video/audio disabled.
-            if(finiteHost==null||it===finiteHost)it.feed.prepareAfterRemoteHandback()
+            if(it.feed !== preparedExternalFeed && (finiteHost==null||it===finiteHost)) it.feed.prepareAfterRemoteHandback()
             it.feed.playerOrNull?.playWhenReady=playing&&(!single||ownsProgramme||ownsVideo)
         }
         if (singleDecoderSceneActive) {

@@ -2783,8 +2783,8 @@ class ProductionWiringTests(unittest.TestCase):
         handback = sender.split("private fun stageExternalArchiveHandback(", 1)[1].split(
             "private suspend fun muteExternalArchiveReceiver(", 1)[0]
         request = handback.index("val muted = muteExternalArchiveReceiver(handoff)")
-        self.assertLess(handback.index("feed.prepareMutedOutputAudio()"), handback.index("externalProgrammeFrameReady"))
-        self.assertLess(handback.index("externalProgrammeFrameReady"), request)
+        self.assertLess(handback.index("feed.prepareMutedOutputAudio()"), handback.index("hasExternalHandoffFrame"))
+        self.assertLess(handback.index("hasExternalHandoffFrame"), request)
         self.assertLess(request, handback.index("preparedExternalFeed = feed"))
         ack = sender.split('action == "outputHandoffMuted"', 1)[1].split('action == "retainedLayoutSubmitted"', 1)[0]
         self.assertLess(ack.index("handoff.ticket == body.optString"), ack.index("handoff.muted.complete(true)"))
@@ -2796,6 +2796,20 @@ class ProductionWiringTests(unittest.TestCase):
         mute = receiver.split('"outputHandoffMute" -> {', 1)[1].split('"cancelReplacement"', 1)[0]
         self.assertLess(mute.index("applyReceiverVolume(current)"), mute.index("current.createMessage"))
         self.assertIn("setLooper(current.playbackLooper)", mute)
+
+    def test_direct_replay_handback_checks_secure_picture_and_reuses_prepared_feed(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        eligibility = sender.split("private fun directArchiveHandback(", 1)[1].split(
+            "private fun externalArchivePosition(", 1)[0]
+        self.assertIn("it.secureSession != null", eligibility)
+        self.assertIn("output.supportsProtectedEdits()", eligibility)
+        self.assertIn("playOfferEpoch.owns(permission)", eligibility)
+        picture = sender.split("private fun hasExternalHandoffFrame(", 1)[1].split(
+            "private fun stageExternalArchiveHandback(", 1)[0]
+        self.assertIn("handoff.feed.hasLoadedDrmKeys", picture)
+        self.assertIn("requireSurfaceView = origin.protectedVideo", picture)
+        resume = sender.split("private fun returnCastPlayback(", 1)[1].split("fun showGoogleCastStatus(", 1)[0]
+        self.assertLess(resume.index("if (it.feed === preparedExternalFeed) return@forEach"), resume.index("seekFromControls(localTarget)"))
 
     def test_clear_wireless_google_transfer_primes_paused_and_waits_for_aligned_rendering(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
