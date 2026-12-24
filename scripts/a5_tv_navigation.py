@@ -36,7 +36,8 @@ def lines(path):
 def timing(values):
     ordered = sorted(values)
     return {"samples": len(ordered), "p50": median(ordered) if ordered else None,
-            "p95": ordered[math.ceil(0.95 * len(ordered)) - 1] if ordered else None}
+            "p95": ordered[math.ceil(0.95 * len(ordered)) - 1] if ordered else None,
+            "p99": ordered[math.ceil(0.99 * len(ordered)) - 1] if ordered else None}
 
 
 def summarize(source):
@@ -79,14 +80,17 @@ def summarize(source):
     rows = []
     for (route, code, repeat), observations in sorted(groups.items()):
         first = [entry[3] for entry in observations if entry[3] is not None]
+        dispatch_return = timing(queued + dispatch / 1000 for queued, dispatch, _, _ in observations)
         rows.append({"route": route, "key": NAMES.get(code, str(code)), "keyCode": code,
                      "input": "SAMPLED_HELD_REPEAT" if repeat else "INITIAL_PRESS",
                      "handled": sum(entry[2] for entry in observations),
                      "queuedMs": timing(entry[0] for entry in observations),
                      "dispatchUs": timing(entry[1] for entry in observations),
+                     "keyEventToDispatchReturnMs": dispatch_return,
                      "nearbyFocusUs": timing(entry[0] for entry in first),
                      "keyEventToNearbyFocusMs": timing(entry[0] + entry[3][0] / 1000
                                                         for entry in observations if entry[3] is not None),
+                     "keysWithoutNearbyFocus": len(observations) - len(first),
                      "nearbyFocusTargets": dict(Counter(entry[1] for entry in first))})
     return {"scope": "APP_CALLBACKS_AND_NEARBY_FOCUS_ONLY", "physicalPresentation": "UNVERIFIED",
             "reusedProcessKeyIdsExcluded": len(reused_ids), "focusWithoutNearbyKey": dict(standalone),
