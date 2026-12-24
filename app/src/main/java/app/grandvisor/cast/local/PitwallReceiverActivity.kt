@@ -1148,11 +1148,13 @@ class PitwallReceiverActivity : ComponentActivity() {
                     if (reusableAccount != null && DiagnosticLogs.recording)
                         Log.i("PitwallReceiver", "TV_REPLAY_ACCOUNT_REUSED load=${candidate.id}")
                     val currentTimeline = workingTimeline
-                    if (reusableAccount != null && currentTimeline != null && priorPlayer != null && nativeFormat != null &&
+                    val canReuseGrant = reusableAccount != null && currentTimeline != null && priorPlayer != null && nativeFormat != null &&
                         activeGrant != null && activeGrant === widevine && activeGrant.coversContinuation(request) &&
                         sameGrantProgramme(currentTimeline.manifest) &&
-                        replayContinuation(priorPlayer, candidateMetadata, nativeFormat, currentTimeline.manifest, activeGrant) != null) {
-                        retainedGrant = activeGrant
+                        replayContinuation(priorPlayer, candidateMetadata, nativeFormat, currentTimeline.manifest, activeGrant) != null
+                    if (!ownsCandidate()) return@launch
+                    if (canReuseGrant) {
+                        retainedGrant = requireNotNull(activeGrant)
                         Log.i("PitwallReceiver", "TV_COMPOSED_GRANT_REUSED load=${candidate.id} channels=${request.channels.size}")
                     } else {
                         require(!automaticCamera) { "The automatic camera needs a new playback grant" }
@@ -1218,7 +1220,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                 }
                 if (!ownsCandidate()) return@launch
                 requested = requestedPosition()
-                if (reusableTimeline != null && priorPlayer != null && replayOrigin != null && programme != null && requested.playing &&
+                if (reusableTimeline != null && continuation?.resized != true && priorPlayer != null &&
+                    replayOrigin != null && programme != null && requested.playing &&
                     !candidate.explicitlySought && requested.speed == 1f && priorPlayer.isPlaying &&
                     priorPlayer.totalBufferedDuration >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) {
                     val cut = alignedCut(reusableTimeline, requested.positionMs)?.takeIf {
@@ -1248,11 +1251,18 @@ class PitwallReceiverActivity : ComponentActivity() {
                 require(replayOrigin == null || preparedStartMs != null) {
                     "The replacement relay no longer covers the current TV programme position"
                 }
-                if (continuation?.resized == true) require(replayContinuation(continuation.owner,
-                        candidateMetadata, requireNotNull(nativeFormat), requireNotNull(continuationManifest),
-                        finalGrant, requested.speed)?.resized == true) {
-                    "The TV decoder no longer fits the replacement atlas"
+                if (continuation?.resized == true) {
+                    val checkedSpeed = requested.speed
+                    val rechecked = replayContinuation(continuation.owner, candidateMetadata, requireNotNull(nativeFormat),
+                        requireNotNull(continuationManifest), finalGrant, checkedSpeed)
+                    if (!ownsCandidate()) return@launch
+                    requested = requestedPosition()
+                    preparedStartMs = requireNotNull(inspectedTimeline).position(requireNotNull(replayOrigin), requested.positionMs)
+                    require(rechecked?.resized == true && requested.speed == checkedSpeed && preparedStartMs != null) {
+                        "The TV decoder or playback clock changed during atlas resizing"
+                    }
                 }
+                if (!ownsCandidate()) return@launch
                 require(!automaticCamera || automaticProgrammeReady()) { "The TV programme lost its replacement buffer reserve" }
                 retainedGrant?.let {
                     require(it === widevine && it.coversContinuation(requireNotNull(request)) && continuation != null &&
@@ -1360,8 +1370,8 @@ class PitwallReceiverActivity : ComponentActivity() {
             .all { group -> group.representations.all { it.format.drmInitData == null } }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private fun replayContinuation(owner: ExoPlayer, metadata: JSONObject, format: Format, manifest: DashManifest,
-                                   authorization: ReceiverWidevine?, speed: Float = owner.playbackParameters.speed): ReplayContinuation? {
+    private suspend fun replayContinuation(owner: ExoPlayer, metadata: JSONObject, format: Format, manifest: DashManifest,
+                                           authorization: ReceiverWidevine?, speed: Float = owner.playbackParameters.speed): ReplayContinuation? {
         if (player !== owner || isDirectPlayback() || decoderCount != 1 || samePlayerPreviousAuthorization != null ||
             owner.playerError != null || !renderingReported || receiverSourceAllocations == null) return null
         val fence = sceneCodecCorrelation?.atlasFence ?: return null
@@ -1391,9 +1401,20 @@ class PitwallReceiverActivity : ComponentActivity() {
         val atlas = replayDescriptor(owner, next.copy(sourceFrameRate = rate), candidateId, currentAtlas.generation, metadata)
         val resized = atlas.displayWidth != currentAtlas.displayWidth || atlas.displayHeight != currentAtlas.displayHeight ||
             atlas.codedWidth != currentAtlas.codedWidth || atlas.codedHeight != currentAtlas.codedHeight
-        if (resized && (authorization !== widevine || currentFormat.drmInitData != format.drmInitData ||
-                receiverCadence?.receiverEnvelope?.supports(receiverDecoderName, secureOutput, currentFormat, format,
-                    atlas.codedWidth, atlas.codedHeight, speed) != true)) return null
+        if (resized) {
+            if (authorization !== widevine || currentFormat.drmInitData != format.drmInitData) return null
+            val envelope = receiverCadence?.receiverEnvelope ?: return null
+            val decoder = receiverDecoderName ?: return null
+            val decoderSerial = videoDecoderSerial
+            val secure = secureOutput
+            val supported = withContext(Dispatchers.Default) {
+                envelope.supports(decoder, secure, currentFormat, format, atlas.codedWidth, atlas.codedHeight, speed)
+            }
+            if (!supported || owner !== player || owner.videoFormat != currentFormat ||
+                decoderSerial != videoDecoderSerial || decoderCount != 1 ||
+                secureOutput != secure || authorization !== widevine || receiverCadence?.receiverEnvelope !== envelope ||
+                !fence.canReinstallInput(currentAtlas)) return null
+        }
         return ReplayContinuation(owner, atlas, atlas.scene(next.width, next.height, next.windows), format, resized)
     }
 
