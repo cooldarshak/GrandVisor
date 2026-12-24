@@ -519,9 +519,20 @@ class AppState(
 
     internal fun onRollingSceneSubmitted(host: FeedPlayer, scene: app.grandvisor.scene.VideoScene) {
         val rolling = protectedRollingScene ?: return
-        if (installedAtlasFor(host) === rolling.descriptor &&
-            scene.atlasGeneration == rolling.descriptor.generation &&
-            scene.sourceRevision == rolling.descriptor.sourceRevision) rolling.submitted = scene
+        if (installedAtlasFor(host) !== rolling.descriptor ||
+            scene.atlasGeneration != rolling.descriptor.generation ||
+            scene.sourceRevision != rolling.descriptor.sourceRevision) return
+        rolling.submitted = scene
+        val preview = activeProtectedRemovalPreview(rolling.descriptor) ?: return
+        if (!preview.submissionReported && observedActiveVideoDecoders == 1 &&
+            scene.windows.any { it.id == preview.programmeId } &&
+            scene.windows.none { it.id in preview.hiddenIds }) {
+            preview.submissionReported = true
+            val elapsed = android.os.SystemClock.elapsedRealtime() - preview.requestedAtMs
+            android.util.Log.i("GrandVisorSingleDecoder", "PROTECTED_REMOVAL_PREVIEW_SUBMITTED " +
+                "generation=${scene.atlasGeneration} visible=${scene.windows.size} " +
+                "elapsedMs=$elapsed decoderCount=1 physicalPresentation=NOT_MEASURED")
+        }
     }
 
     private fun publishInstalledRollingScene(
@@ -3550,6 +3561,27 @@ class AppState(
 
     private class RemovalPreview(val atlas: app.grandvisor.scene.InstalledAtlasDescriptor, val survivor: Tile)
     private var removalPreview by mutableStateOf<RemovalPreview?>(null)
+    private class ProtectedRemovalPreview(
+        val atlas: app.grandvisor.scene.InstalledAtlasDescriptor,
+        val capture: PlaybackWorkCoordinator.CaptureTicket,
+        val epoch: Long,
+        val hiddenIds: Set<Int>,
+        val programmeId: Int,
+        val requestedAtMs: Long,
+    ) {
+        var submissionReported = false
+    }
+    private var protectedRemovalPreview by mutableStateOf<ProtectedRemovalPreview?>(null)
+
+    private fun activeProtectedRemovalPreview(atlas: app.grandvisor.scene.InstalledAtlasDescriptor): ProtectedRemovalPreview? =
+        protectedRemovalPreview?.takeIf {
+            it.atlas === atlas && bindingFor(atlas) != null && playbackWork.ownsCapture(it.capture) &&
+                selectionTransitions.currentEpoch() == it.epoch &&
+                protectedCompositionAudioMaster?.let { programme -> programme.id == it.programmeId && programme.audible } == true &&
+                !browsing && !arranging && !laptopActive && focusTileId == null && !inPip &&
+                !castingActive && !castBusy && !castPlaybackHandedOff && !externalDisplayRequested && !externalDisplayActive &&
+                !replayClipRunning && !replayClipRequested
+        }
 
     private fun canStageDirectSurvivor(survivor: Tile): Boolean {
         val host = singleDecoderScenePlayer ?: return false
@@ -3580,9 +3612,11 @@ class AppState(
     ): app.grandvisor.scene.VideoScene? {
         if (atlas.sourceLabels.isEmpty() || width <= 0f || height <= 0f) return null
         val survivor = presentedSurvivor(atlas)
+        val protectedRemoval = activeProtectedRemovalPreview(atlas)
         val visibleTiles = when {
             inPip -> listOfNotNull(pipTile())
             survivor != null -> listOf(survivor)
+            protectedRemoval != null -> tiles.filterNot { it.id in protectedRemoval.hiddenIds }
             else -> tiles
         }
         val binding = bindingFor(atlas)?.tiles
@@ -10081,6 +10115,17 @@ class AppState(
             !castingActive && !castBusy && !castPlaybackHandedOff && !externalDisplayActive &&
             !externalDisplayRequested && !replayClipRunning && !replayClipRequested &&
             settings.decoderMode == DecoderMode.SINGLE
+        val protectedPreview = protectedRollingScene?.takeIf {
+            removalEpoch != null && successor == null && currentRemoval() &&
+                it.submitted?.windows?.any { window -> window.id == audioMaster.id } == true
+        }?.let { incumbent ->
+            ProtectedRemovalPreview(incumbent.descriptor, captureTicket, requireNotNull(removalEpoch),
+                retiringIds, audioMaster.id, android.os.SystemClock.elapsedRealtime())
+        }
+        if (protectedPreview != null) protectedRemovalPreview = protectedPreview
+        fun retireRemovalPreview() {
+            if (protectedPreview != null && protectedRemovalPreview === protectedPreview) protectedRemovalPreview = null
+        }
         fun validateSelection() {
             if (pendingRemoval && !currentRemoval())
                 throw kotlinx.coroutines.CancellationException("Rolling removal superseded")
@@ -10277,6 +10322,7 @@ class AppState(
         archiveCompositionStarting = true
         diagnostics()
         playbackWork.launchCapture(scope,captureTicket, onRetirementFailure = {
+            retireRemovalPreview()
             archiveCompositionStarting = false
             singleDecoderFailure = "Previous composition resources could not be retired safely. Restart Pitwall before retrying single decoder."
             message = singleDecoderFailure
@@ -10480,7 +10526,7 @@ class AppState(
                         // receiving the next validated DASH source. Toggling its
                         // track here would force a decoder restart even for an
                         // adaptive codec. Keep every other video role disabled.
-                        keepingVideoRole = (!pendingRemoval || successor != null) && stillOwnsRollingVideo()
+                        keepingVideoRole = stillOwnsRollingVideo()
                         // The global release gate disables *all* video roles.
                         // Keep the handoff gate, but never arm the all-off gate
                         // or yield between the retained checks and installation.
@@ -10578,50 +10624,21 @@ class AppState(
                             protectedCompositionBounds = emptyMap()
                             protectedRollingScene = null
                         }
+                        val replacementProgrammePosition = if (pendingRemoval && successor != null) {
+                            val position = preflightClock().currentPosition
+                            successor.feed.player.playWhenReady = false
+                            successor.feed.seekFromControls(position)
+                            validateSelection()
+                            position
+                        } else null
                         if (pendingRemoval) {
                             // A surviving host may keep its track. A departing
                             // host must already have released the only decoder.
                             validateSelection()
                             if (keepingVideoRole) check(stillOwnsRollingVideo())
                             else check(observedActiveVideoDecoders == 0)
-                            if (successor != null) {
-                                val at=preflightClock().currentPosition
-                                successor.feed.player.playWhenReady=false
-                                successor.feed.seekFromControls(at)
-                                validateSelection()
-                            }
-                            val outgoing = tiles.filter { it.id in retiringIds }
-                            protectedRollingScene = null
-                            protectedCompositionHost = null
-                            protectedCompositionBounds = emptyMap()
-                            selectionTransitions.publishInstalled(null)
-                            tiles.removeAll(outgoing.toSet())
-                            selectionTrace?.takeIf { it.id == traceId }?.let { selectionFeedbackTrace = it }
-                            pendingRemoval = false
-                            removalVideo = null
-                            removalAudio = null
-                            removalSuccessor = null
-                            sourceIdentity = selectedTiles.map { it.id to it.feed }
-                            tileMenu = null
-                            if (audioHint?.let(outgoing::contains) == true) audioHint = null
-                            if (targetTile?.let(outgoing::contains) == true) targetTile = null
-                            if (focusTileId?.let(retiringIds::contains) == true) focusTileId = null
-                            if (bigTileId?.let(retiringIds::contains) == true) bigTileId = null
-                            handPlaced = false
-                            requestFeedSelectionLayout(removedFeeds = true)
-                            retirePlaybackOwners(outgoing.map { it.feed }, { it.release() }) { error ->
-                                android.util.Log.w("PitwallPlayback","ROLLING_HOST_RETIRE_FAILED type=${error.javaClass.simpleName}")
-                            }
-                            outgoing.forEach { it.layoutMotion?.cancel() }
-                            if (successor != null) {
-                                successor.audible=true
-                                successor.feed.setAudible(!mutedAll)
-                                protectedCompositionAudioMaster=successor
-                            }
                         }
-                        if (host.audible) setAudio(audioMaster)
-                        composedArchiveOriginMs = requireNotNull(lastSnapshot?.outputTiming).startUs / 1000L
-                        composedArchiveFillingBuffer = true
+                        val nextArchiveOrigin = requireNotNull(lastSnapshot?.outputTiming).startUs / 1000L
                         movingProgramme?.let { clock ->
                             check(clock === audioMaster.feed.playerOrNull)
                             val spare = ArchiveBufferPolicy.movingProgrammeBudgetMs(lastSnapshot?.outputTiming,
@@ -10651,14 +10668,49 @@ class AppState(
                         // otherwise the startup cleanup would zero actively
                         // leased Media3 fragments after our zero-copy publisher.
                         movingInstallMs=android.os.SystemClock.elapsedRealtime()
-                        val startPosition = ((frozenFinitePosition ?: audioMaster.feed.player.currentPosition) -
-                            requireNotNull(composedArchiveOriginMs)).coerceAtLeast(0L)
+                        val startPosition = ((frozenFinitePosition ?: replacementProgrammePosition ?:
+                            audioMaster.feed.player.currentPosition) - nextArchiveOrigin).coerceAtLeast(0L)
                         validateSelection()
                         val planRInstalledAt=android.os.SystemClock.elapsedRealtime()
                         if(compositionReleaseGateOwner===capture)compositionReleaseGateOwner=null
                         host.feed.installPreparedProtectedPlayback(requireNotNull(preparedProtected),
                             startPositionMs=startPosition,playWhenReady=false,validatePrepared=::validateSelection)
-                        preparedProtected=null
+                        if (pendingRemoval) {
+                            // The media source accepted the swap while the
+                            // outgoing owners and their rollback were intact.
+                            val outgoing = tiles.filter { it.id in retiringIds }
+                            retireRemovalPreview()
+                            protectedRollingScene = null
+                            protectedCompositionHost = null
+                            protectedCompositionBounds = emptyMap()
+                            selectionTransitions.publishInstalled(null)
+                            tiles.removeAll(outgoing.toSet())
+                            selectionTrace?.takeIf { it.id == traceId }?.let { selectionFeedbackTrace = it }
+                            pendingRemoval = false
+                            removalVideo = null
+                            removalAudio = null
+                            removalSuccessor = null
+                            sourceIdentity = selectedTiles.map { it.id to it.feed }
+                            tileMenu = null
+                            if (audioHint?.let(outgoing::contains) == true) audioHint = null
+                            if (targetTile?.let(outgoing::contains) == true) targetTile = null
+                            if (focusTileId?.let(retiringIds::contains) == true) focusTileId = null
+                            if (bigTileId?.let(retiringIds::contains) == true) bigTileId = null
+                            handPlaced = false
+                            requestFeedSelectionLayout(removedFeeds = true)
+                            retirePlaybackOwners(outgoing.map { it.feed }, { it.release() }) { error ->
+                                android.util.Log.w("PitwallPlayback","ROLLING_HOST_RETIRE_FAILED type=${error.javaClass.simpleName}")
+                            }
+                            outgoing.forEach { it.layoutMotion?.cancel() }
+                            if (successor != null) {
+                                successor.audible=true
+                                successor.feed.setAudible(!mutedAll)
+                                protectedCompositionAudioMaster=successor
+                            }
+                        }
+                        if (host.audible) setAudio(audioMaster)
+                        composedArchiveOriginMs = nextArchiveOrigin
+                        composedArchiveFillingBuffer = true
                         capture.latestOutputVersion(group)?.let { rollingPublication.published(it,lastSnapshot?.outputTiming) }
                         planRHostInstalledAtMs=planRInstalledAt;planRHostGeneration++
                         archiveCompositionStarting = false
@@ -10687,7 +10739,8 @@ class AppState(
                     },
                     restoreSources = ::restoreRollingAttempt,
                     dispose = { window ->
-                        try{preparedProtected?.close();preparedProtected=null}finally{window.zero()}
+                        val playback = preparedProtected.also { preparedProtected = null }
+                        try { playback?.close() } finally { window.zero() }
                     },
                     validatePrepared = ::validateSelection,
                     beforeRelease={window->
@@ -10907,6 +10960,8 @@ class AppState(
                 if (startup.sourceDecodersTouched) restore(startup.hostReplaced)
                 playback = "CANCELLED"
                 diagnostics()
+                if (!startup.sourceDecodersTouched && currentRemoval() &&
+                    playbackWork.restoreRollingRefresh(captureTicket)) archiveCompositionStarting = false
                 throw cancelled
             } catch (error: Exception) {
                 if (rollingRollbackGeneration?.let(compositionDiagnosticOwner::isOwner)!=true&&
@@ -10929,7 +10984,10 @@ class AppState(
                 diagnostics()
                 android.util.Log.w("GrandVisorSingleDecoder", "F1_COMPOSITION_FAILED $evidence activeVideoDecoders=$observedActiveVideoDecoders reason=${DiagnosticRedaction.redact(terminalReason.orEmpty())}")
                 message = "Single decoder failed: $terminalReason. Use Retry or select Multiple decoders in Settings."
+                if (!startup.sourceDecodersTouched && currentRemoval() &&
+                    playbackWork.restoreRollingRefresh(captureTicket)) archiveCompositionStarting = false
             } finally {
+                retireRemovalPreview()
                 if (compositionHandoffOwner === capture) compositionHandoffOwner = null
                 if(compositionReleaseGateOwner===capture)compositionReleaseGateOwner=null
                 startupWake?.close()
@@ -10959,7 +11017,7 @@ class AppState(
             if (pendingRemoval && currentRemoval() && playbackWork.capture === capture &&
                 !qualityRestartPending && compositionHandoffOwner == null) {
                 playbackWork.scheduleRetry(scope, 0L) {
-                    if (currentRemoval() && playbackWork.capture === capture &&
+                    if (currentRemoval() && (playbackWork.capture == null || playbackWork.capture === capture) &&
                         !archiveCompositionStarting && !qualityRestartPending)
                         startRollingArchiveSingleDecoderComposition(contentId,0,null)
                 }
@@ -11551,6 +11609,7 @@ class AppState(
         compactTrialPreparationOwner = null
         playbackWork.cancelCapture()
         protectedRollingScene = null
+        protectedRemovalPreview = null
         protectedActualRenditions = emptyMap()
         protectedReportedGeometry = null
         protectedReportedLabels = emptyList()

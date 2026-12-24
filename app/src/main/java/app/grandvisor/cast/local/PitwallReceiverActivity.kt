@@ -43,6 +43,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.dash.manifest.DashManifest
+import androidx.media3.exoplayer.drm.DrmSessionManager
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.ui.PlayerView
 import app.grandvisor.*
 import app.grandvisor.R
@@ -63,6 +67,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.json.JSONObject
+
+private const val MAX_RELAY_MANIFEST_BYTES = 2 * 1024 * 1024
 
 /** An opt-in foreground TV receiver. Exactly one ExoPlayer/video renderer, irrespective of windows. */
 class PitwallReceiverActivity : ComponentActivity() {
@@ -189,6 +195,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     // under the incoming playback ID.
     private var pendingAuthorization: PendingReceiverLoad? = null
     private var pendingReplayPositionMs by mutableStateOf<Long?>(null)
+    private var unretiredTimelineOwner: ExoPlayer? = null
     private data class RetainedLoadRollback(val owner:ExoPlayer,val playing:Boolean,
                                             var entitlementUntouched:Boolean=true,
                                             var checkingReplacement:Boolean=false)
@@ -817,18 +824,8 @@ class PitwallReceiverActivity : ComponentActivity() {
             try {
                 val account = request?.let { ReceiverWidevine.prepareAccount(this@PitwallReceiverActivity) }
                 if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
-                val verifiedDash = if(preflightFactory!=null)kotlinx.coroutines.runInterruptible(Dispatchers.IO){
-                    verifyRelayManifest(nextBody,preflightFactory)
-                } else null
-                account?.requireCurrent(this@PitwallReceiverActivity)
-                if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
-                if (preflightFactory != null) NativeAudioControl.initialIndex(candidateMetadata)?.let { programme ->
-                    require(NativeAudioControl.containsProgramme(verifiedDash, programme)) {
-                        "The replacement relay does not contain the requested programme audio"
-                    }
-                }
                 val continuationId = candidateMetadata.optString("pitwallReplayContinuation")
-                val continuationMs = if (continuationId.isNotEmpty()) {
+                val replayOrigin = if (continuationId.isNotEmpty()) {
                     val old = streamMetadata()
                     val replacement = requireNotNull(candidateMetadata.optJSONObject("pitwallStream"))
                     val contentId = replacement.optLong("contentId", -1L)
@@ -840,14 +837,26 @@ class PitwallReceiverActivity : ComponentActivity() {
                         !old.optBoolean("live", true) && !replacement.optBoolean("live", true)) {
                         "The previous replay no longer owns the TV clock"
                     }
-                    displayedControllerPosition()
+                    replacement.optLong("originMs", -1L)
                 } else null
-                val replayOrigin = continuationMs?.let {
-                    requireNotNull(candidateMetadata.optJSONObject("pitwallStream")).optLong("originMs", -1L)
+                val timeline = if (replayOrigin != null)
+                    prepareRelayReplayTimeline(nextBody, requireNotNull(preflightFactory), requireNotNull(priorPlayer))
+                else null
+                val verifiedDash = timeline?.manifest ?: if (preflightFactory != null) {
+                    kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                        verifyRelayManifest(nextBody,preflightFactory)
+                    }
+                } else null
+                account?.requireCurrent(this@PitwallReceiverActivity)
+                if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
+                if (preflightFactory != null) NativeAudioControl.initialIndex(candidateMetadata)?.let { programme ->
+                    require(NativeAudioControl.containsProgramme(verifiedDash, programme)) {
+                        "The replacement relay does not contain the requested programme audio"
+                    }
                 }
                 if (replayOrigin != null) {
-                    val requestedMs = candidate.snapshot(continuationMs).positionMs
-                    require(verifiedDash?.let { ReceiverReplayWindow.startPositionMs(it, replayOrigin, requestedMs) } != null) {
+                    val requestedMs = candidate.snapshot(displayedControllerPosition()).positionMs
+                    require(timeline?.position(replayOrigin, requestedMs) != null) {
                         "The replacement relay does not cover the current TV position"
                     }
                 }
@@ -870,18 +879,19 @@ class PitwallReceiverActivity : ComponentActivity() {
                 fun requestedPosition() = candidate.snapshot(replayOrigin?.let { displayedControllerPosition() })
                 var requested = requestedPosition()
                 var preparedStartMs = replayOrigin?.let { origin ->
-                    verifiedDash?.let { ReceiverReplayWindow.startPositionMs(it, origin, requested.positionMs) }
+                    timeline?.position(origin, requested.positionMs)
                 }
-                if (replayOrigin != null && preparedStartMs == null && preflightFactory != null) {
-                    val latest = kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
-                        verifyRelayManifest(nextBody, preflightFactory)
-                    }
+                if (replayOrigin != null && preparedStartMs == null && preflightFactory != null && priorPlayer != null) {
+                    val latest = prepareRelayReplayTimeline(nextBody, preflightFactory, priorPlayer)
                     if (epoch != loadEpoch || pendingAuthorization !== candidate || connection !== priorConnection ||
                         !approved || destroyed) return@launch
                     requested = requestedPosition()
-                    preparedStartMs = latest?.let {
-                        ReceiverReplayWindow.startPositionMs(it, replayOrigin, requested.positionMs)
+                    NativeAudioControl.initialIndex(candidateMetadata)?.let { programme ->
+                        require(NativeAudioControl.containsProgramme(latest.manifest, programme)) {
+                            "The replacement relay changed its programme audio"
+                        }
                     }
+                    preparedStartMs = latest.position(replayOrigin, requested.positionMs)
                 }
                 require(replayOrigin == null || preparedStartMs != null) {
                     "The replacement relay no longer covers the current TV replay position"
@@ -1036,13 +1046,74 @@ class PitwallReceiverActivity : ComponentActivity() {
         val data = DataSource.Factory {
             val source = upstream.createDataSource()
             object : DataSource by source {
+                private var remaining = MAX_RELAY_MANIFEST_BYTES
+
                 override fun open(spec: DataSpec): Long {
                     ReceiverMediaPolicy.validateResource(spec.uri.toString(), peer, origin, scopedPitwallPeer)
-                    return source.open(spec)
+                    remaining = MAX_RELAY_MANIFEST_BYTES
+                    val length = source.open(spec)
+                    if (preflight && length > remaining) {
+                        throw java.io.IOException("Replacement relay manifest exceeds its byte limit")
+                    }
+                    return length
+                }
+
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (!preflight) return source.read(buffer, offset, length)
+                    val count = source.read(buffer, offset, minOf(length, remaining + 1))
+                    if (count > remaining) throw java.io.IOException("Replacement relay manifest exceeds its byte limit")
+                    if (count > 0) remaining -= count
+                    return count
                 }
             }
         }
         return data
+    }
+
+    private data class PreparedReplayTimeline(val manifest: DashManifest, val startUs: Long, val durationMs: Long) {
+        fun position(originMs: Long, requestedMs: Long): Long? =
+            ReceiverReplayWindow.startPositionMs(manifest, originMs, requestedMs, startUs)?.takeIf {
+                durationMs == C.TIME_UNSET || it < durationMs
+            }
+    }
+
+    /** Read the replacement's Media3 timeline on the incumbent playback
+     * looper, leaving the existing player attached. No new period or DRM
+     * session is created by this metadata-only preparation. */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private suspend fun prepareRelayReplayTimeline(
+        body: JSONObject, factory: DataSource.Factory, incumbent: ExoPlayer,
+    ): PreparedReplayTimeline {
+        require(body.getString("container").equals(MimeTypes.APPLICATION_MPD, ignoreCase = true) &&
+            player === incumbent && unretiredTimelineOwner !== incumbent) {
+            "The current TV player cannot preflight this replay timeline"
+        }
+        val item = MediaItem.Builder().setUri(body.getString("url")).setMimeType(MimeTypes.APPLICATION_MPD).build()
+        val source = DashMediaSource.Factory(factory).setDrmSessionManagerProvider { DrmSessionManager.DRM_UNSUPPORTED }
+            .createMediaSource(item)
+        val preflight = Media3TimelinePreflight(source, incumbent.playbackLooper,
+            DefaultBandwidthMeter.getSingletonInstance(this))
+        var failed: Throwable? = null
+        try {
+            val ready = kotlinx.coroutines.withTimeoutOrNull(2_500L) { preflight.begin().await() } == true
+            check(ready) { "Replacement relay timeline did not become ready" }
+            val timeline = checkNotNull(preflight.preparedTimeline)
+            val window = timeline.getWindow(0, Timeline.Window())
+            val manifest = window.manifest as? DashManifest ?: error("Replacement relay has no parsed DASH manifest")
+            return PreparedReplayTimeline(manifest, window.positionInFirstPeriodUs, window.durationMs)
+        } catch (error: Throwable) {
+            failed = error
+            throw error
+        } finally {
+            val retired = withContext(kotlinx.coroutines.NonCancellable) {
+                kotlinx.coroutines.withTimeoutOrNull(1_500L) { preflight.retire().await() } == true
+            }
+            if (!retired) {
+                if (player === incumbent) unretiredTimelineOwner = incumbent
+                val error = java.io.IOException("Replacement relay timeline did not retire safely")
+                if (failed == null) throw error else failed.addSuppressed(error)
+            }
+        }
     }
 
     /** Read and parse only the exact paired relay manifest. This does not
@@ -1052,7 +1123,8 @@ class PitwallReceiverActivity : ComponentActivity() {
     private fun verifyRelayManifest(body:JSONObject,factory:DataSource.Factory):
         androidx.media3.exoplayer.dash.manifest.DashManifest? {
         val uri=android.net.Uri.parse(body.getString("url"))
-        val response=app.grandvisor.tiled.CmafHttpReader(factory).read(DataSpec.Builder().setUri(uri).build(),2*1024*1024,verifyEnd=true)
+        val response=app.grandvisor.tiled.CmafHttpReader(factory).read(DataSpec.Builder().setUri(uri).build(),
+            MAX_RELAY_MANIFEST_BYTES, verifyEnd=true)
         try{
             return java.io.ByteArrayInputStream(response.bytes).use{stream->
                 when(body.getString("container").lowercase()){
@@ -1530,6 +1602,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         loadingRequested = false
         pendingAuthorization=null
         pendingReplayPositionMs = null
+        unretiredTimelineOwner = null
         retainedLoadRollback=null
         loadingJob?.cancel(); loadingJob = null
         controlsJob?.cancel(); controlsJob = null
