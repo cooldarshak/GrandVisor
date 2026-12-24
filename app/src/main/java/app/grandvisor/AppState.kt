@@ -2388,7 +2388,14 @@ class AppState(
             reportGoogleCastFailure(unavailable ?: "Google Cast connected without a playable media session. Retry casting.")
             return
         }
-        if (tryStagePairedToGoogle(session, client)) return
+        if (localChosen && castPlaybackHandedOff && castRelay != null && mapMode == MapMode.OFF && !towerOpen &&
+            hasVerifiedClearCastScene(tiles)) {
+            if (!tryStagePairedToGoogle(session, client) && pairedToGoogleTransfer == null) {
+                castStatus = "Google Cast could not prepare this replay. Playback stayed on GrandVisor TV."
+                message = castStatus
+            }
+            return
+        }
         if (googleCastSession !== session || !googleCastSelected) {
             val presentation = externalDisplayOutput?.takeIf { hasVerifiedClearCastScene(tiles) }
             if (presentation != null) {

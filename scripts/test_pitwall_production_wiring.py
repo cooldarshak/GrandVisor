@@ -2857,6 +2857,11 @@ class ProductionWiringTests(unittest.TestCase):
         listener = sender.split("private fun registerGoogleReceiverMessages(", 1)[1].split(
             "private fun activateGoogleCastSession(", 1)[0]
         self.assertIn('event.optString("playbackId") == transfer.googleLoadId', listener)
+        start = sender.split("fun onGoogleCastSessionStarted(", 1)[1].split(
+            "private fun ownsPairedGoogleIncumbent(", 1)[0]
+        refusal = start.index("Playback stayed on GrandVisor TV.")
+        self.assertLess(start.index("tryStagePairedToGoogle(session, client)"), refusal)
+        self.assertLess(start.index("return", refusal), start.index("stopFullSceneCast()"))
 
     def test_post834_protected_payload_written_directly_to_final_fragment(self):
         base = "app/src/main/java/app/grandvisor/tiled/"
