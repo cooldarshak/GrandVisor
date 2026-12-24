@@ -2829,9 +2829,11 @@ class ProductionWiringTests(unittest.TestCase):
             "private fun watchLocalLoad(", 1)[0]
         alignment = sender.split("private suspend fun awaitAlignedGoogleArchive(", 1)[1].split(
             "private fun startGooglePresentationTransfer(", 1)[0]
-        self.assertLess(alignment.index("muted.await()"), alignment.index("client.play()"))
+        self.assertLess(alignment.index("setGoogleHandoffMute(client, true)"), alignment.index("client.play()"))
         self.assertIn("abs(drift) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS", alignment)
         self.assertLess(transfer.index("awaitAlignedGoogleArchive("), transfer.index("handOffCastPlayback("))
+        self.assertLess(transfer.index("localMuted.await()"), transfer.index("setGoogleHandoffMute(client, requestedMute)"))
+        self.assertLess(transfer.index("setGoogleHandoffMute(client, requestedMute)"), transfer.index("handOffCastPlayback("))
         self.assertLess(transfer.index("handOffCastPlayback("), transfer.index("applyGoogleOwnedPlaybackSettings(client)"))
         self.assertIn("requiresFrameReceipt = usesLayoutCastReceiver", transfer)
         self.assertIn("client.requestStatus().setResultCallback", alignment)
@@ -2847,6 +2849,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("address, peer = peer, programmeLabel = incumbent.programmeLabel", transfer)
         self.assertLess(transfer.index("awaitAlignedGoogleArchive("), transfer.index('put("action", "outputHandoffMute")'))
         self.assertLess(transfer.index("transfer.muted.await()"), transfer.index("stopCasting(resumeLocal = false"))
+        self.assertLess(transfer.index("setGoogleHandoffMute(client, requestedMute)"), transfer.index("stopCasting(resumeLocal = false"))
         self.assertLess(transfer.index("castPlaybackHandedOff = true"), transfer.index("applyGoogleOwnedPlaybackSettings(client)"))
         self.assertIn('put("action", "outputHandoffRestore")', transfer)
         self.assertIn("registerGoogleReceiverMessages(session)", transfer)

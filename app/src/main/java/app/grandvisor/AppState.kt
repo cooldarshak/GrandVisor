@@ -1047,7 +1047,8 @@ class AppState(
     /** Baked production is not local presentation. */
     internal val castControllerOnly: Boolean get() =
         app.grandvisor.cast.CastRecoveryPolicy.controllerOnly(castPlaybackHandedOff, bakedCastSession != null, bakedQualityRestartPending || bakedRecoveryPending)
-    private val localProgrammeAudible get() = !mutedAll && !castControllerOnly
+    private val localProgrammeAudible get() = !mutedAll && !castControllerOnly &&
+        googlePresentationTransfer?.localMuteOwner == null
     var tvCastingMenuOpen by mutableStateOf(false)
     var castPickerOpen by mutableStateOf(false)
     internal var castVideoOnlyOffer by mutableStateOf(false)
@@ -1219,6 +1220,7 @@ class AppState(
         val presentation: ExternalPresentationOutput,
     ) {
         var job: Job? = null
+        var localMuteOwner: FeedPlayer? = null
     }
     private var googlePresentationTransfer: GooglePresentationTransfer? = null
     private class PairedToGoogleTransfer(
@@ -2489,6 +2491,10 @@ class AppState(
                     !current() || !matches() || castRemoteBuffering || client.isBuffering ||
                     (if (advancing) !client.isPlaying else !client.isPaused) ||
                     abs(client.approximateStreamPosition - castFramePositionMs) > CAST_EXTERNAL_HANDOFF_DRIFT_MS) return@launch
+                val requestedMute = mutedAll
+                if (!setGoogleHandoffMute(client, requestedMute) || !current() || !matches() ||
+                    mutedAll != requestedMute || client.isBuffering || castRemoteBuffering ||
+                    abs(client.approximateStreamPosition - castFramePositionMs) > CAST_EXTERNAL_HANDOFF_DRIFT_MS) return@launch
 
                 val origins = remoteWallClockBaseMs to castSourceWallClockBaseMs
                 pairedToGoogleTransfer = null
@@ -2509,6 +2515,7 @@ class AppState(
                     googleRenderingPositionMs = transfer.framePositionMs
                 }
                 googlePendingControls.begin(loadId)
+                googleSettingsAppliedId = loadId
                 googleHasPlayed = true
                 castSceneConfirmed = true
                 castPlaybackHandedOff = true
@@ -3330,9 +3337,7 @@ class AppState(
             kotlinx.coroutines.delay(40L)
         }
         if (!current()) return@withTimeoutOrNull false
-        val muted = kotlinx.coroutines.CompletableDeferred<Boolean>()
-        client.setStreamMute(true).setResultCallback { result -> muted.complete(result.status.isSuccess) }
-        if (!muted.await() || !current() || !matches()) return@withTimeoutOrNull false
+        if (!setGoogleHandoffMute(client, true) || !current() || !matches()) return@withTimeoutOrNull false
         val target = castFramePositionMs
         if (abs(client.approximateStreamPosition - target) > CAST_EXTERNAL_HANDOFF_DRIFT_MS) {
             invalidateFrame?.invoke()
@@ -3370,6 +3375,13 @@ class AppState(
         false
     } == true
 
+    private suspend fun setGoogleHandoffMute(client: com.google.android.gms.cast.framework.media.RemoteMediaClient,
+                                            mute: Boolean): Boolean {
+        val result = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        client.setStreamMute(mute).setResultCallback { result.complete(it.status.isSuccess) }
+        return kotlinx.coroutines.withTimeoutOrNull(CAST_RETAINED_LAYOUT_RECEIPT_MS) { result.await() } == true
+    }
+
     private fun startGooglePresentationTransfer(
         transfer: GooglePresentationTransfer,
         client: com.google.android.gms.cast.framework.media.RemoteMediaClient,
@@ -3381,10 +3393,13 @@ class AppState(
         val advancing = playing
         val speed = playbackSpeed
         val requiresFrameReceipt = usesLayoutCastReceiver
+        val owner = singleDecoderScenePlayer?.takeIf { it.archiveSessionForCast() === relay.session }
         fun current() = googlePresentationTransfer === transfer && googleCastSession === transfer.session &&
             googleCastRemoteClient === client && googleLoadId == loadId && castRelay === relay &&
             externalDisplayRequested && externalDisplayOutput === transfer.presentation &&
-            hudClockEpoch == epoch && playing == advancing && playbackSpeed == speed
+            hudClockEpoch == epoch && playing == advancing && playbackSpeed == speed && owner != null &&
+            singleDecoderScenePlayer === owner && owner.archiveSessionForCast() === relay.session &&
+            tiles.singleOrNull { it.audible }?.feed?.sourceStream?.profileLabel == relay.programmeLabel
         val work = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 val ready = awaitAlignedGoogleArchive(client, advancing, speed, ::current,
@@ -3400,8 +3415,22 @@ class AppState(
                     }) else null,
                     timingReady = { googleTimingLoadId != loadId || googleTimingAckId == loadId })
                 if (!ready || !current() || !currentGoogleMediaMatches(client) || !hasVerifiedClearCastScene(tiles)) return@launch
+                val localPlayer = owner?.playerOrNull ?: return@launch
+                transfer.localMuteOwner = owner
+                localPlayer.volume = 0f
+                val localMuted = kotlinx.coroutines.CompletableDeferred<Unit>()
+                localPlayer.createMessage { _, _ -> localMuted.complete(Unit) }
+                    .setLooper(localPlayer.playbackLooper).send()
+                if (kotlinx.coroutines.withTimeoutOrNull(CAST_RETAINED_LAYOUT_RECEIPT_MS) { localMuted.await(); true } != true ||
+                    !current() || !currentGoogleMediaMatches(client) || localPlayer.volume != 0f) return@launch
+                val requestedMute = mutedAll
+                if (!setGoogleHandoffMute(client, requestedMute) || !current() || !currentGoogleMediaMatches(client) ||
+                    localPlayer.volume != 0f || mutedAll != requestedMute || client.isBuffering ||
+                    (if (advancing) !client.isPlaying else !client.isPaused) ||
+                    abs(client.approximateStreamPosition - castFramePositionMs) > CAST_EXTERNAL_HANDOFF_DRIFT_MS) return@launch
                 googlePresentationTransfer = null
                 googlePendingControls.begin(loadId)
+                googleSettingsAppliedId = loadId
                 googleHasPlayed = true
                 castSceneConfirmed = true
                 googleLoadWatchdog?.cancel(); googleLoadWatchdog = null
@@ -3423,6 +3452,12 @@ class AppState(
                         "Google Cast could not take over. The wireless display stayed active."
                     else "The wireless display changed before Google Cast was ready."
                     failGoogleCastLoad(reason)
+                }
+                transfer.localMuteOwner?.let { mutedOwner ->
+                    transfer.localMuteOwner = null
+                    if (!castPlaybackHandedOff && singleDecoderScenePlayer === mutedOwner &&
+                        mutedOwner.archiveSessionForCast() === relay.session &&
+                        googlePresentationTransfer?.localMuteOwner !== mutedOwner) mutedOwner.setAudible(localProgrammeAudible)
                 }
             }
         }
