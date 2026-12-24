@@ -926,6 +926,8 @@ class PitwallReceiverActivity : ComponentActivity() {
             var startup: ReceiverReplayStartup? = null
             var startupJob: Job? = null
             var accountJob: Job? = null
+            var workingTimeline: PreparedReplayTimeline? = null
+            var transferredTimeline: PreparedReplayTimeline? = null
             var ownedEpoch=epoch
             var authorizationStarted=false
             try {
@@ -983,10 +985,13 @@ class PitwallReceiverActivity : ComponentActivity() {
                         }
                     }.also { accountJob = it }
                 }
+                val preflightGrant = activeGrant?.takeIf {
+                    reusableAccount != null && request != null && it.coversContinuation(request)
+                }
                 val initialTimeline = if (replayOrigin != null)
-                    prepareRelayReplayTimeline(nextBody, requireNotNull(preflightFactory), requireNotNull(priorPlayer))
+                    prepareRelayReplayTimeline(nextBody, requireNotNull(preflightFactory), requireNotNull(priorPlayer), preflightGrant)
                 else null
-                var timeline = initialTimeline
+                workingTimeline = initialTimeline
                 val verifiedDash = initialTimeline?.manifest ?: if (preflightFactory != null) {
                     kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
                         verifyRelayManifest(nextBody,preflightFactory)
@@ -1050,11 +1055,14 @@ class PitwallReceiverActivity : ComponentActivity() {
                 suspend fun checkReplayWindow() {
                     val origin = replayOrigin ?: return
                     val measured = candidate.snapshot(displayedControllerPosition()).positionMs
-                    if (timeline?.position(origin, measured) != null) return
+                    if (workingTimeline?.position(origin, measured) != null) return
                     startupJob?.cancel()
                     startup?.close()
                     startup = null
-                    val latest = prepareRelayReplayTimeline(nextBody, requireNotNull(preflightFactory), requireNotNull(priorPlayer))
+                    workingTimeline?.let { check(retireReceiverTimeline(it, attachedToPlayer = false)) }
+                    workingTimeline = null
+                    val latest = prepareRelayReplayTimeline(nextBody, requireNotNull(preflightFactory), requireNotNull(priorPlayer), preflightGrant)
+                    workingTimeline = latest
                     if (!ownsCandidate()) return
                     require(!liveContinuation || latest.manifest.dynamic) { "The replacement lost its live timeline" }
                     if (nativeFormat != null) {
@@ -1072,7 +1080,6 @@ class PitwallReceiverActivity : ComponentActivity() {
                     require(latest.position(origin, requestedPosition().positionMs) != null) {
                         "The replacement relay no longer covers the current TV replay position"
                     }
-                    timeline = latest
                 }
 
                 if(request!=null){
@@ -1088,7 +1095,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                         throw java.io.IOException("The TV network changed during replacement preparation")
                     if (reusableAccount != null && DiagnosticLogs.recording)
                         Log.i("PitwallReceiver", "TV_REPLAY_ACCOUNT_REUSED load=${candidate.id}")
-                    val currentTimeline = timeline
+                    val currentTimeline = workingTimeline
                     if (reusableAccount != null && currentTimeline != null && priorPlayer != null && nativeFormat != null &&
                         activeGrant != null && activeGrant === widevine && activeGrant.coversContinuation(request) &&
                         sameGrantProgramme(currentTimeline.manifest) &&
@@ -1129,14 +1136,13 @@ class PitwallReceiverActivity : ComponentActivity() {
                 // The clock can move again while the TV obtains the grant.
                 checkReplayWindow()
                 if (!ownsCandidate()) return@launch
-                val requested = requestedPosition()
-                val continuationManifest = timeline?.manifest
-                val preparedStartMs = replayOrigin?.let { origin -> timeline?.position(origin, requested.positionMs) }
+                val inspectedTimeline = workingTimeline
+                var requested = requestedPosition()
+                val continuationManifest = inspectedTimeline?.manifest
+                var preparedStartMs = replayOrigin?.let { origin -> inspectedTimeline?.position(origin, requested.positionMs) }
                 require(replayOrigin == null || preparedStartMs != null) {
                     "The replacement relay no longer covers the current TV replay position"
                 }
-                nextBody.put("time",requested.positionMs/1000.0)
-                    .put("speed",requested.speed).put("volume",requested.volume)
                 val bytesStaged = startup?.seal() ?: 0
                 startupJob?.cancel()
                 val continuation = if (preparedStartMs != null && nativeFormat != null && priorPlayer != null && continuationManifest != null)
@@ -1150,8 +1156,20 @@ class PitwallReceiverActivity : ComponentActivity() {
                         "The TV's existing playback grant no longer matches the replacement"
                     }
                 }
-                // Clear relay validation can await a fresher timeline. Keep
-                // the incumbent demand and its sampled clock until commit.
+                val finalGrant = retainedGrant ?: owned
+                val reusableTimeline = workingTimeline?.takeIf { continuation != null && it.grant === finalGrant }
+                if (reusableTimeline == null) {
+                    workingTimeline?.let { check(retireReceiverTimeline(it, attachedToPlayer = false)) }
+                    workingTimeline = null
+                }
+                if (!ownsCandidate()) return@launch
+                requested = requestedPosition()
+                preparedStartMs = replayOrigin?.let { origin -> inspectedTimeline?.position(origin, requested.positionMs) }
+                require(replayOrigin == null || preparedStartMs != null) {
+                    "The replacement relay no longer covers the current TV programme position"
+                }
+                nextBody.put("time",requested.positionMs/1000.0).put("speed",requested.speed).put("volume",requested.volume)
+                // Keep the incumbent demand and its sampled clock until commit.
                 loadingJob=null // Do not cancel this coroutine inside stopPlayback.
                 if (continuation != null) {
                     if (bytesStaged > 0) {
@@ -1163,7 +1181,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                         widevine = owned
                         owned = null
                     }
-                    installReplayContinuation(continuation, nextBody, requested, requireNotNull(preparedStartMs))
+                    transferredTimeline = reusableTimeline
+                    installReplayContinuation(continuation, nextBody, requested, requireNotNull(preparedStartMs), reusableTimeline)
                     return@launch
                 }
                 stopPlayback()
@@ -1191,6 +1210,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 if (optionalReplayWarmup === startupJob) optionalReplayWarmup = null
                 startup?.close()
                 owned?.close()
+                workingTimeline?.let { retireReceiverTimeline(it, attachedToPlayer = it === transferredTimeline) }
                 if(ownedEpoch==loadEpoch)loadingJob=null
             }
         }
@@ -1265,16 +1285,21 @@ class PitwallReceiverActivity : ComponentActivity() {
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun installReplayContinuation(continuation: ReplayContinuation, body: JSONObject,
-                                          requested: PendingReceiverLoad.Snapshot, startMs: Long) {
+                                          requested: PendingReceiverLoad.Snapshot, startMs: Long,
+                                          prepared: PreparedReplayTimeline?) {
         val current = continuation.owner
         val data = relayDataFactory(body).let { replayStartup?.factory(it) ?: it }
         val custom = body.getJSONObject("metadata").getJSONObject("custom")
         val id = custom.getString("playbackId")
         val mediaItem = MediaItem.Builder().setMediaId(id).setUri(body.getString("url")).setMimeType(MimeTypes.APPLICATION_MPD).build()
-        val factory = DashMediaSource.Factory(data)
-        widevine?.sessions?.let { sessions -> factory.setDrmSessionManagerProvider { sessions } }
+        val candidate = if (prepared != null) {
+            prepared.dataFactory.transport = data
+            prepared.preflight.source
+        } else DashMediaSource.Factory(data).apply {
+            widevine?.sessions?.let { sessions -> setDrmSessionManagerProvider { sessions } }
+        }.createMediaSource(mediaItem)
         val source = requireNotNull(receiverSourceAllocations).source(
-            factory.createMediaSource(mediaItem), Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
+            candidate, Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
         check(player === current && decoderCount == 1)
         beginRequestedLoad(body, requested.playing, requested.speed, requested.volume)
         samePlayerReplayLoad = id
@@ -1468,7 +1493,9 @@ class PitwallReceiverActivity : ComponentActivity() {
         return data
     }
 
-    private data class PreparedReplayTimeline(val manifest: DashManifest, val startUs: Long, val durationMs: Long) {
+    private class PreparedReplayTimeline(val manifest: DashManifest, val startUs: Long, val durationMs: Long,
+                                        val owner: ExoPlayer, val grant: ReceiverWidevine?, val preflight: Media3TimelinePreflight,
+                                        val dataFactory: ReceiverRelayTimelineDataSource) {
         fun position(originMs: Long, requestedMs: Long): Long? =
             ReceiverReplayWindow.startPositionMs(manifest, originMs, requestedMs, startUs)?.takeIf {
                 durationMs == C.TIME_UNSET || it < durationMs
@@ -1495,39 +1522,50 @@ class PitwallReceiverActivity : ComponentActivity() {
      * session is created by this metadata-only preparation. */
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private suspend fun prepareRelayReplayTimeline(
-        body: JSONObject, factory: DataSource.Factory, incumbent: ExoPlayer,
+        body: JSONObject, factory: DataSource.Factory, incumbent: ExoPlayer, grant: ReceiverWidevine?,
     ): PreparedReplayTimeline {
         require(body.getString("container").equals(MimeTypes.APPLICATION_MPD, ignoreCase = true) &&
             player === incumbent && unretiredTimelineOwner !== incumbent) {
             "The current TV player cannot preflight this replay timeline"
         }
-        val item = MediaItem.Builder().setUri(body.getString("url")).setMimeType(MimeTypes.APPLICATION_MPD).build()
-        val source = DashMediaSource.Factory(factory).setDrmSessionManagerProvider { DrmSessionManager.DRM_UNSUPPORTED }
-            .createMediaSource(item)
+        val id = body.getJSONObject("metadata").getJSONObject("custom").getString("playbackId")
+        val item = MediaItem.Builder().setMediaId(id).setUri(body.getString("url")).setMimeType(MimeTypes.APPLICATION_MPD).build()
+        val dataFactory = ReceiverRelayTimelineDataSource(factory)
+        val source = DashMediaSource.Factory(dataFactory)
+            .setDrmSessionManagerProvider { grant?.sessions ?: DrmSessionManager.DRM_UNSUPPORTED }.createMediaSource(item)
         val preflight = Media3TimelinePreflight(source, incumbent.playbackLooper,
             DefaultBandwidthMeter.getSingletonInstance(this))
-        var failed: Throwable? = null
         try {
             val ready = kotlinx.coroutines.withTimeoutOrNull(2_500L) { preflight.begin().await() } == true
             check(ready) { "Replacement relay timeline did not become ready" }
             val timeline = checkNotNull(preflight.preparedTimeline)
             val window = timeline.getWindow(0, Timeline.Window())
             val manifest = window.manifest as? DashManifest ?: error("Replacement relay has no parsed DASH manifest")
-            return PreparedReplayTimeline(manifest, window.positionInFirstPeriodUs, window.durationMs)
+            return PreparedReplayTimeline(manifest, window.positionInFirstPeriodUs, window.durationMs,
+                incumbent, grant, preflight, dataFactory)
         } catch (error: Throwable) {
-            failed = error
-            throw error
-        } finally {
             val retired = withContext(kotlinx.coroutines.NonCancellable) {
                 kotlinx.coroutines.withTimeoutOrNull(1_500L) { preflight.retire().await() } == true
             }
             if (!retired) {
                 if (player === incumbent) unretiredTimelineOwner = incumbent
-                val error = java.io.IOException("Replacement relay timeline did not retire safely")
-                if (failed == null) throw error else failed.addSuppressed(error)
+                error.addSuppressed(java.io.IOException("Replacement relay timeline did not retire safely"))
             }
+            throw error
         }
     }
+
+    private suspend fun retireReceiverTimeline(prepared: PreparedReplayTimeline, attachedToPlayer: Boolean): Boolean =
+        withContext(kotlinx.coroutines.NonCancellable) {
+            val attached = attachedToPlayer && kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                prepared.preflight.playerAttached.await()
+                true
+            } == true
+            val retired = kotlinx.coroutines.withTimeoutOrNull(1_500L) { prepared.preflight.retire().await() } == true
+            if (!retired && player === prepared.owner) unretiredTimelineOwner = prepared.owner
+            Log.i("PitwallReceiver", "TV_RELAY_TIMELINE_RETIRED attached=$attached retired=$retired")
+            retired
+        }
 
     /** Read and parse only the exact paired relay manifest. This does not
      * select tracks, allocate a decoder or open a license session. Use a
