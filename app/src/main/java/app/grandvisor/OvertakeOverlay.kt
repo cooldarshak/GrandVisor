@@ -116,8 +116,9 @@ private data class DirectorOvertakeSample(
 @Composable
 internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked: Boolean = false,
                              castController: Boolean = false) {
+    val localProtectedReplay = app.canEvaluateLocalProtectedReplay()
     val observeOnly = app.isLive && !app.canDirectLiveOutput() ||
-        castController && !app.canDirectBakedOutput() || app.protectedRollingSceneActive
+        castController && !app.canDirectBakedOutput() || app.protectedRollingSceneActive && !localProtectedReplay
     val setting = app.settings.activeOvertakeOptions
     val o = if (castController) setting.copy(predictor = false, confirmed = false) else setting
     val director = !baked && app.settings.directorMode != DirectorMode.OFF
@@ -266,7 +267,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
         val showOvertakes = o.enabled && visible.isNotEmpty() && app.overtakePlaybackReady()
         val showDirector = director && !app.mapSheetOpen && app.picker == null &&
             !app.layoutSheetOpen && !app.helpOpen &&
-            (if (observeOnly) app.settings.directorMode == DirectorMode.AUTO && app.overtakePlaybackReady()
+            (if (observeOnly || localProtectedReplay) app.settings.directorMode == DirectorMode.AUTO && app.overtakePlaybackReady()
              else app.directorPlaybackReady())
         if (showOvertakes || showDirector) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {

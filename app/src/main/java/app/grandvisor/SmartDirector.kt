@@ -9,7 +9,8 @@ internal data class DirectorRouteKey(val fingerprint: String, val decoder: Strin
     val hasComposedOutput get() = output == "COMPOSED_SURFACE_VIEW" || output == "COMPOSED_TEXTURE_VIEW"
 }
 internal data class DirectorCutPolicy(val dwellMs: Long, val minimumScoreGap: Int,
-                                      val pitOnboards: Boolean = false, val preparedCuts: Boolean = false)
+                                      val pitOnboards: Boolean = false, val preparedCuts: Boolean = false,
+                                      val protectedReplayEdits: Boolean = false)
 
 /** An automatic cut requires a promoted result from the exact device and playback workload. */
 internal fun directorRouteQualification(routes: JSONObject?, key: DirectorRouteKey): DirectorCutPolicy? {
@@ -30,7 +31,9 @@ internal fun directorRouteQualification(routes: JSONObject?, key: DirectorRouteK
     val gap = match.opt("minimumScoreGap") as? Int ?: return null
     return if (dwell in 1L until SmartDirector.MAX_AGE_MS && gap in 1..DirectorReason.INCIDENT.score)
         DirectorCutPolicy(dwell, gap, pitOnboards = DIRECTOR_HASH.matches(match.optString("pitEvidenceSha256")),
-            preparedCuts = DIRECTOR_HASH.matches(match.optString("preparedCutEvidenceSha256"))) else null
+            preparedCuts = DIRECTOR_HASH.matches(match.optString("preparedCutEvidenceSha256")),
+            protectedReplayEdits = key.output == "COMPOSED_SURFACE_VIEW" &&
+                DIRECTOR_HASH.matches(match.optString("protectedReplayEditEvidenceSha256"))) else null
 }
 
 private val DIRECTOR_HASH = Regex("[0-9a-f]{64}")

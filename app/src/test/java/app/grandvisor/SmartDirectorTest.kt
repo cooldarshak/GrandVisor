@@ -104,6 +104,14 @@ class SmartDirectorTest {
         rule.put("preparedCutEvidenceSha256", "d".repeat(64))
         assertEquals(DirectorCutPolicy(1_500, 20, pitOnboards = true, preparedCuts = true),
             directorRouteQualification(manifest(rule), key))
+
+        rule.put("protectedReplayEditEvidenceSha256", "e".repeat(64))
+        assertFalse(checkNotNull(directorRouteQualification(manifest(rule), key)).protectedReplayEdits)
+        val protected = key.copy(output = "COMPOSED_SURFACE_VIEW")
+        rule.put("output", protected.output)
+        assertTrue(checkNotNull(directorRouteQualification(manifest(rule), protected)).protectedReplayEdits)
+        rule.put("protectedReplayEditEvidenceSha256", "unverified")
+        assertFalse(checkNotNull(directorRouteQualification(manifest(rule), protected)).protectedReplayEdits)
     }
 
     @Test fun choosesConfirmedOvertakeAndExcludesUnknownFutureAndStaleCameras() {

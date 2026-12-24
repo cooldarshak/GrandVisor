@@ -1857,7 +1857,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("val pureRollingAddition = single && protectedRollingSceneActive",app)
         self.assertIn("!fromStart && changed.isEmpty() && stagedAdds.isNotEmpty()",app)
         self.assertIn("if (!pureRollingAddition) playbackWork.cancelCapture()",app)
-        self.assertIn("val overlap = (pendingRemoval || additive) && canOverlapProtectedCapture()",rolling)
+        self.assertIn("val overlap = (pendingRemoval || additive) &&",rolling)
+        self.assertIn("if (directorEdit == null) canOverlapProtectedCapture() else hasProtectedCaptureSlot()",rolling)
         self.assertIn("geometryChanged && playbackWork.refreshing(capture)",rolling)
         self.assertLess(release.index("playbackWork.drainRollingRefresh(captureTicket)"),
                         release.index("rollingReleaseStarted=true"))
@@ -3320,6 +3321,20 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("val mediaSource = prepared.mediaSource", prepared)
         self.assertLess(prepared.index("player.prepare()"), prepared.index("prepared.markInstalled()"))
         self.assertLess(prepared.index("preflight.playerAttached.await()"), prepared.index("preflight.retire().await()"))
+
+    def test_protected_director_keeps_draft_cameras_out_of_the_installed_selection(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        policy = sender.split("private fun protectedDirectorPolicy(", 1)[1].split(
+            "private fun directorIndependentEditBlocked(", 1)[0]
+        self.assertIn("qualifiedDirectorPolicy(key)?.takeIf { it.protectedReplayEdits }", policy)
+        rolling = sender.split("private fun startRollingArchiveSingleDecoderComposition(", 1)[1].split(
+            "private fun hasProtectedCaptureSlot(", 1)[0]
+        release = rolling.split("releaseSources = {", 1)[1].split("replaceHost = {", 1)[0]
+        self.assertLess(release.index("stillOwnsRollingVideo()"), release.index("drainRollingRefresh(captureTicket)"))
+        self.assertLess(release.index("Protected Director candidate lost its moving programme window"), release.index("freezeCoveredPosition("))
+        swap = rolling.split("replaceHost = {", 1)[1].split("restoreSources = ::restoreRollingAttempt", 1)[0]
+        self.assertLess(swap.index("installPreparedProtectedPlayback"), swap.index("directorDraft.forEach { tile -> tiles.add(tile)"))
+        self.assertIn("retireDirectorDraft()", rolling)
 
     def test_build896_tv_admission_transport_and_generation_fences(self):
         base = "app/src/main/java/app/grandvisor/"
