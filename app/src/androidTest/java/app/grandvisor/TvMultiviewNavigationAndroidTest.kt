@@ -28,7 +28,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Remote input through the ordinary viewer while Media3 renders two clear camera windows. */
+/** Remote input through the ordinary viewer while Media3 renders four clear camera windows. */
 @OptIn(UnstableApi::class)
 @RunWith(AndroidJUnit4::class)
 class TvMultiviewNavigationAndroidTest {
@@ -53,10 +53,10 @@ class TvMultiviewNavigationAndroidTest {
         var view: ComposeView? = null
         lateinit var feed: FeedPlayer
         try {
-            val labels = listOf("broadcast", "onboard")
+            val labels = listOf("broadcast", "onboard-one", "onboard-two", "onboard-three")
             val inputs = labels.mapIndexed { index, label ->
                 val source = clearArchivePlaybackFixture(directory.resolve(label).apply { mkdir() },
-                    repetitions = 20, asset = "tv-navigation-camera-$index.mp4")
+                    repetitions = 20, asset = "tv-navigation-camera-${index % 2}.mp4")
                 HevcArchiveVodSession.Input(label, source.playlist, null, source.init,
                     CmafBoxInspector.inspect(source.init), checkNotNull(source.playlist.segments.first().initializationSegment))
             }
@@ -79,7 +79,13 @@ class TvMultiviewNavigationAndroidTest {
                 app.enableOfflinePlanJArchivePicker()
                 assertTrue("The ordinary TV fixture must use the player window for Layout", app.inlineTvLayout)
                 app.setOfflinePlanJArchiveScope(map = true, tower = true)
-                repeat(8) { app.saveNamedLayout("TV fixture layout ${it + 1}") }
+                app.saveNamedLayout("TV fixture layout 1")
+                val seed = app.namedLayouts.single()
+                val presets = listOf(seed) + (1 until NamedLayoutPresets.MAX_ITEMS).map { index ->
+                    seed.copy(id = "tv-fixture-layout-$index", name = "TV fixture layout ${index + 1}")
+                }
+                app.importNamedLayouts(NamedLayoutPresets.encode(presets))
+                assertEquals(NamedLayoutPresets.MAX_ITEMS, app.namedLayouts.size)
                 app.showChrome()
                 view = ComposeView(activity).also { compose ->
                     activity.root.addView(compose, FrameLayout.LayoutParams(-1, -1))
@@ -132,7 +138,7 @@ class TvMultiviewNavigationAndroidTest {
             await("Up from transport did not focus Feeds") { trace.lastFocusOwner == "Feeds" }
             key(KeyEvent.KEYCODE_DPAD_CENTER)
             await("OK did not open Feeds and focus the first available camera") {
-                app.picker?.channels?.size == 2 && trace.lastFocusOwner == "Picker camera" &&
+                app.picker?.channels?.size == labels.size && trace.lastFocusOwner == "Picker camera" &&
                     activity.hasWindowFocus()
             }
             var pickerPosition = 0L
@@ -157,7 +163,7 @@ class TvMultiviewNavigationAndroidTest {
             await("Closing the feed picker did not return focus to Feeds") { trace.lastFocusOwner == "Feeds" }
             key(KeyEvent.KEYCODE_DPAD_CENTER)
             await("Reopening Feeds preserved a cancelled edit or lost camera focus") {
-                app.picker?.let { it.channels?.size == 2 && it.removing.isEmpty() && it.selected.isEmpty() } == true &&
+                app.picker?.let { it.channels?.size == labels.size && it.removing.isEmpty() && it.selected.isEmpty() } == true &&
                     trace.lastFocusOwner == "Picker camera"
             }
             key(KeyEvent.KEYCODE_BACK)
@@ -175,12 +181,19 @@ class TvMultiviewNavigationAndroidTest {
             awaitTabFocus("Saved")
             key(KeyEvent.KEYCODE_DPAD_CENTER)
             await("OK did not open the scrollable Saved layouts") {
-                trace.layoutSelectedTab == "Saved" && (trace.layoutScrollState?.maxValue ?: 0) in 1 until Int.MAX_VALUE
+                trace.layoutSelectedTab == "Saved" && trace.layoutListState?.let { state ->
+                    state.canScrollForward && state.layoutInfo.totalItemsCount == NamedLayoutPresets.MAX_ITEMS + 2
+                } == true
             }
-            var beforeScroll = 0
+            var beforeIndex = 0
+            var beforeOffset = 0
             var position = 0L
             instrumentation.runOnMainSync {
-                beforeScroll = checkNotNull(trace.layoutScrollState).value
+                val state = checkNotNull(trace.layoutListState)
+                assertTrue("The last preset should start outside the visible list",
+                    state.layoutInfo.visibleItemsInfo.none { it.index == state.layoutInfo.totalItemsCount - 1 })
+                beforeIndex = state.firstVisibleItemIndex
+                beforeOffset = state.firstVisibleItemScrollOffset
                 position = feed.player.currentPosition
             }
             repeat(12) {
@@ -188,7 +201,10 @@ class TvMultiviewNavigationAndroidTest {
                 SystemClock.sleep(45)
             }
             await("D-pad did not scroll the Saved layouts vertically") {
-                (trace.layoutScrollState?.value ?: 0) > beforeScroll
+                trace.layoutListState?.let {
+                    it.firstVisibleItemIndex > beforeIndex ||
+                        it.firstVisibleItemIndex == beforeIndex && it.firstVisibleItemScrollOffset > beforeOffset
+                } == true
             }
             await("Video and both HUD panels must continue with the Layout panel open") {
                 app.layoutSheetOpen && app.towerOpen && app.mapMode == MapMode.TRACK &&
@@ -212,7 +228,7 @@ class TvMultiviewNavigationAndroidTest {
             key(KeyEvent.KEYCODE_DPAD_DOWN)
             await("Down from the top bar did not return to transport") { trace.lastFocusOwner == "Transport" }
             instrumentation.runOnMainSync {
-                assertEquals(2, app.tiles.size)
+                assertEquals(labels.size, app.tiles.size)
                 assertEquals(1, app.observedActiveVideoDecoders)
                 assertTrue(app.towerOpen && app.mapMode == MapMode.TRACK)
             }

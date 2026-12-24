@@ -884,6 +884,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("app.chromeVisible && !controllerOnly && !app.isTv", viewer)
         self.assertIn("PlayerRail(app, entryFocus = feedsFocus", viewer)
         self.assertIn("if (app.isTv) TvPlayerTools(app, feedsFocus, openCameras)", viewer)
+        layout = viewer.split("private fun LayoutSheet(", 1)[1].split("private fun MapSheet(", 1)[0]
+        self.assertIn("val panelScroll = rememberLazyListState()", layout)
+        self.assertIn('items(presets, key = { "preset:${it.id}" }', layout)
+        self.assertNotIn("app.namedLayouts.forEach", layout)
         self.assertIn("widthDp < 1200f", chrome)
         self.assertIn(".horizontalScroll(rememberScrollState())", viewer)
         self.assertIn(".clear(cutout, 8.dp)", viewer)

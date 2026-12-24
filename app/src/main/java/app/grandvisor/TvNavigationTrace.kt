@@ -5,7 +5,7 @@ import android.os.Trace
 import android.util.Log
 import android.view.KeyEvent
 import android.view.Window
-import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 
@@ -16,7 +16,7 @@ internal class TvNavigationTrace {
     var lastFocusOwner: String? = null
         private set
     var layoutSelectedTab: String? = null
-    var layoutScrollState: ScrollState? = null
+    var layoutListState: LazyListState? = null
 
     fun dispatch(event: KeyEvent, route: String, deliver: () -> Boolean): Boolean {
         if (event.action != KeyEvent.ACTION_DOWN || !navigationKey(event.keyCode)) return deliver()

@@ -58,6 +58,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -79,6 +80,9 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -3476,33 +3480,21 @@ private fun LayoutSheet(app: AppState) {
                 placedInitialFocus = runCatching { selectedLayout.requestFocus() }.getOrDefault(false)
             }
         }
-        val panelScroll = rememberScrollState()
+        val panelScroll = rememberLazyListState()
         if (trace != null) DisposableEffect(trace, panelScroll) {
-            trace.layoutScrollState = panelScroll
+            trace.layoutListState = panelScroll
             onDispose {
-                if (trace.layoutScrollState === panelScroll) {
-                    trace.layoutScrollState = null
+                if (trace.layoutListState === panelScroll) {
+                    trace.layoutListState = null
                     trace.layoutSelectedTab = null
                 }
             }
         }
-        Column(
-            Modifier.navigationBarsPadding().verticalScroll(panelScroll)
-                .padding(horizontal = 20.dp).padding(bottom = 24.dp)
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Layout", style = UiType.title2, modifier = Modifier.weight(1f))
-                GlyphButton(Icons.Rounded.Close, "Close layout", onClick = dismiss)
-            }
-            Text("Choose an arrangement or customize your race view.", style = UiType.footnote)
-            val tabs = listOf("Presets", "F1 style", "Saved", "Arrange", "Backups") +
-                (if(!app.castingActive && (app.isTv || app.settings.mobileRendererExperiments))listOf("Rendering") else emptyList()) +
-                (if (app.tiles.isNotEmpty()) listOf("Diagnostics") else emptyList())
-            val tab = layoutTab.takeIf { it in tabs } ?: "Presets"
-            PlayerSheetTabs(tabs, tab, {
-                layoutTab = it
-                trace?.layoutSelectedTab = it
-            }, focus = selectedLayout, tvNavigation = app.isTv, trace = trace)
+        val tabs = listOf("Presets", "F1 style", "Saved", "Arrange", "Backups") +
+            (if (!app.castingActive && (app.isTv || app.settings.mobileRendererExperiments)) listOf("Rendering") else emptyList()) +
+            (if (app.tiles.isNotEmpty()) listOf("Diagnostics") else emptyList())
+        val tab = layoutTab.takeIf { it in tabs } ?: "Presets"
+        val tabContent: @Composable ColumnScope.() -> Unit = {
             if(tab=="Rendering")PlanJRenderingSettings(app,closeViewerOnApply=true)
             if (tab == "Diagnostics") {
             var showAdvancedDiagnostics by rememberSaveable { mutableStateOf(false) }
@@ -3672,57 +3664,6 @@ private fun LayoutSheet(app: AppState) {
             )
             }
             if (tab == "F1 style") F1PresetGallery(app)
-            if (tab == "Saved") {
-            val n = app.tiles.size
-            Row(Modifier.padding(top = 16.dp)) {
-                PlayerSecondaryButton("Save as named layout") {
-                    editingId = null
-                    nameValue = "My layout ${app.namedLayouts.size + 1}"
-                    nameDialog = true
-                }
-            }
-            Text(
-                "Save as many named arrangements as needed, including video positions, the track map and timing tower. A saved layout can be loaded or set as the default for its feed count and orientation.",
-                style = UiType.footnote,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-            if (app.namedLayouts.isNotEmpty()) {
-                Text("Saved layouts", style = UiType.headline,
-                    modifier = Modifier.padding(top = 20.dp))
-                app.namedLayouts.forEach { preset ->
-                    val compatible = preset.feedCount == n &&
-                        preset.landscape == (app.canvasSize.first > app.canvasSize.second)
-                    Column(
-                        Modifier.fillMaxWidth().padding(top = 10.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(UiInk.background).padding(12.dp)
-                    ) {
-                        Text(preset.name +
-                            if (preset.id == app.defaultNamedLayoutId) " · Default" else "",
-                            style = UiType.subhead)
-                        Text("${preset.feedCount} feeds · ${if (preset.landscape) "Landscape" else "Portrait"}" +
-                            if (compatible) "" else " · Open a matching layout to load",
-                            style = UiType.footnote)
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                                .padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (compatible) PlayerSecondaryButton("Load") {
-                                app.loadNamedLayout(preset.id)
-                            }
-                            PlayerSecondaryButton("Default") { app.makeNamedLayoutDefault(preset.id) }
-                            PlayerSecondaryButton("Rename") {
-                                editingId = preset.id
-                                nameValue = preset.name
-                                nameDialog = true
-                            }
-                            PlayerSecondaryButton("Delete") { deleteId = preset.id }
-                        }
-                    }
-                }
-            }
-            }
             if (tab == "Backups") {
             Text("Layout backups", style = UiType.headline,
                 modifier = Modifier.padding(top = 20.dp))
@@ -3813,6 +3754,85 @@ private fun LayoutSheet(app: AppState) {
                 )
             }
             }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
+            state = panelScroll,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
+        ) {
+            item(key = "layout-header") {
+                Column {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Layout", style = UiType.title2, modifier = Modifier.weight(1f))
+                        GlyphButton(Icons.Rounded.Close, "Close layout", onClick = dismiss)
+                    }
+                    Text("Choose an arrangement or customize your race view.", style = UiType.footnote)
+                    PlayerSheetTabs(tabs, tab, {
+                        layoutTab = it
+                        trace?.layoutSelectedTab = it
+                    }, focus = selectedLayout, tvNavigation = app.isTv, trace = trace)
+                }
+            }
+            if (tab == "Saved") {
+                val presets = app.namedLayouts
+                val feedCount = app.tiles.size
+                val landscape = app.canvasSize.first > app.canvasSize.second
+                item(key = "saved-layout-actions") {
+                    Column {
+                        Row(Modifier.padding(top = 16.dp)) {
+                            PlayerSecondaryButton("Save as named layout") {
+                                editingId = null
+                                nameValue = "My layout ${presets.size + 1}"
+                                nameDialog = true
+                            }
+                        }
+                        Text(
+                            "Save as many named arrangements as needed, including video positions, the track map and timing tower. A saved layout can be loaded or set as the default for its feed count and orientation.",
+                            style = UiType.footnote,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                        if (presets.isNotEmpty()) Text("Saved layouts", style = UiType.headline,
+                            modifier = Modifier.padding(top = 20.dp))
+                    }
+                }
+                items(presets, key = { "preset:${it.id}" }, contentType = { "saved-layout" }) { preset ->
+                    SavedLayoutCard(app, preset, preset.feedCount == feedCount && preset.landscape == landscape,
+                        onRename = {
+                            editingId = preset.id
+                            nameValue = preset.name
+                            nameDialog = true
+                        },
+                        onDelete = { deleteId = preset.id })
+                }
+            } else {
+                item(key = tab) { Column(content = tabContent) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedLayoutCard(app: AppState, preset: NamedLayoutPreset, compatible: Boolean,
+                            onRename: () -> Unit, onDelete: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(top = 10.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(UiInk.background).padding(12.dp)
+    ) {
+        Text(preset.name + if (preset.id == app.defaultNamedLayoutId) " · Default" else "",
+            style = UiType.subhead)
+        Text("${preset.feedCount} feeds · ${if (preset.landscape) "Landscape" else "Portrait"}" +
+            if (compatible) "" else " · Open a matching layout to load",
+            style = UiType.footnote)
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (compatible) PlayerSecondaryButton("Load") { app.loadNamedLayout(preset.id) }
+            PlayerSecondaryButton("Default") { app.makeNamedLayoutDefault(preset.id) }
+            PlayerSecondaryButton("Rename", onClick = onRename)
+            PlayerSecondaryButton("Delete", onClick = onDelete)
         }
     }
 }
