@@ -1136,7 +1136,8 @@ class AppState(
     private var remoteWallClockBaseMs: Long? = null
     private data class DirectReceiverWallClock(val loadId: String, val epoch: Long, val windowUtcMs: Long, val receivedAtMs: Long)
     private var directReceiverWallClock: DirectReceiverWallClock? = null
-    private data class PairedPlaybackClock(val loadId: String, val epoch: Long, val receivedAtMs: Long, val wallBaseMs: Long?)
+    private data class PairedPlaybackClock(val loadId: String, val epoch: Long, val receivedAtMs: Long,
+                                           val wallBaseMs: Long?, val bufferedMs: Long?)
     private var lastPairedPlaybackClock: PairedPlaybackClock? = null
     private data class BakedReceiverPlayhead(val loadId: String, val epoch: Long, val positionMs: Long,
                                              val receivedAtMs: Long, val running: Boolean, val speed: Float)
@@ -3027,8 +3028,9 @@ class AppState(
                     if (!castCoordinator.acceptClock(packetId, body.optLong("clockEpoch", 0L))) return
                     val wall = body.optLong("wallClockMs", 0)
                     val sampleWallBase = wall.takeIf { it in 946684800000L..4102444800000L }?.minus((time * 1000).toLong())
+                    val bufferedMs = body.optLong("bufferedMediaMs", -1L).takeIf { it in 0L..60_000L }
                     lastPairedPlaybackClock = if (packetId == localLoadId && state in 1..2 && !body.optBoolean("buffering", true))
-                        PairedPlaybackClock(localLoadId, castTimingEpoch, android.os.SystemClock.elapsedRealtime(), sampleWallBase)
+                        PairedPlaybackClock(localLoadId, castTimingEpoch, android.os.SystemClock.elapsedRealtime(), sampleWallBase, bufferedMs)
                     else null
                     if (previousClockEpoch != castTimingEpoch) castTimingClockProbe.invalidate()
                     if (DiagnosticLogs.recording && packetId == localLoadId && state in 1..2) {
@@ -14059,7 +14061,8 @@ class AppState(
     }
 
     internal fun canDirectPairedAtlas(): Boolean = nativeComposedCast?.let { session ->
-        !session.live && localChosen && localReady && localRetainedLayoutReceiptSupported &&
+        (!session.live || localNativeLiveContinuationSupported && session.liveProgrammeClock() != null) &&
+            localChosen && localReady && localRetainedLayoutReceiptSupported &&
             localConnection?.secureSession != null && castPlaybackHandedOff && castSceneConfirmed
     } == true
 
@@ -15892,8 +15895,13 @@ class AppState(
     }
 
     private fun nativeDirectorPitTick(epoch: Long, frame: DirectorPitFrame) {
-        val current = nativeDirectorScene
-        if (current?.view == DirectorView.PIT_STOPS && current.visits.any(frame::hasExited)) nativeDirectorScene = null
+        val current = nativeDirectorScene?.takeIf { it.view == DirectorView.PIT_STOPS }
+        if (current != null && current.visits.any(frame::hasExited)) {
+            val remaining = current.visits.filterNot(frame::hasExited)
+            if (remaining.isEmpty()) nativeDirectorScene = null
+            else selectNativeDirectorScene(epoch, DirectorView.PIT_STOPS,
+                remaining.associate { it.driver to current.sources.getValue(it.driver) }, visits = remaining)
+        }
         if (nativeDirectorScene?.let { it.view.priority > DirectorView.PIT_STOPS.priority } == true ||
             directorPendingShot?.let { it.view.priority > DirectorView.PIT_STOPS.priority } == true ||
             !directorPitEnabled() || !directorMayStartCamera() || frame.visits.isEmpty()) return
@@ -16126,10 +16134,18 @@ class AppState(
         }
     }
 
-    private fun directorLiveProgrammeHasReserve(): Boolean = !isLive ||
-        tiles.singleOrNull { it.audible }?.feed?.playerOrNull?.totalBufferedDuration?.let {
-            it >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
-        } == true
+    private fun directorLiveProgrammeHasReserve(): Boolean {
+        val paired = nativeComposedCast?.takeIf { localChosen && castPlaybackHandedOff }
+        if (paired != null) {
+            if (!paired.live) return true
+            val clock = paired.liveProgrammeClock() ?: return false
+            val sample = pairedPlaybackClock(localLoadId) ?: return false
+            return sample.wallBaseMs?.let { abs(it - clock.utcBaseMs) <= 1L } == true &&
+                (sample.bufferedMs ?: 0L) >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
+        }
+        return !isLive || (tiles.singleOrNull { it.audible }?.feed?.playerOrNull?.totalBufferedDuration ?: 0L) >=
+            PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
+    }
 
     private fun directorMayStartCamera(): Boolean =
         playing && directorLiveProgrammeHasReserve() && !browsing && !laptopActive && focusTileId == null && !arranging &&

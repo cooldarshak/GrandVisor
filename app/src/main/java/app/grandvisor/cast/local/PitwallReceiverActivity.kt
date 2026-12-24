@@ -2147,6 +2147,9 @@ class PitwallReceiverActivity : ComponentActivity() {
             .put("captionTracks", CaptionTrackProtocol.encode(receiverCaptionTracks)).apply {
                 val id = playbackId()
                 if (active && !preparing && id.isNotEmpty()) {
+                    current?.takeIf { it.playbackState == Player.STATE_READY }?.let {
+                        put("bufferedMediaMs", it.totalBufferedDuration.coerceIn(0L, 60_000L))
+                    }
                     current?.videoDecoderCounters?.let { counters ->
                         counters.ensureUpdated()
                         put("decoderReceipt", ReceiverDecoderReceipt(id,timingState.clockEpoch,generation,
