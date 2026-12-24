@@ -29,14 +29,19 @@ import org.robolectric.annotation.Config
 class PickerWindowTest {
     @get:Rule val rule = createComposeRule()
 
-    @Test fun onlyLocalTouchReplayCanShareTheViewerWindow() {
+    @Test fun onlyEligibleLocalTouchAndTvReplaysCanShareTheViewerWindow() {
         fun reason(watching: Boolean = true, live: Boolean = false, sameSession: Boolean = true,
             localScene: Boolean = true, ordinaryViewer: Boolean = true, tv: Boolean = false,
             touch: Boolean = true, exploring: Boolean? = false, raw: Boolean = false,
-            clearSurface: Boolean = false) = pickerHostReason(watching, live, sameSession,
-                localScene, ordinaryViewer, tv, touch, exploring, raw, clearSurface)
+            clearSurface: Boolean = false, inlineTv: Boolean = false) = pickerHostReason(watching, live,
+                sameSession, localScene, ordinaryViewer, tv, touch, exploring, raw, clearSurface, inlineTv)
         assertEquals(PickerHostReason.VIEWER_TOUCH, reason())
         assertEquals(PickerHostReason.TV, reason(tv = true))
+        assertEquals(PickerHostReason.VIEWER_TV, reason(tv = true, touch = false, inlineTv = true))
+        assertEquals(PickerHostReason.TV, reason(tv = true, inlineTv = true, live = true))
+        assertEquals(PickerHostReason.TV, reason(tv = true, inlineTv = true, exploring = true))
+        assertEquals(PickerHostReason.TV, reason(tv = true, inlineTv = true, exploring = null))
+        assertEquals(PickerHostReason.TV, reason(tv = true, inlineTv = true, clearSurface = true))
         assertEquals(PickerHostReason.KEYBOARD, reason(touch = false))
         assertEquals(PickerHostReason.ACCESSIBILITY_UNKNOWN, reason(exploring = null))
         assertEquals(PickerHostReason.TOUCH_EXPLORATION, reason(exploring = true))

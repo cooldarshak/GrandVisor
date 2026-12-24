@@ -130,12 +130,13 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker, inlinePicker: Boolean = f
         tvTrace = app.tvPanelTrace(), tvRoute = "picker") {
         val firstAction = remember { FocusRequester() }
         val focus = remember(picker) { PickerFocus() }
-        val tv = app.isTv && !inlinePicker
-        if (!inlinePicker && (app.isTv ||
-                androidx.compose.ui.platform.LocalInputModeManager.current.inputMode == androidx.compose.ui.input.InputMode.Keyboard)) {
+        val tv = app.isTv
+        val canFocus = !tv || androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+        if (tv || !inlinePicker &&
+                androidx.compose.ui.platform.LocalInputModeManager.current.inputMode == androidx.compose.ui.input.InputMode.Keyboard) {
             val unavailable = picker.channels.isNullOrEmpty() || picker.error != null
-            LaunchedEffect(picker, unavailable) {
-                if (!tv || unavailable) {
+            LaunchedEffect(picker, unavailable, canFocus) {
+                if (canFocus && (!tv || unavailable)) {
                     focus.entered = false
                     firstAction.requestFocus()
                 }
@@ -195,8 +196,8 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker, inlinePicker: Boolean = f
                                         // The lazy item must be attached before requesting focus.
                                         val entry = remember { FocusRequester() }
                                         cell = cell.focusRequester(entry)
-                                        LaunchedEffect(picker) {
-                                            if (!focus.entered) focus.entered = entry.requestFocus()
+                                        LaunchedEffect(picker, canFocus) {
+                                            if (canFocus && !focus.entered) focus.entered = entry.requestFocus()
                                         }
                                     }
                                     if (tv && column == row.lastIndex) {

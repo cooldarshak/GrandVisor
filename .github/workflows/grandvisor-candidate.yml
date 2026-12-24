@@ -463,7 +463,7 @@ jobs:
               "rawQueueCountsStaySeparateFromApplicationLeasesAndFollowTerminalWindow",
               "stagedTextureSubmissionsDoNotQualifyAnUnpublishedSwitch",
               "clearLatchYieldsOncePerFenceThenKeepsBoundedBackoff",
-              "onlyLocalTouchReplayCanShareTheViewerWindow",
+              "onlyEligibleLocalTouchAndTvReplaysCanShareTheViewerWindow",
               "backdropClosesOnlyThePickerAndPanelPressesStayInside",
               "intentStartsOncePerPressAndCancelsOnlyForAnAbortedGesture",
               "lateHandoffMayProbeLocal455ButOnlyADualProofCanArmIt",

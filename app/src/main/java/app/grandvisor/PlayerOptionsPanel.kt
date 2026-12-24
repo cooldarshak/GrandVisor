@@ -40,18 +40,21 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 
-/** A background service (e.g. password manager) may enable accessibility without
- * asking for touch exploration. Preserve the platform window for actual exploration,
- * unknown accessibility state, keyboard/remote input and independent top surfaces. */
+/** A background accessibility service may run without touch exploration.
+ * Use a platform dialog for exploration, unknown accessibility state,
+ * phone keyboard navigation and routes with independent top surfaces. */
 internal enum class PickerHostReason {
-    VIEWER_TOUCH, TV, KEYBOARD, ACCESSIBILITY_UNKNOWN, TOUCH_EXPLORATION, NOT_WATCHING,
+    VIEWER_TOUCH, VIEWER_TV, TV, KEYBOARD, ACCESSIBILITY_UNKNOWN, TOUCH_EXPLORATION, NOT_WATCHING,
     LIVE, DIFFERENT_SESSION, NO_LOCAL_SCENE, ALTERNATE_OUTPUT, RAW_HUD, CLEAR_SURFACE
 }
 
 internal fun pickerHostReason(
     watching: Boolean, live: Boolean, sameSession: Boolean, localScene: Boolean, ordinaryViewer: Boolean,
     tv: Boolean, touch: Boolean, touchExploration: Boolean?, topmostHud: Boolean, clearSurface: Boolean,
+    inlineTv: Boolean = false,
 ): PickerHostReason = when {
+    tv && inlineTv && watching && !live && sameSession && localScene && ordinaryViewer &&
+        touchExploration == false && !topmostHud && !clearSurface -> PickerHostReason.VIEWER_TV
     tv -> PickerHostReason.TV
     !touch -> PickerHostReason.KEYBOARD
     touchExploration == null -> PickerHostReason.ACCESSIBILITY_UNKNOWN
@@ -86,8 +89,9 @@ internal fun rememberInlinePicker(app: AppState, sheet: FeedPicker, watching: Bo
         app.ordinaryNativeHud && !app.castControllerOnly, app.isTv, touch, exploring,
         app.settings.planJSelection.vector?.raw == true || OverlayAtlasExperiment.rawSurface,
         app.settings.clearSceneSurfaceExperiment,
+        inlineTv = app.inlineTvLayout && app.tiles.all { it.feed.sourceStream.licenseUrl == null },
     )
-    val inline = reason == PickerHostReason.VIEWER_TOUCH
+    val inline = reason == PickerHostReason.VIEWER_TOUCH || reason == PickerHostReason.VIEWER_TV
     if (!inline && pinned == null) androidx.compose.runtime.SideEffect { pinned = reason }
     if (remember(sheet, reason) { DiagnosticLogs.recording }) {
         DisposableEffect(sheet, reason) {

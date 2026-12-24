@@ -132,7 +132,8 @@ class TvMultiviewNavigationAndroidTest {
             await("Up from transport did not focus Feeds") { trace.lastFocusOwner == "Feeds" }
             key(KeyEvent.KEYCODE_DPAD_CENTER)
             await("OK did not open Feeds and focus the first available camera") {
-                app.picker?.channels?.size == 2 && trace.lastFocusOwner == "Picker camera"
+                app.picker?.channels?.size == 2 && trace.lastFocusOwner == "Picker camera" &&
+                    activity.hasWindowFocus()
             }
             var pickerPosition = 0L
             lateinit var installedTiles: List<Tile>
@@ -150,9 +151,10 @@ class TvMultiviewNavigationAndroidTest {
                     feed.player.currentPosition >= pickerPosition + 250L
             }
             key(KeyEvent.KEYCODE_BACK)
-            await("Back did not cancel the feed edit and return focus to Feeds") {
-                app.picker == null && trace.lastFocusOwner == "Feeds" && app.tiles.toList() == installedTiles
+            await("Back did not dismiss the picker and discard the pending removal") {
+                app.picker == null && app.tiles.toList() == installedTiles
             }
+            await("Closing the feed picker did not return focus to Feeds") { trace.lastFocusOwner == "Feeds" }
             key(KeyEvent.KEYCODE_DPAD_CENTER)
             await("Reopening Feeds preserved a cancelled edit or lost camera focus") {
                 app.picker?.let { it.channels?.size == 2 && it.removing.isEmpty() && it.selected.isEmpty() } == true &&
