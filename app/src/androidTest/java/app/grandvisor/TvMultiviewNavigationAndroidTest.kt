@@ -261,19 +261,20 @@ class TvMultiviewNavigationAndroidTest {
                 wirelessOutput = ExternalPresentationOutput(display.display.displayId, secure = false)
                 app.requestExternalDisplayPlayback()
                 app.setExternalDisplay(wirelessOutput)
-                assertFalse("The current phone picture qualified a display that has not attached",
-                    app.directorExternalFrameReady(programme))
-                wirelessPresentation = ExternalPlaybackPresentation(activity, display.display, app, wirelessOutput)
-                wirelessPresentation?.show()
+                assertFalse("The current phone picture enabled projection on a display that has not attached",
+                    app.hasConfirmedClearPresentation(programme))
+                val next = ExternalPlaybackPresentation(activity, display.display, app, wirelessOutput)
+                wirelessPresentation = next
+                next.show()
             }
-            await("The virtual TV did not submit the programme through the original decoder") {
-                app.directorExternalFrameReady(programme) && feed.player.isPlaying &&
+            await("The virtual TV did not qualify the programme with one active decoder") {
+                app.hasConfirmedClearPresentation(programme) && feed.player.isPlaying &&
                     app.observedActiveVideoDecoders == 1
             }
             instrumentation.runOnMainSync {
                 app.setExternalDisplay(ExternalPresentationOutput(wirelessOutput.displayId, secure = false))
                 assertFalse("A prior presentation on the same display qualified the replacement",
-                    app.directorExternalFrameReady(programme))
+                    app.hasConfirmedClearPresentation(programme))
                 android.util.Log.i("GrandVisorTvInput", "WIRELESS_PROGRAMME_OUTPUT_PROOF virtualDisplay=true decoders=1")
             }
         } finally {

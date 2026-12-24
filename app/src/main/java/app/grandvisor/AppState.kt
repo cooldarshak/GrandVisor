@@ -166,7 +166,7 @@ class AppState(
     )
     private var clearSceneBinding by mutableStateOf<InstalledSceneBinding?>(null)
     private data class RemovedAtlasFeed(val id: Int, val channel: Channel, val offer: PlayInfo)
-    private data class DirectorOutputOwner(
+    private data class CameraOutputOwner(
         val displayGeneration: Long,
         val bakedRelayId: String?,
     )
@@ -178,7 +178,7 @@ class AppState(
         val removed: List<RemovedAtlasFeed>,
         val layoutOnly: Boolean = true,
         val undoDeadlineMs: Long? = null,
-        val directorOutput: DirectorOutputOwner? = null,
+        val outputOwner: CameraOutputOwner? = null,
     ) {
         val retirement = PlaybackWorkCoordinator.CameraRetirement()
         val installedAtMs = android.os.SystemClock.elapsedRealtime()
@@ -7196,6 +7196,11 @@ class AppState(
         val nextHostId = RetainedArchiveProjection.survivingHost(host.id, programme.id,
             tiles.map { it.id }, freed.mapTo(mutableSetOf()) { it.id }) ?: return decline("INVALID_SELECTION")
         val nextHost = retained.singleOrNull { it.id == nextHostId } ?: return decline("NO_SURVIVOR")
+        // A manual edit on a dedicated display may reuse the installed picture
+        // only if the same host and programme survive the edit.
+        val allowPresentationProjection = adaptive && nextHost === host && !transferProgramme &&
+            hasConfirmedClearPresentation(programme)
+        val allowRemoteProjection = allowDirectorOutput || allowPresentationProjection
         val adopt = if (nextHost !== host) {
             if (!adaptive || exchange || compositionHandoffOwner != null || archiveAudioSelectionJob?.isActive == true ||
                 nextHost.feed.isDescriptorOnly && !ownsDeferredSource(nextHost)) return decline("TRANSFER_GUARD")
@@ -7207,7 +7212,7 @@ class AppState(
             host.feed.installedArchiveProgrammeLabel != programme.feed.sourceStream.profileLabel ||
             !host.feed.player.isPlaying || !host.feed.hasCameraProgramme(mutedAll) ||
             !canRetainFiniteHost(contentId, finalOffers, allowSingleProjection = retainedHeight != null,
-                allowDirectorOutput = allowDirectorOutput) ||
+                allowDirectorOutput = allowRemoteProjection) ||
             finalOffers.size > feedSelectionLimit) return decline("OWNER_OR_PROGRAMME")
         val atlasLabels = binding.atlas.sourceLabels
         if (!fitsInstalledProjection(binding, archive, adaptive, reservedSlots, retainedHeight, retained, restored))
@@ -7309,11 +7314,11 @@ class AppState(
             tileMenu = null
             handPlaced = false
             val hidden = (previouslyRemoved - restored.toSet()) + removedOffers
-            val directorOutput = if (allowDirectorOutput)
-                DirectorOutputOwner(externalDisplayGeneration, bakedCastSession?.diagnosticRelayId) else null
+            val outputOwner = if (allowRemoteProjection)
+                CameraOutputOwner(externalDisplayGeneration, bakedCastSession?.diagnosticRelayId) else null
             val projection = ClearProjection(binding.atlas.generation, tiles.map { it.id }.toSet(),
                 System.nanoTime(), hidden, undoDeadlineMs = deadline?.takeIf { hidden.isNotEmpty() },
-                directorOutput = directorOutput)
+                outputOwner = outputOwner)
             clearProjection = projection
             if (adaptive) scheduleCameraRetirement(nextHost, projection)
             submittedClearScene = null
@@ -7353,12 +7358,12 @@ class AppState(
         return activeClearProjection(owner.installedArchiveAtlas)?.takeIf { it === projection }
     }
 
-    private fun ownsDirectorOutput(output: DirectorOutputOwner): Boolean =
+    private fun ownsCameraOutput(output: CameraOutputOwner): Boolean =
         externalDisplayGeneration == output.displayGeneration && bakedCastSession?.diagnosticRelayId == output.bakedRelayId &&
             clearProgrammeOutputAllowed(true)
 
     private fun cameraRetirementOutputAllowed(projection: ClearProjection): Boolean =
-        clearProgrammeOutputAllowed(false) || projection.directorOutput?.let(::ownsDirectorOutput) == true
+        clearProgrammeOutputAllowed(false) || projection.outputOwner?.let(::ownsCameraOutput) == true
 
     /** A visible edit takes priority over rebuilding the same replay with fewer
      * sources. Only revoke unclaimed preflight. Keep the installed decoder,
@@ -7370,7 +7375,7 @@ class AppState(
         val projection = currentCameraRetirement(contentId) ?: return
         if (selected != null && projection.removed.none { it.channel in selected }) return
         val host = protectedCompositionHost ?: return
-        val owner = runningClearProgramme(contentId, allowDirectorOutput = projection.directorOutput != null) ?: return
+        val owner = runningClearProgramme(contentId, allowDirectorOutput = projection.outputOwner != null) ?: return
         if (!app.grandvisor.tiled.retainIncumbentDuringSupersession(
                 owner === host.feed && owner.archiveSceneSession != null, owner.hasRenderedFirstFrame,
                 owner.activeVideoDecoderCount, observedActiveVideoDecoders,
@@ -7412,6 +7417,8 @@ class AppState(
             kotlinx.coroutines.yield() // finish the visible layout transaction before starting retirement
             val audioWait = RetainedArchiveProjection.AudioWait()
             var reportedPickerHold=false
+            fun outputReady() = !externalDisplayActive ||
+                tiles.singleOrNull { it.audible }?.let(::externalProgrammeFrameReady) == true
             val pause = graph.deferOptionalForCameraChange(owner.player.totalBufferedDuration,
                 if (projection.tileIds.size==1) null else
                     (deadline - android.os.SystemClock.elapsedRealtime()).coerceIn(1L,RetainedArchiveProjection.UNDO_MS))
@@ -7461,7 +7468,7 @@ class AppState(
                     val editing = picker != null && now>=retentionPressureUntilMs && RetainedArchiveProjection.holdForPicker(
                         now, projection.installedAtMs, deadline, owner.player.totalBufferedDuration, owner.recoveringProgramme)
                     if (!playing || !owner.player.isPlaying || editing || !planA22SelectionSettled || cameraPublication != null || inPip ||
-                        !cameraRetirementOutputAllowed(projection) || replayClipRunning || replayClipRequested ||
+                        !cameraRetirementOutputAllowed(projection) || !outputReady() || replayClipRunning || replayClipRequested ||
                         controlledPlaybackExperiment) {
                         audioWait.suspendClock()
                         // A one-camera retirement must not wait another quarter
@@ -7486,12 +7493,12 @@ class AppState(
                         }
                         android.util.Log.i("PitwallPlayback","CAMERA_UNDO_RETIRE hidden=${projection.removed.size} " +
                             "selection=$selectionId deferredMs=${android.os.SystemClock.elapsedRealtime() - scheduled}")
-                        val admission = projection.directorOutput?.takeUnless { clearProgrammeOutputAllowed(false) }?.let { output ->
+                        val admission = projection.outputOwner?.takeUnless { clearProgrammeOutputAllowed(false) }?.let { output ->
                             val account = api
                             DirectorCameraAdmission(authorized = {
                                 auth == AuthState.SIGNED_IN && api === account &&
-                                    ownsDirectorOutput(output) && singleDecoderScenePlayer === owner
-                            }, wanted = { clearProjection === projection })
+                                    ownsCameraOutput(output) && singleDecoderScenePlayer === owner
+                            }, wanted = { clearProjection === projection && outputReady() })
                         }
                         startArchiveSingleDecoderComposition(host.contentId, preserveProgrammeOnSelection = true,
                             retirement = projection.retirement, directorAdmission = admission)
@@ -12852,7 +12859,7 @@ class AppState(
         return (settings.directorMode == DirectorMode.AUTO && settings.directorPitOnboards) || directorPitTrialCurrent()
     }
 
-    internal fun directorExternalFrameReady(programme: Tile): Boolean {
+    internal fun externalProgrammeFrameReady(programme: Tile): Boolean {
         val output = externalDisplayOutput ?: return true
         val owner = singleDecoderScenePlayer ?: return programme.feed.hasDirectFrameOnDisplay(output.displayId)
         val atlas = installedAtlasFor(owner) ?: return false
@@ -12860,11 +12867,15 @@ class AppState(
             output.video.hasSubmitted(atlas.generation, atlas.sourceRevision, programme.id)
     }
 
+    internal fun hasConfirmedClearPresentation(programme: Tile): Boolean =
+        directorAndroidOutput == DirectorAndroidOutput.CLEAR_PRESENTATION && !castingActive &&
+            clearProgrammeOutputAllowed(true) && externalProgrammeFrameReady(programme)
+
     internal fun directorPlaybackReady(): Boolean {
         val broadcast = tiles.singleOrNull { it.audible } ?: return false
         return auth == AuthState.SIGNED_IN && broadcast.channel.hasBroadcastGraphics &&
             (runningClearProgramme(broadcast.contentId, allowDirectorOutput = true) != null && observedActiveVideoDecoders == 1 ||
-                runningIndependentDirector(broadcast)) && directorExternalFrameReady(broadcast) &&
+                runningIndependentDirector(broadcast)) && externalProgrammeFrameReady(broadcast) &&
             !arranging && !browsing && !laptopActive && focusTileId == null &&
             picker == null && tileMenu == null && !qualitySheetOpen && !PlanRBenchmarkRequest.running &&
             !archiveCompositionStarting && cameraPublication == null && planA22SelectionSettled && overtakePlaybackReady()
@@ -12962,7 +12973,7 @@ class AppState(
             },
             wanted = {
                 directorPitEnabled() && directorPitVisits.containsAll(batch) && directorMayStartCamera() &&
-                    directorExternalFrameReady(programme)
+                    externalProgrammeFrameReady(programme)
             },
         )
         val request = DirectorPitAddition(selected.toMap(), isCurrent = {
@@ -13169,7 +13180,7 @@ class AppState(
             },
             wanted = {
                 settings.directorMode == DirectorMode.AUTO && selected.view in settings.directorViews &&
-                    active(selected) && directorMayStartCamera() && directorExternalFrameReady(programme)
+                    active(selected) && directorMayStartCamera() && externalProgrammeFrameReady(programme)
             },
         )
         val request = DirectorPitAddition(offers, isCurrent = {
@@ -13204,7 +13215,7 @@ class AppState(
             "WIRELESS_SECURE_OUTPUT_REQUIRED"
         externalDisplayActive && protectedRollingSceneActive ->
             "WIRELESS_COMPOSITION_EDIT_UNAVAILABLE"
-        externalDisplayActive && programme != null && !directorExternalFrameReady(programme) ->
+        externalDisplayActive && programme != null && !externalProgrammeFrameReady(programme) ->
             "WIRELESS_AWAITING_PROGRAMME_FRAME"
         cameraPublication != null || directorPublicationSettling() -> "PREVIOUS_EDIT_SETTLING"
         else -> "PLAYBACK_NOT_READY"
