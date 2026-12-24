@@ -31,7 +31,7 @@ internal class NativeComposedCastSession(
     tls: app.grandvisor.cast.local.PitwallTls.Session,
     private val nativeContext: android.content.Context? = null,
     initialNativeRequested: Boolean = false,
-    autoBandwidthBps: Long? = null,
+    private val autoBandwidthBps: Long? = null,
 ) : AutoCloseable {
     val sourceLabels = feeds.map { it.label }
     internal var installedLayout: VideoScene? = null
@@ -50,6 +50,16 @@ internal class NativeComposedCastSession(
     }
 
     fun ownsInstalledOffer(offer: PlayInfo): Boolean = installedOffers[offer.profileLabel] == offer
+
+    /** The new TV receives a relay tied to its own paired connection and authorizes its local playback separately. */
+    fun replayForPeer(userAgent: String, token: String, entitlement: String, factory: DataSource.Factory,
+                      address: String, peer: InetAddress, tls: app.grandvisor.cast.local.PitwallTls.Session): NativeComposedCastSession {
+        check(!live && ready && !closed)
+        return NativeComposedCastSession(feeds, contentId, userAgent, token, entitlement, factory,
+            address, peer, preferredHeight, language, false, durationMs, dashClockOffsetMs, hlsClockOffsetMs,
+            audioLabel, phoneWindowStartMs = phoneWindowStartMs, tls = tls, nativeContext = nativeContext,
+            initialNativeRequested = nativeRequested, autoBandwidthBps = autoBandwidthBps)
+    }
     val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>> get() = capture.offeredSourceDimensions
     private val group = "cast-${UUID.randomUUID()}"
     val videoRepresentationId = "$group-video"

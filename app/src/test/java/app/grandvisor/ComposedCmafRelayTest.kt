@@ -59,6 +59,13 @@ class ComposedCmafRelayTest {
         assertEquals(0L, app.grandvisor.cast.local.ReceiverTimeline.windowSeek(6_000, 7_000, 500, 2_000))
         assertEquals(2_000L, app.grandvisor.cast.local.ReceiverTimeline.windowSeek(15_000, 7_000, 500, 2_000))
     }
+    @Test fun receiverHandoffSeekRequiresCoverageAtTheRequestedReplayPosition() {
+        val clock = app.grandvisor.cast.local.ReceiverTimeline
+        assertEquals(1_500L, clock.handoffSeek(9_000, 7_000, 500, 2_000))
+        assertEquals(200L, clock.handoffSeek(200, null, 500, 2_000))
+        assertNull(clock.handoffSeek(7_499, 7_000, 500, 2_000))
+        assertNull(clock.handoffSeek(9_500, 7_000, 500, 2_000))
+    }
     @Test fun receiverLicensingAcceptsContentIdentifiersAndRejectsCredentialInjection() {
         val request = ReceiverLicenseRequest(1234, listOf(1033, 1034, 1035), 1033)
         assertEquals(request, ReceiverLicenseRequest.decode(request.encode()))

@@ -1269,6 +1269,7 @@ class AppState(
     private sealed interface PairedDestinationMedia {
         data class Clear(val relay: app.grandvisor.cast.SceneCastRelay) : PairedDestinationMedia
         data class Direct(val route: app.grandvisor.cast.DirectCastRoute, val live: Boolean) : PairedDestinationMedia
+        data class NativeReplay(val session: app.grandvisor.cast.NativeComposedCastSession) : PairedDestinationMedia
     }
     private class PairedDestinationTransfer(
         val media: PairedDestinationMedia,
@@ -1738,6 +1739,13 @@ class AppState(
 
     private fun pairedDestinationMedia(): PairedDestinationMedia? {
         castRelay?.takeIf { hasVerifiedClearCastScene(tiles) }?.let { return PairedDestinationMedia.Clear(it) }
+        if (localChosen) nativeComposedCast?.takeIf { session ->
+            !session.live && session.ready && tiles.size == session.sourceLabels.size &&
+                tiles.map { it.feed.sourceStream.profileLabel } == session.sourceLabels &&
+                tiles.all { it.contentId == session.contentId && it.channel.channelId != null &&
+                    session.ownsInstalledOffer(it.feed.sourceStream) } &&
+                tiles.singleOrNull { it.audible }?.feed?.sourceStream?.profileLabel == session.audioLabel
+        }?.let { return PairedDestinationMedia.NativeReplay(it) }
         val route = directCast ?: return null
         val tile = tiles.singleOrNull()?.takeIf { it.audible && it.id == route.tileId && it.contentId == route.contentId &&
             it.channel.channelId == route.channel && it.feed.sourceStream.profileLabel == route.label }
@@ -1795,7 +1803,8 @@ class AppState(
         val loadId = java.util.UUID.randomUUID().toString()
         val candidate = app.grandvisor.cast.local.PairedArchiveHandoff(loadId, android.os.SystemClock::elapsedRealtime)
         val selection = localCastSelection()
-        val selectedFeeds = tiles.map { it.feed }
+        val selectedTiles = tiles.toList()
+        val selectedFeeds = selectedTiles.map { it.feed }
         val epoch = hudClockEpoch
         val advancing = playing
         val speed = playbackSpeed
@@ -1825,6 +1834,8 @@ class AppState(
             var provisional: app.grandvisor.cast.local.PitwallTls.Provisional? = null
             var pendingConnection: app.grandvisor.cast.local.FcastConnection? = null
             var pendingRelay: app.grandvisor.cast.SceneCastRelay? = null
+            var pendingNative: app.grandvisor.cast.NativeComposedCastSession? = null
+            var pendingNativePump: Job? = null
             var stagedTiming: app.grandvisor.cast.CastTimingPublisher? = null
             var adoptedAttempt: Long? = null
             try {
@@ -1904,14 +1915,57 @@ class AppState(
                                     put("pitwallQualityHeight", qualityFor(tile).targetHeight)
                             }
                     }
+                    is PairedDestinationMedia.NativeReplay -> {
+                        val incumbent = media.session
+                        if (incumbent.protectedOutput && capabilities.optInt("pitwallWidevine") != 1) return@launch
+                        val address = (link.socket.localAddress as? java.net.Inet4Address)?.hostAddress ?: return@launch
+                        val factory = PlanRMediaTransport.factory(userAgent,
+                            mapOf("ascendontoken" to token, "entitlementtoken" to entitlement))
+                        val relay = incumbent.replayForPeer(userAgent, token, entitlement, factory, address,
+                            link.socket.inetAddress, secured.session)
+                        pendingNative = relay
+                        var scene: VideoScene? = null
+                        kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
+                            while (current() && !incumbentBuffering() && scene == null) {
+                                if (!relay.coversReplayClock(incumbentPosition()))
+                                    relay.update(incumbentPosition(), preparation = true)
+                                if (relay.ready && relay.coversReplayClock(incumbentPosition())) {
+                                    val layout = awaitCastLayout { nativeCastScene(relay) }
+                                    if (relay.coversReplayClock(incumbentPosition())) scene = layout
+                                }
+                                if (scene == null) kotlinx.coroutines.delay(250L)
+                            }
+                        }
+                        val layout = scene ?: return@launch
+                        if (relay.protectedOutput != incumbent.protectedOutput) return@launch
+                        relay.bindInstalledSources(layout, selectedTiles.map { it.feed.sourceStream })
+                        JSONObject().put("container", "application/dash+xml").put("url", relay.mediaUrl) to
+                            nativeCastMediaDescriptor(relay, selectedTiles, layout, loadId)
+                    }
                 }
-                if (!current() || incumbentBuffering()) return@launch
+                if (!current() || incumbentBuffering() || pendingNative?.coversReplayClock(incumbentPosition()) == false)
+                    return@launch
                 if (needsTiming) custom.put("pitwallHandoffTiming", JSONObject()
                     .put("map", requestedMap != MapMode.OFF).put("tower", requestedTower))
                 load.put("time", incumbentPosition() / 1_000.0).put("speed", speed).put("volume", 0)
                     .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV")
                         .put("custom", custom.put("playbackId", loadId)))
                 if (!link.sendPlaybackLoad(load, advancing)) return@launch
+                pendingNative?.takeIf { advancing }?.let { relay ->
+                    pendingNativePump = launch {
+                        try {
+                            while (current()) {
+                                kotlinx.coroutines.delay(500L)
+                                if (current() && !incumbentBuffering()) relay.update(incumbentPosition())
+                            }
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            android.util.Log.w("PitwallCast", "PAIRED_NATIVE_HANDOFF_PUBLISH_FAILED type=${failure.javaClass.simpleName}")
+                            transfer.job?.cancel()
+                        }
+                    }
+                }
                 fun candidatePosition() = candidate.playingPosition(advancing, speed, CAST_EXTERNAL_LIVE_CLOCK_AGE_MS)
                 fun drift(): Long? {
                     val pos = candidatePosition() ?: return null
@@ -1978,6 +2032,7 @@ class AppState(
                 val status = candidate.status ?: return@launch
                 val position = candidatePosition() ?: return@launch
                 val wall = remoteWallClockBaseMs ?: castSourceWallClockBaseMs
+                pendingNativePump?.cancel()
                 pairedDestinationTransfer = null
                 stopCasting(resumeLocal = false, retainConnectionService = true)
                 adoptedAttempt = localConnectionGeneration
@@ -1988,6 +2043,7 @@ class AppState(
                 when (media) {
                     is PairedDestinationMedia.Clear -> castRelay = requireNotNull(pendingRelay)
                     is PairedDestinationMedia.Direct -> directCast = media.route
+                    is PairedDestinationMedia.NativeReplay -> nativeComposedCast = requireNotNull(pendingNative)
                 }
                 castPlaybackHandedOff = true
                 beginLocalCastLoad(loadId)
@@ -2007,6 +2063,11 @@ class AppState(
                 when (media) {
                     is PairedDestinationMedia.Clear -> startCastSceneUpdates(requireNotNull(pendingRelay), stagedTiming)
                     is PairedDestinationMedia.Direct -> startDirectCastSceneUpdates(media.route, stagedTiming)
+                    is PairedDestinationMedia.NativeReplay -> {
+                        val relay = requireNotNull(pendingNative)
+                        startNativeCastPump(relay, selectedTiles, position)
+                        startNativeCastSceneUpdates(relay, stagedTiming)
+                    }
                 }
                 castStatus = "Playing on $castDeviceName."
                 message = castStatus
@@ -2015,9 +2076,11 @@ class AppState(
             catch (failure: Exception) {
                 android.util.Log.w("PitwallCast", "PAIRED_DESTINATION_HANDOFF_FAILED type=${failure.javaClass.simpleName}")
             } finally {
+                pendingNativePump?.cancel()
                 if (adoptedAttempt == null) {
                     pendingConnection?.close() ?: runCatching { provisional?.socket?.close() }
                     castResources.closeArchiveSession(pendingRelay)
+                    castResources.closeNativeSession(pendingNative)
                     stagedTiming?.close()
                 }
                 if (pairedDestinationTransfer === transfer) {
@@ -4417,17 +4480,9 @@ class AppState(
             geometry.mixedSourceRects.map { app.grandvisor.scene.VideoSourceRect(it.x, it.y, it.width, it.height) })
     }
 
-    private fun loadNativeComposedCast(
-        session: app.grandvisor.cast.NativeComposedCastSession, selected: List<Tile>, targetMs: Long, layout: VideoScene,
-        continueReplay: Boolean,
-    ) {
-        val channels = selected.map { requireNotNull(it.channel.channelId) }
-        val audible = selected.firstOrNull { it.audible } ?: selected.first()
-        val license = app.grandvisor.cast.local.ReceiverLicenseRequest(selected.first().contentId, channels, requireNotNull(audible.channel.channelId))
-        val link = localConnection ?: throw IOException("TV disconnected during preparation")
-        val nextLoadId = java.util.UUID.randomUUID().toString()
-        val holdAudio = !castPlaybackHandedOff
-        val custom = JSONObject().put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(layout)).put("playbackId", nextLoadId)
+    private fun nativeCastMediaDescriptor(session: app.grandvisor.cast.NativeComposedCastSession,
+                                          selected: List<Tile>, layout: VideoScene, loadId: String): JSONObject {
+        val custom = JSONObject().put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(layout)).put("playbackId", loadId)
             .put("pitwallAudio", session.selectedAudioIndex)
             .put("pitwallStream", JSONObject().put("originMs", session.originMs).put("durationMs", session.durationMs)
                 .put("contentId", session.contentId).put("live", session.live)
@@ -4435,12 +4490,29 @@ class AppState(
                 .put("codedWidth", session.codedWidth).put("codedHeight", session.codedHeight).apply {
                 session.phoneWindowStartMs?.let { put("wallClockBaseMs", it) }
             })
+        if (session.protectedOutput) {
+            val channels = selected.map { requireNotNull(it.channel.channelId) }
+            val audible = selected.firstOrNull { it.audible } ?: selected.first()
+            val license = app.grandvisor.cast.local.ReceiverLicenseRequest(session.contentId, channels,
+                requireNotNull(audible.channel.channelId))
+            custom.put("pitwallLicense", license.encode())
+        }
+        return custom
+    }
+
+    private fun loadNativeComposedCast(
+        session: app.grandvisor.cast.NativeComposedCastSession, selected: List<Tile>, targetMs: Long, layout: VideoScene,
+        continueReplay: Boolean,
+    ) {
+        val link = localConnection ?: throw IOException("TV disconnected during preparation")
+        val nextLoadId = java.util.UUID.randomUUID().toString()
+        val holdAudio = !castPlaybackHandedOff
+        val custom = nativeCastMediaDescriptor(session, selected, layout, nextLoadId)
         val previous = nativeComposedCast
         if (continueReplay && !session.live && previous?.live == false && previous.contentId == session.contentId &&
             castSceneConfirmed && castPlaybackHandedOff && localLoadId.isNotEmpty()) {
             custom.put("pitwallReplayContinuation", localLoadId)
         }
-        if (session.protectedOutput) custom.put("pitwallLicense", license.encode())
         val body = JSONObject()
             .put("container", "application/dash+xml").put("url", session.mediaUrl).put("time", targetMs / 1000.0)
             .put("speed", playbackSpeed).put("volume", if (mutedAll || holdAudio) 0 else 1)
@@ -4569,11 +4641,12 @@ class AppState(
         }
     }
 
-    private fun startNativeCastSceneUpdates(session: app.grandvisor.cast.NativeComposedCastSession) {
+    private fun startNativeCastSceneUpdates(session: app.grandvisor.cast.NativeComposedCastSession,
+                                            preparedTiming: app.grandvisor.cast.CastTimingPublisher? = null) {
         nativeDirectorScene = null
         castSceneJob?.cancel()
         castSceneJob = scope.launch {
-            val timing = app.grandvisor.cast.CastTimingPublisher(context, this@AppState)
+            val timing = preparedTiming ?: app.grandvisor.cast.CastTimingPublisher(context, this@AppState)
             val installedLabels = session.sourceLabels.toSet()
             var previous: VideoScene? = null
             try { while (nativeComposedCast === session) {

@@ -9,6 +9,12 @@ internal object ReceiverTimeline {
         return seek(windowPosition, durationMs)
     }
 
+    /** Handoff alignment only acknowledges positions the candidate really has available. */
+    fun handoffSeek(targetMs: Long, originMs: Long?, windowOffsetMs: Long, durationMs: Long): Long? {
+        val start = position(originMs, windowOffsetMs, 0)
+        return Math.subtractExact(targetMs, start).takeIf { it in 0L until durationMs }
+    }
+
     fun restorePosition(remoteBaseUtcMs: Long?, remotePositionMs: Long, localWindowUtcMs: Long?): Long =
         if (remoteBaseUtcMs != null && localWindowUtcMs != null) Math.subtractExact(Math.addExact(remoteBaseUtcMs, remotePositionMs), localWindowUtcMs).coerceAtLeast(0)
         else remotePositionMs

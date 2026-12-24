@@ -1889,12 +1889,13 @@ class PitwallReceiverActivity : ComponentActivity() {
             current.currentMediaItem?.mediaId != load || scene == null ||
             current.duration <= 0 || !current.isCurrentMediaItemSeekable) return
         val target = (number(body, "time", 0.0, 604_800.0) * 1000L).toLong()
-        if (target >= current.duration) return
+        val seek = ReceiverTimeline.handoffSeek(target, streamMetadata()?.getLong("originMs"),
+            windowOffsetMs(current), current.duration) ?: return
         val previousGeneration = if (direct) directHandoffFrame?.revision ?: return
             else sceneCodecCorrelation?.presentationGeneration ?: return
         pendingHandoffAlignment = HandoffAlignment(load, ticket, previousGeneration, timingState.clockEpoch,
             android.os.SystemClock.elapsedRealtime(), direct)
-        current.seekTo(target)
+        current.seekTo(seek)
     }
 
     private fun reportOutputHandoffAlignment(current: ExoPlayer) {
