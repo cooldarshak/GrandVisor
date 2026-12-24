@@ -12,19 +12,40 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.WrappingMediaSource
 import androidx.media3.exoplayer.upstream.Allocator
 import java.util.IdentityHashMap
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 
 @OptIn(UnstableApi::class)
 internal object ReceiverProgrammeWindows {
+    class PeriodAnchor(val startUs: Long)
+
+    class Cut internal constructor(val item: MediaItem, internal val anchor: PeriodAnchor,
+                                   internal val endInPeriodUs: Long, internal val canApply: () -> Boolean) {
+        private val applied = CompletableDeferred<Boolean>()
+        val receipt: Deferred<Boolean> get() = applied
+        @Volatile var installed = false
+            private set
+
+        internal fun complete(value: Boolean) {
+            installed = value
+            applied.complete(value)
+        }
+
+        fun cancel() { applied.cancel() }
+    }
+
     class Source(source: MediaSource, val startUs: Long = 0L, private val queued: Boolean = false) :
         WrappingMediaSource(ClippingMediaSource.Builder(source)
             .setStartPositionUs(startUs)
             .setEnableInitialDiscontinuity(false)
             .setEnableClippingInMediaPeriod(true)
             .build()) {
-        private val periodStarts = IdentityHashMap<MediaPeriod, Long>()
+        private val periods = IdentityHashMap<MediaPeriod, PeriodAnchor>()
+        private val proposedCut = AtomicReference<Cut?>()
         private var publishedStartUs = C.TIME_UNSET
-        @Volatile var activePeriodStartUs = C.TIME_UNSET
-            private set
+        @Volatile private var activePeriod: PeriodAnchor? = null
+        val activePeriodStartUs: Long get() = activePeriod?.startUs ?: C.TIME_UNSET
 
         override fun onChildSourceInfoRefreshed(newTimeline: Timeline) {
             publishedStartUs = if (newTimeline.isEmpty) C.TIME_UNSET
@@ -39,25 +60,57 @@ internal object ReceiverProgrammeWindows {
         }
 
         override fun createPeriod(id: MediaSource.MediaPeriodId, allocator: Allocator, startPositionUs: Long): MediaPeriod {
-            val anchor = periodStarts.values.firstOrNull() ?: publishedStartUs
+            val start = periods.values.firstOrNull()?.startUs ?: publishedStartUs
             val period = super.createPeriod(id, allocator, startPositionUs)
-            periodStarts[period] = anchor
-            activePeriodStartUs = periodStarts.values.singleOrNull() ?: C.TIME_UNSET
+            periods[period] = PeriodAnchor(start)
+            activePeriod = periods.values.singleOrNull()
             return period
         }
 
         override fun releasePeriod(mediaPeriod: MediaPeriod) {
-            periodStarts.remove(mediaPeriod)
-            activePeriodStartUs = periodStarts.values.singleOrNull() ?: C.TIME_UNSET
+            periods.remove(mediaPeriod)
+            activePeriod = periods.values.singleOrNull()
             super.releasePeriod(mediaPeriod)
         }
 
         /** An open Media3 clipping period keeps its first anchor even after
          * a refreshed live window advertises a later available start. */
-        fun itemEndingAt(item: MediaItem, endInPeriodUs: Long): MediaItem? {
-            val anchor = activePeriodStartUs
-            if (anchor < 0L || endInPeriodUs <= anchor) return null
-            return itemClip(item, Math.addExact(startUs, endInPeriodUs - anchor))
+        fun prepareEndCut(item: MediaItem, endInPeriodUs: Long, canApply: () -> Boolean = { true }): Cut? {
+            val anchor = activePeriod ?: return null
+            if (anchor.startUs < 0L || endInPeriodUs <= anchor.startUs) return null
+            val clipped = itemClip(item, Math.addExact(startUs, endInPeriodUs - anchor.startUs))
+            val cut = Cut(clipped, anchor, endInPeriodUs, canApply)
+            return cut.takeIf { proposedCut.compareAndSet(null, it) }
+        }
+
+        /** replaceMediaItem queues this call on the playback looper. The
+         * original period must still own the cut when Media3 applies it. */
+        override fun updateMediaItem(mediaItem: MediaItem) {
+            val cut = proposedCut.getAndSet(null)
+            if (cut == null || cut.item !== mediaItem) {
+                cut?.complete(false)
+                super.updateMediaItem(mediaItem)
+                return
+            }
+            if (cut.receipt.isCancelled || activePeriod !== cut.anchor || publishedStartUs >= cut.endInPeriodUs || !cut.canApply()) {
+                cut.complete(false)
+                return
+            }
+            try {
+                super.updateMediaItem(mediaItem)
+                cut.complete(true)
+            } catch (failure: RuntimeException) {
+                cut.complete(false)
+                throw failure
+            }
+        }
+
+        override fun releaseSourceInternal() {
+            proposedCut.getAndSet(null)?.complete(false)
+            periods.clear()
+            activePeriod = null
+            publishedStartUs = C.TIME_UNSET
+            super.releaseSourceInternal()
         }
 
         fun itemClip(item: MediaItem, endUs: Long = C.TIME_END_OF_SOURCE): MediaItem =

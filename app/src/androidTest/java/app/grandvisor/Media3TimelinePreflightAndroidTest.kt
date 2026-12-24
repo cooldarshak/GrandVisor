@@ -112,6 +112,7 @@ class Media3TimelinePreflightAndroidTest {
         val programmeSource = ReceiverProgrammeWindows.Source(rolling)
         lateinit var player: ExoPlayer
         lateinit var lease: Media3TimelinePreflight
+        lateinit var endCut: ReceiverProgrammeWindows.Cut
         instrument.runOnMainSync {
             val bandwidth = DefaultBandwidthMeter.getSingletonInstance(instrument.targetContext)
             player = ExoPlayer.Builder(instrument.targetContext).setBandwidthMeter(bandwidth).build()
@@ -142,17 +143,27 @@ class Media3TimelinePreflightAndroidTest {
             runBlocking { withTimeout(5_000L) { currentReady.await() } }
             assertTrue(Handler(player.playbackLooper).post { rolling.slide(1_000_000L) })
             runBlocking { withTimeout(5_000L) { slid.await() } }
+            lateinit var refusedCut: ReceiverProgrammeWindows.Cut
+            instrument.runOnMainSync {
+                val original = checkNotNull(player.currentMediaItem)
+                refusedCut = checkNotNull(programmeSource.prepareEndCut(original, 3_000_000L) { false })
+                player.replaceMediaItem(0, refusedCut.item)
+            }
+            assertFalse(runBlocking { withTimeout(5_000L) { refusedCut.receipt.await() } })
             instrument.runOnMainSync {
                 val original = checkNotNull(player.currentMediaItem)
                 assertEquals("queued-prior", original.localConfiguration?.tag)
+                val window = player.currentTimeline.getWindow(0, Timeline.Window())
+                assertEquals(10_000_000L, window.positionInFirstPeriodUs + window.durationUs)
                 val queuedSource = ReceiverProgrammeWindows.Source(lease.source, 4_000_000L, queued = true)
                 player.addMediaSource(queuedSource)
                 assertEquals(0L, programmeSource.activePeriodStartUs)
-                val clipped = checkNotNull(programmeSource.itemEndingAt(original, 3_000_000L))
-                assertEquals(3_000_000L, clipped.clippingConfiguration.endPositionUs)
-                player.replaceMediaItem(0, clipped)
+                endCut = checkNotNull(programmeSource.prepareEndCut(original, 3_000_000L))
+                assertEquals(3_000_000L, endCut.item.clippingConfiguration.endPositionUs)
+                player.replaceMediaItem(0, endCut.item)
                 player.play()
             }
+            assertTrue(runBlocking { withTimeout(5_000L) { endCut.receipt.await() } })
             assertEquals(4_000_000L to 0L, runBlocking { withTimeout(8_000L) { nextWindow.await() } })
             runBlocking { withTimeout(5_000L) { lease.playerAttached.await() } }
             assertTrue(runBlocking { withTimeout(5_000L) { lease.retire().await() } })

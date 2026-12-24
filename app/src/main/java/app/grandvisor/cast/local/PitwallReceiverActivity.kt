@@ -221,7 +221,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     private data class QueuedReplayCut(
         val request: PendingReceiverLoad, val body: JSONObject, val continuation: ReplayContinuation,
         val originalItem: MediaItem, val rollback: ReceiverContinuationRollback,
-        val candidateSource: ReceiverProgrammeWindows.Source,
+        val candidateSource: ReceiverProgrammeWindows.Source, val incumbentCut: ReceiverProgrammeWindows.Cut,
         val cut: ReceiverReplayWindow.AlignedCut, val candidatePeriodStartUs: Long,
         val candidateOriginUs: Long, val expectedAudio: Format,
         val decoderSerial: Long, val startedMs: Long,
@@ -1604,34 +1604,48 @@ class PitwallReceiverActivity : ComponentActivity() {
         if (queuedReplayCut != null || current.mediaItemCount != 1 || current.currentMediaItem?.mediaId != playbackId() ||
             current.repeatMode != Player.REPEAT_MODE_OFF || current.shuffleModeEnabled || !sameQueuedProgramme(next, current, programme) ||
             requested.volume != current.volume || runwayUs <= 0L) return false
-        val pcmLead = receiverProgrammeTrace?.cutPcmLeadUs(System.nanoTime(), runwayUs * 1_000L) ?: return false
+        val trace = receiverProgrammeTrace ?: return false
+        val checkedAtNs = System.nanoTime()
+        val pcmLead = trace.cutPcmLeadUs(checkedAtNs, runwayUs * 1_000L) ?: return false
         if (pcmLead >= runwayUs) return false
         val rollback = captureContinuationRollback(request.id, current) ?: return false
         val incumbentSource = receiverProgrammeSource ?: return false
         val original = incumbentSource.itemClip(current.getMediaItemAt(0))
-        val clipped = incumbentSource.itemEndingAt(original, cut.oldPeriodEndUs) ?: return false
         val candidateSource = ReceiverProgrammeWindows.Source(ready.preflight.source, cut.newWindowStartUs, queued = true)
         val source = requireNotNull(receiverSourceAllocations).source(candidateSource,
             Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
-        val queue = QueuedReplayCut(request, body, continuation, original, rollback, candidateSource, cut,
+        val data = cache.factory(relayDataFactory(body))
+        val incumbentCut = incumbentSource.prepareEndCut(original, cut.oldPeriodEndUs) {
+            val nowNs = System.nanoTime()
+            val elapsedUs = (nowNs - checkedAtNs) / 1_000L
+            val remainingUs = runwayUs - elapsedUs
+            remainingUs > 0L && DefaultNetworkEpoch.snapshot() == rollback.network &&
+                trace.cutPcmLeadUs(nowNs, remainingUs * 1_000L)?.let { it < remainingUs } == true
+        } ?: return false
+        val queue = QueuedReplayCut(request, body, continuation, original, rollback, candidateSource, incumbentCut, cut,
             Math.addExact(ready.startUs, cut.newWindowStartUs), originUs, expectedAudio,
             videoDecoderSerial, android.os.SystemClock.elapsedRealtime())
         val bytes = cache.seal()
         ownReplayStartup(cache, bytes)
-        ready.dataFactory.transport = cache.factory(relayDataFactory(body))
+        ready.dataFactory.transport = data
         continuationAudioBaseline = receiverProgrammeTrace?.takeIf { DiagnosticLogs.recording }?.snapshot()
-        receiverProgrammeTrace?.observeCutReadAhead(false)
         queuedReplayCut = queue
         try {
             current.addMediaSource(source)
-            if (queuedReplayCut === queue) current.replaceMediaItem(0, clipped)
+            if (queuedReplayCut === queue) current.replaceMediaItem(0, incumbentCut.item)
         } catch (failure: Exception) {
             Log.w("PitwallReceiver", "CAST_REPLAY_QUEUE_FAILED type=${failure.javaClass.simpleName}")
             abortQueuedReplay(queue, "The TV could not queue the next camera")
         }
         if (queuedReplayCut !== queue) return true
         queuedReplayWatch = lifecycleScope.launch {
-            delay(REPLACEMENT_PICTURE_DEADLINE_MS)
+            val applied = kotlinx.coroutines.withTimeoutOrNull(REPLACEMENT_PICTURE_DEADLINE_MS) { incumbentCut.receipt.await() }
+            if (queuedReplayCut === queue) trace.observeCutReadAhead(false)
+            if (applied != true) {
+                if (queuedReplayCut === queue) abortQueuedReplay(queue, "The current programme moved before the cut could be installed")
+                return@launch
+            }
+            delay((queue.startedMs + REPLACEMENT_PICTURE_DEADLINE_MS - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L))
             if (queuedReplayCut === queue) abortQueuedReplay(queue, "The next camera did not become ready")
         }
         Log.i("PitwallReceiver", "CAST_REPLAY_QUEUED_CUT load=${request.id} positionMs=${cut.programmePositionMs}")
@@ -1662,6 +1676,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         if (queuedReplayCut !== queue || player !== current || pendingAuthorization !== queue.request) return
         queuedReplayCut = null
         queuedReplayWatch?.cancel(); queuedReplayWatch = null
+        if (!valid) queue.incumbentCut.cancel()
         val requested = queue.request.snapshot(queue.cut.programmePositionMs)
         queue.body.put("time", requested.positionMs / 1_000.0).put("speed", requested.speed).put("volume", requested.volume)
         val programme = queue.rollback.programmeIndex?.takeIf { isProgrammeSelected(current, it) && valid }
@@ -1704,6 +1719,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         }
         queuedReplayCut = null
         queuedReplayWatch?.cancel(); queuedReplayWatch = null
+        queue.incumbentCut.cancel()
         val restored = runCatching {
             current.replaceMediaItem(0, queue.originalItem)
             if (current.mediaItemCount > 1) current.removeMediaItems(1, current.mediaItemCount)
@@ -2250,6 +2266,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 val window = timeline.getWindow(next.currentMediaItemIndex, Timeline.Window())
                 val outgoing = timeline.getWindow(0, Timeline.Window())
                 val valid = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && !window.isPlaceholder &&
+                    queued.incumbentCut.installed &&
                     outgoing.mediaItem.mediaId == queued.rollback.previousLoad && !outgoing.isPlaceholder &&
                     outgoing.durationUs > 0L &&
                     Math.addExact(outgoing.positionInFirstPeriodUs, outgoing.durationUs) == queued.cut.oldPeriodEndUs &&
@@ -2796,6 +2813,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     private fun stopPlayback() {
         ++loadEpoch
         loadingRequested = false
+        queuedReplayCut?.incumbentCut?.cancel()
         queuedReplayCut = null
         queuedReplayWatch?.cancel(); queuedReplayWatch = null
         receiverProgrammeSource = null
