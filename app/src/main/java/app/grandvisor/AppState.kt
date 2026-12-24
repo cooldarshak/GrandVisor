@@ -2,6 +2,7 @@ package app.grandvisor
 
 import app.grandvisor.tiled.ArchiveCameraChange.Block as CameraBlock
 
+import app.grandvisor.cast.LocalCastMedia
 import app.grandvisor.tiled.NativeStitchingSelection
 
 import androidx.media3.common.C
@@ -1053,8 +1054,8 @@ class AppState(
         val previousPositionMs: Long,
         val nextId: String,
         val requested: List<Triple<Int, String, Boolean>>,
-        val restoreMedia: () -> Boolean,
-        val resumeMedia: () -> Unit,
+        val incumbent: LocalCastMedia,
+        val replacement: LocalCastMedia.Relay,
     )
     private var retainedLocalLoad: RetainedLocalLoad? = null
     private var rejectedLocalSelection: List<Triple<Int, String, Boolean>>? = null
@@ -1741,11 +1742,7 @@ class AppState(
             .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV")
                 .put("custom", JSONObject().put("pitwallScene", scene).put("playbackId", nextLoadId)))
         if (!link.sendPlaybackLoad(body, playing)) throw IOException("TV rejected playback load")
-        retainedLocalLoad = castRelay?.takeIf { it !== relay }?.let { incumbent ->
-            retainedLoad(link, nextLoadId,
-                restore = { castResources.restoreArchive(incumbent, relay) },
-                resume = { startCastSceneUpdates(incumbent) })
-        }
+        retainedLocalLoad = retainedLoad(link, nextLoadId, LocalCastMedia.Archive(relay))
         localLoadId = nextLoadId
         android.util.Log.i("PitwallCast", "CAST_RELAY_LOAD id=$localLoadId relay=${relay.diagnosticRelayId} route=PITWALL_ARCHIVE")
         castSceneConfirmed = false
@@ -1754,10 +1751,11 @@ class AppState(
     }
 
     private fun retainedLoad(connection: app.grandvisor.cast.local.FcastConnection, nextId: String,
-                             restore: () -> Boolean, resume: () -> Unit): RetainedLocalLoad? {
+                             replacement: LocalCastMedia.Relay): RetainedLocalLoad? {
         if (!castSceneConfirmed || !castPlaybackHandedOff || localLoadId.isEmpty()) return null
+        val incumbent = castResources.localMedia()?.takeIf { it != replacement } ?: return null
         return RetainedLocalLoad(connection, localLoadId, castCoordinator.clockEpoch, castFramePositionMs,
-            nextId, localCastSelection(), restore, resume)
+            nextId, localCastSelection(), incumbent, replacement)
     }
 
     private fun restoreRetainedLocalLoad(body: JSONObject): Boolean {
@@ -1766,7 +1764,7 @@ class AppState(
             !app.grandvisor.cast.CastRecoveryPolicy.matchesRetainedLocalLoad(load.previousId, load.nextId,
                 body.optString("retainedPlaybackId"), body.optString("playbackId")) ||
             castSceneConfirmed || !castPlaybackHandedOff ||
-            !load.restoreMedia()) return false
+            !castResources.restoreLocalMedia(load.incumbent, load.replacement)) return false
         retainedLocalLoad = null
         rejectedLocalSelection = load.requested
         castPreparationJob?.cancel()
@@ -1782,7 +1780,16 @@ class AppState(
         castBusy = false
         castStatus = "The TV kept playing the previous layout. Change the selection or retry casting."
         message = castStatus
-        load.resumeMedia()
+        when (val incumbent = load.incumbent) {
+            is LocalCastMedia.Archive -> startCastSceneUpdates(incumbent.relay)
+            is LocalCastMedia.Direct -> startDirectCastSceneUpdates(incumbent.route)
+            is LocalCastMedia.Native -> {
+                val session = incumbent.session
+                val selected = tiles.filter { it.contentId == session.contentId && it.feed.sourceStream.profileLabel in session.sourceLabels }
+                startNativeCastPump(session, selected, load.previousPositionMs, restoring = true)
+                startNativeCastSceneUpdates(session)
+            }
+        }
         return true
     }
     private fun handOffCastPlayback(googlePositionMs: Long? = null, googleDurationMs: Long? = null) {
@@ -2457,6 +2464,7 @@ class AppState(
                 .put("custom", JSONObject().put("pitwallScene", bakedCastScene(session))
                     .put("pitwallBaked", true).put("playbackId", nextLoadId)))
         if (!link.sendPlaybackLoad(body, playing = true)) throw IOException("TV rejected playback load")
+        retainedLocalLoad = null
         localLoadId = nextLoadId
         android.util.Log.i("PitwallCast", "CAST_RELAY_LOAD id=$localLoadId relay=${session.diagnosticRelayId} route=PITWALL_BAKED")
         castSceneConfirmed = false
@@ -2770,19 +2778,24 @@ class AppState(
             .put("time", target / 1000.0).put("speed", playbackSpeed).put("volume", if (mutedAll) 0 else 1)
             .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV").put("custom", custom))
         if (!link.sendPlaybackLoad(body, playing)) { message = "TV rejected playback load."; return }
+        retainedLocalLoad = null
         castResources.retireBaked()
         castResources.retireNative()
         castResources.retireArchive()
         directCast = state; localLoadId = nextLoadId; castSceneConfirmed = false
         remoteCastClock.update(target, playing && reconnectingDirect == null, playbackSpeed, durationMs)
         castStatus = "The TV is opening its own authorized HD channel. Waiting for its first frame…"; message = castStatus
+        startDirectCastSceneUpdates(state)
+    }
+
+    private fun startDirectCastSceneUpdates(state: app.grandvisor.cast.DirectCastRoute) {
         castSceneJob?.cancel()
         castSceneJob = scope.launch {
             val timing = app.grandvisor.cast.CastTimingPublisher(context, this@AppState)
             var previous = ""
             try { while (directCast === state) {
                 if (tiles.size != 1 || tiles.singleOrNull()?.feed?.sourceStream?.profileLabel != state.label) {
-                    if (!castBusy && android.os.SystemClock.elapsedRealtime() >= castRetryAfter) prepareFullSceneCast(true)
+                    if (canReplaceCastSelection()) prepareFullSceneCast(true)
                 } else if (castSceneConfirmed) {
                     directCastScene(state)?.let { model ->
                         val text = model.toString()
@@ -2879,6 +2892,7 @@ class AppState(
                 owned = app.grandvisor.cast.NativeComposedCastSession(
                     selected.map { F1DashFeedCapture.Feed(it.feed.sourceStream.profileLabel, it.feed.sourceStream.url,
                         requestedHeights.getValue(it.feed.sourceStream.profileLabel).takeIf { height -> height > 0 }) },
+                    selected.first().contentId,
                     userAgent, api.ascendon.orEmpty(), api.entitlement.orEmpty(), factory,
                     socket.localAddress.hostAddress!!, socket.inetAddress,
                     if (mixedRequested) selectedQualities.maxOf { it.targetHeight }.takeIf { it > 0 } ?: 1080
@@ -2940,7 +2954,7 @@ class AppState(
                 nativeComposedCast = next; directCast = null; owned = null
                 if (preparingNativeCast === next) preparingNativeCast = null
                 startNativeCastPump(next, selected, admittedTarget)
-                startNativeCastSceneUpdates(next, selected.first().contentId)
+                startNativeCastSceneUpdates(next)
             } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
                 if (generation == castPreparationGeneration) { castStatus = "HD protected feeds did not become ready in time. Retry casting."; message = castStatus }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -3041,15 +3055,7 @@ class AppState(
             .put("speed", playbackSpeed).put("volume", if (mutedAll) 0 else 1)
             .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV").put("custom", custom))
         if (!link.sendPlaybackLoad(body, playing)) throw IOException("TV rejected playback load")
-        retainedLocalLoad = nativeComposedCast?.takeIf { it !== session }?.let { incumbent ->
-            retainedLoad(link, nextLoadId,
-                restore = { castResources.restoreNative(incumbent, session) },
-                resume = {
-                    startNativeCastPump(incumbent, tiles.filter { it.feed.sourceStream.profileLabel in incumbent.sourceLabels },
-                        castFramePositionMs, restoring = true)
-                    startNativeCastSceneUpdates(incumbent, selected.first().contentId)
-                })
-        }
+        retainedLocalLoad = retainedLoad(link, nextLoadId, LocalCastMedia.Native(session))
         localLoadId = nextLoadId; castSceneConfirmed = false
         android.util.Log.i("PitwallCast", "CAST_RELAY_LOAD id=$localLoadId relay=${session.diagnosticRelayId} route=PITWALL_COMPOSED")
         remoteCastClock.update(targetMs, playing, playbackSpeed, session.durationMs)
@@ -3166,22 +3172,21 @@ class AppState(
         }
     }
 
-    private fun startNativeCastSceneUpdates(session: app.grandvisor.cast.NativeComposedCastSession, contentId: Long) {
+    private fun startNativeCastSceneUpdates(session: app.grandvisor.cast.NativeComposedCastSession) {
         castSceneJob?.cancel()
         castSceneJob = scope.launch {
             val timing = app.grandvisor.cast.CastTimingPublisher(context, this@AppState)
             var previous = ""
             try { while (nativeComposedCast === session) {
                 if (tiles.map { it.feed.sourceStream.profileLabel } != session.sourceLabels || (tiles.firstOrNull { it.audible } ?: tiles.firstOrNull())?.feed?.sourceStream?.profileLabel != session.audioLabel) {
-                    if (!castBusy && android.os.SystemClock.elapsedRealtime() >= castRetryAfter && !rejectedCurrentLocalSelection())
-                        prepareFullSceneCast(true)
+                    if (canReplaceCastSelection()) prepareFullSceneCast(true)
                 } else if (castSceneConfirmed) {
                     nativeCastScene(session)?.let { model ->
                         val text = model.toString()
                         if (text != previous) { sendLocalCastScene(model); previous = text }
                     }
                 }
-                publishLocalCastTiming(timing, contentId)
+                publishLocalCastTiming(timing, session.contentId)
                 kotlinx.coroutines.delay(100)
             } } finally { timing.close() }
         }
@@ -3210,9 +3215,7 @@ class AppState(
                 val programmeChanged = programme in relay.session.audioUris && programme != relay.programmeLabel
                 if (programmeChanged || tiles.map { it.feed.sourceStream.profileLabel }.toSet() != relay.session.sourceLabels.toSet()) {
                     // The old load keeps its own audio and caption URLs until the new load takes over.
-                    if (!castBusy && android.os.SystemClock.elapsedRealtime() >= castRetryAfter &&
-                        !rejectedCurrentLocalSelection())
-                        prepareFullSceneCast(true)
+                    if (canReplaceCastSelection()) prepareFullSceneCast(true)
                 }
                 val scene = castVideoScene(relay.session)
                 if (scene != null) {
@@ -3238,8 +3241,9 @@ class AppState(
         }
     }
 
-    private fun rejectedCurrentLocalSelection(): Boolean =
-        rejectedLocalSelection?.let { it == localCastSelection() } == true
+    private fun canReplaceCastSelection(): Boolean = castSceneConfirmed && !castBusy &&
+        android.os.SystemClock.elapsedRealtime() >= castRetryAfter &&
+        (!localChosen || rejectedLocalSelection == null || rejectedLocalSelection != localCastSelection())
 
     val castFramePositionMs: Long get() = if (castPlaybackHandedOff) remoteCastClock.positionMs() else leaderTile()?.feed?.player?.currentPosition ?: 0L
 

@@ -490,6 +490,7 @@ class ArchiveStartupPlaybackAndroidTest {
         var archive: HevcArchiveVodSession? = null
         var relay: app.grandvisor.cast.SceneCastRelay? = null
         var native: app.grandvisor.cast.NativeComposedCastSession? = null
+        var rejected: app.grandvisor.cast.NativeComposedCastSession? = null
         var baked: app.grandvisor.cast.BakedCastLiveSession? = null
         val producerCloses = AtomicInteger()
         val unexpectedFailure = AtomicReference<String?>(null)
@@ -526,12 +527,15 @@ class ArchiveStartupPlaybackAndroidTest {
             val localIdentity = app.grandvisor.cast.local.PitwallTls.identityForAlias(aliasA)
             val peerIdentity = app.grandvisor.cast.local.PitwallTls.identityForAlias(aliasB)
             val tls = app.grandvisor.cast.local.PitwallTls.Session(localIdentity,peerIdentity.certificate,"000000","TLSv1.2")
-            val nativeRoute = app.grandvisor.cast.NativeComposedCastSession(
+            fun nativeRelay() = app.grandvisor.cast.NativeComposedCastSession(
                 listOf(F1DashFeedCapture.Feed("fixture",Uri.fromFile(File(dir,"fixture.mpd")).toString()),
                     F1DashFeedCapture.Feed("second",Uri.fromFile(File(dir,"second.mpd")).toString())),
-                "PitwallOfflineProof","offline-fixture-ascendon","offline-fixture-entitlement",factory,"127.0.0.1",address,720,"en",false,
+                999999992L, "PitwallOfflineProof","offline-fixture-ascendon","offline-fixture-entitlement",factory,"127.0.0.1",address,720,"en",false,
                 session.durationUs / 1000L,0L,0L,"fixture",tls=tls,nativeContext=context)
+            val nativeRoute = nativeRelay()
             native = nativeRoute
+            val rejectedRoute = nativeRelay()
+            rejected = rejectedRoute
             val bakedRoute = app.grandvisor.cast.BakedCastLiveSession("127.0.0.1",address,reader,
                 Uri.fromFile(File(dir,"unused-audio.m3u8")),"fixture",1,scope,onFailure={unexpectedFailure.set(it)})
             baked = bakedRoute
@@ -543,7 +547,25 @@ class ArchiveStartupPlaybackAndroidTest {
                 stateUnderTest = state
                 state.installOfflineCastProof(app.grandvisor.Tile(992,999999992L,app.grandvisor.Channel("Offline",1),owner))
             }
+            val direct = app.grandvisor.cast.DirectCastRoute(992, 999999992L, 1, "fixture")
             main {
+                val incumbent = app.grandvisor.cast.LocalCastMedia.Direct(direct)
+                coordinator.direct = direct
+                assertEquals(incumbent, coordinator.localMedia())
+                // The sender has requested a multifeed relay, and the TV
+                // rejected it without touching the already authorized channel.
+                coordinator.direct = null
+                coordinator.native = rejectedRoute
+                assertFalse(coordinator.restoreLocalMedia(incumbent, app.grandvisor.cast.LocalCastMedia.Native(nativeRoute)))
+                assertSame(rejectedRoute, coordinator.native)
+                assertTrue(coordinator.restoreLocalMedia(incumbent, app.grandvisor.cast.LocalCastMedia.Native(rejectedRoute)))
+                assertSame(direct, coordinator.direct)
+                assertNull(coordinator.native)
+            }
+            until("Rejected native relay retired without closing the direct route") { rejectedRoute.retirementVerified() }
+            assertFalse(listening(rejectedRoute.mediaUrl))
+            main {
+                coordinator.direct = null
                 coordinator.ensureReplacementCapacity()
                 coordinator.archive = archiveRoute
                 checkNotNull(stateUnderTest).pauseForBackground()
@@ -562,6 +584,8 @@ class ArchiveStartupPlaybackAndroidTest {
                     coordinator.retireArchive()
                     coordinator.native = nativeRoute
                     assertTrue(coordinator.hasRetiredMedia)
+                    assertFalse(coordinator.restoreLocalMedia(app.grandvisor.cast.LocalCastMedia.Direct(direct),
+                        app.grandvisor.cast.LocalCastMedia.Native(nativeRoute)))
                     assertThrows(IllegalStateException::class.java) { coordinator.ensureReplacementCapacity() }
                     checkNotNull(stateUnderTest).pauseForBackground()
                     assertTrue(checkNotNull(stateUnderTest).retainForCast())
@@ -627,6 +651,7 @@ class ArchiveStartupPlaybackAndroidTest {
             }
             runCatching { relay?.close() }
             runCatching { native?.close() }
+            runCatching { rejected?.close() }
             runCatching { baked?.close() }
             runCatching { archive?.close() }
             scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()

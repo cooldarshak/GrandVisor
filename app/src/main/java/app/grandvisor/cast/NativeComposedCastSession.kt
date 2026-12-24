@@ -21,6 +21,7 @@ import kotlin.coroutines.coroutineContext
 /** Decoder-free protected/live producer. The TV independently obtains its Widevine licence. */
 internal class NativeComposedCastSession(
     val feeds: List<F1DashFeedCapture.Feed>,
+    val contentId: Long,
     userAgent: String, ascendon: String, entitlement: String, factory: DataSource.Factory,
     address: String, peer: InetAddress, private val preferredHeight: Int, private val language: String,
     val live: Boolean, val durationMs: Long, private val dashClockOffsetMs: Long, private val hlsClockOffsetMs: Long,

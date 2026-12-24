@@ -2104,13 +2104,18 @@ class ProductionWiringTests(unittest.TestCase):
         direct=state.split("private fun prepareDirectCast(",1)[1].split("private fun directCastScene(",1)[0]
         self.assertLess(direct.index("link.sendPlaybackLoad(body,"),direct.index("castResources.retireNative()"))
         native=state.split("private fun loadNativeComposedCast(",1)[1].split("private fun sendLocalCastScene(",1)[0]
-        self.assertIn("castResources.restoreNative(incumbent, session)",native)
-        self.assertIn("startNativeCastSceneUpdates(incumbent, selected.first().contentId)",native)
+        self.assertIn("retainedLoad(link, nextLoadId, LocalCastMedia.Native(session))",native)
+        self.assertIn("retainedLoad(link, nextLoadId, LocalCastMedia.Archive(relay))",state)
+        rollback=state.split("private fun restoreRetainedLocalLoad(",1)[1].split("private fun handOffCastPlayback(",1)[0]
+        self.assertIn("castResources.restoreLocalMedia(load.incumbent, load.replacement)",rollback)
+        self.assertIn("startDirectCastSceneUpdates(incumbent.route)",rollback)
+        self.assertIn("startNativeCastSceneUpdates(session)",rollback)
         self.assertIn("while (nativeComposedCast === session && retainedLocalLoad != null && !castSceneConfirmed)",state)
         resources=contents(prefix+"cast/CastResourceCoordinator.kt")
-        restore=resources.split("fun restoreNative(",1)[1].split("fun closeBakedSession(",1)[0]
-        self.assertLess(restore.index("retiredNative.singleOrNull() !== incumbent"),restore.index("native = incumbent"))
-        self.assertIn("closeNativeSession(rejected)",restore)
+        restore=resources.split("fun restoreLocalMedia(",1)[1].split("fun closeBakedSession(",1)[0]
+        self.assertLess(restore.index("localMedia() != rejected"),restore.index("direct = incumbent.route"))
+        self.assertIn("retiredNative.singleOrNull() === incumbent.session && retiredArchive.isEmpty()",restore)
+        self.assertIn("closeNativeSession(rejected.session)",restore)
         connection=contents(prefix+"cast/local/FcastConnection.kt")
         self.assertIn("if (outgoing.trySend(Outbound(packets)).isSuccess) return true",connection)
         rolling=state.split("fun retainRollingFallback()",1)[1].split("var lastSnapshot:",1)[0]

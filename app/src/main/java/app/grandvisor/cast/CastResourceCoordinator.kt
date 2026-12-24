@@ -8,6 +8,13 @@ import kotlinx.coroutines.Job
 
 internal data class DirectCastRoute(val tileId: Int, val contentId: Long, val channel: Int, val label: String)
 
+internal sealed interface LocalCastMedia {
+    sealed interface Relay : LocalCastMedia
+    data class Archive(val relay: SceneCastRelay) : Relay
+    data class Native(val session: NativeComposedCastSession) : Relay
+    data class Direct(val route: DirectCastRoute) : LocalCastMedia
+}
+
 /** Main-thread owner of Cast media routes, connection and asynchronous producers.
  * A replacement keeps the previous media route until actual receiver rendering.
  * The AppState facade still owns the UI and playback decisions, not resource lifetimes. */
@@ -64,15 +71,6 @@ internal class CastResourceCoordinator {
         archive = null
     }
 
-    /** The receiver kept the previous clear relay and never installed the candidate. */
-    fun restoreArchive(incumbent: SceneCastRelay, rejected: SceneCastRelay): Boolean {
-        if (archive !== rejected || retiredArchive.singleOrNull() !== incumbent) return false
-        retiredArchive.clear()
-        archive = incumbent
-        closeArchiveSession(rejected)
-        return true
-    }
-
     fun retireBaked() {
         stopBakedProducer()
         baked?.let { retiredBaked += it }; baked = null
@@ -84,14 +82,39 @@ internal class CastResourceCoordinator {
         native = null
     }
 
-    /** The receiver refused the candidate before requesting replacement authorization. */
-    fun restoreNative(incumbent: NativeComposedCastSession, rejected: NativeComposedCastSession): Boolean {
-        if (native !== rejected || retiredNative.singleOrNull() !== incumbent) return false
-        nativePump?.cancel()
-        nativePump = null
+    fun localMedia(): LocalCastMedia? = if (baked != null) null else
+        archive?.let { LocalCastMedia.Archive(it) } ?: native?.let { LocalCastMedia.Native(it) } ?:
+        direct?.let { LocalCastMedia.Direct(it) }
+
+    /** The paired receiver still owns the previous media load. Its direct path has
+     * no sender relay or producer to retain. The captured route restores its controls. */
+    fun restoreLocalMedia(incumbent: LocalCastMedia, rejected: LocalCastMedia.Relay): Boolean {
+        if (localMedia() != rejected || retiredBaked.isNotEmpty()) return false
+        val ownsIncumbent = when (incumbent) {
+            is LocalCastMedia.Archive -> retiredArchive.singleOrNull() === incumbent.relay && retiredNative.isEmpty()
+            is LocalCastMedia.Native -> retiredNative.singleOrNull() === incumbent.session && retiredArchive.isEmpty()
+            is LocalCastMedia.Direct -> retiredArchive.isEmpty() && retiredNative.isEmpty()
+        }
+        if (!ownsIncumbent) return false
+        retiredArchive.clear()
         retiredNative.clear()
-        native = incumbent
-        closeNativeSession(rejected)
+        when (rejected) {
+            is LocalCastMedia.Archive -> {
+                archive = null
+                closeArchiveSession(rejected.relay)
+            }
+            is LocalCastMedia.Native -> {
+                nativePump?.cancel()
+                nativePump = null
+                native = null
+                closeNativeSession(rejected.session)
+            }
+        }
+        when (incumbent) {
+            is LocalCastMedia.Archive -> archive = incumbent.relay
+            is LocalCastMedia.Native -> native = incumbent.session
+            is LocalCastMedia.Direct -> direct = incumbent.route
+        }
         return true
     }
 
