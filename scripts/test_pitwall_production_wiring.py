@@ -2797,9 +2797,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(mute.index("applyReceiverVolume(current)"), mute.index("current.createMessage"))
         self.assertIn("setLooper(current.playbackLooper)", mute)
 
-    def test_direct_replay_handback_checks_secure_picture_and_reuses_prepared_feed(self):
+    def test_direct_handback_checks_secure_picture_and_reuses_prepared_feed(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
-        eligibility = sender.split("private fun directArchiveHandback(", 1)[1].split(
+        eligibility = sender.split("private fun directChannelHandback(", 1)[1].split(
             "private fun externalArchivePosition(", 1)[0]
         self.assertIn("it.secureSession != null", eligibility)
         self.assertIn("output.supportsProtectedEdits()", eligibility)
@@ -2810,6 +2810,13 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("requireSurfaceView = origin.protectedVideo", picture)
         resume = sender.split("private fun returnCastPlayback(", 1)[1].split("fun showGoogleCastStatus(", 1)[0]
         self.assertLess(resume.index("if (it.feed === preparedExternalFeed) return@forEach"), resume.index("seekFromControls(localTarget)"))
+
+        position = sender.split("private fun externalHandoffPosition(", 1)[1].split(
+            "private fun ownsExternalArchiveReceiver(", 1)[0]
+        self.assertIn("it.loadId == handoff.loadId && it.epoch == castTimingEpoch", position)
+        self.assertIn("now - it.receivedAtMs in 0L..CAST_EXTERNAL_LIVE_CLOCK_AGE_MS", position)
+        self.assertIn("!player.isCurrentMediaItemLive || !player.isCurrentMediaItemSeekable", position)
+        self.assertIn("directorLiveJoinPosition", position)
 
     def test_clear_wireless_google_transfer_primes_paused_and_waits_for_aligned_rendering(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
