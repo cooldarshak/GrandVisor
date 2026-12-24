@@ -30,28 +30,7 @@ internal class ReceiverReplayStartup(
      * The paired provider publishes standalone objects rather than ranges. */
     fun prepare(manifest: DashManifest, originMs: Long, positionMs: Long, programme: Int,
                 factory: DataSource.Factory) {
-        if (ReceiverReplayWindow.startPositionMs(manifest, originMs, positionMs) == null) return
-        val period = manifest.getPeriod(0)
-        val video = period.adaptationSets.single { it.type == C.TRACK_TYPE_VIDEO }.representations.single()
-        val audio = period.adaptationSets.filter { it.type == C.TRACK_TYPE_AUDIO }
-            .flatMap { it.representations }.singleOrNull { it.format.id == NativeAudioControl.representationId(programme) }
-            ?: return
-        val chosen = listOf(audio, video)
-        val resources = LinkedHashSet<Uri>()
-        for (representation in chosen) {
-            val base = representation.baseUrls.singleOrNull()?.url ?: return
-            val init = representation.initializationUri ?: return
-            if (init.start != 0L || init.length != C.LENGTH_UNSET.toLong()) return
-            resources.add(init.resolveUri(base))
-        }
-        val periodPositionUs = (positionMs - originMs) * 1_000L
-        for (representation in chosen) {
-            val base = representation.baseUrls.single().url
-            val index = representation.index ?: return
-            val number = index.getSegmentNum(periodPositionUs, manifest.getPeriodDurationUs(0))
-            val segment = index.getSegmentUrl(number)
-            if (segment.start == 0L && segment.length == C.LENGTH_UNSET.toLong()) resources.add(segment.resolveUri(base))
-        }
+        val resources = startupResources(manifest, originMs, positionMs, programme) ?: return
         val reader = CmafHttpReader(factory)
         var remaining = MAX_BYTES
         for (uri in resources) {
@@ -59,12 +38,48 @@ internal class ReceiverReplayStartup(
             val bytes = try {
                 reader.read(DataSpec.Builder().setUri(uri).build(), remaining, verifyEnd = true).bytes
             } catch (_: java.io.IOException) {
-                // Optional reads can lose a rolling segment or exhaust their
-                // byte budget. Keep already acquired independent resources.
+                // A rolling segment can expire without invalidating the other resources.
                 continue
             }
             if (remember(uri, bytes)) remaining -= bytes.size else bytes.fill(0)
         }
+    }
+
+    /** Delay a moving edit for a cut only when its exact startup bytes are resident. */
+    fun coversCut(manifest: DashManifest, originMs: Long, positionMs: Long, programme: Int): Boolean {
+        val resources = startupResources(manifest, originMs, positionMs, programme) ?: return false
+        return synchronized(this) {
+            val at = now()
+            !closed && resources.all { uri -> staged[uri]?.let { at < it.expiresAtMs } == true }
+        }
+    }
+
+    private fun startupResources(manifest: DashManifest, originMs: Long, positionMs: Long,
+                                 programme: Int): Set<Uri>? {
+        if (ReceiverReplayWindow.startPositionMs(manifest, originMs, positionMs) == null) return null
+        val period = manifest.getPeriod(0)
+        val video = period.adaptationSets.single { it.type == C.TRACK_TYPE_VIDEO }.representations.single()
+        val audio = period.adaptationSets.filter { it.type == C.TRACK_TYPE_AUDIO }
+            .flatMap { it.representations }.singleOrNull { it.format.id == NativeAudioControl.representationId(programme) }
+            ?: return null
+        val chosen = listOf(audio, video)
+        val resources = LinkedHashSet<Uri>()
+        for (representation in chosen) {
+            val base = representation.baseUrls.singleOrNull()?.url ?: return null
+            val init = representation.initializationUri ?: return null
+            if (init.start != 0L || init.length != C.LENGTH_UNSET.toLong()) return null
+            resources.add(init.resolveUri(base))
+        }
+        val periodPositionUs = (positionMs - originMs) * 1_000L
+        for (representation in chosen) {
+            val base = representation.baseUrls.single().url
+            val index = representation.index ?: return null
+            val number = index.getSegmentNum(periodPositionUs, manifest.getPeriodDurationUs(0))
+            val segment = index.getSegmentUrl(number)
+            if (segment.start != 0L || segment.length != C.LENGTH_UNSET.toLong()) return null
+            resources.add(segment.resolveUri(base))
+        }
+        return resources
     }
 
     @Synchronized private fun remember(uri: Uri, bytes: ByteArray): Boolean {

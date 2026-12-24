@@ -1194,11 +1194,13 @@ class PitwallReceiverActivity : ComponentActivity() {
                 }
                 if (!ownsCandidate()) return@launch
                 requested = requestedPosition()
-                if (reusableTimeline != null && priorPlayer != null && replayOrigin != null && requested.playing &&
+                if (reusableTimeline != null && priorPlayer != null && replayOrigin != null && programme != null && requested.playing &&
                     !candidate.explicitlySought && requested.speed == 1f && priorPlayer.isPlaying &&
                     priorPlayer.totalBufferedDuration >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) {
                     val cut = ReceiverReplayWindow.nextNativeCutMs(reusableTimeline.manifest, replayOrigin, requested.positionMs,
-                        reusableTimeline.startUs, REPLACEMENT_NEAR_CUT_MS)
+                        reusableTimeline.startUs, REPLACEMENT_NEAR_CUT_MS)?.takeIf {
+                        startup?.coversCut(reusableTimeline.manifest, replayOrigin, it, programme) == true
+                    }
                     if (cut != null) {
                         val frameMs = priorPlayer.videoFormat?.frameRate?.takeIf { it.isFinite() && it > 0f }
                             ?.let { kotlin.math.ceil(1_000.0 / it).toLong().coerceIn(1L, REPLACEMENT_NEAR_CUT_MS) } ?: 40L
@@ -1207,7 +1209,9 @@ class PitwallReceiverActivity : ComponentActivity() {
                                 priorPlayer.totalBufferedDuration >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) {
                                 val next = requestedPosition()
                                 if (!next.playing || next.speed != 1f || next.positionMs > cut + frameMs) break
-                                if (next.positionMs >= cut) return@withTimeoutOrNull next.copy(positionMs = cut)
+                                if (next.positionMs >= cut) return@withTimeoutOrNull next.takeIf {
+                                    startup?.coversCut(reusableTimeline.manifest, replayOrigin, cut, programme) == true
+                                }?.copy(positionMs = cut)
                                 delay(15L)
                             }
                             null
@@ -1537,7 +1541,8 @@ class PitwallReceiverActivity : ComponentActivity() {
         if (!selected && confirmedNativeAudio == null) {
             // Track discovery and the explicit override can each update asynchronously.
             if (choice != null || current.playbackState != Player.STATE_READY) return
-            fail("The TV could not select the requested programme audio")
+            if (!recoverReceiverContinuation("PROGRAMME_AUDIO_SELECTION"))
+                fail("The TV could not select the requested programme audio")
             return
         }
         if (selected) confirmedNativeAudio = requested

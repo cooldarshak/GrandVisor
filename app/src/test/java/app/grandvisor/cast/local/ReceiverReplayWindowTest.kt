@@ -80,7 +80,11 @@ class ReceiverReplayWindowTest {
         }
         val cache = ReceiverReplayStartup { now }
         try {
-            cache.prepare(manifest(), 10_000L, 15_000L, 0, network)
+            val programme = manifest()
+            assertFalse(cache.coversCut(programme, 10_000L, 15_000L, 0))
+            cache.prepare(programme, 10_000L, 15_000L, 0, network)
+            assertTrue(cache.coversCut(programme, 10_000L, 15_000L, 0))
+            assertFalse(cache.coversCut(programme, 10_000L, 16_000L, 0))
             assertEquals(listOf("audio-init.mp4", "init.mp4", "a1.m4s", "v1.m4s"), reads)
             assertEquals(16, cache.seal())
             reads.clear()
@@ -93,7 +97,9 @@ class ReceiverReplayWindowTest {
             }
 
             assertEquals(3L, open("v1.m4s", start = 1L))
+            assertTrue(cache.coversCut(programme, 10_000L, 15_000L, 0))
             assertEquals(4L, open("v1.m4s"))
+            assertFalse(cache.coversCut(programme, 10_000L, 15_000L, 0))
             assertEquals(listOf("v1.m4s"), reads)
             assertEquals(4L, open("v1.m4s"))
             now += ReceiverReplayStartup.MAX_AGE_MS
