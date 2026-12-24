@@ -1240,7 +1240,7 @@ class AppState(
     private var pairedToGoogleTransfer: PairedToGoogleTransfer? = null
     private sealed interface PairedDestinationMedia {
         data class Clear(val relay: app.grandvisor.cast.SceneCastRelay) : PairedDestinationMedia
-        data class Direct(val route: app.grandvisor.cast.DirectCastRoute) : PairedDestinationMedia
+        data class Direct(val route: app.grandvisor.cast.DirectCastRoute, val live: Boolean) : PairedDestinationMedia
     }
     private class PairedDestinationTransfer(
         val media: PairedDestinationMedia,
@@ -1712,8 +1712,8 @@ class AppState(
         castRelay?.takeIf { hasVerifiedClearCastScene(tiles) }?.let { return PairedDestinationMedia.Clear(it) }
         val route = directCast ?: return null
         val tile = tiles.singleOrNull()?.takeIf { it.audible && it.id == route.tileId && it.contentId == route.contentId &&
-            it.channel.channelId == route.channel && it.feed.sourceStream.profileLabel == route.label && !isLiveCastSource(it) }
-        return if (localChosen && tile != null) PairedDestinationMedia.Direct(route) else null
+            it.channel.channelId == route.channel && it.feed.sourceStream.profileLabel == route.label }
+        return if (localChosen && tile != null) PairedDestinationMedia.Direct(route, isLiveCastSource(tile)) else null
     }
 
     private fun ownsPairedDestinationIncumbent(transfer: PairedDestinationTransfer): Boolean =
@@ -1771,9 +1771,19 @@ class AppState(
         val epoch = hudClockEpoch
         val advancing = playing
         val speed = playbackSpeed
+        val liveDirect = (media as? PairedDestinationMedia.Direct)?.live == true
         val protocol = app.grandvisor.cast.local.FcastProtocol
         fun incumbentPosition() = (origin as? ExternalArchiveReceiver.Google)?.client?.approximateStreamPosition ?: castFramePositionMs
         fun incumbentBuffering() = (origin as? ExternalArchiveReceiver.Google)?.client?.isBuffering ?: castRemoteBuffering
+        fun targetInCandidate(): Long? {
+            if (!liveDirect) return incumbentPosition()
+            val sample = candidate.status ?: return null
+            val now = android.os.SystemClock.elapsedRealtime()
+            val clock = directReceiverWallClock?.takeIf { it.loadId == incumbentLoad && it.epoch == castTimingEpoch &&
+                now - it.receivedAtMs in 0L..CAST_EXTERNAL_LIVE_CLOCK_AGE_MS } ?: return null
+            return directorLiveJoinPosition(Math.addExact(clock.windowUtcMs, incumbentPosition()),
+                sample.liveWindowUtcMs, sample.durationMs)
+        }
         fun current() = pairedDestinationTransfer === transfer && ownsPairedDestinationIncumbent(transfer) &&
             localCastSelection() == selection && tiles.map { it.feed } == selectedFeeds &&
             hudClockEpoch == epoch && playing == advancing && playbackSpeed == speed &&
@@ -1856,6 +1866,7 @@ class AppState(
                         JSONObject().put("container", "application/dash+xml") to JSONObject()
                             .put("pitwallDirect", true).put("pitwallLicense", request.encode())
                             .put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(scene)).apply {
+                                if (media.live) put("pitwallHandoffLiveEdge", true)
                                 if (capabilities.optInt("pitwallDirectQuality") == 1)
                                     put("pitwallQualityHeight", qualityFor(tile).targetHeight)
                             }
@@ -1867,23 +1878,28 @@ class AppState(
                         .put("custom", custom.put("playbackId", loadId)))
                 if (!link.sendPlaybackLoad(load, advancing)) return@launch
                 fun candidatePosition() = candidate.playingPosition(advancing, speed, CAST_EXTERNAL_LIVE_CLOCK_AGE_MS)
-                fun aligned() = candidatePosition()?.let {
-                    abs(it - incumbentPosition()) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS && !incumbentBuffering()
-                } == true
+                fun drift(): Long? {
+                    val pos = candidatePosition() ?: return null
+                    val target = targetInCandidate() ?: return null
+                    return target - pos
+                }
+                fun aligned() = drift()?.let { abs(it) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS && !incumbentBuffering() } == true
                 val ready = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
                     var correction = 0L
                     repeat(3) { attempt ->
-                        while (current() && candidatePosition() == null) kotlinx.coroutines.delay(40L)
+                        while (current() && drift() == null) kotlinx.coroutines.delay(40L)
                         if (!current()) return@withTimeoutOrNull false
                         if (aligned()) return@withTimeoutOrNull true
                         if (attempt == 2) return@withTimeoutOrNull false
-                        val target = incumbentPosition() + correction
+                        val alignedTarget = targetInCandidate() ?: return@withTimeoutOrNull false
+                        val duration = candidate.status?.durationMs ?: return@withTimeoutOrNull false
+                        val target = (alignedTarget + correction).takeIf { it < duration } ?: alignedTarget
                         val started = android.os.SystemClock.elapsedRealtime()
                         if (!candidate.requestAlignment(link, target)) return@withTimeoutOrNull false
-                        while (current() && candidatePosition() == null) kotlinx.coroutines.delay(40L)
+                        while (current() && drift() == null) kotlinx.coroutines.delay(40L)
                         if (!current()) return@withTimeoutOrNull false
                         if (aligned()) return@withTimeoutOrNull true
-                        val lag = incumbentPosition() - requireNotNull(candidatePosition())
+                        val lag = drift() ?: return@withTimeoutOrNull false
                         correction = if (advancing) lag.coerceIn(0L, android.os.SystemClock.elapsedRealtime() - started) else 0L
                     }
                     false
@@ -1915,7 +1931,12 @@ class AppState(
                 localLoadWatchdog?.cancel(); localLoadWatchdog = null
                 castSceneConfirmed = true
                 remoteCastClock.update(position, advancing, speed, status.durationMs)
-                castSourceWallClockBaseMs = wall
+                castSourceWallClockBaseMs = status.liveWindowUtcMs ?: wall
+                if (status.liveWindowUtcMs != null) {
+                    remoteWallClockBaseMs = status.liveWindowUtcMs
+                    directReceiverWallClock = DirectReceiverWallClock(loadId, status.epoch,
+                        status.liveWindowUtcMs, status.receivedAtMs)
+                }
                 castDeviceName = device.name
                 sendCaptionPreferenceToReceiver()
                 when (media) {

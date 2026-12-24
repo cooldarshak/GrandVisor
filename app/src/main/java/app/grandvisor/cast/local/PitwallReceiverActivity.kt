@@ -1794,7 +1794,8 @@ class PitwallReceiverActivity : ComponentActivity() {
         val mediaUri = ownSource?.url ?: body.getString("url")
         val mime = if (ownSource == null) body.getString("container") else if (ManifestProtocol.fromUrl(mediaUri) == ManifestProtocol.HLS || ownSource.streamType.contains("HLS", true)) "application/x-mpegURL" else "application/dash+xml"
         val item = MediaItem.Builder().setMediaId(playbackId()).setUri(mediaUri).setMimeType(mime).build()
-        val start = preparedStartMs ?: app.grandvisor.cast.CastRecoveryPolicy.receiverStartPosition(
+        val start = if (direct && custom?.optBoolean("pitwallHandoffLiveEdge") == true) null
+            else preparedStartMs ?: app.grandvisor.cast.CastRecoveryPolicy.receiverStartPosition(
             body.optJSONObject("metadata")?.optJSONObject("custom")?.optBoolean("pitwallBaked") == true,
             (body.optDouble("time", 0.0) * 1000).toLong(), originMs)
         if (start == null) next.setMediaItem(item) else next.setMediaItem(item, start)
@@ -2075,7 +2076,11 @@ class PitwallReceiverActivity : ComponentActivity() {
                     current.currentMediaItemIndex in 0 until current.currentTimeline.windowCount) {
                     val window=current.currentTimeline.getWindow(current.currentMediaItemIndex, Timeline.Window())
                     val start=window.windowStartTimeMs
-                    if(!window.isPlaceholder&&start!=C.TIME_UNSET)put("wallClockMs",start+current.currentPosition)
+                    if (!window.isPlaceholder && start != C.TIME_UNSET) {
+                        put("wallClockMs", start + current.currentPosition)
+                        if (current.isCurrentMediaItemLive && current.isCurrentMediaItemSeekable)
+                            put("seekableLiveWindow", true)
+                    }
                 }
             })
         connection?.send(FcastProtocol.VOLUME_UPDATE, JSONObject().put("generationTime", System.currentTimeMillis()).put("volume", current?.volume ?: 1f))

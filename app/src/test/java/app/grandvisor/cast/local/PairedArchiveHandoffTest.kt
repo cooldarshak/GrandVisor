@@ -30,6 +30,18 @@ class PairedArchiveHandoffTest {
         assertNull(staged.playingPosition(true, 1f, 2_000L))
     }
 
+    @Test fun `live window origin requires an advertised seekable window`() {
+        val staged = PairedArchiveHandoff("candidate") { 500L }
+        val advertisedWallClock = 1_700_000_005_000L
+        val packet = status("candidate", epoch = 1L)
+        requireNotNull(packet.body).put("wallClockMs", advertisedWallClock)
+        staged.accept(packet)
+        assertNull(staged.status?.liveWindowUtcMs)
+        requireNotNull(packet.body).put("seekableLiveWindow", true)
+        staged.accept(packet)
+        assertEquals(advertisedWallClock - 5_000L, staged.status?.liveWindowUtcMs)
+    }
+
     private fun status(id: String, epoch: Long, state: Int = 1, buffering: Boolean = false) =
         FcastProtocol.Packet(FcastProtocol.PLAYBACK_UPDATE, JSONObject().put("playbackId", id)
             .put("clockEpoch", epoch).put("time", 5.0).put("duration", 120.0).put("speed", 1.0)

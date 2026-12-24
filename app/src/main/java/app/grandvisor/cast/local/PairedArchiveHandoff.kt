@@ -8,7 +8,8 @@ import java.util.UUID
 /** The staged receiver's clock and acknowledgements stay separate from the active controller. */
 internal class PairedArchiveHandoff(val loadId: String, private val nowMs: () -> Long) {
     data class Status(val epoch: Long, val playing: Boolean, val buffering: Boolean,
-                      val positionMs: Long, val durationMs: Long, val speed: Float, val receivedAtMs: Long)
+                      val positionMs: Long, val durationMs: Long, val speed: Float, val receivedAtMs: Long,
+                      val liveWindowUtcMs: Long?)
 
     val capabilities = CompletableDeferred<JSONObject>()
     var rendered = false
@@ -83,7 +84,11 @@ internal class PairedArchiveHandoff(val loadId: String, private val nowMs: () ->
             status = null
             return
         }
-        status = Status(epoch, state == 1, body.optBoolean("buffering", true), (time * 1_000L).toLong(),
-            (duration * 1_000L).toLong(), speed.toFloat(), nowMs())
+        val position = (time * 1_000L).toLong()
+        val wallClock = body.optLong("wallClockMs", -1L).takeIf {
+            body.optBoolean("seekableLiveWindow") && it in 946684800000L..4102444800000L
+        }?.minus(position)
+        status = Status(epoch, state == 1, body.optBoolean("buffering", true), position,
+            (duration * 1_000L).toLong(), speed.toFloat(), nowMs(), wallClock)
     }
 }
