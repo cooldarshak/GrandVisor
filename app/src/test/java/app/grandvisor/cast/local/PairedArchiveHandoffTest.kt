@@ -2,7 +2,9 @@ package app.grandvisor.cast.local
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PairedArchiveHandoffTest {
@@ -42,8 +44,28 @@ class PairedArchiveHandoffTest {
         assertEquals(advertisedWallClock - 5_000L, staged.status?.liveWindowUtcMs)
     }
 
+    @Test fun `timing readiness requires the issued sequence and every requested panel`() {
+        val staged = PairedArchiveHandoff("candidate") { 0L }
+        staged.accept(status("candidate", epoch = 5L))
+        staged.timingSent(5L, 8L)
+        staged.timingSent(5L, 10L)
+        staged.accept(drawn(5L, 9L, rows = 20, cars = 20))
+        assertFalse(staged.timingReady(map = true, tower = true))
+        staged.accept(drawn(5L, 10L, rows = 20, cars = 0))
+        assertTrue(staged.timingReady(map = false, tower = true))
+        assertFalse(staged.timingReady(map = true, tower = true))
+        staged.accept(drawn(5L, 10L, rows = 20, cars = 20))
+        assertTrue(staged.timingReady(map = true, tower = true))
+        staged.accept(status("candidate", epoch = 6L))
+        assertFalse(staged.timingReady(map = true, tower = true))
+    }
+
     private fun status(id: String, epoch: Long, state: Int = 1, buffering: Boolean = false) =
         FcastProtocol.Packet(FcastProtocol.PLAYBACK_UPDATE, JSONObject().put("playbackId", id)
             .put("clockEpoch", epoch).put("time", 5.0).put("duration", 120.0).put("speed", 1.0)
             .put("state", state).put("buffering", buffering))
+
+    private fun drawn(epoch: Long, sequence: Long, rows: Int, cars: Int) =
+        FcastProtocol.Packet(FcastProtocol.TIMING, JSONObject().put("playbackId", "candidate")
+            .put("kind", "handoffDrawn").put("clockEpoch", epoch).put("sequence", sequence).put("rows", rows).put("cars", cars))
 }

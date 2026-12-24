@@ -11,7 +11,20 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Samples phone-owned histories; the TV only receives the state near its own video position. */
-internal class CastTimingPublisher(private val context: Context, private val app: AppState) : AutoCloseable {
+internal class CastTimingPublisher(private val context: Context, private val app: AppState,
+                                   private var stagedClock: (() -> StagedClock?)? = null) : AutoCloseable {
+    data class StagedClock(val epoch: Long, val positionMs: Long, val raceUtcMs: Long)
+
+    /** The same publisher follows the new active clock without restarting its wire sequence. */
+    fun adoptActiveClock() {
+        stagedClock = null
+        requestFullRefresh()
+    }
+
+    private fun currentEpoch(): Long? {
+        val staged = stagedClock ?: return app.castTimingEpoch
+        return staged()?.epoch
+    }
     // Owner coroutine closes after its current worker has drained.
     override fun close() {
         mapSampler?.close(); mapSampler=null; mapSamplerOwner=null
@@ -83,7 +96,8 @@ internal class CastTimingPublisher(private val context: Context, private val app
         val density=context.resources.displayMetrics.density
         val fontScale=context.resources.configuration.fontScale
         val elapsed = android.os.SystemClock.elapsedRealtime()
-        val epoch = app.castTimingEpoch
+        val staged = if (stagedClock != null) stagedClock?.invoke() ?: return emptyList() else null
+        val epoch = staged?.epoch ?: app.castTimingEpoch
         val epochChanged = publicationEpoch.requiresSample(epoch)
         // A seek is a new timing generation, not ordinary 200ms motion.
         // Publish the newly sampled table with the next matching frame.
@@ -119,8 +133,8 @@ internal class CastTimingPublisher(private val context: Context, private val app
         val timingSnapshotKey=currentTimingOverlayKey(app.timingOverlayOwner,timing)
         val oldTiming = sourceTiming
         val timingReplaced = timing !== oldTiming
-        val position = app.castTimingFramePositionMs()
-        val now = app.mapTimeAt(position) ?: 0L
+        val position = staged?.positionMs ?: app.castTimingFramePositionMs()
+        val now = staged?.raceUtcMs ?: app.mapTimeAt(position) ?: 0L
         val output = mutableListOf<JSONObject>()
         val nativeRequested = options.nativeRequested
         val activeTowerTiming = timing.takeIf { options.towerOpen }
@@ -234,7 +248,7 @@ internal class CastTimingPublisher(private val context: Context, private val app
                 options,timing,leader,rows,circle,stop,cars,receiverPredictionSteps,stoppedDrivers,
                 prediction?.sample(now,receiverPredictionSteps)) to cars.size
         }
-        if (app.castTimingEpoch!=epoch || refreshSerial!=refresh || options!=CastTimingProtocol.captureOptions(app) ||
+        if (currentEpoch()!=epoch || refreshSerial!=refresh || options!=CastTimingProtocol.captureOptions(app) ||
             timingSnapshotKey!=currentTimingOverlayKey(app.timingOverlayOwner,app.timing) ||
             pitOptions!=PitCircleOptions.capture(app)) {
             requestFullRefresh()
@@ -246,7 +260,7 @@ internal class CastTimingPublisher(private val context: Context, private val app
             val options=app.settings.activeOvertakeOptions
             val owner=Triple(playbackId,epoch,timingOverlayKey(app.timingOverlayOwner,timing,timing.radioBase,timing.live,timing.startUtcMs))
             val payload=overtakePublication.sample(owner,options,timing,now,position,nativeRequested,app.overtakePlaybackReady())
-            if(app.castTimingEpoch!=epoch||app.settings.activeOvertakeOptions!=options||
+            if(currentEpoch()!=epoch||app.settings.activeOvertakeOptions!=options||
                 owner.third!=currentTimingOverlayKey(app.timingOverlayOwner,app.timing)){
                 overtakePublication.clear();requestFullRefresh();return emptyList()
             }
@@ -262,7 +276,7 @@ internal class CastTimingPublisher(private val context: Context, private val app
         }
         // Worker completion may race a seek, a new layout, or a transport
         // request to resend prerequisites. Never retire that newer request.
-        if (app.castTimingEpoch!=epoch || refreshSerial!=refresh || options!=CastTimingProtocol.captureOptions(app) ||
+        if (currentEpoch()!=epoch || refreshSerial!=refresh || options!=CastTimingProtocol.captureOptions(app) ||
             timingSnapshotKey!=currentTimingOverlayKey(app.timingOverlayOwner,app.timing) ||
             pitOptions!=PitCircleOptions.capture(app)) {
             requestFullRefresh()
@@ -276,7 +290,7 @@ internal class CastTimingPublisher(private val context: Context, private val app
             elapsed - lastHealthAt >= 5_000L) {
             android.util.Log.i("PitwallCast", "TIMING_TX_HEALTH frames=$sentFrames tables=$sentTables " +
                 "rows=${rows.length()} cars=$carCount packets=${packets.size} " +
-                "tableId=$rowsId epoch=${app.castTimingEpoch} positionMs=$position")
+                "tableId=$rowsId epoch=$epoch positionMs=$position")
             lastHealthAt = elapsed
         }
         return packets

@@ -1695,7 +1695,7 @@ class AppState(
     }
     internal fun connectLocalCast(device: app.grandvisor.cast.local.PitwallDevice, televisionCode: String? = null) {
         val media = pairedDestinationMedia()
-        if (castPlaybackHandedOff && media != null && mapMode == MapMode.OFF && !towerOpen) {
+        if (castPlaybackHandedOff && media != null) {
             if (!tryStagePairedDestination(device, televisionCode, media) && pairedDestinationTransfer == null) {
                 castStatus = "The selected TV could not prepare this replay. Playback stayed on $castDeviceName."
                 message = castStatus
@@ -1772,6 +1772,9 @@ class AppState(
         val advancing = playing
         val speed = playbackSpeed
         val liveDirect = (media as? PairedDestinationMedia.Direct)?.live == true
+        val requestedMap = mapMode
+        val requestedTower = towerOpen
+        val needsTiming = requestedMap != MapMode.OFF || requestedTower
         val protocol = app.grandvisor.cast.local.FcastProtocol
         fun incumbentPosition() = (origin as? ExternalArchiveReceiver.Google)?.client?.approximateStreamPosition ?: castFramePositionMs
         fun incumbentBuffering() = (origin as? ExternalArchiveReceiver.Google)?.client?.isBuffering ?: castRemoteBuffering
@@ -1787,13 +1790,14 @@ class AppState(
         fun current() = pairedDestinationTransfer === transfer && ownsPairedDestinationIncumbent(transfer) &&
             localCastSelection() == selection && tiles.map { it.feed } == selectedFeeds &&
             hudClockEpoch == epoch && playing == advancing && playbackSpeed == speed &&
-            !externalDisplayRequested && mapMode == MapMode.OFF && !towerOpen &&
+            !externalDisplayRequested && mapMode == requestedMap && towerOpen == requestedTower &&
             auth == AuthState.SIGNED_IN && api === account && account.ascendon == token && account.entitlement == entitlement &&
             DefaultNetworkEpoch.snapshot() == network && playOfferEpoch.owns(permission)
         val work = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var provisional: app.grandvisor.cast.local.PitwallTls.Provisional? = null
             var pendingConnection: app.grandvisor.cast.local.FcastConnection? = null
             var pendingRelay: app.grandvisor.cast.SceneCastRelay? = null
+            var stagedTiming: app.grandvisor.cast.CastTimingPublisher? = null
             var adoptedAttempt: Long? = null
             try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -1834,7 +1838,8 @@ class AppState(
                 link.start(handshakeTimeoutMs = 100_000)
                 if (!link.send(protocol.VERSION, JSONObject().put("version", 3))) return@launch
                 val capabilities = kotlinx.coroutines.withTimeoutOrNull(95_000L) { candidate.capabilities.await() } ?: return@launch
-                if (!current()) return@launch
+                if (!current() || needsTiming && (capabilities.optInt("pitwallOverlays") != 1 ||
+                            capabilities.optInt("pitwallHandoffTiming") != 1)) return@launch
                 castAwaitingTvApprovalCode = null
                 val (load, custom) = when (media) {
                     is PairedDestinationMedia.Clear -> {
@@ -1873,6 +1878,8 @@ class AppState(
                     }
                 }
                 if (!current() || incumbentBuffering()) return@launch
+                if (needsTiming) custom.put("pitwallHandoffTiming", JSONObject()
+                    .put("map", requestedMap != MapMode.OFF).put("tower", requestedTower))
                 load.put("time", incumbentPosition() / 1_000.0).put("speed", speed).put("volume", 0)
                     .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV")
                         .put("custom", custom.put("playbackId", loadId)))
@@ -1905,11 +1912,40 @@ class AppState(
                     false
                 } == true
                 if (!ready || !current() || !aligned()) return@launch
+                if (needsTiming) {
+                    val timing = app.grandvisor.cast.CastTimingPublisher(context, this@AppState) clock@ {
+                        val status = candidate.status ?: return@clock null
+                        val position = candidatePosition() ?: return@clock null
+                        val equivalent = targetInCandidate() ?: return@clock null
+                        mapTimeAt(incumbentPosition())?.let { utc ->
+                            app.grandvisor.cast.CastTimingPublisher.StagedClock(status.epoch, position, utc + position - equivalent)
+                        }
+                    }
+                    stagedTiming = timing
+                    val steps = app.grandvisor.cast.CastTimingProtocol.predictionStepsForReceiver(
+                        capabilities.optInt("pitwallMapPredictionSteps", 0))
+                    val drawn = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
+                        while (current() && aligned()) {
+                            if (candidate.timingReady(requestedMap != MapMode.OFF, requestedTower)) return@withTimeoutOrNull true
+                            val packetEpoch = candidate.status?.epoch ?: return@withTimeoutOrNull false
+                            val packets = timing.messages(loadId, steps, capabilities.optInt("pitwallOvertakes") == 1)
+                            if (packets.isNotEmpty()) {
+                                if (current() && candidate.status?.epoch == packetEpoch && link.sendTimingBatch(packets))
+                                    candidate.timingSent(packetEpoch, timing.lastIssuedSequence)
+                                else timing.requestFullRefresh()
+                            }
+                            kotlinx.coroutines.delay(100L)
+                        }
+                        false
+                    } == true
+                    if (!drawn || !current() || !aligned()) return@launch
+                }
                 if (!mutePairedDestinationIncumbent(transfer) || !current() || !aligned()) return@launch
                 val requestedMute = mutedAll
                 if (!candidate.requestVolume(link, if (requestedMute) 0 else 1) ||
                     kotlinx.coroutines.withTimeoutOrNull(CAST_RETAINED_LAYOUT_RECEIPT_MS) { candidate.volumeApplied.await() } == null ||
-                    !current() || !aligned() || mutedAll != requestedMute) return@launch
+                    !current() || !aligned() || mutedAll != requestedMute ||
+                    needsTiming && !candidate.timingReady(requestedMap != MapMode.OFF, requestedTower)) return@launch
 
                 val status = candidate.status ?: return@launch
                 val position = candidatePosition() ?: return@launch
@@ -1939,9 +1975,10 @@ class AppState(
                 }
                 castDeviceName = device.name
                 sendCaptionPreferenceToReceiver()
+                stagedTiming?.adoptActiveClock()
                 when (media) {
-                    is PairedDestinationMedia.Clear -> startCastSceneUpdates(requireNotNull(pendingRelay))
-                    is PairedDestinationMedia.Direct -> startDirectCastSceneUpdates(media.route)
+                    is PairedDestinationMedia.Clear -> startCastSceneUpdates(requireNotNull(pendingRelay), stagedTiming)
+                    is PairedDestinationMedia.Direct -> startDirectCastSceneUpdates(media.route, stagedTiming)
                 }
                 castStatus = "Playing on $castDeviceName."
                 message = castStatus
@@ -1953,6 +1990,7 @@ class AppState(
                 if (adoptedAttempt == null) {
                     pendingConnection?.close() ?: runCatching { provisional?.socket?.close() }
                     castResources.closeArchiveSession(pendingRelay)
+                    stagedTiming?.close()
                 }
                 if (pairedDestinationTransfer === transfer) {
                     pairedDestinationTransfer = null
@@ -4017,20 +4055,18 @@ class AppState(
         startDirectCastSceneUpdates(requireNotNull(directCast))
     }
 
-    private fun startDirectCastSceneUpdates(state: app.grandvisor.cast.DirectCastRoute) {
+    private fun startDirectCastSceneUpdates(state: app.grandvisor.cast.DirectCastRoute,
+                                            preparedTiming: app.grandvisor.cast.CastTimingPublisher? = null) {
         castSceneJob?.cancel()
         castSceneJob = scope.launch {
-            val timing = app.grandvisor.cast.CastTimingPublisher(context, this@AppState)
+            val timing = preparedTiming ?: app.grandvisor.cast.CastTimingPublisher(context, this@AppState)
             var previous: VideoScene? = null
             try { while (directCast === state) {
                 if (tiles.size != 1 || tiles.singleOrNull()?.feed?.sourceStream?.profileLabel != state.label) {
                     if (canReplaceCastSelection()) prepareFullSceneCast(true)
                 } else if (castSceneConfirmed) {
                     directCastScene(state)?.let { model ->
-                        if (model != previous) {
-                            sendLocalCastScene(model)
-                            previous = model
-                        }
+                        if (model != previous && sendLocalCastScene(model)) previous = model
                     }
                 }
                 publishLocalCastTiming(timing, state.contentId)
@@ -4519,13 +4555,14 @@ class AppState(
         )
     }
 
-    private fun startCastSceneUpdates(relay: app.grandvisor.cast.SceneCastRelay) {
+    private fun startCastSceneUpdates(relay: app.grandvisor.cast.SceneCastRelay,
+                                      preparedTiming: app.grandvisor.cast.CastTimingPublisher? = null) {
         castSceneJob?.cancel()
         val contentId = leaderTile()?.contentId
         castSceneJob = scope.launch {
             var last: VideoScene? = null
             var loops = 0
-            val timing = app.grandvisor.cast.CastTimingPublisher(context, this@AppState)
+            val timing = preparedTiming ?: app.grandvisor.cast.CastTimingPublisher(context, this@AppState)
             try { while (castRelay === relay) {
                 val programme = tiles.firstOrNull { it.audible }?.feed?.sourceStream?.profileLabel
                 val programmeChanged = programme in relay.session.audioUris && programme != relay.programmeLabel

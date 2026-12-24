@@ -22,6 +22,25 @@ internal class PairedArchiveHandoff(val loadId: String, private val nowMs: () ->
         private set
     private var volumeRequest: Pair<String, Int>? = null
     val volumeApplied = CompletableDeferred<Unit>()
+    private data class Draw(val epoch: Long, val sequence: Long, val rows: Int, val cars: Int)
+    private val issuedTiming = LinkedHashSet<Long>()
+    private var timingEpoch = -1L
+    private var timingDraw: Draw? = null
+
+    fun timingSent(epoch: Long, sequence: Long) {
+        if (timingEpoch != epoch) {
+            timingEpoch = epoch
+            issuedTiming.clear()
+            timingDraw = null
+        }
+        issuedTiming.add(sequence)
+        if (issuedTiming.size > 16) issuedTiming.remove(issuedTiming.first())
+    }
+
+    fun timingReady(map: Boolean, tower: Boolean): Boolean = timingDraw?.let { draw ->
+        draw.epoch == status?.epoch && draw.sequence in issuedTiming &&
+            (!map || draw.cars > 0) && (!tower || draw.rows > 0)
+    } == true
 
     fun requestAlignment(connection: FcastConnection, targetMs: Long): Boolean {
         val previous = status ?: return false
@@ -56,6 +75,15 @@ internal class PairedArchiveHandoff(val loadId: String, private val nowMs: () ->
         when (packet.opcode) {
             FcastProtocol.RENDERING -> rendered = true
             FcastProtocol.PLAYBACK_UPDATE -> acceptStatus(body)
+            FcastProtocol.TIMING -> if (body.optString("kind") == "handoffDrawn") {
+                val epoch = body.optLong("clockEpoch", -1L)
+                val sequence = body.optLong("sequence", -1L)
+                val rows = body.optInt("rows", -1)
+                val cars = body.optInt("cars", -1)
+                if (epoch == timingEpoch && sequence in issuedTiming &&
+                    sequence > 0L && rows in 0..24 && cars in 0..24)
+                    timingDraw = Draw(epoch, sequence, rows, cars)
+            }
             FcastProtocol.UI_CONTROL -> when (body.optString("action")) {
                 "outputHandoffAligned" -> {
                     val (ticket, beforeEpoch) = alignRequest ?: return

@@ -44,6 +44,7 @@ internal class CastTimingReceiver(private val nowMs: () -> Long = SystemClock::e
         private set
     private var pendingLegacySeek: Pair<Long, Long>? = null
     private var lastSequence = -1L
+    internal val drawnFrameSequence: Long? get() = lastSequence.takeIf { frame != null && it > 0L }
     // All state mutation stays on the owner UI scope; this lease prevents a
     // completed background parse from publishing after stop or a seek.
     private var mutationGeneration = 0L

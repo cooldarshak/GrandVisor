@@ -2878,6 +2878,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(transfer.index("candidate.requestAlignment("), transfer.index("mutePairedDestinationIncumbent(transfer)"))
         self.assertLess(transfer.index("mutePairedDestinationIncumbent(transfer)"), transfer.index("candidate.volumeApplied.await()"))
         self.assertLess(transfer.index("candidate.volumeApplied.await()"), transfer.index("stopCasting(resumeLocal = false"))
+        self.assertLess(transfer.index("candidate.timingReady("), transfer.index("mutePairedDestinationIncumbent(transfer)"))
+        self.assertIn("stagedTiming?.adoptActiveClock()", transfer)
         self.assertIn("if (transfer.muteRequested) restorePairedDestinationIncumbent(transfer)", transfer)
         mute = sender.split("private suspend fun mutePairedDestinationIncumbent(", 1)[1].split(
             "private fun restorePairedDestinationIncumbent(", 1)[0]
@@ -3581,7 +3583,7 @@ class ProductionWiringTests(unittest.TestCase):
                         publisher.index("publicationEpoch.commit(epoch)"))
         encoded=publisher.split("val packets = withContext(Dispatchers.Default)",1)[1].split("publicationEpoch.commit(epoch)",1)[0]
         self.assertIn("output.onEach(TimingMessageChunks::validateLocal)",encoded)
-        self.assertIn("app.castTimingEpoch!=epoch || refreshSerial!=refresh",encoded)
+        self.assertIn("currentEpoch()!=epoch || refreshSerial!=refresh",encoded)
         self.assertIn("requestFullRefresh()",encoded)
         self.assertLess(receiver.index("val next = decodedFrame ?: CastTimingProtocol.decodeFrame"),
                         receiver.index("if (epoch != null) clockEpoch = epoch"))

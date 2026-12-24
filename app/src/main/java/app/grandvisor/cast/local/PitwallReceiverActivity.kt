@@ -294,6 +294,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     private val timingState = CastTimingReceiver()
     private var timingPeer = false
     private var timingReported = false
+    private var handoffTimingDrawnEpoch = -1L
     private var lastTimingHealthAtMs = -1L
     private var approved = false
     private var versionReceived = false
@@ -516,6 +517,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             .put("pitwallRetainedLayoutReceipt", 1)
             .put("pitwallOutputHandoffMute", 1)
             .put("pitwallOutputHandoffAlign", 1)
+            .put("pitwallHandoffTiming", 1)
             .put("pitwallWidevine", 1).put("pitwallDirect", 1).put("pitwallCaptions", 1).put("pitwallCaptionOwnerControl", 1)
             .put("pitwallMapPredictionSteps", CastTimingProtocol.MAX_PREDICTION_STEPS).put("pitwallOvertakes",1)
             .put("pitwallCaptionTrackMetadata", 1).put("pitwallDirectQuality", 1).put("pitwallRememberedPeers", 1))
@@ -1208,6 +1210,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         timingState.clear()
         receiverClockProbeGate.clear()
         timingReported = false
+        handoffTimingDrawnEpoch = -1L
         pendingNativeAudio = NativeAudioControl.initialIndex(custom)
         nativeProgrammeAudio = pendingNativeAudio != null
         confirmedNativeAudio = null
@@ -1918,6 +1921,22 @@ class PitwallReceiverActivity : ComponentActivity() {
         pendingHandoffAlignment = null
     }
 
+    private fun reportHandoffTimingDraw(current: ExoPlayer, rows: Int, cars: Int) {
+        val options = playData?.optJSONObject("metadata")?.optJSONObject("custom")?.optJSONObject("pitwallHandoffTiming") ?: return
+        val owner = connection ?: return
+        val epoch = timingState.clockEpoch
+        val sequence = timingState.drawnFrameSequence ?: return
+        val load = playbackId()
+        if (!active || !timingPeer || player !== current || handoffTimingDrawnEpoch == epoch ||
+            (options.optBoolean("tower") && rows <= 0) || (options.optBoolean("map") && cars <= 0)) return
+        handoffTimingDrawnEpoch = epoch
+        window.decorView.post {
+            if (active && player === current && connection === owner && playbackId() == load && timingState.clockEpoch == epoch)
+                owner.send(FcastProtocol.TIMING, JSONObject().put("kind", "handoffDrawn").put("playbackId", load)
+                    .put("clockEpoch", epoch).put("sequence", sequence).put("rows", rows).put("cars", cars))
+        }
+    }
+
     private fun applyOutputHandoffVolume(body: JSONObject) {
         val owner = connection?.takeIf { it.secureSession != null } ?: return
         val current = player ?: return
@@ -2114,6 +2133,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         receiverControlsFocused = false; captionSettingsMenu = false
         active = false
         timingState.clear(); receiverClockProbeGate.clear(); timingReported = false; lastTimingHealthAtMs = -1L
+        handoffTimingDrawnEpoch = -1L
         receiverCaptionTracks = emptyList(); receiverCaptionTrackCount = 0
         directQuality = VideoQuality.AUTO; directQualityOffers = org.json.JSONArray(); directActualInput = null
         pendingNativeAudio = null; submittedNativeAudio = null
@@ -2245,6 +2265,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                             CastTimingLayer(timingState, model.width, model.height, remember { { displayedControllerPosition() } }, { number, action ->
                                 connection?.send(FcastProtocol.UI_CONTROL, JSONObject().put("action",action).put("number", number).put("playbackId",playbackId()))
                             }, { rows, cars ->
+                                reportHandoffTimingDraw(current, rows, cars)
                                 if (player === current && generation == viewGeneration && !timingReported && (rows > 0 || cars > 0)) {
                                     timingReported = true
                                     window.decorView.post {
