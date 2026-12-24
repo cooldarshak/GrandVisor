@@ -110,7 +110,7 @@ class LiveOverlayWiringTest(unittest.TestCase):
         external = source("cast/local/ExternalDisplayController.kt")
         canvas, overlays = external.split("private fun ExternalTimingOverlays", 1)
         self.assertIn("PlaybackVideoCanvas(app, width, height, viewerOutput = video)", canvas)
-        self.assertNotIn("CastTimingPublisher(activity, app)", canvas)
+        self.assertNotIn("CastTimingPublisher(", canvas)
         self.assertRegex(canvas, r"if \(app\.mapMode != MapMode\.OFF \|\| app\.towerOpen \|\| "
                                  r"app\.settings\.activeOvertakeOptions\.enabled\)\s*\{\s*ExternalTimingOverlays\(")
         self.assertIn('state.acceptLocal(publisher.localMessages("presentation"), "presentation")', overlays)

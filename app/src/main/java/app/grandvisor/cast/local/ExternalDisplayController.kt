@@ -48,7 +48,7 @@ internal class ExternalPresentationOutput(val displayId: Int, val secure: Boolea
 /** Public Android presentation route only. OEM Miracast negotiation remains with the OS. */
 internal class ExternalDisplayController(private val activity: FragmentActivity, private val app: AppState) : AutoCloseable {
     private val router = activity.getSystemService(Context.MEDIA_ROUTER_SERVICE) as MediaRouter
-    private var presentation: TvPresentation? = null
+    private var presentation: ExternalPlaybackPresentation? = null
     private var requestedDisplay = -1
     private var closed = false
     private var retirementUnverified = false
@@ -104,7 +104,7 @@ internal class ExternalDisplayController(private val activity: FragmentActivity,
         val output = ExternalPresentationOutput(display.displayId, protectedVideo)
         app.setExternalDisplay(output, display.name)
         try {
-            val next = TvPresentation(activity, display, app, protectedVideo, output.video)
+            val next = ExternalPlaybackPresentation(activity, display, app, output)
             presentation = next
             next.setOnDismissListener { if (presentation === next) { presentation = null; app.setExternalDisplay(null) } }
             next.show()
@@ -144,8 +144,9 @@ internal class ExternalDisplayController(private val activity: FragmentActivity,
 private fun requiresProtectedExternalVideo(app: AppState) =
     app.tiles.any { it.feed.sourceStream.licenseUrl != null && !it.feed.usesSoftwareDrm }
 
-private class TvPresentation(private val activity: FragmentActivity, display: Display, private val app: AppState,
-                             val protectedVideo: Boolean, private val video: ViewerOutput) : Presentation(activity, display) {
+internal class ExternalPlaybackPresentation(private val hostContext: Context, display: Display, private val app: AppState,
+                                            private val output: ExternalPresentationOutput) : Presentation(hostContext, display) {
+    val protectedVideo get() = output.secure
     private val owner = PresentationOwner()
     private var retired by mutableStateOf(false)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -159,10 +160,10 @@ private class TvPresentation(private val activity: FragmentActivity, display: Di
                 AppTheme(app.settings.appearance, app.settings.style) {
                     // A source change can recompose before the route watchdog.
                     // Do not attach video to a window with an obsolete mode.
-                    if (!retired && app.externalDisplayRequested && app.externalDisplayActive &&
+                    if (!retired && app.externalDisplayRequested && app.ownsExternalDisplay(output) &&
                         requiresProtectedExternalVideo(app) == protectedVideo &&
-                        (!protectedVideo || ExternalDisplayController.supportsProtectedDisplay(this@TvPresentation.display.flags)))
-                        ExternalCanvas(activity, app, video)
+                        (!protectedVideo || ExternalDisplayController.supportsProtectedDisplay(this@ExternalPlaybackPresentation.display.flags)))
+                        ExternalCanvas(hostContext, app, output.video)
                 }
             }
         })
@@ -185,9 +186,9 @@ private class PresentationOwner : LifecycleOwner, SavedStateRegistryOwner {
 }
 
 @Composable
-private fun ExternalCanvas(activity: FragmentActivity, app: AppState, video: ViewerOutput) {
-    val metrics = activity.resources.displayMetrics
-    val sourceDensity = remember { Density(metrics.density, activity.resources.configuration.fontScale) }
+private fun ExternalCanvas(sourceContext: Context, app: AppState, video: ViewerOutput) {
+    val metrics = sourceContext.resources.displayMetrics
+    val sourceDensity = remember { Density(metrics.density, sourceContext.resources.configuration.fontScale) }
     val (width, height) = app.canvasSize
     BoxWithConstraints(Modifier.fillMaxSize().background(Ink.background), contentAlignment = Alignment.Center) {
         if (width > 0 && height > 0) {
@@ -209,7 +210,7 @@ private fun ExternalCanvas(activity: FragmentActivity, app: AppState, video: Vie
                     }
                 }
                 if (app.mapMode != MapMode.OFF || app.towerOpen || app.settings.activeOvertakeOptions.enabled) {
-                    ExternalTimingOverlays(activity, app, width, height)
+                    ExternalTimingOverlays(sourceContext, app, width, height)
                 }
             }
         }
@@ -217,9 +218,9 @@ private fun ExternalCanvas(activity: FragmentActivity, app: AppState, video: Vie
 }
 
 @Composable
-private fun ExternalTimingOverlays(activity: FragmentActivity, app: AppState, width: Float, height: Float) {
-    val state = remember(activity, app) { CastTimingReceiver() }
-    val publisher = remember(activity, app) { CastTimingPublisher(activity, app) }
+private fun ExternalTimingOverlays(sourceContext: Context, app: AppState, width: Float, height: Float) {
+    val state = remember(sourceContext, app) { CastTimingReceiver() }
+    val publisher = remember(sourceContext, app) { CastTimingPublisher(sourceContext, app) }
     LaunchedEffect(publisher) {
         try {
             while (true) {

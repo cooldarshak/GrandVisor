@@ -3,6 +3,12 @@ package app.grandvisor
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyCharacterMap
@@ -13,6 +19,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.FileDataSource
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.grandvisor.cast.local.ExternalPlaybackPresentation
+import app.grandvisor.cast.local.ExternalPresentationOutput
 import app.grandvisor.scene.SingleDecoderSceneTestActivity
 import app.grandvisor.tiled.CmafBoxInspector
 import app.grandvisor.tiled.CmafHttpReader
@@ -24,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -51,6 +60,10 @@ class TvMultiviewNavigationAndroidTest {
         var owner: AppState? = null
         var session: HevcArchiveVodSession? = null
         var view: ComposeView? = null
+        val displayDrain = HandlerThread("GrandVisorTvFixtureDisplay").apply { start() }
+        var displaySink: ImageReader? = null
+        var virtualDisplay: VirtualDisplay? = null
+        var wirelessPresentation: ExternalPlaybackPresentation? = null
         lateinit var feed: FeedPlayer
         try {
             val labels = listOf("broadcast", "onboard-one", "onboard-two", "onboard-three")
@@ -232,8 +245,43 @@ class TvMultiviewNavigationAndroidTest {
                 assertEquals(1, app.observedActiveVideoDecoders)
                 assertTrue(app.towerOpen && app.mapMode == MapMode.TRACK)
             }
+
+            lateinit var programme: Tile
+            lateinit var wirelessOutput: ExternalPresentationOutput
+            instrumentation.runOnMainSync {
+                programme = app.tiles.single { it.feed === feed }
+                val reader = ImageReader.newInstance(320, 180, PixelFormat.RGBA_8888, 2)
+                displaySink = reader
+                reader.setOnImageAvailableListener({ it.acquireLatestImage()?.close() }, Handler(displayDrain.looper))
+                val display = checkNotNull(activity.getSystemService(DisplayManager::class.java)
+                    .createVirtualDisplay("GrandVisor wireless fixture", 320, 180, 160, reader.surface,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+                            DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION))
+                virtualDisplay = display
+                wirelessOutput = ExternalPresentationOutput(display.display.displayId, secure = false)
+                app.requestExternalDisplayPlayback()
+                app.setExternalDisplay(wirelessOutput)
+                assertFalse("The current phone picture qualified a display that has not attached",
+                    app.directorExternalFrameReady(programme))
+                wirelessPresentation = ExternalPlaybackPresentation(activity, display.display, app, wirelessOutput)
+                wirelessPresentation?.show()
+            }
+            await("The virtual TV did not submit the programme through the original decoder") {
+                app.directorExternalFrameReady(programme) && feed.player.isPlaying &&
+                    app.observedActiveVideoDecoders == 1
+            }
+            instrumentation.runOnMainSync {
+                app.setExternalDisplay(ExternalPresentationOutput(wirelessOutput.displayId, secure = false))
+                assertFalse("A prior presentation on the same display qualified the replacement",
+                    app.directorExternalFrameReady(programme))
+                android.util.Log.i("GrandVisorTvInput", "WIRELESS_PROGRAMME_OUTPUT_PROOF virtualDisplay=true decoders=1")
+            }
         } finally {
             instrumentation.runOnMainSync {
+                wirelessPresentation?.dismiss()
+                owner?.clearExternalDisplayRequest()
+                virtualDisplay?.release()
+                displaySink?.setOnImageAvailableListener(null, null)
                 view?.disposeComposition()
                 owner?.let { app ->
                     app.settings.updateDiagnosticLogging(false)
@@ -242,6 +290,9 @@ class TvMultiviewNavigationAndroidTest {
                 scope.cancel()
                 activity.finish()
             }
+            displayDrain.quitSafely()
+            displayDrain.join(5000L)
+            displaySink?.close()
             activity.awaitDestroyed()
             session?.close()
             directory.deleteRecursively()

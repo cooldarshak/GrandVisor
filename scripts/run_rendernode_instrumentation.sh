@@ -402,7 +402,9 @@ run_extra_integration_gate() {
         grep -q "$marker" "$output" || failed_gates+=("$marker")
       done ;;
     *TvMultiviewNavigationAndroidTest)
-      adb logcat -d -s GrandVisorTvInput:I '*:S' >> "$output" ;;
+      adb logcat -d -s GrandVisorTvInput:I '*:S' >> "$output"
+      grep -q 'WIRELESS_PROGRAMME_OUTPUT_PROOF virtualDisplay=true decoders=1' "$output" ||
+        failed_gates+=("WirelessProgrammeOutputEvidence") ;;
     *BakedCastEncodedAvAndroidTest)
       adb logcat -d -s PitwallCastProof:I '*:S' >> "$output"
       grep -q BAKED_REAL_AV_PROOF "$output" || failed_gates+=("BakedCastEncodedAvEvidence") ;;

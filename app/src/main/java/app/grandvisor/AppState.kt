@@ -1293,6 +1293,7 @@ class AppState(
         externalDisplayOutput = output
         externalDisplayName = name
     }
+    internal fun ownsExternalDisplay(output: ExternalPresentationOutput): Boolean = externalDisplayOutput === output
     internal fun clearExternalDisplayRequest() {
         externalDisplayRequested = false
         setExternalDisplay(null)
@@ -12851,7 +12852,7 @@ class AppState(
         return (settings.directorMode == DirectorMode.AUTO && settings.directorPitOnboards) || directorPitTrialCurrent()
     }
 
-    private fun directorExternalFrameReady(programme: Tile): Boolean {
+    internal fun directorExternalFrameReady(programme: Tile): Boolean {
         val output = externalDisplayOutput ?: return true
         val owner = singleDecoderScenePlayer ?: return programme.feed.hasDirectFrameOnDisplay(output.displayId)
         val atlas = installedAtlasFor(owner) ?: return false
