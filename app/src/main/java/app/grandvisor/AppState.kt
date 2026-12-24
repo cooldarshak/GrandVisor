@@ -13052,11 +13052,8 @@ class AppState(
     internal val directorHasCoverageToUndo: Boolean get() = directorCoverageFeeds.keys.any(::isTemporaryDirectorOnboard)
     internal var directorPitVisits by mutableStateOf(emptyList<DirectorPitVisit>())
         private set
-    private val directorQualifications by lazy(LazyThreadSafetyMode.NONE) {
-        runCatching {
-            context.assets.open("grandvisor-director-qualified-routes.json").bufferedReader().use { JSONObject(it.readText()) }
-        }.getOrNull()
-    }
+    private var directorQualifications: kotlinx.coroutines.Deferred<JSONObject?>? = null
+    private var directorPolicyCache: Pair<DirectorRouteKey, DirectorCutPolicy?>? = null
     private data class AuthorizedDirectorCut(val offer: PlayInfo, val isCurrent: () -> Boolean)
     private data class DirectorWarmIntent(val moment: DirectorMoment, val slot: Tile, val sheet: FeedPicker,
                                           val offer: AuthorizedDirectorCut)
@@ -13124,13 +13121,26 @@ class AppState(
             .takeIf { it.hasComposedOutput }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun qualifiedDirectorPolicy(route: DirectorRouteKey): DirectorCutPolicy? {
+        directorPolicyCache?.takeIf { it.first == route }?.let { return it.second }
+        val loader = directorQualifications ?: scope.async(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                context.assets.open("grandvisor-director-qualified-routes.json").bufferedReader().use { JSONObject(it.readText()) }
+            }.getOrNull()
+        }.also { directorQualifications = it }
+        if (!loader.isCompleted) return null
+        val routes = runCatching { loader.getCompleted() }.getOrNull()
+        return directorRouteQualification(routes, route).also { directorPolicyCache = route to it }
+    }
+
     internal fun directorAutomaticPolicy(): DirectorCutPolicy? {
         val programme = tiles.singleOrNull { it.audible } ?: return null
         if (runningIndependentDirector(programme)) return standardDirectorPolicy
         val owner = runningClearProgramme(programme.contentId, allowDirectorOutput = true) ?: return null
         val route = exactDirectorRoute(owner) ?: return null
         if (owner.archiveVideoGraph?.adaptiveVideoEligible != true) return null
-        return directorRouteQualification(directorQualifications, route) ?: standardDirectorPolicy
+        return qualifiedDirectorPolicy(route) ?: standardDirectorPolicy
     }
 
     private val standardDirectorPolicy = DirectorCutPolicy(dwellMs = 500L, minimumScoreGap = 0, pitOnboards = true)

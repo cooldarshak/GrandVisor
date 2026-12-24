@@ -103,6 +103,13 @@ internal fun OvertakeSettingsPanel(app:AppState){
     }
 }
 private data class OvertakeTick(val timing:SessionTiming?,val utc:Long,val epoch:Long,val ready:Boolean)
+private data class DirectorOvertakeSample(
+    val batch: OvertakeFrameSampler.Batch?,
+    val moments: List<DirectorMoment>,
+    val shots: List<DirectorShot>,
+    val pits: DirectorPitFrame?,
+    val yellow: Boolean,
+)
 
 /** Compose hardware layers in the existing HWUI viewer. No GL context, decoder,
  * or map/tower invalidation is created. Only active cells animate. */
@@ -172,7 +179,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         return@collect
                     }
                     val priorDirectorUtc = directorUtc
-                    val (batch, moments, pits) = withContext(Dispatchers.Default) {
+                    val (batch, moments, shots, pits, yellow) = withContext(Dispatchers.Default) {
                         val result = if (o.enabled || forDirector && (directorPredictor || directorConfirmed))
                             sampler.through(t, tick.utc, native, engine) else null
                         val events = if (!director) emptyList() else buildList {
@@ -186,29 +193,30 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         }
                         val shots = if (director && views.isNotEmpty())
                             coverage.sample(t, tick.utc, result?.frame, events, views) else emptyList()
-                        Triple(result, events to shots, if (pitDirector || observePitStops) directorPitFrame(t.laps, tick.utc) else null)
+                        val pits = if (pitDirector || observePitStops) directorPitFrame(t.laps, tick.utc) else null
+                        val yellow = (pitDirector || observeOnly && director && DirectorView.INCIDENT in views) &&
+                            t.flags.at(tick.utc, native).yellow.isNotEmpty()
+                        DirectorOvertakeSample(result, events, shots, pits, yellow)
                     }
                     if(app.hudClockEpoch!=tick.epoch||!app.overtakePlaybackReady()||
                         currentOptions!=detectorOptions||currentViews!=views)return@collect
-                    if (pitDirector) app.directorCoverageTick(tick.epoch, tick.utc, moments.second,
-                        t.flags.at(tick.utc, native).yellow.isNotEmpty())
+                    if (pitDirector) app.directorCoverageTick(tick.epoch, tick.utc, shots, yellow)
                     if (observeOnly && director) {
-                        val coverageShot = moments.second.firstOrNull()
+                        val coverageShot = shots.firstOrNull()
                         val pitShot = pits?.visits?.takeIf { it.isNotEmpty() }?.let { visits ->
                             DirectorShot(DirectorView.PIT_STOPS, visits.map { it.driver }, visits.first().enteredUtc, "In the pits")
                         }
                         val shot = if (coverageShot == null || pitShot != null && pitShot.view.priority > coverageShot.view.priority)
                             pitShot else coverageShot
                         observedShot = shot
-                        observedYellow = shot == null && DirectorView.INCIDENT in views &&
-                            t.flags.at(tick.utc, native).yellow.isNotEmpty()
+                        observedYellow = shot == null && DirectorView.INCIDENT in views && yellow
                         if (shot != null) app.observeDirectorOnOutput(shot)
                     }
                     if (pitDirector && pits != null) app.directorPitTick(tick.epoch, pits)
                     if(director){
                         directorUtc = tick.utc
                         if (forDirector && !observeOnly && app.settings.directorMode != DirectorMode.AUTO)
-                            app.directorTick(tick.epoch,tick.utc,moments.first.filter { DirectorView.from(it.reason) in views })
+                            app.directorTick(tick.epoch,tick.utc,moments.filter { DirectorView.from(it.reason) in views })
                     }
                     if(!o.enabled)return@collect
                     if(batch==null||!engine.allowed(batch.frame.condition)){
