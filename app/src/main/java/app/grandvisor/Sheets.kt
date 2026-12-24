@@ -92,6 +92,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
@@ -131,7 +132,8 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker, inlinePicker: Boolean = f
         val firstAction = remember { FocusRequester() }
         val focus = remember(picker) { PickerFocus() }
         val tv = app.isTv
-        val canFocus = !tv || androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+        // A platform dialog owns its focus independently of the viewer window.
+        val canFocus = !inlinePicker || !tv || androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
         if (tv || !inlinePicker &&
                 androidx.compose.ui.platform.LocalInputModeManager.current.inputMode == androidx.compose.ui.input.InputMode.Keyboard) {
             val unavailable = picker.channels.isNullOrEmpty() || picker.error != null
@@ -193,11 +195,12 @@ fun FeedPickerSheet(app: AppState, picker: FeedPicker, inlinePicker: Boolean = f
                                 for ((column, channel) in row.withIndex()) {
                                     var cell = Modifier.size(tileSize).tvFocusReceipt(app, "Picker camera")
                                     if (tv && index == 0 && column == 0) {
-                                        // The lazy item must be attached before requesting focus.
                                         val entry = remember { FocusRequester() }
-                                        cell = cell.focusRequester(entry)
-                                        LaunchedEffect(picker, canFocus) {
-                                            if (canFocus && !focus.entered) focus.entered = entry.requestFocus()
+                                        var placed by remember(entry) { mutableStateOf(false) }
+                                        cell = cell.focusRequester(entry).onPlaced { placed = true }
+                                        LaunchedEffect(picker, canFocus, placed) {
+                                            if (canFocus && placed && !focus.entered)
+                                                focus.entered = entry.requestFocus()
                                         }
                                     }
                                     if (tv && column == row.lastIndex) {
