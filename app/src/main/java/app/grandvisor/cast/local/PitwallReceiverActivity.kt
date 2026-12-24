@@ -860,13 +860,15 @@ class PitwallReceiverActivity : ComponentActivity() {
                         "The replacement relay does not cover the current TV position"
                     }
                 }
-                if (rollback?.checkingReplacement == true) {
-                    rollback.checkingReplacement = false
-                    // Stop requesting incumbent media before authorization or decoder turnover.
-                    sendPlayback()
-                }
                 if(request!=null){
                     if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
+                    // The provider may supersede the incumbent grant as soon
+                    // as this authorized request starts. Stop asking the
+                    // sender to extend that relay before requesting it.
+                    if (rollback?.checkingReplacement == true) {
+                        rollback.checkingReplacement = false
+                        sendPlayback()
+                    }
                     authorizationStarted=true
                     // Even if a newer LOAD cancels this coroutine, the
                     // service may already have superseded the prior PLAY.
@@ -898,6 +900,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                 }
                 nextBody.put("time",requested.positionMs/1000.0)
                     .put("speed",requested.speed).put("volume",requested.volume)
+                // Clear relay validation can await a fresher timeline. Keep
+                // the incumbent demand and its sampled clock until commit.
                 loadingJob=null // Do not cancel this coroutine inside stopPlayback.
                 stopPlayback()
                 ownedEpoch=loadEpoch

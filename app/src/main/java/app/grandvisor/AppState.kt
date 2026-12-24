@@ -1385,6 +1385,7 @@ class AppState(
     fun openMiracast() {
         castPickerOpen = false
         castCoordinator.cancelGoogleSessionStart()
+        if (externalDisplayActive && localChosen && !castPlaybackHandedOff) stopCasting(resumeLocal = true)
         requestExternalDisplayPlayback()
         message = if (app.grandvisor.cast.local.Miracast.open(context)) {
             "Choose your TV in wireless display controls. GrandVisor moves the picture once the separate TV display opens."
@@ -1393,7 +1394,9 @@ class AppState(
         }
     }
     internal fun connectLocalCast(device: app.grandvisor.cast.local.PitwallDevice, televisionCode: String? = null) {
-        stopFullSceneCast()
+        // A Presentation uses the same local programme. Pair and load the new
+        // receiver while leaving that picture and audio active.
+        if (externalDisplayActive) stopCasting(resumeLocal = true) else stopFullSceneCast()
         connectLocalCastAttempt(device, null, true, televisionCode)
     }
 
@@ -1931,6 +1934,13 @@ class AppState(
             tiles.forEach { it.feed.suspendForRemotePlayback(true) }
         }
         radioPlayer?.pause()
+        // Paired receivers start muted. Their current-load rendering receipt
+        // reaches this method before the caller enables receiver audio.
+        if (localChosen && externalDisplayActive) {
+            stopExternalDisplay()
+            clearExternalDisplayRequest()
+            android.util.Log.i("PitwallCast", "WIRELESS_PRESENTATION_HANDOFF load=$localLoadId destination=GRANDVISOR_TV")
+        }
         android.util.Log.i("PitwallCast", "LOCAL_PLAYBACK_STOPPED transport=${if (localChosen) "FCast" else "GoogleCast"} feeds=${tiles.size} senderMode=REMOTE_CONTROLLER visibleVideoRequested=false audibleAudioRequested=false")
     }
     private fun returnCastPlayback() {
@@ -2279,8 +2289,13 @@ class AppState(
             .zip(selectedQualities.map { it.targetHeight }).toMap()
         val castQuality = PerFeedQualityPolicy.commonDecoderQuality(selectedQualities)
         val verifiedClear = !(qualityReplacement && castRelay != null) && hasVerifiedClearCastScene(castTiles)
+        // Baked Cast has to take the local decoder surface before it can
+        // publish. Use the paired receiver's own renderer when preserving a
+        // wireless Presentation during the transition.
+        val retainPresentation = localChosen && externalDisplayActive
+        val bakeClear = verifiedClear && !retainPresentation
         val overlayRoute = app.grandvisor.cast.CastOverlayDeliveryPolicy.choose(
-            verifiedClear, localChosen, usesLayoutCastReceiver)
+            bakeClear, localChosen, usesLayoutCastReceiver)
         val overlaysRequested = towerOpen || mapMode != MapMode.OFF
         android.util.Log.i("PitwallCast", "CAST_OVERLAY_ROUTE=${overlayRoute.name} " +
             "baked=${overlayRoute.baked} fullOverlays=${overlayRoute.fullOverlays} " +
@@ -2297,12 +2312,12 @@ class AppState(
             return
         }
         castVideoOnlyOffer = false
-        if (!verifiedClear && localChosen && overlaysRequested && !localTimingSupported) {
+        if (!bakeClear && localChosen && overlaysRequested && !localTimingSupported) {
             castStatus = "The Pitwall Cast receiver does not support timing overlays. Update its TV app."
             message = castStatus
             return
         }
-        if (verifiedClear && !googleTimingCandidate()) {
+        if (bakeClear && !googleTimingCandidate()) {
             // The composed VIDEO track has passed the clear-CMAF gate. Source-player
             // DRM keys or a licence URL do not retroactively encrypt these samples.
             // PixelCopy separately refuses a FLAG_SECURE window.
@@ -2310,7 +2325,7 @@ class AppState(
             prepareBakedCast(castTiles)
             return
         }
-        if (castTiles.any { it.feed.isDescriptorOnly }) {
+        if (!(retainPresentation && verifiedClear) && castTiles.any { it.feed.isDescriptorOnly }) {
             if(needsDeferredModeRestore()&&!castingActive&&!castPlaybackHandedOff) {
                 castStatus="Preparing the ordinary feeds for Cast while retaining the current scene."
                 message=castStatus
@@ -2373,6 +2388,9 @@ class AppState(
                     ?.takeIf { it.sourceLabels.toSet() == expectedLabels && it.sourceLabels.size == expectedLabels.size &&
                         QualityDisclosurePolicy.canReuseCastComposition(requestedHeights,
                             it.actualSourceDimensions, it.offeredSourceDimensions, qualityReplacement) }
+                if (retainPresentation && verifiedClear && activeComposition == null) {
+                    throw IOException("The installed replay changed. The wireless picture is still playing. Retry Cast.")
+                }
                 val session = activeComposition ?: run {
                     val capture = F1ArchiveFeedCapture(userAgent, api.ascendon.orEmpty(), api.entitlement.orEmpty(),
                             finiteMetadataReuse = finiteArchiveMetadataReuse)

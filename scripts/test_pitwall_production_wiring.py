@@ -2755,6 +2755,20 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(activate_wireless.index("if (!externalDisplayRequested || tiles.isEmpty()) return false"),
                         activate_wireless.index("stopCasting(resumeLocal = true)"))
 
+    def test_wireless_presentation_waits_for_paired_receiver_rendering(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        connect = sender.split("internal fun connectLocalCast(", 1)[1].split(
+            "private fun connectLocalCastAttempt(", 1)[0]
+        self.assertIn("if (externalDisplayActive) stopCasting(resumeLocal = true) else stopFullSceneCast()", connect)
+        receipt = sender.split("protocol.RENDERING ->", 1)[1].split("protocol.PLAYBACK_UPDATE ->", 1)[0]
+        self.assertLess(receipt.index("castCoordinator.accepts(renderedId)"), receipt.index("handOffCastPlayback()"))
+        self.assertLess(receipt.index("handOffCastPlayback()"), receipt.index("sendLocalCastVolume()"))
+        handoff = sender.split("private fun handOffCastPlayback(", 1)[1].split("private fun returnCastPlayback(", 1)[0]
+        self.assertLess(handoff.index("suspendForRemotePlayback(true)"), handoff.index("stopExternalDisplay()"))
+        prepare = sender.split("private fun applyFullSceneCast(", 1)[1].split("private fun prepareBakedCast(", 1)[0]
+        self.assertIn("val bakeClear = verifiedClear && !retainPresentation", prepare)
+        self.assertIn("retainPresentation && verifiedClear && activeComposition == null", prepare)
+
     def test_post834_protected_payload_written_directly_to_final_fragment(self):
         base = "app/src/main/java/app/grandvisor/tiled/"
         live = contents(base + "ProtectedHevcLiveComposition.kt")
