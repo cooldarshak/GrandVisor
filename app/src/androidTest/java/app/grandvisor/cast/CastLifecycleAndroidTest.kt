@@ -95,6 +95,14 @@ class CastLifecycleAndroidTest {
             send(socket,FcastProtocol.PLAYBACK_UPDATE,JSONObject().put("playbackId",id).put("state",2)
                 .put("time",seconds).put("duration",600).put("speed",1).put("clockEpoch",0))
         }
+        fun awaitSceneMove(socket: Socket, id: String, x: Double) {
+            repeat(4) {
+                val scene = requireNotNull(awaitPacket(socket, FcastProtocol.SCENE).body)
+                assertEquals(id, scene.getString("playbackId"))
+                if (scene.getJSONArray("windows").getJSONObject(0).getDouble("x") == x) return
+            }
+            error("Updated Cast layout was not sent")
+        }
         fun assertSuspended() = main {
             val owner = checkNotNull(feed)
             assertTrue(checkNotNull(app).castControllerOnly)
@@ -143,6 +151,9 @@ class CastLifecycleAndroidTest {
             until("Actual connected-device service active") { CastConnectionService.activeGenerationForProof() != null }
             val serviceGeneration = CastConnectionService.activeGenerationForProof()
             val retirementBaseline = CastConnectionService.retirementCountForProof()
+            assertSuspended()
+            main { checkNotNull(app).tiles.single().x = 24f }
+            awaitSceneMove(accepted.socket, oldId, 24.0)
             assertSuspended()
             main { checkNotNull(app).retryFullSceneCast() }
             val refusedId = playbackId(requireNotNull(awaitPacket(accepted.socket, FcastProtocol.PLAY).body))

@@ -3214,7 +3214,7 @@ class ProductionWiringTests(unittest.TestCase):
         off_main = budget.split("withContext(kotlinx.coroutines.Dispatchers.IO)", 1)[1].split("}", 1)[0]
         self.assertIn("queryVideoDecoderBudget(pool)", off_main)
         self.assertLess(budget.index("if (catalogueClosed) return@launch"), budget.index("tvDecoderBudgets[pool] = budget"))
-        self.assertIn("if (budget > 1 && tiles.size > 1) applyVideoBudget()", budget)
+        self.assertIn("if (budget.slots > 1 && tiles.size > 1) applyVideoBudget()", budget)
         self.assertIn("return reportedVideoDecoderBudget(null, isTv = true)", budget)
 
     def test_build896_tv_admission_transport_and_generation_fences(self):

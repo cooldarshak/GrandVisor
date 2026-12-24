@@ -73,9 +73,7 @@ internal enum class TvDecoderPool(val mime: String, val secure: Boolean) {
     }
 }
 
-@Volatile
-internal var lastVideoDecoderDiagnostic: String = "HEVC decoder capabilities not queried yet"
-    private set
+internal data class TvVideoDecoderBudget(val slots: Int, val diagnostic: String)
 
 internal fun supportsF1VideoMimeType(supportedTypes: Array<String>, mime: String = F1_VIDEO_MIME_TYPE): Boolean =
     supportedTypes.any { it.equals(mime, ignoreCase = true) }
@@ -92,7 +90,7 @@ internal fun reportedVideoDecoderBudget(reportedMaxInstances: Int?, isTv: Boolea
     return (reported - 1).coerceIn(1, 4)
 }
 
-internal fun queryVideoDecoderBudget(target: TvDecoderPool): Int {
+internal fun queryVideoDecoderBudget(target: TvDecoderPool): TvVideoDecoderBudget {
     return runCatching {
         val codecs = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos
             .filter { !it.isEncoder && supportsF1VideoMimeType(it.supportedTypes, target.mime) }
@@ -107,20 +105,15 @@ internal fun queryVideoDecoderBudget(target: TvDecoderPool): Int {
         val pool = hardware.ifEmpty { candidates }
         val reportedMax = pool.map { it.second }.filter { it > 0 }.maxOrNull()
         val budget = reportedVideoDecoderBudget(reportedMax, isTv = true)
-        lastVideoDecoderDiagnostic =
+        val diagnostic =
             "$target codecs=" + pool.joinToString { it.first.name + ":" + it.second } +
                 "; reportedMax=$reportedMax; appBudget=$budget; secureRequired=${target.secure}"
-        Log.i(
-            "GrandVisorVideoBudget",
-            "$target secureRequired=${target.secure}, codecs=" +
-                pool.joinToString { it.first.name + ":" + it.second } +
-                ", reportedMax=$reportedMax, appBudget=$budget",
-        )
-        budget
+        Log.i("GrandVisorVideoBudget", diagnostic)
+        TvVideoDecoderBudget(budget, diagnostic)
     }.getOrElse {
-        lastVideoDecoderDiagnostic = "$target capability query failed: ${it.javaClass.simpleName}: ${it.message}"
+        val diagnostic = "$target capability query failed: ${it.javaClass.simpleName}"
         Log.w("GrandVisorVideoBudget", "Unable to query $target decoder capacity; allowing one TV video decoder", it)
-        1
+        TvVideoDecoderBudget(reportedVideoDecoderBudget(null, isTv = true), diagnostic)
     }
 }
 

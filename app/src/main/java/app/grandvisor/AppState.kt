@@ -4,6 +4,7 @@ import app.grandvisor.tiled.ArchiveCameraChange.Block as CameraBlock
 
 import app.grandvisor.cast.LocalCastMedia
 import app.grandvisor.cast.local.ExternalPresentationOutput
+import app.grandvisor.scene.VideoScene
 import app.grandvisor.tiled.NativeStitchingSelection
 
 import androidx.media3.common.C
@@ -1744,7 +1745,7 @@ class AppState(
     }
     private fun loadLocalCastMedia(
         relay: app.grandvisor.cast.SceneCastRelay,
-        scene: JSONObject = castVideoScene(relay.session) ?: throw IOException("The phone layout is not ready."),
+        scene: VideoScene,
     ) {
         val link = localConnection ?: throw IOException("TV disconnected during preparation")
         val time = castFramePositionMs.coerceAtLeast(0L)
@@ -1754,7 +1755,8 @@ class AppState(
             .put("container", "application/x-mpegURL").put("url", relay.googleCastMediaUrl)
             .put("time", time / 1000.0).put("speed", playbackSpeed).put("volume", if (mutedAll || holdAudio) 0 else 1)
             .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV")
-                .put("custom", JSONObject().put("pitwallScene", scene).put("playbackId", nextLoadId)))
+                .put("custom", JSONObject().put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(scene))
+                    .put("playbackId", nextLoadId)))
         if (!link.sendPlaybackLoad(body, playing)) throw IOException("TV rejected playback load")
         retainedLocalLoad = retainedLoad(link, nextLoadId, LocalCastMedia.Archive(relay))
         beginLocalCastLoad(nextLoadId, holdAudio)
@@ -2598,7 +2600,7 @@ class AppState(
     }
     private fun loadGoogleCastMedia(
         relay: app.grandvisor.cast.SceneCastRelay,
-        layoutScene: JSONObject? = if (usesLayoutCastReceiver) castVideoScene(relay.session) else null,
+        layoutScene: VideoScene? = if (usesLayoutCastReceiver) castVideoScene(relay.session) else null,
     ) {
         val client = googleCastRemoteClient ?: return
         val timingDescriptor = if (googleTimingCandidate())
@@ -2624,6 +2626,7 @@ class AppState(
             failGoogleCastLoad("The phone video layout is not ready. Keep the player open and reconnect Cast.")
             return
         }
+        val encodedLayout = layoutScene?.let(app.grandvisor.cast.CastSceneProtocol::encode)
         val metadata = com.google.android.gms.cast.MediaMetadata(
             com.google.android.gms.cast.MediaMetadata.MEDIA_TYPE_MOVIE
         ).apply {
@@ -2640,7 +2643,7 @@ class AppState(
             .setStreamType(com.google.android.gms.cast.MediaInfo.STREAM_TYPE_BUFFERED)
             .setMetadata(metadata)
             .setCustomData(JSONObject().apply {
-                if (layoutScene != null) put("pitwallScene", layoutScene)
+                if (encodedLayout != null) put("pitwallScene", encodedLayout)
                 if (timingDescriptor != null) put("pitwallTiming", timingDescriptor)
                 put("playbackId", googleLoadId)
             })
@@ -2855,7 +2858,8 @@ class AppState(
         castResources.ensureReplacementCapacity()
         val nextLoadId = java.util.UUID.randomUUID().toString()
         val holdAudio = !castPlaybackHandedOff
-        val custom = JSONObject().put("pitwallDirect", true).put("pitwallScene", scene).put("playbackId", nextLoadId)
+        val custom = JSONObject().put("pitwallDirect", true)
+            .put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(scene)).put("playbackId", nextLoadId)
             .put("pitwallLicense", app.grandvisor.cast.local.ReceiverLicenseRequest(tile.contentId, listOf(channel), channel).encode())
             .apply { if (localDirectQualitySupported) put("pitwallQualityHeight", qualityFor(tile).targetHeight) }
         val body = JSONObject().put("container", "application/dash+xml")
@@ -2878,14 +2882,16 @@ class AppState(
         castSceneJob?.cancel()
         castSceneJob = scope.launch {
             val timing = app.grandvisor.cast.CastTimingPublisher(context, this@AppState)
-            var previous = ""
+            var previous: VideoScene? = null
             try { while (directCast === state) {
                 if (tiles.size != 1 || tiles.singleOrNull()?.feed?.sourceStream?.profileLabel != state.label) {
                     if (canReplaceCastSelection()) prepareFullSceneCast(true)
                 } else if (castSceneConfirmed) {
                     directCastScene(state)?.let { model ->
-                        val text = model.toString()
-                        if (text != previous) { sendLocalCastScene(model); previous = text }
+                        if (model != previous) {
+                            sendLocalCastScene(model)
+                            previous = model
+                        }
                     }
                 }
                 publishLocalCastTiming(timing, state.contentId)
@@ -2893,11 +2899,11 @@ class AppState(
             } } finally { timing.close() }
         }
     }
-    private fun directCastScene(state: app.grandvisor.cast.DirectCastRoute): JSONObject? {
+    private fun directCastScene(state: app.grandvisor.cast.DirectCastRoute): VideoScene? {
         if (canvasW <= 0 || canvasH <= 0) return null
         val tile = tiles.singleOrNull()?.takeIf { it.id == state.tileId && it.w > 0f && it.h > 0f } ?: return null
-        return app.grandvisor.cast.CastSceneProtocol.encode(app.grandvisor.scene.VideoScene(canvasW, canvasH, 1920, 1080, 1,
-            listOf(app.grandvisor.scene.VideoWindow(tile.id, 0, tile.x, tile.y, tile.w, tile.h, tile.z)), 1, 1920, 1080, 1920, 1080))
+        return VideoScene(canvasW, canvasH, 1920, 1080, 1,
+            listOf(app.grandvisor.scene.VideoWindow(tile.id, 0, tile.x, tile.y, tile.w, tile.h, tile.z)), 1, 1920, 1080, 1920, 1080)
     }
 
     /** Last explicit receiver control wins while a protected relay is preparing.
@@ -3001,7 +3007,7 @@ class AppState(
                 // again within the same deadline, without discarding the
                 // candidate or interrupting the currently loaded relay.
                 val layout = kotlinx.coroutines.withTimeout(60_000L) {
-                    var accepted: JSONObject? = null
+                    var accepted: VideoScene? = null
                     while (accepted == null) {
                         validateCastSelection()
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -3098,7 +3104,7 @@ class AppState(
             }
         }
     }
-    private suspend fun awaitCastLayout(current: () -> JSONObject?): JSONObject =
+    private suspend fun awaitCastLayout(current: () -> VideoScene?): VideoScene =
         kotlinx.coroutines.withTimeoutOrNull(2_500L) {
             var layout = current()
             while (layout == null) {
@@ -3122,17 +3128,17 @@ class AppState(
         return windows.takeIf { it.map { window -> window.source }.distinct().size == labels.size }
     }
 
-    private fun nativeCastScene(session: app.grandvisor.cast.NativeComposedCastSession): JSONObject? {
+    private fun nativeCastScene(session: app.grandvisor.cast.NativeComposedCastSession): VideoScene? {
         val geometry = session.geometry ?: return null
         val windows = castWindows(session.sourceLabels) ?: return null
-        return app.grandvisor.cast.CastSceneProtocol.encode(app.grandvisor.scene.VideoScene(canvasW, canvasH,
+        return VideoScene(canvasW, canvasH,
             session.width, session.height, session.sourceLabels.size, windows, geometry.atlasColumns,
             geometry.codedWidth, geometry.codedHeight, geometry.displayWidth, geometry.displayHeight,
-            geometry.mixedSourceRects.map { app.grandvisor.scene.VideoSourceRect(it.x, it.y, it.width, it.height) }))
+            geometry.mixedSourceRects.map { app.grandvisor.scene.VideoSourceRect(it.x, it.y, it.width, it.height) })
     }
 
     private fun loadNativeComposedCast(
-        session: app.grandvisor.cast.NativeComposedCastSession, selected: List<Tile>, targetMs: Long, layout: JSONObject,
+        session: app.grandvisor.cast.NativeComposedCastSession, selected: List<Tile>, targetMs: Long, layout: VideoScene,
         continueReplay: Boolean,
     ) {
         val channels = selected.map { requireNotNull(it.channel.channelId) }
@@ -3141,7 +3147,7 @@ class AppState(
         val link = localConnection ?: throw IOException("TV disconnected during preparation")
         val nextLoadId = java.util.UUID.randomUUID().toString()
         val holdAudio = !castPlaybackHandedOff
-        val custom = JSONObject().put("pitwallScene", layout).put("playbackId", nextLoadId)
+        val custom = JSONObject().put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(layout)).put("playbackId", nextLoadId)
             .put("pitwallAudio", session.selectedAudioIndex)
             .put("pitwallStream", JSONObject().put("originMs", session.originMs).put("durationMs", session.durationMs)
                 .put("contentId", session.contentId).put("live", session.live).apply {
@@ -3165,8 +3171,9 @@ class AppState(
         remoteCastClock.update(targetMs, playing, playbackSpeed, session.durationMs)
         castStatus = "TV is authorizing its licence and preparing one decoder. Waiting for its first frame…"; message = castStatus
     }
-    private fun sendLocalCastScene(model: JSONObject) {
-        localConnection?.send(app.grandvisor.cast.local.FcastProtocol.SCENE, model.put("playbackId", localLoadId))
+    private fun sendLocalCastScene(model: VideoScene) {
+        localConnection?.send(app.grandvisor.cast.local.FcastProtocol.SCENE,
+            app.grandvisor.cast.CastSceneProtocol.encode(model).put("playbackId", localLoadId))
     }
 
     // Only timing publication uses the independent, receiver-sampled clock.
@@ -3280,14 +3287,16 @@ class AppState(
         castSceneJob?.cancel()
         castSceneJob = scope.launch {
             val timing = app.grandvisor.cast.CastTimingPublisher(context, this@AppState)
-            var previous = ""
+            var previous: VideoScene? = null
             try { while (nativeComposedCast === session) {
                 if (tiles.map { it.feed.sourceStream.profileLabel } != session.sourceLabels || (tiles.firstOrNull { it.audible } ?: tiles.firstOrNull())?.feed?.sourceStream?.profileLabel != session.audioLabel) {
                     if (canReplaceCastSelection()) prepareFullSceneCast(true)
                 } else if (castSceneConfirmed) {
                     nativeCastScene(session)?.let { model ->
-                        val text = model.toString()
-                        if (text != previous) { sendLocalCastScene(model); previous = text }
+                        if (model != previous) {
+                            sendLocalCastScene(model)
+                            previous = model
+                        }
                     }
                 }
                 publishLocalCastTiming(timing, session.contentId)
@@ -3296,22 +3305,22 @@ class AppState(
         }
     }
 
-    private fun castVideoScene(session: app.grandvisor.tiled.HevcArchiveVodSession): JSONObject? {
+    private fun castVideoScene(session: app.grandvisor.tiled.HevcArchiveVodSession): VideoScene? {
         val labels = session.sourceLabels
         val windows = castWindows(labels) ?: return null
-        return app.grandvisor.cast.CastSceneProtocol.encode(app.grandvisor.scene.VideoScene(
+        return VideoScene(
             canvasW, canvasH, session.width, session.height, labels.size, windows,
             session.atlasColumns, session.sourceCodedWidth, session.sourceCodedHeight,
             session.sourceDisplayWidth, session.sourceDisplayHeight,
             session.mixedSourceRects.map { app.grandvisor.scene.VideoSourceRect(it.x, it.y, it.width, it.height) },
-        ))
+        )
     }
 
     private fun startCastSceneUpdates(relay: app.grandvisor.cast.SceneCastRelay) {
         castSceneJob?.cancel()
         val contentId = leaderTile()?.contentId
         castSceneJob = scope.launch {
-            var last = ""
+            var last: VideoScene? = null
             var loops = 0
             val timing = app.grandvisor.cast.CastTimingPublisher(context, this@AppState)
             try { while (castRelay === relay) {
@@ -3321,17 +3330,16 @@ class AppState(
                     // The old load keeps its own audio and caption URLs until the new load takes over.
                     if (canReplaceCastSelection()) prepareFullSceneCast(true)
                 }
-                val scene = castVideoScene(relay.session)
+                val scene = if (localChosen || usesLayoutCastReceiver) castVideoScene(relay.session) else null
                 if (scene != null) {
-                    val text = scene.toString()
-                    if (text != last || loops % (if (localChosen && localTimingSupported) 50 else 10) == 0) {
+                    if (scene != last || loops % (if (localChosen && localTimingSupported) 50 else 10) == 0) {
                         runCatching {
                             if (localChosen && castSceneConfirmed) sendLocalCastScene(scene)
                             else if (usesLayoutCastReceiver) googleCastSession?.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE,
-                                JSONObject().put("type", "scene").put("scene", scene)
+                                JSONObject().put("type", "scene").put("scene", app.grandvisor.cast.CastSceneProtocol.encode(scene))
                                     .put("playbackId", googleLoadId).toString())
                         }.onFailure { android.util.Log.w("PitwallCast", "Scene send failed: ${it.javaClass.simpleName}") }
-                        if (!localChosen || castSceneConfirmed) last = text
+                        if (!localChosen || castSceneConfirmed) last = scene
                     }
                 }
                 publishLocalCastTiming(timing, contentId)
@@ -4014,17 +4022,21 @@ class AppState(
     private fun covers(a: Tile, b: Tile) =
         a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h
     val updater = Updater(context, scope)
-    private val tvDecoderBudgets = java.util.EnumMap<TvDecoderPool, Int>(TvDecoderPool::class.java)
+    private val tvDecoderBudgets = mutableStateMapOf<TvDecoderPool, TvVideoDecoderBudget>()
     private val pendingTvDecoderBudgets = java.util.EnumSet.noneOf(TvDecoderPool::class.java)
 
-    private fun videoDecoderBudget(clearAvc: Boolean): Int {
-        if (!isTv) return 4
+    private fun playbackTvDecoderPool(clearAvc: Boolean): TvDecoderPool {
         // Base the query on the DRM level actually active in this session. If the TV
         // refuses L3, the players fall back to L1 and the budget must switch to secure codecs.
         val softwareDrm = tiles.isNotEmpty() && tiles.all { it.feed.usesSoftwareDrm }
         val effectiveMode = if (tiles.isEmpty()) settings.softwareDrm else softwareDrm
-        val pool = TvDecoderPool.select(clearAvc, effectiveMode)
-        tvDecoderBudgets[pool]?.let { return it }
+        return TvDecoderPool.select(clearAvc, effectiveMode)
+    }
+
+    private fun videoDecoderBudget(clearAvc: Boolean): Int {
+        if (!isTv) return 4
+        val pool = playbackTvDecoderPool(clearAvc)
+        tvDecoderBudgets[pool]?.let { return it.slots }
         if (!catalogueClosed && pendingTvDecoderBudgets.add(pool)) {
             scope.launch {
                 try {
@@ -4033,7 +4045,7 @@ class AppState(
                     }
                     if (catalogueClosed) return@launch
                     tvDecoderBudgets[pool] = budget
-                    if (budget > 1 && tiles.size > 1) applyVideoBudget()
+                    if (budget.slots > 1 && tiles.size > 1) applyVideoBudget()
                 } finally {
                     pendingTvDecoderBudgets.remove(pool)
                 }
@@ -4484,8 +4496,11 @@ class AppState(
         get() = if (!isTv) "Decoder diagnostics: phone" else {
             val visible = tiles.count { it.feed.showingVideo }
             val held = tiles.count { it.heldForDecoder }
-            "TV decoder budget $cachedDecoderBudget · video $visible/${tiles.size} · held $held · " +
-                lastVideoDecoderDiagnostic.take(150)
+            val pool = playbackTvDecoderPool(clearAvc = playbackDecoderPreference != settings.decoderMode)
+            val capability = tvDecoderBudgets[pool]
+            val budget = capability?.slots ?: reportedVideoDecoderBudget(null, isTv = true)
+            "TV decoder budget $budget · video $visible/${tiles.size} · held $held · " +
+                (capability?.diagnostic ?: "$pool capabilities pending").take(150)
         }
     /** Edge by default; the last style picked is remembered. */
     var mapMode by mutableStateOf(savedMapMode())
