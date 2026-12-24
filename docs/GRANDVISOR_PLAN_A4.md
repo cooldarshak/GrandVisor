@@ -16,6 +16,10 @@ A4 applies to local clear and authorized protected playback, GrandVisor Cast and
 
 For each supported route, collect separate switching, incumbent picture and audio, cache, decoder/renderer retirement, resource and reconnect receipts. On both Cast routes, record the receiver’s accepted load, visible picture and decoder count as well as the sender’s request. The cross-plan route matrix records the candidate behavior and what still requires implementation or physical evidence. [A5 output coverage](GRANDVISOR_PLAN_A5.md#output-coverage-for-a4-and-a5)
 
+### Rust authority in the December 24 exports
+
+The source verifier found every registered source anchor. Across the five raw #98 TV and phone logs, the reconciler found two consumed restore permissions, nine matched ordinary selection accepts and zero duplicate or unmatched receipts. Ordinary selection cancellation was unexercised. All six observed quality reservations and claims followed the platform path, and the ordinary quality and commentary routes remained unexercised. Origin admission had 33 consumed receipts, but the raw logs supplied neither a matched programme or preparation recovery probe with body progress nor a binding to an exact APK. These observations cannot close A4-05. The four experimental AVC routes remain held. [Physical checks by production route](A4_PHYSICAL_ACCEPTANCE.md)
+
 ### Current signed candidate · build 91
 
 GrandVisor 1.0.2654 at `82acd9813dfc87408fea68bd659cc63ecd247007`

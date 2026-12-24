@@ -19,9 +19,25 @@ internal object ReceiverTimeline {
 /** Controls for one exact, not-yet-authorized receiver LOAD. No active
  * player or credential references; a later LOAD gets a different owner. */
 internal class PendingReceiverLoad(val id:String,positionMs:Long,
-    var playing:Boolean,var speed:Float,var volume:Float){
+    playing:Boolean,speed:Float,volume:Float){
     private var position=positionMs.coerceIn(0L,604_800_000L)
+    private var playCommand: Boolean? = null
+    private var speedCommand: Float? = null
+    private var volumeCommand: Float? = null
+    var playing = playing
+        set(value) { field = value; playCommand = value }
+    var speed = speed
+        set(value) { field = value; speedCommand = value }
+    var volume = volume
+        set(value) { field = value; volumeCommand = value }
     data class Snapshot(val positionMs:Long,val playing:Boolean,val speed:Float,val volume:Float)
+    data class Transport(val playing: Boolean, val speed: Float, val volume: Float)
     fun seek(targetMs:Long){position=targetMs.coerceIn(0L,604_800_000L)}
     fun snapshot()=Snapshot(position,playing,speed,volume)
+
+    /** A failed replacement keeps its own seek and LOAD defaults. Explicit
+     * transport commands still apply to the player whose picture survived. */
+    fun retainedTransport(previous: Transport) = Transport(
+        playCommand ?: previous.playing, speedCommand ?: previous.speed, volumeCommand ?: previous.volume,
+    )
 }

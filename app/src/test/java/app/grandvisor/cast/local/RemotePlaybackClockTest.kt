@@ -4,6 +4,22 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class RemotePlaybackClockTest {
+    @Test fun rejectedReceiverLoadKeepsTheIncumbentPositionAndAppliesExplicitTransportControls() {
+        val previous = PendingReceiverLoad.Transport(true, 1.5f, 0.6f)
+        val candidate = PendingReceiverLoad("replacement", 50_000L, false, 1f, 1f)
+        assertEquals(previous, candidate.retainedTransport(previous))
+        candidate.seek(88_000L)
+        assertEquals(previous, candidate.retainedTransport(previous))
+
+        candidate.playing = false
+        candidate.speed = 1.25f
+        candidate.volume = 0f
+        assertEquals(PendingReceiverLoad.Transport(false, 1.25f, 0f), candidate.retainedTransport(previous))
+        candidate.playing = true
+        assertEquals(PendingReceiverLoad.Transport(true, 1.25f, 0f), candidate.retainedTransport(previous))
+        assertEquals(88_000L, candidate.snapshot().positionMs)
+    }
+
     @org.junit.Test fun pendingReceiverControlsDoNotMutatePreviousLoad() {
         val old=PendingReceiverLoad("old",42_000L,true,1f,1f)
         val next=PendingReceiverLoad("new",50_000L,true,1f,1f)

@@ -210,7 +210,7 @@ jobs:
             --tests '*NetworkBandwidthEvidenceTest' --tests '*PlanVOverlayComparisonTest' \
             --tests '*OverlayPositionSamplerTest' --tests '*OverlayPoseSlotLanesTest' \
             --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
-            --tests '*SmartDirectorTest' --tests '*DirectorCoverageTest' --tests '*DirectorPitStopsTest' --tests '*CastRecoveryPolicyTest' --tests '*PlayerControlsFocusTest' --tests '*PlanVPickerComparisonTest' --tests '*Media3MemoryOwnersTest' \
+            --tests '*SmartDirectorTest' --tests '*DirectorCoverageTest' --tests '*DirectorPitStopsTest' --tests '*CastRecoveryPolicyTest' --tests '*RemotePlaybackClockTest' --tests '*PlayerControlsFocusTest' --tests '*PlanVPickerComparisonTest' --tests '*Media3MemoryOwnersTest' \
             --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest' --tests '*SceneVideoShaderStateTest' --tests '*CodecReleaseTimingTest' --tests '*F1HlsFeedCaptureTest'
           python3 - <<'PYTEST'
           from pathlib import Path
@@ -373,6 +373,7 @@ jobs:
               "televisionTransportTakesOneUpToFeedsAndDownBackToPlay",
               "retainingAnArchiveLoadRequiresBothExactReceiverIds",
               "directorNeedsAConfirmedBakedPictureWithTheSameProgramme",
+              "rejectedReceiverLoadKeepsTheIncumbentPositionAndAppliesExplicitTransportControls",
               "televisionLeftEdgeReturnsToSelectedTabWithoutInterceptingHorizontalCards",
               "televisionRejectsPadded720AndRepacksThree540FeedsForFullHd",
               "exactTenSecondOnboardBeatsOtherPlayedBodiesAtCapacity",
