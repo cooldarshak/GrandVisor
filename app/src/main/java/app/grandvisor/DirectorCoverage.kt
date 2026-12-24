@@ -13,6 +13,8 @@ internal enum class DirectorView(val title: String, val defaultOn: Boolean, val 
     INCIDENT("Incident View", true, 100),
     QUALIFYING("Qualifying Closer", false, 60);
 
+    val allowsDirectorViewingHold get() = this != RESTART && this != QUALIFYING
+
     companion object {
         fun from(reason: DirectorReason): DirectorView = when (reason) {
             DirectorReason.OVERTAKE -> OVERTAKES
@@ -37,11 +39,11 @@ internal fun directorLiveJoinPosition(programmeUtcMs: Long?, windowStartUtcMs: L
 }
 
 /**
- * A pit-exit shot needs time to read as a matchup after its cameras appear.
+ * Start the viewing interval after all cameras for a shot are submitted.
  * A seek, the master switch and the individual view switch still own retirement.
  * Installed sources awaiting their first submission get only a short grace.
  */
-internal class PitExitPresentation {
+internal class DirectorShotPresentation {
     private var installedAtMs: Long? = null
     private var submittedAtMs: Long? = null
 
@@ -49,9 +51,13 @@ internal class PitExitPresentation {
         if (installedAtMs == null) installedAtMs = nowMs
     }
 
-    fun submitted(nowMs: Long) {
+    val hasSubmitted get() = submittedAtMs != null
+
+    fun submitted(nowMs: Long): Boolean {
         installed(nowMs)
-        if (submittedAtMs == null) submittedAtMs = nowMs
+        if (hasSubmitted) return false
+        submittedAtMs = nowMs
+        return true
     }
 
     fun keepAfterEvent(nowMs: Long): Boolean =
@@ -60,8 +66,29 @@ internal class PitExitPresentation {
             ?: false
 
     companion object {
-        private const val MIN_VIEW_MS = 2_000L
+        private const val MIN_VIEW_MS = 4_000L
         private const val FIRST_SUBMISSION_GRACE_MS = 500L
+    }
+}
+
+/** A rejected projection may be retried once the UI or output becomes eligible. */
+internal class DirectorRetirementRetry {
+    private var epoch = Long.MIN_VALUE
+    private val attempts = mutableMapOf<Set<Int>, Long>()
+
+    fun allow(clockEpoch: Long, tileIds: Set<Int>, nowMs: Long): Boolean {
+        if (epoch != clockEpoch) {
+            epoch = clockEpoch
+            attempts.clear()
+        }
+        attempts.entries.removeAll { (_, prior) -> nowMs - prior !in 0L until RETRY_MS }
+        if (tileIds in attempts) return false
+        attempts[tileIds] = nowMs
+        return true
+    }
+
+    companion object {
+        private const val RETRY_MS = 750L
     }
 }
 
@@ -82,11 +109,15 @@ internal fun directorControlEvent(message: org.json.JSONObject, utc: Long): Dire
 
 /** Evaluate only source observations at or before the viewer's playback clock. */
 internal class DirectorCoverage {
-    private data class Battle(val drivers: List<String>, val first: Long, val gap: Int, val closed: Boolean)
+    private data class Battle(val drivers: List<String>, val first: Long, val lastObserved: Long,
+                              val gap: Int, val closed: Boolean) {
+        fun shot(utc: Long) = if (closed && utc - first >= 1_000L)
+            DirectorShot(DirectorView.BATTLE_PAIR, drivers, first) else null
+    }
     private data class Restart(val utc: Long, val drivers: List<String>, val green: Long? = null)
     private data class PitExit(val entered: Long, val exited: Long, val previousRank: Int)
     private data class Ranked(val id: String, val rank: Int, val history: DriverLaps, val index: Int)
-    private val moments = mutableMapOf<DirectorView, DirectorShot>()
+    private val moments = mutableMapOf<Pair<DirectorView, String>, DirectorShot>()
     private var battle: Battle? = null
     private var restart: Restart? = null
     private var pitExit: DirectorShot? = null
@@ -115,39 +146,50 @@ internal class DirectorCoverage {
             val rank = row.position ?: return@mapNotNull null
             if (row.retired || utc - history.snapshotTimeline[index] > 5_000L) null else Ranked(id, rank, history, index)
         }
-        moments.entries.removeAll { (view, shot) -> view !in enabled || utc - shot.utc !in 0..SmartDirector.MAX_AGE_MS }
+        moments.entries.removeAll { (_, shot) -> shot.view !in enabled || utc - shot.utc !in 0..SmartDirector.MAX_AGE_MS }
         for (event in events) {
             val view = DirectorView.from(event.reason)
             if (view !in enabled || view == DirectorView.PIT_STOPS || utc - event.utc !in 0..SmartDirector.MAX_AGE_MS) continue
             if (view == DirectorView.INCIDENT && !sectorCorroborates(t, event.driver, event.utc, t.flags.at(event.utc))) continue
-            val old = moments[view]
+            val key = view to event.driver
+            val old = moments[key]
             if (old == null || old.utc < event.utc && view != DirectorView.CLOSE_BATTLES)
-                moments[view] = DirectorShot(view, listOf(event.driver), event.utc, event.reason.title)
+                moments[key] = DirectorShot(view, listOf(event.driver), event.utc, event.reason.title)
         }
         if (DirectorView.INCIDENT in enabled) {
-            t.directorControl.lastOrNull { it.driver?.let(t.drivers::containsKey) == true && utc - it.utc in 0..SmartDirector.MAX_AGE_MS }
-                ?.let { msg ->
-                    if ((moments[DirectorView.INCIDENT]?.utc ?: 0L) <= msg.utc)
-                        moments[DirectorView.INCIDENT] = DirectorShot(DirectorView.INCIDENT, listOf(checkNotNull(msg.driver)), msg.utc, msg.message)
-                }
+            for (msg in t.directorControl.asReversed()) {
+                if (utc - msg.utc > SmartDirector.MAX_AGE_MS) break
+                val driver = msg.driver?.takeIf(t.drivers::containsKey) ?: continue
+                if (msg.utc > utc) continue
+                val key = DirectorView.INCIDENT to driver
+                if ((moments[key]?.utc ?: 0L) <= msg.utc)
+                    moments[key] = DirectorShot(DirectorView.INCIDENT, listOf(driver), msg.utc, msg.message)
+            }
         }
         val race = t.isRace || t.type.equals("Sprint", true)
-        val pair = if (race && DirectorView.BATTLE_PAIR in enabled) battlePair(frame, ranked, utc) else { battle = null; null }
+        val pair = if (race && flags.track == TrackCondition.CLEAR && DirectorView.BATTLE_PAIR in enabled)
+            battlePair(frame, ranked, utc) else { battle = null; null }
         val launch = if (race && DirectorView.RESTART in enabled) restartView(t, flags, ranked, utc) else { restart = null; null }
         val exit = if (race && DirectorView.PIT_EXIT in enabled && flags.track == TrackCondition.CLEAR)
             pitExitView(t, ranked, utc) else { pitExit = null; null }
         val closer = if (DirectorView.QUALIFYING in enabled) qualifyingView(t, ranked, utc, flags) else { qualifying = null; null }
         return buildList {
-            addAll(moments.values.filter { it.view != DirectorView.CLOSE_BATTLES || pair == null })
+            addAll(moments.values.filter { shot ->
+                shot.view != DirectorView.CLOSE_BATTLES || pair?.drivers?.any(shot.drivers::contains) != true
+            })
             listOfNotNull(pair, launch, exit, closer).forEach(::add)
         }.sortedWith(compareByDescending<DirectorShot> { it.view.priority }.thenByDescending { it.utc }
             .thenBy { it.drivers.first() })
     }
 
     private fun battlePair(frame: OvertakeFrame?, ranked: List<Ranked>, utc: Long): DirectorShot? {
-        if (frame == null || utc - frame.utc !in 0..700L || frame.condition != OvertakeCondition.CLEAR) {
+        if (frame != null && frame.condition != OvertakeCondition.CLEAR) {
             battle = null
             return null
+        }
+        if (frame == null || utc - frame.utc !in 0..700L) {
+            battle = battle?.takeIf { utc - it.lastObserved in 0L..700L }
+            return battle?.let { it.shot(it.lastObserved) }
         }
         val rows = ranked.associateBy { it.id }
         val cars = frame.cars.filter { it.active }.sortedBy { it.rank }
@@ -169,9 +211,9 @@ internal class DirectorCoverage {
         val drivers = listOf(chase.id, lead.id)
         val gap = checkNotNull(chase.gap)
         val old = battle?.takeIf { it.drivers == drivers }
-        val current = Battle(drivers, old?.first ?: utc, gap, old?.closed == true || old != null && gap + 15 < old.gap)
+        val current = Battle(drivers, old?.first ?: utc, frame.utc, gap, old?.closed == true || old != null && gap + 15 < old.gap)
         battle = current
-        return if (current.closed && utc - current.first >= 1_000L) DirectorShot(DirectorView.BATTLE_PAIR, drivers, current.first) else null
+        return current.shot(utc)
     }
 
     private fun restartView(t: SessionTiming, flags: FlagPicture, ranked: List<Ranked>, utc: Long): DirectorShot? {
@@ -290,5 +332,24 @@ internal fun <T : Any> directorCameraCandidates(shots: List<DirectorShot>, insta
         if (shot.view == DirectorView.PIT_STOPS || missing.isEmpty() || missing.size > freeSlots) return@mapNotNull null
         val feeds = missing.mapNotNull(offer)
         if (feeds.size == missing.size) shot to feeds else null
+    }
+}
+
+/** Allocate complete shots once. A ready shot does not wait for a cold companion. */
+internal fun <T : Any> directorCameraBatch(candidates: List<Pair<DirectorShot, List<T>>>, freeSlots: Int,
+                                          canBatch: Boolean, ready: (T) -> Boolean): List<Pair<DirectorShot, List<T>>> {
+    val readyShots = candidates.filter { (_, cameras) -> cameras.all(ready) }
+    val ranked = readyShots.ifEmpty { candidates }
+    val drivers = mutableSetOf<String>()
+    var slots = freeSlots
+    return buildList {
+        for (candidate in ranked) {
+            val (shot, cameras) = candidate
+            if (cameras.size > slots || shot.drivers.any(drivers::contains)) continue
+            add(candidate)
+            drivers.addAll(shot.drivers)
+            slots -= cameras.size
+            if (!canBatch || slots == 0) break
+        }
     }
 }

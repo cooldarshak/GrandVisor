@@ -1,5 +1,11 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
+### Build 129 phone capture
+
+Two manual picker additions reached moving video in 2.77 and 2.99 seconds. Both acknowledged input within 37 ms. Preparation to queue arm took 0.83 and 0.99 seconds, followed by 1.94 and 2.00 seconds to moving submission. The benchmark reached eight moving feeds with one active decoder. The 64 MiB cache showed 83 hit lookups, with video served from cache or a joined read in 13 of 42 preparation reads. The combined map and tower screen used 154.6% of a CPU core and peaked at 557 MiB PSS with one feed. One Smart Director edit recorded a 138.5 ms EGL gap. These measurements establish the phone evidence points and leave overall acceptance open.
+
+The finite HEVC handoff now compares the verified picker cut with the earliest retained unread cut using the same playback-clock sample. It keeps the earlier valid choice. Recheck the position in the selected parent, readiness on Apply, queue arm, first moving submission and main programme continuity with matched manual and automatic edits. TV, held AVC single-decoder, other supported outputs, and CPU and memory endurance retain their respective scope and verification status.
+
 
 ### Build 98 physical trace and follow-up
 

@@ -29,16 +29,58 @@ class DirectorCoverageTest {
             flags = flags, clock = clock, live = live, marshalSectors = listOf(Corner(1, 0f, 0f)))
 
     @Test fun pitExitHoldStartsAtMatchingVideoAndCannotBeRenewedByRepeatedFrames() {
-        val presentation = PitExitPresentation()
+        val presentation = DirectorShotPresentation()
         assertFalse(presentation.keepAfterEvent(9_000))
         presentation.installed(9_000)
         assertTrue(presentation.keepAfterEvent(9_499))
         assertFalse(presentation.keepAfterEvent(9_500))
 
-        presentation.submitted(9_200)
-        presentation.submitted(10_000)
-        assertTrue(presentation.keepAfterEvent(11_199))
-        assertFalse(presentation.keepAfterEvent(11_200))
+        assertTrue(presentation.submitted(9_200))
+        assertFalse(presentation.submitted(10_000))
+        assertTrue(presentation.keepAfterEvent(13_199))
+        assertFalse(presentation.keepAfterEvent(13_200))
+        assertTrue(DirectorView.OVERTAKES.allowsDirectorViewingHold)
+        assertFalse(DirectorView.RESTART.allowsDirectorViewingHold)
+    }
+
+    @Test fun rejectedRetirementIsThrottledWithoutBlockingAnIndependentClose() {
+        val retry = DirectorRetirementRetry()
+        assertTrue(retry.allow(3, setOf(1, 2), 10_000))
+        assertFalse(retry.allow(3, setOf(2, 1), 10_100))
+        assertTrue(retry.allow(3, setOf(3), 10_100))
+        assertFalse(retry.allow(3, setOf(1, 2), 10_749))
+        assertTrue(retry.allow(3, setOf(1, 2), 10_750))
+        assertTrue(retry.allow(4, setOf(1, 2), 10_800))
+    }
+
+    @Test fun overlappingConfirmedPassesStayEligibleIndependently() {
+        val source = timing(emptyMap())
+        val director = DirectorCoverage()
+        val enabled = setOf(DirectorView.OVERTAKES)
+        director.sample(source, 3_000, null, listOf(DirectorMoment("4", 3_000, DirectorReason.OVERTAKE)), enabled)
+        val concurrent = director.sample(source, 4_000, null,
+            listOf(DirectorMoment("16", 4_000, DirectorReason.OVERTAKE)), enabled)
+        assertEquals(listOf(listOf("16"), listOf("4")), concurrent.map { it.drivers })
+        for (utc in listOf(6_000L, 8_000L, 10_000L)) director.sample(source, utc, null, emptyList(), enabled)
+        assertEquals(listOf("16"), director.sample(source, 11_001, null, emptyList(), enabled).single().drivers)
+    }
+
+    @Test fun concurrentCoverageKeepsWholeShotsWithinTheActualSlotBudget() {
+        val ready = DirectorShot(DirectorView.INCIDENT, listOf("4"), 2_000) to listOf("4")
+        val open = DirectorShot(DirectorView.OVERTAKES, listOf("7"), 2_000) to listOf("7")
+        val pair = DirectorShot(DirectorView.BATTLE_PAIR, listOf("4", "16"), 2_000) to listOf("4", "16")
+        val otherPair = DirectorShot(DirectorView.BATTLE_PAIR, listOf("31", "87"), 2_000) to listOf("31", "87")
+        val ranked = listOf(ready, open, pair, otherPair)
+        assertEquals(listOf(ready), directorCameraBatch(ranked, 5, true) { it == "4" })
+        assertEquals(listOf(ready, open), directorCameraBatch(ranked, 3, true) { false })
+        assertEquals(listOf(ready, open, otherPair), directorCameraBatch(ranked, 4, true) { false })
+        assertEquals(listOf(ready), directorCameraBatch(ranked, 4, false) { false })
+
+        val nineOnboards = (1..9).map { driver ->
+            DirectorShot(DirectorView.OVERTAKES, listOf(driver.toString()), 2_000) to listOf(driver)
+        }
+        assertEquals(7, directorCameraBatch(nineOnboards, 7, true) { false }.size)
+        assertEquals(9, directorCameraBatch(nineOnboards, 9, true) { false }.size)
     }
 
     @Test fun battlePairWaitsForSustainedClosingAndDropsLappingOrSeparatedCars() {
@@ -52,6 +94,8 @@ class DirectorCoverageTest {
         assertTrue(director.sample(source, 2_500, frame(2_500, 780), emptyList(), enabled).isEmpty())
         assertEquals(listOf("16", "4"),
             director.sample(source, 3_100, frame(3_100, 640), emptyList(), enabled).single().drivers)
+        assertEquals(listOf("16", "4"),
+            director.sample(source, 3_200, null, emptyList(), enabled).single().drivers)
         assertTrue(director.sample(source, 3_300, frame(3_300, 450, 4.02), emptyList(), enabled).isEmpty())
         assertTrue(director.sample(source, 3_500, frame(3_500, 2_000), emptyList(), enabled).isEmpty())
     }

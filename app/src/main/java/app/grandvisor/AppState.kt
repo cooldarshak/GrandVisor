@@ -229,7 +229,7 @@ class AppState(
             submittedClearScene = scene
             if (directorCoverageFeeds.isNotEmpty() && scene.sourceRevision == atlas.sourceRevision) {
                 val binding = bindingFor(atlas)
-                if (binding != null) recordDirectorPitExitPicture { tile ->
+                if (binding != null) recordDirectorShotPicture { tile ->
                     val slot = binding.tiles.source(tile.id, tile.feed.sourceStream.profileLabel)
                     slot != null && scene.windows.any { it.id == tile.id && it.source == slot }
                 }
@@ -531,7 +531,7 @@ class AppState(
             scene.atlasGeneration != rolling.descriptor.generation ||
             scene.sourceRevision != rolling.descriptor.sourceRevision) return
         rolling.submitted = scene
-        if (directorCoverageFeeds.isNotEmpty()) recordDirectorPitExitPicture { directorProtectedWindowSubmitted(it) }
+        if (directorCoverageFeeds.isNotEmpty()) recordDirectorShotPicture { directorProtectedWindowSubmitted(it) }
         protectedDirectorSubmission?.let { (atlas, expected) ->
             if (atlas === rolling.descriptor && scene.windows.map { it.id }.toSet() == expected &&
                 observedActiveVideoDecoders == 1) {
@@ -7949,7 +7949,10 @@ class AppState(
     }
 
     private fun cancelPickerWarmup(keepPromoted:Boolean=false, keepDirectorRequest: Boolean = false) {
-        if (!keepDirectorRequest) directorWarmIntent = null
+        if (!keepDirectorRequest) {
+            directorWarmIntent = null
+            directorCoverageWarm = null
+        }
         focusWarmJob?.cancel()
         focusWarmJob = null
         focusWarmChannel = null
@@ -8376,7 +8379,7 @@ class AppState(
                 "PICKER_WARM epoch=${existing.epoch} result=EXACT_EXISTING_ATTEMPT scheduledFeeds=${existing.feedCount} currentFeeds=${pickedCount(sheet)}")
             return
         }
-        cancelPickerWarmup(keepDirectorRequest = directorWarmIntent?.sheet === sheet)
+        cancelPickerWarmup(keepDirectorRequest = directorWarmIntent?.sheet === sheet || directorCoverageWarm?.sheet === sheet)
         val profile = trial?.profile ?: PlanRProductionProfile.STANDARD
         val epoch = pickerWarmupEpoch.get()
         fun result(outcome: String) {
@@ -10475,20 +10478,18 @@ class AppState(
         var cached = false
         var startedNs = 0L
         val speed = host.player.playbackParameters.speed
-        if (preparedPicker != null && discarded == null && host.archiveSceneSession === incumbent) {
-            current()
-            val position = host.player.currentPosition
-            val staged = graph.preparedPickerSplice(candidate, preparedPicker.group, position, speed)
-                ?.takeIf { it.startUs == preparedPicker.cutAtApplyUs && it.retainedSlots == retained }
-            if (staged != null) {
-                graph.recordCameraBoundary("PICKER_PREPARED", position, speed, trace?.switchTiming, staged)
-                return staged
-            }
-        }
         if (discarded == null) {
             current()
             val position = host.player.currentPosition
+            val staged = preparedPicker?.takeIf { host.archiveSceneSession === incumbent }?.let { picker ->
+                graph.preparedPickerSplice(candidate, picker.group, position, speed)
+                    ?.takeIf { it.startUs == picker.cutAtApplyUs && it.retainedSlots == retained }
+            }
             val earliest = graph.earliestRetainedSplice(candidate, position, speed, retained)
+            if (staged != null && (earliest == null || staged.startUs <= earliest.startUs)) {
+                graph.recordCameraBoundary("PICKER_PREPARED", position, speed, trace?.switchTiming, staged)
+                return staged
+            }
             if (earliest != null) {
                 graph.recordCameraBoundary("EARLIEST_RETAINED", position, speed, trace?.switchTiming, earliest)
                 return earliest
@@ -15605,7 +15606,10 @@ class AppState(
     internal val directorPitTrialArmed get() = directorPitTrial != null
     private val directorPitFeeds = mutableStateMapOf<Tile, DirectorPitFeed>()
     private data class DirectorCoverageFeed(val shot: DirectorShot, val epoch: Long, val channel: Channel,
-                                           val feed: FeedPlayer, val presentation: PitExitPresentation? = null)
+                                           val feed: FeedPlayer, val presentation: DirectorShotPresentation) {
+        fun keepAfterEvent(nowMs: Long) = shot.view.allowsDirectorViewingHold && presentation.keepAfterEvent(nowMs)
+    }
+    private val directorRetirementRetry = DirectorRetirementRetry()
     private var directorLatestPublicationMs: Long? = null
     private val directorCoverageFeeds = mutableStateMapOf<Tile, DirectorCoverageFeed>()
     private var directorCoverageShots = emptyList<DirectorShot>()
@@ -15613,7 +15617,13 @@ class AppState(
     private val directorAttempts = ArrayDeque<DirectorShot>()
     private var directorPendingSinceUtc = 0L
     private var directorLastCoverageUtc: Long? = null
+    private val directorCoverageRequests = mutableMapOf<DirectorShot, Long>()
+    private val directorCoverageDriverUtc = mutableMapOf<String, Long>()
+    private var directorCoverageUtc = 0L
+    private data class DirectorCoverageWarm(val shot: DirectorShot, val sheet: FeedPicker, val isCurrent: () -> Boolean)
+    private var directorCoverageWarm: DirectorCoverageWarm? = null
     private var directorPendingShot: DirectorShot? = null
+    private var directorDetectionEpoch = Long.MIN_VALUE
     private var directorLoggedShot: DirectorShot? = null
     private data class NativeDirectorCamera(val id: Int, val driver: String, val channelId: Int, val offer: PlayInfo)
     private class NativeDirectorPreparation(
@@ -15638,7 +15648,7 @@ class AppState(
         val view: DirectorView,
         val shot: DirectorShot? = null,
         val visits: List<DirectorPitVisit> = emptyList(),
-        val presentation: PitExitPresentation? = null,
+        val presentation: DirectorShotPresentation? = null,
         val isAuthorized: () -> Boolean,
     ) {
         var presented by mutableStateOf(false)
@@ -15693,6 +15703,7 @@ class AppState(
         directorLoggedShot = null
         directorWaitReceipt = null
         cancelDirectorWarmRequest()
+        cancelDirectorCoverageWarm()
         if (mode != DirectorMode.AUTO) nativeDirectorScene = null
         if (mode != DirectorMode.AUTO) retireDisabledDirectorOnboards()
     }
@@ -15700,6 +15711,7 @@ class AppState(
     internal fun setDirectorView(view: DirectorView, enabled: Boolean) {
         settings.updateDirectorView(view, enabled)
         if (!enabled) directorCoverageShots = directorCoverageShots.filterNot { it.view == view }
+        if (!enabled && directorCoverageWarm?.shot?.view == view) cancelDirectorCoverageWarm()
         if (!enabled && nativeDirectorScene?.view == view) nativeDirectorScene = null
         smartDirector.reset()
         clearDirectorSuggestion()
@@ -15714,6 +15726,7 @@ class AppState(
         directorEdit = null
         directorLastAutomaticAttempt = null
         cancelDirectorWarmRequest()
+        cancelDirectorCoverageWarm()
     }
 
     private fun exactDirectorRoute(owner: FeedPlayer): DirectorRouteKey? {
@@ -15878,6 +15891,17 @@ class AppState(
             allowDirectorOutput = true) != null
     }
 
+    private fun tryAutomaticDirectorRemoval(programme: Tile, expired: List<Tile>, origin: String): Boolean {
+        if (selectionTransitions.pending != null || cameraPublication != null ||
+            !directorRetirementRetry.allow(hudClockEpoch, expired.mapTo(mutableSetOf()) { it.id },
+                android.os.SystemClock.elapsedRealtime())) return false
+        val trace = cameraInput(programme.contentId, tiles.filterNot(expired::contains).map { it.channel }, origin)
+        val asynchronous = protectedDirectorPolicy(programme) != null
+        val removed = removeDirectorOnboards(programme, expired)
+        if (!removed && !asynchronous) finishSelectionTrace("DIRECTOR_CLOSE_DEFERRED", trace)
+        return removed
+    }
+
     private var directorProtectedRetireRetryAtMs = 0L
 
     private fun startProtectedDirectorRemoval(programme: Tile, expired: List<Tile>) {
@@ -15948,13 +15972,8 @@ class AppState(
             }
         }.filter { it in tiles && it.contentId == programme.contentId && isTemporaryDirectorOnboard(it) }
         if (expired.isEmpty()) return
-        cameraInput(programme.contentId, tiles.filterNot { it in expired }.map { it.channel }, "DIRECTOR_DISABLED_CLOSE")
-        if (protectedComposed) {
-            startProtectedDirectorRemoval(programme, expired)
-            return
-        }
-        if (clearComposed) {
-            if (removeDirectorOnboards(programme, expired)) expired.forEach { tile ->
+        if (protectedComposed || clearComposed) {
+            if (tryAutomaticDirectorRemoval(programme, expired, "DIRECTOR_DISABLED_CLOSE")) expired.forEach { tile ->
                 directorPitFeeds.remove(tile)
                 directorCoverageFeeds.remove(tile)
             }
@@ -16120,7 +16139,7 @@ class AppState(
         val now = android.os.SystemClock.elapsedRealtime()
         val directed = NativeDirectorScene(session, localLoadId, edit.epoch, localCastSelection(), base, layout, sources,
             edit.deadlineMs, edit.view, edit.shot, edit.visits.filter { it.driver in sources },
-            if (edit.view == DirectorView.PIT_EXIT) PitExitPresentation().also { it.installed(now) } else null,
+            edit.shot?.takeIf { it.view.allowsDirectorViewingHold }?.let { DirectorShotPresentation().also { it.installed(now) } },
             edit.isAuthorized)
         nativeDirectorScene = directed
         retainedCastUndo = RetainedCastUndo(session, localLoadId, edit.deadlineMs, base)
@@ -16165,7 +16184,7 @@ class AppState(
         val permission = playOfferEpoch.ticket()
         val directed = NativeDirectorScene(session, undo.playbackId, epoch, localCastSelection(), base, projection, sources,
             undo.retireAtMs, view, shot, visits,
-            if (view == DirectorView.PIT_EXIT) PitExitPresentation().also { it.installed(now) } else null) {
+            shot?.takeIf { view.allowsDirectorViewingHold }?.let { DirectorShotPresentation().also { it.installed(now) } }) {
                 auth == AuthState.SIGNED_IN && api === account && account.ascendon == token &&
                     account.entitlement == entitlement && sessions[session.contentId] === authorization &&
                     DefaultNetworkEpoch.snapshot() == network && playOfferEpoch.owns(permission) &&
@@ -16320,9 +16339,8 @@ class AppState(
             !automatic || owned.epoch != epoch || frame.hasExited(owned.visit)
         }.keys.toList()
         if (expired.isNotEmpty()) {
-            val remaining = tiles.filter { it !in expired }.map { it.channel }
-            cameraInput(programme.contentId, remaining, "DIRECTOR_PIT_CLOSE")
-            if (removeDirectorOnboards(programme, expired)) {
+            if (automatic && !directorMayStartCamera()) return
+            if (tryAutomaticDirectorRemoval(programme, expired, "DIRECTOR_PIT_CLOSE")) {
                 expired.forEach { directorPitFeeds.remove(it) }
             }
             return
@@ -16420,16 +16438,25 @@ class AppState(
     private fun directorPublicationSettling(): Boolean =
         directorLatestPublicationMs?.let { android.os.SystemClock.elapsedRealtime() - it in 0L until 200L } == true
 
-    private fun recordDirectorPitExitPicture(present: (Tile) -> Boolean) {
+    private fun recordDirectorShotPicture(present: (Tile) -> Boolean) {
+        if (directorCoverageFeeds.values.none { it.epoch == hudClockEpoch && !it.presentation.hasSubmitted }) return
         val now = android.os.SystemClock.elapsedRealtime()
         val tracked = directorCoverageFeeds.values.asSequence().filter {
-            it.epoch == hudClockEpoch && it.presentation != null
+            it.epoch == hudClockEpoch && !it.presentation.hasSubmitted
         }.distinctBy { it.presentation }
         for (owned in tracked) {
             if (owned.shot.drivers.all { driver ->
                     tiles.any { it.channel.racingNumber?.toString() == driver && present(it) }
                 }) {
-                owned.presentation?.submitted(now)
+                if (owned.presentation.submitted(now) && DiagnosticLogs.recording) {
+                    android.util.Log.i("GrandVisorDirector", "DIRECTOR_VIEW_SUBMITTED view=${owned.shot.view} " +
+                        "drivers=${owned.shot.drivers.joinToString(",")} epoch=${owned.epoch} eventUtc=${owned.shot.utc}")
+                }
+                if (directorAttempts.none(owned.shot::sameEvent)) {
+                    if (directorAttempts.size == 32) directorAttempts.removeFirst()
+                    directorAttempts.addLast(owned.shot)
+                    owned.shot.drivers.forEach { directorCoverageDriverUtc[it] = directorCoverageUtc }
+                }
             }
         }
     }
@@ -16466,13 +16493,23 @@ class AppState(
             return
         }
         val automatic = settings.directorMode == DirectorMode.AUTO
+        directorCoverageUtc = utc
         val decision = shots.firstOrNull { it.view in settings.directorViews }
         if (decision != null && directorLoggedShot?.sameEvent(decision) != true && DiagnosticLogs.recording) {
             android.util.Log.i("GrandVisorDirector", "DIRECTOR_VIEW_DECISION mode=${settings.directorMode} " +
                 "view=${decision.view.name} drivers=${decision.drivers.joinToString(",")} epoch=$epoch ageMs=${utc - decision.utc}")
         }
         directorLoggedShot = decision
-        directorCoverageShots = if (automatic) shots.filter { it.view in settings.directorViews } else emptyList()
+        val detected = if (automatic) shots.filter { it.view in settings.directorViews } else emptyList()
+        if (DiagnosticLogs.recording) {
+            val prior = directorCoverageShots.takeIf { directorDetectionEpoch == epoch }.orEmpty()
+            detected.filterNot { shot -> prior.any(shot::sameEvent) }.forEach { shot ->
+                android.util.Log.i("GrandVisorDirector", "DIRECTOR_VIEW_DETECTED view=${shot.view.name} " +
+                    "drivers=${shot.drivers.joinToString(",")} epoch=$epoch eventUtc=${shot.utc} ageMs=${utc - shot.utc}")
+            }
+        }
+        directorDetectionEpoch = epoch
+        directorCoverageShots = detected
         fun active(shot: DirectorShot) = directorCoverageShots.any { it.sameEvent(shot) }
         directorCoverageFeeds.entries.removeAll { (tile, owned) ->
             tile !in tiles || tile.feed !== owned.feed || tile.channel != owned.channel || !isTemporaryDirectorOnboard(tile)
@@ -16502,61 +16539,62 @@ class AppState(
             }
             if (carry.isNotEmpty()) {
                 val presentation = directorCoverageFeeds.values.firstOrNull { it.shot.sameEvent(pitExit) }?.presentation
-                    ?: PitExitPresentation()
+                    ?: DirectorShotPresentation()
                 carry.forEach { (tile, old) ->
                     directorPitFeeds.remove(tile)
                     directorCoverageFeeds[tile] = DirectorCoverageFeed(pitExit, epoch, old.channel, old.feed, presentation)
                 }
             }
         }
-        if (independentPlayers && directorCoverageFeeds.isNotEmpty()) recordDirectorPitExitPicture(::installed)
-        val visible = directorCoverageFeeds.entries.firstOrNull { (tile, owned) ->
-            installed(tile) && (active(owned.shot) || owned.presentation?.keepAfterEvent(now) == true)
-        }
+        if (independentPlayers && directorCoverageFeeds.isNotEmpty()) recordDirectorShotPicture(::installed)
+        val visible = directorCoverageFeeds.entries.asSequence().filter { (tile, owned) ->
+            owned.shot.view in settings.directorViews && owned.presentation.hasSubmitted &&
+                installed(tile) && (active(owned.shot) || owned.keepAfterEvent(now))
+        }.map { it.value.shot }.distinct().sortedByDescending { it.view.priority }.take(2).toList()
         fun description(shot: DirectorShot): String {
             val drivers = timing?.drivers.orEmpty()
             return shot.detail + " · " + shot.drivers.joinToString(" / ") { drivers[it]?.tla ?: it }
         }
         directorCoverageNotice = when {
             !automatic -> null
-            visible != null -> description(directorCoverageShots.firstOrNull {
-                it.sameEvent(visible.value.shot)
-            } ?: visible.value.shot)
-            decision != null -> description(decision)
+            visible.isNotEmpty() -> visible.joinToString("\n") { shot ->
+                description(directorCoverageShots.firstOrNull { it.sameEvent(shot) } ?: shot)
+            }
             yellowOnly && DirectorView.INCIDENT in settings.directorViews -> "Sector yellow"
             else -> null
         }
         if (programme == null || owner == null || !directorPlaybackReady() || directorPublicationSettling()) {
             if (decision != null) logDirectorWait(decision, directorPlaybackWait(programme))
             directorPendingShot = null
+            cancelDirectorCoverageWarm()
             return
         }
         val expired = directorCoverageFeeds.filter { (tile, owned) ->
             if (owned.epoch != epoch || !automatic || owned.shot.view !in settings.directorViews) true
             else {
-                val pair = owned.presentation
-                if (pair != null && installed(tile) && owned.shot.drivers.all { driver ->
-                        tiles.any { it.channel.racingNumber?.toString() == driver && installed(it) }
-                    }) pair.installed(now)
-                !active(owned.shot) && pair?.keepAfterEvent(now) != true && directorCoverageShots.none {
+                !active(owned.shot) && !owned.keepAfterEvent(now) && directorCoverageShots.none {
                     it.view == owned.shot.view && owned.channel.racingNumber?.toString() in it.drivers
                 }
             }
         }.keys.toList()
         if (expired.isNotEmpty()) {
-            val remaining = tiles.filterNot { it in expired }.map { it.channel }
-            cameraInput(programme.contentId, remaining, "DIRECTOR_VIEW_CLOSE")
-            if (removeDirectorOnboards(programme, expired))
+            cancelDirectorCoverageWarm()
+            if (automatic && !directorMayStartCamera() && expired.any {
+                    directorCoverageFeeds[it]?.let { owned -> owned.shot.view in settings.directorViews } == true
+                }) return
+            if (tryAutomaticDirectorRemoval(programme, expired, "DIRECTOR_VIEW_CLOSE"))
                 expired.forEach { directorCoverageFeeds.remove(it) }
             return
         }
         if (!automatic || decision == null) {
             directorPendingShot = null
+            cancelDirectorCoverageWarm()
             return
         }
         if (!directorMayStartCamera()) {
             logDirectorWait(decision, if (directorLiveProgrammeHasReserve()) "CONTROLS_ACTIVE" else "PROGRAMME_BUFFER_RESERVE")
             directorPendingShot = null
+            cancelDirectorCoverageWarm()
             return
         }
         val graph = owner.archiveVideoGraph
@@ -16565,6 +16603,8 @@ class AppState(
         if (directorAttemptEpoch != epoch) {
             directorAttemptEpoch = epoch
             directorAttempts.clear()
+            directorCoverageRequests.clear()
+            directorCoverageDriverUtc.clear()
             directorLastCoverageUtc = null
             directorPendingShot = null
         }
@@ -16583,11 +16623,11 @@ class AppState(
         }
         val permission = playOfferEpoch.ticket()
         val byDriver = channelsFor(programme).groupBy { it.racingNumber?.toString() }
+        directorCoverageRequests.entries.removeAll { (_, requested) -> utc - requested !in 0L until DIRECTOR_COVERAGE_RETRY_MS }
+        directorCoverageDriverUtc.entries.removeAll { (_, shown) -> utc - shown !in 0L until SmartDirector.COOLDOWN_MS }
         val eligible = directorCoverageShots.filterNot { shot ->
-            directorAttempts.any(shot::sameEvent) ||
-                (shot.view != DirectorView.INCIDENT && directorLastCoverageUtc?.let {
-                    utc - it < SmartDirector.COOLDOWN_MS
-                } == true)
+            directorAttempts.any(shot::sameEvent) || directorCoverageRequests.keys.any(shot::sameEvent) ||
+                (shot.view != DirectorView.INCIDENT && shot.drivers.any(directorCoverageDriverUtc::containsKey))
         }
         val candidates = directorCameraCandidates(eligible, installed, freeSlots) { driver ->
             val channel = byDriver[driver]?.singleOrNull() ?: return@directorCameraCandidates null
@@ -16596,30 +16636,39 @@ class AppState(
                 ?: return@directorCameraCandidates null
             channel to offer
         }
-        val candidate = candidates.firstOrNull()
+        val retained = directorRetainedProjection(programme.contentId)?.removed.orEmpty()
+        val batch = directorCameraBatch(candidates, freeSlots, canBatch = !independentPlayers && !protectedComposed) { (channel, offer) ->
+            retained.any { it.channel == channel && it.offer == offer }
+        }
+        val candidate = batch.firstOrNull()
         if (candidate == null) {
             directorPendingShot = null
+            cancelDirectorCoverageWarm()
             val missing = decision.drivers.count { it !in installed }
             val reason = when {
                 missing == 0 -> "ALREADY_COVERED"
                 missing > freeSlots -> "NO_FREE_CAMERA_SLOT"
                 directorAttempts.any(decision::sameEvent) -> "ALREADY_ATTEMPTED"
+                directorCoverageRequests.keys.any(decision::sameEvent) -> "RETRY_INTERVAL"
                 eligible.none(decision::sameEvent) -> "COOLDOWN"
                 else -> "AUTHORIZED_CAMERA_UNAVAILABLE"
             }
             logDirectorWait(decision, reason)
             return
         }
-        val (selected, feeds) = candidate
-        if (directorPendingShot?.sameEvent(selected) != true) {
+        val selected = candidate.first
+        val newPending = directorPendingShot?.sameEvent(selected) != true
+        if (newPending) {
             directorPendingShot = selected
             directorPendingSinceUtc = utc
-            return
         }
-        if (utc - directorPendingSinceUtc < policy.dwellMs) return
-        val competitor = candidates.drop(1).firstOrNull { (shot, _) -> shot.drivers.none(selected.drivers::contains) }
-        if (competitor != null && selected.view.priority - competitor.first.view.priority < policy.minimumScoreGap) return
-        val offers = feeds.toMap()
+        if (policy.minimumScoreGap > 0) {
+            val competitor = candidates.firstOrNull { (shot, _) -> batch.none { it.first.sameEvent(shot) } &&
+                shot.drivers.none(selected.drivers::contains) }
+            if (competitor != null && selected.view.priority - competitor.first.view.priority < policy.minimumScoreGap) return
+        }
+        val offers = batch.flatMap { it.second }.toMap()
+        val coverageByChannel = batch.flatMap { (shot, feeds) -> feeds.map { (channel, _) -> channel to shot } }.toMap()
         val programmeFeed = programme.feed
         val displayGeneration = externalDisplayGeneration
         val bakedOwner = bakedCastSession
@@ -16641,8 +16690,9 @@ class AppState(
                     !benchmarkSeekPending
             },
             wanted = {
-                settings.directorMode == DirectorMode.AUTO && selected.view in settings.directorViews &&
-                    active(selected) && directorMayStartCamera() && externalProgrammeFrameReady(programme)
+                settings.directorMode == DirectorMode.AUTO && batch.all { (shot, _) ->
+                    shot.view in settings.directorViews && active(shot)
+                } && directorMayStartCamera() && externalProgrammeFrameReady(programme)
             },
         )
         val request = DirectorPitAddition(offers, isCurrent = {
@@ -16654,18 +16704,53 @@ class AppState(
             }
         }, admission = admission, independentPlayers = independentPlayers, protectedComposed = protectedComposed)
         if (!request.isCurrent()) return
-        if (directorAttempts.size == 32) directorAttempts.removeFirst()
-        directorAttempts.addLast(selected)
-        directorLastCoverageUtc = utc
         val channels = offers.keys.toList()
+        directorCoverageWarm?.let { warm ->
+            if (!warm.shot.sameEvent(selected) || warm.sheet.selected.toList() != channels || !warm.isCurrent())
+                cancelDirectorCoverageWarm()
+        }
+        if (utc - directorPendingSinceUtc < policy.dwellMs) {
+            if (newPending && batch.size == 1 && !independentPlayers && !protectedComposed && !externalDisplayActive &&
+                !castingActive && graph?.pickerPreparationEligible == true && directorCoverageWarm == null &&
+                directorWarmIntent == null && promotedPickerWarm == null &&
+                offers.none { (channel, offer) -> retained.any { it.channel == channel && it.offer == offer } }) {
+                val draft = FeedPicker(programme.contentId, "Smart Director").apply { this.selected.addAll(channels) }
+                directorCoverageWarm = DirectorCoverageWarm(selected, draft, request.isCurrent)
+                pickerWarmupAttempts = 0
+                warmPickedMetadata(draft)
+                if (pickerMetadataWarm == null) cancelDirectorCoverageWarm()
+            }
+            return
+        }
+        batch.forEach { (shot, _) -> directorCoverageRequests[shot] = utc }
         val trace = cameraInput(programme.contentId, tiles.map { it.channel } + channels, "DIRECTOR_VIEW_${selected.view.name}")
-        if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorDirector",
-            "DIRECTOR_VIEW_REQUEST view=${selected.view.name} drivers=${selected.drivers.joinToString(",")} feeds=${channels.size} epoch=$epoch")
-        val presentation = if (selected.view == DirectorView.PIT_EXIT)
-            directorCoverageFeeds.values.firstOrNull { it.shot.sameEvent(selected) }?.presentation ?: PitExitPresentation()
-        else null
-        addFeeds(programme.contentId, channels, actionTrace = trace, directorPit = request) { tile ->
-            directorCoverageFeeds[tile] = DirectorCoverageFeed(selected, epoch, tile.channel, tile.feed, presentation)
+        val prepared = directorCoverageWarm?.let { warm ->
+            val archive = pickerPreparedArchive?.takeIf { it.matches(warm.sheet) && it.admissibleAtApply() }
+            val promoted = promotePickerMetadata(warm.sheet, System.nanoTime())
+            if (archive != null && promoted) {
+                pickerPreparedArchive = null
+                pickerArchiveJob = null
+            }
+            cancelPickerWarmup(keepPromoted = promoted)
+            archive?.takeIf { promoted }
+        }
+        if (DiagnosticLogs.recording) {
+            android.util.Log.i("GrandVisorDirector",
+                "DIRECTOR_VIEW_REQUEST view=${selected.view.name} drivers=${selected.drivers.joinToString(",")} " +
+                    "feeds=${channels.size} shots=${batch.size} epoch=$epoch eventUtc=${selected.utc}")
+            batch.forEach { (shot, feeds) ->
+                android.util.Log.i("GrandVisorDirector",
+                    "DIRECTOR_VIEW_SCHEDULED trace=${trace?.id} view=${shot.view.name} drivers=${shot.drivers.joinToString(",")} " +
+                        "feeds=${feeds.size} epoch=$epoch eventUtc=${shot.utc}")
+            }
+        }
+        val presentations = batch.associate { (shot, _) -> shot to
+            (directorCoverageFeeds.values.firstOrNull { it.shot.sameEvent(shot) }?.presentation ?: DirectorShotPresentation()) }
+        addFeeds(programme.contentId, channels, actionTrace = trace, pickerArchive = prepared, directorPit = request) { tile ->
+            val shot = coverageByChannel.getValue(tile.channel)
+            val presentation = presentations.getValue(shot)
+            presentation.installed(android.os.SystemClock.elapsedRealtime())
+            directorCoverageFeeds[tile] = DirectorCoverageFeed(shot, epoch, tile.channel, tile.feed, presentation)
         }
     }
 
@@ -16750,10 +16835,15 @@ class AppState(
 
     private fun ownsWarmRequest(sheet: FeedPicker): Boolean = picker === sheet ||
         directorWarmIntent?.let { intent -> intent.sheet === sheet && directorSuggestion == intent.moment &&
-            directorTarget() === intent.slot && intent.offer.isCurrent() } == true
+            directorTarget() === intent.slot && intent.offer.isCurrent() } == true ||
+        directorCoverageWarm?.let { it.sheet === sheet && it.isCurrent() } == true
 
     private fun cancelDirectorWarmRequest() {
         if (directorWarmIntent != null) cancelPickerWarmup()
+    }
+
+    private fun cancelDirectorCoverageWarm() {
+        if (directorCoverageWarm != null) cancelPickerWarmup()
     }
 
     private fun advanceDirectorPreparedCut(slot: Tile, choice: DirectorMoment, utc: Long) {
@@ -16844,6 +16934,8 @@ class AppState(
             smartDirector.deferAutomaticCut(utc)
             cancelDirectorWarmRequest()
         }
+        // Both candidates share the same bounded picker lane.
+        if (directorCoverageWarm != null) return
         if (slot != null && choice != null && settings.directorMode == DirectorMode.AUTO &&
             !userControlsOpen) {
             val policy = directorAutomaticPolicy()
@@ -22444,6 +22536,7 @@ class AppState(
 
     companion object {
         private const val DIRECTOR_CONTROLLER_IDLE_MS = 4_000L
+        private const val DIRECTOR_COVERAGE_RETRY_MS = 1_500L
         private const val DIRECTOR_PROTECTED_RETIRE_RETRY_MS = 2_000L
         private const val CAST_RETAINED_LAYOUT_RECEIPT_MS = 650L
         private const val CAST_EXTERNAL_STATUS_NEGOTIATION_MS = 1_500L
