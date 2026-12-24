@@ -106,13 +106,18 @@ internal class PlaybackWorkCoordinator(
         retireCapture(old)
     }
 
-    suspend fun drainRollingRefresh(ticket:CaptureTicket) {
+    fun beginRollingRefreshRetirement(ticket: CaptureTicket): CompletableDeferred<Boolean>? {
         val owner=currentCapture?.takeIf { it.ticket===ticket }
             ?: throw kotlinx.coroutines.CancellationException("Rolling capture superseded")
-        if (owner.refreshing==null) return
+        if (owner.refreshing == null) return null
         stopRefresh(owner)
-        check(owner.previousCleanup?.await()==true) { "Rolling source retirement failed" }
-        if(currentCapture!==owner) throw kotlinx.coroutines.CancellationException("Rolling transfer superseded")
+        return checkNotNull(owner.previousCleanup)
+    }
+
+    suspend fun drainRollingRefresh(ticket:CaptureTicket) {
+        val retirement = beginRollingRefreshRetirement(ticket) ?: return
+        check(retirement.await()) { "Rolling source retirement failed" }
+        if(!ownsCapture(ticket)) throw kotlinx.coroutines.CancellationException("Rolling transfer superseded")
     }
 
     fun prepareCapture(source: CmafCaptureLifecycle, refreshInstalled:Boolean=false,

@@ -116,9 +116,9 @@ private data class DirectorOvertakeSample(
 @Composable
 internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked: Boolean = false,
                              castController: Boolean = false, presentationDirector: Boolean = false) {
-    val editableProtectedReplay = app.canEvaluateProtectedReplay()
-    val observeOnly = app.isLive && !app.canDirectLiveOutput() ||
-        castController && !app.canDirectBakedOutput() || app.protectedRollingSceneActive && !editableProtectedReplay
+    val editableProtectedComposition = app.canEvaluateProtectedDirector()
+    val observeOnly = app.isLive && !app.canDirectLiveOutput() && !editableProtectedComposition ||
+        castController && !app.canDirectBakedOutput() || app.protectedRollingSceneActive && !editableProtectedComposition
     val setting = app.settings.activeOvertakeOptions
     val o = if (castController || presentationDirector) setting.copy(predictor = false, confirmed = false) else setting
     val director = !baked && app.settings.directorMode != DirectorMode.OFF

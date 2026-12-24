@@ -3396,7 +3396,6 @@ class FeedPlayer(
     internal suspend fun replaceRollingAtlas(
         window: ProtectedHevcLiveComposition.OutputWindow,
         widevinePssh: ByteArray?, clearOutput: Boolean,
-        beforeInstall: suspend () -> Unit = {},
         onInstallStarting: () -> Unit = {},
         validatePrepared: () -> Unit,
     ) {
@@ -3424,14 +3423,8 @@ class FeedPlayer(
                 }
                 fun candidatePosition(position: Long) = app.grandvisor.tiled.RollingAtlasClock.windowPosition(
                     position, preflight?.positionInFirstPeriodMs ?: start, preflight?.durationMs ?: end - start)
-                if (candidatePosition(currentProgrammePosition()) == null)
-                    throw app.grandvisor.scene.RollingAtlasWindowNotReady()
-                beforeInstall()
-                validatePrepared()
                 val target = currentProgrammePosition()
-                val proposed = requireNotNull(candidatePosition(target)) {
-                    "Replacement atlas does not cover the current validated playback position"
-                }
+                val proposed = candidatePosition(target) ?: throw app.grandvisor.scene.RollingAtlasWindowNotReady()
                 val resume = player.playWhenReady
                 onInstallStarting()
                 installPreparedProtectedPlayback(prepared,proposed,playWhenReady=false,validatePrepared=validatePrepared)

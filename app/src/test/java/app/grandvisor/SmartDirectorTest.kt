@@ -110,7 +110,11 @@ class SmartDirectorTest {
         val protected = key.copy(output = "COMPOSED_SURFACE_VIEW")
         rule.put("output", protected.output)
         assertTrue(checkNotNull(directorRouteQualification(manifest(rule), protected)).protectedReplayEdits)
+        assertFalse(checkNotNull(directorRouteQualification(manifest(rule), protected)).protectedLiveEdits)
         rule.put("protectedReplayEditEvidenceSha256", "unverified")
+        assertFalse(checkNotNull(directorRouteQualification(manifest(rule), protected)).protectedReplayEdits)
+        rule.put("protectedLiveEditEvidenceSha256", "b".repeat(64))
+        assertTrue(checkNotNull(directorRouteQualification(manifest(rule), protected)).protectedLiveEdits)
         assertFalse(checkNotNull(directorRouteQualification(manifest(rule), protected)).protectedReplayEdits)
 
         val displayProfile = "TEST/panel/1920x1080@60000"
@@ -121,6 +125,7 @@ class SmartDirectorTest {
         assertFalse(checkNotNull(directorRouteQualification(manifest(rule), wireless)).protectedReplayEdits)
         rule.put("protectedPresentationEditEvidenceSha256", "f".repeat(64))
         assertTrue(checkNotNull(directorRouteQualification(manifest(rule), wireless)).protectedReplayEdits)
+        assertFalse(checkNotNull(directorRouteQualification(manifest(rule), wireless)).protectedLiveEdits)
         assertNull(directorRouteQualification(manifest(rule), wireless.copy(protectedPresentationProfile = "other-display")))
         assertNull(directorRouteQualification(manifest(rule), protected))
     }

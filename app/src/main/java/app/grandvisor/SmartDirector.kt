@@ -10,7 +10,8 @@ internal data class DirectorRouteKey(val fingerprint: String, val decoder: Strin
 }
 internal data class DirectorCutPolicy(val dwellMs: Long, val minimumScoreGap: Int,
                                       val pitOnboards: Boolean = false, val preparedCuts: Boolean = false,
-                                      val protectedReplayEdits: Boolean = false)
+                                      val protectedReplayEdits: Boolean = false,
+                                      val protectedLiveEdits: Boolean = false)
 
 /** An automatic cut requires a promoted result from the exact device and playback workload. */
 internal fun directorRouteQualification(routes: JSONObject?, key: DirectorRouteKey): DirectorCutPolicy? {
@@ -35,7 +36,9 @@ internal fun directorRouteQualification(routes: JSONObject?, key: DirectorRouteK
             preparedCuts = DIRECTOR_HASH.matches(match.optString("preparedCutEvidenceSha256")),
             protectedReplayEdits = key.output == "COMPOSED_SURFACE_VIEW" &&
                 DIRECTOR_HASH.matches(match.optString(if (key.protectedPresentationProfile == null)
-                    "protectedReplayEditEvidenceSha256" else "protectedPresentationEditEvidenceSha256"))) else null
+                    "protectedReplayEditEvidenceSha256" else "protectedPresentationEditEvidenceSha256")),
+            protectedLiveEdits = key.output == "COMPOSED_SURFACE_VIEW" && key.protectedPresentationProfile == null &&
+                DIRECTOR_HASH.matches(match.optString("protectedLiveEditEvidenceSha256"))) else null
 }
 
 private val DIRECTOR_HASH = Regex("[0-9a-f]{64}")

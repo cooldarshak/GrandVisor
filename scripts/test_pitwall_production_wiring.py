@@ -1714,7 +1714,7 @@ class ProductionWiringTests(unittest.TestCase):
     def test_plan_r_live_replacement_retains_exact_owner_and_recovers_failed_install(self):
         state=contents("app/src/main/java/app/grandvisor/AppState.kt")
         policy=state.split("private fun canRetainLiveHost(",1)[1].split("private fun startTvLiveCompositionIfEligible(",1)[0]
-        self.assertIn("labels.containsAll(scene.sourceLabels)",policy)
+        self.assertIn("labels.containsAll(installed.filterNot(retiring::contains).map",policy)
         self.assertIn("host in installed && audio in installed",policy)
         self.assertIn("audio.feed.player.isCurrentMediaItemLive",policy)
         self.assertIn("observedActiveVideoDecoders==1",policy)
@@ -1728,7 +1728,8 @@ class ProductionWiringTests(unittest.TestCase):
         retained=live.split("if (!composedPlaybackStarted && ownsRetainedLive()) {",1)[1].split(
             "} else if (!composedPlaybackStarted) {",1)[0]
         self.assertIn("host.feed.replaceRollingAtlas(",retained)
-        self.assertIn("playbackWork.drainRollingRefresh(captureTicket)",retained)
+        self.assertIn("playbackWork.beginRollingRefreshRetirement(captureTicket)",retained)
+        self.assertLess(retained.index("publishInstalledRollingScene"),retained.index("priorRetirement?.await()"))
         self.assertNotIn("playWhenReady",retained)
         self.assertIn("val latestOutputVersion = ProtectedHevcLiveComposition.latestOutputVersion(group)",live)
         self.assertIn("preflightDeadline",live)
@@ -3340,7 +3341,7 @@ class ProductionWiringTests(unittest.TestCase):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         policy = sender.split("private fun protectedDirectorPolicy(", 1)[1].split(
             "private fun directorIndependentEditBlocked(", 1)[0]
-        self.assertIn("qualifiedDirectorPolicy(key)?.takeIf { it.protectedReplayEdits }", policy)
+        self.assertIn("if (isLive) it.protectedLiveEdits else it.protectedReplayEdits", policy)
         rolling = sender.split("private fun startRollingArchiveSingleDecoderComposition(", 1)[1].split(
             "private fun hasProtectedCaptureSlot(", 1)[0]
         release = rolling.split("releaseSources = {", 1)[1].split("replaceHost = {", 1)[0]
@@ -3349,6 +3350,18 @@ class ProductionWiringTests(unittest.TestCase):
         swap = rolling.split("replaceHost = {", 1)[1].split("restoreSources = ::restoreRollingAttempt", 1)[0]
         self.assertLess(swap.index("installPreparedProtectedPlayback"), swap.index("directorDraft.forEach { tile -> tiles.add(tile)"))
         self.assertIn("retireDirectorDraft()", rolling)
+
+    def test_protected_live_director_keeps_staged_cameras_offscreen_until_install(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        live = sender.split("private fun startRealF1DashCapture(", 1)[1].split(
+            "private fun showProtectedCompositionPresentation(", 1)[0]
+        self.assertIn("!liveSelectionSharesOffer(contentId, selectedTiles.map { it.feed.sourceStream })", live)
+        self.assertIn("directorEdit.admission.requireCurrent(armed = liveInstallAttempted)", live)
+        self.assertLess(live.index("requireDirectorProgramme()", live.index("onInstallStarting = {")),
+                        live.index("claimCameraHandoff(captureTicket)"))
+        self.assertLess(live.index("host.feed.replaceRollingAtlas"), live.index("tiles.removeAll(retiring)"))
+        self.assertLess(live.index("tiles.removeAll(retiring)"), live.index("publishInstalledRollingScene"))
+        self.assertIn("retireLiveDirectorDraft()", live)
 
     def test_protected_wireless_edit_uses_the_current_presentation_submission(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
