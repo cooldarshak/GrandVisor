@@ -13,6 +13,7 @@ internal class SceneAtlasFrameFence {
     private var surface: Any? = null
     private var surfaceGeneration = 0L
     private var outputAcknowledged = false
+    private var waitingForTimeline = false
     private var wake: (() -> Unit)? = null
     private var next = 0L
     private var eligibleLatch = 0L
@@ -66,13 +67,15 @@ internal class SceneAtlasFrameFence {
     @Synchronized fun attachedTo(owner:Any, descriptor:InstalledAtlasDescriptor):Boolean =
         installed === descriptor && surface === owner && surfaceGeneration == descriptor.generation
 
-    @Synchronized fun install(descriptor: InstalledAtlasDescriptor?, scene: VideoScene? = null) {
+    @Synchronized fun install(descriptor: InstalledAtlasDescriptor?, scene: VideoScene? = null,
+                              awaitTimeline: Boolean = false) {
         if (installed === descriptor) return
         require(descriptor == null || !descriptor.codecFormatId.isNullOrBlank())
         require(scene == null || descriptor != null && scene.atlasGeneration == descriptor.generation &&
             scene.sourceRevision == descriptor.sourceRevision && scene.codecFormatId == descriptor.codecFormatId)
         invalidateSubmission?.invoke()
         installed = descriptor
+        waitingForTimeline = descriptor != null && awaitTimeline
         staged = null
         sampleScene = null
         publishedScene = scene
@@ -83,6 +86,18 @@ internal class SceneAtlasFrameFence {
         // A rollback may return to the still-attached old Surface. Its actual
         // output acknowledgement remains valid, but none of its old frame metadata does.
         clearFrames()
+    }
+
+    /** Load validation and frame arrival can race on an active Media3 player. */
+    fun confirmTimeline(descriptor: InstalledAtlasDescriptor): Boolean {
+        val notify = synchronized(this) {
+            if (installed !== descriptor) return false
+            if (!waitingForTimeline) return true
+            waitingForTimeline = false
+            wake
+        }
+        notify?.invoke()
+        return true
     }
 
     @Synchronized fun stageAdaptive(previous: InstalledAtlasDescriptor, target: InstalledAtlasDescriptor,
@@ -296,7 +311,7 @@ internal class SceneAtlasFrameFence {
                              boundRevision: Long? = null): Boolean {
         if (generation == 0L) return installed == null // fixtures only, never an installed atlas
         val atlas = installed ?: return false
-        if (owner == null || surface !== owner || surfaceGeneration != generation ||
+        if (waitingForTimeline || owner == null || surface !== owner || surfaceGeneration != generation ||
             atlas.generation != generation || !outputAcknowledged || timestampNs <= 0L || latchNs <= 0L) return false
         if (boundRevision != null && (boundRevision != atlas.sourceRevision || staged != null)) return false
         // Latch time is monotonic within the current surface epoch. PTS

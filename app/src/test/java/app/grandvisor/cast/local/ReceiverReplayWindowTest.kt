@@ -83,6 +83,13 @@ class ReceiverReplayWindowTest {
         assertNull(ReceiverReplayWindow.programmeOriginUs(stream.put("originUs", "10000250")))
     }
 
+    @Test fun aPreparedMovingPlayerDoesNotSeekBackFromLegitimateProgress() {
+        assertTrue(ReceiverTimeline.continuedPreparedPosition(800L, 800L, 806L, 6L))
+        assertFalse(ReceiverTimeline.continuedPreparedPosition(800L, 803L, 806L, 6L))
+        assertFalse(ReceiverTimeline.continuedPreparedPosition(800L, 800L, 808L, 6L))
+        assertFalse(ReceiverTimeline.continuedPreparedPosition(800L, 800L, 799L, 6L))
+    }
+
     @Test fun replacementStartupConsumesOnlyExactWholeResourcesOnceAndExpiresUnusedBytes() {
         var now = 0L
         val reads = mutableListOf<String?>()

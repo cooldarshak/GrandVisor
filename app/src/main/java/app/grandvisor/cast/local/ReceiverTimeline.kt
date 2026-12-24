@@ -19,6 +19,11 @@ internal object ReceiverTimeline {
         if (remoteBaseUtcMs != null && localWindowUtcMs != null) Math.subtractExact(Math.addExact(remoteBaseUtcMs, remotePositionMs), localWindowUtcMs).coerceAtLeast(0)
         else remotePositionMs
     fun seek(targetMs: Long, durationMs: Long): Long = if (durationMs > 0) targetMs.coerceIn(0, durationMs) else targetMs.coerceAtLeast(0)
+
+    /** A normal-speed prepared load can already have advanced when its timeline callback arrives. */
+    fun continuedPreparedPosition(expectedStartMs: Long, actualStartMs: Long, positionMs: Long, elapsedMs: Long): Boolean =
+        actualStartMs == expectedStartMs && elapsedMs >= 0L && positionMs >= actualStartMs &&
+            positionMs - actualStartMs <= elapsedMs + 1L
 }
 
 
