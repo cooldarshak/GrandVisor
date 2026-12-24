@@ -49,12 +49,19 @@ internal class ReceiverWidevine private constructor(private val drm: FrameworkMe
     val source: app.grandvisor.PlayInfo, val mediaHttp: DefaultHttpDataSource.Factory,
     private val account: PreparedAccount, private val contentId: Long,
     private val network: DefaultNetworkEpochReducer.Snapshot,
+    private val grantedChannels: Set<Int>, private val grantedAudioChannel: Int,
 ) : AutoCloseable {
     override fun close() { drm?.release() }
 
     fun continuationAccount(nextContentId: Long): PreparedAccount? = account.takeIf {
         sessions != null && contentId == nextContentId && network.known && DefaultNetworkEpoch.snapshot() == network
     }
+
+    /** A provider multi-play grant can already include an unseen camera. Use
+     * only the explicit channels with the exact licence from that response. */
+    fun coversContinuation(request: ReceiverLicenseRequest): Boolean =
+        continuationAccount(request.contentId) != null && request.audioChannel == grantedAudioChannel &&
+            request.channels.all(grantedChannels::contains)
 
     internal class PreparedAccount internal constructor(
         private val api: F1TvApi,
@@ -76,17 +83,20 @@ internal class ReceiverWidevine private constructor(private val drm: FrameworkMe
         /** PLAY can replace the provider session. Call only after the receiver commits to the change. */
         suspend fun authorize(request: ReceiverLicenseRequest): ReceiverWidevine {
             val network = DefaultNetworkEpoch.snapshot()
-            val streams = if (request.channels.size == 1) listOf(api.contentPlay(request.contentId, request.audioChannel)) else {
+            val offered = if (request.channels.size == 1) mapOf(request.audioChannel to api.contentPlay(request.contentId, request.audioChannel)) else {
                 val play = api.multiPlay(request.contentId, request.audioChannel)
                 require(request.channels.all { it in play.feeds }) { "The TV subscription did not authorize every selected channel" }
-                request.channels.map { requireNotNull(play.streamsByChannel[it]) }
+                play.streamsByChannel
             }
+            val streams = request.channels.map { offered.getValue(it) }
             val urls = streams.map { it.licenseUrl }
             val media = DefaultHttpDataSource.Factory().setUserAgent(agent).setAllowCrossProtocolRedirects(false)
                 .setDefaultRequestProperties(mapOf("ascendontoken" to api.ascendon.orEmpty(), "entitlementtoken" to api.entitlement.orEmpty()))
             if (urls.all { it.isNullOrBlank() })
-                return ReceiverWidevine(null, null, false, streams.first(), media, this, request.contentId, network)
+                return ReceiverWidevine(null, null, false, streams.first(), media, this, request.contentId, network,
+                    emptySet(), request.audioChannel)
             require(urls.all { !it.isNullOrBlank() } && urls.distinct().size == 1) { "Selected channels do not share the TV's authorized Widevine licence" }
+            val sameGrant = offered.filterValues { it.licenseUrl == urls.first() }.keys.toSet()
             val http = DefaultHttpDataSource.Factory().setUserAgent(agent).setAllowCrossProtocolRedirects(false)
             val callback = HttpMediaDrmCallback(urls.first(), http).apply {
                 setKeyRequestProperty("ascendontoken", api.ascendon.orEmpty())
@@ -103,7 +113,7 @@ internal class ReceiverWidevine private constructor(private val drm: FrameworkMe
                     .setMultiSession(false).build(callback)
                 Log.i("PitwallReceiver", "TV_WIDEVINE_AUTHORIZED content=${request.contentId} channels=${request.channels.size} level=$level credentials=TV_OWNED")
                 return ReceiverWidevine(drm, sessions, !level.equals("L3", true), streams.first(), media,
-                    this, request.contentId, network)
+                    this, request.contentId, network, sameGrant, request.audioChannel)
             } catch (error: Throwable) { drm.release(); throw error }
         }
     }

@@ -915,6 +915,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         sendPlayback()
         loadingJob=lifecycleScope.launch {
             var owned:ReceiverWidevine?=null
+            var retainedGrant: ReceiverWidevine? = null
             var startup: ReceiverReplayStartup? = null
             var startupJob: Job? = null
             var accountJob: Job? = null
@@ -986,7 +987,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 }
                 val relayReadyMs = android.os.SystemClock.elapsedRealtime()
                 if (!ownsCandidate()) return@launch
-                if (!liveContinuation && replayOrigin != null && initialTimeline != null && priorPlayer != null) {
+                if (replayOrigin != null && initialTimeline != null && priorPlayer != null) {
                     val requestedMs = candidate.snapshot(displayedControllerPosition()).positionMs
                     if (initialTimeline.position(replayOrigin, requestedMs) != null &&
                         programme != null && preflightFactory != null && priorPlayer.playerError == null &&
@@ -1010,6 +1011,21 @@ class PitwallReceiverActivity : ComponentActivity() {
                     }
                 }
                 fun requestedPosition() = candidate.snapshot(replayOrigin?.let { displayedControllerPosition() })
+                fun sameGrantProgramme(target: DashManifest?): Boolean {
+                    val incumbentPlayer = priorPlayer ?: return false
+                    val candidateVideoDrm = nativeFormat?.drmInitData ?: return false
+                    val incumbentIndex = confirmedNativeAudio ?: return false
+                    val incumbentChannel = playData?.optJSONObject("metadata")?.optJSONObject("custom")
+                        ?.optJSONObject("pitwallLicense")?.optJSONArray("channels")?.optInt(incumbentIndex, -1)
+                    if (incumbentChannel == null || incumbentChannel != request?.audioChannel ||
+                        incumbentPlayer.playbackState != Player.STATE_READY ||
+                        incumbentPlayer.videoFormat?.drmInitData != candidateVideoDrm) return false
+                    val currentAudio = incumbentPlayer.audioFormat ?: return false
+                    val candidateAudio = programme?.let { NativeAudioControl.programmeFormat(target, it) } ?: return false
+                    return currentAudio.sampleMimeType == candidateAudio.sampleMimeType && currentAudio.codecs == candidateAudio.codecs &&
+                        currentAudio.sampleRate == candidateAudio.sampleRate && currentAudio.channelCount == candidateAudio.channelCount &&
+                        currentAudio.drmInitData == candidateAudio.drmInitData
+                }
 
                 suspend fun checkReplayWindow() {
                     val origin = replayOrigin ?: return
@@ -1052,36 +1068,41 @@ class PitwallReceiverActivity : ComponentActivity() {
                         throw java.io.IOException("The TV network changed during replacement preparation")
                     if (reusableAccount != null && DiagnosticLogs.recording)
                         Log.i("PitwallReceiver", "TV_REPLAY_ACCOUNT_REUSED load=${candidate.id}")
-                    val grantRequestedMs = android.os.SystemClock.elapsedRealtime()
-                    // The provider may supersede the incumbent grant as soon
-                    // as this authorized request starts. Stop asking the
-                    // sender to extend that relay before requesting it.
-                    if (rollback?.checkingReplacement == true) {
-                        rollback.checkingReplacement = false
-                        sendPlayback()
+                    val currentTimeline = timeline
+                    if (reusableAccount != null && currentTimeline != null && priorPlayer != null && nativeFormat != null &&
+                        activeGrant != null && activeGrant === widevine && activeGrant.coversContinuation(request) &&
+                        sameGrantProgramme(currentTimeline.manifest) &&
+                        replayContinuation(priorPlayer, candidateMetadata, nativeFormat, currentTimeline.manifest, activeGrant) != null) {
+                        retainedGrant = activeGrant
+                        Log.i("PitwallReceiver", "TV_COMPOSED_GRANT_REUSED load=${candidate.id} channels=${request.channels.size}")
+                    } else {
+                        val grantRequestedMs = android.os.SystemClock.elapsedRealtime()
+                        // A fresh PLAY may supersede the incumbent. Stop
+                        // extending that relay before the provider request.
+                        if (rollback?.checkingReplacement == true) {
+                            rollback.checkingReplacement = false
+                            sendPlayback()
+                        }
+                        authorizationStarted = true
+                        rollback?.entitlementUntouched = false
+                        owned = try {
+                            requireNotNull(account).authorize(request)
+                        } catch (failure: F1TvHttpException) {
+                            if (reusableAccount == null || failure.status != 401 || failure.endpoint != "CONTENT/PLAY") throw failure
+                            if (DiagnosticLogs.recording) Log.i("PitwallReceiver", "TV_REPLAY_ACCOUNT_REFRESH load=${candidate.id} status=401")
+                            val refreshed = ReceiverWidevine.prepareAccount(this@PitwallReceiverActivity)
+                            refreshed.requireCurrent(this@PitwallReceiverActivity)
+                            if (!ownsCandidate()) return@launch
+                            require(refreshed.matchesAccount(reusableAccount)) { "The TV playback account changed during replacement" }
+                            checkReplayWindow()
+                            if (!ownsCandidate()) return@launch
+                            refreshed.authorize(request)
+                        }
+                        if (replayOrigin != null && DiagnosticLogs.recording)
+                            Log.i("PitwallReceiver", "TV_REPLAY_AUTH_TIMING load=${candidate.id} " +
+                                "relayMs=${relayReadyMs - preparationStartedMs} accountAfterRelayMs=${accountReadyMs - relayReadyMs} " +
+                                "grantMs=${android.os.SystemClock.elapsedRealtime() - grantRequestedMs}")
                     }
-                    authorizationStarted=true
-                    // Even if a newer LOAD cancels this coroutine, the
-                    // service may already have superseded the prior PLAY.
-                    rollback?.entitlementUntouched=false
-                    owned = try {
-                        requireNotNull(account).authorize(request)
-                    } catch (failure: F1TvHttpException) {
-                        if (reusableAccount == null || failure.status != 401 || failure.endpoint != "CONTENT/PLAY") throw failure
-                        if (DiagnosticLogs.recording) Log.i("PitwallReceiver", "TV_REPLAY_ACCOUNT_REFRESH load=${candidate.id} status=401")
-                        val refreshed = ReceiverWidevine.prepareAccount(this@PitwallReceiverActivity)
-                        refreshed.requireCurrent(this@PitwallReceiverActivity)
-                        if (epoch != loadEpoch || pendingAuthorization !== candidate || connection !== priorConnection ||
-                            !approved || destroyed) return@launch
-                        require(refreshed.matchesAccount(reusableAccount)) { "The TV playback account changed during replacement" }
-                        checkReplayWindow()
-                        if (!ownsCandidate()) return@launch
-                        refreshed.authorize(request)
-                    }
-                    if (replayOrigin != null && DiagnosticLogs.recording)
-                        Log.i("PitwallReceiver", "TV_REPLAY_AUTH_TIMING load=${candidate.id} " +
-                            "relayMs=${relayReadyMs - preparationStartedMs} accountAfterRelayMs=${accountReadyMs - relayReadyMs} " +
-                            "grantMs=${android.os.SystemClock.elapsedRealtime() - grantRequestedMs}")
                 }
                 if (!ownsCandidate()) return@launch
                 // The clock can move again while the TV obtains the grant.
@@ -1098,7 +1119,13 @@ class PitwallReceiverActivity : ComponentActivity() {
                 val bytesStaged = startup?.seal() ?: 0
                 startupJob?.cancel()
                 val continuation = if (preparedStartMs != null && nativeFormat != null && priorPlayer != null && continuationManifest != null)
-                    replayContinuation(priorPlayer, candidateMetadata, nativeFormat, continuationManifest, owned) else null
+                    replayContinuation(priorPlayer, candidateMetadata, nativeFormat, continuationManifest, retainedGrant ?: owned) else null
+                retainedGrant?.let {
+                    require(it === widevine && it.coversContinuation(requireNotNull(request)) && continuation != null &&
+                        sameGrantProgramme(continuationManifest)) {
+                        "The TV's existing playback grant no longer matches the replacement"
+                    }
+                }
                 // Clear relay validation can await a fresher timeline. Keep
                 // the incumbent demand and its sampled clock until commit.
                 loadingJob=null // Do not cancel this coroutine inside stopPlayback.
@@ -1107,9 +1134,11 @@ class PitwallReceiverActivity : ComponentActivity() {
                         ownReplayStartup(requireNotNull(startup), bytesStaged)
                         startup = null
                     }
-                    samePlayerPreviousAuthorization = widevine
-                    widevine = owned
-                    owned = null
+                    if (retainedGrant == null) {
+                        samePlayerPreviousAuthorization = widevine
+                        widevine = owned
+                        owned = null
+                    }
                     installReplayContinuation(continuation, nextBody, requested, requireNotNull(preparedStartMs))
                     return@launch
                 }

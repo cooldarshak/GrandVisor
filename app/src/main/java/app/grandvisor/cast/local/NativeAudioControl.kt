@@ -2,6 +2,7 @@ package app.grandvisor.cast.local
 
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.dash.manifest.DashManifest
 import org.json.JSONObject
@@ -20,13 +21,15 @@ internal object NativeAudioControl {
     }
 
     @OptIn(UnstableApi::class)
-    fun containsProgramme(manifest: DashManifest?, index: Int): Boolean {
-        if (manifest == null || manifest.periodCount != 1) return false
+    fun programmeFormat(manifest: DashManifest?, index: Int): Format? {
+        if (manifest == null || manifest.periodCount != 1) return null
         val id = representationId(index)
-        return manifest.getPeriod(0).adaptationSets.sumOf { tracks ->
-            if (tracks.type != C.TRACK_TYPE_AUDIO) 0 else tracks.representations.count { it.format.id == id }
-        } == 1
+        return manifest.getPeriod(0).adaptationSets.asSequence().filter { it.type == C.TRACK_TYPE_AUDIO }
+            .flatMap { it.representations.asSequence() }.map { it.format }.singleOrNull { it.id == id }
     }
+
+    @OptIn(UnstableApi::class)
+    fun containsProgramme(manifest: DashManifest?, index: Int): Boolean = programmeFormat(manifest, index) != null
 
     fun canConfirmPicture(picturePresented: Boolean, programmeRequired: Boolean,
                           confirmedIndex: Int?, pendingIndex: Int?): Boolean =
