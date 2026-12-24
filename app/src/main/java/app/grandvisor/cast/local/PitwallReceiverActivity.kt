@@ -220,6 +220,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var receiverProgrammeTrace: ProgrammeSinkTrace? = null
     private var continuationAudioBaseline: JSONObject? = null
     private var videoDecoderSerial = 0L
+    private var receiverDecoderName: String? = null
     private var receiverSourceAllocations: Media3SourceAllocationLedger? = null
     private var unretiredTimelineOwner: ExoPlayer? = null
     private var replayStartup: ReceiverReplayStartup? = null
@@ -1247,6 +1248,11 @@ class PitwallReceiverActivity : ComponentActivity() {
                 require(replayOrigin == null || preparedStartMs != null) {
                     "The replacement relay no longer covers the current TV programme position"
                 }
+                if (continuation?.resized == true) require(replayContinuation(continuation.owner,
+                        candidateMetadata, requireNotNull(nativeFormat), requireNotNull(continuationManifest),
+                        finalGrant, requested.speed)?.resized == true) {
+                    "The TV decoder no longer fits the replacement atlas"
+                }
                 require(!automaticCamera || automaticProgrammeReady()) { "The TV programme lost its replacement buffer reserve" }
                 retainedGrant?.let {
                     require(it === widevine && it.coversContinuation(requireNotNull(request)) && continuation != null &&
@@ -1340,7 +1346,8 @@ class PitwallReceiverActivity : ComponentActivity() {
             model.sourceRects, model.sourceFrameRate, formatId, retainedInput)
     }
 
-    private data class ReplayContinuation(val owner: ExoPlayer, val atlas: InstalledAtlasDescriptor, val model: VideoScene)
+    private data class ReplayContinuation(val owner: ExoPlayer, val atlas: InstalledAtlasDescriptor,
+                                          val model: VideoScene, val resized: Boolean = false)
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun isClearReplayManifest(manifest: DashManifest): Boolean = manifest.periodCount == 1 &&
@@ -1349,7 +1356,7 @@ class PitwallReceiverActivity : ComponentActivity() {
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun replayContinuation(owner: ExoPlayer, metadata: JSONObject, format: Format, manifest: DashManifest,
-                                   authorization: ReceiverWidevine?): ReplayContinuation? {
+                                   authorization: ReceiverWidevine?, speed: Float = owner.playbackParameters.speed): ReplayContinuation? {
         if (player !== owner || isDirectPlayback() || decoderCount != 1 || samePlayerPreviousAuthorization != null ||
             owner.playerError != null || !renderingReported || receiverSourceAllocations == null) return null
         val fence = sceneCodecCorrelation?.atlasFence ?: return null
@@ -1357,26 +1364,32 @@ class PitwallReceiverActivity : ComponentActivity() {
         val currentFormat = owner.videoFormat ?: return null
         val sameClearRoute = !secureOutput && widevine == null && authorization == null &&
             currentFormat.drmInitData == null && isClearReplayManifest(manifest)
-        // A secure continuation still needs a fresh TV-owned authorization.
-        // Only the already-secure output and the existing player can carry over.
+        // Secure continuation requires a current TV-owned authorization and
+        // the already-attached secure output.
         val sameSecureRoute = secureOutput && window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0 &&
             widevine?.sessions != null && authorization?.secureOutput == true &&
             authorization.sessions != null && currentFormat.drmInitData != null && format.drmInitData != null
         val candidateId = nativeComposedRepresentation(metadata) ?: return null
         if ((!sameClearRoute && !sameSecureRoute) || !fence.canReinstallInput(currentAtlas) || currentAtlas.owner !== owner ||
             candidateId == currentAtlas.codecFormatId || candidateId != format.id || currentFormat.id != currentAtlas.codecFormatId ||
-            currentFormat.sampleMimeType != format.sampleMimeType || currentFormat.codecs != format.codecs ||
-            currentFormat.width != format.width || currentFormat.height != format.height) return null
+            currentFormat.sampleMimeType != format.sampleMimeType || currentFormat.codecs != format.codecs) return null
         val old = scene ?: return null
         val next = metadata.optJSONObject("pitwallScene")?.let(CastSceneProtocol::decode) ?: return null
         if (surfacePlayback(old, false) || surfacePlayback(next, false) ||
-            next.atlasWidth != old.atlasWidth || next.atlasHeight != old.atlasHeight) return null
+            next.atlasWidth != format.width || next.atlasHeight != format.height) return null
+        if (!(currentFormat.width == currentAtlas.displayWidth && currentFormat.height == currentAtlas.displayHeight ||
+                currentFormat.width == currentAtlas.codedWidth && currentFormat.height == currentAtlas.codedHeight)) return null
         // Crop positions and the number of visible cameras are compositor
         // state. The frame fence supplies the new validated crop map only
         // after Media3 outputs a frame from the new representation.
-        val atlas = replayDescriptor(owner, next, candidateId, currentAtlas.generation, metadata)
-        if (atlas.codedWidth != currentAtlas.codedWidth || atlas.codedHeight != currentAtlas.codedHeight) return null
-        return ReplayContinuation(owner, atlas, atlas.scene(next.width, next.height, next.windows))
+        val rate = format.frameRate.takeIf { it.isFinite() && it > 0f }?.toDouble() ?: 0.0
+        val atlas = replayDescriptor(owner, next.copy(sourceFrameRate = rate), candidateId, currentAtlas.generation, metadata)
+        val resized = atlas.displayWidth != currentAtlas.displayWidth || atlas.displayHeight != currentAtlas.displayHeight ||
+            atlas.codedWidth != currentAtlas.codedWidth || atlas.codedHeight != currentAtlas.codedHeight
+        if (resized && (authorization !== widevine || currentFormat.drmInitData != format.drmInitData ||
+                receiverCadence?.receiverEnvelope?.supports(receiverDecoderName, secureOutput, currentFormat, format,
+                    atlas.codedWidth, atlas.codedHeight, speed) != true)) return null
+        return ReplayContinuation(owner, atlas, atlas.scene(next.width, next.height, next.windows), resized)
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -1435,6 +1448,8 @@ class PitwallReceiverActivity : ComponentActivity() {
         applyReceiverVolume(current)
         loadingRequested = false
         current.prepare()
+        if (continuation.resized) Log.i("PitwallReceiver", "CAST_REPLAY_RETAINED_ATLAS_RESIZE load=$id " +
+            "coded=${continuation.atlas.codedWidth}x${continuation.atlas.codedHeight} fps=${continuation.atlas.frameRate}")
         val rollback = continuationRollback
         if (rollback != null) {
             continuationPictureWatch?.cancel()
@@ -1770,8 +1785,12 @@ class PitwallReceiverActivity : ComponentActivity() {
         }
         val requestedScene = custom?.optJSONObject("pitwallScene")?.let(CastSceneProtocol::decode)
         val correlation = SceneCodecTimestampCorrelation()
-        val cadence = AdaptivePlaybackCadenceObserver(this, correlation).apply { composedSingle = requestedScene != null }
-        val programmeTrace = if (nativeComposedRepresentation(custom) != null) ProgrammeSinkTrace() else null
+        val nativeAtlas = nativeComposedRepresentation(custom) != null
+        val cadence = AdaptivePlaybackCadenceObserver(this, correlation).apply {
+            composedSingle = requestedScene != null
+            observeReceiverCodec = nativeAtlas
+        }
+        val programmeTrace = if (nativeAtlas) ProgrammeSinkTrace() else null
         receiverProgrammeTrace = programmeTrace
         val renderers = ThinningRenderersFactory(this, cadence, programmeTrace).setEnableDecoderFallback(false)
             .setMediaCodecSelector(ReceiverCodecSelector())
@@ -1931,6 +1950,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 codecReleaseTiming.resetEpoch()
                 decoderCount++
                 videoDecoderSerial++
+                receiverDecoderName = decoderName
                 updateReceiverMemoryOwner()
                 Log.i("PitwallReceiver", "VIDEO_DECODER_INIT name=$decoderName active=$decoderCount sources=${scene?.sources ?: 1}")
                 if (decoderCount > 1) fail("Receiver allocated more than one video decoder")
@@ -1940,6 +1960,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 correlation.reset()
                 codecReleaseTiming.resetEpoch()
                 decoderCount = (decoderCount - 1).coerceAtLeast(0)
+                if (decoderCount == 0) receiverDecoderName = null
                 updateReceiverMemoryOwner()
                 Log.i("PitwallReceiver", "VIDEO_DECODER_RELEASE name=$decoderName active=$decoderCount")
             }
@@ -2064,11 +2085,14 @@ class PitwallReceiverActivity : ComponentActivity() {
                 if (player !== next || pendingAuthorization!=null || retiringFailedContinuation() ||
                     size.width <= 0 || size.height <= 0) return
                 val model = scene ?: return
+                if (samePlayerReplayLoad != null && next.videoFormat?.id != model.codecFormatId) return
                 if (direct) {
                     scene = model.copy(atlasWidth = size.width, atlasHeight = size.height, atlasColumns = 1,
                         sourceCodedWidth = size.width, sourceCodedHeight = size.height,
                         sourceDisplayWidth = size.width, sourceDisplayHeight = size.height)
-                } else if (size.width != model.atlasWidth || size.height != model.atlasHeight) fail("Video dimensions do not match the phone layout")
+                } else if (size.width != model.atlasWidth || size.height != model.atlasHeight) {
+                    if (!recoverReceiverContinuation("VIDEO_DIMENSIONS")) fail("Video dimensions do not match the phone layout")
+                }
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (player !== next || retiringFailedContinuation()) return
@@ -2469,6 +2493,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         pendingAuthorization=null
         pendingReplayPositionMs = null
         samePlayerReplayLoad = null
+        receiverDecoderName = null
         continuationAudioBaseline = null
         receiverProgrammeTrace = null
         continuationRollback = null

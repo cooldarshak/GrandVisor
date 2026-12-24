@@ -256,6 +256,14 @@ class ProtectedHevcCmafInitSegmentWriterTest {
             checked.zero() // Must not mutate the preflight caller-owned bytes.
             assertTrue(window.initializationSegment.contentEquals(init))
             assertTrue(window.fragments.single().mediaFragment.contentEquals(media))
+            val receiverManifest = ProtectedHevcComposedDashPackageBuilder.build(
+                window, pssh, 900_000L, 1_795_233_600_000L,
+                validationOnly = true, describeConstantFrameRate = true
+            )
+            val receiverVideo = DashManifestParser().parse(Uri.parse("https://pitwall.example/manifest.mpd"),
+                ByteArrayInputStream(receiverManifest.manifest.toByteArray(Charsets.UTF_8)))
+                .getPeriod(0).adaptationSets.single().representations.single().format
+            assertEquals(25f, receiverVideo.frameRate, 0.01f)
             assertThrows(IllegalArgumentException::class.java) {
                 ProtectedHevcComposedDashPackageBuilder.build(
                     window, pssh, 900_000L, 1_795_233_600_000L,

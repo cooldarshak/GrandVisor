@@ -50,6 +50,8 @@ internal class AdaptivePlaybackCadenceObserver(
     val avcWindow = AvcSampleWindow()
     data class AdaptiveLimits(val codec: String, val width: Int, val height: Int, val inputBytes: Int)
     @Volatile var archiveLimits: AdaptiveLimits? = null
+    var observeReceiverCodec = false
+    @Volatile var receiverEnvelope: app.grandvisor.cast.local.ReceiverCodecEnvelope? = null
     @Volatile var composedSingle: Boolean = false
     @Volatile var decoderLowLatencyTrial: Boolean = false
     // The scene provides its ACTUAL display ID. DEFAULT_DISPLAY can be wrong

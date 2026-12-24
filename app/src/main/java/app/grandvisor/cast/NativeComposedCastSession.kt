@@ -244,7 +244,8 @@ internal class NativeComposedCastSession(
                 timing.shifted(shift)
             }else null
             val video = ProtectedHevcComposedDashPackageBuilder.build(window, pssh, pto, ast,
-                clearOutput = capture.clearOutput, takeOwnership = true, representationId = videoRepresentationId)
+                clearOutput = capture.clearOutput, takeOwnership = true, representationId = videoRepresentationId,
+                describeConstantFrameRate = true)
             packaged = video
             windowTransferred = true
             // Heap arrays transfer to the package. Its native entries retained

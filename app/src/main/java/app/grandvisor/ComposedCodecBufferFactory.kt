@@ -29,6 +29,7 @@ internal class ComposedCodecBufferFactory(
         val info = configuration.codecInfo
         val format = configuration.format
         val hevc = format.sampleMimeType == MimeTypes.VIDEO_H265
+        if (cadence.observeReceiverCodec) cadence.receiverEnvelope = null
         val protected = info.secure || configuration.crypto != null || format.drmInitData != null
         val trialSession = ClearAtlasCodecIdentity.session(format.id)
         val compactProof = ClearCompactAtlasTrial.expected(trialSession)
@@ -106,6 +107,8 @@ internal class ComposedCodecBufferFactory(
                 "vendorPoolBytes=NOT_MEASURED")
         }
         fun reportConfigured() {
+            if (cadence.observeReceiverCodec && hevc)
+                cadence.receiverEnvelope = app.grandvisor.cast.local.ReceiverCodecEnvelope.configured(configuration)
             if (compactProof != null && trialSession != null)
                 ClearCompactAtlasTrial.configured(trialSession,compactProof)
             atlasConfiguredEvidence?.let {

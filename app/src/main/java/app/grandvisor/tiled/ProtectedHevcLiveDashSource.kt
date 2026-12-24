@@ -61,6 +61,7 @@ internal object ProtectedHevcComposedDashPackageBuilder {
          * Only the actual Media3 publisher may take ownership of its buffers. */
         validationOnly: Boolean = false,
         representationId: String = "grandvisor-protected-grid",
+        describeConstantFrameRate: Boolean = false,
     ): Package {
         require(representationId.matches(Regex("[a-zA-Z0-9_-]+")))
         require(!takeOwnership || !validationOnly) {
@@ -120,6 +121,8 @@ internal object ProtectedHevcComposedDashPackageBuilder {
         val resources = linkedMapOf<String, ByteArray>()
         val pendingNative = linkedMapOf<String, NativeFragmentLease>()
         val pendingHeap = linkedMapOf<String, HeapFragmentLease>()
+        var uniformSampleDuration: Long? = null
+        var rateKnown = describeConstantFrameRate && timescale <= Int.MAX_VALUE
         if (!validationOnly) resources["init.mp4"] = if (takeOwnership) init else init.copyOf()
 
         window.fragments.forEachIndexed { index, fragment ->
@@ -149,6 +152,12 @@ internal object ProtectedHevcComposedDashPackageBuilder {
             val parsed = report.fragments.single()
             require(parsed.trackId == trackId && parsed.sampleCount == fragment.sampleCount) {
                 "Composed fragment differs from its initialized track"
+            }
+            if (rateKnown) {
+                val duration = uniformSampleDuration ?: parsed.sampleTimings.firstOrNull()?.durationTicks
+                rateKnown = duration != null && duration in 1L..Int.MAX_VALUE.toLong() && parsed.timingComplete &&
+                    parsed.sampleTimings.size == parsed.sampleCount && parsed.sampleTimings.all { it.durationTicks == duration }
+                if (rateKnown) uniformSampleDuration = duration
             }
             if (clearOutput) {
                 require(!parsed.sampleEncryptionBoxPresent && !parsed.sampleAuxiliarySizesPresent &&
@@ -201,6 +210,7 @@ internal object ProtectedHevcComposedDashPackageBuilder {
         val delayTicks = durations.last()
         val delaySeconds = isoDuration(delayTicks, timescale)
         val ast = DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochMilli(availabilityStartTimeMs))
+        val frameRate = uniformSampleDuration?.takeIf { rateKnown }?.let { " frameRate=\"$timescale/$it\"" }.orEmpty()
 
         val manifest = """<?xml version="1.0" encoding="UTF-8"?>
 <MPD xmlns="urn:mpeg:dash:schema:mpd:2011"
@@ -219,7 +229,7 @@ internal object ProtectedHevcComposedDashPackageBuilder {
       <Representation id="$representationId"
                       bandwidth="$bandwidth"
                       codecs="${if (clearOutput) track.sampleEntry else track.originalFormat}"
-                      width="$width" height="$height">
+                      width="$width" height="$height"$frameRate>
         <SegmentList timescale="$timescale"
                      startNumber="${first.sequenceNumber}"
                      presentationTimeOffset="$presentationTimeOffsetTicks">
