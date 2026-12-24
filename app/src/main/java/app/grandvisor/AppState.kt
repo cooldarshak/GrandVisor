@@ -1426,6 +1426,20 @@ class AppState(
 
     private fun ownedGoogleRemoteClient() = googleCastRemoteClient?.takeIf(::currentGoogleMediaMatches)
 
+    /** A load can finish on the TV after Stop has already closed its relay. */
+    private fun stopAbandonedGoogleLoad(client: com.google.android.gms.cast.framework.media.RemoteMediaClient,
+                                        url: String, loadId: String) {
+        val media = client.mediaInfo ?: return
+        if (currentGoogleMediaMatches(client) || !CastRecoveryPolicy.matchesGoogleLoad(
+                url, loadId, media.contentId, media.customData?.optString("playbackId"))) return
+        runCatching {
+            client.stop().setResultCallback { result ->
+                if (DiagnosticLogs.recording) android.util.Log.i("PitwallCast",
+                    "GOOGLE_ABANDONED_LOAD_STOP id=$loadId status=${result.status.statusCode}")
+            }
+        }
+    }
+
     private fun applyGoogleOwnedPlaybackSettings(client: com.google.android.gms.cast.framework.media.RemoteMediaClient): Boolean {
         if (!currentGoogleMediaMatches(client) || googlePresentationTransfer != null) return false
         if (googleSettingsAppliedId != googleLoadId) {
@@ -4509,7 +4523,8 @@ class AppState(
 
     private fun loadGoogleBakedCast(session: app.grandvisor.cast.BakedCastLiveSession) {
         val client = googleCastRemoteClient ?: throw IOException("Google Cast receiver disconnected")
-        if (googleCastLoadedUrl == session.url && (googleLoading || currentGoogleMediaMatches(client))) {
+        val url = session.url
+        if (googleCastLoadedUrl == url && (googleLoading || currentGoogleMediaMatches(client))) {
             googleRemoteCallback.onStatusUpdated()
             return
         }
@@ -4522,14 +4537,14 @@ class AppState(
         googleBakedClockLoadId = googleLoadId
         googleRenderingAckId = null; googleRenderingPositionMs = null; googleSettingsAppliedId = null
         googlePendingControls.begin(googleLoadId)
-        val media = com.google.android.gms.cast.MediaInfo.Builder(session.url)
+        val media = com.google.android.gms.cast.MediaInfo.Builder(url)
             .setContentType("application/x-mpegURL")
             .setStreamType(com.google.android.gms.cast.MediaInfo.STREAM_TYPE_LIVE)
             .setMetadata(metadata).setCustomData(JSONObject().put("pitwallBaked", true)
                 .put("pitwallScene", bakedCastScene(session)).put("playbackId", googleLoadId).apply {
                     if (usesLayoutCastReceiver) put("pitwallBakedClockId", session.clockId)
                 }).build()
-        googleCastLoadedUrl = session.url
+        googleCastLoadedUrl = url
         castSceneConfirmed = false
         googleLoading = true; googleHasPlayed = false
         val loadId = googleLoadId
@@ -4539,8 +4554,10 @@ class AppState(
         val request = com.google.android.gms.cast.MediaLoadRequestData.Builder()
             .setMediaInfo(media).setAutoplay(true).build()
         runCatching { client.load(request).setResultCallback { result ->
-            if (bakedCastSession !== session || googleCastRemoteClient !== client || googleLoadId != loadId)
+            if (bakedCastSession !== session || googleCastRemoteClient !== client || googleLoadId != loadId) {
+                if (result.status.isSuccess) stopAbandonedGoogleLoad(client, url, loadId)
                 return@setResultCallback
+            }
             googleLoading = false
             if (result.status.isSuccess) {
                 // Only status for this load can retire the previous media.
@@ -4614,8 +4631,10 @@ class AppState(
         remoteCastClock.update(startPosition, playing, playbackSpeed, relay.session.durationUs / 1000)
         runCatching {
             client.load(media, presentationTransfer == null && playing, startPosition).setResultCallback { result ->
-                if (castRelay !== relay || googleCastRemoteClient !== client || googleLoadId != loadId)
+                if (castRelay !== relay || googleCastRemoteClient !== client || googleLoadId != loadId) {
+                    if (result.status.isSuccess) stopAbandonedGoogleLoad(client, url, loadId)
                     return@setResultCallback
+                }
                 googleLoading = false
                 if (result.status.isSuccess) {
                     startCastSceneUpdates(relay)

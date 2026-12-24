@@ -2855,6 +2855,20 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if (!ready || !current() || !currentGoogleMediaMatches(client)", transfer)
         self.assertIn("else \"STANDARD_MEDIA_STATUS\"", transfer)
 
+    def test_google_late_load_stops_only_the_abandoned_media(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        cleanup = sender.split("private fun stopAbandonedGoogleLoad(", 1)[1].split(
+            "private fun applyGoogleOwnedPlaybackSettings(", 1)[0]
+        self.assertLess(cleanup.index("currentGoogleMediaMatches(client)"), cleanup.index("client.stop()"))
+        self.assertIn('url, loadId, media.contentId, media.customData?.optString("playbackId")', cleanup)
+        for start, end in (("loadGoogleBakedCast", "loadGoogleCastMedia"),
+                           ("loadGoogleCastMedia", "awaitAlignedGoogleArchive")):
+            with self.subTest(load=start):
+                load = sender.split(f"fun {start}(", 1)[1].split(f"fun {end}(", 1)[0]
+                self.assertLess(load.index("googleLoadId != loadId"), load.index("stopAbandonedGoogleLoad("))
+                self.assertIn("if (result.status.isSuccess) stopAbandonedGoogleLoad(client, url, loadId)", load)
+                self.assertLess(load.index("return@setResultCallback"), load.index("googleLoading = false"))
+
     def test_paired_archive_keeps_incumbent_until_google_output_and_paired_mute(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         transfer = sender.split("private fun tryStagePairedToGoogle(", 1)[1].split(
