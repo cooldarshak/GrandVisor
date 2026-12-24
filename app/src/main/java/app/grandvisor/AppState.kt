@@ -1226,10 +1226,12 @@ class AppState(
         val incumbent: app.grandvisor.cast.SceneCastRelay,
         val connection: app.grandvisor.cast.local.FcastConnection,
         val pairedLoadId: String,
+        val googleLoadId: String,
     ) {
         val ticket = java.util.UUID.randomUUID().toString()
         val muted = kotlinx.coroutines.CompletableDeferred<Boolean>()
         var muteRequested = false
+        var framePositionMs: Long? = null
         var job: Job? = null
     }
     private var pairedToGoogleTransfer: PairedToGoogleTransfer? = null
@@ -2384,7 +2386,7 @@ class AppState(
             reportGoogleCastFailure(unavailable ?: "Google Cast connected without a playable media session. Retry casting.")
             return
         }
-        if (tryStagePairedToStandardGoogle(session, client)) return
+        if (tryStagePairedToGoogle(session, client)) return
         if (googleCastSession !== session || !googleCastSelected) {
             val presentation = externalDisplayOutput?.takeIf { hasVerifiedClearCastScene(tiles) }
             if (presentation != null) {
@@ -2401,11 +2403,11 @@ class AppState(
         localChosen && localConnection === transfer.connection && castRelay === transfer.incumbent &&
             castPlaybackHandedOff && castSceneConfirmed && castCoordinator.accepts(transfer.pairedLoadId)
 
-    private fun tryStagePairedToStandardGoogle(
+    private fun tryStagePairedToGoogle(
         session: com.google.android.gms.cast.framework.CastSession,
         client: com.google.android.gms.cast.framework.media.RemoteMediaClient,
     ): Boolean {
-        if (usesLayoutCastReceiver || towerOpen || mapMode != MapMode.OFF || !localChosen ||
+        if (towerOpen || mapMode != MapMode.OFF || !localChosen ||
             !castPlaybackHandedOff || !castSceneConfirmed || !localOutputHandoffMuteSupported ||
             castBusy || castRemoteBuffering || castReplacementPending || externalDisplayPreparing ||
             !hasVerifiedClearCastScene(tiles)) return false
@@ -2418,8 +2420,9 @@ class AppState(
         val entitlement = account.entitlement ?: return false
         val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return false
         val permission = playOfferEpoch.ticket()
-        val transfer = PairedToGoogleTransfer(session, incumbent, connection, localLoadId)
         val loadId = java.util.UUID.randomUUID().toString()
+        val transfer = PairedToGoogleTransfer(session, incumbent, connection, localLoadId, loadId)
+        val requiresFrameReceipt = usesLayoutCastReceiver
         val selection = localCastSelection()
         val epoch = hudClockEpoch
         val advancing = playing
@@ -2439,6 +2442,8 @@ class AppState(
                     client.mediaInfo?.contentId, client.mediaInfo?.customData?.optString("playbackId"))
             } == true
             try {
+                if (requiresFrameReceipt && (incumbent.session.sourceDisplayHeight < 720 || !registerGoogleReceiverMessages(session)))
+                    return@launch
                 val factory = PlanRMediaTransport.factory(userAgent,
                     mapOf("ascendontoken" to token, "entitlementtoken" to entitlement))
                 kotlinx.coroutines.withTimeout(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
@@ -2453,19 +2458,28 @@ class AppState(
                 }
                 if (!current()) return@launch
                 val relay = requireNotNull(candidate)
+                val layout = if (requiresFrameReceipt) awaitCastLayout { castVideoScene(relay.session) } else null
+                if (!current()) return@launch
                 val metadata = com.google.android.gms.cast.MediaMetadata(com.google.android.gms.cast.MediaMetadata.MEDIA_TYPE_MOVIE)
                     .apply { putString(com.google.android.gms.cast.MediaMetadata.KEY_TITLE, "GrandVisor MultiView") }
                 val media = com.google.android.gms.cast.MediaInfo.Builder(relay.googleCastMediaUrl)
                     .setContentType("application/x-mpegURL")
                     .setStreamType(com.google.android.gms.cast.MediaInfo.STREAM_TYPE_BUFFERED)
-                    .setMetadata(metadata).setCustomData(JSONObject().put("playbackId", loadId)).build()
+                    .setMetadata(metadata).setCustomData(JSONObject().put("playbackId", loadId).apply {
+                        if (layout != null) {
+                            put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(layout))
+                            put("pitwallOutputHandoff", true)
+                        }
+                    }).build()
                 val loaded = kotlinx.coroutines.CompletableDeferred<Boolean>()
                 client.load(media, false, castFramePositionMs).setResultCallback {
                     loaded.complete(it.status.isSuccess)
                     if (!adopted && pairedToGoogleTransfer !== transfer && matches()) runCatching { client.stop() }
                 }
                 if (kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) { loaded.await() } != true ||
-                    !current() || !awaitAlignedGoogleArchive(client, advancing, speed, ::current, ::matches) ||
+                    !current() || !awaitAlignedGoogleArchive(client, advancing, speed, ::current, ::matches,
+                        framePosition = if (requiresFrameReceipt) ({ transfer.framePositionMs }) else null,
+                        invalidateFrame = if (requiresFrameReceipt) ({ transfer.framePositionMs = null }) else null) ||
                     !current() || !matches()) return@launch
                 transfer.muteRequested = true
                 if (!connection.send(app.grandvisor.cast.local.FcastProtocol.UI_CONTROL,
@@ -2490,6 +2504,10 @@ class AppState(
                 client.registerCallback(googleRemoteCallback)
                 googleCastLoadedUrl = relay.googleCastMediaUrl
                 googleLoadId = loadId
+                if (requiresFrameReceipt) {
+                    googleRenderingAckId = loadId
+                    googleRenderingPositionMs = transfer.framePositionMs
+                }
                 googlePendingControls.begin(loadId)
                 googleHasPlayed = true
                 castSceneConfirmed = true
@@ -2501,7 +2519,8 @@ class AppState(
                 startCastSceneUpdates(relay)
                 castStatus = "Playing on $castDeviceName."
                 message = castStatus
-                android.util.Log.i("PitwallCast", "PAIRED_GOOGLE_HANDOFF from=${transfer.pairedLoadId} to=$loadId evidence=STANDARD_MEDIA_STATUS")
+                android.util.Log.i("PitwallCast", "PAIRED_GOOGLE_HANDOFF from=${transfer.pairedLoadId} to=$loadId " +
+                    "evidence=${if (requiresFrameReceipt) "RECEIVER_FRAME" else "STANDARD_MEDIA_STATUS"}")
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 android.util.Log.w("PitwallCast", "PAIRED_GOOGLE_HANDOFF_FAILED type=${failure.javaClass.simpleName}")
@@ -2513,6 +2532,9 @@ class AppState(
                 if (pairedToGoogleTransfer === transfer) {
                     pairedToGoogleTransfer = null
                     castBusy = false
+                    if (requiresFrameReceipt && googleCastSession !== session) runCatching {
+                        session.removeMessageReceivedCallbacks(app.grandvisor.cast.CastSceneProtocol.NAMESPACE)
+                    }
                     if (ownsPairedGoogleIncumbent(transfer)) {
                         if (transfer.muteRequested) connection.send(app.grandvisor.cast.local.FcastProtocol.UI_CONTROL,
                             JSONObject().put("action", "outputHandoffRestore").put("playbackId", transfer.pairedLoadId)
@@ -2545,28 +2567,17 @@ class AppState(
         activateGoogleCastSession(session, client)
     }
 
-    private fun activateGoogleCastSession(session: com.google.android.gms.cast.framework.CastSession,
-                                          client: com.google.android.gms.cast.framework.media.RemoteMediaClient) {
-        if (googleCastSession !== session) {
-            googleTimingNegotiationJob?.cancel(); googleTimingNegotiationJob = null
-            googleTimingNegotiation.reset()
-            clearGoogleTimingLoad()
-            googleVideoOnlyConsent = false
-            castVideoOnlyOffer = false
-        }
-        googleCastSession = session
-        googleCastRemoteClient?.unregisterCallback(googleRemoteCallback)
-        googleCastRemoteClient = client
-        client.registerCallback(googleRemoteCallback)
-        castDeviceName = session.castDevice?.friendlyName ?: "Google Cast TV"
-        // Start while the selected Cast session is becoming available, rather
-        // than waiting until the relay has completed expensive preparation.
-        runCatching { app.grandvisor.cast.local.CastConnectionService.start(context) }
-            .onFailure { android.util.Log.w("PitwallCast", "CAST_BACKGROUND_SERVICE_FAILED route=GOOGLE_SESSION type=${it.javaClass.simpleName}") }
-        if (usesLayoutCastReceiver) runCatching {
+    private fun registerGoogleReceiverMessages(session: com.google.android.gms.cast.framework.CastSession): Boolean =
+        runCatching {
             session.setMessageReceivedCallbacks(app.grandvisor.cast.CastSceneProtocol.NAMESPACE) { _, _, text ->
-                if (googleCastSession !== session || localChosen) return@setMessageReceivedCallbacks
+                val transfer = pairedToGoogleTransfer?.takeIf { it.session === session }
+                if (transfer == null && (googleCastSession !== session || localChosen)) return@setMessageReceivedCallbacks
                 val event = runCatching { JSONObject(text) }.getOrNull() ?: return@setMessageReceivedCallbacks
+                if (transfer != null) {
+                    if (event.optString("type") == "rendering" && event.optString("playbackId") == transfer.googleLoadId)
+                        transfer.framePositionMs = event.optLong("positionMs", -1L).takeIf { it in 0L..604_800_000L }
+                    return@setMessageReceivedCallbacks
+                }
                 when (event.optString("type")) {
                     "timingCapabilities" -> googleTimingNegotiation.accept(event)
                     "clockReply" -> if(googleTimingLoadId==googleLoadId) {
@@ -2632,7 +2643,27 @@ class AppState(
                     }
                 }
             }
-        }.onFailure { android.util.Log.w("PitwallCast", "Scene channel registration failed: ${it.javaClass.simpleName}") }
+        }.onFailure { android.util.Log.w("PitwallCast", "Scene channel registration failed: ${it.javaClass.simpleName}") }.isSuccess
+
+    private fun activateGoogleCastSession(session: com.google.android.gms.cast.framework.CastSession,
+                                          client: com.google.android.gms.cast.framework.media.RemoteMediaClient) {
+        if (googleCastSession !== session) {
+            googleTimingNegotiationJob?.cancel(); googleTimingNegotiationJob = null
+            googleTimingNegotiation.reset()
+            clearGoogleTimingLoad()
+            googleVideoOnlyConsent = false
+            castVideoOnlyOffer = false
+        }
+        googleCastSession = session
+        googleCastRemoteClient?.unregisterCallback(googleRemoteCallback)
+        googleCastRemoteClient = client
+        client.registerCallback(googleRemoteCallback)
+        castDeviceName = session.castDevice?.friendlyName ?: "Google Cast TV"
+        // Start while the selected Cast session is becoming available, rather
+        // than waiting until the relay has completed expensive preparation.
+        runCatching { app.grandvisor.cast.local.CastConnectionService.start(context) }
+            .onFailure { android.util.Log.w("PitwallCast", "CAST_BACKGROUND_SERVICE_FAILED route=GOOGLE_SESSION type=${it.javaClass.simpleName}") }
+        if (usesLayoutCastReceiver) registerGoogleReceiverMessages(session)
         fun proceed() {
             if (googleCastSession !== session || localChosen) return
             val baked = bakedCastSession

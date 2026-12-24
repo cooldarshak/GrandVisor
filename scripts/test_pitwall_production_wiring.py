@@ -2839,9 +2839,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if (!ready || !current() || !currentGoogleMediaMatches(client)", transfer)
         self.assertIn("else \"STANDARD_MEDIA_STATUS\"", transfer)
 
-    def test_paired_archive_keeps_incumbent_until_standard_google_status_and_paired_mute(self):
+    def test_paired_archive_keeps_incumbent_until_google_output_and_paired_mute(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
-        transfer = sender.split("private fun tryStagePairedToStandardGoogle(", 1)[1].split(
+        transfer = sender.split("private fun tryStagePairedToGoogle(", 1)[1].split(
             "fun onGoogleCastSessionAvailable(", 1)[0]
         self.assertIn("hasVerifiedClearCastScene(tiles)", transfer)
         self.assertIn("address, peer = peer, programmeLabel = incumbent.programmeLabel", transfer)
@@ -2849,6 +2849,11 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(transfer.index("transfer.muted.await()"), transfer.index("stopCasting(resumeLocal = false"))
         self.assertLess(transfer.index("castPlaybackHandedOff = true"), transfer.index("applyGoogleOwnedPlaybackSettings(client)"))
         self.assertIn('put("action", "outputHandoffRestore")', transfer)
+        self.assertIn("registerGoogleReceiverMessages(session)", transfer)
+        self.assertIn("framePosition = if (requiresFrameReceipt) ({ transfer.framePositionMs }) else null", transfer)
+        listener = sender.split("private fun registerGoogleReceiverMessages(", 1)[1].split(
+            "private fun activateGoogleCastSession(", 1)[0]
+        self.assertIn('event.optString("playbackId") == transfer.googleLoadId', listener)
 
     def test_post834_protected_payload_written_directly_to_final_fragment(self):
         base = "app/src/main/java/app/grandvisor/tiled/"
