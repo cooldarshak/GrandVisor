@@ -12430,12 +12430,13 @@ class AppState(
         if (n>1) bindInstalledClearScene(host.feed,tiles.toList())
         return host.feed
     }
-    /** Supply the offline replay's available cameras to the normal feed picker. */
-    internal fun seedOfflinePlanJArchiveCatalogue() {
+    /** Run the signed-in picker UI with the offline replay's local camera list. */
+    internal fun enableOfflinePlanJArchivePicker() {
         check(BuildConfig.DEBUG && offlinePlanJArchiveProof && tiles.isNotEmpty())
         val contentId = tiles.first().contentId
         check(tiles.all { it.contentId == contentId })
         channelsByContent[contentId] = tiles.map { it.channel }
+        auth = AuthState.SIGNED_IN
     }
     internal fun setOfflinePlanJArchiveScope(map:Boolean,tower:Boolean){
         check(BuildConfig.DEBUG&&offlinePlanJArchiveProof&&tiles.isNotEmpty())

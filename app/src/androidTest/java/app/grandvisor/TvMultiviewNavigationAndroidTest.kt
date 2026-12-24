@@ -76,8 +76,7 @@ class TvMultiviewNavigationAndroidTest {
                 app.closeHelp()
                 feed = app.installOfflinePlanJArchiveProof(archive, offlineHudTiming(sessionName = "Race"),
                     activity.root.width.toFloat(), activity.root.height.toFloat())
-                app.seedOfflinePlanJArchiveCatalogue()
-                app.auth = AuthState.SIGNED_IN
+                app.enableOfflinePlanJArchivePicker()
                 assertTrue("The ordinary TV fixture must use the player window for Layout", app.inlineTvLayout)
                 app.setOfflinePlanJArchiveScope(map = true, tower = true)
                 repeat(8) { app.saveNamedLayout("TV fixture layout ${it + 1}") }
@@ -100,7 +99,9 @@ class TvMultiviewNavigationAndroidTest {
                     if (ready) return
                     SystemClock.sleep(40)
                 } while (SystemClock.elapsedRealtime() < deadline)
-                throw AssertionError(label)
+                var lastFocus: String? = null
+                instrumentation.runOnMainSync { lastFocus = trace.lastFocusOwner }
+                throw AssertionError("$label. Last observed focus: $lastFocus")
             }
             fun key(code: Int) {
                 val down = SystemClock.uptimeMillis()
@@ -199,7 +200,9 @@ class TvMultiviewNavigationAndroidTest {
             key(KeyEvent.KEYCODE_DPAD_RIGHT)
             await("Right from Layout did not focus Race Data") { trace.lastFocusOwner == "Race data" }
             key(KeyEvent.KEYCODE_DPAD_CENTER)
-            await("OK did not open Race Data") { app.mapSheetOpen }
+            await("OK did not open Race Data and focus its Track map tab") {
+                app.mapSheetOpen && trace.lastFocusOwner == "Race data tab Track map"
+            }
             key(KeyEvent.KEYCODE_BACK)
             await("Back did not return focus to the Race Data button") {
                 !app.mapSheetOpen && trace.lastFocusOwner == "Race data"

@@ -1475,11 +1475,15 @@ private fun TvPlayerTools(app: AppState, feedsFocus: FocusRequester, openCameras
             TvPlayerPanel.RACE_DATA -> dataFocus
             null -> feedsFocus.takeIf { app.wantFeedFocus }
         } ?: return@LaunchedEffect
-        // Inline panels detach on this frame. A dialog needs to return window focus first.
-        androidx.compose.runtime.withFrameNanos { }
-        if (runCatching { target.requestFocus() }.getOrDefault(false)) {
-            returnTo = null
-            app.wantFeedFocus = false
+        // Wait for the closing panel's focus nodes to detach. If chrome was also
+        // reattached on this frame, give its focus target the next frame to register.
+        repeat(2) {
+            androidx.compose.runtime.withFrameNanos { }
+            if (runCatching { target.requestFocus() }.getOrDefault(false)) {
+                returnTo = null
+                app.wantFeedFocus = false
+                return@LaunchedEffect
+            }
         }
     }
     PlayerHint("Feeds") { hint ->
@@ -2976,6 +2980,7 @@ internal fun <T> Segments(
     focus: FocusRequester? = null,
     tvNavigation: Boolean = false,
     trace: TvNavigationTrace? = null,
+    focusPanel: String = "Layout",
     onPick: (T) -> Unit,
 ) {
     val remoteTabs = if (tvNavigation) remember(options) { List(options.size) { FocusRequester() } } else null
@@ -3000,7 +3005,7 @@ internal fun <T> Segments(
                     .then(if (focus != null && (on || chosen !in options && option == options.firstOrNull())) Modifier.focusRequester(focus) else Modifier)
                     .then(remote)
                     .semantics { role = Role.RadioButton; selected = on }
-                    .then(if (trace == null) Modifier else Modifier.tvFocusReceipt(trace, "Layout tab ${label(option)}"))
+                    .then(if (trace == null) Modifier else Modifier.tvFocusReceipt(trace, "$focusPanel tab ${label(option)}"))
                     .pressable(scaleTo = 1f, selection = true, feedbackRadius = 9.dp) { onPick(option) }
                     .heightIn(min = 48.dp)
                     .clip(choiceShape)
@@ -3822,7 +3827,8 @@ private fun MapSheet(app: AppState) {
         app.mapSheetOpen = false
         app.showChrome()
     }
-    PlayerOptionsPanel(onDismiss = dismiss, tvTrace = app.tvPanelTrace(), tvRoute = "race-data",
+    val trace = app.tvPanelTrace()
+    PlayerOptionsPanel(onDismiss = dismiss, tvTrace = trace, tvRoute = "race-data",
         inlinePanelTitle = if (inline) "Race data" else null) {
         val density = LocalDensity.current
         val config = LocalConfiguration.current
@@ -3863,7 +3869,8 @@ private fun MapSheet(app: AppState) {
                 GlyphButton(Icons.Rounded.Close, "Close race data", onClick = dismiss)
             }
             PlayerSheetTabs(listOf("Track map", "Timing tower", "Onboard badge", "Team radio", "Overtakes"),
-                overlayTab, { overlayTab = it }, selectedMapMode, tvNavigation = app.isTv)
+                overlayTab, { overlayTab = it }, selectedMapMode, tvNavigation = app.isTv,
+                trace = trace, focusPanel = "Race data")
             if (overlayTab == "Track map") {
             Text("Track map", style = UiType.headline, modifier = Modifier.padding(top = 18.dp))
             app.mapStatus?.let { Text(it, style = UiType.footnote, modifier = Modifier.padding(top = 4.dp)) }
