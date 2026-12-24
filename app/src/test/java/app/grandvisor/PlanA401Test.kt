@@ -137,6 +137,26 @@ class PlanA401Test {
         assertEquals(0,trace.snapshot().getInt("pcmEdges"))
     }
 
+    @Test fun queuedCutUsesTheWholePendingPcmBufferAndRejectsStaleOrFlushedSamples() {
+        val trace = ProgrammeSinkTrace()
+        val sink = trace.attach()
+        trace.configurePcm(sink, 48_000, 4)
+        trace.position(sink, 990_000L, 990L)
+        trace.write(sink, 960, 1_000_000L, 995L, 1_920)
+        trace.observeCutReadAhead(true, 1_000L)
+        assertNull(trace.cutPcmLeadUs(1_001L, 100L))
+        trace.position(sink, 1_000_000L, 1_010L)
+        trace.write(sink, 16, 1_040_000L, 1_012L, 1_920)
+        assertEquals(50_000L, trace.cutPcmLeadUs(1_013L, 100L))
+        assertNull(trace.cutPcmLeadUs(1_200L, 100L))
+        trace.flush(sink)
+        trace.position(sink, 1_000_000L, 1_202L)
+        assertNull(trace.cutPcmLeadUs(1_203L, 100L))
+        trace.configurePcm(sink, 48_000, 0)
+        trace.write(sink, 1_920, 1_040_000L, 1_204L, 1_920)
+        assertNull(trace.cutPcmLeadUs(1_205L, 100L))
+    }
+
     @Test fun fastMotionAloneCannotPassContinuityOrRetirement() {
         val row=JSONObject().put("verdict","WITHIN_INTERNAL_LIMIT").put("operation","REMOVE").put("allRequestedFramesVerified",true)
             .put("handlerToMatchingLayoutMs",101).put("handlerToFeedbackSubmissionMs",100)

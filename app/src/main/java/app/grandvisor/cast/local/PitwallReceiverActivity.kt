@@ -974,6 +974,9 @@ class PitwallReceiverActivity : ComponentActivity() {
             (body.optDouble("time",0.0)*1000).toLong(),
             true,body.optDouble("speed",1.0).toFloat(),body.optDouble("volume",1.0).toFloat())
         pendingAuthorization=candidate
+        val continuingNative = retainPrevious && receiverProgrammeSource != null &&
+            (candidateMetadata.has("pitwallReplayContinuation") || candidateMetadata.has("pitwallLiveContinuation"))
+        receiverProgrammeTrace?.observeCutReadAhead(continuingNative, System.nanoTime())
         retainedLoadRollback=rollback
         rollback?.let { it.checkingReplacement = it.entitlementUntouched }
         loadingRequested=true
@@ -1270,7 +1273,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                             alignedCut(reusableTimeline, requested.positionMs, programme) == queuedCut &&
                             cache.coversCut(reusableTimeline.manifest, replayOrigin, queuedCut.programmePositionMs, programme) &&
                             automaticProgrammeReady() &&
-                            queueReplayCut(candidate, nextBody, continuation, reusableTimeline, queuedCut, programme, cache)) {
+                            queueReplayCut(candidate, nextBody, continuation, reusableTimeline, queuedCut, programme,
+                                cache, leadMs * 1_000L)) {
                             startup = null
                             transferredTimeline = reusableTimeline
                             return@launch
@@ -1513,6 +1517,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         movingPreparedReplay = null
         pendingReplayPositionMs = verifyPositionMs
         pendingAuthorization = null
+        receiverProgrammeTrace?.observeCutReadAhead(false)
         retainedLoadRollback = null
         retainedLayoutRevision = 0L
         pendingRetainedLayout = null
@@ -1589,16 +1594,18 @@ class PitwallReceiverActivity : ComponentActivity() {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun queueReplayCut(request: PendingReceiverLoad, body: JSONObject, continuation: ReplayContinuation,
                                ready: PreparedReplayTimeline, cut: ReceiverReplayWindow.AlignedCut,
-                               programme: Int, cache: ReceiverReplayStartup): Boolean {
+                               programme: Int, cache: ReceiverReplayStartup, schedulingMarginUs: Long): Boolean {
         val current = continuation.owner
         val next = body.getJSONObject("metadata").getJSONObject("custom")
         val originUs = ReceiverReplayWindow.programmeOriginUs(next.optJSONObject("pitwallStream")) ?: return false
         val expectedAudio = NativeAudioControl.programmeFormat(ready.manifest, programme) ?: return false
         val requested = request.snapshot()
+        val runwayUs = cut.oldWindowEndUs - current.currentPosition * 1_000L - schedulingMarginUs
         if (queuedReplayCut != null || current.mediaItemCount != 1 || current.currentMediaItem?.mediaId != playbackId() ||
             current.repeatMode != Player.REPEAT_MODE_OFF || current.shuffleModeEnabled || !sameQueuedProgramme(next, current, programme) ||
-            requested.volume != current.volume ||
-            cut.oldWindowEndUs / 1_000L <= current.currentPosition) return false
+            requested.volume != current.volume || runwayUs <= 0L) return false
+        val pcmLead = receiverProgrammeTrace?.cutPcmLeadUs(System.nanoTime(), runwayUs * 1_000L) ?: return false
+        if (pcmLead >= runwayUs) return false
         val rollback = captureContinuationRollback(request.id, current) ?: return false
         val incumbentSource = receiverProgrammeSource ?: return false
         val original = incumbentSource.itemClip(current.getMediaItemAt(0))
@@ -1613,6 +1620,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         ownReplayStartup(cache, bytes)
         ready.dataFactory.transport = cache.factory(relayDataFactory(body))
         continuationAudioBaseline = receiverProgrammeTrace?.takeIf { DiagnosticLogs.recording }?.snapshot()
+        receiverProgrammeTrace?.observeCutReadAhead(false)
         queuedReplayCut = queue
         try {
             current.addMediaSource(source)
@@ -1682,7 +1690,15 @@ class PitwallReceiverActivity : ComponentActivity() {
     private fun abortQueuedReplay(queue: QueuedReplayCut, reason: String) {
         val current = queue.continuation.owner
         if (queuedReplayCut !== queue || player !== current) return
-        if (current.currentMediaItem?.mediaId != queue.rollback.previousLoad || current.playerError != null) {
+        val timeline = current.currentTimeline
+        val reachedCut = if (timeline.isEmpty) false else {
+            val window = timeline.getWindow(current.currentMediaItemIndex, Timeline.Window())
+            current.currentPosition * 1_000L >= queue.cut.oldPeriodEndUs - window.positionInFirstPeriodUs
+        }
+        if (current.currentMediaItem?.mediaId != queue.rollback.previousLoad || current.playerError != null ||
+            current.playbackState == Player.STATE_ENDED || reachedCut) {
+            // The outgoing renderer can already have consumed its end marker.
+            // Prepare the known incumbent again instead of reporting simple retention.
             adoptQueuedReplay(queue, valid = false)
             return
         }
@@ -1768,6 +1784,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         val previousJob = loadingJob
         loadingJob = null
         pendingAuthorization = null
+        receiverProgrammeTrace?.observeCutReadAhead(false)
         loadingRequested = false
         retainedLoadRollback = null
         if (cancelPendingJob) previousJob?.cancel()
@@ -2783,6 +2800,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         queuedReplayWatch?.cancel(); queuedReplayWatch = null
         receiverProgrammeSource = null
         pendingAuthorization=null
+        receiverProgrammeTrace?.observeCutReadAhead(false)
         pendingReplayPositionMs = null
         samePlayerReplayLoad = null
         continuationExpectedVideo = null

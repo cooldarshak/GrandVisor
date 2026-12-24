@@ -27,12 +27,37 @@ internal class ProgrammeSinkTrace {
     private var pcmEdges = 0L
     private var gapsOver20ms = 0L
     private var lastGapUs = 0L
+    @Volatile var checkingCutReadAhead = false
+        private set
+    private var cutArmedNs = 0L
+    private var pcmWrittenNs = 0L
+    private var pcmWriteEndUs = -1L
+
+    @Synchronized fun observeCutReadAhead(enabled: Boolean, nowNs: Long = 0L) {
+        if (enabled) {
+            cutArmedNs = nowNs
+            pcmWrittenNs = 0L
+            pcmWriteEndUs = -1L
+        }
+        checkingCutReadAhead = enabled
+    }
+
+    /** Lead already accepted by the running PCM sink, measured on its own
+     * media clock. Encoded passthrough and an unobserved clock cannot qualify. */
+    @Synchronized fun cutPcmLeadUs(nowNs: Long, maxAgeNs: Long): Long? {
+        if (!checkingCutReadAhead || !hasPositionBaseline || pcmWriteEndUs < 0L ||
+            sampledNs < cutArmedNs || pcmWrittenNs < cutArmedNs ||
+            nowNs - sampledNs !in 0L..maxAgeNs || nowNs - pcmWrittenNs !in 0L..maxAgeNs) return null
+        return (pcmWriteEndUs - positionUs).takeIf { it >= 0L }
+    }
 
     @Synchronized fun configurePcm(id: Long, sampleRate: Int, bytesPerFrame: Int) {
         if (id != owner) return
         rate = sampleRate
         frameBytes = bytesPerFrame
         pcmPts = -1L
+        pcmWrittenNs = 0L
+        pcmWriteEndUs = -1L
     }
 
     @Synchronized fun attach(): Long {
@@ -42,6 +67,8 @@ internal class ProgrammeSinkTrace {
         hasPositionBaseline = false
         lastWriteUs = -1
         pcmPts = -1L
+        pcmWrittenNs = 0L
+        pcmWriteEndUs = -1L
         rate = 0
         pcmEdges = 0
         gapsOver20ms = 0
@@ -56,10 +83,20 @@ internal class ProgrammeSinkTrace {
         positionUs = us
         sampledNs = now
     }
-    @Synchronized fun write(id: Long, bytes: Int, pts: Long) {
+    @Synchronized fun write(id: Long, bytes: Int, pts: Long, nowNs: Long = 0L, bufferLimit: Int = 0) {
         if (id != owner || bytes <= 0) return
         acceptedBytes += bytes
         lastWriteUs = pts
+        if (nowNs > 0L && rate > 0 && frameBytes > 0 && pts >= 0L && bufferLimit >= bytes) {
+            val upperFrames = (bufferLimit.toLong() + frameBytes - 1L) / frameBytes
+            val durationUs = (upperFrames * 1_000_000L + rate - 1L) / rate
+            if (pts <= Long.MAX_VALUE - durationUs) {
+                // Include the entire buffer, even if only a prefix has been
+                // accepted. A cut must stay ahead of the next partial write.
+                pcmWrittenNs = nowNs
+                pcmWriteEndUs = maxOf(pcmWriteEndUs, pts + durationUs)
+            }
+        }
         if (rate <= 0 || frameBytes <= 0 || pts < 0) {
             pcmPts = -1L
             return
@@ -100,6 +137,8 @@ internal class ProgrammeSinkTrace {
     private fun resetMediaClock() {
         hasPositionBaseline = false
         pcmPts = -1L
+        pcmWrittenNs = 0L
+        pcmWriteEndUs = -1L
     }
     @Synchronized fun snapshot() = JSONObject().put("scope","MEDIA3_SINK_NOT_ACOUSTIC")
         .put("owner",owner).put("acceptedBytes",acceptedBytes).put("positionUs",positionUs)
@@ -144,13 +183,16 @@ internal class ObservedProgrammeSink(sink: AudioSink, private val trace: Program
     }
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
         val position = super.getCurrentPositionUs(sourceEnded)
-        if (DiagnosticLogs.recording) trace.position(id, position, System.nanoTime())
+        if (DiagnosticLogs.recording || trace.checkingCutReadAhead) trace.position(id, position, System.nanoTime())
         return position
     }
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+        val cut = trace.checkingCutReadAhead
         val start = buffer.position()
+        val limit = if (cut) buffer.limit() else 0
         val complete = super.handleBuffer(buffer,presentationTimeUs,encodedAccessUnitCount)
-        if (DiagnosticLogs.recording) trace.write(id,buffer.position()-start,presentationTimeUs)
+        if (DiagnosticLogs.recording || cut) trace.write(id,buffer.position()-start,presentationTimeUs,
+            if (cut) System.nanoTime() else 0L, limit)
         return complete
     }
     override fun pause() { trace.pause(id); super.pause() }
