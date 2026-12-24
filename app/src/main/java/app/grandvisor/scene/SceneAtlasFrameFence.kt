@@ -60,14 +60,16 @@ internal class SceneAtlasFrameFence {
     @Synchronized fun attachedTo(owner:Any, descriptor:InstalledAtlasDescriptor):Boolean =
         installed === descriptor && surface === owner && surfaceGeneration == descriptor.generation
 
-    @Synchronized fun install(descriptor: InstalledAtlasDescriptor?) {
+    @Synchronized fun install(descriptor: InstalledAtlasDescriptor?, scene: VideoScene? = null) {
         if (installed === descriptor) return
         require(descriptor == null || !descriptor.codecFormatId.isNullOrBlank())
+        require(scene == null || descriptor != null && scene.atlasGeneration == descriptor.generation &&
+            scene.sourceRevision == descriptor.sourceRevision && scene.codecFormatId == descriptor.codecFormatId)
         invalidateSubmission?.invoke()
         installed = descriptor
         staged = null
         sampleScene = null
-        publishedScene = null
+        publishedScene = scene
         compatibleSubmission = null
         invalidateSubmission = null
         compatibleFloorPtsNs = 0L

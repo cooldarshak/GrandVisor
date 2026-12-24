@@ -3579,7 +3579,9 @@ class AppState(
         val custom = JSONObject().put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(layout)).put("playbackId", nextLoadId)
             .put("pitwallAudio", session.selectedAudioIndex)
             .put("pitwallStream", JSONObject().put("originMs", session.originMs).put("durationMs", session.durationMs)
-                .put("contentId", session.contentId).put("live", session.live).apply {
+                .put("contentId", session.contentId).put("live", session.live)
+                .put("videoRepresentationId", session.videoRepresentationId)
+                .put("codedWidth", session.codedWidth).put("codedHeight", session.codedHeight).apply {
                 session.phoneWindowStartMs?.let { put("wallClockBaseMs", it) }
             })
         val previous = nativeComposedCast

@@ -52,6 +52,7 @@ internal class NativeComposedCastSession(
     fun ownsInstalledOffer(offer: PlayInfo): Boolean = installedOffers[offer.profileLabel] == offer
     val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>> get() = capture.offeredSourceDimensions
     private val group = "cast-${UUID.randomUUID()}"
+    val videoRepresentationId = "$group-video"
     val compositionGroup: String get() = group
     init { require(feeds.size in 2..6 && sourceLabels.distinct().size == feeds.size) }
     @Volatile private var nativeRequested = initialNativeRequested
@@ -97,6 +98,10 @@ internal class NativeComposedCastSession(
     var width = 0
         private set
     var height = 0
+        private set
+    var codedWidth = 0
+        private set
+    var codedHeight = 0
         private set
     val ready get() = geometry != null
     @Volatile private var replayCoverage:CmafWindowTiming?=null
@@ -219,7 +224,7 @@ internal class NativeComposedCastSession(
                 timing.shifted(shift)
             }else null
             val video = ProtectedHevcComposedDashPackageBuilder.build(window, pssh, pto, ast,
-                clearOutput = capture.clearOutput, takeOwnership = true)
+                clearOutput = capture.clearOutput, takeOwnership = true, representationId = videoRepresentationId)
             packaged = video
             windowTransferred = true
             // Heap arrays transfer to the package. Its native entries retained
@@ -234,6 +239,7 @@ internal class NativeComposedCastSession(
             selectableAudioIndices = audioTracks.filterValues { it.latestSourceUs == sourceUs }.keys.toSet()
             replayCoverage=nextCoverage
             geometry = shape; width = video.width; height = video.height
+            codedWidth = video.codedWidth; codedHeight = video.codedHeight
             protectedOutput = !capture.clearOutput || audioTracks.values.any { it.encrypted }
             captured = true
             android.util.Log.i("PitwallCast", "GC_CAST_STITCHING requested=${if (nativeRequested) "RUST" else "JVM"} " +

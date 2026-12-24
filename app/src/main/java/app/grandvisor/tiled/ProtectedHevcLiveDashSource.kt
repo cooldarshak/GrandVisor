@@ -38,7 +38,9 @@ internal object ProtectedHevcComposedDashPackageBuilder {
         val presentationTimeOffsetTicks: Long,
         val availabilityStartTimeMs: Long,
         val nativeResources: Map<String, NativeFragmentLease> = emptyMap(),
-        val sharedHeapResources: Map<String, HeapFragmentLease> = emptyMap()
+        val sharedHeapResources: Map<String, HeapFragmentLease> = emptyMap(),
+        val codedWidth: Int = width,
+        val codedHeight: Int = height,
     ) {
         fun zero() {
             resources.values.forEach { it.fill(0) }
@@ -253,7 +255,9 @@ internal object ProtectedHevcComposedDashPackageBuilder {
             startNumber = first.sequenceNumber,
             presentationTimeOffsetTicks = presentationTimeOffsetTicks,
             availabilityStartTimeMs = availabilityStartTimeMs,
-            nativeResources = nativeResources, sharedHeapResources = sharedHeapResources
+            nativeResources = nativeResources, sharedHeapResources = sharedHeapResources,
+            codedWidth = track.hevcConfiguration?.sps?.singleOrNull()?.width ?: width,
+            codedHeight = track.hevcConfiguration?.sps?.singleOrNull()?.height ?: height,
         )
     }
 

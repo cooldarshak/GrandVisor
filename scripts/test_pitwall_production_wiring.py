@@ -3349,7 +3349,7 @@ class ProductionWiringTests(unittest.TestCase):
         base = "app/src/main/java/app/grandvisor/"
         receiver = contents(base + "cast/local/PitwallReceiverActivity.kt")
         report = receiver.split("private fun reportRetainedLayout(", 1)[1].split("private fun reportRendering(", 1)[0]
-        self.assertEqual(receiver.count("onSceneSubmitted = { reportRetainedLayout(current, viewGeneration, it) }"), 2)
+        self.assertEqual(receiver.count("onSceneSubmitted = { reportReceiverScene(current, viewGeneration, it) }"), 2)
         self.assertLess(report.index("model !== submitted"), report.index("owner.send(FcastProtocol.UI_CONTROL"))
         self.assertLess(report.index("receipt.playbackId != playbackId()"), report.index("owner.send(FcastProtocol.UI_CONTROL"))
         sender = contents(base + "AppState.kt")
@@ -3368,6 +3368,21 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("val mediaSource = prepared.mediaSource", prepared)
         self.assertLess(prepared.index("player.prepare()"), prepared.index("prepared.markInstalled()"))
         self.assertLess(prepared.index("preflight.playerAttached.await()"), prepared.index("preflight.retire().await()"))
+
+    def test_relay_reuses_the_ready_player_only_with_a_matching_clear_replay_proof(self):
+        receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
+        play = receiver.split("private fun play(body: JSONObject)", 1)[1].split("private fun ownReplayStartup(", 1)[0]
+        self.assertIn("continuationManifest?.let(::isClearReplayManifest) == true", play)
+        self.assertIn("clearReplayContinuation(priorPlayer, candidateMetadata, nativeFormat)", play)
+        fast = play.split("if (continuation != null)", 1)[1].split("stopPlayback()", 1)[0]
+        self.assertIn("installClearReplayContinuation", fast)
+        self.assertIn("return@launch", fast)
+        install = receiver.split("private fun installClearReplayContinuation(", 1)[1].split(
+            "private fun retainReceiverProgramme(", 1)[0]
+        self.assertLess(install.index("correlation.atlasFence.install"), install.index("current.setMediaSource"))
+        self.assertNotIn("ExoPlayer.Builder", install)
+        self.assertIn("window.mediaItem.mediaId != playbackId()", receiver)
+        self.assertIn("retainedCodec=${samePlayerDecoderSerial == videoDecoderSerial}", receiver)
 
     def test_protected_director_keeps_draft_cameras_out_of_the_installed_selection(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
