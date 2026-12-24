@@ -1,0 +1,57 @@
+package app.grandvisor.cast.local
+
+import android.net.Uri
+import androidx.media3.exoplayer.dash.manifest.DashManifestParser
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class ReceiverReplayWindowTest {
+    @Test fun retainedReplayUsesTheTvPositionWithinTheCommonMediaWindow() {
+        val manifest = manifest()
+        // The first available audio segment starts 4.2 s into the period
+        // and establishes the Media3 window start, after the first video.
+        assertEquals(800L, ReceiverReplayWindow.startPositionMs(manifest, 10_000L, 15_000L))
+        assertEquals(0L, ReceiverReplayWindow.startPositionMs(manifest, 10_000L, 14_200L))
+        assertNull(ReceiverReplayWindow.startPositionMs(manifest, 10_000L, 14_199L))
+        assertNull(ReceiverReplayWindow.startPositionMs(manifest, 10_000L, 19_000L))
+    }
+
+    @Test fun retainedReplayRejectsPositionsBetweenPublishedSegments() {
+        val manifest = manifest(videoSecond = 7_000)
+        assertNull(ReceiverReplayWindow.startPositionMs(manifest, 10_000L, 16_500L))
+        assertEquals(2_800L, ReceiverReplayWindow.startPositionMs(manifest, 10_000L, 17_000L))
+    }
+
+    private fun manifest(videoSecond: Int = 6_000) = DashManifestParser().parse(
+        Uri.parse("https://example.test/manifest.mpd"),
+        """
+        <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic"
+             availabilityStartTime="2026-01-01T00:00:00Z" minBufferTime="PT1S">
+          <Period start="PT0S">
+            <AdaptationSet contentType="video" mimeType="video/mp4" codecs="hvc1.1.6.L123.B0">
+              <Representation id="atlas" width="1280" height="720" bandwidth="3000000">
+                <SegmentList timescale="1000" presentationTimeOffset="10000" startNumber="11">
+                  <Initialization sourceURL="init.mp4"/>
+                  <SegmentTimeline><S t="13000" d="3000"/><S t="${10_000 + videoSecond}" d="3000"/></SegmentTimeline>
+                  <SegmentURL media="v1.m4s"/><SegmentURL media="v2.m4s"/>
+                </SegmentList>
+              </Representation>
+            </AdaptationSet>
+            <AdaptationSet contentType="audio" mimeType="audio/mp4" codecs="mp4a.40.2">
+              <Representation id="pitwall-audio-0" bandwidth="128000" audioSamplingRate="48000">
+                <SegmentList timescale="1000" presentationTimeOffset="30000">
+                  <Initialization sourceURL="audio-init.mp4"/>
+                  <SegmentTimeline><S t="34200" d="3000" r="1"/></SegmentTimeline>
+                  <SegmentURL media="a1.m4s"/><SegmentURL media="a2.m4s"/>
+                </SegmentList>
+              </Representation>
+            </AdaptationSet>
+          </Period>
+        </MPD>
+        """.trimIndent().byteInputStream(),
+    )
+}

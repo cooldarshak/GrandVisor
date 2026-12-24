@@ -2959,7 +2959,8 @@ class AppState(
                 if (!live && !next.coversReplayClock(admittedTarget))
                     throw IOException("Prepared Cast media no longer covers the receiver clock; existing playback retained")
                 castResources.ensureReplacementCapacity()
-                loadNativeComposedCast(next, selected, admittedTarget, layout)
+                loadNativeComposedCast(next, selected, admittedTarget, layout,
+                    continueReplay = targetMs == null && !liveEdge)
                 castResources.retireBaked()
                 castResources.retireNative((retainedLocalLoad?.incumbent as? LocalCastMedia.Native)?.session)
                 castResources.retireArchive()
@@ -3058,6 +3059,7 @@ class AppState(
 
     private fun loadNativeComposedCast(
         session: app.grandvisor.cast.NativeComposedCastSession, selected: List<Tile>, targetMs: Long, layout: JSONObject,
+        continueReplay: Boolean,
     ) {
         val channels = selected.map { requireNotNull(it.channel.channelId) }
         val audible = selected.firstOrNull { it.audible } ?: selected.first()
@@ -3066,9 +3068,15 @@ class AppState(
         val nextLoadId = java.util.UUID.randomUUID().toString()
         val custom = JSONObject().put("pitwallScene", layout).put("playbackId", nextLoadId)
             .put("pitwallAudio", session.selectedAudioIndex)
-            .put("pitwallStream", JSONObject().put("originMs", session.originMs).put("durationMs", session.durationMs).put("live", session.live).apply {
+            .put("pitwallStream", JSONObject().put("originMs", session.originMs).put("durationMs", session.durationMs)
+                .put("contentId", session.contentId).put("live", session.live).apply {
                 session.phoneWindowStartMs?.let { put("wallClockBaseMs", it) }
             })
+        val previous = nativeComposedCast
+        if (continueReplay && !session.live && previous?.live == false && previous.contentId == session.contentId &&
+            castSceneConfirmed && castPlaybackHandedOff && localLoadId.isNotEmpty()) {
+            custom.put("pitwallReplayContinuation", localLoadId)
+        }
         if (session.protectedOutput) custom.put("pitwallLicense", license.encode())
         val body = JSONObject()
             .put("container", "application/dash+xml").put("url", session.mediaUrl).put("time", targetMs / 1000.0)

@@ -734,7 +734,8 @@ class PitwallReceiverActivity : ComponentActivity() {
         }else stopPlayback()
         val epoch=loadEpoch
         val nextBody=JSONObject(body.toString())
-        val candidate=PendingReceiverLoad(requireNotNull(custom).optString("playbackId"),
+        val candidateMetadata = requireNotNull(custom)
+        val candidate=PendingReceiverLoad(candidateMetadata.optString("playbackId"),
             (body.optDouble("time",0.0)*1000).toLong(),
             true,body.optDouble("speed",1.0).toFloat(),body.optDouble("volume",1.0).toFloat())
         pendingAuthorization=candidate
@@ -749,10 +750,31 @@ class PitwallReceiverActivity : ComponentActivity() {
             var ownedEpoch=epoch
             var authorizationStarted=false
             try {
-                if(preflightFactory!=null)kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                val verifiedDash = if(preflightFactory!=null)kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                     verifyRelayManifest(nextBody,preflightFactory)
-                }
+                } else null
                 if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
+                val continuationId = candidateMetadata.optString("pitwallReplayContinuation")
+                val continuationMs = if (continuationId.isNotEmpty() && !candidate.explicitlySought) {
+                    val old = streamMetadata()
+                    val replacement = requireNotNull(candidateMetadata.optJSONObject("pitwallStream"))
+                    val contentId = replacement.optLong("contentId", -1L)
+                    require(rollback?.entitlementUntouched == true && priorPlayer != null && player === priorPlayer &&
+                        priorPlayer.playerError == null && candidate.id.isNotBlank() && candidate.id != continuationId &&
+                        playbackId() == continuationId &&
+                        old != null && old.optLong("contentId", -1L) == contentId && contentId > 0 &&
+                        (request == null || request.contentId == contentId) &&
+                        !old.optBoolean("live", true) && !replacement.optBoolean("live", true)) {
+                        "The previous replay no longer owns the TV clock"
+                    }
+                    displayedControllerPosition()
+                } else null
+                val continuationStartMs = continuationMs?.let { time ->
+                    val origin = requireNotNull(candidateMetadata.optJSONObject("pitwallStream")).optLong("originMs", -1L)
+                    requireNotNull(verifiedDash?.let { ReceiverReplayWindow.startPositionMs(it, origin, time) }) {
+                        "The replacement relay does not cover the current TV position"
+                    }
+                }
                 if (rollback?.checkingRelay == true) {
                     rollback.checkingRelay = false
                     // Stop requesting incumbent media before authorization or decoder turnover.
@@ -769,7 +791,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                 if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
                 // The authorization has not opened a playback decoder or
                 // license session. Retire the old graph before installation.
-                val requested=candidate.snapshot()
+                val requested=candidate.snapshot(continuationMs)
+                val preparedStartMs = continuationStartMs.takeUnless { candidate.explicitlySought }
                 nextBody.put("time",requested.positionMs/1000.0)
                     .put("speed",requested.speed).put("volume",requested.volume)
                 loadingJob=null // Do not cancel this coroutine inside stopPlayback.
@@ -778,7 +801,9 @@ class PitwallReceiverActivity : ComponentActivity() {
                 beginRequestedLoad(nextBody,requested.playing,requested.speed,requested.volume)
                 widevine=owned;secureOutput=owned?.secureOutput==true;owned=null
                 if(secureOutput)window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                startPlayer(nextBody)
+                if (preparedStartMs != null)
+                    Log.i("PitwallReceiver", "CAST_REPLAY_CONTINUATION targetMs=${requested.positionMs} windowPositionMs=$preparedStartMs")
+                startPlayer(nextBody, preparedStartMs)
             }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
             catch(error:Exception){
                 if(ownedEpoch==loadEpoch){
@@ -905,14 +930,18 @@ class PitwallReceiverActivity : ComponentActivity() {
      * select tracks, allocate a decoder or open a license session. Use a
      * separately time-bounded client for this optional retained-load check. */
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private fun verifyRelayManifest(body:JSONObject,factory:DataSource.Factory){
+    private fun verifyRelayManifest(body:JSONObject,factory:DataSource.Factory):
+        androidx.media3.exoplayer.dash.manifest.DashManifest? {
         val uri=android.net.Uri.parse(body.getString("url"))
         val response=app.grandvisor.tiled.CmafHttpReader(factory).read(DataSpec.Builder().setUri(uri).build(),2*1024*1024,verifyEnd=true)
         try{
-            java.io.ByteArrayInputStream(response.bytes).use{stream->
+            return java.io.ByteArrayInputStream(response.bytes).use{stream->
                 when(body.getString("container").lowercase()){
                     "application/dash+xml"->androidx.media3.exoplayer.dash.manifest.DashManifestParser().parse(uri,stream)
-                    "application/x-mpegurl","application/vnd.apple.mpegurl"->androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser().parse(uri,stream)
+                    "application/x-mpegurl","application/vnd.apple.mpegurl"->{
+                        androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser().parse(uri,stream)
+                        null
+                    }
                     else->error("Unsupported relay manifest type")
                 }
             }
@@ -920,7 +949,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private fun startPlayer(body: JSONObject) {
+    private fun startPlayer(body: JSONObject, preparedStartMs: Long? = null) {
         check(player==null&&!receiverRetirementUnverified) { "Previous receiver decoder is not safely retired" }
         val custom = body.optJSONObject("metadata")?.optJSONObject("custom")
         val direct = custom?.optBoolean("pitwallDirect") == true
@@ -1161,7 +1190,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         val mediaUri = ownSource?.url ?: body.getString("url")
         val mime = if (ownSource == null) body.getString("container") else if (ManifestProtocol.fromUrl(mediaUri) == ManifestProtocol.HLS || ownSource.streamType.contains("HLS", true)) "application/x-mpegURL" else "application/dash+xml"
         val item = MediaItem.Builder().setUri(mediaUri).setMimeType(mime).build()
-        val start = app.grandvisor.cast.CastRecoveryPolicy.receiverStartPosition(
+        val start = preparedStartMs ?: app.grandvisor.cast.CastRecoveryPolicy.receiverStartPosition(
             body.optJSONObject("metadata")?.optJSONObject("custom")?.optBoolean("pitwallBaked") == true,
             (body.optDouble("time", 0.0) * 1000).toLong(), originMs)
         if (start == null) next.setMediaItem(item) else next.setMediaItem(item, start)

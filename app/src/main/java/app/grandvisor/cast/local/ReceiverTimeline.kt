@@ -32,8 +32,14 @@ internal class PendingReceiverLoad(val id:String,positionMs:Long,
         set(value) { field = value; volumeCommand = value }
     data class Snapshot(val positionMs:Long,val playing:Boolean,val speed:Float,val volume:Float)
     data class Transport(val playing: Boolean, val speed: Float, val volume: Float)
-    fun seek(targetMs:Long){position=targetMs.coerceIn(0L,604_800_000L)}
-    fun snapshot()=Snapshot(position,playing,speed,volume)
+    var explicitlySought = false
+        private set
+    fun seek(targetMs: Long) {
+        position = targetMs.coerceIn(0L, 604_800_000L)
+        explicitlySought = true
+    }
+    fun snapshot(continuationMs: Long? = null) =
+        Snapshot(if (explicitlySought) position else continuationMs ?: position, playing, speed, volume)
 
     /** A failed replacement keeps its own seek and LOAD defaults. Explicit
      * transport commands still apply to the player whose picture survived. */

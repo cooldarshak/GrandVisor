@@ -53,6 +53,13 @@ class RemotePlaybackClockTest {
         assertEquals(88_000L, candidate.snapshot().positionMs)
     }
 
+    @Test fun explicitSeekOverridesTheRetainedReplayPosition() {
+        val candidate = PendingReceiverLoad("replacement", 50_000L, true, 1f, 1f)
+        assertEquals(54_000L, candidate.snapshot(54_000L).positionMs)
+        candidate.seek(32_000L)
+        assertEquals(32_000L, candidate.snapshot(54_000L).positionMs)
+    }
+
     @org.junit.Test fun pendingReceiverControlsDoNotMutatePreviousLoad() {
         val old=PendingReceiverLoad("old",42_000L,true,1f,1f)
         val next=PendingReceiverLoad("new",50_000L,true,1f,1f)
