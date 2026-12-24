@@ -1135,7 +1135,8 @@ class AppState(
     private var remoteWallClockBaseMs: Long? = null
     private data class DirectReceiverWallClock(val loadId: String, val epoch: Long, val windowUtcMs: Long, val receivedAtMs: Long)
     private var directReceiverWallClock: DirectReceiverWallClock? = null
-    private var lastPairedPlaybackClockMs: Long? = null
+    private data class PairedPlaybackClock(val loadId: String, val epoch: Long, val receivedAtMs: Long, val wallBaseMs: Long?)
+    private var lastPairedPlaybackClock: PairedPlaybackClock? = null
     private data class BakedReceiverPlayhead(val loadId: String, val epoch: Long, val positionMs: Long,
                                              val receivedAtMs: Long, val running: Boolean, val speed: Float)
     private var bakedReceiverPlayhead: BakedReceiverPlayhead? = null
@@ -1161,7 +1162,7 @@ class AppState(
         googleTimingClockProbe.invalidate()
         castCoordinator.beginLoad(id, holdAudio)
         directReceiverWallClock = null
-        lastPairedPlaybackClockMs = null
+        lastPairedPlaybackClock = null
         bakedReceiverPlayhead = null
         pendingRetainedLayout = null
         retainedCastUndo = null
@@ -1512,7 +1513,8 @@ class AppState(
         data class Composed(val relay: app.grandvisor.cast.SceneCastRelay) : ExternalArchiveOrigin
         data class Direct(val route: app.grandvisor.cast.DirectCastRoute, val source: PlayInfo,
                           val live: Boolean, val protectedVideo: Boolean, val isAuthorized: () -> Boolean) : ExternalArchiveOrigin
-        class NativeReplay(val relay: app.grandvisor.cast.NativeComposedCastSession, val video: Tile, val videoFeed: FeedPlayer,
+        class Native(val relay: app.grandvisor.cast.NativeComposedCastSession, val video: Tile, val videoFeed: FeedPlayer,
+                           val liveClock: app.grandvisor.cast.CastLiveProgrammeClock?,
                            val isAuthorized: () -> Boolean) : ExternalArchiveOrigin
     }
     private class ExternalArchiveHandoff(
@@ -1557,7 +1559,7 @@ class AppState(
     }
     internal fun activateExternalDisplay(output: ExternalPresentationOutput, name: String): Boolean {
         if (!externalDisplayRequested || tiles.isEmpty()) return false
-        val handoff = clearArchiveHandback(output) ?: directChannelHandback(output) ?: nativeReplayHandback(output)
+        val handoff = clearArchiveHandback(output) ?: directChannelHandback(output) ?: nativeArchiveHandback(output)
         if (handoff != null) {
             setExternalDisplay(output, name)
             stageExternalArchiveHandback(handoff)
@@ -1621,13 +1623,17 @@ class AppState(
             feed, programme, hudClockEpoch)
     }
 
-    private fun nativeReplayHandback(output: ExternalPresentationOutput): ExternalArchiveHandoff? {
+    private fun nativeArchiveHandback(output: ExternalPresentationOutput): ExternalArchiveHandoff? {
         val relay = nativeComposedCast ?: return null
-        if (relay.live || !localChosen || !localReady || !localOutputHandoffMuteSupported || !castPlaybackHandedOff ||
+        if (!localChosen || !localReady || !localOutputHandoffMuteSupported || !castPlaybackHandedOff ||
             !castSceneConfirmed || castBusy || castReplacementPending || castRemoteBuffering || localLoadId.isBlank() ||
             protectedCompositionHost != null || playbackWork.capture != null || playbackSpeed != 1f ||
             settings.decoderMode != DecoderMode.SINGLE || relay.protectedOutput && !output.supportsProtectedEdits() ||
             !ProtectedHevcLiveComposition.hasSpareSession()) return null
+        val liveClock = relay.liveProgrammeClock()
+        if (relay.live && (liveClock == null || pairedPlaybackClock(localLoadId)?.wallBaseMs
+                ?.let { abs(it - liveClock.utcBaseMs) <= 1L } != true))
+            return null
         val connection = localConnection?.takeIf { it.secureSession != null } ?: return null
         val installed = tiles.map { it to it.feed }
         if (installed.size !in 2..6 || installed.map { it.second.sourceStream.profileLabel } != relay.sourceLabels ||
@@ -1641,7 +1647,7 @@ class AppState(
         val authorization = sessions[relay.contentId] ?: return null
         val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return null
         val permission = playOfferEpoch.ticket()
-        val origin = ExternalArchiveOrigin.NativeReplay(relay, video, video.feed) {
+        val origin = ExternalArchiveOrigin.Native(relay, video, video.feed, liveClock) {
             auth == AuthState.SIGNED_IN && api === account && account.ascendon == token && account.entitlement == entitlement &&
                 sessions[relay.contentId] === authorization && DefaultNetworkEpoch.snapshot() == network && playOfferEpoch.owns(permission) &&
                 tiles.map { it to it.feed } == installed && tiles.all { relay.ownsInstalledOffer(it.feed.sourceStream) } &&
@@ -1653,6 +1659,11 @@ class AppState(
 
     private fun externalArchivePosition(feed: FeedPlayer): Long = app.grandvisor.cast.local.ReceiverTimeline.restorePosition(
         remoteWallClockBaseMs ?: castSourceWallClockBaseMs, remoteCastClock.positionMs(), feed.windowStartMs())
+
+    private fun pairedPlaybackClock(loadId: String): PairedPlaybackClock? = lastPairedPlaybackClock?.takeIf {
+        it.loadId == loadId && it.epoch == castTimingEpoch &&
+            android.os.SystemClock.elapsedRealtime() - it.receivedAtMs in 0L..CAST_EXTERNAL_LIVE_CLOCK_AGE_MS
+    }
 
     private fun externalHandoffPosition(handoff: ExternalArchiveHandoff, player: Player): Long? {
         val direct = handoff.origin as? ExternalArchiveOrigin.Direct
@@ -1669,7 +1680,7 @@ class AppState(
         val ownsMedia = when (val origin = handoff.origin) {
             is ExternalArchiveOrigin.Composed -> castRelay === origin.relay
             is ExternalArchiveOrigin.Direct -> directCast === origin.route
-            is ExternalArchiveOrigin.NativeReplay -> nativeComposedCast === origin.relay
+            is ExternalArchiveOrigin.Native -> nativeComposedCast === origin.relay
         }
         return ownsMedia && castPlaybackHandedOff && when (val receiver = handoff.receiver) {
             is ExternalArchiveReceiver.Paired -> localChosen && localConnection === receiver.connection &&
@@ -1693,7 +1704,7 @@ class AppState(
                 isLiveCastSource(programme) == origin.live && origin.isAuthorized() &&
                 (if (origin.protectedVideo) handoff.output.supportsProtectedEdits() && !feed.usesSoftwareDrm
                 else !showsCastProtection(programme))
-            is ExternalArchiveOrigin.NativeReplay -> programme.feed === feed &&
+            is ExternalArchiveOrigin.Native -> programme.feed === feed &&
                 programme.feed.sourceStream.profileLabel == origin.relay.audioLabel && origin.isAuthorized()
         }
     }
@@ -1702,7 +1713,7 @@ class AppState(
         is ExternalArchiveOrigin.Composed -> externalProgrammeFrameReady(handoff.programme)
         is ExternalArchiveOrigin.Direct -> (!origin.protectedVideo || handoff.feed.hasLoadedDrmKeys) &&
             handoff.feed.hasDirectFrameOnDisplay(handoff.output.displayId, requireSurfaceView = origin.protectedVideo)
-        is ExternalArchiveOrigin.NativeReplay -> protectedRollingScenePlayer === origin.videoFeed &&
+        is ExternalArchiveOrigin.Native -> protectedRollingScenePlayer === origin.videoFeed &&
             (!origin.relay.protectedOutput || origin.videoFeed.hasLoadedDrmKeys) &&
             externalProgrammeFrameReady(handoff.programme) &&
             origin.videoFeed.hasCurrentComposedFrameOnDisplay(handoff.output.displayId)
@@ -1715,7 +1726,7 @@ class AppState(
 
     private fun parkLocalDecodersForCast() {
         val staged = externalArchiveHandoff
-        val handbackVideo = (staged?.origin as? ExternalArchiveOrigin.NativeReplay)?.videoFeed
+        val handbackVideo = (staged?.origin as? ExternalArchiveOrigin.Native)?.videoFeed
         tiles.forEach {
             if (it.feed !== staged?.feed && it.feed !== handbackVideo) it.feed.suspendForRemotePlayback(true)
         }
@@ -1728,9 +1739,9 @@ class AppState(
             fun current() = currentExternalArchiveHandoff(handoff)
             try {
                 if (!current()) return@launch
-                val native = handoff.origin as? ExternalArchiveOrigin.NativeReplay
+                val native = handoff.origin as? ExternalArchiveOrigin.Native
                 if (native != null) {
-                    stageExternalNativeReplay(handoff, native)
+                    stageExternalNativeArchive(handoff, native)
                     return@launch
                 }
                 val player = feed.player
@@ -1778,7 +1789,7 @@ class AppState(
                 val route = when (val origin = handoff.origin) {
                     is ExternalArchiveOrigin.Direct -> if (origin.live) "DIRECT_LIVE" else "DIRECT_REPLAY"
                     is ExternalArchiveOrigin.Composed -> "CLEAR_ARCHIVE"
-                    is ExternalArchiveOrigin.NativeReplay -> error("Native replay uses its own staging route")
+                    is ExternalArchiveOrigin.Native -> error("Native playback uses its own staging route")
                 }
                 android.util.Log.i("PitwallCast", "WIRELESS_PRESENTATION_HANDOFF load=${handoff.loadId} " +
                     "destination=ANDROID_PRESENTATION route=$route secure=${handoff.output.secure}")
@@ -1800,20 +1811,23 @@ class AppState(
         job.start()
     }
 
-    private suspend fun stageExternalNativeReplay(handoff: ExternalArchiveHandoff, native: ExternalArchiveOrigin.NativeReplay) {
+    private suspend fun stageExternalNativeArchive(handoff: ExternalArchiveHandoff, native: ExternalArchiveOrigin.Native) {
         val programme = handoff.feed
         val audio = programme.player
         val video = native.videoFeed
         val advancing = playing
         fun current() = currentExternalArchiveHandoff(handoff) && playing == advancing
         fun exactTarget(): Long? {
-            val sample = lastPairedPlaybackClockMs ?: return null
-            if (android.os.SystemClock.elapsedRealtime() - sample !in 0L..CAST_EXTERNAL_LIVE_CLOCK_AGE_MS) return null
-            val remoteStart = remoteWallClockBaseMs ?: castSourceWallClockBaseMs ?: native.relay.phoneWindowStartMs
+            val sample = pairedPlaybackClock(handoff.loadId) ?: return null
+            val liveClock = native.liveClock
+            val remoteStart = if (liveClock == null) sample.wallBaseMs ?: castSourceWallClockBaseMs ?: native.relay.phoneWindowStartMs
+                else sample.wallBaseMs?.takeIf { abs(it - liveClock.utcBaseMs) <= 1L }
             val programmeStart = programme.windowStartMs()
             if (remoteStart == null || remoteStart <= 0L) return null
             return directorLiveJoinPosition(Math.addExact(remoteStart, remoteCastClock.positionMs()), programmeStart, audio.duration)
         }
+        fun programmePosition(): Long? = if (native.liveClock == null) audio.currentPosition
+            else native.liveClock.fromLocalWindow(programme.windowStartMs(), audio.currentPosition)
         programme.suspendForRemotePlayback(false)
         programme.setProtectedCompositionVideoRole(false, 1, 1)
         programme.prepareMutedOutputAudio()
@@ -1821,7 +1835,8 @@ class AppState(
         programme.prepareAfterRemoteHandback()
         val ready = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
             while (current() && audio.playbackState != Player.STATE_READY && audio.playerError == null) kotlinx.coroutines.delay(40L)
-            if (!current() || audio.playerError != null || audio.isCurrentMediaItemLive) return@withTimeoutOrNull false
+            if (!current() || audio.playerError != null || audio.isCurrentMediaItemLive != native.relay.live)
+                return@withTimeoutOrNull false
             val target = exactTarget() ?: return@withTimeoutOrNull false
             if (!audio.isCurrentMediaItemSeekable || target >= audio.duration) return@withTimeoutOrNull false
             programme.seekFromControls(target)
@@ -1834,12 +1849,13 @@ class AppState(
                 val audioDrift = audio.currentPosition - (exactTarget() ?: return@withTimeoutOrNull false)
                 val originMs = composedArchiveOriginMs
                 if (originMs != null && protectedRollingScenePlayer === video && !composedArchiveFillingBuffer) {
-                    video.syncComposedArchivePosition(audio.currentPosition - originMs, advancing)
+                    val programmeMs = programmePosition() ?: return@withTimeoutOrNull false
+                    video.syncComposedArchivePosition(programmeMs - originMs, advancing)
                     val picture = video.composedArchivePlayheadMs(originMs)
                     if (!castRemoteBuffering && audio.playbackState == Player.STATE_READY &&
                         audio.volume == 0f && (mutedAll || programme.observedAudioDecoderCount > 0) &&
                         video.activeVideoDecoderCount == 1 &&
-                        picture != null && abs(picture - audio.currentPosition) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
+                        picture != null && abs(picture - programmeMs) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
                         abs(audioDrift) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS && hasExternalHandoffFrame(handoff))
                         return@withTimeoutOrNull true
                 }
@@ -1854,14 +1870,15 @@ class AppState(
         if (abs(audio.currentPosition - target) > CAST_EXTERNAL_HANDOFF_DRIFT_MS) return
         val originMs = composedArchiveOriginMs ?: return
         val picture = video.composedArchivePlayheadMs(originMs) ?: return
-        if (abs(picture - audio.currentPosition) > CAST_EXTERNAL_HANDOFF_DRIFT_MS) return
+        val programmeMs = programmePosition() ?: return
+        if (abs(picture - programmeMs) > CAST_EXTERNAL_HANDOFF_DRIFT_MS) return
         handoff.adopted = true
         externalArchiveHandoff = null
         programme.setSpeed(1f)
         video.setSpeed(1f)
         stopCasting(resumeLocal = true, preparedExternalFeed = programme, preparedRollingVideo = video)
         message = "Playing on $externalDisplayName."
-        android.util.Log.i("PitwallCast", "WIRELESS_NATIVE_REPLAY_HANDOFF load=${handoff.loadId} secure=${handoff.output.secure}")
+        android.util.Log.i("PitwallCast", "WIRELESS_NATIVE_HANDOFF load=${handoff.loadId} secure=${handoff.output.secure} live=${native.relay.live}")
     }
 
     private suspend fun muteExternalArchiveReceiver(handoff: ExternalArchiveHandoff): Boolean {
@@ -1892,7 +1909,7 @@ class AppState(
                 }
             }
         }
-        (handoff.origin as? ExternalArchiveOrigin.NativeReplay)?.let { native ->
+        (handoff.origin as? ExternalArchiveOrigin.Native)?.let { native ->
             if (handoff.rollingJob != null && playbackWork.captureJob === handoff.rollingJob)
                 playbackWork.cancelCapture()
             if (protectedCompositionHost === native.video && native.video.feed === native.videoFeed)
@@ -2813,8 +2830,11 @@ class AppState(
                     } else null
                     val previousClockEpoch = castTimingEpoch
                     if (!castCoordinator.acceptClock(packetId, body.optLong("clockEpoch", 0L))) return
-                    lastPairedPlaybackClockMs = android.os.SystemClock.elapsedRealtime()
-                        .takeIf { packetId == localLoadId && state in 1..2 && !body.optBoolean("buffering", true) }
+                    val wall = body.optLong("wallClockMs", 0)
+                    val sampleWallBase = wall.takeIf { it in 946684800000L..4102444800000L }?.minus((time * 1000).toLong())
+                    lastPairedPlaybackClock = if (packetId == localLoadId && state in 1..2 && !body.optBoolean("buffering", true))
+                        PairedPlaybackClock(localLoadId, castTimingEpoch, android.os.SystemClock.elapsedRealtime(), sampleWallBase)
+                    else null
                     if (previousClockEpoch != castTimingEpoch) castTimingClockProbe.invalidate()
                     if (DiagnosticLogs.recording && packetId == localLoadId && state in 1..2) {
                         app.grandvisor.cast.local.ReceiverDecoderReceipt.decode(body.optJSONObject("decoderReceipt"),
@@ -2824,11 +2844,10 @@ class AppState(
                                 localReceiverDecoderReceipt = receipt to android.os.SystemClock.elapsedRealtime()
                         }
                     }
-                    val wall = body.optLong("wallClockMs", 0)
-                    if (wall in 946684800000L..4102444800000L) remoteWallClockBaseMs = wall - (time * 1000).toLong()
+                    if (sampleWallBase != null) remoteWallClockBaseMs = sampleWallBase
                     if (directCast != null && packetId == localLoadId)
-                        directReceiverWallClock = remoteWallClockBaseMs?.takeIf {
-                            wall in 946684800000L..4102444800000L && state in 1..2
+                        directReceiverWallClock = sampleWallBase?.takeIf {
+                            state in 1..2
                         }?.let { DirectReceiverWallClock(localLoadId, castTimingEpoch, it, android.os.SystemClock.elapsedRealtime()) }
                     bakedCastSession?.takeIf { packetId == localLoadId }?.let { baked ->
                         val clock = app.grandvisor.cast.local.PairedArchiveHandoff.BakedClock.decode(body)
@@ -4564,6 +4583,7 @@ class AppState(
         pendingRetainedLayout = null
         retainedCastUndo = null
         directReceiverWallClock = null
+        lastPairedPlaybackClock = null
         bakedReceiverPlayhead = null
         nativeDirectorScene = null
         retainedLocalLoad = null
@@ -5644,6 +5664,7 @@ class AppState(
     }
 
     private var composedArchiveOriginMs: Long? = null
+    private var composedLiveProgrammeClock: app.grandvisor.cast.CastLiveProgrammeClock? = null
     private var composedArchiveFillingBuffer = false
     private var protectedCompositionBounds: Map<Tile, ProtectedTileBounds> = emptyMap()
     private data class ProtectedTileBounds(val x: Float, val y: Float, val w: Float, val h: Float, val z: Float)
@@ -10165,6 +10186,13 @@ class AppState(
         if (castPlaybackHandedOff) { applyVideoBudget(); return }
         playbackWork.cancelRetry()
         val selected = tiles.filter { it.contentId == contentId }
+        val positionedLiveClock = composedLiveProgrammeClock
+        if (positionedLiveClock != null && selected.size >= 2 && selected.size == tiles.size && !castingActive &&
+            diagnosticAnchorMs == null && reservedStartupPositionMs == null && directorAdmission == null) {
+            startRollingArchiveSingleDecoderComposition(contentId, attempt, actionTrace?.id,
+                positionedLiveClock = positionedLiveClock)
+            return
+        }
         if (diagnosticAnchorMs == null && reservedStartupPositionMs == null && directorAdmission == null &&
             !requirePreparedArchive && !controlledPlaybackExperiment && !bakedQualityReplacement &&
             selected.any { it.feed.playerOrNull?.isCurrentMediaItemLive == true } &&
@@ -11298,6 +11326,7 @@ class AppState(
                             protectedRollingScene = null
                             protectedCompositionAudioMaster = null
                             composedArchiveOriginMs = null
+                            composedLiveProgrammeClock = null
                             composedArchiveFillingBuffer = false
                             protectedActualRenditions = emptyMap()
                             protectedReportedGeometry = null
@@ -11724,14 +11753,16 @@ class AppState(
     private fun startRollingArchiveSingleDecoderComposition(contentId: Long, attempt: Int, traceId: Long?,
         retiringIds:Set<Int> = emptySet(), removalEpoch:Long? = null, successorId:Int? = null,
         directorEdit: ProtectedDirectorEdit? = null, retainedOutput: ProtectedPlaybackOutput? = null,
-        wirelessHandoff: ExternalArchiveHandoff? = null) {
+        wirelessHandoff: ExternalArchiveHandoff? = null,
+        positionedLiveClock: app.grandvisor.cast.CastLiveProgrammeClock? = composedLiveProgrammeClock) {
         // Rolling captures can outlive the tap by hours. Keep only its ID.
         fun activeTrace() = selectionTrace?.takeIf { it.id == traceId && it.contentId == contentId }
         logStitchingEngine(NativeStitchingSelection.Path.PROTECTED)
         var pendingRemoval = retiringIds.isNotEmpty()
-        val wirelessNative = wirelessHandoff?.origin as? ExternalArchiveOrigin.NativeReplay
+        val wirelessNative = wirelessHandoff?.origin as? ExternalArchiveOrigin.Native
         if (wirelessHandoff != null && (wirelessNative == null || !currentExternalArchiveHandoff(wirelessHandoff))) return
         val wirelessProtection = wirelessNative?.relay?.protectedOutput
+        val liveProgrammeClock = if (wirelessNative != null) wirelessNative.liveClock else positionedLiveClock
         val wirelessPreparation = wirelessHandoff != null
         var stagedWireless = wirelessHandoff
         val handoffOutput = retainedOutput ?: directorEdit?.output ?: if (pendingRemoval) protectedPlaybackOutput() else null
@@ -11840,6 +11871,16 @@ class AppState(
             !finiteTransitionRetired && previousFiniteFeed != null -> previousFiniteFeed.player
             else -> audioMaster.feed.player
         }
+        fun clockPositionOrNull(player: Player): Long? {
+            if (liveProgrammeClock == null) return player.currentPosition.coerceAtLeast(0L)
+            if (!player.isCurrentMediaItemLive || !player.isCurrentMediaItemSeekable) return null
+            val programme = selectedTiles.firstOrNull { it.feed.playerOrNull === player }
+                ?: tiles.firstOrNull { it.feed.playerOrNull === player } ?: return null
+            return liveProgrammeClock.fromLocalWindow(programme.feed.windowStartMs(), player.currentPosition)
+        }
+        fun clockPosition(player: Player): Long = clockPositionOrNull(player)
+            ?: throw IOException("Live programme window does not cover the composed clock")
+        fun clockDuration(player: Player): Long = if (liveProgrammeClock == null) player.duration else 0L
         // A growing HLS window must be anchored to the actual ordinary audio
         // player's timeline, not an inferred session start or the wall clock.
         // The capture rejects missing or shifted origins without publishing video.
@@ -11887,6 +11928,9 @@ class AppState(
             recoveryPriority = if (wirelessPreparation || retainedRolling || previousFiniteHost != null || audioMaster.feed.playerOrNull?.isPlaying == true)
                 OriginRecoveryPriority.PREPARATION
                 else OriginRecoveryPriority.PROGRAMME)
+        suspend fun captureProgramme(positionMs: Long): F1DashFeedCapture.Snapshot = if (liveProgrammeClock == null)
+            capture.captureAtPosition(group, feeds, positionMs, growingReference = growingReference(), allowGrowing = true)
+        else capture.captureLiveProgramme(group, feeds, liveProgrammeClock, positionMs)
         android.util.Log.i("GrandVisorSingleDecoder", "F1_PROTECTED_MIXED_PREFLIGHT requested=" +
             PerFeedQualityPolicy.description(labels, selectedQualities) +
             " maxSourceHeight=$maxHeight fullPictures=true cbcsGate=REQUIRED")
@@ -12086,8 +12130,10 @@ class AppState(
                 append("Media protection: ${capture.protection}\n")
                 append("Composition: ${snapshot?.compositionStatus ?: "VALIDATING"}\n")
                 snapshot?.outputTiming?.let { timing ->
-                    val aheadMs = (timing.endUs / 1000L - preflightClock().currentPosition).coerceAtLeast(0L)
-                    append("Prepared video ahead: ${aheadMs}ms\n")
+                    clockPositionOrNull(preflightClock())?.let { at ->
+                        val aheadMs = (timing.endUs / 1000L - at).coerceAtLeast(0L)
+                        append("Prepared video ahead: ${aheadMs}ms\n")
+                    }
                 }
                 if (startup.hostReplaced) append("Player buffered: ${host.feed.playerOrNull?.totalBufferedDuration?.let { "${it}ms" } ?: "NOT AVAILABLE"}\n")
                 append("Source decoders released (callbacks): $releasedCount\n")
@@ -12126,6 +12172,7 @@ class AppState(
                 selectedTiles.forEach { it.feed.clearProtectedCompositionVideoRole() }
             }
             composedArchiveOriginMs = null
+            composedLiveProgrammeClock = null
             composedArchiveFillingBuffer = false
             if(!resumeLocalSingleFallback(selectedTiles,audioMaster)){
                 selectedTiles.filter { it in tiles }.forEach {
@@ -12224,17 +12271,29 @@ class AppState(
                         var prepared: ProtectedHevcLiveComposition.OutputWindow? = null
                         while (prepared == null) {
                             validateGrowingClock()
-                            val captureClockMs = preflightClock().currentPosition.coerceAtLeast(0L)
+                            val captureClock = preflightClock()
+                            val captureClockMs = clockPositionOrNull(captureClock)
+                            if (captureClockMs == null) {
+                                if (android.os.SystemClock.elapsedRealtime() >= deadline)
+                                    throw IOException("Seekable live programme clock unavailable during preflight")
+                                kotlinx.coroutines.delay(100L)
+                                continue
+                            }
                             val captureStarted = android.os.SystemClock.elapsedRealtime()
-                            val clockWasPlaying = preflightClock().isPlaying
-                            val snapshot = capture.captureAtPosition(group, feeds, captureClockMs,
-                                growingReference = growingReference(), allowGrowing = true)
+                            val clockWasPlaying = captureClock.isPlaying
+                            val snapshot = captureProgramme(captureClockMs)
                             validateSelection()
                             if (playbackWork.capture === capture)
                                 recordQualityOffers(selectedTiles, capture.offeredSourceDimensions)
                             // A resumed archive/remote seek can update Media3 directly.
                             // Never keep following the old HLS segment sequence for 30s.
-                            val observedClockMs = preflightClock().currentPosition.coerceAtLeast(0L)
+                            val observedClockMs = clockPositionOrNull(preflightClock())
+                            if (observedClockMs == null) {
+                                if (android.os.SystemClock.elapsedRealtime() >= deadline)
+                                    throw IOException("Seekable live programme clock unavailable after capture")
+                                kotlinx.coroutines.delay(100L)
+                                continue
+                            }
                             if (ArchiveBufferPolicy.preflightClockInvalidated(captureClockMs, observedClockMs,
                                     android.os.SystemClock.elapsedRealtime() - captureStarted,
                                     playbackSpeed, clockWasPlaying)) {
@@ -12249,8 +12308,8 @@ class AppState(
                                 playbackSpeed,snapshot.failure==null&&snapshot.capturedFeeds==feeds.size)
                             diagnostics()
                             snapshot.failure?.takeUnless { it.retryable }?.let { throw app.grandvisor.tiled.PermanentCaptureException(it.reason) }
-                            val clockUs = Math.multiplyExact(preflightClock().currentPosition.coerceAtLeast(0L), 1000L)
-                            val durationUs = preflightClock().duration.takeIf { it > 0L }?.let { Math.multiplyExact(it, 1000L) }
+                            val clockUs = Math.multiplyExact(observedClockMs, 1_000L)
+                            val durationUs = clockDuration(preflightClock()).takeIf { it > 0L }?.let { Math.multiplyExact(it, 1000L) }
                             if (ArchiveBufferPolicy.ready(snapshot.outputTiming, clockUs, durationUs,
                                     minimumLeadUs = measuredStartupLead.minimumUs(playbackSpeed))) {
                                 prepared = acquireLocalCompositionWindow {
@@ -12326,7 +12385,7 @@ class AppState(
                             require(stillOwnsRollingVideo() && clock.isPlaying &&
                                 !capture.clearOutput && pressurePausedFeed == null &&
                                 ArchiveBufferPolicy.movingProgrammeBudgetMs(lastSnapshot?.outputTiming,
-                                    clock.currentPosition, clock.duration,
+                                    clockPosition(clock), clockDuration(clock),
                                     measuredStartupLead.minimumUs(playbackSpeed), playbackSpeed) > 0L) {
                                 "Protected Director cannot retain the programme and decoder"
                             }
@@ -12349,7 +12408,7 @@ class AppState(
                                 audioMaster.audible && clock === audioMaster.feed.playerOrNull &&
                                 host.feed !== audioMaster.feed && pressurePausedFeed == null) {
                                 releaseBudgetMs = ArchiveBufferPolicy.movingProgrammeBudgetMs(
-                                    lastSnapshot?.outputTiming,clock.currentPosition,clock.duration,lead,playbackSpeed)
+                                    lastSnapshot?.outputTiming,clockPosition(clock),clockDuration(clock),lead,playbackSpeed)
                             }
                             if (releaseBudgetMs > 0L) {
                                 movingProgramme = clock
@@ -12357,8 +12416,8 @@ class AppState(
                                 if (directorEdit != null)
                                     throw IOException("Protected Director candidate lost its moving programme window")
                                 val frozen = ArchiveBufferPolicy.freezeCoveredPosition(
-                                    lastSnapshot?.outputTiming, clock.duration, lead,
-                                    positionMs = { clock.currentPosition },
+                                    lastSnapshot?.outputTiming, clockDuration(clock), lead,
+                                    positionMs = { clockPosition(clock) },
                                     freeze = {
                                         if (clock.playWhenReady) {
                                             if (successor != null) activeTrace()?.rollingPause("PROGRAMME_REPLACED")
@@ -12421,7 +12480,7 @@ class AppState(
                             throw IOException("Retained rolling video owner changed before installation")
                         if (releaseBudgetMs > 0L) {
                             val clock = audioMaster.feed.player
-                            val at = clock.currentPosition
+                            val at = clockPosition(clock)
                             val timing = lastSnapshot?.outputTiming
                             if (at !in 0..Long.MAX_VALUE/1000L || timing == null ||
                                 !ArchiveBufferPolicy.ready(timing,at*1000L,null,1L))
@@ -12495,7 +12554,7 @@ class AppState(
                         movingProgramme?.let { clock ->
                             check(clock === audioMaster.feed.playerOrNull)
                             val spare = ArchiveBufferPolicy.movingProgrammeBudgetMs(lastSnapshot?.outputTiming,
-                                clock.currentPosition,clock.duration,measuredStartupLead.minimumUs(playbackSpeed),playbackSpeed)
+                                clockPosition(clock),clockDuration(clock),measuredStartupLead.minimumUs(playbackSpeed),playbackSpeed)
                             if (spare == 0L || !playing || browsing || !clock.isPlaying || pressurePausedFeed != null)
                                 movingProgramme=null
                         }
@@ -12523,7 +12582,7 @@ class AppState(
                         // leased Media3 fragments after our zero-copy publisher.
                         movingInstallMs=android.os.SystemClock.elapsedRealtime()
                         val startPosition = ((frozenFinitePosition ?: replacementProgrammePosition ?:
-                            audioMaster.feed.player.currentPosition) - nextArchiveOrigin).coerceAtLeast(0L)
+                            clockPosition(audioMaster.feed.player)) - nextArchiveOrigin).coerceAtLeast(0L)
                         val preparedPosition = if (directorEdit == null) startPosition else {
                             val timeline = requireNotNull(preparedProtected?.timeline)
                             val until = timeline.getWindow(0, Timeline.Window())
@@ -12578,6 +12637,7 @@ class AppState(
                         }
                         if (host.audible) setAudio(audioMaster)
                         composedArchiveOriginMs = nextArchiveOrigin
+                        composedLiveProgrammeClock = liveProgrammeClock
                         composedArchiveFillingBuffer = true
                         capture.latestOutputVersion(group)?.let { rollingPublication.published(it,lastSnapshot?.outputTiming) }
                         planRHostInstalledAtMs=planRInstalledAt;planRHostGeneration++
@@ -12653,9 +12713,9 @@ class AppState(
                     if (index !in 0 until timeline.windowCount ||
                         timeline.getWindow(index, Timeline.Window()).isPlaceholder) return@admit false
                     if (finiteTransitionRetired) frozenFinitePosition = null
-                    val at = installedAudio.currentPosition
+                    val at = clockPositionOrNull(installedAudio) ?: return@admit false
                     val covered = composedArchiveFillingBuffer && frozenFinitePosition == null &&
-                        rollingPublication.coversProgramme(at, installedAudio.duration,
+                        rollingPublication.coversProgramme(at, clockDuration(installedAudio),
                             measuredStartupLead.minimumUs(playbackSpeed))
                     if (covered && movingProgramme === installedAudio && playing && !browsing &&
                         !castPlaybackHandedOff && pressurePausedFeed == null) {
@@ -12679,7 +12739,7 @@ class AppState(
                     // Spend only spare verified coverage. If startup takes
                     // longer, hold the same programme until the ready event.
                     val spare = ArchiveBufferPolicy.movingProgrammeBudgetMs(lastSnapshot?.outputTiming,
-                        installedAudio.currentPosition,installedAudio.duration,
+                        clockPosition(installedAudio),clockDuration(installedAudio),
                         measuredStartupLead.minimumUs(playbackSpeed),playbackSpeed)
                     val remainingMs = alignment.waitMs(playbackSpeed, spare,
                         android.os.SystemClock.elapsedRealtime() - movingInstallMs)
@@ -12693,11 +12753,11 @@ class AppState(
                     if (!startupReady.isCompleted && compositionHandoffOwner === capture &&
                         host.feed.playerOrNull === installedVideo && audioMaster.feed.playerOrNull === installedAudio &&
                         installedAudio.isPlaying && playing && !browsing && pressurePausedFeed == null) {
-                        val at = installedAudio.currentPosition
+                        val at = clockPosition(installedAudio)
                         val lag = composedArchiveOriginMs?.let { host.feed.rollingCorrectionLagMs(at,it) }
                         val recovery = alignment.correctionWaitMs(playbackSpeed,
                             ArchiveBufferPolicy.movingProgrammeBudgetMs(lastSnapshot?.outputTiming,at,
-                                installedAudio.duration,measuredStartupLead.minimumUs(playbackSpeed),playbackSpeed),lag)
+                                clockDuration(installedAudio),measuredStartupLead.minimumUs(playbackSpeed),playbackSpeed),lag)
                         if (recovery > 0L) {
                             kotlinx.coroutines.withTimeoutOrNull(recovery) { startupReady.await() }
                             validateSelection()
@@ -12727,7 +12787,11 @@ class AppState(
                     composedFirstFrameSeen = host.feed.hasRenderedFirstFrame
                     audioMaster.feed.problem?.let { throw IOException("Selected programme playback failed: $it") }
                     wake.checkReady()
-                    val programmePosition = frozenFinitePosition ?: audioMaster.feed.player.currentPosition.coerceAtLeast(0L)
+                    val programmePosition = frozenFinitePosition ?: clockPositionOrNull(audioMaster.feed.player)
+                    if (programmePosition == null) {
+                        kotlinx.coroutines.delay(100L)
+                        continue
+                    }
                     host.feed.activeVideoDecoderName?.let { composedCodec = "$it (${host.feed.activeVideoDecoderHardware})" }
                     playback = when {
                         composedArchiveFillingBuffer || host.feed.buffering -> "BUFFERING"
@@ -12758,7 +12822,7 @@ class AppState(
                             selectedTiles.map(::qualityFor) != selectedQualities || castingActive || castBusy ||
                             castPlaybackHandedOff || !supportedRefreshOutput)
                             throw kotlinx.coroutines.CancellationException("Rolling refresh no longer eligible")
-                        if (rollingPublication.coversProgramme(programmePosition,audioMaster.feed.player.duration,
+                        if (rollingPublication.coversProgramme(programmePosition,clockDuration(audioMaster.feed.player),
                                 ArchiveBufferPolicy.protectedLeadUs(playbackSpeed))) {
                             kotlinx.coroutines.delay(150L)
                             continue
@@ -12767,8 +12831,7 @@ class AppState(
                             throw kotlinx.coroutines.CancellationException("Rolling refresh under memory pressure")
                     }
                     val captureStarted=android.os.SystemClock.elapsedRealtime()
-                    val snapshot = capture.captureAtPosition(group, feeds, programmePosition,
-                        growingReference = growingReference(), allowGrowing = true)
+                    val snapshot = captureProgramme(programmePosition)
                     measuredStartupLead.observe(snapshot.outputTiming?.endUs,
                         (android.os.SystemClock.elapsedRealtime()-captureStarted).coerceAtLeast(1L),
                         playbackSpeed,snapshot.failure==null&&snapshot.capturedFeeds==feeds.size)
@@ -12928,7 +12991,9 @@ class AppState(
                         settings.decoderMode == DecoderMode.SINGLE && tiles.map { it.id to it.feed } == originalIds &&
                         selectedTiles.map(::qualityFor)==selectedQualities &&
                         (protectedCompositionHost == null||!rollingReleaseStarted&&(retainedRolling||ownsFiniteFallback()))) {
-                        startArchiveSingleDecoderComposition(contentId, attempt + 1, actionTrace = activeTrace())
+                        if (liveProgrammeClock != null) startRollingArchiveSingleDecoderComposition(
+                            contentId, attempt + 1, activeTrace()?.id, positionedLiveClock = liveProgrammeClock)
+                        else startArchiveSingleDecoderComposition(contentId, attempt + 1, actionTrace = activeTrace())
                     }
                 }
             }
@@ -13625,6 +13690,7 @@ class AppState(
         selectionTransitions.publishInstalled(null)
         protectedCompositionAudioMaster = null
         composedArchiveOriginMs = null
+        composedLiveProgrammeClock = null
         composedArchiveFillingBuffer = false
         tiles.forEach { tile ->
             tile.protectedCompositionHidden = false
@@ -21478,6 +21544,17 @@ class AppState(
             } else ownedGoogleRemoteClient()?.seek(target)
             if (castPlaybackHandedOff) { positionMs = target; showChrome(); return }
         }
+        val positionedLiveClock = composedLiveProgrammeClock
+        val liveSeekUtcMs = if (positionedLiveClock != null) {
+            val feed = leaderTile()?.feed ?: return
+            val start = feed.windowStartMs()
+            val range = feed.player.duration
+            if (!feed.player.isCurrentMediaItemSeekable || start == null || start <= 0L || targetMs !in 0L until range) {
+                message = "That position is outside the current live programme window."
+                return
+            }
+            Math.addExact(start, targetMs)
+        } else null
         val restartRollingComposition = composedArchiveOriginMs != null && decoderMode == DecoderMode.SINGLE
         // A buffered protected replay seek can reuse the existing video/DRM
         // owner and the exact composed window instead of rebuilding its media.
@@ -21485,11 +21562,17 @@ class AppState(
             val host=protectedCompositionHost?.feed
             val clock=protectedCompositionAudioMaster?.feed
             val origin=composedArchiveOriginMs
-            if(host!=null&&clock!=null&&origin!=null&&host.canSeekBufferedProtectedArchive(targetMs,origin)&&
+            val composedTarget = if (positionedLiveClock == null) targetMs
+                else clock?.let { positionedLiveClock.fromLocalWindow(it.windowStartMs(), targetMs) }
+            if(host!=null&&clock!=null&&origin!=null&&composedTarget!=null&&host.canSeekBufferedProtectedArchive(composedTarget,origin)&&
                 clock.canSeekBufferedPosition(targetMs)){
                 clock.seekFromControls(targetMs)
-                host.seekBufferedProtectedArchive(targetMs,origin)
-                tiles.filter{it.feed!==host&&it.feed!==clock}.forEach{it.feed.seekFromControls(targetMs)}
+                host.seekBufferedProtectedArchive(composedTarget,origin)
+                tiles.filter{it.feed!==host&&it.feed!==clock}.forEach {
+                    if (liveSeekUtcMs == null) it.feed.seekFromControls(targetMs)
+                    else directorLiveJoinPosition(liveSeekUtcMs, it.feed.windowStartMs(), it.feed.playerOrNull?.duration ?: 0L)
+                        ?.let(it.feed::seekFromControls)
+                }
                 positionMs=targetMs;recordBenchmarkSeekDispatch(targetMs);showChrome();return
             }
         }
@@ -21509,7 +21592,8 @@ class AppState(
             // Resetting to GRID here used to silently discard user layouts.
             stopProtectedCompositionPresentation()
         }
-        val leader = leaderTile() ?: return
+        val leader = (if (liveSeekUtcMs != null) tiles.singleOrNull { it.audible } else null)
+            ?: leaderTile() ?: return
         // A live stream's length can be unknown; then only the start bounds the seek (the player
         // stops at the live edge itself). Clamping to an unknown length sent skips back to 0.
         val duration = leader.feed.player.duration.takeIf { it > 0 } ?: durationMs.takeIf { it > 0 }
@@ -21567,9 +21651,12 @@ class AppState(
         // target before capture. Ordinary live offsets still use their
         // established timeline-relative synchronization.
         tiles.filter { if (directAvcRoute()) it === leader else nativeArchiveTiles.isEmpty() || it === protectedCompositionHost }.forEach {
-            val position=if(!isLive&&(restartRollingComposition||restartPreflightComposition))target
-                else (it.feed.player.currentPosition+shift).coerceAtLeast(0L)
-            it.feed.seekFromControls(position)
+            val position = when {
+                liveSeekUtcMs != null -> directorLiveJoinPosition(liveSeekUtcMs, it.feed.windowStartMs(), it.feed.player.duration)
+                !isLive && (restartRollingComposition || restartPreflightComposition) -> target
+                else -> (it.feed.player.currentPosition + shift).coerceAtLeast(0L)
+            }
+            position?.let(it.feed::seekFromControls)
         }
         if(restartRollingComposition||restartPreflightComposition)
             resumeLocalSingleFallback(tiles.toList(),tiles.firstOrNull{it.audible})
@@ -21578,8 +21665,11 @@ class AppState(
         if (restartPreflightComposition) android.util.Log.i("GrandVisorSingleDecoder",
             "F1_PREFLIGHT_SEEK_RESTART phase=BEFORE_HANDOFF targetMs=" +
                 target + " content=" + leader.contentId)
-        if (restartRollingComposition || restartPreflightComposition)
-            startArchiveSingleDecoderComposition(leader.contentId)
+        if (restartRollingComposition || restartPreflightComposition) {
+            if (positionedLiveClock != null)
+                startRollingArchiveSingleDecoderComposition(leader.contentId, 0, null, positionedLiveClock = positionedLiveClock)
+            else startArchiveSingleDecoderComposition(leader.contentId)
+        }
         if (restartBaked) playbackWork.scheduleCastRestart(scope) {
             if (leaderTile() === leader && !castingActive) prepareFullSceneCast(false)
         }
@@ -21709,8 +21799,12 @@ class AppState(
 
         composedArchiveOriginMs?.let { origin ->
             protectedCompositionHost?.feed?.let { host ->
-                host.syncComposedArchivePosition(leader.player.currentPosition - origin,
+                val liveClock = composedLiveProgrammeClock
+                val at = if (liveClock == null) leader.player.currentPosition
+                    else liveClock.fromLocalWindow(leader.windowStartMs(), leader.player.currentPosition)
+                if (at != null) host.syncComposedArchivePosition(at - origin,
                     playing && pressurePausedFeed !== host && !composedArchiveFillingBuffer)
+                else host.playerOrNull?.playWhenReady = false
             }
         }
         if (directAvcRoute()) return

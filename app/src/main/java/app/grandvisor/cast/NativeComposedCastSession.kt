@@ -115,6 +115,9 @@ internal class NativeComposedCastSession(
     var codedHeight = 0
         private set
     val ready get() = geometry != null
+    fun liveProgrammeClock(): CastLiveProgrammeClock? = phoneWindowStartMs
+        ?.takeIf { live && it > 0L }
+        ?.let { CastLiveProgrammeClock(it, dashClockOffsetMs, hlsClockOffsetMs) }
     @Volatile private var publishedCoverage: CmafWindowTiming? = null
     fun coversReplayClock(positionMs: Long): Boolean = !live && coversHandoffClock(positionMs)
     fun coversHandoffClock(positionMs: Long): Boolean = publishedCoverage?.let {

@@ -103,6 +103,26 @@ internal class F1ArchiveFeedCapture(
         return snapshot
     }
 
+    /** Capture a timeshifted window and express its coverage in the active Cast programme clock. */
+    suspend fun captureLiveProgramme(
+        group: String,
+        feeds: List<F1DashFeedCapture.Feed>,
+        clock: app.grandvisor.cast.CastLiveProgrammeClock,
+        positionMs: Long,
+    ): F1DashFeedCapture.Snapshot {
+        val snapshot = captureLiveAtPosition(group, feeds, clock.dashPosition(positionMs), clock.hlsPosition(positionMs))
+        val protocol = snapshot.actualManifests.values.toSet().singleOrNull() ?: return snapshot.copy(outputTiming = null)
+        val sourceWindow = if (protocol == ManifestProtocol.DASH) dashOutputTiming(group, snapshot) else snapshot.outputTiming
+        return snapshot.copy(outputTiming = sourceWindow?.let { clock.windowOnProgrammeClock(it, protocol) })
+    }
+
+    private fun dashOutputTiming(group: String, snapshot: F1DashFeedCapture.Snapshot): CmafWindowTiming? {
+        val aligned = snapshot.alignedSegmentTimeUs ?: return null
+        val window = ProtectedHevcLiveComposition.outputTiming(group) ?: return null
+        val latestStart = ProtectedHevcLiveComposition.latestOutputStartUs(group) ?: return null
+        return window.shifted(Math.subtractExact(aligned, latestStart))
+    }
+
     suspend fun captureAtPosition(group: String, feeds: List<F1DashFeedCapture.Feed>, playbackPositionMs: Long,
                                   growingReference: GrowingHlsClock.Reference? = null,
                                   allowGrowing: Boolean = false): F1DashFeedCapture.Snapshot {
@@ -118,15 +138,8 @@ internal class F1ArchiveFeedCapture(
             return hls.captureAtPosition(group, feeds, playbackPositionMs,
                 growingReference = growingReference, allowGrowing = allowGrowing)
         }
-        if (snapshot.alignedSegmentTimeUs != null) {
-            val timing = ProtectedHevcLiveComposition.outputTiming(group)
-            val latestStartUs = ProtectedHevcLiveComposition.latestOutputStartUs(group)
-            if (timing != null && latestStartUs != null) {
-                val offsetUs = snapshot.alignedSegmentTimeUs - latestStartUs
-                return snapshot.copy(outputTiming = timing.shifted(offsetUs))
-            }
-        }
-        return snapshot
+        val timing = dashOutputTiming(group, snapshot) ?: return snapshot
+        return snapshot.copy(outputTiming = timing)
     }
 
     val hlsProgrammes get() = if (usingHls) hls.programmes else emptyMap()
