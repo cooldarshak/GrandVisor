@@ -181,18 +181,8 @@ private class PresentationOwner : LifecycleOwner, SavedStateRegistryOwner {
 
 @Composable
 private fun ExternalCanvas(activity: FragmentActivity, app: AppState) {
-    val state = remember { CastTimingReceiver() }
-    val publisher = remember { CastTimingPublisher(activity, app) }
     val metrics = activity.resources.displayMetrics
     val sourceDensity = remember { Density(metrics.density, activity.resources.configuration.fontScale) }
-    LaunchedEffect(publisher) {
-        try {
-            while (true) {
-                state.acceptLocal(publisher.localMessages("presentation"), "presentation")
-                delay(100)
-            }
-        } finally { publisher.close() }
-    }
     val (width, height) = app.canvasSize
     BoxWithConstraints(Modifier.fillMaxSize().background(Ink.background), contentAlignment = Alignment.Center) {
         if (width > 0 && height > 0) {
@@ -212,14 +202,31 @@ private fun ExternalCanvas(activity: FragmentActivity, app: AppState) {
                         }
                     }
                 }
-                CastTimingLayer(state, width, height, { app.castFramePositionMs }, { number, action ->
-                    if(CastDriverSelectionPolicy.allowed(action,app.settings.mapDriverSelection,app.mapMode)){
-                        if(action==CastDriverSelectionPolicy.PIT)app.pitDriver=if(app.pitDriver==number)null else number
-                        else app.showOnboard(number)
-                    }
-                }, { _, _ -> }, nativeRequested = app.settings.nativeRustStitching,
-                    playbackReady = { app.externalDisplayActive && app.overtakePlaybackReady() })
+                if (app.mapMode != MapMode.OFF || app.towerOpen || app.settings.activeOvertakeOptions.enabled) {
+                    ExternalTimingOverlays(activity, app, width, height)
+                }
             }
         }
     }
+}
+
+@Composable
+private fun ExternalTimingOverlays(activity: FragmentActivity, app: AppState, width: Float, height: Float) {
+    val state = remember(activity, app) { CastTimingReceiver() }
+    val publisher = remember(activity, app) { CastTimingPublisher(activity, app) }
+    LaunchedEffect(publisher) {
+        try {
+            while (true) {
+                state.acceptLocal(publisher.localMessages("presentation"), "presentation")
+                delay(100)
+            }
+        } finally { publisher.close() }
+    }
+    CastTimingLayer(state, width, height, { app.castFramePositionMs }, { number, action ->
+        if (CastDriverSelectionPolicy.allowed(action, app.settings.mapDriverSelection, app.mapMode)) {
+            if (action == CastDriverSelectionPolicy.PIT) app.pitDriver = if (app.pitDriver == number) null else number
+            else app.showOnboard(number)
+        }
+    }, { _, _ -> }, nativeRequested = app.settings.nativeRustStitching,
+        playbackReady = { app.externalDisplayActive && app.overtakePlaybackReady() })
 }

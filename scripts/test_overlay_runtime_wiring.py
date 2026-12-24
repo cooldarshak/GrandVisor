@@ -99,12 +99,22 @@ class LiveOverlayWiringTest(unittest.TestCase):
 
     def test_cast_and_external_display_guard_map_actions(self):
         external=source("cast/local/ExternalDisplayController.kt")
-        self.assertIn("CastDriverSelectionPolicy.allowed(action,app.settings.mapDriverSelection,app.mapMode)",external)
-        self.assertIn("action==CastDriverSelectionPolicy.PIT",external)
+        self.assertRegex(external, r"CastDriverSelectionPolicy\.allowed\(action,\s*app\.settings\.mapDriverSelection,\s*app\.mapMode\)")
+        self.assertRegex(external, r"action\s*==\s*CastDriverSelectionPolicy\.PIT")
         self.assertNotIn("{ number, pit ->",external)
         receiver=source("cast/local/PitwallReceiverActivity.kt")
         self.assertIn('{ number, action ->',receiver)
         self.assertIn('put("action",action)',receiver)
+
+    def test_external_timing_worker_mounts_only_for_enabled_overlays(self):
+        external = source("cast/local/ExternalDisplayController.kt")
+        canvas, overlays = external.split("private fun ExternalTimingOverlays", 1)
+        self.assertIn("PlaybackVideoCanvas(app, width, height)", canvas)
+        self.assertNotIn("CastTimingPublisher(activity, app)", canvas)
+        self.assertRegex(canvas, r"if \(app\.mapMode != MapMode\.OFF \|\| app\.towerOpen \|\| "
+                                 r"app\.settings\.activeOvertakeOptions\.enabled\)\s*\{\s*ExternalTimingOverlays\(")
+        self.assertIn('state.acceptLocal(publisher.localMessages("presentation"), "presentation")', overlays)
+        self.assertIn("finally { publisher.close() }", overlays)
 
     def test_tower_anchors_classification_slots_for_every_android_renderer(self):
         tower=source("Laptop.kt")
