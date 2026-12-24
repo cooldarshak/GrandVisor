@@ -3112,10 +3112,10 @@ internal class HevcArchiveVodSession(
             val joinBudget = when {
                 key == null || hit != null || pickerDelivery != null -> 0L
                 reuseOnly -> 1_200L
-                candidate -> cameraDemand.get()?.let { (clock, observedNs) ->
+                candidate -> cameraDemand.get()?.takeIf { it.first.programmeBufferMs != null }?.let { (clock, observedNs) ->
                     PickerFragmentTransfer.waitMs(clock, (System.nanoTime() - observedNs) / 1_000_000L,
                         group.startUs, group.durationUs)
-                } ?: 0L
+                } ?: ArchiveCameraChange.preparationMs(group.durationUs, 1f)
                 seek?.rewindFromUs != null -> ArchiveBufferPolicy.REWIND_JOIN_MS
                 else -> 0L
             }

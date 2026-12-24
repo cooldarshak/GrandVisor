@@ -4,23 +4,6 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BoundedArchiveFragmentCacheTest {
-    @Test fun ordinaryRetirementCannotEvictTheReservedRewindPair() {
-        val cache = BoundedArchiveFragmentCache(maxEntries = 3, maxBytes = 12)
-        cache.reserveRewindPair(7)
-        for (group in 7..9) {
-            cache.put(group, ByteArray(4) { group.toByte() })
-            checkNotNull(cache.readLease(group)).use { cache.completeLocalDelivery(group, it, 1L) }
-        }
-        assertEquals(0L, cache.retirePlayed(9, 1L))
-        assertTrue(cache.contains(7))
-        assertTrue(cache.contains(8))
-        cache.reserveRewindPair(8)
-        assertEquals(4L, cache.retirePlayed(8, 1L))
-        assertFalse(cache.contains(7))
-        assertTrue(cache.contains(8))
-        cache.clear()
-    }
-
     @Test fun playbackClockRetiresOnlyDeliveredPastEpochAndNeverUnreadOrLeasedData() {
         val cache = BoundedArchiveFragmentCache(maxEntries = 4, maxBytes = 64)
         val old = ByteArray(8) { 3 }

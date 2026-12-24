@@ -325,12 +325,10 @@ internal class BoundedArchiveFragmentCache(
     /** Current local playback clock proves an older fully delivered fragment is no longer needed for retry. */
     @Synchronized fun retirePlayed(before: Int, epoch: Long): Long {
         var freed = 0L
-        val anchor = protectedAnchor()
         val iterator = entries.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
-            if (entry.key >= before || entry.value.localDeliveryEpoch != epoch ||
-                (anchor != null && entry.key - anchor in 0..1)) continue
+            if (entry.key >= before || entry.value.localDeliveryEpoch != epoch) continue
             if (entry.value.readers != 0) {
                 entry.value.retireAfterLastReader = true
                 continue
