@@ -211,11 +211,14 @@ jobs:
             --tests '*OverlayPositionSamplerTest' --tests '*OverlayPoseSlotLanesTest' \
             --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
             --tests '*SmartDirectorTest' --tests '*DirectorCoverageTest' --tests '*DirectorPitStopsTest' --tests '*CastRecoveryPolicyTest' --tests '*CastSessionCoordinatorTest' --tests '*RemotePlaybackClockTest' --tests '*ReceiverReplayWindowTest' --tests '*NativeAudioControlTest' --tests '*FcastProtocolTest' --tests '*ProtectedCompositionOwnershipTest' --tests '*PlayerControlsFocusTest' --tests '*PlanVPickerComparisonTest' --tests '*Media3MemoryOwnersTest' \
+            --tests '*PitWindowTest' --tests '*CastTimingSeekGenerationTest' \
             --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest' --tests '*SceneVideoShaderStateTest' --tests '*CodecReleaseTimingTest' --tests '*F1HlsFeedCaptureTest'
           python3 - <<'PYTEST'
           from pathlib import Path
           import xml.etree.ElementTree as ET
           required = {
+              "sharedCastProjectionPreservesPitCircleAndStopAroundTheStartLine",
+              "seekDiscardsChunkAlreadyParsingWithoutBlockingTheReceiverOwner",
               "tvFocusScrollSettlesSoonerWithoutChangingTheFocusDestination",
               "remoteRepeatsExtendOneDeadlineAndPanelDismissalRestartsTheIdleWindow",
               "smartDirectorMasterGatesAllOptionsAndRestoresThemWithDpad",

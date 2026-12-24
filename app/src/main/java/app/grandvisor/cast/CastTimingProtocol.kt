@@ -251,7 +251,7 @@ internal object CastTimingProtocol {
             app.mapStatus)
     }
     fun encodeFrame(geometryId: String, positionMs: Long, now: Long, density: Float, fontScale: Float,
-        options: FrameOptions, timing: SessionTiming?, table: JSONArray, circle: PitCircleData?, stop: PitStopNow?,
+        options: FrameOptions, timing: SessionTiming?, leader: String?, table: JSONArray, circle: PitCircleData?, stop: PitStopNow?,
         cars: List<Car>, predictionSteps: Int = V1_SEND_PREDICTION_STEPS,
         stopped: JSONArray = timing?.let { stoppedDrivers(it, now) } ?: JSONArray(),
         prediction: NativeCastPrediction? = null): JSONObject {
@@ -270,7 +270,7 @@ internal object CastTimingProtocol {
             .put("towerHeader", 0f)
             .put("tv", options.tv).put("speedUnit", options.speedUnit)
             .put("onTop", options.onTop ?: JSONObject.NULL)
-            .put("leader", timing?.let { leaderAt(it, now) } ?: JSONObject.NULL)
+            .put("leader", leader ?: JSONObject.NULL)
             .put("cars", JSONArray().apply { cars.take(MAX_DRIVERS).forEach { car ->
                 put(encodeCarMotion(car, timing!!.tracks[car.number], now, predictionSteps, prediction))
             } }).put("condition", flags.track.ordinal).put("yellow", JSONArray().apply { flags.yellow.entries.take(64).forEach { put(JSONArray(listOf(it.key, it.value))) } })

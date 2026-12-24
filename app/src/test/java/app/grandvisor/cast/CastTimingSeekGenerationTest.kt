@@ -1,7 +1,14 @@
 package app.grandvisor.cast
 
 import app.grandvisor.Settings
+import app.grandvisor.cast.local.TimingMessageChunks
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -97,6 +104,43 @@ class CastTimingSeekGenerationTest {
         receiver.accept(frame(3, 3, null, 50000), playback)
         assertEquals("44", receiver.frame!!.table.rows.single().first)
     }
+
+    @Test fun seekDiscardsChunkAlreadyParsingWithoutBlockingTheReceiverOwner() = runBlocking {
+        val decoding = CompletableDeferred<Unit>()
+        val allowDecode = CountDownLatch(1)
+        val waitForSeek = AtomicBoolean(false)
+        val receiver = CastTimingReceiver {
+            if (waitForSeek.getAndSet(false)) {
+                decoding.complete(Unit)
+                check(allowDecode.await(5, TimeUnit.SECONDS))
+            }
+            1000L
+        }
+        receiver.acceptAsync(table(3, 0, "44"), playback)
+        receiver.acceptAsync(frame(1, 3, 0, 1000), playback)
+        // A matching wire epoch by itself cannot qualify work started before the seek.
+        val packets = TimingMessageChunks.split(table(4, 1, "16").put("padding", "a".repeat(32_000)))
+        assertTrue(packets.size > 1)
+        for (packet in packets.dropLast(1)) receiver.acceptAsync(packet, playback)
+        waitForSeek.set(true)
+        val retired = launch { receiver.acceptAsync(packets.last(), playback) }
+        try {
+            withTimeout(4_000) { decoding.await() }
+            receiver.onSeek(1000, 50000)
+        } finally {
+            allowDecode.countDown()
+        }
+        retired.join()
+        assertEquals(1L, receiver.health().tablesAccepted)
+        assertNull(receiver.currentTable)
+
+        val current = TimingMessageChunks.split(table(4, 1, "63").put("padding", "a".repeat(32_000)))
+        for (packet in current) receiver.acceptAsync(packet, playback)
+        receiver.acceptAsync(frame(2, 4, 1, 50000), playback)
+        assertEquals("63", receiver.frame!!.table.rows.single().first)
+        assertEquals(50000L, receiver.frame!!.positionMs)
+    }
+
     @Test fun invalidInitialFrameCannotCommitClockEpoch() {
         val receiver = CastTimingReceiver { 1000L }
         receiver.accept(table(3, 4), playback)

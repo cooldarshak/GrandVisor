@@ -1,6 +1,7 @@
 package app.grandvisor.cast
 
 import android.os.SystemClock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
@@ -20,7 +21,7 @@ internal class CastTimingReceiver(private val nowMs: () -> Long = SystemClock::e
         private set
     var towerGeometry by mutableStateOf<CastTimingProtocol.Geometry?>(null)
         private set
-    private val assembler = TimingMessageChunks.Assembler(nowMs)
+    private var assembler = TimingMessageChunks.Assembler(nowMs)
     private var tableId = -1L
     private var epochAwareTables = false
     private var tableEpoch: Long? = null
@@ -68,7 +69,7 @@ internal class CastTimingReceiver(private val nowMs: () -> Long = SystemClock::e
         lastSequence = -1
         clockEpoch = 0
         pendingLegacySeek = null
-        assembler.clear()
+        assembler = TimingMessageChunks.Assembler(nowMs)
     }
 
     data class Health(
@@ -102,7 +103,7 @@ internal class CastTimingReceiver(private val nowMs: () -> Long = SystemClock::e
         frame = null
         towerFrame = null; towerGeometry = null
         lastFrameReceivedMs = -1L
-        assembler.clear()
+        assembler = TimingMessageChunks.Assembler(nowMs)
         // Older peers never sent a table epoch. Keep their established
         // compatibility behavior; updated peers cannot display old ranks.
         if (epochAwareTables) {
@@ -139,13 +140,24 @@ internal class CastTimingReceiver(private val nowMs: () -> Long = SystemClock::e
 
     /**
      * Receiver TCP transport awaits this before reading the next packet, keeping
-     * geometry, table and motion publication strictly ordered. Decode expensive
-     * JSON models on Default rather than freezing TCL Compose/remote input.
-     * The original CBCS, geometry, epoch and sequence checks still run on Main.
+     * geometry, table and motion publication strictly ordered. Assemble and
+     * decode timing JSON on Default. The playback, geometry, epoch and sequence
+     * checks stay on the UI owner.
      */
     suspend fun acceptAsync(packet: JSONObject, playbackId: String) {
-        val j = assembler.accept(packet) ?: return
-        acceptOwnedAsync(j,playbackId)
+        val owner = assembler
+        // The transport awaits this worker for each packet. A seek or stop
+        // swaps the assembler so it cannot mutate the old worker's bytes.
+        val message = try {
+            withContext(Dispatchers.Default) { owner.accept(packet) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (assembler !== owner) return
+            throw error
+        }
+        if (assembler !== owner || message == null) return
+        acceptOwnedAsync(message,playbackId)
     }
 
     /** Locally validated ordered envelopes bypass only chunk transport, not

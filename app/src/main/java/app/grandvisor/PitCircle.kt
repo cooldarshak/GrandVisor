@@ -174,12 +174,26 @@ internal class PitCircleData(val referenceMs: Long, val ring: List<OnCircle>, va
     val lap: Int?, val greenCount: Int, val lossMs: Long, val laneStops: Int?, val hasSavedLoss: Boolean,
     val gapsToLeader: Boolean, val condition: TrackCondition)
 
-internal fun pitCircleData(app: AppState, timing: SessionTiming, now: Long, basis: PitBasis,
+internal data class PitCircleOptions(
+    val driver: String?,
+    val flipped: Boolean,
+    val gapsToLeader: Boolean,
+    val nativeRequested: Boolean,
+) {
+    companion object {
+        fun capture(app: AppState) = PitCircleOptions(
+            app.pitDriver, app.pitCircleFlipped, app.pitGapsToLeader, app.settings.nativeRustStitching,
+        )
+    }
+}
+
+internal fun pitCircleData(timing: SessionTiming, now: Long, basis: PitBasis, options: PitCircleOptions,
     positionedCars: List<Car>? = null,
     projection: NativeCircuitProjection? = null,
     cornerFractions: List<Pair<Int, Float>>? = null,
+    carFractions: FloatArray? = null,
 ): PitCircleData? {
-    val flags = timing.flags.at(now, app.settings.nativeRustStitching)
+    val flags = timing.flags.at(now, options.nativeRequested)
     val leader = basis.leader
     val leaderLaps = leader?.let { timing.laps[it] }
     val green = basis.green
@@ -195,7 +209,7 @@ internal fun pitCircleData(app: AppState, timing: SessionTiming, now: Long, basi
     val inLane = mutableMapOf<String, Float>()
     val ring = mutableListOf<OnCircle>()
     val placed = positionedCars ?: carsAt(timing, now)
-    val projected = projection?.project(placed) == true
+    val fractions = carFractions ?: projection?.takeIf { it.project(placed) }?.fractions
     placed.forEachIndexed { index, car ->
         val laps = timing.laps[car.number]
         val since = laps?.inPitSince(now)
@@ -203,7 +217,7 @@ internal fun pitCircleData(app: AppState, timing: SessionTiming, now: Long, basi
             if (now - since <= lane.laneMs * 2) inLane[car.number] = ((now - since).toFloat() / lane.laneMs).coerceIn(0f, 1f)
             return@forEachIndexed
         }
-        val fraction = if (projected) requireNotNull(projection).fractions[index] else timing.geometry.progress(car.x, car.y)
+        val fraction = fractions?.get(index) ?: timing.geometry.progress(car.x, car.y)
         val at = profile.timeFraction(fraction)
         val crossed = laps?.lastCrossing(now)?.let { (now - it).toFloat() / referenceMs }
         ring += OnCircle(car, at, PitWindow.raceDistance(laps?.lapAt(now) ?: 0, at, crossed))
@@ -227,18 +241,18 @@ internal fun pitCircleData(app: AppState, timing: SessionTiming, now: Long, basi
             ring += OnCircle(Car(number, 0f, 0f, LapState.UNKNOWN), at, PitWindow.raceDistance(laps.lapAt(now) ?: 0, at, crossed))
         }
     }
-    val chosen = app.pitDriver?.let { n -> ring.firstOrNull { it.car.number == n } }
+    val chosen = options.driver?.let { n -> ring.firstOrNull { it.car.number == n } }
     val front = ring.maxByOrNull { it.distance }
 
     fun tla(number: String) = timing.drivers[number]?.tla ?: number
     fun signed(laps: Float) = "%+.1f".format(laps * referenceMs / 1000f)
     // Only the ahead-on-track mode needs a cyclic neighbour. One sort replaces
     // a full ring scan per driver; selected/leader distance semantics stay unchanged.
-    val aheadGaps = if (chosen == null && !app.pitGapsToLeader) pitAheadGaps(ring.map { it.at }) else emptyList()
+    val aheadGaps = if (chosen == null && !options.gapsToLeader) pitAheadGaps(ring.map { it.at }) else emptyList()
     val gaps = ring.mapIndexed { index, c ->
         c.car.number to when {
             chosen != null -> if (c === chosen) "" else signed(chosen.distance - c.distance)
-            app.pitGapsToLeader -> if (c === front) "Leader" else front?.let { signed(it.distance - c.distance) }.orEmpty()
+            options.gapsToLeader -> if (c === front) "Leader" else front?.let { signed(it.distance - c.distance) }.orEmpty()
             else -> aheadGaps[index]?.let { signed(it) }.orEmpty()
         }
     }.toMap()
@@ -246,12 +260,12 @@ internal fun pitCircleData(app: AppState, timing: SessionTiming, now: Long, basi
     val near = ghost?.let { g -> PitWindow.neighbours(g, ring.filter { it !== chosen }.map { it.car.number to it.at }, referenceMs) }
 
     // The way round matches the circuit's, unless flipped.
-    val turn = if (timing.geometry.counterClockwise != app.pitCircleFlipped) -1f else 1f
+    val turn = if (timing.geometry.counterClockwise != options.flipped) -1f else 1f
     return PitCircleData(referenceMs, ring, inLane, gaps, chosen?.car?.number, ghost, near?.ahead,
         turn, lane?.let { profile.timeFraction(it.entry) },
         lane?.let { (profile.timeFraction(it.exit) - profile.timeFraction(it.entry)).mod(1f) },
         cornerFractions ?: timing.corners.map { it.number to profile.timeFraction(projection?.progress(it.x, it.y) ?: timing.geometry.progress(it.x, it.y)) },
-        leaderLaps?.lapAt(now), green.size, lossMs, lane?.stops, saved != null, app.pitGapsToLeader, flags.track)
+        leaderLaps?.lapAt(now), green.size, lossMs, lane?.stops, saved != null, options.gapsToLeader, flags.track)
 }
 
 @Composable
@@ -275,7 +289,7 @@ private fun PitCircle(app: AppState, timing: SessionTiming, width: Float, height
                 ?: timing.geometry.progress(corner.x, corner.y))
         }
     }
-    val data = pitCircleData(app, timing, now, basis, positionedCars, projection, corners)
+    val data = pitCircleData(timing, now, basis, PitCircleOptions.capture(app), positionedCars, projection, corners)
     val (centre, radius) = pitCircleFrame(app, with(LocalDensity.current) { LABEL_ROOM.toPx() })
     val planJ=LocalPlanJScene.current
     if(planJ?.vector!=null)androidx.compose.runtime.SideEffect{planJ.unavailable("map","PIT_CIRCLE_ORIGINAL_PRESERVED")}

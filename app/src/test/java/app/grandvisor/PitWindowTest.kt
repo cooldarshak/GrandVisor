@@ -95,6 +95,34 @@ class PitWindowTest {
     }
 
     @Test
+    fun sharedCastProjectionPreservesPitCircleAndStopAroundTheStartLine() {
+        val timing = SessionTiming("Race", emptyMap(), emptyMap(), emptyMap(),
+            floatArrayOf(0f, 0f, 100f, 0f, 100f, 100f, 0f, 100f), true,
+            emptyList(), 0L, laps = mapOf("44" to laps))
+        val basis = PitBasis("44", emptyList(), 90_000, LapProfile.EVEN, null, null, 22_000)
+        val cars = listOf(
+            Car("44", 32f, 0f, LapState.UNKNOWN),
+            Car("1", 0f, 64f, LapState.UNKNOWN),
+            Car("16", 100f, 20f, LapState.UNKNOWN),
+        )
+        val fractions = FloatArray(cars.size) { index -> timing.geometry.progress(cars[index].x, cars[index].y) }
+        for (flipped in listOf(false, true)) {
+            val options = PitCircleOptions("44", flipped, gapsToLeader = true, nativeRequested = false)
+            val direct = requireNotNull(pitCircleData(timing, 360_000, basis, options, cars))
+            val shared = requireNotNull(pitCircleData(timing, 360_000, basis, options, cars, carFractions = fractions))
+            val stop = requireNotNull(pitStopNow(basis, options.driver,
+                cars.mapIndexed { index, car -> car.number to fractions[index] }))
+            assertEquals(direct.turn, shared.turn, 0f)
+            assertEquals(direct.gaps, shared.gaps)
+            assertEquals(direct.ring.map { it.at }, shared.ring.map { it.at })
+            assertEquals(direct.ghost, shared.ghost)
+            assertEquals("44", shared.chosenNumber)
+            assertEquals(requireNotNull(shared.ghost), basis.profile.timeFraction(stop.ghostProgress), 0.0001f)
+            assertEquals(shared.neighbour, stop.outBehind)
+        }
+    }
+
+    @Test
     fun theCircleIsLaidOutInTime() {
         // A 100 s lap: the first half of the track takes 25 s, the second 75 s.
         val samples = (0..100).map { s ->

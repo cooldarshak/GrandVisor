@@ -106,10 +106,11 @@ internal fun CastTimingLayer(state: CastTimingReceiver, canvasWidth: Float, canv
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val scale = constraints.maxWidth / canvasWidth
         Box(Modifier.fillMaxSize().drawWithContent {
-            val startedNs = System.nanoTime()
+            val sampled = drawProbe.wantsSample()
+            val startedNs = if (sampled) System.nanoTime() else 0L
             drawContent()
             val (rows, cars) = counts
-            drawProbe.record(System.nanoTime() - startedNs, rows + cars, rows + cars)
+            if (sampled) drawProbe.record(System.nanoTime() - startedNs, rows + cars, rows + cars)
             onDrawn(rows, cars)
         }) {
             key(scene?.hudMountKey?:0L,scene?.vector){
@@ -247,15 +248,15 @@ private fun ReceiverMap(timing: SessionTiming, frame: CastTimingProtocol.Frame, 
     // Previously rememberTvMapTime(positionMs) recomposed the entire Map subtree
     // at 30Hz *in addition* to this draw clock, causing avoidable TV UI jank.
     val position = frame.positionMs
-    // Allocate packet hit targets only when the input policy permits selection.
-    val hitCars=remember(frame){lazy(LazyThreadSafetyMode.NONE){frame.carsAt(position)}}
-    // Keep map state changes on Cast packets and position-only motion in drawing.
-    val drawClock = rememberOverlayDrawClock(timing, positionMs, "pitwall-cast-map-motion-clock")
-    val diagnostics = remember { ReceiverMotionDiagnostics() }
-    val sampler = remember(frame, nativeRequested) { ReceiverMotionSampler(frame, nativeRequested, diagnostics) }
-    val motion = remember(sampler, drawClock) {
-        OverlayMotionSource(drawClock, sampler::sample)
-    }
+    // Only the edge and visible track consume interpolated motion. The pit
+    // circle already receives its own full snapshot with each timing packet.
+    val useTrackMotion = frame.mapMode == MapMode.EDGE || (frame.mapMode == MapMode.TRACK && frame.map != null)
+    val motion = if (useTrackMotion) {
+        val drawClock = rememberOverlayDrawClock(timing, positionMs, "pitwall-cast-map-motion-clock")
+        val diagnostics = remember { ReceiverMotionDiagnostics() }
+        val sampler = remember(frame, nativeRequested) { ReceiverMotionSampler(frame, nativeRequested, diagnostics) }
+        remember(sampler, drawClock) { OverlayMotionSource(drawClock, sampler::sample) }
+    } else null
     fun panel(p: CastTimingProtocol.Panel) = Modifier
         .offset { IntOffset((p.x * scale).roundToInt(), (p.y * scale).roundToInt()) }
         .requiredSize((p.width / frame.density).dp, (p.height / frame.density).dp)
@@ -272,7 +273,9 @@ private fun ReceiverMap(timing: SessionTiming, frame: CastTimingProtocol.Frame, 
     }
     val allowMap=CastDriverSelectionPolicy.mapEnabled(frame.mapDriverSelection,localSelection)
     val latestAllow=rememberUpdatedState(allowMap)
-    val cars=if(allowMap||frame.stop!=null)hitCars.value else emptyList()
+    val cars = if (useTrackMotion && (allowMap || frame.stop != null)) {
+        remember(frame) { frame.carsAt(position) }
+    } else emptyList()
     val mapTargets:(@Composable (List<Pair<String,Offset>>)->Unit)?=if(allowMap){{ targets ->
         DriverTargets(targets, timing.drivers, DriverMapActions.RECEIVER_TRACK) {
             if (latestAllow.value) onDriver(it, CastDriverSelectionPolicy.MAP)

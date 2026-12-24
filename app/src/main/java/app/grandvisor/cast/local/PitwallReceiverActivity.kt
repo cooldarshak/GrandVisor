@@ -56,6 +56,7 @@ import app.grandvisor.scene.ProtectedDecoderSceneView
 import app.grandvisor.scene.VideoScene
 import java.net.ServerSocket
 import java.net.Socket
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -613,6 +614,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                                 return
                             }
                             try { timingState.acceptAsync(body, playbackId()) }
+                            catch (cancelled: CancellationException) { throw cancelled }
                             catch (error: Exception) { Log.w("PitwallReceiver", "Timing display message rejected: ${error.javaClass.simpleName}") }
                             return // The periodic playback update carries the clock independently of overlay updates.
                         }
@@ -648,6 +650,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                     sendPlayback()
                 }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             val loadId = if (packet.opcode == FcastProtocol.PLAY) {
                 body?.optJSONObject("metadata")?.optJSONObject("custom")?.optString("playbackId").orEmpty()

@@ -393,7 +393,14 @@ class LiveOverlayWiringTest(unittest.TestCase):
         self.assertIn("OverlayVertexIndex(outline)", geometry)
         self.assertIn("OverlayEdgeProjection(nativeRequested)", track)
         self.assertIn("NativeCircuitProjection(timing.geometry)", track)
-        self.assertIn("app.settings.nativeRustStitching", sender)
+        cast_protocol = source("cast/CastTimingProtocol.kt")
+        self.assertIn("FrameOptions(app.settings.nativeRustStitching", cast_protocol)
+        self.assertIn("val nativeRequested = options.nativeRequested", sender)
+        frame_worker = sender.split("val (message, carCount) = withContext(Dispatchers.Default)", 1)[1].split(
+            "if (app.castTimingEpoch!=epoch", 1)[0]
+        self.assertIn("samplePitBasis(pitTiming, now, leader, nativeRequested, savedPitLoss)", frame_worker)
+        self.assertIn("carFractions = fractions", frame_worker)
+        self.assertNotIn("app.", frame_worker)
         self.assertIn("towerSampler?.updateSource(activeTowerTiming)", sender)
         self.assertEqual(track.count("val needsHits=app.settings.mapDriverSelection||app.pitDriver!=null"), 2)
         self.assertEqual(track.count("if(needsHits&&!app.isTv)remember("), 2)

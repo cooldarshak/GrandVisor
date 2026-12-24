@@ -33,6 +33,7 @@ internal class CastTimingPublisher(private val context: Context, private val app
     private var laneAt = Long.MIN_VALUE
     private var laneTiming: SessionTiming? = null
     private var pitGeometry: TrackGeometry? = null
+    private var pitProjectionNative = false
     private var pitProjection: NativeCircuitProjection? = null
     private var profileKey: Pair<Long, Long>? = null
     private var profile = LapProfile.EVEN
@@ -78,9 +79,7 @@ internal class CastTimingPublisher(private val context: Context, private val app
     private suspend fun messagesOwned(playbackId:String,receiverPredictionSteps:Int,receiverOvertakes:Boolean,local:Boolean):List<JSONObject> {
         val refresh=refreshSerial
         val options=CastTimingProtocol.captureOptions(app)
-        val pitDriver=app.pitDriver
-        val pitFlip=app.pitCircleFlipped
-        val pitGaps=app.pitGapsToLeader
+        val pitOptions = PitCircleOptions.capture(app)
         val density=context.resources.displayMetrics.density
         val fontScale=context.resources.configuration.fontScale
         val elapsed = android.os.SystemClock.elapsedRealtime()
@@ -195,58 +194,54 @@ internal class CastTimingPublisher(private val context: Context, private val app
             output += JSONObject().put("version", 1).put("kind", "table").put("playbackId", playbackId)
                 .put("id", rowsId).put("clockEpoch", epoch).put("rows", rows).put("stoppedDrivers", stoppedDrivers)
         }
-        val needsPit = timing != null && (options.mapMode == MapMode.PIT || pitDriver != null)
-        val geometryOwner = timing?.geometry.takeIf { nativeRequested && needsPit }
-        if (pitGeometry !== geometryOwner) {
-            pitGeometry = geometryOwner
-            pitProjection = geometryOwner?.let(::NativeCircuitProjection)
-        }
-        val basis = if (timing != null && needsPit) {
-            pitBasis(timing, now)
-        } else {
-            laneTiming = null
-            lane = null
-            laneAt = Long.MIN_VALUE
-            profileKey = null
-            profile = LapProfile.EVEN
-            null
-        }
-        // Exactly the same per-driver cursor and gap rules as the native track
-        // map. This is sender-owned; receiver never shares mutable cursor state.
+        val pitTiming = timing.takeIf { options.mapMode == MapMode.PIT ||
+            (options.mapMode != MapMode.OFF && pitOptions.driver != null) }
+        // Preferences and layout still belong to the UI owner. Only immutable
+        // race inputs are captured by the worker that builds the motion frame.
+        val savedPitLoss = pitTiming?.let { app.savedPitLoss(it.circuitKey) }
         val activeMapTiming = timing.takeIf { options.mapMode != MapMode.OFF }
-        if (activeMapTiming !== mapSamplerOwner || nativeRequested != mapSamplerNative) {
-            mapSampler?.close()
-            prediction?.close()
-            mapSamplerOwner = activeMapTiming
-            mapSamplerNative = nativeRequested
-            prediction = if (nativeRequested) activeMapTiming?.let(::NativeCastPrediction) else null
-            mapSampler = activeMapTiming?.let {
-                OverlayPositionSampler(it, OverlayPerformanceProbe("pitwall-cast-sender-position"), nativeRequested)
+        val (message, carCount) = withContext(Dispatchers.Default) {
+            // Same per-driver cursor and gap rules as the native track map.
+            // One publisher owns these samplers. No cursor state crosses the wire.
+            if (activeMapTiming !== mapSamplerOwner || nativeRequested != mapSamplerNative) {
+                mapSampler?.close()
+                prediction?.close()
+                mapSamplerOwner = activeMapTiming
+                mapSamplerNative = nativeRequested
+                prediction = if (nativeRequested) activeMapTiming?.let(::NativeCastPrediction) else null
+                mapSampler = activeMapTiming?.let {
+                    OverlayPositionSampler(it, OverlayPerformanceProbe("pitwall-cast-sender-position"), nativeRequested)
+                }
             }
+            val cars = mapSampler?.sample(now).orEmpty()
+            val leader = timing?.let { leaderAt(it, now) }
+            val basis = samplePitBasis(pitTiming, now, leader, nativeRequested, savedPitLoss)
+            val projection = pitProjection
+            // A chosen driver's ghost and the pit circle consume the same measured
+            // positions. Reuse one batch (or one JVM calculation per car) for both.
+            val fractions = if (pitTiming != null && basis?.referenceMs != null &&
+                cars.any { it.number == pitOptions.driver }) {
+                if (projection?.project(cars) == true) projection.fractions else FloatArray(cars.size) { index ->
+                    val car = cars[index]
+                    pitTiming.geometry.progress(car.x, car.y)
+                }
+            } else null
+            val stop = if (basis != null && fractions != null) pitStopNow(basis, pitOptions.driver,
+                cars.mapIndexed { index, car -> car.number to fractions[index] }) else null
+            val circle = if (options.mapMode == MapMode.PIT && pitTiming != null && basis != null)
+                pitCircleData(pitTiming, now, basis, pitOptions, cars, projection, carFractions = fractions) else null
+            CastTimingProtocol.encodeFrame(geometryId,position,now,density,fontScale,
+                options,timing,leader,rows,circle,stop,cars,receiverPredictionSteps,stoppedDrivers,
+                prediction?.sample(now,receiverPredictionSteps)) to cars.size
         }
-        val cars = withContext(Dispatchers.Default) { mapSampler?.sample(now).orEmpty() }
         if (app.castTimingEpoch!=epoch || refreshSerial!=refresh || options!=CastTimingProtocol.captureOptions(app) ||
             timingSnapshotKey!=currentTimingOverlayKey(app.timingOverlayOwner,app.timing) ||
-            pitDriver!=app.pitDriver || pitFlip!=app.pitCircleFlipped || pitGaps!=app.pitGapsToLeader) {
+            pitOptions!=PitCircleOptions.capture(app)) {
             requestFullRefresh()
             return emptyList()
         }
-        val stop = basis?.let {
-            val projected = pitProjection?.project(cars) == true
-            pitStopNow(it, pitDriver, cars.mapIndexed { index, car ->
-                car.number to if (projected) requireNotNull(pitProjection).fractions[index]
-                    else requireNotNull(timing).geometry.progress(car.x, car.y)
-            })
-        }
-        val circle = if (options.mapMode == MapMode.PIT && timing != null && basis != null)
-            pitCircleData(app, timing, now, basis, cars, pitProjection) else null
         if (resend) android.util.Log.i("PitwallCast", "TIMING_SAMPLE positionMs=$position utc=$now " +
-            "rows=${rows.length()} cars=${cars.size} trackStart=${timing?.firstTrackUtc} trackEnd=${timing?.lastTrackUtc}")
-        val message = withContext(Dispatchers.Default) {
-            CastTimingProtocol.encodeFrame(geometryId,position,now,density,fontScale,
-                options,timing,rows,circle,stop,cars,receiverPredictionSteps,stoppedDrivers,
-                prediction?.sample(now,receiverPredictionSteps))
-        }
+            "rows=${rows.length()} cars=$carCount trackStart=${timing?.firstTrackUtc} trackEnd=${timing?.lastTrackUtc}")
         if(receiverOvertakes&&timing!=null&&app.bakedCastSession==null){
             val options=app.settings.activeOvertakeOptions
             val owner=Triple(playbackId,epoch,timingOverlayKey(app.timingOverlayOwner,timing,timing.radioBase,timing.live,timing.startUtcMs))
@@ -269,7 +264,7 @@ internal class CastTimingPublisher(private val context: Context, private val app
         // request to resend prerequisites. Never retire that newer request.
         if (app.castTimingEpoch!=epoch || refreshSerial!=refresh || options!=CastTimingProtocol.captureOptions(app) ||
             timingSnapshotKey!=currentTimingOverlayKey(app.timingOverlayOwner,app.timing) ||
-            pitDriver!=app.pitDriver || pitFlip!=app.pitCircleFlipped || pitGaps!=app.pitGapsToLeader) {
+            pitOptions!=PitCircleOptions.capture(app)) {
             requestFullRefresh()
             return emptyList()
         }
@@ -280,21 +275,40 @@ internal class CastTimingPublisher(private val context: Context, private val app
         if (lastHealthAt == Long.MIN_VALUE || elapsed < lastHealthAt ||
             elapsed - lastHealthAt >= 5_000L) {
             android.util.Log.i("PitwallCast", "TIMING_TX_HEALTH frames=$sentFrames tables=$sentTables " +
-                "rows=${rows.length()} cars=${cars.size} packets=${packets.size} " +
+                "rows=${rows.length()} cars=$carCount packets=${packets.size} " +
                 "tableId=$rowsId epoch=${app.castTimingEpoch} positionMs=$position")
             lastHealthAt = elapsed
         }
         return packets
     }
-    private fun pitBasis(timing: SessionTiming, now: Long): PitBasis {
+    private fun samplePitBasis(timing: SessionTiming?, now: Long, leader: String?, native: Boolean, saved: Long?): PitBasis? {
+        val geometry = timing?.geometry
+        if (pitGeometry !== geometry || pitProjectionNative != native) {
+            pitGeometry = geometry
+            pitProjectionNative = native
+            pitProjection = geometry?.takeIf { native }?.let(::NativeCircuitProjection)
+            // Recompute cached measurements if the projection backend changes.
+            laneTiming = null
+            laneAt = Long.MIN_VALUE
+            profileKey = null
+            profile = LapProfile.EVEN
+        }
+        if (timing == null) {
+            laneTiming = null
+            lane = null
+            laneAt = Long.MIN_VALUE
+            profileKey = null
+            profile = LapProfile.EVEN
+            return null
+        }
         fun progress(x: Float, y: Float) = pitProjection?.progress(x, y) ?: timing.geometry.progress(x, y)
-        val leader = leaderAt(timing, now)
         val laps = leader?.let { timing.laps[it] }
-        val green = laps?.lapWindows(now).orEmpty().filter { (a, b) ->
-            laps!!.pitStops.none { (i, o) -> i < b && o > a } && timing.flags.at((a + b) / 2, app.settings.nativeRustStitching).track == TrackCondition.CLEAR
-        }.takeLast(PitWindow.REFERENCE_LAPS)
-        val reference = green.takeIf { it.isNotEmpty() }?.map { it.second - it.first }?.average()?.toLong()
-            ?: laps?.typicalLapMs(now) ?: laps?.at(now)?.lastLap?.time?.let(PitWindow::lapTimeMs)
+        val green = laps?.recentLapWindows(laps.crossingTimeline.floorIndex(now), PitWindow.REFERENCE_LAPS) { start, end ->
+            laps.pitStops.none { (entry, exit) -> entry < end && exit > start } &&
+                timing.flags.at((start + end) / 2, native).track == TrackCondition.CLEAR
+        }.orEmpty()
+        val reference = if (green.isNotEmpty()) green.sumOf { (start, end) -> end - start } / green.size
+            else laps?.typicalLapMs(now) ?: laps?.at(now)?.lastLap?.time?.let(PitWindow::lapTimeMs)
         val key = green.lastOrNull()
         if (key != profileKey || timing !== laneTiming && !timing.live) {
             profileKey = key
@@ -304,10 +318,10 @@ internal class CastTimingPublisher(private val context: Context, private val app
                 }, key.second - key.first)
             } ?: LapProfile.EVEN else LapProfile.EVEN
         }
-        if (laneAt == Long.MIN_VALUE || kotlin.math.abs(now - laneAt) >= 5_000 || timing !== laneTiming && !timing.live) {
+        if (laneAt == Long.MIN_VALUE || (!timing.live && timing !== laneTiming) ||
+            (timing.live && kotlin.math.abs(now - laneAt) >= 5_000)) {
             lane = PitWindow.GrandVisor(timing, ::progress); laneAt = now; laneTiming = timing
         }
-        val saved = app.savedPitLoss(timing.circuitKey)
         return PitBasis(leader, green, reference, profile, lane, saved, lane?.lossMs ?: saved ?: PitWindow.TYPICAL_LOSS_MS)
     }
 }
