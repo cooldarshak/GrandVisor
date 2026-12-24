@@ -1481,9 +1481,9 @@ class AppState(
             stageExternalArchiveHandback(handoff)
             return true
         }
-        if (castPlaybackHandedOff && (castRelay != null || directCast != null)) {
+        if (castPlaybackHandedOff || bakedCastSession?.receiverRendering == true) {
             clearExternalDisplayRequest()
-            message = "The wireless display could not prepare this channel. Playback stayed on the TV."
+            message = "The wireless display could not prepare this programme. Playback stayed on the TV."
             return false
         }
         if (castingActive || castPlaybackHandedOff || castBusy || localChosen) stopCasting(resumeLocal = true)
@@ -1724,9 +1724,9 @@ class AppState(
     }
     internal fun connectLocalCast(device: app.grandvisor.cast.local.PitwallDevice, televisionCode: String? = null) {
         val media = pairedDestinationMedia()
-        if (castPlaybackHandedOff && media != null) {
-            if (!tryStagePairedDestination(device, televisionCode, media) && pairedDestinationTransfer == null) {
-                castStatus = "The selected TV could not prepare this replay. Playback stayed on $castDeviceName."
+        if (castPlaybackHandedOff || bakedCastSession?.receiverRendering == true) {
+            if ((media == null || !tryStagePairedDestination(device, televisionCode, media)) && pairedDestinationTransfer == null) {
+                castStatus = "The selected TV could not prepare this programme. Playback stayed on $castDeviceName."
                 message = castStatus
             }
             return
@@ -2849,6 +2849,11 @@ class AppState(
                 castStatus = "Google Cast could not prepare this replay. Playback stayed on GrandVisor TV."
                 message = castStatus
             }
+            return
+        }
+        if (localChosen && (castPlaybackHandedOff || bakedCastSession?.receiverRendering == true)) {
+            castStatus = "Google Cast could not prepare this programme. Playback stayed on GrandVisor TV."
+            message = castStatus
             return
         }
         if (googleCastSession !== session || !googleCastSelected) {
