@@ -12831,8 +12831,12 @@ class AppState(
                 expired.forEach { directorCoverageFeeds.remove(it) }
             return
         }
-        if (!automatic || !directorMayStartCamera()) {
-            if (automatic && decision != null) logDirectorWait(decision, "CONTROLS_ACTIVE")
+        if (!automatic || decision == null) {
+            directorPendingShot = null
+            return
+        }
+        if (!directorMayStartCamera()) {
+            logDirectorWait(decision, "CONTROLS_ACTIVE")
             directorPendingShot = null
             return
         }
@@ -12870,7 +12874,7 @@ class AppState(
         val candidate = candidates.firstOrNull()
         if (candidate == null) {
             directorPendingShot = null
-            if (decision != null) logDirectorWait(decision, "NO_ACTIONABLE_CAMERA")
+            logDirectorWait(decision, "NO_ACTIONABLE_CAMERA")
             return
         }
         val (selected, feeds) = candidate
