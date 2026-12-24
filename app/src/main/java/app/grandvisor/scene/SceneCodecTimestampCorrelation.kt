@@ -96,6 +96,10 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
     @Synchronized fun onSwapSubmitted(owner: Any?, nowNs: Long) {
         if (owner != null && surfaceOwner === owner) onSwapSubmitted(nowNs)
     }
+
+    /** This identity has passed through the current codec and a successful EGL swap. */
+    @Synchronized fun latestSubmittedFrame(): FrameIdentity? =
+        if (active && lastSubmittedLatchNs > 0L) frameIdentity(surfaceOwner, lastSubmittedLatchNs) else null
     /** The independent input may latch a newer image while the sampled image is swapping. */
     @Synchronized fun onSampledSwapSubmitted(owner: Any?, nowNs: Long, sampledLatchNs: Long) {
         if (owner == null || surfaceOwner !== owner || !active || sampledLatchNs <= 0L ||
@@ -390,6 +394,7 @@ internal class SceneCodecTimestampCorrelation(private val clockNs: () -> Long = 
         if (nowNs >= pendingLatch) {
             latchToSwap.record(nowNs - pendingLatch)
             submitted++
+            lastSubmittedLatchNs = pendingLatch
         }
         pendingLatch = 0
     }

@@ -2863,6 +2863,26 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(start.index("tryStagePairedToGoogle(session, client)"), refusal)
         self.assertLess(start.index("return", refusal), start.index("stopFullSceneCast()"))
 
+    def test_google_archive_keeps_incumbent_until_paired_picture_clock_and_volume(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        transfer = sender.split("private fun tryStageGoogleToPaired(", 1)[1].split(
+            "private suspend fun confirmPairedIdentity(", 1)[0]
+        self.assertIn("confirmPairedIdentity(secured, null, televisionCode)", transfer)
+        self.assertIn("tls = secured.session", transfer)
+        self.assertIn('put("volume", 0)', transfer)
+        self.assertLess(transfer.index("candidate.requestAlignment("), transfer.index("setGoogleHandoffMute(client, true)"))
+        self.assertLess(transfer.index("setGoogleHandoffMute(client, true)"), transfer.index("candidate.volumeApplied.await()"))
+        self.assertLess(transfer.index("candidate.volumeApplied.await()"), transfer.index("stopCasting(resumeLocal = false"))
+        self.assertIn("if (transfer.muteRequested) runCatching { client.setStreamMute(mutedAll) }", transfer)
+        receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
+        aligned = receiver.split("private fun reportOutputHandoffAlignment(", 1)[1].split(
+            "private fun applyOutputHandoffVolume(", 1)[0]
+        self.assertIn("correlation.latestSubmittedFrame()", aligned)
+        self.assertIn("it.generation > alignment.beforeSeekGeneration", aligned)
+        volume = receiver.split("private fun applyOutputHandoffVolume(", 1)[1].split("private fun showReceiverControls", 1)[0]
+        self.assertLess(volume.index("applyReceiverVolume(current)"), volume.index("current.createMessage"))
+        self.assertIn("setLooper(current.playbackLooper)", volume)
+
     def test_post834_protected_payload_written_directly_to_final_fragment(self):
         base = "app/src/main/java/app/grandvisor/tiled/"
         live = contents(base + "ProtectedHevcLiveComposition.kt")

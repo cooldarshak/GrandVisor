@@ -1237,6 +1237,15 @@ class AppState(
         var job: Job? = null
     }
     private var pairedToGoogleTransfer: PairedToGoogleTransfer? = null
+    private class GoogleToPairedTransfer(
+        val incumbent: app.grandvisor.cast.SceneCastRelay,
+        val client: com.google.android.gms.cast.framework.media.RemoteMediaClient,
+        val googleLoadId: String,
+    ) {
+        var job: Job? = null
+        var muteRequested = false
+    }
+    private var googleToPairedTransfer: GoogleToPairedTransfer? = null
     private var googleRenderingPositionMs: Long? = null
     private var googleSettingsAppliedId: String? = null
     private var googleLoading = false
@@ -1678,10 +1687,234 @@ class AppState(
         }
     }
     internal fun connectLocalCast(device: app.grandvisor.cast.local.PitwallDevice, televisionCode: String? = null) {
+        if (!localChosen && castPlaybackHandedOff && castRelay != null && mapMode == MapMode.OFF && !towerOpen &&
+            hasVerifiedClearCastScene(tiles)) {
+            if (!tryStageGoogleToPaired(device, televisionCode) && googleToPairedTransfer == null) {
+                castStatus = "GrandVisor TV could not prepare this replay. Playback stayed on Google Cast."
+                message = castStatus
+            }
+            return
+        }
         // A Presentation uses the same local programme. Pair and load the new
         // receiver while leaving that picture and audio active.
         if (externalDisplayActive) stopCasting(resumeLocal = true) else stopFullSceneCast()
         connectLocalCastAttempt(device, null, true, televisionCode)
+    }
+
+    private fun ownsGooglePairedIncumbent(transfer: GoogleToPairedTransfer): Boolean = !localChosen &&
+        castPlaybackHandedOff && castSceneConfirmed && castRelay === transfer.incumbent &&
+        googleLoadId == transfer.googleLoadId && ownedGoogleRemoteClient() === transfer.client
+
+    private fun tryStageGoogleToPaired(device: app.grandvisor.cast.local.PitwallDevice, televisionCode: String?): Boolean {
+        if (castBusy || castRemoteBuffering || castReplacementPending || !castSceneConfirmed || !googleHasPlayed ||
+            googleLoading || externalDisplayRequested) return false
+        val incumbent = castRelay ?: return false
+        if (incumbent.session.sourceLabels.size < 2) return false
+        val client = ownedGoogleRemoteClient() ?: return false
+        val account = api
+        val token = account.ascendon ?: return false
+        val entitlement = account.entitlement ?: return false
+        val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return false
+        val permission = playOfferEpoch.ticket()
+        val transfer = GoogleToPairedTransfer(incumbent, client, googleLoadId)
+        val loadId = java.util.UUID.randomUUID().toString()
+        val candidate = app.grandvisor.cast.local.PairedArchiveHandoff(loadId, android.os.SystemClock::elapsedRealtime)
+        val selection = localCastSelection()
+        val epoch = hudClockEpoch
+        val advancing = playing
+        val speed = playbackSpeed
+        val protocol = app.grandvisor.cast.local.FcastProtocol
+        fun current() = googleToPairedTransfer === transfer && ownsGooglePairedIncumbent(transfer) &&
+            localCastSelection() == selection && hudClockEpoch == epoch && playing == advancing && playbackSpeed == speed &&
+            !externalDisplayRequested && mapMode == MapMode.OFF && !towerOpen && hasVerifiedClearCastScene(tiles) &&
+            auth == AuthState.SIGNED_IN && api === account && account.ascendon == token && account.entitlement == entitlement &&
+            DefaultNetworkEpoch.snapshot() == network && playOfferEpoch.owns(permission)
+        val work = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            var provisional: app.grandvisor.cast.local.PitwallTls.Provisional? = null
+            var pendingConnection: app.grandvisor.cast.local.FcastConnection? = null
+            var pendingRelay: app.grandvisor.cast.SceneCastRelay? = null
+            var adoptedAttempt: Long? = null
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    provisional = app.grandvisor.cast.local.PitwallTls.connect(
+                        app.grandvisor.cast.local.PitwallTls.identity(), device.address, device.port)
+                }
+                if (!current()) return@launch
+                val secured = requireNotNull(provisional)
+                if (!confirmPairedIdentity(secured, null, televisionCode) || !current()) return@launch
+                lateinit var link: app.grandvisor.cast.local.FcastConnection
+                link = app.grandvisor.cast.local.FcastConnection(scope, secured.socket, { packet ->
+                    val adopted = adoptedAttempt
+                    if (adopted != null) {
+                        if (adopted == localConnectionGeneration && localConnection === link) receiveLocalCast(packet, false)
+                    } else if (current()) {
+                        try {
+                            when (packet.opcode) {
+                                protocol.VERSION -> sendPairedInitial(link, packet.body, automaticRetry = false)
+                                protocol.INITIAL -> {
+                                    val body = requireNotNull(packet.body)
+                                    require(body.optInt("pitwallScene") == 1 && body.optInt("pitwallOutputHandoffAlign") == 1)
+                                    link.handshakeComplete()
+                                    candidate.capabilities.complete(body)
+                                }
+                                protocol.PING -> link.send(protocol.PONG)
+                                protocol.ERROR -> if (packet.body?.optString("playbackId").orEmpty() in listOf("", loadId))
+                                    transfer.job?.cancel()
+                                else -> candidate.accept(packet)
+                            }
+                        } catch (_: IllegalArgumentException) { link.rejectControl() }
+                    }
+                }, { reason ->
+                    val adopted = adoptedAttempt
+                    if (adopted != null) handlePairedDisconnect(adopted, link, device, secured.session.trustKey, true, reason)
+                    else transfer.job?.cancel()
+                }, secureSession = secured.session)
+                pendingConnection = link
+                link.start(handshakeTimeoutMs = 100_000)
+                if (!link.send(protocol.VERSION, JSONObject().put("version", 3))) return@launch
+                val capabilities = kotlinx.coroutines.withTimeoutOrNull(95_000L) { candidate.capabilities.await() } ?: return@launch
+                if (!current()) return@launch
+                castAwaitingTvApprovalCode = null
+                val address = (link.socket.localAddress as? java.net.Inet4Address)?.hostAddress ?: return@launch
+                val factory = PlanRMediaTransport.factory(userAgent, mapOf("ascendontoken" to token, "entitlementtoken" to entitlement))
+                kotlinx.coroutines.withTimeout(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        incumbent.session.awaitProgramme(incumbent.programmeLabel)
+                        val relay = app.grandvisor.cast.SceneCastRelay(incumbent.session,
+                            app.grandvisor.tiled.CmafHttpReader(MediaOriginRecovery.Factory(factory)), address,
+                            peer = link.socket.inetAddress, tls = secured.session, programmeLabel = incumbent.programmeLabel)
+                        pendingRelay = relay
+                        kotlinx.coroutines.runInterruptible { relay.validateAudio() }
+                    }
+                }
+                val relay = requireNotNull(pendingRelay)
+                val scene = awaitCastLayout { castVideoScene(relay.session) }
+                if (!current() || client.isBuffering) return@launch
+                val load = JSONObject().put("container", "application/x-mpegURL").put("url", relay.googleCastMediaUrl)
+                    .put("time", client.approximateStreamPosition / 1_000.0).put("speed", speed).put("volume", 0)
+                    .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV")
+                        .put("custom", JSONObject().put("playbackId", loadId)
+                            .put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(scene))))
+                if (!link.sendPlaybackLoad(load, advancing)) return@launch
+                fun candidatePosition() = candidate.playingPosition(advancing, speed, CAST_EXTERNAL_LIVE_CLOCK_AGE_MS)
+                fun aligned() = candidatePosition()?.let {
+                    abs(it - client.approximateStreamPosition) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS && !client.isBuffering
+                } == true
+                val ready = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
+                    var correction = 0L
+                    repeat(3) { attempt ->
+                        while (current() && candidatePosition() == null) kotlinx.coroutines.delay(40L)
+                        if (!current()) return@withTimeoutOrNull false
+                        if (aligned()) return@withTimeoutOrNull true
+                        if (attempt == 2) return@withTimeoutOrNull false
+                        val target = client.approximateStreamPosition + correction
+                        val started = android.os.SystemClock.elapsedRealtime()
+                        if (!candidate.requestAlignment(link, target)) return@withTimeoutOrNull false
+                        while (current() && candidatePosition() == null) kotlinx.coroutines.delay(40L)
+                        if (!current()) return@withTimeoutOrNull false
+                        if (aligned()) return@withTimeoutOrNull true
+                        val lag = client.approximateStreamPosition - requireNotNull(candidatePosition())
+                        correction = if (advancing) lag.coerceIn(0L, android.os.SystemClock.elapsedRealtime() - started) else 0L
+                    }
+                    false
+                } == true
+                if (!ready || !current() || !aligned()) return@launch
+                transfer.muteRequested = true
+                if (!setGoogleHandoffMute(client, true) || !current() || !aligned()) return@launch
+                val requestedMute = mutedAll
+                if (!candidate.requestVolume(link, if (requestedMute) 0 else 1) ||
+                    kotlinx.coroutines.withTimeoutOrNull(CAST_RETAINED_LAYOUT_RECEIPT_MS) { candidate.volumeApplied.await() } == null ||
+                    !current() || !aligned() || mutedAll != requestedMute) return@launch
+
+                val status = candidate.status ?: return@launch
+                val position = candidatePosition() ?: return@launch
+                val wall = remoteWallClockBaseMs ?: castSourceWallClockBaseMs
+                googleToPairedTransfer = null
+                stopCasting(resumeLocal = false, retainConnectionService = true)
+                adoptedAttempt = localConnectionGeneration
+                localConnection = link
+                localChosen = true
+                localReady = true
+                applyPairedCapabilities(capabilities, link)
+                castRelay = relay
+                castPlaybackHandedOff = true
+                beginLocalCastLoad(loadId)
+                castCoordinator.acceptClock(loadId, status.epoch)
+                localLoadWatchdog?.cancel(); localLoadWatchdog = null
+                castSceneConfirmed = true
+                remoteCastClock.update(position, advancing, speed, status.durationMs)
+                castSourceWallClockBaseMs = wall
+                castDeviceName = device.name
+                sendCaptionPreferenceToReceiver()
+                startCastSceneUpdates(relay)
+                castStatus = "Playing on $castDeviceName."
+                message = castStatus
+                android.util.Log.i("PitwallCast", "GOOGLE_PAIRED_HANDOFF from=${transfer.googleLoadId} to=$loadId epoch=${status.epoch}")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                android.util.Log.w("PitwallCast", "GOOGLE_PAIRED_HANDOFF_FAILED type=${failure.javaClass.simpleName}")
+            } finally {
+                if (adoptedAttempt == null) {
+                    pendingConnection?.close() ?: runCatching { provisional?.socket?.close() }
+                    castResources.closeArchiveSession(pendingRelay)
+                }
+                if (googleToPairedTransfer === transfer) {
+                    googleToPairedTransfer = null
+                    castBusy = false
+                    castAwaitingTvApprovalCode = null
+                    if (ownsGooglePairedIncumbent(transfer)) {
+                        if (transfer.muteRequested) runCatching { client.setStreamMute(mutedAll) }
+                        castStatus = "GrandVisor TV could not take over. Playback stayed on Google Cast."
+                        message = castStatus
+                    }
+                }
+            }
+        }
+        transfer.job = work
+        googleToPairedTransfer = transfer
+        castPickerOpen = false
+        castBusy = true
+        castStatus = "Preparing GrandVisor TV while Google Cast keeps playing…"
+        message = castStatus
+        work.start()
+        return true
+    }
+
+    private suspend fun confirmPairedIdentity(secured: app.grandvisor.cast.local.PitwallTls.Provisional,
+                                              reconnectKey: String?, televisionCode: String?): Boolean {
+        val decision = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        try {
+            val remembered = app.grandvisor.cast.local.PitwallRememberedPeers.contains(context, secured.session.trustKey)
+            if (reconnectKey != null && (!remembered || secured.session.trustKey != reconnectKey))
+                throw IOException("Remembered TV identity changed")
+            // A code entered from the physical screen is an independent
+            // authentication of the actual TLS peer, not of its mDNS name.
+            val selectedByCode = televisionCode != null
+            if (selectedByCode && !app.grandvisor.cast.local.PitwallPairingCode.matchesTelevisionIdentity(
+                    requireNotNull(televisionCode), secured.session.peerSelectionIdentity)) {
+                castStatus = "TV identity code does not match. Check the code on the TV."
+                message = castStatus
+                castBusy = false
+                return false
+            }
+            if (!remembered && selectedByCode) {
+                castAwaitingTvApprovalCode = secured.session.code
+                castStatus = "Compare the code and approve on your TV."
+                message = castStatus
+            } else if (!remembered) {
+                castPairingDecision = decision
+                castPairingCode = secured.session.code
+                val accepted = kotlinx.coroutines.withTimeoutOrNull(90_000) { decision.await() } == true
+                if (!accepted) throw IOException("Pairing declined or timed out")
+            } else {
+                // A forgotten phone on the TV can still compare the code.
+                castStatus = "Connecting to remembered TV. Code: ${secured.session.code}"
+                message = castStatus
+            }
+            return true
+        } finally {
+            if (castPairingDecision === decision) { castPairingDecision = null; castPairingCode = null }
+        }
     }
 
     private fun connectLocalCastAttempt(device: app.grandvisor.cast.local.PitwallDevice,
@@ -1695,7 +1928,6 @@ class AppState(
         localConnectionJob = scope.launch {
             var provisional: app.grandvisor.cast.local.PitwallTls.Provisional? = null
             var assigned = false
-            val decision = kotlinx.coroutines.CompletableDeferred<Boolean>()
             try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     provisional = app.grandvisor.cast.local.PitwallTls.connect(
@@ -1705,77 +1937,13 @@ class AppState(
                 if (attempt != localConnectionGeneration || !localChosen) return@launch
                 val secured = requireNotNull(provisional)
                 val socket = secured.socket
-                val remembered = app.grandvisor.cast.local.PitwallRememberedPeers.contains(context, secured.session.trustKey)
-                if (reconnectKey != null && (!remembered || secured.session.trustKey != reconnectKey))
-                    throw IOException("Remembered TV identity changed")
-                // A code entered from the physical screen is an independent
-                // authentication of the actual TLS peer, not of its mDNS name.
-                val selectedByCode = televisionCode != null
-                if (selectedByCode && !app.grandvisor.cast.local.PitwallPairingCode.matchesTelevisionIdentity(
-                        requireNotNull(televisionCode), secured.session.peerSelectionIdentity)) {
-                    castStatus = "TV identity code does not match. Check the code on the TV."
-                    message = castStatus
-                    castBusy = false
-                    return@launch
-                }
-                if (!remembered && selectedByCode) {
-                    castAwaitingTvApprovalCode = secured.session.code
-                    castStatus = "Compare the code and approve on your TV."
-                    message = castStatus
-                } else if (!remembered) {
-                    castPairingDecision = decision
-                    castPairingCode = secured.session.code
-                    val accepted = kotlinx.coroutines.withTimeoutOrNull(90_000) { decision.await() } == true
-                    if (!accepted) throw IOException("Pairing declined or timed out")
-                } else {
-                    // A forgotten phone on the TV can still compare the code.
-                    castStatus = "Connecting to remembered TV. Code: ${secured.session.code}"
-                    message = castStatus
-                }
+                if (!confirmPairedIdentity(secured, reconnectKey, televisionCode)) return@launch
                 if (attempt != localConnectionGeneration || !localChosen) return@launch
-                castPairingCode = null; castPairingDecision = null
                 lateinit var next: app.grandvisor.cast.local.FcastConnection
                 next = app.grandvisor.cast.local.FcastConnection(scope, socket, { packet ->
                     if (attempt == localConnectionGeneration && localConnection === next) receiveLocalCast(packet, reconnectKey != null)
                 }, { reason ->
-                    if (attempt == localConnectionGeneration && localConnection === next) {
-                        val retry = app.grandvisor.cast.CastRecoveryPolicy.canRetry(
-                            retryAllowed, localReady, localChosen, reason,
-                            app.grandvisor.cast.local.PitwallRememberedPeers.contains(context, secured.session.trustKey))
-                        localConnection = null; localReady = false
-                        castAwaitingTvApprovalCode = null
-                        // Main.immediate cancellation can execute the old finally inline.
-                        // Revoke its slot before cancel so it cannot retire the retained service.
-                        val disconnectedJob=localConnectionJob
-                        localConnectionJob=null
-                        disconnectedJob?.cancel()
-                        val disconnectedPreparation=castPreparationJob
-                        castPreparationJob=null
-                        disconnectedPreparation?.cancel()
-                        val reconnectRoute = directCast?.takeIf { route ->
-                            retry && castPlaybackHandedOff && tiles.singleOrNull()?.let { tile ->
-                                tile.id == route.tileId && tile.contentId == route.contentId &&
-                                    tile.channel.channelId == route.channel && tile.feed.sourceStream.profileLabel == route.label
-                            } == true
-                        }
-                        if (reconnectRoute != null) {
-                            remoteCastClock.update(castFramePositionMs, false, playbackSpeed, durationMs)
-                            reconnectingDirect = reconnectRoute
-                            releaseCastRelay(resumeLocal=false, retainConnectionService=true, preserveDirectHandoff=true)
-                        } else releaseCastRelay(retainConnectionService=retry)
-                        castBusy = false
-                        if (retry) {
-                            castBusy = true
-                            castStatus = "TV connection interrupted. Reconnecting securely…"; message = castStatus
-                            localConnectionJob = scope.launch {
-                                kotlinx.coroutines.delay(1_500)
-                                if (attempt == localConnectionGeneration && localChosen && localConnection == null)
-                                    connectLocalCastAttempt(device, secured.session.trustKey, false)
-                            }
-                        } else {
-                            castStatus = "TV disconnected ($reason). Choose the TV again to reconnect."; message = castStatus
-                        }
-                    }
+                    handlePairedDisconnect(attempt, next, device, secured.session.trustKey, retryAllowed, reason)
                 }, secureSession = secured.session)
                 localConnection = next; assigned = true; next.start(handshakeTimeoutMs = 100_000)
                 next.send(app.grandvisor.cast.local.FcastProtocol.VERSION, JSONObject().put("version", 3))
@@ -1795,7 +1963,6 @@ class AppState(
                     runCatching { provisional?.socket?.close() }
                     if (attempt == localConnectionGeneration) castAwaitingTvApprovalCode = null
                 }
-                if (castPairingDecision === decision) { castPairingDecision = null; castPairingCode = null }
                 // A socket-close callback can install a delayed retry before
                 // this cancelled attempt finishes. Never clear its job/service.
                 if (attempt == localConnectionGeneration &&
@@ -1806,45 +1973,96 @@ class AppState(
             }
         }
     }
+    private fun handlePairedDisconnect(attempt: Long, next: app.grandvisor.cast.local.FcastConnection,
+                                       device: app.grandvisor.cast.local.PitwallDevice, trustKey: String,
+                                       retryAllowed: Boolean, reason: String) {
+        if (attempt != localConnectionGeneration || localConnection !== next) return
+        val retry = app.grandvisor.cast.CastRecoveryPolicy.canRetry(
+            retryAllowed, localReady, localChosen, reason,
+            app.grandvisor.cast.local.PitwallRememberedPeers.contains(context, trustKey))
+        localConnection = null; localReady = false
+        castAwaitingTvApprovalCode = null
+        // Main.immediate cancellation can execute the old finally inline.
+        // Revoke its slot before cancel so it cannot retire the retained service.
+        val disconnectedJob=localConnectionJob
+        localConnectionJob=null
+        disconnectedJob?.cancel()
+        val disconnectedPreparation=castPreparationJob
+        castPreparationJob=null
+        disconnectedPreparation?.cancel()
+        val reconnectRoute = directCast?.takeIf { route ->
+            retry && castPlaybackHandedOff && tiles.singleOrNull()?.let { tile ->
+                tile.id == route.tileId && tile.contentId == route.contentId &&
+                    tile.channel.channelId == route.channel && tile.feed.sourceStream.profileLabel == route.label
+            } == true
+        }
+        if (reconnectRoute != null) {
+            remoteCastClock.update(castFramePositionMs, false, playbackSpeed, durationMs)
+            reconnectingDirect = reconnectRoute
+            releaseCastRelay(resumeLocal=false, retainConnectionService=true, preserveDirectHandoff=true)
+        } else releaseCastRelay(retainConnectionService=retry)
+        castBusy = false
+        if (retry) {
+            castBusy = true
+            castStatus = "TV connection interrupted. Reconnecting securely…"; message = castStatus
+            localConnectionJob = scope.launch {
+                kotlinx.coroutines.delay(1_500)
+                if (attempt == localConnectionGeneration && localChosen && localConnection == null)
+                    connectLocalCastAttempt(device, trustKey, false)
+            }
+        } else {
+            castStatus = "TV disconnected ($reason). Choose the TV again to reconnect."; message = castStatus
+        }
+    }
+
+    private fun sendPairedInitial(owner: app.grandvisor.cast.local.FcastConnection,
+                                  body: JSONObject?, automaticRetry: Boolean): Boolean {
+        require(body != null && body.getInt("version") >= 3) { "Receiver does not support the GrandVisor FCast connection" }
+        return owner.send(app.grandvisor.cast.local.FcastProtocol.INITIAL, JSONObject().put("displayName", android.os.Build.MODEL)
+            .put("appName", "GrandVisor TV").put("appVersion", BuildConfig.VERSION_NAME).put("pitwallScene", 1)
+            .put("pitwallOverlays", 1).put("pitwallCaptions", 1).put("pitwallCaptionOwnerControl", 1)
+            .put("pitwallMapPredictionSteps", app.grandvisor.cast.CastTimingProtocol.MAX_PREDICTION_STEPS)
+            .put("pitwallRememberedPeers", 1).put("pitwallAutomaticRetry", automaticRetry))
+    }
+
+    private fun applyPairedCapabilities(body: JSONObject, owner: app.grandvisor.cast.local.FcastConnection?) {
+        localTimingSupported = body.optInt("pitwallOverlays") == 1
+        localRetainedLayoutSupported = body.optInt("pitwallRetainedLayout") == 1
+        localRetainedLayoutReceiptSupported = localRetainedLayoutSupported &&
+            body.optInt("pitwallRetainedLayoutReceipt") == 1
+        localRetainedLoadCancelSupported = body.optInt("pitwallRetainedLoadCancel") == 1
+        localOutputHandoffMuteSupported = body.optInt("pitwallOutputHandoffMute") == 1
+        localOvertakesSupported = localTimingSupported && body.optInt("pitwallOvertakes") == 1
+        localWidevineSupported = body.optInt("pitwallWidevine") == 1
+        localDirectSupported = body.optInt("pitwallDirect") == 1
+        localDirectQualitySupported = body.optInt("pitwallDirectQuality") == 1
+        localCaptionsSupported = body.optInt("pitwallCaptions") == 1
+        localCaptionOwnerControl = body.optInt("pitwallCaptionOwnerControl") == 1
+        remoteCaptionTracks = emptyList()
+        localMapPredictionSteps = app.grandvisor.cast.CastTimingProtocol.predictionStepsForReceiver(
+            body.optInt("pitwallMapPredictionSteps", 0))
+        android.util.Log.i("PitwallCast", "TIMING_RX_CAPABILITY predictionSteps=$localMapPredictionSteps " +
+            "captions=$localCaptionsSupported nativeDRM=$localWidevineSupported")
+        if (body.optInt("pitwallRememberedPeers") == 1) {
+            owner?.secureSession?.let {
+                app.grandvisor.cast.local.PitwallRememberedPeers.remember(context, it.trustKey)
+            }
+        }
+    }
+
     private fun receiveLocalCast(packet: app.grandvisor.cast.local.FcastProtocol.Packet, automaticRetry: Boolean) {
         val body = packet.body
         val protocol = app.grandvisor.cast.local.FcastProtocol
         try {
             when (packet.opcode) {
                 protocol.VERSION -> {
-                    require(body != null && body.getInt("version") >= 3) { "Receiver does not support the GrandVisor FCast connection" }
-                    localConnection?.send(protocol.INITIAL, JSONObject().put("displayName", android.os.Build.MODEL)
-                        .put("appName", "GrandVisor TV").put("appVersion", BuildConfig.VERSION_NAME).put("pitwallScene", 1)
-                        .put("pitwallOverlays", 1).put("pitwallCaptions", 1).put("pitwallCaptionOwnerControl", 1)
-                        .put("pitwallMapPredictionSteps", app.grandvisor.cast.CastTimingProtocol.MAX_PREDICTION_STEPS)
-                        .put("pitwallRememberedPeers", 1).put("pitwallAutomaticRetry", automaticRetry))
+                    localConnection?.let { sendPairedInitial(it, body, automaticRetry) }
                 }
                 protocol.INITIAL -> {
                     require(body?.optInt("pitwallScene") == 1) { "This receiver cannot arrange GrandVisor video windows" }
                     if (!localReady) {
                         localConnection?.handshakeComplete()
-                        localTimingSupported = body?.optInt("pitwallOverlays") == 1
-                        localRetainedLayoutSupported = body?.optInt("pitwallRetainedLayout") == 1
-                        localRetainedLayoutReceiptSupported = localRetainedLayoutSupported &&
-                            body?.optInt("pitwallRetainedLayoutReceipt") == 1
-                        localRetainedLoadCancelSupported = body?.optInt("pitwallRetainedLoadCancel") == 1
-                        localOutputHandoffMuteSupported = body?.optInt("pitwallOutputHandoffMute") == 1
-                        localOvertakesSupported = localTimingSupported && body?.optInt("pitwallOvertakes") == 1
-                        localWidevineSupported = body?.optInt("pitwallWidevine") == 1
-                        localDirectSupported = body?.optInt("pitwallDirect") == 1
-                        localDirectQualitySupported = body?.optInt("pitwallDirectQuality") == 1
-                        localCaptionsSupported = body?.optInt("pitwallCaptions") == 1
-                        localCaptionOwnerControl = body?.optInt("pitwallCaptionOwnerControl") == 1
-                        remoteCaptionTracks = emptyList()
-                        localMapPredictionSteps = app.grandvisor.cast.CastTimingProtocol.predictionStepsForReceiver(
-                            body?.optInt("pitwallMapPredictionSteps", 0) ?: 0)
-                        android.util.Log.i("PitwallCast", "TIMING_RX_CAPABILITY predictionSteps=$localMapPredictionSteps " +
-                            "captions=$localCaptionsSupported nativeDRM=$localWidevineSupported")
-                        if (body?.optInt("pitwallRememberedPeers") == 1) {
-                            localConnection?.secureSession?.let {
-                                app.grandvisor.cast.local.PitwallRememberedPeers.remember(context, it.trustKey)
-                            }
-                        }
+                        applyPairedCapabilities(requireNotNull(body), localConnection)
                         castAwaitingTvApprovalCode = null
                         localReady = true; castBusy = false
                         castStatus = "Connected securely to $castDeviceName."
@@ -3524,6 +3742,7 @@ class AppState(
                                  preserveDirectHandoff: Boolean = false, preparedExternalFeed: FeedPlayer? = null) {
         cancelExternalArchiveHandback()
         pairedToGoogleTransfer?.job?.cancel()
+        googleToPairedTransfer?.job?.cancel()
         val transfer = googlePresentationTransfer
         googlePresentationTransfer = null
         transfer?.job?.cancel()
@@ -17959,7 +18178,8 @@ class AppState(
         if (castingActive) {
             if (localChosen) sendLocalCastVolume()
             else if (googlePresentationTransfer == null)
-                ownedGoogleRemoteClient()?.setStreamMute(mutedAll || externalArchiveHandoff?.muteRequested == true)
+                ownedGoogleRemoteClient()?.setStreamMute(mutedAll || externalArchiveHandoff?.muteRequested == true ||
+                    googleToPairedTransfer?.muteRequested == true)
         }
         val playLocalAudio = localProgrammeAudible
         if (directAvcRoute()) avcProgramme().feed.player.volume = if (playLocalAudio) 1f else 0f

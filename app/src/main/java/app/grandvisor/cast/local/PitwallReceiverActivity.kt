@@ -209,6 +209,9 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var replayStartupExpiry: Job? = null
     private var optionalReplayWarmup: Job? = null
     private var outputHandoffMuteTicket: String? = null
+    private var outputHandoffVolumeTicket: String? = null
+    private data class HandoffAlignment(val loadId: String, val ticket: String, val beforeSeekGeneration: Long)
+    private var pendingHandoffAlignment: HandoffAlignment? = null
     private data class RetainedLoadRollback(val owner:ExoPlayer,val playing:Boolean,
                                             var entitlementUntouched:Boolean=true,
                                             var checkingReplacement:Boolean=false)
@@ -509,6 +512,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             .put("pitwallRetainedLayout", 1).put("pitwallRetainedLoadCancel", 1)
             .put("pitwallRetainedLayoutReceipt", 1)
             .put("pitwallOutputHandoffMute", 1)
+            .put("pitwallOutputHandoffAlign", 1)
             .put("pitwallWidevine", 1).put("pitwallDirect", 1).put("pitwallCaptions", 1).put("pitwallCaptionOwnerControl", 1)
             .put("pitwallMapPredictionSteps", CastTimingProtocol.MAX_PREDICTION_STEPS).put("pitwallOvertakes",1)
             .put("pitwallCaptionTrackMetadata", 1).put("pitwallDirectQuality", 1).put("pitwallRememberedPeers", 1))
@@ -631,6 +635,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                                 desiredVolume = number(request, "volume", 0.0, 1.0).toFloat()
                                 player?.let(::applyReceiverVolume)
                             }
+                            "outputHandoffAlign" -> alignOutputHandoff(body ?: return)
+                            "outputHandoffVolume" -> applyOutputHandoffVolume(body ?: return)
                             "cancelReplacement" -> {
                                 val request = body ?: return
                                 if (!pitwallPeer || request.optString("retainedPlaybackId") != playbackId()) return
@@ -1862,6 +1868,60 @@ class PitwallReceiverActivity : ComponentActivity() {
         if (pitwallPeer) connection?.send(FcastProtocol.RENDERING, JSONObject().put("sources", scene?.sources ?: 1)
             .put("playbackId", playbackId()))
     }
+
+    private fun alignOutputHandoff(body: JSONObject) {
+        val current = player ?: return
+        val correlation = sceneCodecCorrelation ?: return
+        val load = body.optString("playbackId")
+        val ticket = body.optString("ticket")
+        if (connection?.secureSession == null || !active || !renderingReported || pendingAuthorization != null ||
+            load.isBlank() || load != playbackId() || ticket.isBlank() || ticket.length > 80 ||
+            current.currentMediaItem?.mediaId != load || (scene?.sources ?: 0) < 2 ||
+            current.duration <= 0 || !current.isCurrentMediaItemSeekable) return
+        val target = (number(body, "time", 0.0, 604_800.0) * 1000L).toLong()
+        if (target >= current.duration) return
+        val previousGeneration = correlation.presentationGeneration
+        pendingHandoffAlignment = HandoffAlignment(load, ticket, previousGeneration)
+        current.seekTo(target)
+    }
+
+    private fun reportOutputHandoffAlignment(current: ExoPlayer) {
+        val alignment = pendingHandoffAlignment ?: return
+        val owner = connection?.takeIf { it.secureSession != null } ?: return
+        if (alignment.loadId != playbackId() || current.currentMediaItem?.mediaId != alignment.loadId ||
+            !active || pendingAuthorization != null || current.playbackState != Player.STATE_READY || decoderCount != 1) return
+        val correlation = sceneCodecCorrelation ?: return
+        val frame = correlation.latestSubmittedFrame()?.takeIf {
+            it.generation > alignment.beforeSeekGeneration && it.generation == correlation.presentationGeneration
+        } ?: return
+        if (!owner.send(FcastProtocol.UI_CONTROL, JSONObject().put("action", "outputHandoffAligned")
+                .put("playbackId", alignment.loadId).put("ticket", alignment.ticket)
+                .put("clockEpoch", timingState.clockEpoch).put("positionMs", controllerPosition())
+                .put("frameGeneration", frame.generation))) return
+        pendingHandoffAlignment = null
+    }
+
+    private fun applyOutputHandoffVolume(body: JSONObject) {
+        val owner = connection?.takeIf { it.secureSession != null } ?: return
+        val current = player ?: return
+        val load = body.optString("playbackId")
+        val ticket = body.optString("ticket")
+        if (!active || !renderingReported || pendingAuthorization != null || pendingHandoffAlignment != null ||
+            load.isBlank() || load != playbackId() || ticket.isBlank() || ticket.length > 80 ||
+            current.currentMediaItem?.mediaId != load || current.playbackState != Player.STATE_READY) return
+        val requested = number(body, "volume", 0.0, 1.0).toFloat()
+        outputHandoffVolumeTicket = ticket
+        desiredVolume = requested
+        applyReceiverVolume(current)
+        current.createMessage { _, _ ->
+            lifecycleScope.launch {
+                if (player === current && connection === owner && load == playbackId() &&
+                    pendingAuthorization == null && outputHandoffVolumeTicket == ticket && current.volume == requested)
+                    owner.send(FcastProtocol.UI_CONTROL, JSONObject().put("action", "outputHandoffVolumeApplied")
+                        .put("playbackId", load).put("ticket", ticket).put("volume", requested))
+            }
+        }.setLooper(current.playbackLooper).send()
+    }
     private fun showReceiverControls() {
         controlsVisible = true
         controlsJob?.cancel()
@@ -1965,6 +2025,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             return
         }
         val current = player
+        if (current != null) reportOutputHandoffAlignment(current)
         val preparing = loadingRequested || pendingReplayPositionMs != null
         connection?.send(FcastProtocol.PLAYBACK_UPDATE, JSONObject().put("generationTime", System.currentTimeMillis())
             .put("playbackId", playData?.optJSONObject("metadata")?.optJSONObject("custom")?.optString("playbackId").orEmpty())
@@ -2023,6 +2084,8 @@ class PitwallReceiverActivity : ComponentActivity() {
         replayStartup?.close(); replayStartup = null
         optionalReplayWarmup?.cancel(); optionalReplayWarmup = null
         outputHandoffMuteTicket = null
+        outputHandoffVolumeTicket = null
+        pendingHandoffAlignment = null
         retainedLoadRollback=null
         loadingJob?.cancel(); loadingJob = null
         controlsJob?.cancel(); controlsJob = null

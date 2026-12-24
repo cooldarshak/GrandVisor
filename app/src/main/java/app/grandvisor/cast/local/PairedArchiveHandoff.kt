@@ -1,0 +1,89 @@
+package app.grandvisor.cast.local
+
+import app.grandvisor.cast.CastRecoveryPolicy
+import kotlinx.coroutines.CompletableDeferred
+import org.json.JSONObject
+import java.util.UUID
+
+/** The staged receiver's clock and acknowledgements stay separate from the active controller. */
+internal class PairedArchiveHandoff(val loadId: String, private val nowMs: () -> Long) {
+    data class Status(val epoch: Long, val playing: Boolean, val buffering: Boolean,
+                      val positionMs: Long, val durationMs: Long, val speed: Float, val receivedAtMs: Long)
+
+    val capabilities = CompletableDeferred<JSONObject>()
+    var rendered = false
+        private set
+    var status: Status? = null
+        private set
+    private var latestEpoch = -1L
+    private var alignRequest: Pair<String, Long>? = null
+    var alignedEpoch: Long? = null
+        private set
+    private var volumeRequest: Pair<String, Int>? = null
+    val volumeApplied = CompletableDeferred<Unit>()
+
+    fun requestAlignment(connection: FcastConnection, targetMs: Long): Boolean {
+        val previous = status ?: return false
+        if (targetMs !in 0L until previous.durationMs) return false
+        val ticket = UUID.randomUUID().toString()
+        alignRequest = ticket to previous.epoch
+        alignedEpoch = null
+        return connection.send(FcastProtocol.UI_CONTROL, JSONObject().put("action", "outputHandoffAlign")
+            .put("playbackId", loadId).put("ticket", ticket).put("time", targetMs / 1_000.0))
+    }
+
+    fun requestVolume(connection: FcastConnection, volume: Int): Boolean {
+        val ticket = UUID.randomUUID().toString()
+        volumeRequest = ticket to volume
+        return connection.send(FcastProtocol.UI_CONTROL, JSONObject().put("action", "outputHandoffVolume")
+            .put("playbackId", loadId).put("ticket", ticket).put("volume", volume))
+    }
+
+    fun playingPosition(advancing: Boolean, speed: Float, maxAgeMs: Long): Long? {
+        val sample = status ?: return null
+        val age = nowMs() - sample.receivedAtMs
+        if (!rendered || sample.buffering || sample.playing != advancing || sample.speed != speed ||
+            age !in 0L..maxAgeMs) return null
+        if (alignRequest != null && alignedEpoch != sample.epoch) return null
+        return (sample.positionMs + if (advancing) (age * sample.speed.toDouble()).toLong() else 0L)
+            .coerceAtMost(sample.durationMs)
+    }
+
+    fun accept(packet: FcastProtocol.Packet) {
+        val body = packet.body ?: return
+        if (body.optString("playbackId") != loadId) return
+        when (packet.opcode) {
+            FcastProtocol.RENDERING -> rendered = true
+            FcastProtocol.PLAYBACK_UPDATE -> acceptStatus(body)
+            FcastProtocol.UI_CONTROL -> when (body.optString("action")) {
+                "outputHandoffAligned" -> {
+                    val (ticket, beforeEpoch) = alignRequest ?: return
+                    val epoch = body.optLong("clockEpoch", -1L)
+                    if (body.optString("ticket") == ticket && epoch > beforeEpoch &&
+                        body.optLong("frameGeneration", -1L) > 0L) alignedEpoch = epoch
+                }
+                "outputHandoffVolumeApplied" -> {
+                    val (ticket, volume) = volumeRequest ?: return
+                    if (body.optString("ticket") == ticket && body.optDouble("volume", -1.0) == volume.toDouble())
+                        volumeApplied.complete(Unit)
+                }
+            }
+        }
+    }
+
+    private fun acceptStatus(body: JSONObject) {
+        val epoch = body.optLong("clockEpoch", -1L)
+        val state = body.optInt("state", -1)
+        val time = body.optDouble("time", Double.NaN)
+        val duration = body.optDouble("duration", Double.NaN)
+        val speed = body.optDouble("speed", Double.NaN)
+        if (epoch < 0L || epoch < latestEpoch || !CastRecoveryPolicy.validPlaybackStatus(state, time, duration, speed)) return
+        latestEpoch = epoch
+        if (state == 0 || duration <= 0.0) {
+            status = null
+            return
+        }
+        status = Status(epoch, state == 1, body.optBoolean("buffering", true), (time * 1_000L).toLong(),
+            (duration * 1_000L).toLong(), speed.toFloat(), nowMs())
+    }
+}
