@@ -1,6 +1,8 @@
 package app.grandvisor.cast.local
 
+import app.grandvisor.cast.CastRecoveryPolicy
 import kotlin.math.abs
+import org.json.JSONObject
 
 /**
  * Phone-side approximation of the TV's authoritative Media3 clock. Source
@@ -74,4 +76,42 @@ internal class RemotePlaybackClock(private val nowMs: () -> Long) {
         const val SLEW_HORIZON_MS = 2_000f
         const val MAX_SLEW = 0.06f
     }
+}
+
+/** The earlier receiver load can still need media while its replacement is checked. */
+internal class RetainedCastProgrammeClock(
+    private val previousId: String,
+    private val candidateId: String,
+    private val clockEpoch: Long,
+    private val nowMs: () -> Long,
+) {
+    private val clock = RemotePlaybackClock(nowMs)
+    private var receivedAt: Long? = null
+    private var playing = false
+
+    fun accept(status: JSONObject) {
+        if (status.optString("playbackId") != candidateId) return
+        val retained = status.optJSONObject("retainedProgramme")
+        val state = retained?.optInt("state", -1) ?: -1
+        val position = retained?.optDouble("time", Double.NaN) ?: Double.NaN
+        val duration = retained?.optDouble("duration", Double.NaN) ?: Double.NaN
+        val speed = retained?.optDouble("speed", Double.NaN) ?: Double.NaN
+        if (retained == null ||
+            !CastRecoveryPolicy.matchesRetainedLocalLoad(previousId, candidateId,
+                retained.optString("playbackId"), status.optString("playbackId")) ||
+            retained.optLong("clockEpoch", -1L) != clockEpoch ||
+            state !in 1..2 || !CastRecoveryPolicy.validPlaybackStatus(state, position, duration, speed)
+        ) {
+            receivedAt = null
+            return
+        }
+        receivedAt = nowMs()
+        playing = state == 1
+        clock.reconcile((position * 1_000).toLong(), playing && !retained.optBoolean("buffering"),
+            speed.toFloat(), (duration * 1_000).toLong())
+    }
+
+    // The receiver reports every second. Let a single missed heartbeat pass.
+    fun positionForPublishing(): Long? =
+        receivedAt?.takeIf { playing && nowMs() - it in 0L..2_000L }?.let { clock.positionMs() }
 }

@@ -1056,6 +1056,7 @@ class AppState(
         val requested: List<Triple<Int, String, Boolean>>,
         val incumbent: LocalCastMedia,
         val replacement: LocalCastMedia.Relay,
+        val programmeClock: app.grandvisor.cast.local.RetainedCastProgrammeClock?,
     )
     private var retainedLocalLoad: RetainedLocalLoad? = null
     private var rejectedLocalSelection: List<Triple<Int, String, Boolean>>? = null
@@ -1641,6 +1642,8 @@ class AppState(
                         android.util.Log.w("PitwallCast", "CAST_STATUS_REJECTED opcode=${packet.opcode} load=$localLoadId reason=INVALID_CLOCK_OR_STATE")
                         return
                     }
+                    retainedLocalLoad?.takeIf { it.connection === localConnection && it.nextId == packetId }
+                        ?.programmeClock?.accept(body)
                     // Decode optional metadata before advancing the accepted epoch.
                     val captionOffers = if (localCaptionsSupported) body.optJSONArray("captionTracks")?.let { offered ->
                         try { app.grandvisor.cast.local.CaptionTrackProtocol.decode(offered) }
@@ -1754,8 +1757,15 @@ class AppState(
                              replacement: LocalCastMedia.Relay): RetainedLocalLoad? {
         if (!castSceneConfirmed || !castPlaybackHandedOff || localLoadId.isEmpty()) return null
         val incumbent = castResources.localMedia()?.takeIf { it != replacement } ?: return null
-        return RetainedLocalLoad(connection, localLoadId, castCoordinator.clockEpoch, castFramePositionMs,
-            nextId, localCastSelection(), incumbent, replacement)
+        val previousId = localLoadId
+        val epoch = castCoordinator.clockEpoch
+        val programmeClock = if (incumbent is LocalCastMedia.Native) {
+            app.grandvisor.cast.local.RetainedCastProgrammeClock(previousId, nextId, epoch) {
+                android.os.SystemClock.elapsedRealtime()
+            }
+        } else null
+        return RetainedLocalLoad(connection, previousId, epoch, castFramePositionMs,
+            nextId, localCastSelection(), incumbent, replacement, programmeClock)
     }
 
     private fun restoreRetainedLocalLoad(body: JSONObject): Boolean {
@@ -1775,7 +1785,8 @@ class AppState(
         localReceiverDecoderReceipt = null
         localLoadWatchdog?.cancel()
         localLoadWatchdog = null
-        remoteCastClock.update(load.previousPositionMs, false, playbackSpeed, durationMs)
+        val retainedPosition = load.programmeClock?.positionForPublishing() ?: load.previousPositionMs
+        remoteCastClock.update(retainedPosition, false, playbackSpeed, durationMs)
         castSceneConfirmed = true
         castBusy = false
         castStatus = "The TV kept playing the previous layout. Change the selection or retry casting."
@@ -1786,7 +1797,8 @@ class AppState(
             is LocalCastMedia.Native -> {
                 val session = incumbent.session
                 val selected = tiles.filter { it.contentId == session.contentId && it.feed.sourceStream.profileLabel in session.sourceLabels }
-                startNativeCastPump(session, selected, load.previousPositionMs, restoring = true)
+                if (nativeCastPump?.isActive != true)
+                    startNativeCastPump(session, selected, retainedPosition, restoring = true)
                 startNativeCastSceneUpdates(session)
             }
         }
@@ -2264,7 +2276,7 @@ class AppState(
                 if (localChosen) loadLocalCastMedia(requireNotNull(relay), requireNotNull(layout))
                 castResources.retireBaked()
                 castResources.retireArchive(relay)
-                castResources.retireNative()
+                castResources.retireNative((retainedLocalLoad?.incumbent as? LocalCastMedia.Native)?.session)
                 castRelay = relay
                 directCast = null
                 castStatus = if (localChosen || usesLayoutCastReceiver) "Sending the phone video layout to the TV…"
@@ -2949,7 +2961,7 @@ class AppState(
                 castResources.ensureReplacementCapacity()
                 loadNativeComposedCast(next, selected, admittedTarget, layout)
                 castResources.retireBaked()
-                castResources.retireNative()
+                castResources.retireNative((retainedLocalLoad?.incumbent as? LocalCastMedia.Native)?.session)
                 castResources.retireArchive()
                 nativeComposedCast = next; directCast = null; owned = null
                 if (preparingNativeCast === next) preparingNativeCast = null
@@ -2984,9 +2996,17 @@ class AppState(
                 // a background publication error before the TV adopts it.
                 while (nativeComposedCast === session && retainedLocalLoad != null && !castSceneConfirmed)
                     kotlinx.coroutines.delay(100)
-                while (nativeComposedCast === session) {
-                    if (playing && (castSceneConfirmed || !session.live)) {
-                        session.update(if (castSceneConfirmed) castFramePositionMs else initialPositionMs)
+                while (true) {
+                    val active = nativeComposedCast === session
+                    val retained = retainedLocalLoad?.takeIf { it.connection === localConnection &&
+                        it.nextId == localLoadId && (it.incumbent as? LocalCastMedia.Native)?.session === session }
+                    if (!active && retained == null) break
+                    val position = if (active) {
+                        if (!playing || (!castSceneConfirmed && session.live)) null
+                        else if (castSceneConfirmed) castFramePositionMs else initialPositionMs
+                    } else retained?.programmeClock?.positionForPublishing()
+                    if (position != null) {
+                        session.update(position)
                         if (nativeComposedCast === session)
                             recordQualityOffers(selected, session.offeredSourceDimensions)
                     }

@@ -1,9 +1,42 @@
 package app.grandvisor.cast.local
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
+import org.json.JSONObject
 
 class RemotePlaybackClockTest {
+    @Test fun retainedProgrammePublishesOnlyForTheCurrentPairAndFreshReceiverClock() {
+        var now = 0L
+        val retained = RetainedCastProgrammeClock("old", "next", 3L) { now }
+        fun status(candidateId: String = "next", previousId: String = "old", epoch: Long = 3L,
+                   state: Int = 1, buffering: Boolean = false) =
+            JSONObject().put("playbackId", candidateId)
+                .put("retainedProgramme", JSONObject().put("playbackId", previousId).put("clockEpoch", epoch)
+                    .put("state", state).put("time", 12.0).put("duration", 42.0).put("speed", 1.0)
+                    .put("buffering", buffering))
+
+        assertNull(retained.positionForPublishing())
+        retained.accept(status(previousId = "elsewhere"))
+        retained.accept(status(epoch = 2L))
+        assertNull(retained.positionForPublishing())
+        retained.accept(status())
+        now = 500L
+        retained.accept(status(candidateId = "other"))
+        assertEquals(12_500L, retained.positionForPublishing())
+        retained.accept(status(buffering = true))
+        now += 1_000L
+        assertEquals(12_000L, retained.positionForPublishing())
+        retained.accept(status(state = 2))
+        assertNull(retained.positionForPublishing())
+        retained.accept(status())
+        now += 2_001L
+        assertNull(retained.positionForPublishing())
+        retained.accept(status())
+        retained.accept(JSONObject().put("playbackId", "next"))
+        assertNull(retained.positionForPublishing())
+    }
+
     @Test fun rejectedReceiverLoadKeepsTheIncumbentPositionAndAppliesExplicitTransportControls() {
         val previous = PendingReceiverLoad.Transport(true, 1.5f, 0.6f)
         val candidate = PendingReceiverLoad("replacement", 50_000L, false, 1f, 1f)

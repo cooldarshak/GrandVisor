@@ -185,7 +185,8 @@ class PitwallReceiverActivity : ComponentActivity() {
     // under the incoming playback ID.
     private var pendingAuthorization: PendingReceiverLoad? = null
     private data class RetainedLoadRollback(val owner:ExoPlayer,val playing:Boolean,
-                                            var entitlementUntouched:Boolean=true)
+                                            var entitlementUntouched:Boolean=true,
+                                            var checkingRelay:Boolean=false)
     private var retainedLoadRollback:RetainedLoadRollback?=null
     private var receiverRetirementUnverified = false
     private var desiredPlaying = true
@@ -738,6 +739,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             true,body.optDouble("speed",1.0).toFloat(),body.optDouble("volume",1.0).toFloat())
         pendingAuthorization=candidate
         retainedLoadRollback=rollback
+        rollback?.let { it.checkingRelay = preflightFactory != null && it.entitlementUntouched }
         loadingRequested=true
         status=if(preflightFactory!=null)"Preparing the replacement relay…"
             else "Authorizing protected feeds with this TV's F1 subscription…"
@@ -751,6 +753,11 @@ class PitwallReceiverActivity : ComponentActivity() {
                     verifyRelayManifest(nextBody,preflightFactory)
                 }
                 if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
+                if (rollback?.checkingRelay == true) {
+                    rollback.checkingRelay = false
+                    // Stop requesting incumbent media before authorization or decoder turnover.
+                    sendPlayback()
+                }
                 if(request!=null){
                     priorPlayer?.pause()
                     authorizationStarted=true
@@ -1244,7 +1251,23 @@ class PitwallReceiverActivity : ComponentActivity() {
                 .put("state",if(requested.playing)1 else 2)
                 .put("time",requested.positionMs/1000.0)
                 .put("duration",0.0).put("speed",requested.speed)
-                .put("buffering",true).put("finished",false))
+                .put("buffering",true).put("finished",false).apply {
+                    retainedLoadRollback?.takeIf { it.checkingRelay && it.entitlementUntouched && player === it.owner }?.let {
+                        val incumbent = it.owner
+                        val buffering = incumbent.playbackState == Player.STATE_BUFFERING
+                        if (incumbent.playerError == null &&
+                            (incumbent.playbackState == Player.STATE_READY || buffering)) {
+                            val duration = streamMetadata()?.optLong("durationMs") ?: incumbent.duration
+                            put("retainedProgramme", JSONObject().put("playbackId", playbackId())
+                                .put("clockEpoch", timingState.clockEpoch)
+                                .put("state", if (incumbent.playWhenReady) 1 else 2)
+                                .put("time", displayedControllerPosition().coerceAtLeast(0L) / 1_000.0)
+                                .put("duration", duration.coerceAtLeast(0L) / 1_000.0)
+                                .put("speed", incumbent.playbackParameters.speed)
+                                .put("buffering", buffering))
+                        }
+                    }
+                })
             return
         }
         val current = player

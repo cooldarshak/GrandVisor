@@ -40,6 +40,7 @@ internal class CastResourceCoordinator {
     var preparationJob: Job? = null
     var sceneJob: Job? = null
     var nativePump: Job? = null
+    private var retiredNativePump: Job? = null
 
     private val retiredArchive = mutableListOf<SceneCastRelay>()
     private val retiredNative = mutableListOf<NativeComposedCastSession>()
@@ -76,8 +77,12 @@ internal class CastResourceCoordinator {
         baked?.let { retiredBaked += it }; baked = null
     }
 
-    fun retireNative() {
-        nativePump?.cancel(); nativePump = null
+    fun retireNative(keepPublishing: NativeComposedCastSession? = null) {
+        if (keepPublishing != null && native === keepPublishing) {
+            check(retiredNative.isEmpty() && retiredNativePump == null)
+            retiredNativePump = nativePump
+        } else nativePump?.cancel()
+        nativePump = null
         native?.let { retiredNative += it }
         native = null
     }
@@ -112,7 +117,11 @@ internal class CastResourceCoordinator {
         }
         when (incumbent) {
             is LocalCastMedia.Archive -> archive = incumbent.relay
-            is LocalCastMedia.Native -> native = incumbent.session
+            is LocalCastMedia.Native -> {
+                native = incumbent.session
+                nativePump = retiredNativePump
+                retiredNativePump = null
+            }
             is LocalCastMedia.Direct -> direct = incumbent.route
         }
         return true
@@ -163,6 +172,8 @@ internal class CastResourceCoordinator {
     }
 
     fun confirmRendering() {
+        retiredNativePump?.cancel()
+        retiredNativePump = null
         val oldArchive = retiredArchive.toList(); retiredArchive.clear()
         val oldNative = retiredNative.toList(); retiredNative.clear()
         val oldBaked = retiredBaked.toList(); retiredBaked.clear()

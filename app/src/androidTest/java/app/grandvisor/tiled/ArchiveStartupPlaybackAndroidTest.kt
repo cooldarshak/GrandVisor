@@ -600,6 +600,27 @@ class ArchiveStartupPlaybackAndroidTest {
                     catch (_: java.net.SocketException) { true }
                 assertTrue("Retired archive socket not closed",closed)
             }
+            val rejectedReplacement = nativeRelay()
+            rejected = rejectedReplacement
+            val incumbentPump = kotlinx.coroutines.Job(scope.coroutineContext[kotlinx.coroutines.Job])
+            val rejectedPump = kotlinx.coroutines.Job(scope.coroutineContext[kotlinx.coroutines.Job])
+            main {
+                coordinator.ensureReplacementCapacity()
+                coordinator.nativePump = incumbentPump
+                coordinator.retireNative(keepPublishing = nativeRoute)
+                coordinator.native = rejectedReplacement
+                coordinator.nativePump = rejectedPump
+                assertTrue(incumbentPump.isActive)
+                assertEquals(app.grandvisor.cast.LocalCastMedia.Native(rejectedReplacement), coordinator.localMedia())
+                assertTrue(coordinator.restoreLocalMedia(app.grandvisor.cast.LocalCastMedia.Native(nativeRoute),
+                    app.grandvisor.cast.LocalCastMedia.Native(rejectedReplacement)))
+                assertSame(incumbentPump, coordinator.nativePump)
+                assertTrue(incumbentPump.isActive)
+                assertTrue(rejectedPump.isCancelled)
+            }
+            until("The replacement retired and left the incumbent producer in place") {
+                rejectedReplacement.retirementVerified()
+            }
             main {
                 coordinator.ensureReplacementCapacity()
                 assertTrue(nativeRoute.compositionGroup in coordinator.retainedCompositionGroups())
@@ -607,6 +628,7 @@ class ArchiveStartupPlaybackAndroidTest {
                 checkNotNull(stateUnderTest).pauseForBackground()
                 assertFalse(nativeRoute.retirementVerified())
                 coordinator.retireNative()
+                assertTrue(incumbentPump.isCancelled)
                 coordinator.baked = bakedRoute
                 coordinator.installBakedProducer(bakedRoute,AutoCloseable {
                     producerCloses.incrementAndGet()
