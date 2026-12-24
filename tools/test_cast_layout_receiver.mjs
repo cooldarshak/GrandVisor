@@ -216,6 +216,15 @@ bakedSeekableRange={start:8,end:20};
 assert.equal(channel.rendered(1,10.5),true);
 assert.deepEqual(messages.at(-1),{type:'rendering',sources:1,playbackId:'baked5',positionMs:10500,
   bakedClock:{id:'producer',zeroUtcMs:1700000000000,startMs:8000,endMs:20000}});
+const bakedProbe={type:'bakedClockProbe',playbackId:'baked5',clockId:'producer',ticket:'probe1'};
+const beforeBakedProbe=messages.length;
+custom({senderId:'unexpected',data:bakedProbe});
+custom({senderId:'controller',data:{...bakedProbe,playbackId:'baked4'}});
+assert.equal(messages.length,beforeBakedProbe);
+Object.assign(video,{paused:true,seeking:false,readyState:2,playbackRate:1});
+custom({senderId:'controller',data:bakedProbe});
+assert.deepEqual(messages.at(-1),{type:'bakedClockReply',playbackId:'baked5',clockId:'producer',ticket:'probe1',
+  positionUtcMs:1700000010500,running:false,speed:1});
 console.log('CAST_LAYOUT_RECEIVER_PASS: CAF load, main+three, source order, live geometry, quality floor, baked picture and load identity');
 
 // Classification packets may arrive in prior driver order. The validated

@@ -99,6 +99,17 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         capabilities.set(event.senderId,data.nonce);
         context.sendCustomMessage(NAMESPACE,event.senderId,{type:'timingCapabilities',version:1,
           nonce:data.nonce,modes:['OFF','TRACK','EDGE','PIT'],tower:true,drawIdentity:true,clockProbe:true,overtakeEvents:true});
+      }else if(data?.type==='bakedClockProbe'){
+        if(bakedClockId&&adopted()&&event.senderId===sceneSender&&data.playbackId===playbackId&&
+          data.clockId===bakedClockId&&typeof data.ticket==='string'&&data.ticket.length>0&&data.ticket.length<=80&&
+          video.readyState>=2&&!video.seeking&&Number.isFinite(video.currentTime)){
+          const absolute=manager.getAbsoluteTimeForMediaTime(video.currentTime),speed=video.playbackRate;
+          if(Number.isFinite(absolute)&&absolute>=946684800&&absolute<=4102444800&&
+            Number.isFinite(speed)&&speed>=.25&&speed<=4)
+            context.sendCustomMessage(NAMESPACE,sceneSender,{type:'bakedClockReply',playbackId,
+              clockId:bakedClockId,ticket:data.ticket,positionUtcMs:Math.round(absolute*1000),
+              running:!video.paused&&video.readyState>=3,speed});
+        }
       }else if(data?.type==='clockProbe'){
         // The CAF media element is the authoritative clock; sender RTT uses
         // only its own elapsed timestamps. No cross-device time arithmetic.
