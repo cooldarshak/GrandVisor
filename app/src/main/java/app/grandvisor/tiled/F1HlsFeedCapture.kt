@@ -40,6 +40,13 @@ internal suspend fun <T, R> mapArchiveFeedsBounded(
     refreshLimit: (suspend () -> Int)? = null,
     block: suspend (T) -> R,
 ): List<R> = coroutineScope {
+    if (refreshLimit == null && concurrency <= 1 && priority.isEmpty()) {
+        // A fixed single lane needs no waiting coroutines or semaphore.
+        return@coroutineScope items.map { item ->
+            coroutineContext.ensureActive()
+            block(item)
+        }
+    }
     // Poll only when another lane can help. A stalled socket cannot own
     // admission for the rest of the graph. Never cancel an admitted read on
     // a limit reduction. The parent still owns and joins all producers.

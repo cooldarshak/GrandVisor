@@ -1682,6 +1682,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if(!ownsPreparation())throw",clear)
         native=contents(prefix+"cast/NativeComposedCastSession.kt")
         self.assertLess(native.index("suspend fun update("),native.index("ProtectedHevcLiveComposition.selectProductionFeeds("))
+        self.assertIn("castNativeHeader = true, requireFreeSlot = true",native)
         self.assertIn("if(registered) release(\"composition\")",native)
         protected=contents(prefix+"tiled/ProtectedHevcLiveComposition.kt")
         self.assertIn("fun nativeEnabled() = !session.retired",protected)

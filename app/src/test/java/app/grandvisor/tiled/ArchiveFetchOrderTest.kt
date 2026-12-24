@@ -1,8 +1,25 @@
 package app.grandvisor.tiled
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 class ArchiveFetchOrderTest{
+    @Test fun fixedSingleLanePreservesOrderAndDoesNotStartWorkAfterCancellation() = runBlocking<Unit> {
+        val unseen = listOf(2, 0, 1)
+        assertEquals(listOf(4, 0, 2), mapArchiveFeedsBounded(unseen, concurrency = 1) { it * 2 })
+        val started = mutableListOf<Int>()
+        try {
+            mapArchiveFeedsBounded(unseen, concurrency = 1) { index ->
+                started += index
+                if (index == 0) throw CancellationException("replacement superseded")
+            }
+            fail("Superseded work must not complete")
+        } catch (_: CancellationException) {
+            assertEquals(listOf(2, 0), started)
+        }
+    }
+
     @Test fun metadataObservationCannotFreezeOrChooseTheLiveWorkerLimit() {
         val shadow = ArchiveMetadataSchedulerShadow()
         val ordinary = ArchiveMetadataWorkers(8, 8, true, true, 12_000L, null)

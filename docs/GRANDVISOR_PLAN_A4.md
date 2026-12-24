@@ -20,6 +20,10 @@ For each supported route, collect separate switching, incumbent picture and audi
 
 The source verifier found every registered source anchor. Across the five raw #98 TV and phone logs, the reconciler found two consumed restore permissions, nine matched ordinary selection accepts and zero duplicate or unmatched receipts. Ordinary selection cancellation was unexercised. All six observed quality reservations and claims followed the platform path, and the ordinary quality and commentary routes remained unexercised. Origin admission had 33 consumed receipts, but the raw logs supplied neither a matched programme or preparation recovery probe with body progress nor a binding to an exact APK. These observations cannot close A4-05. The four experimental AVC routes remain held. [Physical checks by production route](A4_PHYSICAL_ACCEPTANCE.md)
 
+### Rolling Cast producer work
+
+The native Cast producer requires a free composition slot before it registers a replacement. A full producer registry can no longer cause this path to evict the oldest running composition. The producer queries memory headroom when it first chooses how many sidecar tracks to prepare in parallel. Steady playback already admits one sidecar worker. It now skips the repeated memory query and processes that single lane in order without spawning a waiter per track. Parallel and dynamically prioritized archive requests retain their existing worker rules. Measure the producer's CPU and frame pacing on the same device and stream before crediting a sustained gain.
+
 ### Current signed candidate · build 91
 
 GrandVisor 1.0.2654 at `82acd9813dfc87408fea68bd659cc63ecd247007`
