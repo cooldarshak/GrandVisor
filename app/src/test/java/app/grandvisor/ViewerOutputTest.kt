@@ -40,4 +40,25 @@ class ViewerOutputTest {
         output.invalidate(next)
         assertNull(output.submitted)
     }
+
+    @Test fun thePhoneAndReplacementPicturesCannotQualifyTheExternalPresentation() {
+        val phone = ViewerOutput()
+        val tv = ViewerOutput()
+        val phoneOwner = Any()
+        val tvOwner = Any()
+        val installed = scene(12, 1600f).copy(sourceRevision = 27L)
+        phone.claim(phoneOwner)
+        phone.publish(phoneOwner, installed)
+        tv.claim(tvOwner)
+        assertFalse(tv.hasSubmitted(12L, 27L, 7))
+        tv.publish(phoneOwner, installed)
+        assertFalse(tv.hasSubmitted(12L, 27L, 7))
+        tv.publish(tvOwner, installed.copy(sourceRevision = 26L))
+        assertFalse(tv.hasSubmitted(12L, 27L, 7))
+        tv.publish(tvOwner, installed)
+        assertFalse(tv.hasSubmitted(12L, 27L, 8))
+        assertTrue(tv.hasSubmitted(12L, 27L, 7))
+        tv.invalidate(tvOwner)
+        assertFalse(tv.hasSubmitted(12L, 27L, 7))
+    }
 }

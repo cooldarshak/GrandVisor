@@ -41,6 +41,10 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+internal class ExternalPresentationOutput(val displayId: Int, val secure: Boolean) {
+    val video = ViewerOutput()
+}
+
 /** Public Android presentation route only. OEM Miracast negotiation remains with the OS. */
 internal class ExternalDisplayController(private val activity: FragmentActivity, private val app: AppState) : AutoCloseable {
     private val router = activity.getSystemService(Context.MEDIA_ROUTER_SERVICE) as MediaRouter
@@ -97,11 +101,12 @@ internal class ExternalDisplayController(private val activity: FragmentActivity,
             return
         }
         // Remove phone video views before attaching those same players to the Presentation.
-        app.setExternalDisplay(true, display.name, secure = protectedVideo)
+        val output = ExternalPresentationOutput(display.displayId, protectedVideo)
+        app.setExternalDisplay(output, display.name)
         try {
-            val next = TvPresentation(activity, display, app, protectedVideo)
+            val next = TvPresentation(activity, display, app, protectedVideo, output.video)
             presentation = next
-            next.setOnDismissListener { if (presentation === next) { presentation = null; app.setExternalDisplay(false) } }
+            next.setOnDismissListener { if (presentation === next) { presentation = null; app.setExternalDisplay(null) } }
             next.show()
             app.reportExternalDisplayStatus("Video moved to ${display.name}. This phone controls playback. Miracast encoding quality is negotiated by the devices.")
         } catch (error: RuntimeException) {
@@ -113,7 +118,7 @@ internal class ExternalDisplayController(private val activity: FragmentActivity,
     private fun dismiss(): Boolean {
         val previous = presentation
         presentation = null
-        app.setExternalDisplay(false)
+        app.setExternalDisplay(null)
         return try { previous?.dismiss(); true }
         catch (failure: RuntimeException) {
             retirementUnverified = true
@@ -140,7 +145,7 @@ private fun requiresProtectedExternalVideo(app: AppState) =
     app.tiles.any { it.feed.sourceStream.licenseUrl != null && !it.feed.usesSoftwareDrm }
 
 private class TvPresentation(private val activity: FragmentActivity, display: Display, private val app: AppState,
-                             val protectedVideo: Boolean) : Presentation(activity, display) {
+                             val protectedVideo: Boolean, private val video: ViewerOutput) : Presentation(activity, display) {
     private val owner = PresentationOwner()
     private var retired by mutableStateOf(false)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -157,7 +162,7 @@ private class TvPresentation(private val activity: FragmentActivity, display: Di
                     if (!retired && app.externalDisplayRequested && app.externalDisplayActive &&
                         requiresProtectedExternalVideo(app) == protectedVideo &&
                         (!protectedVideo || ExternalDisplayController.supportsProtectedDisplay(this@TvPresentation.display.flags)))
-                        ExternalCanvas(activity, app)
+                        ExternalCanvas(activity, app, video)
                 }
             }
         })
@@ -180,7 +185,7 @@ private class PresentationOwner : LifecycleOwner, SavedStateRegistryOwner {
 }
 
 @Composable
-private fun ExternalCanvas(activity: FragmentActivity, app: AppState) {
+private fun ExternalCanvas(activity: FragmentActivity, app: AppState, video: ViewerOutput) {
     val metrics = activity.resources.displayMetrics
     val sourceDensity = remember { Density(metrics.density, activity.resources.configuration.fontScale) }
     val (width, height) = app.canvasSize
@@ -191,7 +196,8 @@ private fun ExternalCanvas(activity: FragmentActivity, app: AppState) {
                 else Modifier.fillMaxWidth().aspectRatio(ratio)
             Box(fit) {
                 CompositionLocalProvider(LocalDensity provides sourceDensity) {
-                    Layout(content = { PlaybackVideoCanvas(app, width, height) }, modifier = Modifier.fillMaxSize()) { children, constraints ->
+                    Layout(content = { PlaybackVideoCanvas(app, width, height, viewerOutput = video) },
+                        modifier = Modifier.fillMaxSize()) { children, constraints ->
                         val child = children.single().measure(Constraints.fixed(width.roundToInt().coerceAtLeast(1), height.roundToInt().coerceAtLeast(1)))
                         val scale = min(constraints.maxWidth / width, constraints.maxHeight / height)
                         layout(constraints.maxWidth, constraints.maxHeight) {

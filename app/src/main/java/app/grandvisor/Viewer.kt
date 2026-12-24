@@ -2257,6 +2257,9 @@ internal class ViewerOutput {
     fun publish(expected:Any,scene:app.grandvisor.scene.VideoScene) {
         if(owner===expected)submitted=scene.takeIf{it.windows.isNotEmpty()}
     }
+    fun hasSubmitted(generation: Long, sourceRevision: Long, windowId: Int): Boolean =
+        submitted?.let { scene -> scene.atlasGeneration == generation && scene.sourceRevision == sourceRevision &&
+            scene.windows.any { it.id == windowId } } == true
     fun invalidate(expected:Any) { if(owner===expected)submitted=null }
     fun clear(expected:Any) { if(owner===expected){owner=null;submitted=null} }
 }

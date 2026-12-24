@@ -10,6 +10,7 @@ internal class DirectSurfaceRecovery {
     private var attempted = false
     private var acknowledged = false
     private var terminal = false
+    val hasAcknowledgedFrame: Boolean get() = acknowledged && !terminal
     private var previousRendered = -1
     private var previousPosition = -1L
     private var previousSample = -1L

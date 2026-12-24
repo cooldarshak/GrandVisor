@@ -432,6 +432,20 @@ class FeedPlayer(
         else directView?.takeIf { directPresentation.owns(it) && it.isAttachedToWindow &&
             planSOutputPath()!="UNATTACHED" }?.display?.displayId
 
+    /** A Media3 frame on the phone does not establish the new display's picture. */
+    internal fun hasDirectFrameOnDisplay(displayId: Int): Boolean {
+        val view = directView ?: return false
+        if (outputCadence.composedSingle || !directPresentation.owns(view) ||
+            !view.isAttachedToWindow || view.display?.displayId != displayId) return false
+        return when (val video = view.videoSurfaceView) {
+            is android.view.SurfaceView -> directLifecycle.surface != null && directLifecycle.recovery.hasAcknowledgedFrame
+            // The dedicated window owns this TextureView. Its consumer supplies
+            // a timestamp only after acquiring a buffer from its own producer.
+            is android.view.TextureView -> video.isAvailable && video.surfaceTexture?.timestamp?.let { it != 0L } == true
+            else -> false
+        }
+    }
+
     internal fun setComposedOutputDisplay(owner: Any, displayId: Int?) {
         if (displayId == null) {
             if (outputDisplayOwner !== owner) return

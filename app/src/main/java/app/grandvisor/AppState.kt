@@ -3,6 +3,7 @@ package app.grandvisor
 import app.grandvisor.tiled.ArchiveCameraChange.Block as CameraBlock
 
 import app.grandvisor.cast.LocalCastMedia
+import app.grandvisor.cast.local.ExternalPresentationOutput
 import app.grandvisor.tiled.NativeStitchingSelection
 
 import androidx.media3.common.C
@@ -1278,24 +1279,23 @@ class AppState(
     }
     internal var externalDisplayRequested by mutableStateOf(false)
         private set
-    internal var externalDisplayActive by mutableStateOf(false)
-        private set
+    private var externalDisplayOutput by mutableStateOf<ExternalPresentationOutput?>(null)
+    internal val externalDisplayActive get() = externalDisplayOutput != null
     internal var externalDisplayName by mutableStateOf("Wireless display")
         private set
     private var externalDisplayGeneration = 0L
-    private var externalDisplaySecure = false
+    private val externalDisplaySecure get() = externalDisplayOutput?.secure == true
     internal var stopExternalDisplay: () -> Unit = {}
     private var externalRequestDeadline = 0L
     internal fun reportExternalDisplayStatus(text: String) { message = text }
-    internal fun setExternalDisplay(active: Boolean, name: String = externalDisplayName, secure: Boolean = false) {
-        if (externalDisplayActive != active) externalDisplayGeneration++
-        externalDisplaySecure = active && secure
-        externalDisplayActive = active
+    internal fun setExternalDisplay(output: ExternalPresentationOutput?, name: String = externalDisplayName) {
+        if (externalDisplayOutput !== output) externalDisplayGeneration++
+        externalDisplayOutput = output
         externalDisplayName = name
     }
     internal fun clearExternalDisplayRequest() {
         externalDisplayRequested = false
-        setExternalDisplay(false)
+        setExternalDisplay(null)
         tiles.forEach { it.feed.setExternalQualityFloor(false) }
     }
     internal fun requestExternalDisplayPlayback() {
@@ -12851,11 +12851,19 @@ class AppState(
         return (settings.directorMode == DirectorMode.AUTO && settings.directorPitOnboards) || directorPitTrialCurrent()
     }
 
+    private fun directorExternalFrameReady(programme: Tile): Boolean {
+        val output = externalDisplayOutput ?: return true
+        val owner = singleDecoderScenePlayer ?: return programme.feed.hasDirectFrameOnDisplay(output.displayId)
+        val atlas = installedAtlasFor(owner) ?: return false
+        return owner.planSOutputDisplayId() == output.displayId &&
+            output.video.hasSubmitted(atlas.generation, atlas.sourceRevision, programme.id)
+    }
+
     internal fun directorPlaybackReady(): Boolean {
         val broadcast = tiles.singleOrNull { it.audible } ?: return false
         return auth == AuthState.SIGNED_IN && broadcast.channel.hasBroadcastGraphics &&
             (runningClearProgramme(broadcast.contentId, allowDirectorOutput = true) != null && observedActiveVideoDecoders == 1 ||
-                runningIndependentDirector(broadcast)) &&
+                runningIndependentDirector(broadcast)) && directorExternalFrameReady(broadcast) &&
             !arranging && !browsing && !laptopActive && focusTileId == null &&
             picker == null && tileMenu == null && !qualitySheetOpen && !PlanRBenchmarkRequest.running &&
             !archiveCompositionStarting && cameraPublication == null && planA22SelectionSettled && overtakePlaybackReady()
@@ -12952,7 +12960,8 @@ class AppState(
                     !benchmarkSeekPending
             },
             wanted = {
-                directorPitEnabled() && directorPitVisits.containsAll(batch) && directorMayStartCamera()
+                directorPitEnabled() && directorPitVisits.containsAll(batch) && directorMayStartCamera() &&
+                    directorExternalFrameReady(programme)
             },
         )
         val request = DirectorPitAddition(selected.toMap(), isCurrent = {
@@ -13159,7 +13168,7 @@ class AppState(
             },
             wanted = {
                 settings.directorMode == DirectorMode.AUTO && selected.view in settings.directorViews &&
-                    active(selected) && directorMayStartCamera()
+                    active(selected) && directorMayStartCamera() && directorExternalFrameReady(programme)
             },
         )
         val request = DirectorPitAddition(offers, isCurrent = {
@@ -13192,8 +13201,10 @@ class AppState(
         directorAndroidOutput == DirectorAndroidOutput.RETIRING_PRESENTATION -> "WIRELESS_DISPLAY_RETIRING"
         externalDisplayActive && programme?.feed?.sourceStream?.licenseUrl != null && !externalDisplaySecure ->
             "WIRELESS_SECURE_OUTPUT_REQUIRED"
-        externalDisplayActive && (protectedCompositionHost != null || decoderMode != DecoderMode.MULTIPLE) ->
+        externalDisplayActive && protectedRollingSceneActive ->
             "WIRELESS_COMPOSITION_EDIT_UNAVAILABLE"
+        externalDisplayActive && programme != null && !directorExternalFrameReady(programme) ->
+            "WIRELESS_AWAITING_PROGRAMME_FRAME"
         cameraPublication != null || directorPublicationSettling() -> "PREVIOUS_EDIT_SETTLING"
         else -> "PLAYBACK_NOT_READY"
     }

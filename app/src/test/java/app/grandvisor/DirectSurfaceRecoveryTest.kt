@@ -65,9 +65,12 @@ class DirectSurfaceRecoveryTest {
     }
     @Test fun sustainedOutputGapRebindsOnceAndDoesNotLoop() {
         val r=DirectSurfaceRecovery()
+        assertFalse(r.hasAcknowledgedFrame)
         r.acknowledge()
+        assertTrue(r.hasAcknowledgedFrame)
         for(i in 0..2) assertEquals(DirectSurfaceRecovery.Action.NONE,r.observeProgress(i*1000L,true,10,i*1000L))
         assertEquals(DirectSurfaceRecovery.Action.REBIND,r.observeProgress(3000,true,10,3000))
+        assertFalse(r.hasAcknowledgedFrame)
         assertEquals("SUSTAINED_CODEC_OUTPUT_STALL",r.stage)
         assertEquals(DirectSurfaceRecovery.Action.NONE,r.observe(4000,true))
         assertEquals(DirectSurfaceRecovery.Action.NONE,r.observe(5000,true))
