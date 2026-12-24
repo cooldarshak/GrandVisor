@@ -101,11 +101,10 @@ class CampaignButtonsAndroidTest {
             val expectedState = if (visible) hide else show
             val action = if (visible) show else hide
             top()
-            waitFor("Resource tests are ${if (visible) "expanded" else "collapsed"}") {
-                if (find(expectedState, false)) return@waitFor true
-                if (find(action, true)) inst.waitForIdleSync()
-                find(expectedState, false)
-            }
+            // The accessibility tree can lag a Compose frame. Submit one
+            // toggle click, then observe the new state without clicking again.
+            if (!find(expectedState, false)) press(action)
+            waitFor("Resource tests are ${if (visible) "expanded" else "collapsed"}") { find(expectedState, false) }
         }
         fun idle() {
             assertFalse(PlanRBenchmarkRequest.running)

@@ -86,6 +86,7 @@ class Media3TimelinePreflightAndroidTest {
         val successor = Source("queued-successor")
         val currentReady = CompletableDeferred<Unit>()
         val slid = CompletableDeferred<Unit>()
+        val activeCutEnd = CompletableDeferred<Long>()
         val nextWindow = CompletableDeferred<Pair<Long, Long>>()
         val rolling = object : WrappingMediaSource(prior) {
             private lateinit var original: Timeline
@@ -119,9 +120,15 @@ class Media3TimelinePreflightAndroidTest {
             player.volume = 0f
             player.addListener(object : Player.Listener {
                 override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-                    if (!timeline.isEmpty && player.currentMediaItemIndex == 0 &&
-                        timeline.getWindow(0, Timeline.Window()).positionInFirstPeriodUs == 1_000_000L)
-                        slid.complete(Unit)
+                    if (timeline.isEmpty || player.currentMediaItemIndex != 0) return
+                    val window = timeline.getWindow(0, Timeline.Window())
+                    if (window.positionInFirstPeriodUs != 1_000_000L) return
+                    slid.complete(Unit)
+                    // Media3 can rebase a dormant clip after it releases the
+                    // outgoing period. Verify the applied cut while it plays.
+                    val endUs = window.positionInFirstPeriodUs + window.durationUs
+                    if (reason == Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE && endUs != 10_000_000L)
+                        activeCutEnd.complete(endUs)
                 }
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_READY && player.currentMediaItem?.localConfiguration?.tag == "queued-prior")
@@ -161,16 +168,15 @@ class Media3TimelinePreflightAndroidTest {
                 endCut = checkNotNull(programmeSource.prepareEndCut(original, 3_000_000L))
                 assertEquals(3_000_000L, endCut.item.clippingConfiguration.endPositionUs)
                 player.replaceMediaItem(0, endCut.item)
-                player.play()
             }
             assertTrue(runBlocking { withTimeout(5_000L) { endCut.receipt.await() } })
+            assertEquals(3_000_000L, runBlocking { withTimeout(5_000L) { activeCutEnd.await() } })
+            instrument.runOnMainSync { player.play() }
             assertEquals(4_000_000L to 0L, runBlocking { withTimeout(8_000L) { nextWindow.await() } })
             runBlocking { withTimeout(5_000L) { lease.playerAttached.await() } }
             assertTrue(runBlocking { withTimeout(5_000L) { lease.retire().await() } })
             instrument.runOnMainSync {
                 assertEquals(1, player.currentMediaItemIndex)
-                val outgoing = player.currentTimeline.getWindow(0, Timeline.Window())
-                assertEquals(3_000_000L, outgoing.positionInFirstPeriodUs + outgoing.durationUs)
                 player.removeMediaItem(0)
                 assertEquals("queued-successor", player.currentMediaItem?.localConfiguration?.tag)
             }
