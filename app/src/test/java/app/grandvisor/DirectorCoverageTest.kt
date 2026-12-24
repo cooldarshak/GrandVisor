@@ -3,6 +3,7 @@ package app.grandvisor
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -77,6 +78,16 @@ class DirectorCoverageTest {
         assertTrue(director.sample(source, 7_999, null, emptyList(), enabled).isEmpty())
         assertEquals(listOf("16"), director.sample(source, 8_000, null, emptyList(), enabled).single().drivers)
         assertTrue(director.sample(source, 8_010, null, emptyList(), emptySet()).isEmpty())
+    }
+
+    @Test fun liveOnboardJoinsTheProgrammeInstantOnlyInsideItsOwnWindow() {
+        assertEquals(2_000L, directorLiveJoinPosition(7_000, 5_000, 3_000))
+        assertEquals(0L, directorLiveJoinPosition(5_000, 5_000, 3_000))
+        assertNull(directorLiveJoinPosition(4_999, 5_000, 3_000))
+        assertNull(directorLiveJoinPosition(8_000, 5_000, 3_000))
+        assertNull(directorLiveJoinPosition(7_000, null, 3_000))
+        assertNull(directorLiveJoinPosition(null, 5_000, 3_000))
+        assertNull(directorLiveJoinPosition(7_000, 5_000, -1))
     }
 
     @Test fun pitExitPairsAnApproachingRivalAndVerifiesBothStopsBeforeCallingAnUndercut() {

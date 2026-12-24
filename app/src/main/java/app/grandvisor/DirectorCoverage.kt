@@ -29,6 +29,13 @@ internal data class DirectorShot(val view: DirectorView, val drivers: List<Strin
     fun sameEvent(other: DirectorShot) = view == other.view && utc == other.utc && drivers == other.drivers
 }
 
+/** An exact race instant must be available in the onboard's own live window. */
+internal fun directorLiveJoinPosition(programmeUtcMs: Long?, windowStartUtcMs: Long?, durationMs: Long): Long? {
+    if (programmeUtcMs == null || windowStartUtcMs == null || windowStartUtcMs <= 0L ||
+        programmeUtcMs < windowStartUtcMs || durationMs <= 0L) return null
+    return (programmeUtcMs - windowStartUtcMs).takeIf { it < durationMs }
+}
+
 /**
  * A pit-exit shot needs time to read as a matchup after its cameras appear.
  * A seek, the master switch and the individual view switch still own retirement.

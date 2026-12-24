@@ -11640,6 +11640,31 @@ class AppState(
             val staged=linkedMapOf<Channel,FeedPlayer>()
             val stagedSurvivors=linkedMapOf<Tile,FeedPlayer>()
             try {
+            val liveDirectorProgramme = if (directorPit?.independentPlayers == true)
+                tiles.singleOrNull { it.audible }?.feed?.takeIf { it.playerOrNull?.isCurrentMediaItemLive == true }
+            else null
+            if (liveDirectorProgramme != null) {
+                streams.forEach { (channel, stream) ->
+                    val feed = newFeed(stream, startWithVideo = false)
+                    staged[channel] = feed
+                    feed.player.playWhenReady = false
+                    feed.setAudible(false)
+                }
+                val ready = awaitPreparedTimelines(staged.values.toList(), 8_000L, ::currentAddition, "Live Director onboard")
+                if (!currentAddition()) return@task
+                val programmeUtc = liveDirectorProgramme.wallClockMs()
+                val positions = if (ready) staged.values.mapNotNull { feed ->
+                    val player = feed.player
+                    if (!player.isCurrentMediaItemLive || !player.isCurrentMediaItemSeekable) null else
+                        directorLiveJoinPosition(programmeUtc, feed.windowStartMs(), player.duration)?.let { player to it }
+                } else emptyList()
+                if (positions.size != staged.size) {
+                    if (DiagnosticLogs.recording) android.util.Log.i("GrandVisorDirector",
+                        "DIRECTOR_LIVE_ADDITION_DECLINED reason=${if (ready) "UNAVAILABLE_RACE_POSITION" else "TIMELINE_TIMEOUT"}")
+                    return@task
+                }
+                positions.forEach { (player, position) -> player.seekTo(position) }
+            }
             // Prepare new owners before revoking an already rendered decoder.
             if(preparingSingle&&!first){
                 fun stage(stream:PlayInfo):FeedPlayer=newFeed(stream,startAt?:C.TIME_UNSET,
@@ -11754,6 +11779,7 @@ class AppState(
                 tiles.add(tile)
                 raise(tile)
                 added(tile)
+                if (liveDirectorProgramme != null) feed.player.playWhenReady = playing
             }
             // A fresh start uses the layout picked as default (Save layout makes it the custom one).
             if (first && pendingResume?.contentId != contentId) {
@@ -12896,14 +12922,21 @@ class AppState(
         !castBusy && !castingActive && !castPlaybackHandedOff &&
             directorAndroidOutput.supportsIndependentProgramme(programme.sourceStream.licenseUrl != null)
 
+    internal fun canDirectLiveOutput(): Boolean =
+        !isTclG09() && settings.decoderMode == DecoderMode.MULTIPLE && decoderMode == DecoderMode.MULTIPLE &&
+            protectedCompositionHost == null && tiles.singleOrNull { it.audible }?.let { programme ->
+                programme.contentId in sessions && directorIndependentOutputAllowed(programme.feed)
+            } == true
+
     private fun runningIndependentDirector(programme: Tile): Boolean =
-        !isLive && !inPip && !replayClipRunning && !replayClipRequested && !isTclG09() &&
+        !inPip && !replayClipRunning && !replayClipRequested && !isTclG09() &&
             playing && settings.decoderMode == DecoderMode.MULTIPLE && decoderMode == DecoderMode.MULTIPLE &&
             protectedCompositionHost == null && !directorIndependentEditBlocked() && !speedHeld &&
             !VideoThermalBudget.mainVideoOnly(playbackThermalStatus) &&
             programme.audible && programme in tiles && tiles.all { it.contentId == programme.contentId } &&
             directorIndependentOutputAllowed(programme.feed) && programme.feed.hasRenderedFirstFrame &&
-            programme.feed.activeVideoDecoderCount == 1 && programme.feed.playerOrNull?.isPlaying == true
+        programme.feed.activeVideoDecoderCount == 1 && programme.feed.playerOrNull?.isPlaying == true &&
+        (programme.feed.playerOrNull?.isCurrentMediaItemLive != true || programme.feed.wallClockMs() != null)
 
     private fun directorOfferCompatible(offer: PlayInfo, programme: Tile, independentPlayers: Boolean): Boolean {
         val protocol = ManifestProtocol.fromUrl(offer.url)
@@ -13110,8 +13143,13 @@ class AppState(
         }
     }
 
+    private fun directorLiveProgrammeHasReserve(): Boolean = !isLive ||
+        tiles.singleOrNull { it.audible }?.feed?.playerOrNull?.totalBufferedDuration?.let {
+            it >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS
+        } == true
+
     private fun directorMayStartCamera(): Boolean =
-        playing && !browsing && !laptopActive && focusTileId == null && !arranging &&
+        playing && directorLiveProgrammeHasReserve() && !browsing && !laptopActive && focusTileId == null && !arranging &&
             (if (canDirectBakedOutput()) chromeIdleDeadline.remainingMs(0L, DIRECTOR_CONTROLLER_IDLE_MS,
                 android.os.SystemClock.uptimeMillis()) == 0L && !castRemoteBuffering
             else !chromeVisible && !controlsFocused) &&
@@ -13202,7 +13240,7 @@ class AppState(
             return
         }
         if (!directorMayStartCamera()) {
-            logDirectorWait(decision, "CONTROLS_ACTIVE")
+            logDirectorWait(decision, if (directorLiveProgrammeHasReserve()) "CONTROLS_ACTIVE" else "PROGRAMME_BUFFER_RESERVE")
             directorPendingShot = null
             return
         }

@@ -15,13 +15,20 @@ def contents(path):
 
 
 class ProductionWiringTests(unittest.TestCase):
-    def test_live_director_keeps_observation_separate_from_camera_ownership(self):
+    def test_live_director_requires_admitted_output_and_a_prepared_camera_window(self):
         overlay = contents("app/src/main/java/app/grandvisor/OvertakeOverlay.kt")
-        self.assertIn("val observeOnly = app.isLive ||", overlay)
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        self.assertIn("val observeOnly = app.isLive && !app.canDirectLiveOutput()", overlay)
         self.assertIn("val director = !baked && app.settings.directorMode != DirectorMode.OFF", overlay)
         self.assertIn("if (pitDirector || observePitStops) directorPitFrame(t.laps, tick.utc)", overlay)
         self.assertIn("if (pitDirector && pits != null) app.directorPitTick(tick.epoch, pits)", overlay)
         self.assertIn("if (pitDirector) app.directorCoverageTick(tick.epoch, tick.utc", overlay)
+        staged = app.split("if (liveDirectorProgramme != null) {", 1)[1].split("// Prepare new owners", 1)[0]
+        self.assertIn("newFeed(stream, startWithVideo = false)", staged)
+        self.assertLess(staged.index("if (!currentAddition()) return@task"), staged.index("player.seekTo(position)"))
+        self.assertLess(staged.index("if (positions.size != staged.size)"), staged.index("player.seekTo(position)"))
+        self.assertIn("it >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS", app)
+        self.assertIn("playing && directorLiveProgrammeHasReserve()", app)
 
     def test_director_automation_uses_an_owned_installed_exchange(self):
         app = contents("app/src/main/java/app/grandvisor/AppState.kt")
@@ -648,8 +655,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("playbackAllocator, PitwallPlayerMemoryPolicy.Role.FEED, archiveForwardBuffers", feed)
         self.assertIn("receiverAllocator, PitwallPlayerMemoryPolicy.Role.RECEIVER", receiver)
         self.assertIn("DefaultLoadControl.Builder().setAllocator(allocator)", factory)
-        self.assertRegex(factory, r"DEFAULT_MIN_BUFFER_MS,\s*DefaultLoadControl.DEFAULT_MAX_BUFFER_MS, 1_000, 2_000")
-        self.assertIn("setBufferDurationsMs(5_000, 15_000, 1_000, 2_000)", factory)
+        self.assertIn("const val REBUFFER_FLOOR_MS = 2_000", factory)
+        self.assertRegex(factory, r"DEFAULT_MIN_BUFFER_MS,\s*DefaultLoadControl.DEFAULT_MAX_BUFFER_MS, 1_000, REBUFFER_FLOOR_MS")
+        self.assertIn("setBufferDurationsMs(5_000, 15_000, 1_000, REBUFFER_FLOOR_MS)", factory)
         self.assertEqual(archive.count("cache.canSpeculate("), 5)
         self.assertIn("!cache.canSpeculate(candidate,output)", archive)
         self.assertIn("!cache.canSpeculate(candidate, sizes.output)", archive)
@@ -1168,7 +1176,7 @@ class ProductionWiringTests(unittest.TestCase):
         survivor = state.split("private fun renderedDirectSurvivor(", 1)[1].split("private fun resumeLocalSingleFallback(", 1)[0]
         self.assertIn("tile.feed.hasRenderedFirstFrame && tile.feed.activeVideoDecoderCount == 1", survivor)
         self.assertIn("tile.feed.archiveSceneSession == null", survivor)
-        self.assertLess(add.index("singleDecoderFallbackTileId = directPreview.id"), add.index("streams.forEach { (channel, stream)"))
+        self.assertLess(add.index("singleDecoderFallbackTileId = directPreview.id"), add.index("val feed = staged[channel]?:newFeed("))
         self.assertIn("if(!currentAddition())return@task",add)
         self.assertIn("if(isLive||leaderTile()?.contentId!=contentId)null",add)
         self.assertLess(add.index("staged[channel]=feed"),add.index("restoreCompositionForSelection("))

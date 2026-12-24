@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.upstream.DefaultAllocator
 @OptIn(UnstableApi::class)
 internal object PitwallPlayerMemoryPolicy {
     enum class Role { FEED, RECEIVER, RADIO, CLEAR_COMPOSED_FIXTURE }
+    const val REBUFFER_FLOOR_MS = 2_000
 
     fun build(
         builder: ExoPlayer.Builder,
@@ -37,8 +38,8 @@ internal object PitwallPlayerMemoryPolicy {
             when (role) {
                 Role.FEED -> setBufferDurationsMs(
                     DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
-                    DefaultLoadControl.DEFAULT_MAX_BUFFER_MS, 1_000, 2_000)
-                Role.RECEIVER -> setBufferDurationsMs(5_000, 15_000, 1_000, 2_000)
+                    DefaultLoadControl.DEFAULT_MAX_BUFFER_MS, 1_000, REBUFFER_FLOOR_MS)
+                Role.RECEIVER -> setBufferDurationsMs(5_000, 15_000, 1_000, REBUFFER_FLOOR_MS)
                 Role.RADIO, Role.CLEAR_COMPOSED_FIXTURE -> Unit
             }
         }.build()

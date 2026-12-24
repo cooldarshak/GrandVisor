@@ -109,7 +109,8 @@ private data class OvertakeTick(val timing:SessionTiming?,val utc:Long,val epoch
 @Composable
 internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked: Boolean = false,
                              castController: Boolean = false) {
-    val observeOnly = app.isLive || castController && !app.canDirectBakedOutput() || app.protectedRollingSceneActive
+    val observeOnly = app.isLive && !app.canDirectLiveOutput() ||
+        castController && !app.canDirectBakedOutput() || app.protectedRollingSceneActive
     val setting = app.settings.activeOvertakeOptions
     val o = if (castController) setting.copy(predictor = false, confirmed = false) else setting
     val director = !baked && app.settings.directorMode != DirectorMode.OFF
