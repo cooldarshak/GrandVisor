@@ -1842,6 +1842,9 @@ class AppState(
             var pendingNativePump: Job? = null
             var stagedTiming: app.grandvisor.cast.CastTimingPublisher? = null
             var adoptedAttempt: Long? = null
+            val startedAt = android.os.SystemClock.elapsedRealtime()
+            fun elapsed() = android.os.SystemClock.elapsedRealtime() - startedAt
+            var phase = "PAIRING"
             try {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     provisional = app.grandvisor.cast.local.PitwallTls.connect(
@@ -1883,6 +1886,8 @@ class AppState(
                 val capabilities = kotlinx.coroutines.withTimeoutOrNull(95_000L) { candidate.capabilities.await() } ?: return@launch
                 if (!current() || needsTiming && (capabilities.optInt("pitwallOverlays") != 1 ||
                             capabilities.optInt("pitwallHandoffTiming") != 1)) return@launch
+                val pairedAt = elapsed()
+                phase = "MEDIA"
                 castAwaitingTvApprovalCode = null
                 val (load, custom) = when (media) {
                     is PairedDestinationMedia.Clear -> {
@@ -1956,6 +1961,8 @@ class AppState(
                     .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV")
                         .put("custom", custom.put("playbackId", loadId)))
                 if (!link.sendPlaybackLoad(load, advancing)) return@launch
+                val loadAt = elapsed()
+                phase = "FRAME_AND_CLOCK"
                 pendingNative?.takeIf { advancing }?.let { relay ->
                     pendingNativePump = launch {
                         try {
@@ -1999,6 +2006,8 @@ class AppState(
                     false
                 } == true
                 if (!ready || !current() || !aligned()) return@launch
+                val frameAt = elapsed()
+                phase = "TIMING_DRAW"
                 if (needsTiming) {
                     val timing = app.grandvisor.cast.CastTimingPublisher(context, this@AppState) clock@ {
                         val status = candidate.status ?: return@clock null
@@ -2027,7 +2036,11 @@ class AppState(
                     } == true
                     if (!drawn || !current() || !aligned()) return@launch
                 }
+                val timingAt = elapsed()
+                phase = "INCUMBENT_MUTE"
                 if (!mutePairedDestinationIncumbent(transfer) || !current() || !aligned()) return@launch
+                val mutedAt = elapsed()
+                phase = "DESTINATION_VOLUME"
                 val requestedMute = mutedAll
                 if (!candidate.requestVolume(link, if (requestedMute) 0 else 1) ||
                     kotlinx.coroutines.withTimeoutOrNull(CAST_RETAINED_LAYOUT_RECEIPT_MS) { candidate.volumeApplied.await() } == null ||
@@ -2077,13 +2090,18 @@ class AppState(
                 }
                 castStatus = "Playing on $castDeviceName."
                 message = castStatus
-                android.util.Log.i("PitwallCast", "PAIRED_DESTINATION_HANDOFF from=$incumbentLoad to=$loadId epoch=${status.epoch}")
+                android.util.Log.i("PitwallCast", "PAIRED_DESTINATION_HANDOFF from=$incumbentLoad to=$loadId epoch=${status.epoch} " +
+                    "mode=${media.javaClass.simpleName} map=${requestedMap != MapMode.OFF} tower=$requestedTower " +
+                    "pairMs=$pairedAt prepareMs=${loadAt - pairedAt} alignMs=${frameAt - loadAt} " +
+                    "timingMs=${timingAt - frameAt} muteMs=${mutedAt - timingAt} volumeMs=${elapsed() - mutedAt}")
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) {
                 android.util.Log.w("PitwallCast", "PAIRED_DESTINATION_HANDOFF_FAILED type=${failure.javaClass.simpleName}")
             } finally {
                 pendingNativePump?.cancel()
                 if (adoptedAttempt == null) {
+                    android.util.Log.i("PitwallCast", "PAIRED_DESTINATION_HANDOFF_RETAINED phase=$phase elapsedMs=${elapsed()} " +
+                        "from=$incumbentLoad to=$loadId retained=${ownsPairedDestinationIncumbent(transfer)}")
                     pendingConnection?.close() ?: runCatching { provisional?.socket?.close() }
                     castResources.closeArchiveSession(pendingRelay)
                     castResources.closeNativeSession(pendingNative)
