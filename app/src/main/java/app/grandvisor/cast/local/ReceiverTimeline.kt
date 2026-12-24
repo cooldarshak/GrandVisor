@@ -38,7 +38,8 @@ internal class PendingReceiverLoad(val id:String,positionMs:Long,
         set(value) { field = value; volumeCommand = value }
     data class Snapshot(val positionMs:Long,val playing:Boolean,val speed:Float,val volume:Float)
     data class Transport(val playing: Boolean, val speed: Float, val volume: Float)
-    private var explicitlySought = false
+    var explicitlySought = false
+        private set
     fun seek(targetMs: Long) {
         position = targetMs.coerceIn(0L, 604_800_000L)
         explicitlySought = true

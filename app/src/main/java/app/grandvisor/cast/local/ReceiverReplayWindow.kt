@@ -9,6 +9,23 @@ import androidx.media3.exoplayer.dash.manifest.DashManifest
 /** Starting coordinates for a frozen, explicit relay manifest with one period. */
 @OptIn(UnstableApi::class)
 internal object ReceiverReplayWindow {
+    /** The native relay exposes explicit independent video segments. Only a
+     * boundary also covered by programme audio can become a replacement cut. */
+    fun nextNativeCutMs(manifest: DashManifest, originMs: Long, positionMs: Long,
+                        actualWindowStartUs: Long, maxWaitMs: Long): Long? {
+        if (maxWaitMs <= 0L || startPositionMs(manifest, originMs, positionMs, actualWindowStartUs) == null) return null
+        val index = manifest.getPeriod(0).adaptationSets.singleOrNull { it.type == C.TRACK_TYPE_VIDEO }
+            ?.representations?.singleOrNull()?.index ?: return null
+        val durationUs = manifest.getPeriodDurationUs(0)
+        val periodPositionUs = (positionMs - originMs) * 1_000L
+        val next = index.getSegmentNum(periodPositionUs, durationUs) + 1L
+        if (next - index.firstSegmentNum !in 0L until index.getSegmentCount(durationUs)) return null
+        val boundaryMs = originMs + (index.getTimeUs(next) + 999L) / 1_000L
+        if (boundaryMs - positionMs !in 1L..maxWaitMs ||
+            startPositionMs(manifest, originMs, boundaryMs, actualWindowStartUs) == null) return null
+        return boundaryMs
+    }
+
     fun startPositionMs(manifest: DashManifest, originMs: Long, targetMs: Long,
                         actualWindowStartUs: Long? = null): Long? {
         if (originMs < 0 || targetMs < originMs || targetMs > 604_800_000L || manifest.periodCount != 1) return null

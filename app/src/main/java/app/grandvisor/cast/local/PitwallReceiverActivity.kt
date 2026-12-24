@@ -72,6 +72,7 @@ import org.json.JSONObject
 
 private const val MAX_RELAY_MANIFEST_BYTES = 2 * 1024 * 1024
 private const val REPLACEMENT_PICTURE_DEADLINE_MS = 8_000L
+private const val REPLACEMENT_NEAR_CUT_MS = 350L
 private val NATIVE_REPLAY_REPRESENTATION = Regex("cast-[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}-video")
 
 /** An opt-in foreground TV receiver. Exactly one ExoPlayer/video renderer, irrespective of windows. */
@@ -1032,13 +1033,16 @@ class PitwallReceiverActivity : ComponentActivity() {
                         priorPlayer.playbackState == Player.STATE_READY && (!priorPlayer.playWhenReady ||
                             priorPlayer.totalBufferedDuration >= 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS)) {
                         val cache = ReceiverReplayStartup()
+                        val warmMs = if (!candidate.explicitlySought && priorPlayer.isPlaying && priorPlayer.playbackParameters.speed == 1f)
+                            ReceiverReplayWindow.nextNativeCutMs(initialTimeline.manifest, replayOrigin, requestedMs,
+                                initialTimeline.startUs, REPLACEMENT_NEAR_CUT_MS) ?: requestedMs else requestedMs
                         startup = cache
                         // Speculate only during work already required for the
                         // candidate. The normal load never waits for this job.
                         startupJob = launch {
                             try {
                                 kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
-                                    cache.prepare(initialTimeline.manifest, replayOrigin, requestedMs, programme, preflightFactory)
+                                    cache.prepare(initialTimeline.manifest, replayOrigin, warmMs, programme, preflightFactory)
                                 }
                             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
                             catch (error: Exception) {
@@ -1156,18 +1160,10 @@ class PitwallReceiverActivity : ComponentActivity() {
                 require(replayOrigin == null || preparedStartMs != null) {
                     "The replacement relay no longer covers the current TV replay position"
                 }
-                val bytesStaged = startup?.seal() ?: 0
-                startupJob?.cancel()
                 val continuation = if (preparedStartMs != null && nativeFormat != null && priorPlayer != null && continuationManifest != null)
                     replayContinuation(priorPlayer, candidateMetadata, nativeFormat, continuationManifest, retainedGrant ?: owned) else null
                 require(!automaticCamera || continuation != null && automaticProgrammeReady()) {
                     "The automatic camera cannot continue on the current TV player"
-                }
-                retainedGrant?.let {
-                    require(it === widevine && it.coversContinuation(requireNotNull(request)) && continuation != null &&
-                        sameGrantProgramme(continuationManifest)) {
-                        "The TV's existing playback grant no longer matches the replacement"
-                    }
                 }
                 val finalGrant = retainedGrant ?: owned
                 val reusableTimeline = workingTimeline?.takeIf { continuation != null && it.grant === finalGrant }
@@ -1177,10 +1173,42 @@ class PitwallReceiverActivity : ComponentActivity() {
                 }
                 if (!ownsCandidate()) return@launch
                 requested = requestedPosition()
+                if (reusableTimeline != null && priorPlayer != null && replayOrigin != null && requested.playing &&
+                    !candidate.explicitlySought && requested.speed == 1f && priorPlayer.isPlaying &&
+                    priorPlayer.totalBufferedDuration >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) {
+                    val cut = ReceiverReplayWindow.nextNativeCutMs(reusableTimeline.manifest, replayOrigin, requested.positionMs,
+                        reusableTimeline.startUs, REPLACEMENT_NEAR_CUT_MS)
+                    if (cut != null) {
+                        val frameMs = priorPlayer.videoFormat?.frameRate?.takeIf { it.isFinite() && it > 0f }
+                            ?.let { kotlin.math.ceil(1_000.0 / it).toLong().coerceIn(1L, REPLACEMENT_NEAR_CUT_MS) } ?: 40L
+                        val aligned = kotlinx.coroutines.withTimeoutOrNull(REPLACEMENT_NEAR_CUT_MS) {
+                            while (ownsCandidate() && !candidate.explicitlySought && priorPlayer.isPlaying &&
+                                priorPlayer.totalBufferedDuration >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) {
+                                val next = requestedPosition()
+                                if (!next.playing || next.speed != 1f || next.positionMs > cut + frameMs) break
+                                if (next.positionMs >= cut) return@withTimeoutOrNull next.copy(positionMs = cut)
+                                delay(15L)
+                            }
+                            null
+                        }
+                        if (!ownsCandidate()) return@launch
+                        requested = aligned ?: requestedPosition()
+                        if (aligned != null) Log.i("PitwallReceiver", "CAST_REPLAY_NATIVE_CUT load=${candidate.id} positionMs=$cut")
+                    }
+                }
                 preparedStartMs = replayOrigin?.let { origin -> inspectedTimeline?.position(origin, requested.positionMs) }
                 require(replayOrigin == null || preparedStartMs != null) {
                     "The replacement relay no longer covers the current TV programme position"
                 }
+                require(!automaticCamera || automaticProgrammeReady()) { "The TV programme lost its replacement buffer reserve" }
+                retainedGrant?.let {
+                    require(it === widevine && it.coversContinuation(requireNotNull(request)) && continuation != null &&
+                        sameGrantProgramme(continuationManifest)) {
+                        "The TV's existing playback grant no longer matches the replacement"
+                    }
+                }
+                val bytesStaged = startup?.seal() ?: 0
+                startupJob?.cancel()
                 nextBody.put("time",requested.positionMs/1000.0).put("speed",requested.speed).put("volume",requested.volume)
                 // Keep the incumbent demand and its sampled clock until commit.
                 loadingJob=null // Do not cancel this coroutine inside stopPlayback.

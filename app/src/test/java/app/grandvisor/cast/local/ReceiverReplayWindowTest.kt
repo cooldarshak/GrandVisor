@@ -59,6 +59,13 @@ class ReceiverReplayWindowTest {
         assertNull(ReceiverReplayWindow.startPositionMs(manifest(videoSecond = 7_000), 10_000L, explicit))
     }
 
+    @Test fun aNearVideoBoundaryMustAlsoHaveProgrammeCoverageInTheOpenedWindow() {
+        assertEquals(16_000L, ReceiverReplayWindow.nextNativeCutMs(manifest(), 10_000L, 15_700L, 4_200_000L, 350L))
+        assertNull(ReceiverReplayWindow.nextNativeCutMs(manifest(), 10_000L, 15_600L, 4_200_000L, 350L))
+        assertNull(ReceiverReplayWindow.nextNativeCutMs(manifest(), 10_000L, 15_700L, 5_800_000L, 350L))
+        assertNull(ReceiverReplayWindow.nextNativeCutMs(manifest(videoSecond = 12_000), 10_000L, 15_700L, 4_200_000L, 7_000L))
+    }
+
     @Test fun replacementStartupConsumesOnlyExactWholeResourcesOnceAndExpiresUnusedBytes() {
         var now = 0L
         val reads = mutableListOf<String?>()
