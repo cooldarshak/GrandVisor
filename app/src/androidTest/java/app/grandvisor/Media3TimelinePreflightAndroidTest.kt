@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.ByteArrayDataSource
@@ -17,6 +18,7 @@ import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.grandvisor.cast.local.ReceiverReplayWindow
+import app.grandvisor.cast.local.ReceiverProgrammeWindows
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
@@ -73,6 +75,57 @@ class Media3TimelinePreflightAndroidTest {
             instrument.runOnMainSync { player.release() }
         }
         assertEquals(1,successor.released.get())
+        verifyQueuedProgrammeLease()
+    }
+
+    private fun verifyQueuedProgrammeLease() {
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val prior = Source("queued-prior")
+        val successor = Source("queued-successor")
+        val nextWindow = CompletableDeferred<Pair<Long, Long>>()
+        lateinit var player: ExoPlayer
+        lateinit var lease: Media3TimelinePreflight
+        instrument.runOnMainSync {
+            val bandwidth = DefaultBandwidthMeter.getSingletonInstance(instrument.targetContext)
+            player = ExoPlayer.Builder(instrument.targetContext).setBandwidthMeter(bandwidth).build()
+            player.volume = 0f
+            player.addListener(object : Player.Listener {
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    if (mediaItem?.localConfiguration?.tag != "queued-successor" ||
+                        reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
+                    val window = player.currentTimeline.getWindow(player.currentMediaItemIndex, Timeline.Window())
+                    nextWindow.complete(window.positionInFirstPeriodUs to window.defaultPositionUs)
+                }
+            })
+            player.setMediaSource(ReceiverProgrammeWindows.clipped(prior))
+            player.prepare()
+            lease = Media3TimelinePreflight(successor, player.playbackLooper, bandwidth)
+        }
+        try {
+            assertTrue(runBlocking { withTimeout(5_000L) { lease.begin().await() } })
+            instrument.runOnMainSync {
+                val original = checkNotNull(player.currentMediaItem)
+                assertEquals("queued-prior", original.localConfiguration?.tag)
+                player.addMediaSource(ReceiverProgrammeWindows.queued(lease.source, 4_000_000L))
+                player.replaceMediaItem(0, ReceiverProgrammeWindows.itemClip(original, 0L, 1_000_000L))
+                player.play()
+            }
+            assertEquals(4_000_000L to 0L, runBlocking { withTimeout(8_000L) { nextWindow.await() } })
+            runBlocking { withTimeout(5_000L) { lease.playerAttached.await() } }
+            assertTrue(runBlocking { withTimeout(5_000L) { lease.retire().await() } })
+            instrument.runOnMainSync {
+                assertEquals(1, player.currentMediaItemIndex)
+                player.removeMediaItem(0)
+                assertEquals("queued-successor", player.currentMediaItem?.localConfiguration?.tag)
+            }
+            assertEquals(1, prior.prepared.get())
+            assertEquals(1, successor.prepared.get())
+        } finally {
+            lease.retire()
+            instrument.runOnMainSync { player.release() }
+        }
+        assertEquals(1, prior.released.get())
+        assertEquals(1, successor.released.get())
     }
 
     @Test fun actualRollingDashWindowReanchorsTheReceiverWithoutStartingADecoder() {

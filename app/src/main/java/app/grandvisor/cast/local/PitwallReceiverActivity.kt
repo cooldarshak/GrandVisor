@@ -42,11 +42,7 @@ import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.exoplayer.analytics.AnalyticsListener
-import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.source.ForwardingTimeline
-import androidx.media3.exoplayer.source.MediaSource
-import androidx.media3.exoplayer.source.WrappingMediaSource
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.dash.manifest.DashManifest
 import androidx.media3.exoplayer.drm.DrmSessionManager
@@ -1483,7 +1479,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             prepared.preflight.source
         } else nativeReceiverDashSource(data, mediaItem)
         val source = requireNotNull(receiverSourceAllocations).source(
-            receiverProgrammeWindow(candidate), Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
+            ReceiverProgrammeWindows.clipped(candidate), Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
         check(player === current && (decoderCount == 1 || continuationRollback?.returning == true && decoderCount == 0))
         continuationAudioBaseline = receiverProgrammeTrace?.takeIf { DiagnosticLogs.recording }?.snapshot()
         beginReplayContinuation(continuation, body, requested, requested.positionMs)
@@ -1568,26 +1564,6 @@ class PitwallReceiverActivity : ComponentActivity() {
             widevine?.sessions?.let { sessions -> setDrmSessionManagerProvider { sessions } }
         }.createMediaSource(item)
 
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private fun receiverProgrammeWindow(source: MediaSource, startUs: Long = 0L): ClippingMediaSource =
-        ClippingMediaSource.Builder(source)
-            .setStartPositionUs(startUs)
-            .setEnableInitialDiscontinuity(false)
-            .setEnableClippingInMediaPeriod(true)
-            .build()
-
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private fun queuedProgrammeWindow(source: MediaSource, startUs: Long): MediaSource =
-        object : WrappingMediaSource(receiverProgrammeWindow(source, startUs)) {
-            override fun onChildSourceInfoRefreshed(newTimeline: Timeline) {
-                refreshSourceInfo(object : ForwardingTimeline(newTimeline) {
-                    override fun getWindow(windowIndex: Int, window: Timeline.Window,
-                                           defaultPositionProjectionUs: Long): Timeline.Window =
-                        super.getWindow(windowIndex, window, 0L).apply { defaultPositionUs = 0L }
-                })
-            }
-        }
-
     private fun captureContinuationRollback(candidateId: String, current: ExoPlayer): ReceiverContinuationRollback? {
         val previous = playData ?: return null
         val priorScene = scene ?: return null
@@ -1622,13 +1598,11 @@ class PitwallReceiverActivity : ComponentActivity() {
             requested.volume != current.volume ||
             cut.oldWindowEndUs / 1_000L <= current.currentPosition) return false
         val rollback = captureContinuationRollback(request.id, current) ?: return false
-        val original = current.getMediaItemAt(0).buildUpon().setClippingConfiguration(
-            MediaItem.ClippingConfiguration.Builder().setStartPositionUs(receiverClipStartUs).build()).build()
-        val clipped = original.buildUpon().setClippingConfiguration(MediaItem.ClippingConfiguration.Builder()
-            .setStartPositionUs(receiverClipStartUs).setEndPositionUs(Math.addExact(receiverClipStartUs, cut.oldWindowEndUs))
-            .build()).build()
+        val original = ReceiverProgrammeWindows.itemClip(current.getMediaItemAt(0), receiverClipStartUs)
+        val clipped = ReceiverProgrammeWindows.itemClip(original, receiverClipStartUs,
+            Math.addExact(receiverClipStartUs, cut.oldWindowEndUs))
         val source = requireNotNull(receiverSourceAllocations).source(
-            queuedProgrammeWindow(ready.preflight.source, cut.newWindowStartUs), Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
+            ReceiverProgrammeWindows.queued(ready.preflight.source, cut.newWindowStartUs), Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
         val queue = QueuedReplayCut(request, body, continuation, original, rollback, cut,
             Math.addExact(ready.startUs, cut.newWindowStartUs), originUs, expectedAudio,
             videoDecoderSerial, android.os.SystemClock.elapsedRealtime())
@@ -2420,7 +2394,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             body.optJSONObject("metadata")?.optJSONObject("custom")?.optBoolean("pitwallBaked") == true,
             (body.optDouble("time", 0.0) * 1000).toLong(), originMs)
         if (nativeAtlas && !direct && MimeTypes.APPLICATION_MPD.equals(mime, ignoreCase = true)) {
-            val source = sourceAllocations.source(receiverProgrammeWindow(nativeReceiverDashSource(data, item)),
+            val source = sourceAllocations.source(ReceiverProgrammeWindows.clipped(nativeReceiverDashSource(data, item)),
                 Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
             if (start == null) next.setMediaSource(source) else next.setMediaSource(source, start)
         } else if (start == null) next.setMediaItem(item) else next.setMediaItem(item, start)
