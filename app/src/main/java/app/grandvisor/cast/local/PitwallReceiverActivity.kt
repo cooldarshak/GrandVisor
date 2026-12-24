@@ -1484,15 +1484,13 @@ class PitwallReceiverActivity : ComponentActivity() {
         current.prepare()
         if (continuation.resized) Log.i("PitwallReceiver", "CAST_REPLAY_RETAINED_ATLAS_RESIZE load=$id " +
             "coded=${continuation.atlas.codedWidth}x${continuation.atlas.codedHeight} fps=${continuation.atlas.frameRate}")
-        val rollback = continuationRollback
-        if (rollback != null) {
-            continuationPictureWatch?.cancel()
-            continuationPictureWatch = lifecycleScope.launch {
-                delay(REPLACEMENT_PICTURE_DEADLINE_MS)
-                if (samePlayerReplayLoad == id && playbackId() == id && !renderingReported && player === current) {
-                    if (!recoverReceiverContinuation("FIRST_PICTURE_TIMEOUT"))
-                        fail("The TV did not submit a replacement picture", rollback.rejectedLoad)
-                }
+        continuationPictureWatch?.cancel()
+        continuationPictureWatch = lifecycleScope.launch {
+            delay(REPLACEMENT_PICTURE_DEADLINE_MS)
+            if (samePlayerReplayLoad == id && playbackId() == id && !renderingReported &&
+                player === current && !retiringFailedContinuation()) {
+                if (!recoverReceiverContinuation("FIRST_PICTURE_TIMEOUT"))
+                    fail("The TV did not submit a replacement picture", id)
             }
         }
         status = "Preparing the replacement cameras…"
