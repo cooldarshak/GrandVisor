@@ -884,8 +884,6 @@ class PitwallReceiverActivity : ComponentActivity() {
             var ownedEpoch=epoch
             var authorizationStarted=false
             try {
-                val account = request?.let { ReceiverWidevine.prepareAccount(this@PitwallReceiverActivity) }
-                if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
                 val continuationId = candidateMetadata.optString("pitwallReplayContinuation")
                 val replayOrigin = if (continuationId.isNotEmpty()) {
                     val old = streamMetadata()
@@ -901,6 +899,11 @@ class PitwallReceiverActivity : ComponentActivity() {
                     }
                     replacement.optLong("originMs", -1L)
                 } else null
+                val activeGrant = widevine
+                val reusableAccount = request?.takeIf { replayOrigin != null }?.let { activeGrant?.continuationAccount(it.contentId) }
+                    ?.takeIf { it.matchesCurrent(this@PitwallReceiverActivity) }
+                val account = request?.let { reusableAccount ?: ReceiverWidevine.prepareAccount(this@PitwallReceiverActivity) }
+                if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
                 val timeline = if (replayOrigin != null)
                     prepareRelayReplayTimeline(nextBody, requireNotNull(preflightFactory), requireNotNull(priorPlayer))
                 else null
@@ -909,7 +912,6 @@ class PitwallReceiverActivity : ComponentActivity() {
                         verifyRelayManifest(nextBody,preflightFactory)
                     }
                 } else null
-                account?.requireCurrent(this@PitwallReceiverActivity)
                 if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
                 val programme = NativeAudioControl.initialIndex(candidateMetadata)
                 if (preflightFactory != null && programme != null) {
@@ -948,7 +950,12 @@ class PitwallReceiverActivity : ComponentActivity() {
                 }
                 if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
                 if(request!=null){
+                    account?.requireCurrent(this@PitwallReceiverActivity)
                     if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
+                    if (reusableAccount != null && activeGrant?.continuationAccount(request.contentId) !== reusableAccount)
+                        throw java.io.IOException("The TV network changed during replacement preparation")
+                    if (reusableAccount != null && DiagnosticLogs.recording)
+                        Log.i("PitwallReceiver", "TV_REPLAY_ACCOUNT_REUSED load=${candidate.id}")
                     // The provider may supersede the incumbent grant as soon
                     // as this authorized request starts. Stop asking the
                     // sender to extend that relay before requesting it.
@@ -960,7 +967,18 @@ class PitwallReceiverActivity : ComponentActivity() {
                     // Even if a newer LOAD cancels this coroutine, the
                     // service may already have superseded the prior PLAY.
                     rollback?.entitlementUntouched=false
-                    owned=requireNotNull(account).authorize(request)
+                    owned = try {
+                        requireNotNull(account).authorize(request)
+                    } catch (failure: F1TvHttpException) {
+                        if (reusableAccount == null || failure.status != 401 || failure.endpoint != "CONTENT/PLAY") throw failure
+                        if (DiagnosticLogs.recording) Log.i("PitwallReceiver", "TV_REPLAY_ACCOUNT_REFRESH load=${candidate.id} status=401")
+                        val refreshed = ReceiverWidevine.prepareAccount(this@PitwallReceiverActivity)
+                        refreshed.requireCurrent(this@PitwallReceiverActivity)
+                        if (epoch != loadEpoch || pendingAuthorization !== candidate || connection !== priorConnection ||
+                            !approved || destroyed) return@launch
+                        require(refreshed.matchesAccount(reusableAccount)) { "The TV playback account changed during replacement" }
+                        refreshed.authorize(request)
+                    }
                 }
                 if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
                 // Authorization has not started playback or opened a codec.

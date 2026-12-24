@@ -1742,7 +1742,7 @@ class ProductionWiringTests(unittest.TestCase):
         play=receiver.split("private fun play(body: JSONObject)",1)[1].split("private fun selectNativeAudio(",1)[0]
         auth=contents(prefix+"cast/local/ReceiverWidevine.kt")
         account=auth.split("suspend fun prepareAccount(",1)[1]
-        authorize="owned=requireNotNull(account).authorize(request)"
+        authorize="requireNotNull(account).authorize(request)"
         self.assertIn("val retainPrevious=active&&player!=null&&renderingReported",play)
         self.assertIn("pendingAuthorization!==candidate",play)
         self.assertLess(play.index("requireNativeRelayVideoFormat(verifiedDash"), play.index(authorize))
@@ -1764,6 +1764,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(play.index("loadingJob=null // Do not cancel"),play.index("beginRequestedLoad(nextBody"))
         self.assertLess(play.index("ReceiverWidevine.prepareAccount"),play.index(authorize))
         self.assertLess(play.index("account?.requireCurrent"),play.index(authorize))
+        self.assertIn("activeGrant?.continuationAccount(it.contentId)", play)
+        self.assertIn('failure.status != 401 || failure.endpoint != "CONTENT/PLAY"', play)
+        self.assertLess(play.index("refreshed.matchesAccount(reusableAccount)"), play.index("refreshed.authorize(request)"))
         self.assertIn("api.login(token)",account)
         self.assertNotIn("api.contentPlay(",account)
         self.assertNotIn("api.multiPlay(",account)
@@ -3373,7 +3376,7 @@ class ProductionWiringTests(unittest.TestCase):
         receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
         play = receiver.split("private fun play(body: JSONObject)", 1)[1].split("private fun ownReplayStartup(", 1)[0]
         gate = "replayContinuation(priorPlayer, candidateMetadata, nativeFormat, continuationManifest, owned)"
-        self.assertLess(play.index("owned=requireNotNull(account).authorize(request)"), play.index(gate))
+        self.assertLess(play.index("requireNotNull(account).authorize(request)"), play.index(gate))
         fast = play.split("if (continuation != null)", 1)[1].split("stopPlayback()", 1)[0]
         self.assertIn("samePlayerPreviousAuthorization = widevine", fast)
         self.assertLess(fast.index("widevine = owned"), fast.index("installReplayContinuation"))
