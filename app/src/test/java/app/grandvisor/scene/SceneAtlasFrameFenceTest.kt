@@ -137,13 +137,17 @@ class SceneAtlasFrameFenceTest {
         fence.install(next, newScene)
         assertFalse(oldScene.sameEncodedAtlasAs(newScene))
         assertTrue(fence.continuesInput(oldScene, newScene))
+        assertFalse(fence.ownsScene(oldScene))
+        assertTrue(fence.ownsScene(newScene))
         assertFalse(fence.recordSubmission(surface, next.generation, 101_000L))
         fence.codecFrame("old", 1920, 1080, 20L, 200_000L, 199_000L)
         assertFalse(fence.allows(surface, next.generation, 200_000L, 201_000L))
         fence.codecFrame("new", 1920, 1080, 30L, 300_000L, 299_000L)
-        assertTrue(fence.allows(surface, next.generation, 300_000L, 301_000L))
+        assertFalse(fence.allows(surface, next.generation, 300_000L, 301_000L, oldScene.sourceRevision))
+        assertTrue(fence.allows(surface, next.generation, 300_000L, 301_000L, newScene.sourceRevision))
         assertSame(newScene, fence.sceneForSample(oldScene))
-        assertTrue(fence.recordSubmission(surface, next.generation, 301_000L))
+        assertFalse(fence.recordSubmission(surface, next.generation, 301_000L, oldScene.sourceRevision))
+        assertTrue(fence.recordSubmission(surface, next.generation, 301_000L, newScene.sourceRevision))
     }
 
     @Test fun lateLatchCannotReplaceNewerOutputButResetAllowsSeek() {

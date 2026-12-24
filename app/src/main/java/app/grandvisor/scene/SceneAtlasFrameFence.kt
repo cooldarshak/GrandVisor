@@ -57,6 +57,12 @@ internal class SceneAtlasFrameFence {
             surfaceGeneration==descriptor.generation
 
     @Synchronized fun installedDescriptor(): InstalledAtlasDescriptor? = installed
+
+    /** A retained secure surface cannot draw its new representation using an earlier crop map. */
+    @Synchronized fun ownsScene(scene: VideoScene): Boolean = installed?.let {
+        it.generation == scene.atlasGeneration && it.sourceRevision == scene.sourceRevision &&
+            it.codecFormatId == scene.codecFormatId
+    } == true
     @Synchronized fun attachedTo(owner:Any, descriptor:InstalledAtlasDescriptor):Boolean =
         installed === descriptor && surface === owner && surfaceGeneration == descriptor.generation
 
@@ -286,11 +292,13 @@ internal class SceneAtlasFrameFence {
     /** Called while the sampled OES image is owned by the render context.
      * Require an exact, unique release/PTS match, not notification order.
      * An unmatched image may be drained but must never be sampled. */
-    @Synchronized fun allows(owner: Any?, generation: Long, timestampNs: Long, latchNs: Long): Boolean {
+    @Synchronized fun allows(owner: Any?, generation: Long, timestampNs: Long, latchNs: Long,
+                             boundRevision: Long? = null): Boolean {
         if (generation == 0L) return installed == null // fixtures only, never an installed atlas
         val atlas = installed ?: return false
         if (owner == null || surface !== owner || surfaceGeneration != generation ||
             atlas.generation != generation || !outputAcknowledged || timestampNs <= 0L || latchNs <= 0L) return false
+        if (boundRevision != null && (boundRevision != atlas.sourceRevision || staged != null)) return false
         // Latch time is monotonic within the current surface epoch. PTS
         // and release times are not interchangeable and may reset on seek.
         if (latchNs < lastSubmittedLatch || latchNs <= reducedThroughNs) return false
@@ -325,11 +333,13 @@ internal class SceneAtlasFrameFence {
     }
 
     /** Evidence only after successful EGL swap; not a physical scanout claim. */
-    @Synchronized fun recordSubmission(owner: Any?, generation: Long, latchNs: Long): Boolean {
+    @Synchronized fun recordSubmission(owner: Any?, generation: Long, latchNs: Long,
+                                       boundRevision: Long? = null): Boolean {
         if (generation == 0L) return installed == null
         if (owner == null || surface !== owner || surfaceGeneration != generation ||
             installed?.generation != generation || !outputAcknowledged || latchNs <= 0L ||
             latchNs <= reducedThroughNs || latchNs != eligibleLatch) return false
+        if (boundRevision != null && (boundRevision != installed?.sourceRevision || staged != null)) return false
         if (latchNs > lastSubmittedLatch) {
             lastSubmittedLatch = latchNs
             lastSubmittedPtsUs = eligiblePtsUs

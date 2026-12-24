@@ -409,6 +409,9 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
         val firstBinding = scene == null
         val continuingInput = (!protectedOutput || retainAuthorizedReplayInput) &&
             codecCorrelation?.atlasFence?.continuesInput(scene, nextScene) == true
+        val retainedResize = continuingInput && scene?.let {
+            it.atlasWidth != nextScene.atlasWidth || it.atlasHeight != nextScene.atlasHeight
+        } == true
         val atlasChanged = !continuingInput && scene?.let { !it.sameEncodedAtlasAs(nextScene) || it.atlasGeneration != nextScene.atlasGeneration } == true
         val playerChanged = player != null && player !== nextPlayer
         // The Android surface may already exist before the first player
@@ -462,7 +465,7 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
                     firstFrameReported = false
                 }
                 if (speedChanged) cadenceGate.reset()
-                if (firstBinding || bindingChanged) {
+                if (bindingChanged || retainedResize) {
                     decoderTexture?.let {
                         applyDecoderBufferSize(it, nextScene.atlasWidth, nextScene.atlasHeight)
                     }
@@ -874,7 +877,8 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
         val swapEndedNs = System.nanoTime()
         val submittedVideo = sampledVideo && (model.atlasGeneration == 0L ||
             codecCorrelation?.atlasFence?.recordSubmission(input, model.atlasGeneration,
-                if (independent != null) sampledAt else lastSyncLatchNs) == true)
+                if (independent != null) sampledAt else lastSyncLatchNs,
+                model.sourceRevision.takeIf { protectedOutput && retainAuthorizedReplayInput }) == true)
         val sampledLatchNs = if (independent != null) sampledAt else lastSyncLatchNs
         if (presentProbe != null && presentId != null) {
             val identity=codecCorrelation?.frameIdentity(input,sampledLatchNs)
@@ -1035,10 +1039,15 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
             swapEndedNs - swapStartedNs, newAsyncVideo, submittedVideo)
     }
 
-    private fun atlasCurrent(model: VideoScene): Boolean = codecCorrelation?.atlasFence?.current(model.atlasGeneration) ?: (model.atlasGeneration == 0L)
+    private fun atlasCurrent(model: VideoScene): Boolean {
+        val fence = codecCorrelation?.atlasFence ?: return model.atlasGeneration == 0L
+        return if (protectedOutput && retainAuthorizedReplayInput) fence.ownsScene(model)
+        else fence.current(model.atlasGeneration)
+    }
 
     private fun atlasSampleAllowed(model: VideoScene, timestampNs: Long, latchNs: Long): Boolean =
-        codecCorrelation?.atlasFence?.allows(input, model.atlasGeneration, timestampNs, latchNs)
+        codecCorrelation?.atlasFence?.allows(input, model.atlasGeneration, timestampNs, latchNs,
+            model.sourceRevision.takeIf { protectedOutput && retainAuthorizedReplayInput })
             ?: (model.atlasGeneration == 0L)
 
     private fun drawVideoGl(requested: VideoScene): VideoScene {

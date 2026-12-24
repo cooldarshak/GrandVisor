@@ -678,6 +678,9 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         val rateChanged = speedChanged || scene?.sourceFrameRate != nextScene.sourceFrameRate
         val firstBinding = scene == null
         val continuingInput = codecCorrelation?.atlasFence?.continuesInput(scene, nextScene) == true
+        val retainedResize = continuingInput && scene?.let {
+            it.atlasWidth != nextScene.atlasWidth || it.atlasHeight != nextScene.atlasHeight
+        } == true
         val atlasChanged = !continuingInput && scene?.let { !it.sameEncodedAtlasAs(nextScene) } == true
         val playerChanged = player != null && player !== nextPlayer
         // The Android surface may already exist before the first player
@@ -734,7 +737,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
                     }
                 }
                 if (speedChanged) cadenceGate.reset()
-                if (firstBinding || bindingChanged) {
+                if (bindingChanged || retainedResize) {
                     decoderTexture?.let {
                         applyDecoderBufferSize(it, nextScene.atlasWidth, nextScene.atlasHeight)
                     }
