@@ -2822,19 +2822,33 @@ class ProductionWiringTests(unittest.TestCase):
     def test_clear_wireless_google_transfer_primes_paused_and_waits_for_aligned_rendering(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         load = sender.split("private fun loadGoogleCastMedia(", 1)[1].split(
-            "private fun startGooglePresentationTransfer(", 1)[0]
+            "private suspend fun awaitAlignedGoogleArchive(", 1)[0]
         self.assertIn("client.load(media, presentationTransfer == null && playing, startPosition)", load)
         self.assertIn('put("pitwallOutputHandoff", true)', load)
         transfer = sender.split("private fun startGooglePresentationTransfer(", 1)[1].split(
             "private fun watchLocalLoad(", 1)[0]
-        self.assertLess(transfer.index("muted.await()"), transfer.index("client.play()"))
-        self.assertLess(transfer.index("abs(drift) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS"), transfer.index("handOffCastPlayback("))
+        alignment = sender.split("private suspend fun awaitAlignedGoogleArchive(", 1)[1].split(
+            "private fun startGooglePresentationTransfer(", 1)[0]
+        self.assertLess(alignment.index("muted.await()"), alignment.index("client.play()"))
+        self.assertIn("abs(drift) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS", alignment)
+        self.assertLess(transfer.index("awaitAlignedGoogleArchive("), transfer.index("handOffCastPlayback("))
         self.assertLess(transfer.index("handOffCastPlayback("), transfer.index("applyGoogleOwnedPlaybackSettings(client)"))
         self.assertIn("requiresFrameReceipt = usesLayoutCastReceiver", transfer)
-        self.assertIn("client.requestStatus().setResultCallback", transfer)
-        self.assertIn("reported > positionBeforePlay", transfer)
+        self.assertIn("client.requestStatus().setResultCallback", alignment)
+        self.assertIn("reported > positionBeforePlay", alignment)
         self.assertIn("if (!ready || !current() || !currentGoogleMediaMatches(client)", transfer)
         self.assertIn("else \"STANDARD_MEDIA_STATUS\"", transfer)
+
+    def test_paired_archive_keeps_incumbent_until_standard_google_status_and_paired_mute(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        transfer = sender.split("private fun tryStagePairedToStandardGoogle(", 1)[1].split(
+            "fun onGoogleCastSessionAvailable(", 1)[0]
+        self.assertIn("hasVerifiedClearCastScene(tiles)", transfer)
+        self.assertIn("address, peer = peer, programmeLabel = incumbent.programmeLabel", transfer)
+        self.assertLess(transfer.index("awaitAlignedGoogleArchive("), transfer.index('put("action", "outputHandoffMute")'))
+        self.assertLess(transfer.index("transfer.muted.await()"), transfer.index("stopCasting(resumeLocal = false"))
+        self.assertLess(transfer.index("castPlaybackHandedOff = true"), transfer.index("applyGoogleOwnedPlaybackSettings(client)"))
+        self.assertIn('put("action", "outputHandoffRestore")', transfer)
 
     def test_post834_protected_payload_written_directly_to_final_fragment(self):
         base = "app/src/main/java/app/grandvisor/tiled/"
