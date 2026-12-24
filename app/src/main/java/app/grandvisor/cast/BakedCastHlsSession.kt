@@ -176,6 +176,26 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
         }
     }
 
+    private fun publishDestinations(playlist: String, active: List<Segment>, advertised: Map<String, Retired>) {
+        val (incumbent, candidate) = synchronized(routeLock) { relay to stagedRelay }
+        try {
+            publishTo(incumbent, playlist, active, advertised)
+        } catch (failure: Exception) {
+            // Adoption can revoke the old endpoint while its publisher is
+            // running. The same batch still belongs to the adopted endpoint.
+            if (candidate == null || relay !== candidate) throw failure
+        }
+        if (candidate == null || (stagedRelay !== candidate && relay !== candidate)) return
+        try {
+            publishTo(candidate, playlist, active, advertised)
+        } catch (failure: Exception) {
+            if (abandonReceiver(candidate)) {
+                candidate.close()
+                android.util.Log.w("PitwallCast", "BAKED_CANDIDATE_RELAY_FAILED type=${failure.javaClass.simpleName}")
+            } else if (relay === candidate) throw failure
+        }
+    }
+
     private fun publish():Long {
         var diskWriteNs=0L
         var duration = 0L
@@ -210,20 +230,7 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
                 newRetired[segment.name] = Retired(lease, segment.sequence, segment.startUs,
                     segment.durationUs + segment.longestPlaylistUs, 0L)
             }
-            val advertised = liveRetired + newRetired
-            synchronized(routeLock) {
-                publishTo(relay, playlist, active, advertised)
-                stagedRelay?.let { candidate ->
-                    try { publishTo(candidate, playlist, active, advertised) }
-                    catch (failure: Exception) {
-                        stagedRelay = null
-                        withdrawnRelay = candidate
-                        candidate.revokeServing()
-                        candidate.close()
-                        android.util.Log.w("PitwallCast", "BAKED_CANDIDATE_RELAY_FAILED type=${failure.javaClass.simpleName}")
-                    }
-                }
-            }
+            publishDestinations(playlist, active, liveRetired + newRetired)
             published = true
             // Start the promise after successful publication, not before disk I/O.
             val committedAt = nowUs()

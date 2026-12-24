@@ -1,5 +1,8 @@
 package app.grandvisor.cast.local
 
+import app.grandvisor.cast.BakedAacAdts
+import app.grandvisor.cast.BakedCastHlsSession
+import app.grandvisor.cast.BakedCastTransportStream
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -52,6 +55,61 @@ class PitwallTlsTest {
             initCause(java.security.cert.CertificateException("secret certificate"))
         }
         assertEquals("SSLHandshakeException>CertificateException", PitwallTls.failureClasses(failure))
+    }
+
+    @Test fun bakedHandoffKeepsTheSameSegmentsAcrossTwoPairedRelays() {
+        val dir = Files.createTempDirectory("grandvisor-baked-handoff").toFile()
+        try {
+            val phone = identity(dir, "phone")
+            val firstTv = identity(dir, "first-tv")
+            val nextTv = identity(dir, "next-tv")
+            val loopback = InetAddress.getByName("127.0.0.1")
+            val firstSender = PitwallTls.Session(phone, firstTv.certificate, "test")
+            val nextSender = PitwallTls.Session(phone, nextTv.certificate, "test")
+            val firstReceiver = PitwallTls.Session(firstTv, phone.certificate, "test")
+            val nextReceiver = PitwallTls.Session(nextTv, phone.certificate, "test")
+            fun read(url: String, receiver: PitwallTls.Session): ByteArray {
+                val uri = java.net.URI(url)
+                return receiver.socketFactory.createSocket(loopback, uri.port).use { socket ->
+                    socket.soTimeout = 5_000
+                    socket.getOutputStream().apply {
+                        write("GET ${uri.path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".toByteArray())
+                        flush()
+                    }
+                    val response = socket.getInputStream().readBytes()
+                    val headers = response.toString(Charsets.ISO_8859_1)
+                    assertTrue(headers.startsWith("HTTP/1.1 200 "))
+                    response.copyOfRange(headers.indexOf("\r\n\r\n") + 4, response.size)
+                }
+            }
+            BakedCastHlsSession(loopback.hostAddress, loopback, firstSender).use { producer ->
+                fun append(sequence: Long) {
+                    val timeUs = 2_000_000L * sequence
+                    producer.append(listOf(
+                        BakedCastTransportStream.Sample(timeUs, byteArrayOf(0, 0, 0, 1, 0x65), true, true),
+                        BakedCastTransportStream.Sample(timeUs, BakedAacAdts.wrap(byteArrayOf(1), 48_000, 2), false),
+                    ), 2_000_000L)
+                }
+                append(0)
+                val oldUrl = producer.url
+                val candidate = producer.stageReceiver(loopback.hostAddress, loopback, nextSender)
+                assertNotEquals(oldUrl, candidate.url)
+                assertEquals(oldUrl, producer.url)
+                append(1)
+                val firstPlaylist = read(oldUrl, firstReceiver)
+                assertArrayEquals(firstPlaylist, read(candidate.url, nextReceiver))
+                assertArrayEquals(read(oldUrl.substringBeforeLast('/') + "/view-1.ts", firstReceiver),
+                    read(candidate.url.substringBeforeLast('/') + "/view-1.ts", nextReceiver))
+                val retired = requireNotNull(producer.adoptReceiver(candidate))
+                retired.close()
+                assertEquals(candidate.url, producer.url)
+                append(2)
+                assertTrue(read(producer.url, nextReceiver).decodeToString().contains("view-2.ts"))
+                assertEquals(4_000L, producer.sequenceStartMs(2L))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test fun bothControlPeersSeeSameCodeAndOnlyPairedClientReadsMedia() {
