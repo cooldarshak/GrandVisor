@@ -4,6 +4,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastSessionCoordinatorTest {
+    @Test fun restoredLoadKeepsItsClockEpochAndRejectsPacketsFromTheRefusedCandidate() {
+        val owner = CastSessionCoordinator()
+        val connection = owner.beginConnection()
+        owner.beginLoad("replacement")
+        assertTrue(owner.acceptClock("replacement", 2))
+        assertFalse(owner.restoreLoad("obsolete", "playing", 7))
+        assertFalse(owner.restoreLoad("replacement", "", 7))
+        assertFalse(owner.restoreLoad("replacement", "playing", -1))
+        assertEquals(2L, owner.clockEpoch)
+
+        assertTrue(owner.restoreLoad("replacement", "playing", 7))
+        assertEquals(connection, owner.connection)
+        assertEquals(7L, owner.clockEpoch)
+        assertFalse(owner.acceptClock("replacement", 12))
+        assertFalse(owner.acceptClock("playing", 6))
+        assertTrue(owner.acceptClock("playing", 8))
+    }
+
     @Test fun loadAndPreparationHaveIndependentOwnershipAndClockCannotGoBackwards() {
         val owner = CastSessionCoordinator()
         val connection = owner.beginConnection()

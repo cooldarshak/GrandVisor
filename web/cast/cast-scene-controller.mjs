@@ -30,6 +30,7 @@ export class ReceiverFrameScheduler {
 export function attachCastScene(context, framework, video, onScene, onError, onTiming=()=>{}) {
   const manager=context.getPlayerManager();
   let playbackId='', contentId='', baked=false, statsSequence=0, lastStatsMs=-1, lastAdoptionProbeMs=-1;
+  let sceneSender, sourceByWindow=new Map();
   const timing=new ReceiverTimingState(), capabilities=new Map();
   let timingAck='', lastResync=-1,lastGoodTiming=-1;
   let clockProbeEpoch=-1,clockProbeSequence=0;
@@ -37,9 +38,9 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
     const current=manager.getMediaInformation();
     return (!contentId||current?.contentId===contentId)&&(!playbackId||current?.customData?.playbackId===playbackId);
   };
-  const report=(message,senderId,id=playbackId)=>{
+  const report=(message,senderId,id=playbackId,keepPicture=false)=>{
     const safe=String(message).replace(/https?:\/\/\S+/gi,'[URL]').slice(0,180);
-    onError(safe);
+    onError(safe,keepPicture);
     context.sendCustomMessage(NAMESPACE,senderId??undefined,{type:'error',message:safe,playbackId:id});
   };
   const validate=(value,isBaked)=>{
@@ -74,13 +75,15 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
           capabilities.get(request.senderId)!==descriptor.nonce)throw Error('Timing capability was not negotiated for this load.');
       }
       playbackId=id; contentId=request.media?.contentId??''; baked=isBaked;
+      sceneSender=typeof request.senderId==='string'&&request.senderId.length>0?request.senderId:null;
+      sourceByWindow=new Map(next.windows.map(w=>[w.id,w.source]));
       timing.reset();timingAck='';lastResync=-1;lastGoodTiming=-1;
       clockProbeEpoch=-1;clockProbeSequence=0;
       if(descriptor!==undefined)timing.begin(id,request.senderId);
       statsSequence=0;lastStatsMs=-1;lastAdoptionProbeMs=-1;
       onScene(next,true);
       return request;
-    } catch(error){report(error.message,request.senderId,requestedId);return null;}
+    } catch(error){report(error.message,request.senderId,requestedId,sourceByWindow.size>0);return null;}
   });
   context.addCustomMessageListener(NAMESPACE,event=>{
     try {
@@ -109,9 +112,13 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
         }
       }else if(data?.type==='timing'){
         if(adopted()&&timing.accept(data,event.senderId,performance.now())){lastGoodTiming=performance.now();onTiming();}
-      }else if(data?.type==='scene'&&(!playbackId||data.playbackId===playbackId)&&!baked)
-        onScene(validate(data.scene,false),false);
-    } catch(error){report(error.message,event.senderId);}
+      }else if(data?.type==='scene'&&(!playbackId||data.playbackId===playbackId)&&!baked&&(!sceneSender||event.senderId===sceneSender)){
+        const next=validate(data.scene,false);
+        if(next.sources!==sourceByWindow.size||next.windows.some(w=>sourceByWindow.get(w.id)!==w.source))
+          throw Error('Changing the selected feeds requires a new Cast load.');
+        onScene(next,false);
+      }
+    } catch(error){report(error.message,event.senderId,playbackId,sourceByWindow.size>0);}
   });
   manager.addEventListener(framework.events.EventType.ERROR,()=>{timing.reset();onTiming();report('Receiver media playback failed. Check HEVC support and the phone connection.');});
   video.addEventListener?.('seeking',()=>{

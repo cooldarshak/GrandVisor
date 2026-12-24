@@ -214,7 +214,7 @@ channel=attachCastScene(context,cast.framework,video,(next,newLoad)=>{
   scene=next;
   if(!reported)message('Loading video with the phone layout…');
   requestDraw();
-},message,requestDraw);
+},(text,keepPicture)=>{if(!keepPicture||!reported)message(text);},requestDraw);
 // Independent bounded wake for CAF adoption, timing expiry while paused and
 // stats. No raster loop while an idle or paused receiver has no timing work.
 setInterval(()=>{

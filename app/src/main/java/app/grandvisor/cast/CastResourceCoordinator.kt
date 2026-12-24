@@ -84,6 +84,17 @@ internal class CastResourceCoordinator {
         native = null
     }
 
+    /** The receiver refused the candidate before requesting replacement authorization. */
+    fun restoreNative(incumbent: NativeComposedCastSession, rejected: NativeComposedCastSession): Boolean {
+        if (native !== rejected || retiredNative.singleOrNull() !== incumbent) return false
+        nativePump?.cancel()
+        nativePump = null
+        retiredNative.clear()
+        native = incumbent
+        closeNativeSession(rejected)
+        return true
+    }
+
     fun closeBakedSession(owner: BakedCastLiveSession?) {
         if (owner == null) return
         try { owner.close() }

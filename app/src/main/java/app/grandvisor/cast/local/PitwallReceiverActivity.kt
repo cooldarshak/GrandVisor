@@ -624,13 +624,20 @@ class PitwallReceiverActivity : ComponentActivity() {
                             val loadId = body.optString("playbackId")
                             if (loadId.isNotEmpty() && loadId != playbackId()) return
                             val old = scene ?: return // The incoming PLAY already carries its first layout.
-                            val decoded = CastSceneProtocol.decode(body)
-                            val next = if (isDirectPlayback()) decoded.copy(atlasWidth = old.atlasWidth, atlasHeight = old.atlasHeight,
-                                atlasColumns = 1, sourceCodedWidth = old.sourceCodedWidth, sourceCodedHeight = old.sourceCodedHeight,
-                                sourceDisplayWidth = old.sourceDisplayWidth, sourceDisplayHeight = old.sourceDisplayHeight) else decoded
-                            val changed = app.grandvisor.cast.CastSceneTransitionPolicy.valid(
-                                old, next, direct = isDirectPlayback()
-                            )
+                            val direct = isDirectPlayback()
+                            val (next, changed) = try {
+                                val decoded = CastSceneProtocol.decode(body)
+                                val candidate = if (direct) decoded.copy(atlasWidth = old.atlasWidth, atlasHeight = old.atlasHeight,
+                                    atlasColumns = 1, sourceCodedWidth = old.sourceCodedWidth, sourceCodedHeight = old.sourceCodedHeight,
+                                    sourceDisplayWidth = old.sourceDisplayWidth, sourceDisplayHeight = old.sourceDisplayHeight) else decoded
+                                candidate to app.grandvisor.cast.CastSceneTransitionPolicy.valid(old, candidate, direct)
+                            } catch (error: IllegalArgumentException) {
+                                Log.w("PitwallReceiver", "SCENE_UPDATE_REJECTED type=${error.javaClass.simpleName}")
+                                return
+                            } catch (error: org.json.JSONException) {
+                                Log.w("PitwallReceiver", "SCENE_UPDATE_REJECTED type=${error.javaClass.simpleName}")
+                                return
+                            }
                             if (changed && !next.sameEncodedAtlasAs(old)) {
                                 Log.i("PitwallReceiver", "SCENE_ADAPTIVE_ATLAS_CHANGED " +
                                     "old=${old.atlasWidth}x${old.atlasHeight} " +
@@ -720,13 +727,9 @@ class PitwallReceiverActivity : ComponentActivity() {
         if(retainPrevious){
             ++loadEpoch
             loadingJob?.cancel();loadingJob=null
-            // Keep a clear relay moving through a clear metadata-only
-            // preflight. Protected/entitlement-changing or otherwise
-            // unqualified routes retain the conservative frozen picture.
-            val clearRelayPreflight = relayPreflight && license == null &&
-                !secureOutput && widevine == null && !isDirectPlayback() &&
-                playData?.optJSONObject("metadata")?.optJSONObject("custom")?.optJSONObject("pitwallLicense") == null
-            if(!clearRelayPreflight)player?.pause()
+            // A relay manifest check does not request an entitlement or
+            // touch the incumbent decoder, even when either load is protected.
+            if (!relayPreflight) priorPlayer?.pause()
         }else stopPlayback()
         val epoch=loadEpoch
         val nextBody=JSONObject(body.toString())
@@ -749,6 +752,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 }
                 if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
                 if(request!=null){
+                    priorPlayer?.pause()
                     authorizationStarted=true
                     // Even if a newer LOAD cancels this coroutine, the
                     // service may already have superseded the prior PLAY.

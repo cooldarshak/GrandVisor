@@ -1725,11 +1725,12 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("ReceiverMediaPolicy.validateResource(spec.uri.toString(), peer, origin, scopedPitwallPeer)",receiver)
         self.assertIn("else relayDataFactory(body)",receiver)
         self.assertLess(play.index("loadingJob=null // Do not cancel"),play.index("beginRequestedLoad(nextBody"))
-        self.assertIn("player?.pause()",play)
+        self.assertIn("if (!relayPreflight) priorPlayer?.pause()",play)
+        authorization = play.split("if(request!=null){",1)[1]
+        self.assertLess(authorization.index("priorPlayer?.pause()"),authorization.index("owned=ReceiverWidevine.authorize"))
+        self.assertLess(play.index("verifyRelayManifest(nextBody,preflightFactory)"),play.index("if(request!=null){"))
         self.assertIn("pendingLoad.seek(target)",receiver)
         self.assertIn("pendingAuthorization?.snapshot()?.positionMs ?: displayedControllerPosition()",receiver)
-        self.assertIn("if(!clearRelayPreflight)player?.pause()",play)
-        self.assertIn("!secureOutput && widevine == null && !isDirectPlayback()",play)
         self.assertIn("CastTimingLayer(timingState, model.width, model.height, remember { { displayedControllerPosition() } }",receiver)
         self.assertIn("requested.playing=!requested.playing",receiver)
         self.assertIn("pendingAuthorization==null && desiredSpeed != parameters.speed",receiver)
@@ -2102,6 +2103,14 @@ class ProductionWiringTests(unittest.TestCase):
             self.assertLess(part.index("link.sendPlaybackLoad(body,"),part.index("localLoadId = nextLoadId"))
         direct=state.split("private fun prepareDirectCast(",1)[1].split("private fun directCastScene(",1)[0]
         self.assertLess(direct.index("link.sendPlaybackLoad(body,"),direct.index("castResources.retireNative()"))
+        native=state.split("private fun loadNativeComposedCast(",1)[1].split("private fun sendLocalCastScene(",1)[0]
+        self.assertIn("castResources.restoreNative(incumbent, session)",native)
+        self.assertIn("startNativeCastSceneUpdates(incumbent, selected.first().contentId)",native)
+        self.assertIn("while (nativeComposedCast === session && retainedLocalLoad != null && !castSceneConfirmed)",state)
+        resources=contents(prefix+"cast/CastResourceCoordinator.kt")
+        restore=resources.split("fun restoreNative(",1)[1].split("fun closeBakedSession(",1)[0]
+        self.assertLess(restore.index("retiredNative.singleOrNull() !== incumbent"),restore.index("native = incumbent"))
+        self.assertIn("closeNativeSession(rejected)",restore)
         connection=contents(prefix+"cast/local/FcastConnection.kt")
         self.assertIn("if (outgoing.trySend(Outbound(packets)).isSuccess) return true",connection)
         rolling=state.split("fun retainRollingFallback()",1)[1].split("var lastSnapshot:",1)[0]

@@ -25,13 +25,15 @@ scheduler.request();dispatch();assert.equal(rendered,2); // explicit paused wake
 scheduler.request();const stale=scheduled.values().next().value;scheduler.cancel();scheduler.request();
 stale();assert.equal(rendered,2);assert.equal(scheduled.size,1);
 dispatch();assert.equal(rendered,3);assert.equal(scheduled.size,0);
-let load,custom,options,accepted,mediaInfo,loads=0,errors=[],messages=[],mediaQueries=0;
+let load,custom,options,accepted,mediaInfo,loads=0,errors=[],preservedPictures=[],messages=[],mediaQueries=0;
 const video={};
 const framework={messages:{MessageType:{LOAD:'LOAD'}},events:{EventType:{ERROR:'ERROR'}},system:{MessageType:{JSON:'JSON'}}};
 const context={getPlayerManager:()=>({setMessageInterceptor:(type,cb)=>{load=cb;},addEventListener:()=>{},getMediaInformation:()=>{mediaQueries++;return mediaInfo;}}),
   addCustomMessageListener:(ns,cb)=>{assert.equal(ns,NAMESPACE);custom=cb;},
   sendCustomMessage:(ns,sender,message)=>messages.push(message),start:o=>{options=o;}};
-const channel=attachCastScene(context,framework,video,(s,newLoad)=>{accepted=s;if(newLoad)loads++;},e=>errors.push(e));
+const channel=attachCastScene(context,framework,video,(s,newLoad)=>{accepted=s;if(newLoad)loads++;},(e,keepPicture)=>{
+  errors.push(e);preservedPictures.push(keepPicture);
+});
 assert.equal(options.mediaElement,video);assert.equal(options.customNamespaces[NAMESPACE],'JSON');
 const scene={version:1,width:1920,height:1080,atlasWidth:2560,atlasHeight:1472,sources:4,
   atlasColumns:2,sourceCodedWidth:1280,sourceCodedHeight:736,sourceDisplayWidth:1280,sourceDisplayHeight:720,
@@ -52,7 +54,7 @@ for(let i=0;i<q.length;i++)for(const [k,j]of [0,1,2,2,1,3].entries()){
 }
 
 const moved={...scene,windows:scene.windows.map((w,i)=>i?{...w,z:5-i,x:100*i}:w)};
-custom({data:{type:'scene',scene:moved}});assert.equal(accepted,moved);assert.equal(errors.length,0);
+custom({senderId:'legacy-controller',data:{type:'scene',scene:moved}});assert.equal(accepted,moved);assert.equal(errors.length,0);
 channel.rendered(4);assert.equal(messages.at(-1).type,'rendering');
 assert.equal(load({media:{customData:{pitwallScene:{...scene,sourceDisplayHeight:540}}}}),null);
 assert.match(errors.at(-1),/720p/);
@@ -61,14 +63,21 @@ assert.match(errors.at(-1),/every selected/);
 custom({data:'{bad json'});assert.equal(messages.at(-1).type,'error');
 // A new load must not acknowledge the previous media; obsolete scene updates
 // must not replace the new atlas even if the source count is identical.
-const nextRequest={media:{contentId:'replacement',customData:{pitwallScene:scene,playbackId:'load2'}}};
+const nextRequest={senderId:'controller',media:{contentId:'replacement',customData:{pitwallScene:scene,playbackId:'load2'}}};
 assert.equal(load(nextRequest),nextRequest);
 assert.equal(loads,2);
 mediaInfo={contentId:'previous'};
 assert.equal(channel.rendered(4),false);
-custom({data:{type:'scene',playbackId:'load1',scene:moved}});
+custom({senderId:'controller',data:{type:'scene',playbackId:'load1',scene:moved}});
 assert.equal(accepted,scene);
-custom({data:{type:'scene',playbackId:'load2',scene:moved}});
+custom({senderId:'other',data:{type:'scene',playbackId:'load2',scene:moved}});
+assert.equal(accepted,scene);
+const swapped={...scene,windows:scene.windows.map((w,i)=>({...w,source:scene.windows[(i+1)%scene.sources].source}))};
+custom({senderId:'controller',data:{type:'scene',playbackId:'load2',scene:swapped}});
+assert.equal(accepted,scene);
+assert.match(errors.at(-1),/new Cast load/);
+assert.equal(preservedPictures.at(-1),true);
+custom({senderId:'controller',data:{type:'scene',playbackId:'load2',scene:moved}});
 assert.equal(accepted,moved);
 mediaInfo={contentId:'replacement',customData:{playbackId:'load1'}};
 assert.equal(channel.rendered(4),false); // same URL, previous generation
