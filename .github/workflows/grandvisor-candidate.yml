@@ -219,6 +219,9 @@ jobs:
           required = {
               "sharedCastProjectionPreservesPitCircleAndStopAroundTheStartLine",
               "seekDiscardsChunkAlreadyParsingWithoutBlockingTheReceiverOwner",
+              "googleConnectionOnlyFinishesTheExactPendingSdkSession",
+              "explicitDestinationStopDiscardsLateGoogleConnection",
+              "googleCastRejectsKnownUnsupportedSourcesBeforeReplacingTheDestination",
               "tvFocusScrollSettlesSoonerWithoutChangingTheFocusDestination",
               "remoteRepeatsExtendOneDeadlineAndPanelDismissalRestartsTheIdleWindow",
               "smartDirectorMasterGatesAllOptionsAndRestoresThemWithDpad",

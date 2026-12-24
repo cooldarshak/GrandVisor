@@ -4,6 +4,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastSessionCoordinatorTest {
+    @Test fun googleConnectionOnlyFinishesTheExactPendingSdkSession() {
+        data class FakeSession(val id: String)
+        val coordinator = CastSessionCoordinator()
+        val connection = coordinator.beginConnection()
+        coordinator.beginLoad("incumbent")
+        assertTrue(coordinator.acceptClock("incumbent", 3))
+        val old = FakeSession("receiver")
+        val current = old.copy()
+
+        assertFalse(coordinator.finishGoogleSessionStart(old))
+        coordinator.startGoogleSession(old)
+        coordinator.startGoogleSession(current)
+        assertFalse(coordinator.finishGoogleSessionStart(old))
+        assertTrue(coordinator.isStartingGoogleSession(current))
+        assertTrue(coordinator.finishGoogleSessionStart(current))
+        assertFalse(coordinator.finishGoogleSessionStart(current))
+        assertEquals(connection, coordinator.connection)
+        assertEquals("incumbent", coordinator.playbackId)
+        assertEquals(3L, coordinator.clockEpoch)
+    }
+
+    @Test fun explicitDestinationStopDiscardsLateGoogleConnection() {
+        val coordinator = CastSessionCoordinator()
+        val session = Any()
+        coordinator.startGoogleSession(session)
+        coordinator.cancelGoogleSessionStart()
+        assertFalse(coordinator.isStartingGoogleSession(session))
+        assertFalse(coordinator.finishGoogleSessionStart(session))
+    }
+
     @Test fun restoredLoadKeepsItsClockEpochAndRejectsPacketsFromTheRefusedCandidate() {
         val owner = CastSessionCoordinator()
         val connection = owner.beginConnection()

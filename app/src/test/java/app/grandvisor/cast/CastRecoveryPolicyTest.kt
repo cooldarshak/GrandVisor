@@ -3,6 +3,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastRecoveryPolicyTest {
+    @Test fun googleCastRejectsKnownUnsupportedSourcesBeforeReplacingTheDestination() {
+        fun rejected(verifiedClear: Boolean = false, live: Boolean = false,
+                     protected: Boolean = false, candidate: Boolean = false) =
+            CastRecoveryPolicy.googleNeedsDifferentOutput(verifiedClear, live, protected, candidate)
+
+        assertTrue(rejected(live = true, candidate = true))
+        assertTrue(rejected(protected = true))
+        assertFalse(rejected(protected = true, candidate = true))
+        assertFalse(rejected(verifiedClear = true, protected = true))
+        assertFalse(rejected())
+    }
+
     @Test fun invalidStatusCannotAdvanceClockAndLoadingZeroDurationIsValid() {
         assertTrue(CastRecoveryPolicy.validPlaybackStatus(1, 0.0, 0.0, 1.0))
         assertTrue(CastRecoveryPolicy.validPlaybackStatus(2, 10.5, 12.0, 1.5))

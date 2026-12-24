@@ -2668,6 +2668,28 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("ClearCaptionPlaylist.rewrite(", archive)
         self.assertIn("ClearCaptionPlaylist.isWebVtt(bytes)", archive)
 
+    def test_google_route_chooser_does_not_stop_the_working_destination(self):
+        base = "app/src/main/java/app/grandvisor/"
+        button = contents(base + "cast/GoogleCastPlayerButton.kt")
+        lifetime = contents(base + "PlaybackLifetime.kt")
+        sender = contents(base + "AppState.kt")
+        self.assertIn("super.showDialog().also", button)
+        self.assertNotIn("stopFullSceneCast", button)
+        self.assertIn("app.onGoogleCastSessionStarting(session)", lifetime)
+        self.assertIn("app.onGoogleCastSessionStarted(session)", lifetime)
+        started = sender.split("fun onGoogleCastSessionStarted(", 1)[1].split(
+            "fun onGoogleCastSessionAvailable(", 1)[0]
+        self.assertLess(started.index("finishGoogleSessionStart(session)"),
+                        started.index("googleCastSourceUnavailable(tiles)"))
+        self.assertLess(started.index("client == null || !session.isConnected || unavailable != null"),
+                        started.index("stopFullSceneCast()"))
+        refresh = sender.split("fun onGoogleCastSessionAvailable(", 1)[1].split(
+            "private fun activateGoogleCastSession(", 1)[0]
+        self.assertIn("castCoordinator.isStartingGoogleSession(session)", refresh)
+        self.assertNotIn("stopFullSceneCast()", refresh)
+        stop = sender.split("private fun stopCasting(", 1)[1].split("private fun prepareDirectCast(", 1)[0]
+        self.assertIn("castCoordinator.cancelGoogleSessionStart()", stop)
+
     def test_post834_protected_payload_written_directly_to_final_fragment(self):
         base = "app/src/main/java/app/grandvisor/tiled/"
         live = contents(base + "ProtectedHevcLiveComposition.kt")

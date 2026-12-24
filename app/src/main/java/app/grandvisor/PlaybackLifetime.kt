@@ -97,13 +97,12 @@ internal object PlaybackLifetime {
         val app = AppState(context, scope, userAgent, chromeMajor) { login?.invoke() }
         private val castContext = runCatching { CastContext.getSharedInstance(context) }.getOrNull()
     private val castSessionListener = object : SessionManagerListener<CastSession> {
-        override fun onSessionStarting(session: CastSession) = Unit
+        override fun onSessionStarting(session: CastSession) = app.onGoogleCastSessionStarting(session)
         override fun onSessionStarted(session: CastSession, sessionId: String) {
-            app.onGoogleCastSessionAvailable(session)
+            app.onGoogleCastSessionStarted(session)
             reconcileCastWatchdog()
         }
-        override fun onSessionStartFailed(session: CastSession, error: Int) =
-            app.onGoogleCastStartFailed("Google Cast could not start (error $error). Check the receiver connection and try again.")
+        override fun onSessionStartFailed(session: CastSession, error: Int) = app.onGoogleCastStartFailed(session, error)
         override fun onSessionEnding(session: CastSession) = Unit
         override fun onSessionEnded(session: CastSession, error: Int) {
             app.onGoogleCastSessionEnded(session)
@@ -114,8 +113,7 @@ internal object PlaybackLifetime {
             app.onGoogleCastSessionAvailable(session)
             reconcileCastWatchdog()
         }
-        override fun onSessionResumeFailed(session: CastSession, error: Int) =
-            app.onGoogleCastStartFailed("Google Cast could not reconnect (error $error). Choose the device again.")
+        override fun onSessionResumeFailed(session: CastSession, error: Int) = app.onGoogleCastResumeFailed(session, error)
         override fun onSessionSuspended(session: CastSession, reason: Int) = Unit
     }
 

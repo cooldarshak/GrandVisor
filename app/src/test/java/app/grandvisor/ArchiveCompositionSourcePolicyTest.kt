@@ -82,9 +82,11 @@ class ArchiveCompositionSourcePolicyTest {
     }
 
     @Test fun partialAlternativesNeverMixHlsAndDashInOnePreflight() {
-        val choice = ArchiveCompositionSourcePolicy.select(listOf(
-            stream("main", "mpd", "https://f1.test/main.m3u8"), stream("onboard", "mpd")))
+        val sources = listOf(stream("main", "mpd", "https://f1.test/main.m3u8"), stream("onboard", "mpd"))
+        val choice = ArchiveCompositionSourcePolicy.select(sources)
         assertFalse(choice.mayContainClearArchive)
+        assertFalse(ArchiveCompositionSourcePolicy.mayContainClearArchive(sources))
+        assertTrue(ArchiveCompositionSourcePolicy.mayContainClearArchive(sources.take(1)))
         assertTrue(choice.feeds.all { it.manifestUrl.endsWith(".mpd") })
     }
 

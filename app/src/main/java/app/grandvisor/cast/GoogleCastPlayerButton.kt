@@ -18,7 +18,7 @@ import com.google.android.gms.cast.framework.CastButtonFactory
 /** The Cast route picker stays in the player chrome instead of being buried in Layout settings. */
 @Composable
 internal fun GoogleCastPlayerButton(app: AppState) {
-    PlayerHint("Cast video feeds to Google Cast or a compatible Pitwall receiver") { hint ->
+    PlayerHint("Cast video feeds to Google Cast or GrandVisor TV") { hint ->
         GlyphButton(Icons.Rounded.Cast, "Cast video feeds", hint, onClick = app::openCastPicker)
     }
 }
@@ -31,9 +31,8 @@ internal fun GoogleRoutePickerButton(app: AppState) {
         factory = { viewContext ->
             val themed = ContextThemeWrapper(viewContext, androidx.appcompat.R.style.Theme_AppCompat)
             object : MediaRouteButton(themed) {
-                override fun performClick(): Boolean {
-                    app.chooseGoogleCast()
-                    return super.performClick()
+                override fun showDialog(): Boolean = super.showDialog().also { opened ->
+                    if (opened) app.castPickerOpen = false
                 }
             }.apply {
                 contentDescription = "Choose a Google Cast device"

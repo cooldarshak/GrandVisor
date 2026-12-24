@@ -41,6 +41,14 @@ internal object ArchiveCompositionSourcePolicy {
             sources.map { it.profileLabel }.distinct().size == sources.size &&
             select(sources).mayContainClearArchive
 
+    private fun authorizedArchiveCandidate(source: PlayInfo): String? =
+        source.authorizedHlsCandidateUrl?.takeIf { ManifestProtocol.fromUrl(it) == ManifestProtocol.HLS }
+            ?: source.url.takeIf { ManifestProtocol.fromUrl(it) != ManifestProtocol.DASH }
+
+    /** Offer-level check only. Playback must still inspect and admit the media. */
+    fun mayContainClearArchive(sources: List<PlayInfo>): Boolean =
+        sources.isNotEmpty() && sources.all { authorizedArchiveCandidate(it) != null }
+
     fun select(sources: List<PlayInfo>, localReplay: Boolean = false): Selection {
         require(sources.isNotEmpty() && sources.map { it.profileGroup }.distinct().size == 1) {
             "Archive composition needs streams from the same authorized session"
@@ -48,13 +56,7 @@ internal object ArchiveCompositionSourcePolicy {
         require(sources.map { it.profileLabel }.distinct().size == sources.size) {
             "Archive composition needs distinct authorized channels"
         }
-        val candidates = sources.map { source ->
-            source.authorizedHlsCandidateUrl?.takeIf {
-                ManifestProtocol.fromUrl(it) == ManifestProtocol.HLS
-            } ?: source.url.takeIf {
-                ManifestProtocol.fromUrl(it) != ManifestProtocol.DASH
-            }
-        }
+        val candidates = sources.map(::authorizedArchiveCandidate)
         if (candidates.any { it == null }) {
             return Selection(false, sources.map { F1DashFeedCapture.Feed(it.profileLabel, it.url) })
         }

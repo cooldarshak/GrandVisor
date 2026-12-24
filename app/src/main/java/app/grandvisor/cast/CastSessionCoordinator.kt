@@ -4,7 +4,8 @@ package app.grandvisor.cast
  * Main-owner control session identity. Preparation, connection and media load
  * are independent epochs: replacing media does not invalidate the TCP owner.
  * Late packets cannot rewind the accepted remote clock epoch or control a
- * different load. No Compose, Android, socket, or video resources held here.
+ * different load. Google connection callbacks use only the SDK session's
+ * identity. This coordinator does not start or release any resources.
  */
 internal class CastSessionCoordinator {
     var preparation = 0L
@@ -15,6 +16,16 @@ internal class CastSessionCoordinator {
         private set
     var clockEpoch = 0L
         private set
+    private var startingGoogleSession: Any? = null
+
+    fun startGoogleSession(session: Any) { startingGoogleSession = session }
+    fun isStartingGoogleSession(session: Any): Boolean = startingGoogleSession === session
+    fun finishGoogleSessionStart(session: Any): Boolean {
+        if (!isStartingGoogleSession(session)) return false
+        cancelGoogleSessionStart()
+        return true
+    }
+    fun cancelGoogleSessionStart() { startingGoogleSession = null }
 
     fun beginPreparation(): Long = ++preparation
     fun beginConnection(): Long = ++connection
