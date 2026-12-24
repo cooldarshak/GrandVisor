@@ -2689,6 +2689,12 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertNotIn("stopFullSceneCast()", refresh)
         stop = sender.split("private fun stopCasting(", 1)[1].split("private fun prepareDirectCast(", 1)[0]
         self.assertIn("castCoordinator.cancelGoogleSessionStart()", stop)
+        wireless_picker = sender.split("fun openMiracast()", 1)[1].split("internal fun connectLocalCast(", 1)[0]
+        self.assertNotIn("stopFullSceneCast()", wireless_picker)
+        activate_wireless = sender.split("internal fun activateExternalDisplay(", 1)[1].split(
+            "internal fun ownsExternalDisplay(", 1)[0]
+        self.assertLess(activate_wireless.index("if (!externalDisplayRequested || tiles.isEmpty()) return false"),
+                        activate_wireless.index("stopCasting(resumeLocal = true)"))
 
     def test_post834_protected_payload_written_directly_to_final_fragment(self):
         base = "app/src/main/java/app/grandvisor/tiled/"

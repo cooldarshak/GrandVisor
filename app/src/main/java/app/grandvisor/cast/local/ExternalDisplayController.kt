@@ -100,14 +100,20 @@ internal class ExternalDisplayController(private val activity: FragmentActivity,
             app.reportExternalDisplayStatus("This wireless display does not advertise protected video support. Use the signed-in GrandVisor TV receiver.")
             return
         }
-        // Remove phone video views before attaching those same players to the Presentation.
+        // The window can be opened without taking ownership of the programme.
         val output = ExternalPresentationOutput(display.displayId, protectedVideo)
-        app.setExternalDisplay(output, display.name)
         try {
             val next = ExternalPlaybackPresentation(activity, display, app, output)
             presentation = next
             next.setOnDismissListener { if (presentation === next) { presentation = null; app.setExternalDisplay(null) } }
             next.show()
+            if (presentation !== next) return
+            if (!next.isShowing || !display.isValid || protectedVideo != requiresProtectedExternalVideo(app) ||
+                (protectedVideo && !supportsProtectedDisplay(display.flags)) ||
+                !app.activateExternalDisplay(output, display.name)) {
+                dismiss()
+                return
+            }
             app.reportExternalDisplayStatus("Video moved to ${display.name}. This phone controls playback. Miracast encoding quality is negotiated by the devices.")
         } catch (error: RuntimeException) {
             if (!dismiss()) return

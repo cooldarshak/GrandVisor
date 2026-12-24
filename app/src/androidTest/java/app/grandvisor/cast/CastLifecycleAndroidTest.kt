@@ -13,6 +13,7 @@ import app.grandvisor.FeedPlayer
 import app.grandvisor.PlayInfo
 import app.grandvisor.Tile
 import app.grandvisor.cast.local.CastConnectionService
+import app.grandvisor.cast.local.ExternalPresentationOutput
 import app.grandvisor.cast.local.FcastProtocol
 import app.grandvisor.cast.local.PitwallDevice
 import app.grandvisor.cast.local.PitwallRememberedPeers
@@ -169,6 +170,16 @@ class CastLifecycleAndroidTest {
             } }
             assertEquals(serviceGeneration,CastConnectionService.activeGenerationForProof())
             assertSuspended()
+            main {
+                val owner = checkNotNull(app)
+                owner.requestExternalDisplayPlayback()
+                assertTrue(owner.castPlaybackConfirmed && owner.castPlaybackHandedOff)
+                assertFalse(owner.externalDisplayActive)
+                owner.clearExternalDisplayRequest()
+                assertFalse(owner.activateExternalDisplay(ExternalPresentationOutput(42, false), "Abandoned proof display"))
+                assertTrue(owner.castPlaybackConfirmed && owner.castPlaybackHandedOff)
+            }
+            assertEquals(serviceGeneration, CastConnectionService.activeGenerationForProof())
             main { checkNotNull(app).stopFullSceneCast() }
             until("Service stopped and actual foreground/lock retirement verified") {
                 CastConnectionService.activeGenerationForProof() == null &&

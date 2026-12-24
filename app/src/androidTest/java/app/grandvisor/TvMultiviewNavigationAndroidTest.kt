@@ -260,12 +260,13 @@ class TvMultiviewNavigationAndroidTest {
                 virtualDisplay = display
                 wirelessOutput = ExternalPresentationOutput(display.display.displayId, secure = false)
                 app.requestExternalDisplayPlayback()
-                app.setExternalDisplay(wirelessOutput)
                 assertFalse("The current phone picture enabled projection on a display that has not attached",
                     app.hasConfirmedClearPresentation(programme))
                 val next = ExternalPlaybackPresentation(activity, display.display, app, wirelessOutput)
                 wirelessPresentation = next
                 next.show()
+                assertFalse("Showing a window alone retired the current output", app.externalDisplayActive)
+                assertTrue(app.activateExternalDisplay(wirelessOutput, display.display.name))
             }
             await("The virtual TV did not qualify the programme with one active decoder") {
                 app.hasConfirmedClearPresentation(programme) && feed.player.isPlaying &&

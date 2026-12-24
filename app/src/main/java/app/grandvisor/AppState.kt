@@ -1293,6 +1293,12 @@ class AppState(
         externalDisplayOutput = output
         externalDisplayName = name
     }
+    internal fun activateExternalDisplay(output: ExternalPresentationOutput, name: String): Boolean {
+        if (!externalDisplayRequested || tiles.isEmpty()) return false
+        if (castingActive || castPlaybackHandedOff || castBusy || localChosen) stopCasting(resumeLocal = true)
+        setExternalDisplay(output, name)
+        return true
+    }
     internal fun ownsExternalDisplay(output: ExternalPresentationOutput): Boolean = externalDisplayOutput === output
     internal fun clearExternalDisplayRequest() {
         externalDisplayRequested = false
@@ -1310,12 +1316,12 @@ class AppState(
     }
     fun openMiracast() {
         castPickerOpen = false
-        stopFullSceneCast()
+        castCoordinator.cancelGoogleSessionStart()
         requestExternalDisplayPlayback()
         message = if (app.grandvisor.cast.local.Miracast.open(context)) {
-            "Choose your TV in wireless display controls. If Android exposes a separate TV display, Pitwall moves the picture there and leaves this phone as the controller."
+            "Choose your TV in wireless display controls. GrandVisor moves the picture once the separate TV display opens."
         } else {
-            "Open Quick Settings → Smart View and choose the TV. Pitwall uses a separate TV display when Samsung exposes one; ordinary mirroring otherwise keeps the phone picture visible."
+            "Open Quick Settings → Smart View and choose the TV. GrandVisor uses a separate display when Samsung exposes one. For ordinary mirroring, show the race on the phone."
         }
     }
     internal fun connectLocalCast(device: app.grandvisor.cast.local.PitwallDevice, televisionCode: String? = null) {

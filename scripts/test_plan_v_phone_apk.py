@@ -326,6 +326,9 @@ class PlanVPhoneApkTest(unittest.TestCase):
                         update.index("if (protectedVideo && !supportsProtectedDisplay(display.flags))"))
         self.assertLess(update.index("if (protectedVideo && !supportsProtectedDisplay(display.flags))"),
                         update.index("val next = ExternalPlaybackPresentation"))
+        self.assertLess(update.index("next.show()"),
+                        update.index("app.activateExternalDisplay(output, display.name)"))
+        self.assertNotIn("app.setExternalDisplay(output", update)
         self.assertIn("ownedProtected == requestedProtected", source)
         self.assertIn("(!requestedProtected || supportsProtectedDisplay(flags))", source)
         self.assertIn("requiresProtectedExternalVideo(app) == protectedVideo", source)
