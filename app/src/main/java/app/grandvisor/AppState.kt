@@ -2271,7 +2271,7 @@ class AppState(
             return
         }
         if (googleCastSession !== session || !googleCastSelected) {
-            val presentation = externalDisplayOutput?.takeIf { usesLayoutCastReceiver && hasVerifiedClearCastScene(tiles) }
+            val presentation = externalDisplayOutput?.takeIf { hasVerifiedClearCastScene(tiles) }
             if (presentation != null) {
                 stopCasting(resumeLocal = true)
                 googlePresentationTransfer = GooglePresentationTransfer(session, presentation)
@@ -2492,7 +2492,7 @@ class AppState(
             .zip(selectedQualities.map { it.targetHeight }).toMap()
         val castQuality = PerFeedQualityPolicy.commonDecoderQuality(selectedQualities)
         val verifiedClear = !(qualityReplacement && castRelay != null) && hasVerifiedClearCastScene(castTiles)
-        if (verifiedClear && !localChosen && usesLayoutCastReceiver && googlePresentationTransfer == null) {
+        if (verifiedClear && !localChosen && googlePresentationTransfer == null) {
             val presentation = externalDisplayOutput
             val session = googleCastSession?.takeIf { it.isConnected }
             if (presentation != null && session != null)
@@ -2983,7 +2983,7 @@ class AppState(
             .setCustomData(JSONObject().apply {
                 if (encodedLayout != null) put("pitwallScene", encodedLayout)
                 if (timingDescriptor != null) put("pitwallTiming", timingDescriptor)
-                if (presentationTransfer != null) put("pitwallOutputHandoff", true)
+                if (presentationTransfer != null && usesLayoutCastReceiver) put("pitwallOutputHandoff", true)
                 put("playbackId", googleLoadId)
             })
             .build()
@@ -3028,6 +3028,7 @@ class AppState(
         val epoch = hudClockEpoch
         val advancing = playing
         val speed = playbackSpeed
+        val requiresFrameReceipt = usesLayoutCastReceiver
         fun current() = googlePresentationTransfer === transfer && googleCastSession === transfer.session &&
             googleCastRemoteClient === client && googleLoadId == loadId && castRelay === relay &&
             externalDisplayRequested && externalDisplayOutput === transfer.presentation &&
@@ -3035,8 +3036,24 @@ class AppState(
         val work = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 val ready = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
-                    while (current() && (!currentGoogleMediaMatches(client) || !client.isPaused ||
-                            googleRenderingAckId != loadId || googleRenderingPositionMs == null)) kotlinx.coroutines.delay(40L)
+                    fun receiverReady() = currentGoogleMediaMatches(client) && !client.isBuffering &&
+                        (requiresFrameReceipt || client.streamDuration > 0)
+                    fun renderedByLayoutReceiver() = googleRenderingAckId == loadId && googleRenderingPositionMs != null
+                    var statusProbeInFlight = false
+                    var nextStatusProbeAtMs = 0L
+                    fun requestFreshStandardStatus() {
+                        if (requiresFrameReceipt || statusProbeInFlight) return
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now < nextStatusProbeAtMs) return
+                        nextStatusProbeAtMs = now + CAST_EXTERNAL_STATUS_POLL_MS
+                        statusProbeInFlight = true
+                        client.requestStatus().setResultCallback { statusProbeInFlight = false }
+                    }
+                    while (current() && (!client.isPaused || !receiverReady() ||
+                            requiresFrameReceipt && !renderedByLayoutReceiver())) {
+                        requestFreshStandardStatus()
+                        kotlinx.coroutines.delay(40L)
+                    }
                     if (!current()) return@withTimeoutOrNull false
                     val muted = kotlinx.coroutines.CompletableDeferred<Boolean>()
                     client.setStreamMute(true).setResultCallback { result -> muted.complete(result.status.isSuccess) }
@@ -3053,20 +3070,29 @@ class AppState(
                     }
                     var rate = speed.toDouble()
                     if (speed != 1f) client.setPlaybackRate(rate)
+                    val positionBeforePlay = client.mediaStatus?.streamPosition
                     if (advancing) client.play()
                     while (current() && currentGoogleMediaMatches(client)) {
                         val remotePosition = client.approximateStreamPosition
                         val drift = remotePosition - castFramePositionMs
                         val frame = googleRenderingPositionMs
-                        if (castSceneConfirmed && frame != null && frame >= target - CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
+                        val submitted = if (requiresFrameReceipt) castSceneConfirmed && frame != null &&
+                            frame >= target - CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
                             frame <= remotePosition + CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
-                            (googleTimingLoadId != loadId || googleTimingAckId == loadId) &&
+                            (googleTimingLoadId != loadId || googleTimingAckId == loadId)
+                        else client.mediaStatus?.streamPosition?.let { reported ->
+                            reported >= target - CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
+                                reported <= remotePosition + CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
+                                (!advancing || positionBeforePlay != null && reported > positionBeforePlay)
+                        } == true
+                        if (receiverReady() && submitted &&
                             (if (advancing) client.isPlaying else client.isPaused) &&
                             abs(drift) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS) return@withTimeoutOrNull true
                         if (advancing && client.isPlaying) {
                             val corrected = speed * FeedSyncPolicy.decide(drift, remotePosition, true).speedMultiplier.toDouble()
                             if (rate != corrected) { rate = corrected; client.setPlaybackRate(rate) }
                         }
+                        requestFreshStandardStatus()
                         kotlinx.coroutines.delay(40L)
                     }
                     false
@@ -3075,8 +3101,10 @@ class AppState(
                 googlePresentationTransfer = null
                 googlePendingControls.begin(loadId)
                 googleHasPlayed = true
+                castSceneConfirmed = true
                 googleLoadWatchdog?.cancel(); googleLoadWatchdog = null
                 if (DiagnosticLogs.recording) android.util.Log.i("PitwallCast", "GOOGLE_PRESENTATION_ALIGNED load=$loadId " +
+                    "evidence=${if (requiresFrameReceipt) "RECEIVER_FRAME" else "STANDARD_MEDIA_STATUS"} " +
                     "renderedPositionMs=$googleRenderingPositionMs localClockMs=$castFramePositionMs receiverClockMs=${client.approximateStreamPosition}")
                 handOffCastPlayback(client.approximateStreamPosition, client.streamDuration)
                 client.setPlaybackRate(speed.toDouble())
@@ -20347,6 +20375,7 @@ class AppState(
         private const val CAST_RETAINED_LAYOUT_RECEIPT_MS = 650L
         private const val CAST_EXTERNAL_HANDOFF_TIMEOUT_MS = 10_000L
         private const val CAST_EXTERNAL_HANDOFF_DRIFT_MS = 250L
+        private const val CAST_EXTERNAL_STATUS_POLL_MS = 250L
         private const val SINGLE_DECODER_AUTO_RETRIES = 2
         const val MAX_FEEDS = 4
         const val MAX_SINGLE_DECODER_FEEDS = 24

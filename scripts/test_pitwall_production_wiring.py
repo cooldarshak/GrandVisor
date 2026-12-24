@@ -2808,6 +2808,11 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(transfer.index("muted.await()"), transfer.index("client.play()"))
         self.assertLess(transfer.index("abs(drift) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS"), transfer.index("handOffCastPlayback("))
         self.assertLess(transfer.index("handOffCastPlayback("), transfer.index("applyGoogleOwnedPlaybackSettings(client)"))
+        self.assertIn("requiresFrameReceipt = usesLayoutCastReceiver", transfer)
+        self.assertIn("client.requestStatus().setResultCallback", transfer)
+        self.assertIn("reported > positionBeforePlay", transfer)
+        self.assertIn("if (!ready || !current() || !currentGoogleMediaMatches(client)", transfer)
+        self.assertIn("else \"STANDARD_MEDIA_STATUS\"", transfer)
 
     def test_post834_protected_payload_written_directly_to_final_fragment(self):
         base = "app/src/main/java/app/grandvisor/tiled/"
