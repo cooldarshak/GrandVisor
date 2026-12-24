@@ -2,6 +2,9 @@ package app.grandvisor.cast.local
 
 import android.net.Uri
 import androidx.media3.common.C
+import androidx.media3.datasource.ByteArrayDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -54,6 +57,42 @@ class ReceiverReplayWindowTest {
         val explicit = candidate.snapshot(15_000L).positionMs
         assertEquals(2_300L, ReceiverReplayWindow.startPositionMs(manifest(), 10_000L, explicit))
         assertNull(ReceiverReplayWindow.startPositionMs(manifest(videoSecond = 7_000), 10_000L, explicit))
+    }
+
+    @Test fun replacementStartupConsumesOnlyExactWholeResourcesOnceAndExpiresUnusedBytes() {
+        var now = 0L
+        val reads = mutableListOf<String?>()
+        val network = DataSource.Factory {
+            val body = ByteArrayDataSource(byteArrayOf(1, 2, 3, 4))
+            object : DataSource by body {
+                override fun open(dataSpec: DataSpec): Long {
+                    reads += dataSpec.uri.lastPathSegment
+                    return body.open(dataSpec)
+                }
+            }
+        }
+        val cache = ReceiverReplayStartup { now }
+        try {
+            cache.prepare(manifest(), 10_000L, 15_000L, 0, network)
+            assertEquals(listOf("audio-init.mp4", "init.mp4", "a1.m4s", "v1.m4s"), reads)
+            assertEquals(16, cache.seal())
+            reads.clear()
+            val playback = cache.factory(network)
+            fun open(name: String, start: Long = 0L): Long {
+                val data = playback.createDataSource()
+                return try {
+                    data.open(DataSpec.Builder().setUri("https://example.test/$name").setPosition(start).build())
+                } finally { data.close() }
+            }
+
+            assertEquals(3L, open("v1.m4s", start = 1L))
+            assertEquals(4L, open("v1.m4s"))
+            assertEquals(listOf("v1.m4s"), reads)
+            assertEquals(4L, open("v1.m4s"))
+            now += ReceiverReplayStartup.MAX_AGE_MS
+            assertEquals(4L, open("a1.m4s"))
+            assertEquals(listOf("v1.m4s", "v1.m4s", "a1.m4s"), reads)
+        } finally { cache.close() }
     }
 
     private fun manifest(videoSecond: Int = 6_000) = DashManifestParser().parse(

@@ -196,6 +196,8 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var pendingAuthorization: PendingReceiverLoad? = null
     private var pendingReplayPositionMs by mutableStateOf<Long?>(null)
     private var unretiredTimelineOwner: ExoPlayer? = null
+    private var replayStartup: ReceiverReplayStartup? = null
+    private var replayStartupExpiry: Job? = null
     private data class RetainedLoadRollback(val owner:ExoPlayer,val playing:Boolean,
                                             var entitlementUntouched:Boolean=true,
                                             var checkingReplacement:Boolean=false)
@@ -819,6 +821,8 @@ class PitwallReceiverActivity : ComponentActivity() {
         sendPlayback()
         loadingJob=lifecycleScope.launch {
             var owned:ReceiverWidevine?=null
+            var startup: ReceiverReplayStartup? = null
+            var startupJob: Job? = null
             var ownedEpoch=epoch
             var authorizationStarted=false
             try {
@@ -849,20 +853,39 @@ class PitwallReceiverActivity : ComponentActivity() {
                 } else null
                 account?.requireCurrent(this@PitwallReceiverActivity)
                 if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
-                if (preflightFactory != null) NativeAudioControl.initialIndex(candidateMetadata)?.let { programme ->
+                val programme = NativeAudioControl.initialIndex(candidateMetadata)
+                if (preflightFactory != null && programme != null) {
                     require(NativeAudioControl.containsProgramme(verifiedDash, programme)) {
                         "The replacement relay does not contain the requested programme audio"
+                    }
+                }
+                if (replayOrigin != null && timeline != null && priorPlayer != null) {
+                    val requestedMs = candidate.snapshot(displayedControllerPosition()).positionMs
+                    require(timeline.position(replayOrigin, requestedMs) != null) {
+                        "The replacement relay does not cover the current TV position"
+                    }
+                    if (programme != null && preflightFactory != null && priorPlayer.playerError == null &&
+                        priorPlayer.playbackState == Player.STATE_READY && (!priorPlayer.playWhenReady ||
+                            priorPlayer.totalBufferedDuration >= 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS)) {
+                        val cache = ReceiverReplayStartup()
+                        startup = cache
+                        // Speculate only during work already required for the
+                        // candidate. The normal load never waits for this job.
+                        startupJob = launch {
+                            try {
+                                kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                                    cache.prepare(timeline.manifest, replayOrigin, requestedMs, programme, preflightFactory)
+                                }
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                            catch (error: Exception) {
+                                Log.i("PitwallReceiver", "CAST_REPLAY_STARTUP_SKIPPED type=${error.javaClass.simpleName}")
+                            }
+                        }
                     }
                 }
                 val nativeFormat = if (verifiedDash != null && candidateMetadata.has("pitwallStream"))
                     requireNativeRelayVideoFormat(verifiedDash, request != null) else null
                 if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
-                if (replayOrigin != null) {
-                    val requestedMs = candidate.snapshot(displayedControllerPosition()).positionMs
-                    require(timeline?.position(replayOrigin, requestedMs) != null) {
-                        "The replacement relay does not cover the current TV position"
-                    }
-                }
                 if(request!=null){
                     if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
                     // The provider may supersede the incumbent grant as soon
@@ -887,6 +910,9 @@ class PitwallReceiverActivity : ComponentActivity() {
                     timeline?.position(origin, requested.positionMs)
                 }
                 if (replayOrigin != null && preparedStartMs == null && preflightFactory != null && priorPlayer != null) {
+                    startupJob?.cancel()
+                    startup?.close()
+                    startup = null
                     val latest = prepareRelayReplayTimeline(nextBody, preflightFactory, priorPlayer)
                     if (epoch != loadEpoch || pendingAuthorization !== candidate || connection !== priorConnection ||
                         !approved || destroyed) return@launch
@@ -912,6 +938,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                 }
                 nextBody.put("time",requested.positionMs/1000.0)
                     .put("speed",requested.speed).put("volume",requested.volume)
+                val bytesStaged = startup?.seal() ?: 0
+                startupJob?.cancel()
                 // Clear relay validation can await a fresher timeline. Keep
                 // the incumbent demand and its sampled clock until commit.
                 loadingJob=null // Do not cancel this coroutine inside stopPlayback.
@@ -920,6 +948,17 @@ class PitwallReceiverActivity : ComponentActivity() {
                 beginRequestedLoad(nextBody,requested.playing,requested.speed,requested.volume)
                 widevine=owned;secureOutput=owned?.secureOutput==true;owned=null
                 if(secureOutput)window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                if (bytesStaged > 0) {
+                    val cache = requireNotNull(startup)
+                    replayStartup = cache
+                    startup = null
+                    replayStartupExpiry = lifecycleScope.launch {
+                        delay(ReceiverReplayStartup.MAX_AGE_MS)
+                        cache.close()
+                        if (replayStartup === cache) replayStartup = null
+                    }
+                    if (DiagnosticLogs.recording) Log.i("PitwallReceiver", "CAST_REPLAY_STARTUP_STAGED bytes=$bytesStaged")
+                }
                 if (preparedStartMs != null)
                     Log.i("PitwallReceiver", "CAST_REPLAY_CONTINUATION_PREFLIGHT targetMs=${requested.positionMs} windowPositionMs=$preparedStartMs")
                 startPlayer(nextBody, preparedStartMs)
@@ -931,6 +970,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                     if (!retained) fail(error.message?:"TV replacement preparation failed",candidate.id)
                 }
             }finally{
+                startupJob?.cancel()
+                startup?.close()
                 owned?.close()
                 if(ownedEpoch==loadEpoch)loadingJob=null
             }
@@ -1180,7 +1221,9 @@ class PitwallReceiverActivity : ComponentActivity() {
         nativeProgrammeAudio = pendingNativeAudio != null
         confirmedNativeAudio = null
         receiverCaptionReady = false
-        val data: DataSource.Factory = if (direct) requireNotNull(widevine).mediaHttp else relayDataFactory(body)
+        val data: DataSource.Factory = if (direct) requireNotNull(widevine).mediaHttp else relayDataFactory(body).let {
+            replayStartup?.factory(it) ?: it
+        }
         val nextScene = body.optJSONObject("metadata")?.optJSONObject("custom")?.optJSONObject("pitwallScene")?.let(CastSceneProtocol::decode)
         val correlation = SceneCodecTimestampCorrelation()
         val cadence = AdaptivePlaybackCadenceObserver(this, correlation).apply { composedSingle = nextScene != null }
@@ -1634,6 +1677,8 @@ class PitwallReceiverActivity : ComponentActivity() {
         pendingAuthorization=null
         pendingReplayPositionMs = null
         unretiredTimelineOwner = null
+        replayStartupExpiry?.cancel(); replayStartupExpiry = null
+        replayStartup?.close(); replayStartup = null
         retainedLoadRollback=null
         loadingJob?.cancel(); loadingJob = null
         controlsJob?.cancel(); controlsJob = null

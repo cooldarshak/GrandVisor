@@ -1,0 +1,147 @@
+package app.grandvisor.cast.local
+
+import android.net.Uri
+import android.os.SystemClock
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.ByteArrayDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.dash.manifest.DashManifest
+import app.grandvisor.DiagnosticLogs
+import app.grandvisor.MediaMemoryAccounting
+import app.grandvisor.tiled.CmafHttpReader
+
+/** One-use startup bytes for a single paired replay load. All requests go
+ * through the same scoped relay transport. Widevine still owns licences and
+ * decryption. A stale or mismatched read uses the normal network loader. */
+@OptIn(UnstableApi::class)
+internal class ReceiverReplayStartup(
+    private val now: () -> Long = SystemClock::elapsedRealtime,
+) : AutoCloseable {
+    private data class Entry(val bytes: ByteArray, val expiresAtMs: Long)
+    private val staged = LinkedHashMap<Uri, Entry>()
+    private var accepting = true
+    private var closed = false
+
+    /** Initializers first, then the current programme audio and video segment.
+     * The paired provider publishes standalone objects rather than ranges. */
+    fun prepare(manifest: DashManifest, originMs: Long, positionMs: Long, programme: Int,
+                factory: DataSource.Factory) {
+        if (ReceiverReplayWindow.startPositionMs(manifest, originMs, positionMs) == null) return
+        val period = manifest.getPeriod(0)
+        val video = period.adaptationSets.single { it.type == C.TRACK_TYPE_VIDEO }.representations.single()
+        val audio = period.adaptationSets.filter { it.type == C.TRACK_TYPE_AUDIO }
+            .flatMap { it.representations }.singleOrNull { it.format.id == NativeAudioControl.representationId(programme) }
+            ?: return
+        val chosen = listOf(audio, video)
+        val resources = LinkedHashSet<Uri>()
+        for (representation in chosen) {
+            val base = representation.baseUrls.singleOrNull()?.url ?: return
+            val init = representation.initializationUri ?: return
+            if (init.start != 0L || init.length != C.LENGTH_UNSET.toLong()) return
+            resources.add(init.resolveUri(base))
+        }
+        val periodPositionUs = (positionMs - originMs) * 1_000L
+        for (representation in chosen) {
+            val base = representation.baseUrls.single().url
+            val index = representation.index ?: return
+            val number = index.getSegmentNum(periodPositionUs, manifest.getPeriodDurationUs(0))
+            val segment = index.getSegmentUrl(number)
+            if (segment.start == 0L && segment.length == C.LENGTH_UNSET.toLong()) resources.add(segment.resolveUri(base))
+        }
+        val reader = CmafHttpReader(factory)
+        var remaining = MAX_BYTES
+        for (uri in resources) {
+            if (remaining <= 0 || Thread.currentThread().isInterrupted) break
+            val bytes = try {
+                reader.read(DataSpec.Builder().setUri(uri).build(), remaining, verifyEnd = true).bytes
+            } catch (_: java.io.IOException) {
+                // Optional reads can lose a rolling segment or exhaust their
+                // byte budget. Keep already acquired independent resources.
+                continue
+            }
+            if (remember(uri, bytes)) remaining -= bytes.size else bytes.fill(0)
+        }
+    }
+
+    @Synchronized private fun remember(uri: Uri, bytes: ByteArray): Boolean {
+        if (!accepting || closed || bytes.isEmpty() || uri in staged) return false
+        staged[uri] = Entry(bytes, now() + MAX_AGE_MS)
+        MediaMemoryAccounting.process.record(bytes, MediaMemoryAccounting.Kind.RELAY_EXCLUSIVE, bytes.size.toLong())
+        return true
+    }
+
+    @Synchronized fun seal(): Int {
+        accepting = false
+        return staged.values.sumOf { it.bytes.size }
+    }
+
+    @Synchronized private fun claim(spec: DataSpec): ByteArray? {
+        if (closed || spec.httpMethod != DataSpec.HTTP_METHOD_GET || spec.httpBody != null ||
+            spec.position != 0L || spec.length != C.LENGTH_UNSET.toLong() || spec.httpRequestHeaders.isNotEmpty()) return null
+        val entry = staged.remove(spec.uri) ?: return null
+        if (now() < entry.expiresAtMs) return entry.bytes
+        release(entry.bytes)
+        return null
+    }
+
+    fun factory(network: DataSource.Factory): DataSource.Factory = DataSource.Factory {
+        object : DataSource {
+            private val listeners = mutableListOf<TransferListener>()
+            private var owner: DataSource? = null
+            private var payload: ByteArray? = null
+
+            override fun addTransferListener(transferListener: TransferListener) {
+                if (transferListener !in listeners) {
+                    listeners += transferListener
+                    owner?.addTransferListener(transferListener)
+                }
+            }
+
+            override fun open(dataSpec: DataSpec): Long {
+                check(owner == null)
+                val bytes = claim(dataSpec)
+                payload = bytes
+                return try {
+                    val next = if (bytes == null) network.createDataSource() else ByteArrayDataSource(bytes)
+                    owner = next
+                    listeners.forEach(next::addTransferListener)
+                    next.open(dataSpec).also {
+                        if (bytes != null && DiagnosticLogs.recording)
+                            android.util.Log.i("PitwallReceiver", "CAST_REPLAY_STARTUP_REUSED bytes=$it")
+                    }
+                } catch (error: Throwable) {
+                    try { close() } catch (cleanup: Throwable) { if (error !== cleanup) error.addSuppressed(cleanup) }
+                    throw error
+                }
+            }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int = checkNotNull(owner).read(buffer, offset, length)
+            override fun getUri(): Uri? = owner?.uri
+            override fun getResponseHeaders(): Map<String, List<String>> = owner?.responseHeaders.orEmpty()
+            override fun close() {
+                val current = owner.also { owner = null }
+                try { current?.close() } finally { payload?.let(::release); payload = null }
+            }
+        }
+    }
+
+    @Synchronized override fun close() {
+        closed = true
+        staged.values.forEach { release(it.bytes) }
+        staged.clear()
+    }
+
+    private fun release(bytes: ByteArray) {
+        bytes.fill(0)
+        MediaMemoryAccounting.process.record(bytes, MediaMemoryAccounting.Kind.RELAY_EXCLUSIVE, 0)
+    }
+
+    companion object {
+        private const val MAX_BYTES = 2 * 1024 * 1024
+        const val MAX_AGE_MS = 5_000L
+    }
+}
