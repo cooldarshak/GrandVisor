@@ -206,6 +206,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var unretiredTimelineOwner: ExoPlayer? = null
     private var replayStartup: ReceiverReplayStartup? = null
     private var replayStartupExpiry: Job? = null
+    private var optionalReplayWarmup: Job? = null
     private var outputHandoffMuteTicket: String? = null
     private data class RetainedLoadRollback(val owner:ExoPlayer,val playing:Boolean,
                                             var entitlementUntouched:Boolean=true,
@@ -941,6 +942,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                                 Log.i("PitwallReceiver", "CAST_REPLAY_STARTUP_SKIPPED type=${error.javaClass.simpleName}")
                             }
                         }
+                        optionalReplayWarmup = startupJob
                     }
                 }
                 val nativeFormat = if (verifiedDash != null && candidateMetadata.has("pitwallStream"))
@@ -1058,6 +1060,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 }
             }finally{
                 startupJob?.cancel()
+                if (optionalReplayWarmup === startupJob) optionalReplayWarmup = null
                 startup?.close()
                 owned?.close()
                 if(ownedEpoch==loadEpoch)loadingJob=null
@@ -1519,6 +1522,11 @@ class PitwallReceiverActivity : ComponentActivity() {
         }
         receiverMemorySnapshot = ::updateReceiverMemoryOwner
         next.addAnalyticsListener(object : AnalyticsListener {
+            private fun playbackOf(event: AnalyticsListener.EventTime): String? =
+                event.windowIndex.takeIf { it in 0 until event.timeline.windowCount }?.let { index ->
+                    event.timeline.getWindow(index, Timeline.Window()).mediaItem.mediaId
+                }
+
             override fun onLoadStarted(eventTime: AnalyticsListener.EventTime,
                 loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
                 mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData) {
@@ -1552,6 +1560,22 @@ class PitwallReceiverActivity : ComponentActivity() {
                 if (player !== next) return
                 receiverAudioDecoders = (receiverAudioDecoders - 1).coerceAtLeast(0)
                 updateReceiverMemoryOwner()
+            }
+            override fun onAudioUnderrun(eventTime: AnalyticsListener.EventTime, bufferSize: Int,
+                                         bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
+                if (player !== next) return
+                val owner = playbackOf(eventTime)
+                if (owner != null && owner == playbackId() && pendingAuthorization != null) optionalReplayWarmup?.cancel()
+                if (DiagnosticLogs.recording) Log.w("PitwallReceiver", "RECEIVER_REPLAY_AUDIO_UNDERRUN " +
+                    "load=${owner.orEmpty()} activeLoad=${playbackId()} candidate=${pendingAuthorization?.id.orEmpty()} " +
+                    "elapsedMs=${eventTime.realtimeMs} bufferMs=$bufferSizeMs lastFeedMs=$elapsedSinceLastFeedMs")
+            }
+            override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
+                if (player !== next || !DiagnosticLogs.recording) return
+                val owner = playbackOf(eventTime) ?: return
+                if (owner == playbackId()) Log.i("PitwallReceiver", "RECEIVER_REPLAY_AUDIO_ADVANCING load=$owner " +
+                    "elapsedMs=${eventTime.realtimeMs} positionMs=${eventTime.eventPlaybackPositionMs} " +
+                    "volume=${next.volume} continuing=${samePlayerReplayLoad == owner}")
             }
             override fun onVideoInputFormatChanged(
                 eventTime: AnalyticsListener.EventTime, format: androidx.media3.common.Format,
@@ -1780,7 +1804,8 @@ class PitwallReceiverActivity : ComponentActivity() {
         if (!NativeAudioControl.canConfirmPicture(picturePresented, nativeProgrammeAudio,
                 confirmedNativeAudio, pendingNativeAudio)) return
         renderingReported = true
-        samePlayerReplayLoad?.let { load ->
+        val retainedPlayerLoad = samePlayerReplayLoad
+        retainedPlayerLoad?.let { load ->
             samePlayerReplayLoad = null
             val elapsed = android.os.SystemClock.elapsedRealtime() - samePlayerReplayStartedMs
             Log.i("PitwallReceiver", "CAST_REPLAY_REUSED_PLAYER_READY load=$load elapsedMs=$elapsed " +
@@ -1793,7 +1818,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 }
             }
         }
-        showReceiverControls()
+        if (retainedPlayerLoad == null) showReceiverControls()
         status = if (scene == null) "Playing on this TV" else "Playing ${scene!!.sources} feeds in the phone layout"
         val model = scene
         Log.i("PitwallReceiver", "SCENE_RENDERING_CONFIRMED sources=${model?.sources ?: 1} " +
@@ -1948,6 +1973,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         unretiredTimelineOwner = null
         replayStartupExpiry?.cancel(); replayStartupExpiry = null
         replayStartup?.close(); replayStartup = null
+        optionalReplayWarmup?.cancel(); optionalReplayWarmup = null
         outputHandoffMuteTicket = null
         retainedLoadRollback=null
         loadingJob?.cancel(); loadingJob = null
