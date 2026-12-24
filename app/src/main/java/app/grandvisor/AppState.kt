@@ -1099,6 +1099,7 @@ class AppState(
     private var localRetainedLayoutSupported = false
     private var localRetainedLayoutReceiptSupported = false
     private var localRetainedLoadCancelSupported = false
+    private var localOutputHandoffMuteSupported = false
     private data class PendingRetainedLayout(
         val session: app.grandvisor.cast.NativeComposedCastSession,
         val connection: app.grandvisor.cast.local.FcastConnection,
@@ -1145,6 +1146,7 @@ class AppState(
     internal val castTimingEpoch get() = if (localChosen) castCoordinator.clockEpoch else googleTimingEpoch
     private val localLoadId get() = castCoordinator.playbackId
     private fun beginLocalCastLoad(id: String, holdAudio: Boolean = false) {
+        cancelExternalArchiveHandback()
         castTimingClockProbe.invalidate()
         googleTimingClockProbe.invalidate()
         castCoordinator.beginLoad(id, holdAudio)
@@ -1160,7 +1162,7 @@ class AppState(
 
     private fun sendLocalCastVolume() {
         localConnection?.send(app.grandvisor.cast.local.FcastProtocol.SET_VOLUME,
-            JSONObject().put("volume", castCoordinator.localReceiverVolume(mutedAll)))
+            JSONObject().put("volume", castCoordinator.localReceiverVolume(mutedAll || externalArchiveHandoff?.muteRequested == true)))
     }
     private var localChosen = false
     var castDeviceName by mutableStateOf("TV")
@@ -1341,6 +1343,22 @@ class AppState(
     private var externalDisplayGeneration = 0L
     private val externalDisplaySecure get() = externalDisplayOutput?.secure == true
     private data class ProtectedPlaybackOutput(val generation: Long, val presentation: ExternalPresentationOutput?)
+    private class ExternalArchiveHandoff(
+        val output: ExternalPresentationOutput,
+        val connection: app.grandvisor.cast.local.FcastConnection,
+        val loadId: String,
+        val relay: app.grandvisor.cast.SceneCastRelay,
+        val feed: FeedPlayer,
+        val programme: Tile,
+        val clockEpoch: Long,
+    ) {
+        val ticket = java.util.UUID.randomUUID().toString()
+        val muted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var muteRequested = false
+        var job: Job? = null
+    }
+    private var externalArchiveHandoff: ExternalArchiveHandoff? = null
+    internal val externalDisplayPreparing get() = externalArchiveHandoff != null
 
     private fun protectedPlaybackOutput(): ProtectedPlaybackOutput? {
         val presentation = externalDisplayOutput
@@ -1360,12 +1378,120 @@ class AppState(
         if (externalDisplayOutput !== output) externalDisplayGeneration++
         externalDisplayOutput = output
         externalDisplayName = name
+        externalArchiveHandoff?.takeIf { it.output !== output }?.job?.cancel()
     }
     internal fun activateExternalDisplay(output: ExternalPresentationOutput, name: String): Boolean {
         if (!externalDisplayRequested || tiles.isEmpty()) return false
+        val handoff = clearArchiveHandback(output)
+        if (handoff != null) {
+            setExternalDisplay(output, name)
+            stageExternalArchiveHandback(handoff)
+            return true
+        }
         if (castingActive || castPlaybackHandedOff || castBusy || localChosen) stopCasting(resumeLocal = true)
         setExternalDisplay(output, name)
         return true
+    }
+
+    private fun clearArchiveHandback(output: ExternalPresentationOutput): ExternalArchiveHandoff? {
+        if (output.secure || !localChosen || !localOutputHandoffMuteSupported || castBusy || !castSceneConfirmed ||
+            !castPlaybackHandedOff || castRemoteBuffering || !hasVerifiedClearCastScene(tiles)) return null
+        val connection = localConnection?.takeIf { it.secureSession != null } ?: return null
+        val relay = castRelay ?: return null
+        val feed = singleDecoderScenePlayer?.takeIf { it.archiveSessionForCast() === relay.session } ?: return null
+        val programme = tiles.singleOrNull { it.audible && it.feed.sourceStream.profileLabel == relay.programmeLabel }
+            ?: return null
+        if (localLoadId.isEmpty() || feed.playerOrNull == null || feed.installedArchiveProgrammeLabel != relay.programmeLabel ||
+            feed.archiveSpliceSeekSource(externalArchivePosition(feed)) != null) return null
+        return ExternalArchiveHandoff(output, connection, localLoadId, relay, feed, programme, hudClockEpoch)
+    }
+
+    private fun externalArchivePosition(feed: FeedPlayer): Long = app.grandvisor.cast.local.ReceiverTimeline.restorePosition(
+        remoteWallClockBaseMs ?: castSourceWallClockBaseMs, remoteCastClock.positionMs(), feed.windowStartMs())
+
+    private fun ownsExternalArchiveReceiver(handoff: ExternalArchiveHandoff): Boolean =
+        localChosen && localConnection === handoff.connection && castCoordinator.accepts(handoff.loadId) &&
+            castRelay === handoff.relay && castPlaybackHandedOff
+
+    private fun stageExternalArchiveHandback(handoff: ExternalArchiveHandoff) {
+        val feed = handoff.feed
+        val remote = handoff.connection
+        externalArchiveHandoff = handoff
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            fun current() = externalArchiveHandoff === handoff && externalDisplayOutput === handoff.output &&
+                externalDisplayRequested && ownsExternalArchiveReceiver(handoff) && castSceneConfirmed && !castBusy &&
+                hudClockEpoch == handoff.clockEpoch && singleDecoderScenePlayer === feed &&
+                feed.archiveSessionForCast() === handoff.relay.session && handoff.programme in tiles &&
+                handoff.programme.audible && feed.installedArchiveProgrammeLabel == handoff.relay.programmeLabel &&
+                handoff.programme.feed.sourceStream.profileLabel == handoff.relay.programmeLabel
+            try {
+                if (!current()) return@launch
+                val player = feed.player
+                player.playWhenReady = false
+                feed.suspendForRemotePlayback(false)
+                feed.setProtectedCompositionVideoRole(true, canvasW.toInt(), canvasH.toInt())
+                feed.prepareMutedOutputAudio()
+                feed.seekFromControls(externalArchivePosition(feed))
+                feed.prepareAfterRemoteHandback()
+                val ready = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
+                    while (current() && player.playerError == null) {
+                        player.playWhenReady = playing
+                        val drift = player.currentPosition - externalArchivePosition(feed)
+                        if (player.playbackState == Player.STATE_READY && !castRemoteBuffering &&
+                            feed.activeVideoDecoderCount == 1 && (mutedAll || feed.observedAudioDecoderCount > 0) &&
+                            externalProgrammeFrameReady(handoff.programme)) {
+                            if (abs(drift) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS) return@withTimeoutOrNull true
+                            feed.setSpeed(FeedSyncPolicy.decide(drift, player.currentPosition, playing).speedMultiplier)
+                        }
+                        kotlinx.coroutines.delay(40L)
+                    }
+                    false
+                } == true
+                if (!ready || !current() || !hasVerifiedClearCastScene(tiles)) return@launch
+                handoff.muteRequested = true
+                if (!remote.send(app.grandvisor.cast.local.FcastProtocol.UI_CONTROL, JSONObject()
+                        .put("action", "outputHandoffMute").put("playbackId", handoff.loadId).put("ticket", handoff.ticket)))
+                    return@launch
+                val muted = kotlinx.coroutines.withTimeoutOrNull(CAST_RETAINED_LAYOUT_RECEIPT_MS) { handoff.muted.await(); true } == true
+                if (!muted || !current() || !hasVerifiedClearCastScene(tiles) ||
+                    !externalProgrammeFrameReady(handoff.programme) || player.playbackState != Player.STATE_READY ||
+                    abs(player.currentPosition - externalArchivePosition(feed)) > CAST_EXTERNAL_HANDOFF_DRIFT_MS) return@launch
+                externalArchiveHandoff = null
+                feed.setSpeed(1f)
+                stopCasting(resumeLocal = true, preparedExternalFeed = feed)
+                message = "Playing on $externalDisplayName."
+                android.util.Log.i("PitwallCast", "WIRELESS_PRESENTATION_HANDOFF load=${handoff.loadId} destination=ANDROID_PRESENTATION")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                android.util.Log.w("PitwallCast", "WIRELESS_PRESENTATION_PREPARE_FAILED type=${error.javaClass.simpleName}")
+            } finally {
+                if (externalArchiveHandoff === handoff) {
+                    cancelExternalArchiveHandback()
+                    if (externalDisplayOutput === handoff.output) {
+                        stopExternalDisplay()
+                        clearExternalDisplayRequest()
+                        message = "The wireless display could not take over. Playback stayed on the TV."
+                    }
+                }
+            }
+        }
+        handoff.job = job
+        job.start()
+    }
+
+    private fun cancelExternalArchiveHandback() {
+        val handoff = externalArchiveHandoff ?: return
+        externalArchiveHandoff = null
+        handoff.job?.cancel()
+        if (singleDecoderScenePlayer === handoff.feed) {
+            handoff.feed.setSpeed(1f)
+            handoff.feed.suspendForRemotePlayback(true)
+        }
+        if (handoff.muteRequested && ownsExternalArchiveReceiver(handoff)) {
+            handoff.connection.send(app.grandvisor.cast.local.FcastProtocol.UI_CONTROL, JSONObject()
+                .put("action", "outputHandoffRestore").put("playbackId", handoff.loadId).put("ticket", handoff.ticket)
+                .put("volume", if (mutedAll) 0 else 1))
+        }
     }
     internal fun ownsExternalDisplay(output: ExternalPresentationOutput): Boolean = externalDisplayOutput === output
     internal fun clearExternalDisplayRequest() {
@@ -1544,6 +1670,7 @@ class AppState(
                         localRetainedLayoutReceiptSupported = localRetainedLayoutSupported &&
                             body?.optInt("pitwallRetainedLayoutReceipt") == 1
                         localRetainedLoadCancelSupported = body?.optInt("pitwallRetainedLoadCancel") == 1
+                        localOutputHandoffMuteSupported = body?.optInt("pitwallOutputHandoffMute") == 1
                         localOvertakesSupported = localTimingSupported && body?.optInt("pitwallOvertakes") == 1
                         localWidevineSupported = body?.optInt("pitwallWidevine") == 1
                         localDirectSupported = body?.optInt("pitwallDirect") == 1
@@ -1584,6 +1711,13 @@ class AppState(
                 }
                 protocol.UI_CONTROL -> if (body != null) {
                     val action = body.optString("action")
+                    if (action == "outputHandoffMuted") {
+                        val handoff = externalArchiveHandoff ?: return
+                        if (handoff.muteRequested && ownsExternalArchiveReceiver(handoff) &&
+                            handoff.loadId == body.optString("playbackId") && handoff.ticket == body.optString("ticket"))
+                            handoff.muted.complete(Unit)
+                        return
+                    }
                     if (action == "retainedLayoutSubmitted") {
                         val pending = pendingRetainedLayout ?: return
                         val receipt = RetainedLayoutSubmission.decode(body) ?: return
@@ -1943,7 +2077,7 @@ class AppState(
         }
         android.util.Log.i("PitwallCast", "LOCAL_PLAYBACK_STOPPED transport=${if (localChosen) "FCast" else "GoogleCast"} feeds=${tiles.size} senderMode=REMOTE_CONTROLLER visibleVideoRequested=false audibleAudioRequested=false")
     }
-    private fun returnCastPlayback() {
+    private fun returnCastPlayback(preparedExternalFeed: FeedPlayer? = null) {
         if (!castPlaybackHandedOff) return
         val target = remoteCastClock.positionMs()
         val receiverOrigin=remoteWallClockBaseMs ?: castSourceWallClockBaseMs
@@ -1960,6 +2094,7 @@ class AppState(
         // periods. Parked video feeds must not compete with the returning
         // composed decoder or the one ordinary preview.
         returning.forEach {
+            if (it === finiteHost && it.feed === preparedExternalFeed) return@forEach
             it.feed.playerOrNull?.playWhenReady=false
             it.feed.suspendForRemotePlayback(false)
             if(single&&returning.size>=2)it.feed.setProtectedCompositionVideoRole(false,1,1)
@@ -2849,7 +2984,8 @@ class AppState(
     }
     private fun releaseCastRelay(resumeLocal: Boolean = true, preserveQualityRestart: Boolean = false,
                                  preserveBakedRecovery: Boolean = false,retainConnectionService:Boolean=false,
-                                 preserveDirectHandoff: Boolean = false) {
+                                 preserveDirectHandoff: Boolean = false, preparedExternalFeed: FeedPlayer? = null) {
+        cancelExternalArchiveHandback()
         pendingNativeCastControl?.cancel();pendingNativeCastControl=null
         if (!preserveDirectHandoff) reconnectingDirect = null
         if (!preserveBakedRecovery) {
@@ -2887,7 +3023,7 @@ class AppState(
         googlePendingControls.begin(googleLoadId)
         if (localConnection == null && !preserveBakedRecovery && !retainConnectionService) app.grandvisor.cast.local.CastConnectionService.stop(context)
         if (resumeLocal) {
-            returnCastPlayback()
+            returnCastPlayback(preparedExternalFeed)
             if (settings.nativeRustStitching && !castingActive && !castPlaybackHandedOff)
                 singleDecoderScenePlayer?.archiveSceneSession?.configureNativeClear(context)
             if (singleDecoderSceneActive) singleDecoderScenePlayer?.setAudible(!mutedAll)
@@ -2958,7 +3094,7 @@ class AppState(
         clearExternalDisplayRequest()
         stopCasting(true)
     }
-    private fun stopCasting(resumeLocal: Boolean) {
+    private fun stopCasting(resumeLocal: Boolean, preparedExternalFeed: FeedPlayer? = null) {
         castCoordinator.cancelGoogleSessionStart()
         cancelDeferredRouteRestore(onlyCast=true)
         playbackWork.cancelCastRestart()
@@ -2975,13 +3111,14 @@ class AppState(
         localRetainedLayoutSupported = false
         localRetainedLayoutReceiptSupported = false
         localRetainedLoadCancelSupported = false
+        localOutputHandoffMuteSupported = false
         localDirectSupported = false; localDirectQualitySupported = false
         localCaptionsSupported = false; localCaptionOwnerControl = false
         remoteCaptionTracks = emptyList()
         localMapPredictionSteps = app.grandvisor.cast.CastTimingProtocol.V1_SEND_PREDICTION_STEPS
         localChosen = false; googleCastSelected = false
         app.grandvisor.cast.local.CastConnectionService.stop(context)
-        releaseCastRelay(resumeLocal); castBusy = false
+        releaseCastRelay(resumeLocal, preparedExternalFeed = preparedExternalFeed); castBusy = false
         castStatus = "Casting stopped."
     }
     private fun prepareDirectCast(tile: Tile) {
@@ -4110,7 +4247,8 @@ class AppState(
         protectedCompositionHost?.feed?.updateArchiveThermalStatus(archiveWorkThermalStatus)
         if (castPlaybackHandedOff) {
             detachedAvcProgramme?.attachment?.feed?.suspendForRemotePlayback(true)
-            tiles.forEach { it.feed.suspendForRemotePlayback(true) }
+            val handback = externalArchiveHandoff?.feed
+            tiles.forEach { if (it.feed !== handback) it.feed.suspendForRemotePlayback(true) }
             return
         }
         if ((compositionReleaseGateOwner != null && compositionReleaseGateOwner === playbackWork.capture) ||
@@ -19839,6 +19977,8 @@ class AppState(
         private const val DIRECTOR_CONTROLLER_IDLE_MS = 4_000L
         private const val DIRECTOR_PROTECTED_RETIRE_RETRY_MS = 2_000L
         private const val CAST_RETAINED_LAYOUT_RECEIPT_MS = 650L
+        private const val CAST_EXTERNAL_HANDOFF_TIMEOUT_MS = 10_000L
+        private const val CAST_EXTERNAL_HANDOFF_DRIFT_MS = 250L
         private const val SINGLE_DECODER_AUTO_RETRIES = 2
         const val MAX_FEEDS = 4
         const val MAX_SINGLE_DECODER_FEEDS = 24

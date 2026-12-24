@@ -1693,7 +1693,7 @@ class ProductionWiringTests(unittest.TestCase):
     def test_plan_r_cast_return_and_retired_protected_owner(self):
         prefix="app/src/main/java/app/grandvisor/"
         state=contents(prefix+"AppState.kt")
-        handback=state.split("private fun returnCastPlayback()",1)[1].split("fun showGoogleCastStatus()",1)[0]
+        handback=state.split("private fun returnCastPlayback(",1)[1].split("fun showGoogleCastStatus()",1)[0]
         self.assertIn("PlanRNativeFallbackPolicy.choose",handback)
         self.assertLess(handback.index("applyVideoBudget()"),handback.index("prepareAfterRemoteHandback()"))
         self.assertIn("if(single&&returning.size>=2)",handback)
@@ -2770,6 +2770,21 @@ class ProductionWiringTests(unittest.TestCase):
         prepare = sender.split("private fun applyFullSceneCast(", 1)[1].split("private fun prepareBakedCast(", 1)[0]
         self.assertIn("val bakeClear = verifiedClear && !retainPresentation", prepare)
         self.assertIn("retainPresentation && verifiedClear && activeComposition == null", prepare)
+
+    def test_paired_clear_archive_waits_for_wireless_video_and_receiver_mute_before_takeover(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        handback = sender.split("private fun stageExternalArchiveHandback(", 1)[1].split(
+            "internal fun ownsExternalDisplay(", 1)[0]
+        request = handback.index('put("action", "outputHandoffMute")')
+        self.assertLess(handback.index("feed.prepareMutedOutputAudio()"), handback.index("externalProgrammeFrameReady"))
+        self.assertLess(handback.index("externalProgrammeFrameReady"), request)
+        self.assertLess(handback.index("handoff.muted.await()"), handback.index("preparedExternalFeed = feed"))
+        ack = sender.split('action == "outputHandoffMuted"', 1)[1].split('action == "retainedLayoutSubmitted"', 1)[0]
+        self.assertLess(ack.index("handoff.ticket == body.optString"), ack.index("handoff.muted.complete(Unit)"))
+        receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
+        mute = receiver.split('"outputHandoffMute" -> {', 1)[1].split('"cancelReplacement"', 1)[0]
+        self.assertLess(mute.index("applyReceiverVolume(current)"), mute.index("current.createMessage"))
+        self.assertIn("setLooper(current.playbackLooper)", mute)
 
     def test_post834_protected_payload_written_directly_to_final_fragment(self):
         base = "app/src/main/java/app/grandvisor/tiled/"

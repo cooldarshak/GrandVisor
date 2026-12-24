@@ -3622,7 +3622,11 @@ class FeedPlayer(
         if (!videoOn) setVideo(true, viewW.takeIf { it > 1 } ?: 1920, viewH.takeIf { it > 1 } ?: 1080)
     }
 
-    fun setAudible(audible: Boolean) {
+    fun setAudible(audible: Boolean) = setAudioTrack(audible, muteOutput = false)
+
+    internal fun prepareMutedOutputAudio() = setAudioTrack(true, muteOutput = true)
+
+    private fun setAudioTrack(audible: Boolean, muteOutput: Boolean) {
         if (isDescriptorOnly) { descriptorDesiredAudible = audible; return }
         val audible = audible && !remotePlaybackSuspended
         if (audioTrackEnabled != audible) {
@@ -3632,7 +3636,7 @@ class FeedPlayer(
                 .build()
         }
         if (audible) wakeAvcStandby()
-        player.volume = if (audible) 1f else 0f
+        player.volume = if (audible && !muteOutput) 1f else 0f
     }
 
     /** The speed chosen for watching (1 is normal); the sync's nudges go on top of it. */

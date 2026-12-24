@@ -198,6 +198,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var unretiredTimelineOwner: ExoPlayer? = null
     private var replayStartup: ReceiverReplayStartup? = null
     private var replayStartupExpiry: Job? = null
+    private var outputHandoffMuteTicket: String? = null
     private data class RetainedLoadRollback(val owner:ExoPlayer,val playing:Boolean,
                                             var entitlementUntouched:Boolean=true,
                                             var checkingReplacement:Boolean=false)
@@ -497,6 +498,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             .put("appName", "GrandVisor TV").put("appVersion", BuildConfig.VERSION_NAME).put("pitwallScene", 1).put("pitwallOverlays", 1)
             .put("pitwallRetainedLayout", 1).put("pitwallRetainedLoadCancel", 1)
             .put("pitwallRetainedLayoutReceipt", 1)
+            .put("pitwallOutputHandoffMute", 1)
             .put("pitwallWidevine", 1).put("pitwallDirect", 1).put("pitwallCaptions", 1).put("pitwallCaptionOwnerControl", 1)
             .put("pitwallMapPredictionSteps", CastTimingProtocol.MAX_PREDICTION_STEPS).put("pitwallOvertakes",1)
             .put("pitwallCaptionTrackMetadata", 1).put("pitwallDirectQuality", 1).put("pitwallRememberedPeers", 1))
@@ -586,6 +588,39 @@ class PitwallReceiverActivity : ComponentActivity() {
                             if(pendingLoad!=null)pendingLoad.volume=desiredVolume else player?.let(::applyReceiverVolume)
                         }
                         FcastProtocol.UI_CONTROL -> when (body?.optString("action")) {
+                            "outputHandoffMute" -> {
+                                val request = body ?: return
+                                val id = request.optString("playbackId")
+                                val ticket = request.optString("ticket")
+                                val owner = connection?.takeIf { it.secureSession != null } ?: return
+                                val current = player ?: return
+                                if (!active || !renderingReported || pendingAuthorization != null ||
+                                    id.isBlank() || id != playbackId() || ticket.isBlank() || ticket.length > 80) return
+                                outputHandoffMuteTicket = ticket
+                                desiredVolume = 0f
+                                applyReceiverVolume(current)
+                                // Queue behind Media3's volume change on the playback
+                                // looper before acknowledging the mute to the phone.
+                                current.createMessage { _, _ ->
+                                    lifecycleScope.launch {
+                                        if (player === current && connection === owner && id == playbackId() &&
+                                            pendingAuthorization == null && outputHandoffMuteTicket == ticket &&
+                                            desiredVolume == 0f && current.volume == 0f)
+                                            owner.send(FcastProtocol.UI_CONTROL, JSONObject().put("action", "outputHandoffMuted")
+                                                .put("playbackId", id).put("ticket", ticket))
+                                    }
+                                }.setLooper(current.playbackLooper).send()
+                            }
+                            "outputHandoffRestore" -> {
+                                val request = body ?: return
+                                val ticket = outputHandoffMuteTicket ?: return
+                                val id = request.optString("playbackId")
+                                if (connection?.secureSession == null || pendingAuthorization != null || id.isBlank() ||
+                                    id != playbackId() || request.optString("ticket") != ticket) return
+                                outputHandoffMuteTicket = null
+                                desiredVolume = number(request, "volume", 0.0, 1.0).toFloat()
+                                player?.let(::applyReceiverVolume)
+                            }
                             "cancelReplacement" -> {
                                 val request = body ?: return
                                 if (!pitwallPeer || request.optString("retainedPlaybackId") != playbackId()) return
@@ -1679,6 +1714,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         unretiredTimelineOwner = null
         replayStartupExpiry?.cancel(); replayStartupExpiry = null
         replayStartup?.close(); replayStartup = null
+        outputHandoffMuteTicket = null
         retainedLoadRollback=null
         loadingJob?.cancel(); loadingJob = null
         controlsJob?.cancel(); controlsJob = null

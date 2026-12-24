@@ -126,7 +126,10 @@ internal class ExternalDisplayController(private val activity: FragmentActivity,
                 dismiss()
                 return
             }
-            app.reportExternalDisplayStatus("Video moved to ${display.name}. This phone controls playback. Miracast encoding quality is negotiated by the devices.")
+            if (!app.ownsExternalDisplay(output)) return
+            app.reportExternalDisplayStatus(if (app.externalDisplayPreparing)
+                "Preparing ${display.name}. The paired TV keeps playing until the wireless picture is ready."
+            else "Video moved to ${display.name}. This phone controls playback. Miracast encoding quality is negotiated by the devices.")
         } catch (error: RuntimeException) {
             if (!dismiss()) return
             app.reportExternalDisplayStatus("Android could not open a separate wireless display. Use normal screen mirroring or the GrandVisor TV receiver.")
