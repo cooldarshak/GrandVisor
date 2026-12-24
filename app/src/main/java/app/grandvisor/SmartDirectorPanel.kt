@@ -29,7 +29,7 @@ internal fun SmartDirectorOptions(app: AppState) {
     if (mode == DirectorMode.SHADOW) {
         Text("Records decisions for diagnostics.", style = Type.footnote)
     } else {
-        Text("Automatically opens available onboards on compatible clear HEVC replays and protected replays using Multiple decoders.",
+        Text("Automatically opens available onboards when the playback route supports camera changes.",
             style = Type.footnote)
         SmartDirectorCoverageStatus(app)
         SmartDirectorPitStatus(app)

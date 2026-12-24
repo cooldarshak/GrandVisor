@@ -118,7 +118,8 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                              castController: Boolean = false, presentationDirector: Boolean = false) {
     val editableProtectedComposition = app.canEvaluateProtectedDirector()
     val observeOnly = app.isLive && !app.canDirectLiveOutput() && !editableProtectedComposition ||
-        castController && !app.canDirectBakedOutput() || app.protectedRollingSceneActive && !editableProtectedComposition
+        castController && !app.canDirectBakedOutput() && !app.canDirectPairedAtlas() ||
+        app.protectedRollingSceneActive && !editableProtectedComposition
     val setting = app.settings.activeOvertakeOptions
     val o = if (castController || presentationDirector) setting.copy(predictor = false, confirmed = false) else setting
     val director = !baked && app.settings.directorMode != DirectorMode.OFF
@@ -267,7 +268,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
         val showOvertakes = o.enabled && visible.isNotEmpty() && app.overtakePlaybackReady()
         val showDirector = director && !app.mapSheetOpen && app.picker == null &&
             !app.layoutSheetOpen && !app.helpOpen &&
-            (if (observeOnly || editableProtectedReplay) app.settings.directorMode == DirectorMode.AUTO && app.overtakePlaybackReady()
+            (if (observeOnly || editableProtectedComposition) app.settings.directorMode == DirectorMode.AUTO && app.overtakePlaybackReady()
              else app.directorPlaybackReady())
         if (showOvertakes || showDirector) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {

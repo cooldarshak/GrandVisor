@@ -111,6 +111,11 @@ internal class FcastConnection(
             finish("CONTROL_QUEUE_FULL")
         }
     }
+
+    /** A scene publisher can retry the newest layout when the ordered queue is full. */
+    fun sendScene(body: JSONObject): Boolean = !closed.get() &&
+        outgoing.trySend(Outbound(listOf(FcastProtocol.Packet(FcastProtocol.SCENE, body)))).isSuccess
+
     /** Admit LOAD and its initial paused intent together. This confirms only
      * local queue acceptance, never receiver preparation or first frame. */
     fun sendPlaybackLoad(body: JSONObject, playing: Boolean): Boolean {

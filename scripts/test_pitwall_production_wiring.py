@@ -3362,6 +3362,22 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("session.ownsInstalledOffer(it.feed.sourceStream)", queue)
         self.assertIn("!awaitingLayout && !keepForUndo && canReplaceCastSelection()", queue)
 
+    def test_paired_smart_director_projects_only_acknowledged_authorized_windows(self):
+        base = "app/src/main/java/app/grandvisor/"
+        sender = contents(base + "AppState.kt")
+        scene = sender.split("private fun selectNativeDirectorScene(", 1)[1].split("private fun nativeDirectorPitTick(", 1)[0]
+        self.assertIn("base != undo.scene", scene)
+        self.assertIn("installed.windows.singleOrNull { it.source == source }", scene)
+        self.assertIn("playOfferEpoch.owns(permission)", scene)
+        self.assertIn("tiles.all { session.ownsInstalledOffer(it.feed.sourceStream) }", scene)
+        self.assertNotIn("prepareNativeComposedCast(", scene)
+        receipt = sender.split('action == "retainedLayoutSubmitted"', 1)[1].split('action == "nativeAudioResult"', 1)[0]
+        self.assertLess(receipt.index("receipt != pending.submission"), receipt.index("directed.presented = true"))
+        self.assertIn("nativeDirectorScene === directed && nativeDirectorSceneCurrent(directed, now)", receipt)
+        publisher = sender.split("private fun startNativeCastSceneUpdates(", 1)[1].split("private fun castVideoScene(", 1)[0]
+        self.assertIn("val model = directed?.scene ?: base", publisher)
+        self.assertIn("if (nativeDirectorScene === pending.directorScene) nativeDirectorScene = null", publisher)
+
     def test_protected_source_preflight_transfers_the_prepared_media3_source(self):
         player = contents("app/src/main/java/app/grandvisor/FeedPlayer.kt")
         prepared = player.split("internal class PreparedProtectedPlayback(", 1)[1].split(
