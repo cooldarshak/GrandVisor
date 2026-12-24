@@ -2,6 +2,7 @@ package app.grandvisor.cast
 
 /** Pure retry and handoff predicates. Never authenticate from network identity. */
 internal object CastRecoveryPolicy {
+    enum class GoogleOutputBlock { PROTECTED, LIVE, WIRELESS_PRESENTATION }
     /** Use the confirmed receiver clock, without a route-specific assertion. */
     fun handoffClock(positionMs: Long?, durationMs: Long?, fallbackPositionMs: Long, fallbackDurationMs: Long): Pair<Long, Long> =
         (positionMs?.takeIf { it >= 0 } ?: fallbackPositionMs.coerceAtLeast(0)) to
@@ -33,9 +34,15 @@ internal object CastRecoveryPolicy {
 
     /** Reject known unsupported sources while a working destination can still
      * be kept. An authorized alternate offer is only eligible for inspection. */
-    fun googleNeedsDifferentOutput(verifiedClear: Boolean, live: Boolean,
-                                   protectedSource: Boolean, hasClearCandidate: Boolean): Boolean =
-        !verifiedClear && (live || (protectedSource && !hasClearCandidate))
+    fun googleOutputBlock(verifiedClear: Boolean, live: Boolean, protectedSource: Boolean,
+                          hasClearCandidate: Boolean, presentationActive: Boolean = false): GoogleOutputBlock? = when {
+        verifiedClear -> null
+        protectedSource && (live || !hasClearCandidate) -> GoogleOutputBlock.PROTECTED
+        live -> GoogleOutputBlock.LIVE
+        presentationActive -> GoogleOutputBlock.WIRELESS_PRESENTATION
+        else -> null
+    }
+
     /** CAF media status and the layout receiver's rendered ACK arrive on
      * independent channels. Retain the current load's ACK even if CAF has
      * not delivered its matching status yet. Neither alone hands off. */

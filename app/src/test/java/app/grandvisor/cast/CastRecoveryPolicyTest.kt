@@ -4,15 +4,19 @@ import org.junit.Test
 
 class CastRecoveryPolicyTest {
     @Test fun googleCastRejectsKnownUnsupportedSourcesBeforeReplacingTheDestination() {
-        fun rejected(verifiedClear: Boolean = false, live: Boolean = false,
-                     protected: Boolean = false, candidate: Boolean = false) =
-            CastRecoveryPolicy.googleNeedsDifferentOutput(verifiedClear, live, protected, candidate)
+        fun blocked(verifiedClear: Boolean = false, live: Boolean = false,
+                    protected: Boolean = false, candidate: Boolean = false, presentation: Boolean = false) =
+            CastRecoveryPolicy.googleOutputBlock(verifiedClear, live, protected, candidate, presentation)
 
-        assertTrue(rejected(live = true, candidate = true))
-        assertTrue(rejected(protected = true))
-        assertFalse(rejected(protected = true, candidate = true))
-        assertFalse(rejected(verifiedClear = true, protected = true))
-        assertFalse(rejected())
+        assertEquals(CastRecoveryPolicy.GoogleOutputBlock.LIVE, blocked(live = true, candidate = true))
+        assertEquals(CastRecoveryPolicy.GoogleOutputBlock.PROTECTED, blocked(protected = true))
+        assertEquals(CastRecoveryPolicy.GoogleOutputBlock.PROTECTED, blocked(live = true, protected = true, candidate = true))
+        assertEquals(CastRecoveryPolicy.GoogleOutputBlock.WIRELESS_PRESENTATION,
+            blocked(protected = true, candidate = true, presentation = true))
+        assertEquals(CastRecoveryPolicy.GoogleOutputBlock.WIRELESS_PRESENTATION, blocked(presentation = true))
+        assertNull(blocked(protected = true, candidate = true))
+        assertNull(blocked(verifiedClear = true, protected = true, presentation = true))
+        assertNull(blocked())
     }
 
     @Test fun invalidStatusCannotAdvanceClockAndLoadingZeroDurationIsValid() {

@@ -3,6 +3,7 @@ package app.grandvisor
 import app.grandvisor.tiled.ArchiveCameraChange.Block as CameraBlock
 
 import app.grandvisor.cast.LocalCastMedia
+import app.grandvisor.cast.CastRecoveryPolicy
 import app.grandvisor.cast.local.ExternalPresentationOutput
 import app.grandvisor.cast.local.RetainedLayoutSubmission
 import app.grandvisor.scene.VideoScene
@@ -52,6 +53,7 @@ import app.grandvisor.tiled.ArchiveStartupClock
 import app.grandvisor.cast.NativeCastFeedLimit
 import app.grandvisor.tiled.HevcArchiveVodSession
 import app.grandvisor.tiled.PickerArchiveAccess
+import com.google.android.gms.cast.framework.CastContext
 
 private fun Channel.key() = channelId ?: -1
 
@@ -3406,12 +3408,21 @@ class AppState(
     private fun googleCastSourceUnavailable(selected: List<Tile>): String? = when {
         selected.isEmpty() -> "Open an authorized replay before casting."
         selected.any { it.contentId != selected.first().contentId } -> "Google Cast needs feeds from the same replay."
-        app.grandvisor.cast.CastRecoveryPolicy.googleNeedsDifferentOutput(
+        else -> CastRecoveryPolicy.googleOutputBlock(
             hasVerifiedClearCastScene(selected), selected.any(::isLiveCastSource),
             nativeComposedCast?.protectedOutput == true || selected.any(::showsCastProtection),
             ArchiveCompositionSourcePolicy.mayContainClearArchive(selected.map { it.feed.sourceStream }),
-        ) -> "Google Cast needs a compatible clear replay. Use GrandVisor TV for authorized protected or live playback."
-        else -> null
+            presentationActive = externalDisplayActive,
+        )?.let(::googleCastBlockMessage)
+    }
+
+    private fun googleCastBlockMessage(block: CastRecoveryPolicy.GoogleOutputBlock): String = when (block) {
+        CastRecoveryPolicy.GoogleOutputBlock.PROTECTED ->
+            "This protected feed needs a receiver with its own F1 TV authorization. Choose GrandVisor TV."
+        CastRecoveryPolicy.GoogleOutputBlock.LIVE ->
+            "This live feed needs the GrandVisor TV receiver."
+        CastRecoveryPolicy.GoogleOutputBlock.WIRELESS_PRESENTATION ->
+            "The wireless display is still playing. Google Cast can take over this display once the replay is verified for Cast."
     }
 
     fun onGoogleCastSessionStarting(session: com.google.android.gms.cast.framework.CastSession) {
@@ -3423,29 +3434,28 @@ class AppState(
         val client = session.remoteMediaClient
         val unavailable = googleCastSourceUnavailable(tiles)
         if (client == null || !session.isConnected || unavailable != null) {
-            reportGoogleCastFailure(unavailable ?: "Google Cast connected without a playable media session. Retry casting.")
+            rejectNewGoogleCastSession(
+                session, unavailable ?: "Google Cast connected without a playable media session. Retry casting.",
+            )
             return
         }
         if (localChosen) {
             val baked = pairedDestinationMedia() as? PairedDestinationMedia.Baked
             if (baked != null) {
                 if (!tryStageBakedGoogleReceiver(session, client, baked) && pairedDestinationTransfer == null)
-                    reportGoogleCastFailure("Google Cast could not prepare this programme. Playback stayed on GrandVisor TV.")
+                    rejectNewGoogleCastSession(session, "Google Cast could not prepare this programme. Playback stayed on GrandVisor TV.")
                 return
             }
         }
         if (localChosen && castPlaybackHandedOff && castRelay != null &&
             (mapMode == MapMode.OFF && !towerOpen || usesLayoutCastReceiver) &&
             hasVerifiedClearCastScene(tiles)) {
-            if (!tryStagePairedToGoogle(session, client) && pairedToGoogleTransfer == null) {
-                castStatus = "Google Cast could not prepare this replay. Playback stayed on GrandVisor TV."
-                message = castStatus
-            }
+            if (!tryStagePairedToGoogle(session, client) && pairedToGoogleTransfer == null)
+                rejectNewGoogleCastSession(session, "Google Cast could not prepare this replay. Playback stayed on GrandVisor TV.")
             return
         }
         if (localChosen && (castPlaybackHandedOff || bakedCastSession?.receiverRendering == true)) {
-            castStatus = "Google Cast could not prepare this programme. Playback stayed on GrandVisor TV."
-            message = castStatus
+            rejectNewGoogleCastSession(session, "Google Cast could not prepare this programme. Playback stayed on GrandVisor TV.")
             return
         }
         if (googleCastSession !== session || !googleCastSelected) {
@@ -4019,6 +4029,19 @@ class AppState(
         castStatus = reason.take(220)
         message = castStatus
     }
+
+    private fun rejectNewGoogleCastSession(session: com.google.android.gms.cast.framework.CastSession, reason: String) {
+        reportGoogleCastFailure(reason)
+        val installed = googleCastSession
+        val installedId = installed?.sessionId
+        if (installed === session || (!installedId.isNullOrBlank() && installedId == session.sessionId)) return
+        runCatching {
+            val manager = CastContext.getSharedInstance(context)?.sessionManager ?: return@runCatching
+            if (manager.currentCastSession === session) manager.endCurrentSession(false)
+        }.onFailure {
+            android.util.Log.w("PitwallCast", "GOOGLE_CAST_REJECT_DISCONNECT_FAILED type=${it.javaClass.simpleName}")
+        }
+    }
     fun startFullSceneCast() {
         if (!castBusy && !castingActive) bakedRecoveryUsed = false
         prepareFullSceneCast(false)
@@ -4145,19 +4168,18 @@ class AppState(
         }
         val liveSources = castTiles.any(::isLiveCastSource)
         val sourcePlan = ArchiveCompositionSourcePolicy.select(castTiles.map { it.feed.sourceStream })
-        val needsAuthorizedReceiver = app.grandvisor.cast.CastRecoveryPolicy.googleNeedsDifferentOutput(
+        val outputBlock = CastRecoveryPolicy.googleOutputBlock(
             verifiedClear, liveSources, castTiles.any(::showsCastProtection), sourcePlan.mayContainClearArchive,
         )
         // Never infer encrypted VIDEO from a licence URL alone. For a replay,
         // independently inspect the authorized HLS rendition first, if one exists.
-        if (localChosen && needsAuthorizedReceiver) {
+        if (localChosen && outputBlock != null) {
             if (!localWidevineSupported) { message = "Update GrandVisor TV on the receiver for protected/live playback."; return }
             if (castTiles.size == 1) prepareDirectCast(castTiles.single()) else prepareNativeComposedCast(castTiles)
             return
         }
-        if (needsAuthorizedReceiver) {
-            castStatus = "Google Cast needs a compatible clear replay. Use GrandVisor TV for authorized protected or live playback."
-            message = castStatus
+        if (outputBlock != null) {
+            reportGoogleCastFailure(googleCastBlockMessage(outputBlock))
             return
         }
         val clockTile = castTiles.firstOrNull { it.id == bigTileId }

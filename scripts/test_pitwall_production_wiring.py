@@ -2752,6 +2752,12 @@ class ProductionWiringTests(unittest.TestCase):
                         started.index("googleCastSourceUnavailable(tiles)"))
         self.assertLess(started.index("client == null || !session.isConnected || unavailable != null"),
                         started.index("stopFullSceneCast()"))
+        rejection = sender.split("private fun rejectNewGoogleCastSession(", 1)[1].split(
+            "fun startFullSceneCast(", 1)[0]
+        self.assertIn("installed === session", rejection)
+        self.assertIn("manager.currentCastSession === session", rejection)
+        self.assertIn("manager.endCurrentSession(false)", rejection)
+        self.assertNotIn("stopFullSceneCast()", rejection)
         refresh = sender.split("fun onGoogleCastSessionAvailable(", 1)[1].split(
             "private fun activateGoogleCastSession(", 1)[0]
         self.assertIn("castCoordinator.isStartingGoogleSession(session)", refresh)
@@ -2859,9 +2865,12 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn('event.optString("playbackId") == transfer.googleLoadId', listener)
         start = sender.split("fun onGoogleCastSessionStarted(", 1)[1].split(
             "private fun ownsPairedGoogleIncumbent(", 1)[0]
-        refusal = start.index("Playback stayed on GrandVisor TV.")
-        self.assertLess(start.index("tryStagePairedToGoogle(session, client)"), refusal)
-        self.assertLess(start.index("return", refusal), start.index("stopFullSceneCast()"))
+        for attempt in ("tryStageBakedGoogleReceiver(session, client, baked)",
+                        "tryStagePairedToGoogle(session, client)"):
+            with self.subTest(attempt=attempt):
+                staged = start.index(attempt)
+                refusal = start.index("Playback stayed on GrandVisor TV.", staged)
+                self.assertLess(start.index("return", refusal), start.index("stopFullSceneCast()"))
 
     def test_clear_archive_keeps_incumbent_until_paired_picture_clock_and_volume(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
