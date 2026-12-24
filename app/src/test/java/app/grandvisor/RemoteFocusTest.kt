@@ -62,36 +62,36 @@ import org.robolectric.annotation.Config
 class RemoteFocusTest {
     @get:Rule val rule = createComposeRule()
 
-    @Test fun televisionTransportTakesOneDownToFeedsAndLeftBackToPlay() {
+    @Test fun televisionTransportTakesOneUpToFeedsAndDownBackToPlay() {
         val play=FocusRequester()
         val feeds=FocusRequester()
         rule.setContent {
             val input=LocalInputModeManager.current
             LaunchedEffect(Unit) { input.requestInputMode(InputMode.Keyboard) }
-            Row(Modifier.fillMaxSize(),verticalAlignment=Alignment.Bottom) {
-                Row(Modifier.remoteTransport(feeds)) {
-                    SecondaryButton("Play",Modifier.testTag("play").focusRequester(play)) {}
-                    SecondaryButton("Speed",Modifier.testTag("speed")) {}
-                }
-                Column(Modifier.remoteTools(play)) {
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.remoteTools(play)) {
                     SecondaryButton("Feeds",Modifier.testTag("feeds").focusRequester(feeds)) {}
                     SecondaryButton("Layout",Modifier.testTag("layout")) {}
                     SecondaryButton("Data",Modifier.testTag("data")) {}
                 }
+                Row(Modifier.remoteTransport(feeds)) {
+                    SecondaryButton("Play",Modifier.testTag("play").focusRequester(play)) {}
+                    SecondaryButton("Speed",Modifier.testTag("speed")) {}
+                }
             }
         }
         rule.runOnIdle { play.requestFocus() }
-        press(Key.DirectionDown)
+        press(Key.DirectionUp)
         assertFocus("feeds")
-        press(Key.DirectionDown)
+        press(Key.DirectionRight)
         assertFocus("layout")
-        press(Key.DirectionDown)
+        press(Key.DirectionRight)
         assertFocus("data")
-        press(Key.DirectionLeft)
+        press(Key.DirectionDown)
         assertFocus("play")
         press(Key.DirectionRight)
         assertFocus("speed")
-        press(Key.DirectionDown)
+        press(Key.DirectionUp)
         assertFocus("feeds")
     }
 

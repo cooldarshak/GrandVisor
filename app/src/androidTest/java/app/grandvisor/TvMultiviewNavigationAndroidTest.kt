@@ -125,8 +125,10 @@ class TvMultiviewNavigationAndroidTest {
                     app.observedActiveVideoDecoders == 1 && feed.player.isPlaying
             }
 
-            key(KeyEvent.KEYCODE_DPAD_DOWN)
-            key(KeyEvent.KEYCODE_DPAD_DOWN)
+            key(KeyEvent.KEYCODE_DPAD_UP)
+            await("Up from transport did not focus Feeds") { trace.lastFocusOwner == "Feeds" }
+            key(KeyEvent.KEYCODE_DPAD_RIGHT)
+            await("Right from Feeds did not focus Layout") { trace.lastFocusOwner == "Layout" }
             key(KeyEvent.KEYCODE_DPAD_CENTER)
             await("D-pad did not reach and open the Layout panel") { app.layoutSheetOpen }
             awaitTabFocus("Presets")
@@ -157,7 +159,19 @@ class TvMultiviewNavigationAndroidTest {
                     feed.player.currentPosition >= position + 250L
             }
             key(KeyEvent.KEYCODE_BACK)
-            await("Back did not dismiss Layout") { !app.layoutSheetOpen }
+            await("Back did not return focus to the Layout button") {
+                !app.layoutSheetOpen && trace.lastFocusOwner == "Layout"
+            }
+            key(KeyEvent.KEYCODE_DPAD_RIGHT)
+            await("Right from Layout did not focus Race Data") { trace.lastFocusOwner == "Race data" }
+            key(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("OK did not open Race Data") { app.mapSheetOpen }
+            key(KeyEvent.KEYCODE_BACK)
+            await("Back did not return focus to the Race Data button") {
+                !app.mapSheetOpen && trace.lastFocusOwner == "Race data"
+            }
+            key(KeyEvent.KEYCODE_DPAD_DOWN)
+            await("Down from the top bar did not return to transport") { trace.lastFocusOwner == "Transport" }
             instrumentation.runOnMainSync {
                 assertEquals(2, app.tiles.size)
                 assertEquals(1, app.observedActiveVideoDecoders)

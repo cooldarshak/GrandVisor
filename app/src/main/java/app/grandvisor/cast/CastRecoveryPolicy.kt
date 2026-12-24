@@ -36,6 +36,16 @@ internal object CastRecoveryPolicy {
     fun matchesRenderingAck(expectedId: String, acknowledgedId: String?): Boolean =
         expectedId.isNotBlank() && acknowledgedId == expectedId
 
+    fun matchesRetainedLocalLoad(previousId: String, candidateId: String,
+                                  retainedId: String?, rejectedId: String?): Boolean =
+        previousId != candidateId && matchesRenderingAck(previousId, retainedId) &&
+            matchesRenderingAck(candidateId, rejectedId)
+
+    fun directorCanUseBakedProgramme(confirmed: Boolean, rendering: Boolean, externalDisplay: Boolean,
+                                    bakedProgramme: String, selectedProgramme: String?): Boolean =
+        confirmed && rendering && !externalDisplay && bakedProgramme.isNotBlank() &&
+            bakedProgramme == selectedProgramme
+
     /** The Android Cast API exposes the loaded content and custom data, not
      * the wire-level mediaSessionId. The relay URL is unique to its owner.
      * Standard receivers may omit custom data; never accept an explicit mismatch. */

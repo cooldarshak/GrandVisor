@@ -781,7 +781,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                         retainedLoadRollback=null
                         status="Replacement relay not ready; previous playback retained"
                         connection?.send(FcastProtocol.ERROR,JSONObject().put("message",status)
-                            .put("playbackId",candidate.id))
+                            .put("playbackId",candidate.id).put("retainedPlaybackId",playbackId()))
                         priorPlayer.playWhenReady=priorPlaying
                         sendPlayback()
                     }else fail(error.message?:"TV replacement preparation failed",candidate.id)

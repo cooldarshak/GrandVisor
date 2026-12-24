@@ -64,6 +64,15 @@ internal class CastResourceCoordinator {
         archive = null
     }
 
+    /** The receiver kept the previous clear relay and never installed the candidate. */
+    fun restoreArchive(incumbent: SceneCastRelay, rejected: SceneCastRelay): Boolean {
+        if (archive !== rejected || retiredArchive.singleOrNull() !== incumbent) return false
+        retiredArchive.clear()
+        archive = incumbent
+        closeArchiveSession(rejected)
+        return true
+    }
+
     fun retireBaked() {
         stopBakedProducer()
         baked?.let { retiredBaked += it }; baked = null

@@ -72,7 +72,7 @@ internal class CastTimingPublisher(private val context: Context, private val app
      * wire bound. Never construct these from untrusted receiver packets. */
     class LocalBatch internal constructor(internal val messages:List<JSONObject>)
     suspend fun localMessages(playbackId:String):LocalBatch = publicationMutex.withLock {
-        LocalBatch(messagesOwned(playbackId,CastTimingProtocol.V1_SEND_PREDICTION_STEPS,false,true))
+        LocalBatch(messagesOwned(playbackId,CastTimingProtocol.V1_SEND_PREDICTION_STEPS,true,true))
     }
 
     private suspend fun messagesOwned(playbackId:String,receiverPredictionSteps:Int,receiverOvertakes:Boolean,local:Boolean):List<JSONObject> {

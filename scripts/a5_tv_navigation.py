@@ -12,7 +12,10 @@ from zipfile import ZipFile, is_zipfile
 
 
 TRACE = re.compile(r"^\S+\s+\S+\s+(\d+)\s+\d+\s+I\s+GrandVisorTvInput\s*:\s+(TV_KEY|TV_FOCUS) (.*)$")
-KEY = re.compile(r"id=(\d+) route=(browse|picker|player|layout|race-data) code=(\d+) queuedMs=(\d+) dispatchUs=(\d+) handled=(true|false)")
+KEY = re.compile(
+    r"id=(\d+) route=(browse|picker|player|layout|race-data) code=(\d+) queuedMs=(\d+) "
+    r"dispatchUs=(\d+) handled=(true|false)(?: repeat=(\d+))?"
+)
 FOCUS = re.compile(r"owner=(.+?) nearbyKey=(\d+|none) sinceKeyUs=(-?\d+)")
 NAMES = {4: "Back", 19: "Up", 20: "Down", 21: "Left", 22: "Right", 23: "Select", 66: "Enter", 82: "Menu", 160: "Numpad enter"}
 
@@ -52,11 +55,11 @@ def summarize(source):
             key = KEY.fullmatch(message)
             if not key:
                 continue
-            identifier, route, code, queued, dispatch, handled = key.groups()
+            identifier, route, code, queued, dispatch, handled, repeat = key.groups()
             identity = pid, int(identifier)
             if identity in keys:
                 reused_ids.add(identity)
-            keys[identity] = (route, int(code), int(queued), int(dispatch), handled == "true")
+            keys[identity] = (route, int(code), int(queued), int(dispatch), handled == "true", int(repeat or 0) > 0)
         else:
             row = FOCUS.fullmatch(message)
             if not row:
@@ -68,19 +71,22 @@ def summarize(source):
                 focus[pid, int(identifier)].append((int(offset), owner))
 
     groups = defaultdict(list)
-    for identity, (route, code, queued, dispatch, handled) in keys.items():
+    for identity, (route, code, queued, dispatch, handled, repeat) in keys.items():
         if identity not in reused_ids:
             earliest = min(focus.get(identity, []), default=None)
-            groups[route, code].append((queued, dispatch, handled, earliest))
+            groups[route, code, repeat].append((queued, dispatch, handled, earliest))
 
     rows = []
-    for (route, code), observations in sorted(groups.items()):
+    for (route, code, repeat), observations in sorted(groups.items()):
         first = [entry[3] for entry in observations if entry[3] is not None]
         rows.append({"route": route, "key": NAMES.get(code, str(code)), "keyCode": code,
+                     "input": "SAMPLED_HELD_REPEAT" if repeat else "INITIAL_PRESS",
                      "handled": sum(entry[2] for entry in observations),
                      "queuedMs": timing(entry[0] for entry in observations),
                      "dispatchUs": timing(entry[1] for entry in observations),
                      "nearbyFocusUs": timing(entry[0] for entry in first),
+                     "keyEventToNearbyFocusMs": timing(entry[0] + entry[3][0] / 1000
+                                                        for entry in observations if entry[3] is not None),
                      "nearbyFocusTargets": dict(Counter(entry[1] for entry in first))})
     return {"scope": "APP_CALLBACKS_AND_NEARBY_FOCUS_ONLY", "physicalPresentation": "UNVERIFIED",
             "reusedProcessKeyIdsExcluded": len(reused_ids), "focusWithoutNearbyKey": dict(standalone),

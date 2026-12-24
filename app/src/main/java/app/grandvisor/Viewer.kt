@@ -153,7 +153,6 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -711,7 +710,12 @@ fun ViewerScreen(app: AppState) {
                             }, contentAlignment = Alignment.Center) { Text("Track map", style = Type.footnote) }
                     }
                 }
-                Box(Modifier.zIndex(2e9f)) { TopChrome(app, clearOf(cutouts, width, 0f, with(density) { 64.dp.toPx() })) }
+                val feedsFocus = remember { FocusRequester() }
+                val playFocus = remember { FocusRequester() }
+                Box(Modifier.zIndex(2e9f)) {
+                    TopChrome(app, clearOf(cutouts, width, 0f, with(density) { 64.dp.toPx() }),
+                        feedsFocus = feedsFocus, transportFocus = playFocus.takeUnless { app.arranging })
+                }
                 if (!app.arranging) Column(Modifier.align(Alignment.Center).padding(horizontal = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(if (app.castPlaybackConfirmed) "Playing on ${app.castDeviceName}"
@@ -726,13 +730,14 @@ fun ViewerScreen(app: AppState) {
                     Spacer(Modifier.height(12.dp))
                     FilledTonalButton(onClick = app::stopFullSceneCast) { Text("Disconnect TV") }
                 }
-                PlayerRail(app, Modifier.align(Alignment.CenterEnd).zIndex(2e9f))
-                if (!app.arranging && app.castPlaybackHandedOff) {
+                if (!app.isTv) PlayerRail(app, Modifier.align(Alignment.CenterEnd).zIndex(2e9f))
+                if (!app.arranging && (app.castPlaybackHandedOff || app.bakedCastSession != null)) {
                     OvertakeOverlay(app, Modifier.align(Alignment.TopCenter).padding(top = 84.dp, start = 8.dp, end = 8.dp),
-                        observeDirectorOnly = true)
+                        castController = true)
                 }
                 if (!app.arranging) Box(Modifier.align(Alignment.BottomCenter)) {
-                    BottomChrome(app, clearOf(cutouts, width, height - with(density) { 150.dp.toPx() }, height))
+                    BottomChrome(app, clearOf(cutouts, width, height - with(density) { 150.dp.toPx() }, height),
+                        topFocus = feedsFocus.takeIf { app.isTv }, playButton = playFocus)
                 }
                 Messages(app, Modifier.align(Alignment.Center))
             }
@@ -1206,7 +1211,7 @@ internal fun androidx.compose.foundation.layout.BoxScope.ViewerChrome(
     width: Float, height: Float, openCameras: () -> Unit = app::openPickerForPlaying,
 ) {
     val density = LocalDensity.current
-    val railFocus = remember { FocusRequester() }
+    val feedsFocus = remember { FocusRequester() }
     val playFocus = remember { FocusRequester() }
     val audioFocus = remember { FocusRequester() }
     val fade = remember(chromeMotionMs) { tween<Float>(chromeMotionMs, easing = EaseOut) }
@@ -1222,19 +1227,24 @@ internal fun androidx.compose.foundation.layout.BoxScope.ViewerChrome(
         app.chromeVisible && !controllerOnly,
         ControlCluster.zIndex(CHROME_Z).align(Alignment.TopCenter),
         enter = showChrome, exit = hideChrome,
-    ) { TopChrome(app, top) }
+    ) {
+        TopChrome(app, top, feedsFocus, playFocus.takeUnless { app.arranging }, openCameras)
+    }
     AnimatedVisibility(
-        app.chromeVisible && !controllerOnly,
+        app.chromeVisible && !controllerOnly && !app.isTv,
         ControlCluster.zIndex(CHROME_Z).align(Alignment.CenterEnd),
         enter = showChrome, exit = hideChrome,
-    ) { PlayerRail(app, entryFocus = railFocus, returnFocus = (if (app.isTv) playFocus else audioFocus).takeUnless { app.arranging },
+    ) { PlayerRail(app, entryFocus = feedsFocus, returnFocus = audioFocus.takeUnless { app.arranging },
         openCameras = openCameras) }
     // The playback controls step aside while arranging, so the bottom feeds can be seen.
     AnimatedVisibility(
         app.chromeVisible && !app.arranging && !controllerOnly,
         ControlCluster.zIndex(CHROME_Z).align(Alignment.BottomCenter),
         enter = showChrome, exit = hideChrome,
-    ) { BottomChrome(app, bottom, railFocus, audioFocus, playFocus) }
+    ) {
+        BottomChrome(app, bottom, railFocus = feedsFocus.takeUnless { app.isTv },
+            audioFocus = audioFocus, playButton = playFocus, topFocus = feedsFocus.takeIf { app.isTv })
+    }
 }
 
 @Composable
@@ -1366,13 +1376,23 @@ private fun Modifier.clear(of: Clearance, base: androidx.compose.ui.unit.Dp): Mo
     )
 }
 
+private enum class TvPlayerPanel { FEEDS, LAYOUT, RACE_DATA }
+
 @Composable
-private fun TopChrome(app: AppState, cutout: Clearance) {
+private fun TopChrome(
+    app: AppState,
+    cutout: Clearance,
+    feedsFocus: FocusRequester,
+    transportFocus: FocusRequester?,
+    openCameras: () -> Unit = app::openPickerForPlaying,
+) {
     val showOverlayToggles = !app.laptopActive
     val retryAvailable = app.singleDecoderFailure != null ||
         (app.protectedRollingScenePlayer ?: app.singleDecoderScenePlayer)?.problem != null
-    val actionCount = 3 + (if (showOverlayToggles) 2 else 0) + (if (retryAvailable) 1 else 0)
+    val actionCount = 3 + (if (app.isTv) 3 else 0) +
+        (if (showOverlayToggles) 2 else 0) + (if (retryAvailable) 1 else 0)
     val actionWidth = actionCount * 48
+    val navigation = if (app.isTv) Modifier.remoteTools(transportFocus) else Modifier
     val title: @Composable RowScope.() -> Unit = {
         PlayerHint("Stop watching") { hint ->
             GlyphButton(Icons.Rounded.Close, "Stop watching", Modifier.helpAnchor(app, "close").then(hint)) {
@@ -1389,6 +1409,7 @@ private fun TopChrome(app: AppState, cutout: Clearance) {
             GlyphButton(if (app.arranging) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
                 lockDescription, Modifier.helpAnchor(app, "lock").then(hint), onClick = app::toggleArranging)
         }
+        if (app.isTv) TvPlayerTools(app, feedsFocus, openCameras)
         if (showOverlayToggles) {
             PlayerOverlayToggle(Icons.Rounded.Map, "track map", app.mapMode != MapMode.OFF,
                 Modifier.helpAnchor(app, "map-toggle")) {
@@ -1417,17 +1438,71 @@ private fun TopChrome(app: AppState, cutout: Clearance) {
             .clear(cutout, 8.dp).padding(top = 6.dp, bottom = 10.dp),
     ) {
         if (maxWidth >= (actionWidth + 152).dp) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().then(navigation),
+                verticalAlignment = Alignment.CenterVertically) {
                 title()
                 actions()
             }
         } else {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = title)
-                Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).then(navigation),
+                    verticalAlignment = Alignment.CenterVertically) {
                     actions()
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TvPlayerTools(app: AppState, feedsFocus: FocusRequester, openCameras: () -> Unit) {
+    val layoutFocus = remember { FocusRequester() }
+    val dataFocus = remember { FocusRequester() }
+    var returnTo by remember { mutableStateOf<TvPlayerPanel?>(null) }
+    val panelOpen = when (returnTo) {
+        TvPlayerPanel.FEEDS -> app.picker != null
+        TvPlayerPanel.LAYOUT -> app.layoutSheetOpen
+        TvPlayerPanel.RACE_DATA -> app.mapSheetOpen
+        null -> false
+    }
+    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(returnTo, panelOpen, windowFocused, app.wantFeedFocus) {
+        if (panelOpen || !windowFocused) return@LaunchedEffect
+        val target = when (returnTo) {
+            TvPlayerPanel.FEEDS -> feedsFocus
+            TvPlayerPanel.LAYOUT -> layoutFocus
+            TvPlayerPanel.RACE_DATA -> dataFocus
+            null -> feedsFocus.takeIf { app.wantFeedFocus }
+        } ?: return@LaunchedEffect
+        // Inline panels detach on this frame. A dialog needs to return window focus first.
+        androidx.compose.runtime.withFrameNanos { }
+        if (runCatching { target.requestFocus() }.getOrDefault(false)) {
+            returnTo = null
+            app.wantFeedFocus = false
+        }
+    }
+    PlayerHint("Feeds") { hint ->
+        GlyphButton(Icons.Rounded.Videocam, "Feeds",
+            Modifier.focusRequester(feedsFocus).helpAnchor(app, "add").tvFocusReceipt(app, "Feeds").then(hint)) {
+            returnTo = TvPlayerPanel.FEEDS
+            openCameras()
+        }
+    }
+    PlayerHint("Layout") { hint ->
+        GlyphButton(Icons.Rounded.GridView, "Layout",
+            Modifier.focusRequester(layoutFocus).helpAnchor(app, "layout").tvFocusReceipt(app, "Layout").then(hint)) {
+            returnTo = TvPlayerPanel.LAYOUT
+            app.layoutSheetOpen = true
+            app.showChrome()
+        }
+    }
+    PlayerHint("Race Data") { hint ->
+        GlyphButton(Icons.Rounded.FormatListNumbered, "Race Data",
+            Modifier.focusRequester(dataFocus).helpAnchor(app, "map").tvFocusReceipt(app, "Race data").then(hint)) {
+            returnTo = TvPlayerPanel.RACE_DATA
+            app.mapSheetOpen = true
+            app.showChrome()
         }
     }
 }
@@ -1455,9 +1530,9 @@ private fun Modifier.remoteJump(key:Key, destination:FocusRequester?):Modifier =
             runCatching { destination.requestFocus(FocusDirection.Enter) }.getOrDefault(false)
     }.focusGroup()
 
-internal fun Modifier.remoteTransport(rail:FocusRequester?) = remoteJump(Key.DirectionDown,rail)
+internal fun Modifier.remoteTransport(top:FocusRequester?) = remoteJump(Key.DirectionUp,top)
 
-internal fun Modifier.remoteTools(transport:FocusRequester?) = remoteJump(Key.DirectionLeft,transport)
+internal fun Modifier.remoteTools(transport:FocusRequester?) = remoteJump(Key.DirectionDown,transport)
 
 @Composable
 private fun PlayerRail(
@@ -1467,27 +1542,20 @@ private fun PlayerRail(
     returnFocus: FocusRequester? = null,
     openCameras: () -> Unit = app::openPickerForPlaying,
 ) {
-    LaunchedEffect(app.wantFeedFocus, entryFocus) {
-        if (app.wantFeedFocus && entryFocus != null) {
-            entryFocus.requestFocus()
-            app.wantFeedFocus = false
-        }
-    }
-    val restoreFocus = if (app.isTv && entryFocus != null) Modifier.focusRestorer(entryFocus) else Modifier
     Column(modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
         .padding(end = 10.dp).shadow(3.dp, controlShape(), clip = false).background(UiInk.surface, controlShape()).finish(24.dp)
-        .padding(3.dp).then(restoreFocus).remoteTools(returnFocus),
+        .padding(3.dp).remoteJump(Key.DirectionLeft,returnFocus),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        PlaybackControl("Cameras", icon = Icons.Rounded.Videocam, value = if (app.isTv) "Feeds" else null,
+        PlaybackControl("Cameras", icon = Icons.Rounded.Videocam,
             modifier = Modifier.helpAnchor(app, "add").tvFocusReceipt(app, "Feeds")
                 .then(if (entryFocus != null) Modifier.focusRequester(entryFocus) else Modifier),
             onClick = openCameras)
-        PlaybackControl("Layout", icon = Icons.Rounded.GridView, value = if (app.isTv) "Layout" else null,
+        PlaybackControl("Layout", icon = Icons.Rounded.GridView,
             modifier = Modifier.helpAnchor(app, "layout").tvFocusReceipt(app, "Layout")) {
             app.layoutSheetOpen = true
             app.showChrome()
         }
-        PlaybackControl("Race data", icon = Icons.Rounded.FormatListNumbered, value = if (app.isTv) "Race data" else null,
+        PlaybackControl("Race data", icon = Icons.Rounded.FormatListNumbered,
             modifier = Modifier.helpAnchor(app, "map").tvFocusReceipt(app, "Race data")) {
             app.mapSheetOpen = true
             app.showChrome()
@@ -1550,6 +1618,7 @@ private fun BottomChrome(
     railFocus: FocusRequester? = null,
     audioFocus: FocusRequester? = null,
     playButton: FocusRequester = remember { FocusRequester() },
+    topFocus: FocusRequester? = null,
 ) {
     LaunchedEffect(app.wantPlayFocus) {
         if (app.wantPlayFocus) {
@@ -1570,7 +1639,7 @@ private fun BottomChrome(
             Box(Modifier.horizontalScroll(rememberScrollState())) {
                 Box(Modifier.matchParentSize().padding(vertical = 5.dp)
                     .shadow(4.dp, controlShape()).background(UiInk.surface, controlShape()).finish(24.dp))
-                Row(Modifier.remoteTransport(railFocus.takeIf { app.isTv }).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.remoteTransport(topFocus).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     PlaybackControl("Back 10 seconds", icon = Icons.Rounded.Replay10) { app.skip(-10_000) }
                     PlaybackControl(if (app.playing) "Pause" else "Play",
                         modifier = Modifier.tvFocusReceipt(app, "Transport").focusRequester(playButton), emphasized = true,
@@ -1959,13 +2028,15 @@ internal fun PlaybackVideoCanvas(
             if (app.bakedCastSession !== bakedSession) return@LaunchedEffect
             val window = captureWindow
             val bounds = viewerBounds
-            val archive = host.archiveSceneSession
+            // The encoder clock belongs to the Media3 graph. A verified in-place
+            // camera splice can publish a new atlas on that same programme clock.
+            val graph = host.archiveVideoGraph
             if (!clearOutputReady || window == null || bounds == null || bounds.isEmpty ||
-                archive == null || captureOverlay == null ||
+                graph == null || captureOverlay == null ||
                 window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0) {
                 bakedSession.captureFailed("Clear Cast startup not ready: video=$composedGlReady overlay=${captureOverlay.hasRecordedFrame()} window=${window != null} bounds=${bounds != null && !bounds.isEmpty}")
             } else target.startBakedCast(window, bounds, bakedSession, captureOverlay) {
-                if (host.archiveSceneSession === archive && app.bakedCastSession === bakedSession)
+                if (host.archiveVideoGraph === graph && app.bakedCastSession === bakedSession)
                     host.player.currentPosition else null
             }
         }
@@ -3387,7 +3458,6 @@ private fun LayoutSheet(app: AppState) {
     val dismiss = {
         app.layoutSheetOpen = false
         app.showChrome()
-        if (inline) app.wantFeedFocus = true
     }
     val trace = app.tvPanelTrace()
     PlayerOptionsPanel(onDismiss = dismiss, tvTrace = trace, tvRoute = "layout",
@@ -3751,7 +3821,6 @@ private fun MapSheet(app: AppState) {
     val dismiss = {
         app.mapSheetOpen = false
         app.showChrome()
-        if (inline) app.wantFeedFocus = true
     }
     PlayerOptionsPanel(onDismiss = dismiss, tvTrace = app.tvPanelTrace(), tvRoute = "race-data",
         inlinePanelTitle = if (inline) "Race data" else null) {

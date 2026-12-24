@@ -848,11 +848,15 @@ internal fun HomeScreen(app: AppState, focusHeaderOnEntry: () -> Boolean) {
     val state = lifecycle?.currentStateFlow?.collectAsState()?.value
     val homeVisible = (app.browsing || app.tiles.isEmpty()) &&
         (state == null || state.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+    val heroVisible by remember(app.homeList) {
+        derivedStateOf { app.homeList.layoutInfo.visibleItemsInfo.any { it.key == "home-hero" } }
+    }
+    val carouselMayWork = homeVisible && (!app.isTv || heroVisible && !app.homeList.isScrollInProgress)
     // Turns on its own, and waits a full turn again after you swipe.
-    LaunchedEffect(pager, pager.settledPage, dragged, heroFocused, reducedMotion, homeVisible) {
+    LaunchedEffect(pager, pager.settledPage, dragged, heroFocused, reducedMotion, carouselMayWork) {
         // The automatic carousel is nonessential movement. Android's Remove
         // Animations setting disables it without hiding any F1 session cards.
-        if (!homeVisible || count < 2 || dragged || heroFocused || reducedMotion) return@LaunchedEffect
+        if (!carouselMayWork || count < 2 || dragged || heroFocused || reducedMotion) return@LaunchedEffect
         delay(CAROUSEL_MS)
         pager.animateScrollToPage(pager.currentPage + 1, animationSpec = tween(Motion.BROWSE_NAV_MS * 2, easing = EaseOut))
     }
@@ -860,8 +864,8 @@ internal fun HomeScreen(app: AppState, focusHeaderOnEntry: () -> Boolean) {
     // decoding EVERY 1920x1080 carousel image into cache when Home opens.
     // HomeArtwork uses the cached 640x360 image while loading its larger artwork.
     val context = LocalContext.current
-    LaunchedEffect(picks, pager.settledPage, homeVisible) {
-        if (!homeVisible) return@LaunchedEffect
+    LaunchedEffect(picks, pager.settledPage, carouselMayWork) {
+        if (!carouselMayWork) return@LaunchedEffect
         // A LaunchedEffect owns the actual image requests, not just enqueue calls.
         // On viewer entry/page changes, cancellation propagates to all prefetches.
         // Let the visible hero finish its first layout before starting
@@ -911,7 +915,7 @@ internal fun HomeScreen(app: AppState, focusHeaderOnEntry: () -> Boolean) {
                         transformOrigin = TransformOrigin(0f, 0.5f)
                     })
                 }
-                if (count > 0) item {
+                if (count > 0) item(key = "home-hero", contentType = "home-hero") {
                     Column(Modifier.padding(horizontal = SidePadding)) {
                         HorizontalPager(state = pager, modifier = Modifier.fillMaxWidth().onFocusChanged {
                             heroFocused = it.hasFocus

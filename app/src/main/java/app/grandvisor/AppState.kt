@@ -164,6 +164,11 @@ class AppState(
     )
     private var clearSceneBinding by mutableStateOf<InstalledSceneBinding?>(null)
     private data class RemovedAtlasFeed(val id: Int, val channel: Channel, val offer: PlayInfo)
+    private data class DirectorOutputOwner(
+        val displayGeneration: Long,
+        val bakedRelayId: String?,
+    )
+
     private data class ClearProjection(
         val generation: Long,
         val tileIds: Set<Int>,
@@ -171,6 +176,7 @@ class AppState(
         val removed: List<RemovedAtlasFeed>,
         val layoutOnly: Boolean = true,
         val undoDeadlineMs: Long? = null,
+        val directorOutput: DirectorOutputOwner? = null,
     ) {
         val retirement = PlaybackWorkCoordinator.CameraRetirement()
         val installedAtMs = android.os.SystemClock.elapsedRealtime()
@@ -1040,6 +1046,18 @@ class AppState(
     internal fun confirmCastPairing(matches: Boolean) { castPairingDecision?.complete(matches) }
     private val localConnectionGeneration get() = castCoordinator.connection
     private var localReady = false
+    private data class LocalArchiveLoad(
+        val connection: app.grandvisor.cast.local.FcastConnection,
+        val previousId: String,
+        val previousClockEpoch: Long,
+        val nextId: String,
+        val incumbent: app.grandvisor.cast.SceneCastRelay,
+        val replacement: app.grandvisor.cast.SceneCastRelay,
+        val requested: List<Triple<Int, String, Boolean>>,
+    )
+    private var localArchiveLoad: LocalArchiveLoad? = null
+    private var rejectedLocalArchiveSelection: List<Triple<Int, String, Boolean>>? = null
+    private fun localArchiveSelection() = tiles.map { Triple(it.id, it.feed.sourceStream.profileLabel, it.audible) }
     private var localTimingSupported = false
     private var localOvertakesSupported = false
     private var localWidevineSupported = false
@@ -1260,14 +1278,20 @@ class AppState(
         private set
     internal var externalDisplayName by mutableStateOf("Wireless display")
         private set
+    private var externalDisplayGeneration = 0L
+    private var externalDisplaySecure = false
     internal var stopExternalDisplay: () -> Unit = {}
     private var externalRequestDeadline = 0L
     internal fun reportExternalDisplayStatus(text: String) { message = text }
-    internal fun setExternalDisplay(active: Boolean, name: String = externalDisplayName) {
-        externalDisplayActive = active; externalDisplayName = name
+    internal fun setExternalDisplay(active: Boolean, name: String = externalDisplayName, secure: Boolean = false) {
+        if (externalDisplayActive != active) externalDisplayGeneration++
+        externalDisplaySecure = active && secure
+        externalDisplayActive = active
+        externalDisplayName = name
     }
     internal fun clearExternalDisplayRequest() {
-        externalDisplayRequested = false; externalDisplayActive = false
+        externalDisplayRequested = false
+        setExternalDisplay(false)
         tiles.forEach { it.feed.setExternalQualityFloor(false) }
     }
     internal fun requestExternalDisplayPlayback() {
@@ -1582,6 +1606,8 @@ class AppState(
                 protocol.PING -> localConnection?.send(protocol.PONG)
                 protocol.RENDERING -> {
                     if (!castCoordinator.accepts(body?.optString("playbackId").orEmpty()) || !castingActive) return
+                    localArchiveLoad = null
+                    rejectedLocalArchiveSelection = null
                     localLoadWatchdog?.cancel(); localLoadWatchdog = null
                     castSceneConfirmed = true
                     reconnectingDirect = null
@@ -1687,6 +1713,7 @@ class AppState(
                         return
                     }
                     if (body?.has("playbackId") == true && body.optString("playbackId") != localLoadId) return
+                    if (body != null && restoreRetainedLocalArchive(body)) return
                     castPreparationJob?.cancel(); castPreparationJob = null
                     releaseCastRelay(); castBusy = false
                     castStatus = DiagnosticRedaction.redact(body?.optString("message") ?: "TV playback failed").take(220)
@@ -1713,11 +1740,40 @@ class AppState(
             .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV")
                 .put("custom", JSONObject().put("pitwallScene", scene).put("playbackId", nextLoadId)))
         if (!link.sendPlaybackLoad(body, playing)) throw IOException("TV rejected playback load")
+        localArchiveLoad = castRelay?.takeIf {
+            it !== relay && castSceneConfirmed && castPlaybackHandedOff && localLoadId.isNotEmpty()
+        }?.let {
+            LocalArchiveLoad(link, localLoadId, castCoordinator.clockEpoch, nextLoadId,
+                it, relay, localArchiveSelection())
+        }
         localLoadId = nextLoadId
         android.util.Log.i("PitwallCast", "CAST_RELAY_LOAD id=$localLoadId relay=${relay.diagnosticRelayId} route=PITWALL_ARCHIVE")
         castSceneConfirmed = false
         remoteCastClock.update(time, playing, playbackSpeed, relay.session.durationUs / 1000)
         castStatus = "Waiting for the TV's first rendered frame…"; message = castStatus
+    }
+
+    private fun restoreRetainedLocalArchive(body: JSONObject): Boolean {
+        val load = localArchiveLoad ?: return false
+        if (localConnection !== load.connection || localLoadId != load.nextId ||
+            !app.grandvisor.cast.CastRecoveryPolicy.matchesRetainedLocalLoad(load.previousId, load.nextId,
+                body.optString("retainedPlaybackId"), body.optString("playbackId")) ||
+            castSceneConfirmed || !castPlaybackHandedOff ||
+            !castResources.restoreArchive(load.incumbent, load.replacement)) return false
+        localArchiveLoad = null
+        rejectedLocalArchiveSelection = load.requested
+        castPreparationJob?.cancel()
+        castPreparationJob = null
+        localLoadId = load.previousId
+        castCoordinator.acceptClock(load.previousId, load.previousClockEpoch)
+        localLoadWatchdog?.cancel()
+        localLoadWatchdog = null
+        castSceneConfirmed = true
+        castBusy = false
+        castStatus = "The TV kept playing the previous layout. Change the selection or retry casting."
+        message = castStatus
+        startCastSceneUpdates(load.incumbent)
+        return true
     }
     private fun handOffCastPlayback(googlePositionMs: Long? = null, googleDurationMs: Long? = null) {
         if (!castPlaybackHandedOff) castSourceWallClockBaseMs = leaderTile()?.feed?.let { feed ->
@@ -2570,6 +2626,8 @@ class AppState(
         googleTimingClockProbe.invalidate()
         castCoordinator.beginPreparation()
         castCoordinator.endLoad()
+        localArchiveLoad = null
+        rejectedLocalArchiveSelection = null
         localLoadWatchdog?.cancel(); localLoadWatchdog = null
         googleOwnershipWatchdog?.cancel(); googleOwnershipWatchdog = null
         remoteCaptionTracks = emptyList()
@@ -3116,7 +3174,9 @@ class AppState(
                 val programmeChanged = programme in relay.session.audioUris && programme != relay.programmeLabel
                 if (programmeChanged || tiles.map { it.feed.sourceStream.profileLabel }.toSet() != relay.session.sourceLabels.toSet()) {
                     // The old load keeps its own audio and caption URLs until the new load takes over.
-                    if (!castBusy && android.os.SystemClock.elapsedRealtime() >= castRetryAfter) prepareFullSceneCast(true)
+                    if (!castBusy && android.os.SystemClock.elapsedRealtime() >= castRetryAfter &&
+                        (rejectedLocalArchiveSelection == null || rejectedLocalArchiveSelection != localArchiveSelection()))
+                        prepareFullSceneCast(true)
                 }
                 val scene = castVideoScene(relay.session)
                 if (scene != null) {
@@ -7014,6 +7074,7 @@ class AppState(
         additions: Map<Channel, PlayInfo> = emptyMap(),
         pendingOffer: Boolean = false,
         revealControls: Boolean = true,
+        allowDirectorOutput: Boolean = false,
     ): List<Tile>? {
         fun decline(reason: String): List<Tile>? {
             selectionTrace?.takeIf { it.contentId == contentId }?.switchTiming?.projectionDeclined(reason)
@@ -7072,7 +7133,8 @@ class AppState(
             bindingFor(binding.atlas) !== binding || !isInstalledClearSceneOwner(host.feed, binding.atlas) ||
             host.feed.installedArchiveProgrammeLabel != programme.feed.sourceStream.profileLabel ||
             !host.feed.player.isPlaying || !host.feed.hasCameraProgramme(mutedAll) ||
-            !canRetainFiniteHost(contentId, finalOffers, allowSingleProjection = retainedHeight != null) ||
+            !canRetainFiniteHost(contentId, finalOffers, allowSingleProjection = retainedHeight != null,
+                allowDirectorOutput = allowDirectorOutput) ||
             finalOffers.size > feedSelectionLimit) return decline("OWNER_OR_PROGRAMME")
         val atlasLabels = binding.atlas.sourceLabels
         if (!fitsInstalledProjection(binding, archive, adaptive, reservedSlots, retainedHeight, retained, restored))
@@ -7174,8 +7236,11 @@ class AppState(
             tileMenu = null
             handPlaced = false
             val hidden = (previouslyRemoved - restored.toSet()) + removedOffers
+            val directorOutput = if (allowDirectorOutput && (externalDisplayActive || bakedCastSession != null))
+                DirectorOutputOwner(externalDisplayGeneration, bakedCastSession?.diagnosticRelayId) else null
             val projection = ClearProjection(binding.atlas.generation, tiles.map { it.id }.toSet(),
-                System.nanoTime(), hidden, undoDeadlineMs = deadline?.takeIf { hidden.isNotEmpty() })
+                System.nanoTime(), hidden, undoDeadlineMs = deadline?.takeIf { hidden.isNotEmpty() },
+                directorOutput = directorOutput)
             clearProjection = projection
             if (adaptive) scheduleCameraRetirement(nextHost, projection)
             submittedClearScene = null
@@ -7207,14 +7272,20 @@ class AppState(
         if (!playbackWork.ownsCameraRetirement(projection.retirement) ||
             qualityRestartPending || benchmarkSeekPending || busy || selectionTransitions.pending != null ||
             playbackWork.retryPending || auth != AuthState.SIGNED_IN || isLive || inPip || browsing ||
-            castingActive || castBusy || castPlaybackHandedOff || externalDisplayActive ||
-            externalDisplayRequested || replayClipRunning || replayClipRequested ||
+            !cameraRetirementOutputAllowed(projection) || replayClipRunning || replayClipRequested ||
             decoderMode != DecoderMode.SINGLE || tiles.any { it.contentId != contentId }) return null
         val owner = singleDecoderScenePlayer ?: return null
         if (owner.archiveVideoGraph?.adaptiveVideoEligible != true ||
             protectedCompositionHost?.feed !== owner) return null
         return activeClearProjection(owner.installedArchiveAtlas)?.takeIf { it === projection }
     }
+
+    private fun ownsDirectorOutput(output: DirectorOutputOwner): Boolean =
+        externalDisplayGeneration == output.displayGeneration && bakedCastSession?.diagnosticRelayId == output.bakedRelayId &&
+            clearProgrammeOutputAllowed(true)
+
+    private fun cameraRetirementOutputAllowed(projection: ClearProjection): Boolean =
+        clearProgrammeOutputAllowed(false) || projection.directorOutput?.let(::ownsDirectorOutput) == true
 
     /** A visible edit takes priority over rebuilding the same replay with fewer
      * sources. Only revoke unclaimed preflight. Keep the installed decoder,
@@ -7226,7 +7297,7 @@ class AppState(
         val projection = currentCameraRetirement(contentId) ?: return
         if (selected != null && projection.removed.none { it.channel in selected }) return
         val host = protectedCompositionHost ?: return
-        val owner = runningClearProgramme(contentId) ?: return
+        val owner = runningClearProgramme(contentId, allowDirectorOutput = projection.directorOutput != null) ?: return
         if (!app.grandvisor.tiled.retainIncumbentDuringSupersession(
                 owner === host.feed && owner.archiveSceneSession != null, owner.hasRenderedFirstFrame,
                 owner.activeVideoDecoderCount, observedActiveVideoDecoders,
@@ -7317,8 +7388,7 @@ class AppState(
                     val editing = picker != null && now>=retentionPressureUntilMs && RetainedArchiveProjection.holdForPicker(
                         now, projection.installedAtMs, deadline, owner.player.totalBufferedDuration, owner.recoveringProgramme)
                     if (!playing || !owner.player.isPlaying || editing || !planA22SelectionSettled || cameraPublication != null || inPip ||
-                        castingActive || castBusy || castPlaybackHandedOff || externalDisplayActive ||
-                        externalDisplayRequested || replayClipRunning || replayClipRequested ||
+                        !cameraRetirementOutputAllowed(projection) || replayClipRunning || replayClipRequested ||
                         controlledPlaybackExperiment) {
                         audioWait.suspendClock()
                         // A one-camera retirement must not wait another quarter
@@ -7343,8 +7413,15 @@ class AppState(
                         }
                         android.util.Log.i("PitwallPlayback","CAMERA_UNDO_RETIRE hidden=${projection.removed.size} " +
                             "selection=$selectionId deferredMs=${android.os.SystemClock.elapsedRealtime() - scheduled}")
+                        val admission = projection.directorOutput?.takeUnless { clearProgrammeOutputAllowed(false) }?.let { output ->
+                            val account = api
+                            DirectorCameraAdmission(authorized = {
+                                auth == AuthState.SIGNED_IN && api === account &&
+                                    ownsDirectorOutput(output) && singleDecoderScenePlayer === owner
+                            }, wanted = { clearProjection === projection })
+                        }
                         startArchiveSingleDecoderComposition(host.contentId, preserveProgrammeOnSelection = true,
-                            retirement = projection.retirement)
+                            retirement = projection.retirement, directorAdmission = admission)
                     }
                     break
                 }
@@ -7994,7 +8071,8 @@ class AppState(
         // A layout selection can keep a working programme when its requested
         // cameras need a new decoder picture. The user can retry explicitly;
         // a quality change and the benchmark control still measure a handoff.
-        val runningOwner = runningClearProgramme(contentId)?.takeIf { owner -> selected.any { it.feed === owner } }
+        val runningOwner = runningClearProgramme(contentId, allowDirectorOutput = directorAdmission != null)
+            ?.takeIf { owner -> selected.any { it.feed === owner } }
         val runningGraph = runningOwner?.archiveVideoGraph
         val preserveProgramme = preserveProgrammeOnSelection && allowPersistentVideoSplice &&
             (runningGraph != null || controlledPlaybackExperiment && singleDecoderScenePlayer?.archiveVideoGraph != null)
@@ -8290,8 +8368,8 @@ class AppState(
         fun compatibleHostHandoff(session: app.grandvisor.tiled.HevcArchiveVodSession, splice: Boolean = false): Boolean =
             replacingActiveScene && previousScene != null &&
             host.feed.archiveSceneSession === previousScene && compactTrialBaseline == null &&
-            !bakedQualityReplacement && !castingActive && !castBusy && !castPlaybackHandedOff &&
-            !externalDisplayActive && !externalDisplayRequested && !replayClipRunning &&
+            !bakedQualityReplacement && clearProgrammeOutputAllowed(splice && directorAdmission != null) &&
+            !replayClipRunning &&
             !replayClipRequested && !browsing &&
             observedActiveVideoDecoders == 1 && selected.all { it === host || it.feed.activeVideoDecoderCount == 0 } &&
             host.feed.canRetainArchiveDecoder(session,requireNotNull(preparedProgramme), adaptiveSplice = splice)
@@ -11201,7 +11279,7 @@ class AppState(
     }
 
     private fun canRetainFiniteHost(contentId:Long,streams:List<PlayInfo>,changedTile:Tile?=null,
-                                    allowSingleProjection:Boolean=false):Boolean{
+                                    allowSingleProjection:Boolean=false, allowDirectorOutput:Boolean=false):Boolean{
         if(canRetainRollingHost(contentId,streams,changedTile,prospectiveResize=true))return true
         val host=protectedCompositionHost?:return false
         val atlas=clearSceneBinding?.atlas
@@ -11211,7 +11289,7 @@ class AppState(
             compositionHandoffOwner!=null,compositionReleaseGateOwner!=null)
         return settings.decoderMode==DecoderMode.SINGLE&&singleDecoderSceneActive&&
             host.contentId==contentId&&retainsExactIncumbent&&
-            !castingActive&&!castBusy&&!castPlaybackHandedOff&&!externalDisplayActive&&!externalDisplayRequested&&
+            clearProgrammeOutputAllowed(allowDirectorOutput)&&
             !replayClipRunning&&!replayClipRequested&&
             (changedTile==null||changedTile!==host&&!changedTile.audible)&&
             streams.size in (if(allowSingleProjection || host.feed.archiveVideoGraph?.let { it.adaptiveVideoEligible || it.reservedAtlasSlots != null } == true) 1 else 2)..MAX_SINGLE_DECODER_FEEDS&&
@@ -11224,11 +11302,26 @@ class AppState(
             stream.licenseUrl == null && ManifestProtocol.fromUrl(stream.url) != ManifestProtocol.UNKNOWN &&
             singleDecoderScenePlayer?.archiveSceneSession != null
 
-    private fun runningClearProgramme(contentId: Long): FeedPlayer? {
+    private fun clearDirectorDisplay(): Boolean =
+        externalDisplayActive && externalDisplayRequested && !externalDisplaySecure
+
+    internal fun canDirectBakedOutput(): Boolean {
+        val baked = bakedCastSession ?: return false
+        return app.grandvisor.cast.CastRecoveryPolicy.directorCanUseBakedProgramme(
+            castSceneConfirmed, baked.receiverRendering, externalDisplayActive || externalDisplayRequested,
+            baked.programmeLabel, tiles.singleOrNull { it.audible }?.feed?.sourceStream?.profileLabel)
+    }
+
+    private fun clearProgrammeOutputAllowed(allowDirectorOutput: Boolean): Boolean =
+        !castBusy && !castPlaybackHandedOff &&
+            if (castingActive) allowDirectorOutput && canDirectBakedOutput()
+            else !externalDisplayActive && !externalDisplayRequested || allowDirectorOutput && clearDirectorDisplay()
+
+    private fun runningClearProgramme(contentId: Long, allowDirectorOutput: Boolean = false): FeedPlayer? {
         val host = protectedCompositionHost ?: return null
         if (host.contentId != contentId || !singleDecoderSceneActive || protectedRollingSceneActive ||
-            !playing || isLive || inPip || castingActive || castBusy || castPlaybackHandedOff ||
-            externalDisplayActive || externalDisplayRequested || replayClipRunning || replayClipRequested ||
+            !playing || isLive || inPip || !clearProgrammeOutputAllowed(allowDirectorOutput) ||
+            replayClipRunning || replayClipRequested ||
             controlledPlaybackExperiment || settings.decoderMode != DecoderMode.SINGLE) return null
         val owner = host.feed
         val programme = tiles.singleOrNull { it.audible }?.feed?.sourceStream?.profileLabel ?: return null
@@ -11245,7 +11338,7 @@ class AppState(
 
     private data class DirectorPitAddition(val offers: Map<Channel, PlayInfo>, val isCurrent: () -> Boolean,
                                            val admission: DirectorCameraAdmission,
-                                           val independentProtected: Boolean)
+                                           val independentPlayers: Boolean)
 
     private fun addFeeds(contentId: Long, requested: List<Channel>, fromStart: Boolean = false,
                          actionTrace:SelectionPresentationTrace? = null,
@@ -11315,7 +11408,7 @@ class AppState(
             if (!fromStart && requestedMode == DecoderMode.SINGLE &&
                 !awaitCameraPublication(::currentAddition)) return@task
             val proposedStreams = tiles.map { it.feed.sourceStream } + streams.map { it.second }
-            if (directorPit != null && !directorPit.independentProtected &&
+            if (directorPit != null && !directorPit.independentPlayers &&
                 !ArchiveCompositionSourcePolicy.select(proposedStreams, localReplay = true).mayContainClearArchive)
                 return@task
             if (!fromStart && directorPit == null && rejectIncompatibleProgrammeSelection(contentId, proposedStreams))
@@ -11323,7 +11416,7 @@ class AppState(
 
             if (!fromStart && dropped == 0 && streams.size == picks.size && failures.isEmpty()) {
                 val restored = projectFiniteArchiveSelection(contentId, emptyList(), streams.toMap(), pendingOffer = true,
-                    revealControls = directorPit == null)
+                    revealControls = directorPit == null, allowDirectorOutput = directorPit != null)
                 if (restored != null) {
                     selectionTransitions.accept(transition)
                     restored.forEach(added)
@@ -11341,10 +11434,10 @@ class AppState(
                     ?.feed?.player?.currentPosition
             // A rejected offer leaves the working composition untouched. Change ownership only
             // after the service has supplied an actual replacement source and its join clock.
-            val keepFiniteHost=canRetainFiniteHost(contentId,proposedStreams)&&
+            val keepFiniteHost=canRetainFiniteHost(contentId,proposedStreams, allowDirectorOutput = directorPit != null)&&
                 !(isTclG09()&&sessions[contentId]!=null&&tiles.any{it.feed.sourceStream.playerType=="player_bm"})
             if (directorPit != null) {
-                if (directorPit.independentProtected) {
+                if (directorPit.independentPlayers) {
                     if (requestedMode != DecoderMode.MULTIPLE || protectedCompositionHost != null || directorIndependentEditBlocked())
                         return@task
                 } else if (!keepFiniteHost || requestedMode != DecoderMode.SINGLE) return@task
@@ -12599,8 +12692,8 @@ class AppState(
 
     internal fun directorAutomaticPolicy(): DirectorCutPolicy? {
         val programme = tiles.singleOrNull { it.audible } ?: return null
-        if (runningIndependentProtectedDirector(programme)) return standardDirectorPolicy
-        val owner = runningClearProgramme(programme.contentId) ?: return null
+        if (runningIndependentDirector(programme)) return standardDirectorPolicy
+        val owner = runningClearProgramme(programme.contentId, allowDirectorOutput = true) ?: return null
         val route = exactDirectorRoute(owner) ?: return null
         if (owner.archiveVideoGraph?.adaptiveVideoEligible != true) return null
         return directorRouteQualification(directorQualifications, route) ?: standardDirectorPolicy
@@ -12610,37 +12703,40 @@ class AppState(
 
     private fun directorIndependentEditBlocked(): Boolean =
         archiveCompositionStarting || playbackWork.captureJob != null || cameraPublication != null ||
-            castBusy || castingActive || castPlaybackHandedOff || externalDisplayActive || externalDisplayRequested
+            castBusy || castingActive || castPlaybackHandedOff || externalDisplayActive != externalDisplayRequested
 
-    private fun runningIndependentProtectedDirector(programme: Tile): Boolean =
+    private fun runningIndependentDirector(programme: Tile): Boolean =
         !isLive && !inPip && !replayClipRunning && !replayClipRequested && !isTclG09() &&
             playing && settings.decoderMode == DecoderMode.MULTIPLE && decoderMode == DecoderMode.MULTIPLE &&
             protectedCompositionHost == null && !directorIndependentEditBlocked() && !speedHeld &&
             !VideoThermalBudget.mainVideoOnly(playbackThermalStatus) &&
             programme.audible && programme in tiles && tiles.all { it.contentId == programme.contentId } &&
-            programme.feed.sourceStream.licenseUrl != null && programme.feed.hasRenderedFirstFrame &&
+            (if (externalDisplayActive) externalDisplaySecure || programme.feed.sourceStream.licenseUrl == null
+             else programme.feed.sourceStream.licenseUrl != null) && programme.feed.hasRenderedFirstFrame &&
             programme.feed.activeVideoDecoderCount == 1 && programme.feed.playerOrNull?.isPlaying == true
 
-    private fun directorOfferCompatible(offer: PlayInfo, programme: Tile, independentProtected: Boolean): Boolean {
+    private fun directorOfferCompatible(offer: PlayInfo, programme: Tile, independentPlayers: Boolean): Boolean {
         val protocol = ManifestProtocol.fromUrl(offer.url)
         return Uri.parse(offer.url).scheme == "https" && offer.profileGroup == programme.feed.sourceStream.profileGroup &&
-            if (independentProtected) protocol == ManifestProtocol.HLS || protocol == ManifestProtocol.DASH
+            if (independentPlayers) (protocol == ManifestProtocol.HLS || protocol == ManifestProtocol.DASH) &&
+                (!externalDisplayActive || externalDisplaySecure || offer.licenseUrl == null)
             else protocol == ManifestProtocol.HLS && offer.licenseUrl == null
     }
 
-    private fun directorFreeSlots(reserved: Int?, independentProtected: Boolean): Int {
-        val ceiling = if (independentProtected && isTv) videoDecoderBudget(clearAvc = false)
+    private fun directorFreeSlots(reserved: Int?, independentPlayers: Boolean): Int {
+        val ceiling = if (independentPlayers && (isTv || externalDisplayActive)) videoDecoderBudget(clearAvc = false)
             else reserved ?: feedSelectionLimit
         return minOf(roomForFeeds, ceiling - tiles.size).coerceAtLeast(0)
     }
 
     private fun removeDirectorOnboards(programme: Tile, expired: List<Tile>): Boolean {
-        if (runningIndependentProtectedDirector(programme)) {
+        if (runningIndependentDirector(programme)) {
             if (expired.any { it !in tiles || !isTemporaryDirectorOnboard(it) || it === programme }) return false
             expired.forEach { removeCommitted(it, null, cancelOffer = false) }
             return expired.none { it in tiles }
         }
-        return projectFiniteArchiveSelection(programme.contentId, expired, revealControls = false) != null
+        return projectFiniteArchiveSelection(programme.contentId, expired, revealControls = false,
+            allowDirectorOutput = true) != null
     }
 
     private fun currentDirectorPitTrial(): DirectorPitTrial? {
@@ -12674,8 +12770,8 @@ class AppState(
     internal fun directorPlaybackReady(): Boolean {
         val broadcast = tiles.singleOrNull { it.audible } ?: return false
         return auth == AuthState.SIGNED_IN && broadcast.channel.hasBroadcastGraphics &&
-            (runningClearProgramme(broadcast.contentId) != null && observedActiveVideoDecoders == 1 ||
-                runningIndependentProtectedDirector(broadcast)) &&
+            (runningClearProgramme(broadcast.contentId, allowDirectorOutput = true) != null && observedActiveVideoDecoders == 1 ||
+                runningIndependentDirector(broadcast)) &&
             !arranging && !browsing && !laptopActive && focusTileId == null &&
             picker == null && tileMenu == null && !qualitySheetOpen && !PlanRBenchmarkRequest.running &&
             !archiveCompositionStarting && cameraPublication == null && planA22SelectionSettled && overtakePlaybackReady()
@@ -12694,10 +12790,10 @@ class AppState(
             released
         }
         val programme = tiles.singleOrNull { it.audible }
-        val independentProtected = programme?.let(::runningIndependentProtectedDirector) == true
+        val independentPlayers = programme?.let(::runningIndependentDirector) == true
         val binding = if (directorPitFeeds.isEmpty()) null else currentInstalledSceneBinding()
         val installed = tiles.mapNotNull { tile ->
-            val directorDraft = tile in directorPitFeeds && if (independentProtected) !tile.feed.hasRenderedFirstFrame
+            val directorDraft = tile in directorPitFeeds && if (independentPlayers) !tile.feed.hasRenderedFirstFrame
                 else binding?.tiles?.source(tile.id, tile.feed.sourceStream.profileLabel) == null
             if (directorDraft) null else tile.channel.racingNumber?.toString()
         }.toSet()
@@ -12716,16 +12812,17 @@ class AppState(
             }
             return
         }
-        if (chromeVisible || controlsFocused || !automatic || frame.visits.isEmpty() || roomForFeeds == 0) return
+        if (!directorMayStartCamera() || !automatic || frame.visits.isEmpty() || roomForFeeds == 0) return
         if (directorPendingShot?.let { pending ->
                 pending.view.priority > DirectorView.PIT_STOPS.priority &&
                     directorAttempts.none(pending::sameEvent) && directorCoverageShots.any(pending::sameEvent)
             } == true) return
         if (!directorPitTrialCurrent() && directorAutomaticPolicy()?.pitOnboards != true) return
-        val owner = if (independentProtected) programme.feed else runningClearProgramme(programme.contentId) ?: return
+        val owner = if (independentPlayers) programme.feed else
+            runningClearProgramme(programme.contentId, allowDirectorOutput = true) ?: return
         val graph = owner.archiveVideoGraph
-        if (!independentProtected && graph?.adaptiveVideoEligible != true) return
-        val freeSlots = directorFreeSlots(graph?.reservedAtlasSlots, independentProtected)
+        if (!independentPlayers && graph?.adaptiveVideoEligible != true) return
+        val freeSlots = directorFreeSlots(graph?.reservedAtlasSlots, independentPlayers)
         if (freeSlots <= 0) return
         val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return
         val principal = api
@@ -12737,7 +12834,7 @@ class AppState(
             val driver = channel.racingNumber?.toString()?.takeIf { id -> frame.visits.any { it.driver == id } }
                 ?: return@mapNotNull null
             val offer = runCatching { session.channelStream(channel, programme.contentId) }.getOrNull()
-                ?.takeIf { directorOfferCompatible(it, programme, independentProtected) }
+                ?.takeIf { directorOfferCompatible(it, programme, independentPlayers) }
                 ?: return@mapNotNull null
             driver to (channel to offer)
         }.groupBy({ it.first }, { it.second }).mapNotNull { (driver, matching) ->
@@ -12756,15 +12853,19 @@ class AppState(
         val selected = batch.map { offers.getValue(it.driver) }
         val channels = selected.map { it.first }
         val programmeFeed = programme.feed
+        val displayGeneration = externalDisplayGeneration
+        val bakedOwner = bakedCastSession
         val admission = DirectorCameraAdmission(
             authorized = {
                 hudClockEpoch == epoch && auth == AuthState.SIGNED_IN &&
                     api === principal && principal.ascendon == token && principal.entitlement == entitlement &&
                     sessions[programme.contentId] === session && DefaultNetworkEpoch.snapshot() == network &&
                     playOfferEpoch.owns(permission) && programme in tiles && programme.audible &&
-                    programme.feed === programmeFeed && (independentProtected || protectedCompositionHost?.feed === owner) &&
-                    !inPip && !castBusy && !castingActive && !castPlaybackHandedOff &&
-                    !externalDisplayActive && !externalDisplayRequested && !benchmarkSeekPending
+                    programme.feed === programmeFeed && (independentPlayers || protectedCompositionHost?.feed === owner) &&
+                    !inPip && externalDisplayGeneration == displayGeneration && bakedCastSession === bakedOwner &&
+                    (if (independentPlayers) !castBusy && !castingActive && !castPlaybackHandedOff &&
+                        externalDisplayActive == externalDisplayRequested else clearProgrammeOutputAllowed(true)) &&
+                    !benchmarkSeekPending
             },
             wanted = {
                 directorPitEnabled() && directorPitVisits.containsAll(batch) && directorMayStartCamera()
@@ -12772,10 +12873,10 @@ class AppState(
         )
         val request = DirectorPitAddition(selected.toMap(), isCurrent = {
             admission.canStart() &&
-                (if (independentProtected) runningIndependentProtectedDirector(programme)
-                else runningClearProgramme(programme.contentId) === owner && owner.archiveVideoGraph === graph &&
+                (if (independentPlayers) runningIndependentDirector(programme)
+                else runningClearProgramme(programme.contentId, allowDirectorOutput = true) === owner && owner.archiveVideoGraph === graph &&
                     owner.activeVideoDecoderCount == 1 && observedActiveVideoDecoders == 1)
-        }, admission = admission, independentProtected = independentProtected)
+        }, admission = admission, independentPlayers = independentPlayers)
         if (!request.isCurrent()) return
         directorPitAdmission.requested(batch)
         val trace = cameraInput(programme.contentId, tiles.map { it.channel } + channels, "DIRECTOR_PIT_OPEN")
@@ -12808,8 +12909,11 @@ class AppState(
 
     private fun directorMayStartCamera(): Boolean =
         playing && !browsing && !laptopActive && focusTileId == null && !arranging &&
-            !chromeVisible && !controlsFocused && picker == null && tileMenu == null &&
-            !layoutSheetOpen && !mapSheetOpen && !qualitySheetOpen && !helpOpen &&
+            (if (canDirectBakedOutput()) chromeIdleDeadline.remainingMs(0L, DIRECTOR_CONTROLLER_IDLE_MS,
+                android.os.SystemClock.uptimeMillis()) == 0L && !castRemoteBuffering
+            else !chromeVisible && !controlsFocused) &&
+            picker == null && tileMenu == null && !layoutSheetOpen && !mapSheetOpen && !qualitySheetOpen &&
+            !audioSheetOpen && !captionsSheetOpen && !speedSheetOpen && !castPickerOpen && !helpOpen &&
             !PlanRBenchmarkRequest.running
 
     internal fun directorCoverageTick(epoch: Long, utc: Long, shots: List<DirectorShot>, yellowOnly: Boolean) {
@@ -12827,9 +12931,10 @@ class AppState(
             tile !in tiles || tile.feed !== owned.feed || tile.channel != owned.channel || !isTemporaryDirectorOnboard(tile)
         }
         val programme = tiles.singleOrNull { it.audible }
-        val independentProtected = programme?.let(::runningIndependentProtectedDirector) == true
-        val owner = programme?.let { if (independentProtected) it.feed else runningClearProgramme(it.contentId) }
-        fun installed(tile: Tile): Boolean = if (independentProtected) tile.feed.hasRenderedFirstFrame
+        val independentPlayers = programme?.let(::runningIndependentDirector) == true
+        val owner = programme?.let { if (independentPlayers) it.feed else
+            runningClearProgramme(it.contentId, allowDirectorOutput = true) }
+        fun installed(tile: Tile): Boolean = if (independentPlayers) tile.feed.hasRenderedFirstFrame
             else currentInstalledSceneBinding()?.tiles?.source(tile.id, tile.feed.sourceStream.profileLabel) != null
         val now = android.os.SystemClock.elapsedRealtime()
         val pitExit = directorCoverageShots.firstOrNull { it.view == DirectorView.PIT_EXIT }
@@ -12848,7 +12953,7 @@ class AppState(
                 }
             }
         }
-        if (independentProtected && directorCoverageFeeds.isNotEmpty()) recordDirectorPitExitPicture(::installed)
+        if (independentPlayers && directorCoverageFeeds.isNotEmpty()) recordDirectorPitExitPicture(::installed)
         val visible = directorCoverageFeeds.entries.firstOrNull { (tile, owned) ->
             installed(tile) && (active(owned.shot) || owned.presentation?.keepAfterEvent(now) == true)
         }
@@ -12866,7 +12971,7 @@ class AppState(
             else -> null
         }
         if (programme == null || owner == null || !directorPlaybackReady() || directorPublicationSettling()) {
-            if (decision != null) logDirectorWait(decision, "PLAYBACK_NOT_READY")
+            if (decision != null) logDirectorWait(decision, directorPlaybackWait(programme))
             directorPendingShot = null
             return
         }
@@ -12899,7 +13004,7 @@ class AppState(
             return
         }
         val graph = owner.archiveVideoGraph
-        if (!independentProtected && graph?.adaptiveVideoEligible != true) return
+        if (!independentPlayers && graph?.adaptiveVideoEligible != true) return
         val policy = directorAutomaticPolicy() ?: return
         if (directorAttemptEpoch != epoch) {
             directorAttemptEpoch = epoch
@@ -12908,7 +13013,7 @@ class AppState(
             directorPendingShot = null
         }
         val installed = tiles.mapNotNull { it.channel.racingNumber?.toString() }.toSet()
-        val freeSlots = directorFreeSlots(graph?.reservedAtlasSlots, independentProtected)
+        val freeSlots = directorFreeSlots(graph?.reservedAtlasSlots, independentPlayers)
         val principal = api
         val token = principal.ascendon ?: return
         val entitlement = principal.entitlement ?: return
@@ -12925,7 +13030,7 @@ class AppState(
         val candidates = directorCameraCandidates(eligible, installed, freeSlots) { driver ->
             val channel = byDriver[driver]?.singleOrNull() ?: return@directorCameraCandidates null
             val offer = runCatching { session.channelStream(channel, programme.contentId) }.getOrNull()
-                ?.takeIf { directorOfferCompatible(it, programme, independentProtected) }
+                ?.takeIf { directorOfferCompatible(it, programme, independentPlayers) }
                 ?: return@directorCameraCandidates null
             channel to offer
         }
@@ -12954,15 +13059,19 @@ class AppState(
         if (competitor != null && selected.view.priority - competitor.first.view.priority < policy.minimumScoreGap) return
         val offers = feeds.toMap()
         val programmeFeed = programme.feed
+        val displayGeneration = externalDisplayGeneration
+        val bakedOwner = bakedCastSession
         val admission = DirectorCameraAdmission(
             authorized = {
                 auth == AuthState.SIGNED_IN && hudClockEpoch == epoch &&
                     api === principal && principal.ascendon == token && principal.entitlement == entitlement &&
                     sessions[programme.contentId] === session && DefaultNetworkEpoch.snapshot() == network &&
                     playOfferEpoch.owns(permission) && programme in tiles && programme.audible &&
-                    programme.feed === programmeFeed && (independentProtected || protectedCompositionHost?.feed === owner) &&
-                    !inPip && !castBusy && !castingActive && !castPlaybackHandedOff &&
-                    !externalDisplayActive && !externalDisplayRequested && !benchmarkSeekPending
+                    programme.feed === programmeFeed && (independentPlayers || protectedCompositionHost?.feed === owner) &&
+                    !inPip && externalDisplayGeneration == displayGeneration && bakedCastSession === bakedOwner &&
+                    (if (independentPlayers) !castBusy && !castingActive && !castPlaybackHandedOff &&
+                        externalDisplayActive == externalDisplayRequested else clearProgrammeOutputAllowed(true)) &&
+                    !benchmarkSeekPending
             },
             wanted = {
                 settings.directorMode == DirectorMode.AUTO && selected.view in settings.directorViews &&
@@ -12970,10 +13079,10 @@ class AppState(
             },
         )
         val request = DirectorPitAddition(offers, isCurrent = {
-            admission.canStart() && if (independentProtected) runningIndependentProtectedDirector(programme)
-                else runningClearProgramme(programme.contentId) === owner && owner.archiveVideoGraph === graph &&
+            admission.canStart() && if (independentPlayers) runningIndependentDirector(programme)
+            else runningClearProgramme(programme.contentId, allowDirectorOutput = true) === owner && owner.archiveVideoGraph === graph &&
                     owner.activeVideoDecoderCount == 1 && observedActiveVideoDecoders == 1
-        }, admission = admission, independentProtected = independentProtected)
+        }, admission = admission, independentPlayers = independentPlayers)
         if (!request.isCurrent()) return
         if (directorAttempts.size == 32) directorAttempts.removeFirst()
         directorAttempts.addLast(selected)
@@ -12991,6 +13100,24 @@ class AppState(
     }
 
     private var directorWaitReceipt: Pair<DirectorShot, String>? = null
+
+    private fun directorPlaybackWait(programme: Tile?): String = when {
+        castBusy -> "CAST_TRANSITION"
+        bakedCastSession != null && !canDirectBakedOutput() -> "BAKED_PROGRAMME_NOT_READY"
+        castPlaybackHandedOff || castingActive -> "RECEIVER_EDIT_UNAVAILABLE"
+        externalDisplayRequested && !externalDisplayActive -> "WIRELESS_DISPLAY_ATTACHING"
+        externalDisplayActive && programme?.feed?.sourceStream?.licenseUrl != null && !externalDisplaySecure ->
+            "WIRELESS_SECURE_OUTPUT_REQUIRED"
+        externalDisplayActive && (protectedCompositionHost != null || decoderMode != DecoderMode.MULTIPLE) ->
+            "WIRELESS_COMPOSITION_EDIT_UNAVAILABLE"
+        cameraPublication != null || directorPublicationSettling() -> "PREVIOUS_EDIT_SETTLING"
+        else -> "PLAYBACK_NOT_READY"
+    }
+
+    internal fun observeDirectorOnCast(shot: DirectorShot) {
+        if (!castControllerOnly || !DiagnosticLogs.recording) return
+        logDirectorWait(shot, directorPlaybackWait(tiles.singleOrNull { it.audible }))
+    }
 
     private fun logDirectorWait(shot: DirectorShot, reason: String) {
         if (!DiagnosticLogs.recording || directorWaitReceipt?.let {
@@ -18706,6 +18833,7 @@ class AppState(
     }
 
     companion object {
+        private const val DIRECTOR_CONTROLLER_IDLE_MS = 4_000L
         private const val SINGLE_DECODER_AUTO_RETRIES = 2
         const val MAX_FEEDS = 4
         const val MAX_SINGLE_DECODER_FEEDS = 24

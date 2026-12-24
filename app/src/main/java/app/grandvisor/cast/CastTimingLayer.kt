@@ -117,8 +117,10 @@ internal fun CastTimingLayer(state: CastTimingReceiver, canvasWidth: Float, canv
                 ReceiverTrack(state, canvasWidth, canvasHeight, scale, positionMs, onDriver, nativeRequested)
             }
         }
+        // This layer fills the fitted picture, including when the display letterboxes it.
         ReceiverOvertakes(state, positionMs, playbackReady, Modifier.align(Alignment.TopCenter)
-            .padding(top=12.dp,start=8.dp,end=8.dp).fillMaxWidth())
+            .padding(top = maxOf(12.dp, maxHeight * 0.03f), start = maxWidth * 0.05f, end = maxWidth * 0.05f)
+            .fillMaxWidth())
     }
     }
 }

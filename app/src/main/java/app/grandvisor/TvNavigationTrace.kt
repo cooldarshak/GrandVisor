@@ -19,7 +19,11 @@ internal class TvNavigationTrace {
     var layoutScrollState: ScrollState? = null
 
     fun dispatch(event: KeyEvent, route: String, deliver: () -> Boolean): Boolean {
-        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0 || !navigationKey(event.keyCode)) {
+        if (event.action != KeyEvent.ACTION_DOWN || !navigationKey(event.keyCode)) return deliver()
+        val repeat = event.repeatCount
+        if (repeat % REPEAT_SAMPLE_INTERVAL != 0) {
+            // Unsampled repeats must not be attributed to the initial press.
+            lastDispatchNs = 0L
             return deliver()
         }
         val queuedMs = (SystemClock.uptimeMillis() - event.eventTime).coerceAtLeast(0L)
@@ -30,7 +34,7 @@ internal class TvNavigationTrace {
         return try {
             deliver().also { handled ->
                 Log.i(TAG, "TV_KEY id=$id route=$route code=${event.keyCode} queuedMs=$queuedMs " +
-                    "dispatchUs=${(System.nanoTime() - startNs) / 1_000} handled=$handled")
+                    "dispatchUs=${(System.nanoTime() - startNs) / 1_000} handled=$handled repeat=$repeat")
             }
         } finally {
             Trace.endSection()
@@ -67,6 +71,7 @@ internal class TvNavigationTrace {
     private companion object {
         const val TAG = "GrandVisorTvInput"
         const val FOCUS_CORRELATION_NS = 500_000_000L
+        const val REPEAT_SAMPLE_INTERVAL = 4
     }
 }
 

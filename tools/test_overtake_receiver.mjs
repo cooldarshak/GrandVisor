@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import {decodeOvertakes,OvertakePresentation} from '../web/cast/overtake-receiver.mjs';
+import {decodeOvertakes,OvertakePresentation,overtakePlacement} from '../web/cast/overtake-receiver.mjs';
+import {fitScene} from '../web/cast/receiver-model.mjs';
+assert.deepEqual(overtakePlacement(fitScene(1920,1080,1920,1080)),{left:960,top:32.4,maxWidth:1728});
+assert.deepEqual(overtakePlacement(fitScene(1920,800,1920,1080)),{left:960,top:164,maxWidth:1728});
+assert.deepEqual(overtakePlacement(fitScene(1080,1920,1920,1080)),{left:960,top:32.4,maxWidth:546.75});
 const wire=(events)=>({version:1,size:100,opacity:90,sound:false,events});
 const pred=(a,b,pos)=>[0,a,b,pos,187,null,null,0];
 const pass=(a,b,pos)=>[1,a,b,pos,null,4,3,0];

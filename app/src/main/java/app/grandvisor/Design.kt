@@ -288,9 +288,9 @@ fun Modifier.pressable(
     val showFocus = isTv || LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val reducedMotion = LocalReduceMotion.current
     val feedback = if (enabled) rememberControlFeedback() else null
-    // Picker cells already clip their background. An identity scale does
-    // not need another graphics layer or a per-cell animation collector.
-    val scale = if (scaleTo == 1f) null else {
+    // Remote focus and activation already draw their own feedback. Avoid a
+    // per-control press animation layer on TV and for identity-scale cells.
+    val scale = if (isTv || scaleTo == 1f) null else {
         val pressed by interaction.collectIsPressedAsState()
         animateFloatAsState(
             if (pressed && enabled && !reducedMotion) scaleTo else 1f,

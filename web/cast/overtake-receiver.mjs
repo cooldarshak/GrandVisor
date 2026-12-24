@@ -2,6 +2,14 @@
 const integer=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
 const duration=v=>Number.isInteger(v)&&v>=1000&&v<=3000&&v%100===0?v:1000;
 const driver=v=>typeof v==='string'&&/^[0-9]{1,3}$/.test(v);
+export function overtakePlacement(fit) {
+  return {
+    left: fit.left + fit.width / 2,
+    top: fit.top + Math.max(12, fit.height * 0.03),
+    maxWidth: fit.width * 0.9,
+  };
+}
+
 export function decodeOvertakes(p){
   if(!p||p.version!==1||!integer(p.size,60,150)||!integer(p.opacity,30,100)||
      typeof p.sound!=='boolean'||!Array.isArray(p.events)||p.events.length>16)return null;

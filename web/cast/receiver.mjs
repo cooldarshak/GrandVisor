@@ -1,7 +1,7 @@
 import {quads,fitScene,packTriangles,sameSceneGeometry} from './receiver-model.mjs';
 import {attachCastScene,ReceiverDrawGate,ReceiverFrameScheduler} from './cast-scene-controller.mjs';
 import {panelBounds,panelKey,paintTimingPanel} from './timing-receiver.mjs';
-import {OvertakePresentation} from './overtake-receiver.mjs';
+import {OvertakePresentation,overtakePlacement} from './overtake-receiver.mjs';
 const video=document.querySelector('#video'),canvas=document.querySelector('#scene'),status=document.querySelector('#status');
 const gl=canvas.getContext('webgl',{alpha:false,preserveDrawingBuffer:false});
 const hudPanels=['tower','map'].map(kind=>({kind,canvas:document.querySelector('#timing-'+kind),ctx:null,key:'',count:null,last:-1}));
@@ -33,18 +33,23 @@ function eventTone(now){
     oscillator.onended=()=>{oscillator.disconnect();gain.disconnect();};
   }catch{}
 }
-function renderOvertakes(snapshot,now){
+function renderOvertakes(snapshot,now,fit){
   if(!overtakePanel)return;
   const p=snapshot?.frame?.overtakes;
   const ready=!!snapshot&&!video.paused&&!video.seeking&&video.readyState>=3;
   if(!p||!ready){hideOvertakes();return;}
-  const scale=Math.max(.6,Math.min(p.size/100,innerWidth/250));
-  const capacity=Math.max(1,Math.min(3,Math.floor(innerWidth/(190*scale))));
+  const placement=overtakePlacement(fit);
+  const scale=Math.max(.6,Math.min(p.size/100,placement.maxWidth/250));
+  const capacity=Math.max(1,Math.min(3,Math.floor(placement.maxWidth/(190*scale))));
   const items=overtakeModel.update(p,snapshot.position,now,loadEpoch+':'+snapshot.frame.clockEpoch,ready,capacity);
   const active=new Set(items.map(e=>e.id));
   for(const [id,node] of eventNodes)if(!active.has(id)){node.remove();eventNodes.delete(id);}
   if(!items.length){overtakePanel.hidden=true;return;}
   overtakePanel.hidden=false;
+  for(const [property,value] of Object.entries(placement)){
+    const pixels=value+'px';
+    if(overtakePanel.style[property]!==pixels)overtakePanel.style[property]=pixels;
+  }
   const background='rgba(22, 25, 31, '+(p.opacity/100)+')',font=(12*scale)+'px';
   if(overtakePanel.style.background!==background)overtakePanel.style.background=background;
   if(overtakePanel.style.fontSize!==font)overtakePanel.style.fontSize=font;
@@ -73,7 +78,7 @@ function renderOvertakes(snapshot,now){
 }
 function renderTiming(fit){
   const now=performance.now(),snapshot=channel?.timingSnapshot(now);
-  renderOvertakes(snapshot,now);
+  renderOvertakes(snapshot,now,fit);
   if(!snapshot){hudPanels.forEach(hideHud);return;}
   const f=snapshot.frame;
   let rows=0,cars=0,towerDrawn=false,mapDrawn=false,complete=true;

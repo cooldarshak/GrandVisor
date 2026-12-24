@@ -128,7 +128,7 @@ private fun MacrobenchmarkScope.browseAndOpenPicker() {
         assertTrue("The TV Menu key could not be delivered", device.pressMenu())
         requireVisible(By.desc("Pause"))
         device.waitForIdle()
-        assertTrue("The TV Down key could not be delivered", device.pressDPadDown())
+        assertTrue("The TV Up key could not be delivered", device.pressDPadUp())
         assertTrue("The TV Select key could not be delivered", device.pressDPadCenter())
     } else {
         requireVisible(By.text("Open playback controls")).click()

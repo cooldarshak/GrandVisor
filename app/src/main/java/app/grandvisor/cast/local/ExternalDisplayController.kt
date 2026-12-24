@@ -97,7 +97,7 @@ internal class ExternalDisplayController(private val activity: FragmentActivity,
             return
         }
         // Remove phone video views before attaching those same players to the Presentation.
-        app.setExternalDisplay(true, display.name)
+        app.setExternalDisplay(true, display.name, secure = protectedVideo)
         try {
             val next = TvPresentation(activity, display, app, protectedVideo)
             presentation = next
@@ -217,7 +217,8 @@ private fun ExternalCanvas(activity: FragmentActivity, app: AppState) {
                         if(action==CastDriverSelectionPolicy.PIT)app.pitDriver=if(app.pitDriver==number)null else number
                         else app.showOnboard(number)
                     }
-                }, { _, _ -> }, nativeRequested = app.settings.nativeRustStitching)
+                }, { _, _ -> }, nativeRequested = app.settings.nativeRustStitching,
+                    playbackReady = { app.externalDisplayActive && app.overtakePlaybackReady() })
             }
         }
     }

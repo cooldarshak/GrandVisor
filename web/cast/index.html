@@ -6,7 +6,7 @@ html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden}
 #video{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
 #scene{position:absolute;background:#000}
 #timing-map,#timing-tower{position:absolute;pointer-events:none}
-#overtakes{position:fixed;top:2%;left:50%;transform:translateX(-50%);max-width:94%;pointer-events:none;color:#fff;border-radius:9px;padding:5px 9px;text-align:center;font:600 12px system-ui;white-space:nowrap;z-index:3}
+#overtakes{position:fixed;box-sizing:border-box;transform:translateX(-50%);pointer-events:none;color:#fff;border-radius:9px;padding:5px 9px;text-align:center;font:600 12px system-ui;white-space:nowrap;z-index:3}
 #overtakes[hidden]{display:none}
 #overtake-cells{display:flex;align-items:center;justify-content:center;gap:5px}
 #overtake-cells>div{padding:0 9px;animation:pitwall-pass-in 120ms linear both,pitwall-pass-out 180ms linear var(--overtake-exit-delay,820ms) forwards}

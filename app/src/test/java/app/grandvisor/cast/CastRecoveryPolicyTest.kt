@@ -81,6 +81,23 @@ class CastRecoveryPolicyTest {
         assertFalse(CastRecoveryPolicy.localLoadTimedOut("2","2",true,true,false,false))
         assertFalse(CastRecoveryPolicy.localLoadTimedOut("2","2",true,true,true,true))
     }
+
+    @Test fun retainingAnArchiveLoadRequiresBothExactReceiverIds() {
+        assertTrue(CastRecoveryPolicy.matchesRetainedLocalLoad("1", "2", "1", "2"))
+        assertFalse(CastRecoveryPolicy.matchesRetainedLocalLoad("1", "2", "0", "2"))
+        assertFalse(CastRecoveryPolicy.matchesRetainedLocalLoad("1", "2", "1", "3"))
+        assertFalse(CastRecoveryPolicy.matchesRetainedLocalLoad("1", "2", null, "2"))
+        assertFalse(CastRecoveryPolicy.matchesRetainedLocalLoad("1", "1", "1", "1"))
+        assertFalse(CastRecoveryPolicy.matchesRetainedLocalLoad("", "2", "", "2"))
+    }
+
+    @Test fun directorNeedsAConfirmedBakedPictureWithTheSameProgramme() {
+        assertTrue(CastRecoveryPolicy.directorCanUseBakedProgramme(true, true, false, "F1 Live", "F1 Live"))
+        assertFalse(CastRecoveryPolicy.directorCanUseBakedProgramme(false, true, false, "F1 Live", "F1 Live"))
+        assertFalse(CastRecoveryPolicy.directorCanUseBakedProgramme(true, false, false, "F1 Live", "F1 Live"))
+        assertFalse(CastRecoveryPolicy.directorCanUseBakedProgramme(true, true, true, "F1 Live", "F1 Live"))
+        assertFalse(CastRecoveryPolicy.directorCanUseBakedProgramme(true, true, false, "F1 Live", "Onboard"))
+    }
     @Test fun renderingAckAndAdoptedMediaMayArriveInEitherOrder() {
         val ack = CastRecoveryPolicy.matchesRenderingAck("load2", "load2")
         assertTrue(ack)

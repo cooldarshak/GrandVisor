@@ -108,10 +108,10 @@ private data class OvertakeTick(val timing:SessionTiming?,val utc:Long,val epoch
  * or map/tower invalidation is created. Only active cells animate. */
 @Composable
 internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked: Boolean = false,
-                             observeDirectorOnly: Boolean = false) {
-    val observeOnly = observeDirectorOnly || app.protectedRollingSceneActive
+                             castController: Boolean = false) {
+    val observeOnly = castController && !app.canDirectBakedOutput() || app.protectedRollingSceneActive
     val setting = app.settings.activeOvertakeOptions
-    val o = if (observeDirectorOnly) setting.copy(predictor = false, confirmed = false) else setting
+    val o = if (castController) setting.copy(predictor = false, confirmed = false) else setting
     val director = !baked && !app.isLive && app.settings.directorMode != DirectorMode.OFF
     val pitDirector = !observeOnly && (director || !baked && app.directorHasTemporaryOnboards)
     val views = app.settings.directorViews
@@ -188,7 +188,11 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         currentOptions!=detectorOptions||currentViews!=views)return@collect
                     if (pitDirector) app.directorCoverageTick(tick.epoch, tick.utc, moments.second,
                         t.flags.at(tick.utc, native).yellow.isNotEmpty())
-                    if (observeOnly) observedShot = moments.second.firstOrNull()
+                    if (observeOnly) {
+                        val shot = moments.second.firstOrNull()
+                        observedShot = shot
+                        if (castController && shot != null) app.observeDirectorOnCast(shot)
+                    }
                     if (pits != null) app.directorPitTick(tick.epoch, pits)
                     if(director){
                         directorUtc = tick.utc
@@ -217,7 +221,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                             " confirmed="+engine.confirmations+" provider="+engine.providerMatches+
                             " suppressed="+engine.suppressed+" expired="+queue.expired+" overflow="+queue.overflow+
                             " mediaUtc="+tick.utc+" eventAgeMs="+newly.maxOf{tick.utc-it.event.utc}+" physicalToPopupMs="+newly.mapNotNull{it.event.physicalUtc?.let{p->tick.utc-p}}.maxOrNull()+" renderer=HWUI")
-                        if(o.sound&&!baked&&(lastSound?.let{now-it>=250}!=false)){
+                        if(o.sound&&!baked&&!app.externalDisplayActive&&(lastSound?.let{now-it>=250}!=false)){
                             lastSound=now
                             runCatching{val generator=tone?:ToneGenerator(AudioManager.STREAM_MUSIC,20).also{tone=it}
                                 generator.startTone(ToneGenerator.TONE_PROP_BEEP,70)}
