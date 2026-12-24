@@ -4,12 +4,6 @@ import app.grandvisor.MapMode
 import org.json.JSONObject
 import java.util.UUID
 
-/** Internal proof candidate; no user preference or default-route promotion.
- * Only a successfully prepared clear archive relay can activate this channel. */
-internal object GoogleTimingExperiment {
-    @Volatile var requested = false
-}
-
 /** One capability exchange per selected SDK session. The receiver must
  * explicitly advertise an exact version and supported modes before LOAD. */
 internal class GoogleTimingNegotiation {
