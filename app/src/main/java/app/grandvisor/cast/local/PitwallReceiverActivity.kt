@@ -42,7 +42,9 @@ import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.dash.manifest.DashManifest
 import androidx.media3.exoplayer.drm.DrmSessionManager
@@ -1434,11 +1436,9 @@ class PitwallReceiverActivity : ComponentActivity() {
         val candidate = if (prepared != null) {
             prepared.dataFactory.transport = data
             prepared.preflight.source
-        } else DashMediaSource.Factory(data).apply {
-            widevine?.sessions?.let { sessions -> setDrmSessionManagerProvider { sessions } }
-        }.createMediaSource(mediaItem)
+        } else nativeReceiverDashSource(data, mediaItem)
         val source = requireNotNull(receiverSourceAllocations).source(
-            candidate, Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
+            receiverProgrammeWindow(candidate), Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
         check(player === current && (decoderCount == 1 || continuationRollback?.returning == true && decoderCount == 0))
         continuationAudioBaseline = receiverProgrammeTrace?.takeIf { DiagnosticLogs.recording }?.snapshot()
         beginRequestedLoad(body, requested.playing, requested.speed, requested.volume)
@@ -1498,6 +1498,19 @@ class PitwallReceiverActivity : ComponentActivity() {
         sendPlayback()
         Log.i("PitwallReceiver", "CAST_REPLAY_REUSED_PLAYER load=$id targetMs=${requested.positionMs}")
     }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun nativeReceiverDashSource(data: DataSource.Factory, item: MediaItem): DashMediaSource =
+        DashMediaSource.Factory(data).apply {
+            widevine?.sessions?.let { sessions -> setDrmSessionManagerProvider { sessions } }
+        }.createMediaSource(item)
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun receiverProgrammeWindow(source: MediaSource): ClippingMediaSource =
+        ClippingMediaSource.Builder(source)
+            .setEnableInitialDiscontinuity(false)
+            .setEnableClippingInMediaPeriod(true)
+            .build()
 
     /** The sender retains the old relay until rendering is acknowledged.
      * Restore that exact load when a compatible candidate fails after install. */
@@ -2176,7 +2189,11 @@ class PitwallReceiverActivity : ComponentActivity() {
             else preparedStartMs ?: app.grandvisor.cast.CastRecoveryPolicy.receiverStartPosition(
             body.optJSONObject("metadata")?.optJSONObject("custom")?.optBoolean("pitwallBaked") == true,
             (body.optDouble("time", 0.0) * 1000).toLong(), originMs)
-        if (start == null) next.setMediaItem(item) else next.setMediaItem(item, start)
+        if (nativeAtlas && !direct && MimeTypes.APPLICATION_MPD.equals(mime, ignoreCase = true)) {
+            val source = sourceAllocations.source(receiverProgrammeWindow(nativeReceiverDashSource(data, item)),
+                Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
+            if (start == null) next.setMediaSource(source) else next.setMediaSource(source, start)
+        } else if (start == null) next.setMediaItem(item) else next.setMediaItem(item, start)
         next.setPlaybackSpeed(desiredSpeed)
         applyReceiverVolume(next)
         next.playWhenReady = pendingReplayPositionMs == null && desiredPlaying
