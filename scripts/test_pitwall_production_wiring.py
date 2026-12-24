@@ -3277,6 +3277,20 @@ class ProductionWiringTests(unittest.TestCase):
                      "NativeAudioControl.canConfirmPicture(picturePresented"):
             self.assertLess(report.index(gate), report.index("FcastProtocol.RENDERING"))
 
+    def test_cast_retained_camera_layout_is_confirmed_by_the_current_renderer(self):
+        base = "app/src/main/java/app/grandvisor/"
+        receiver = contents(base + "cast/local/PitwallReceiverActivity.kt")
+        report = receiver.split("private fun reportRetainedLayout(", 1)[1].split("private fun reportRendering(", 1)[0]
+        self.assertEqual(receiver.count("onSceneSubmitted = { reportRetainedLayout(current, viewGeneration, it) }"), 2)
+        self.assertLess(report.index("model !== submitted"), report.index("owner.send(FcastProtocol.UI_CONTROL"))
+        self.assertLess(report.index("receipt.playbackId != playbackId()"), report.index("owner.send(FcastProtocol.UI_CONTROL"))
+        sender = contents(base + "AppState.kt")
+        received = sender.split('action == "retainedLayoutSubmitted"', 1)[1].split('action == "nativeAudioResult"', 1)[0]
+        self.assertLess(received.index("receipt != pending.submission"), received.index("pendingRetainedLayout = null"))
+        queue = sender.split("private fun startNativeCastSceneUpdates(", 1)[1].split("private fun castVideoScene(", 1)[0]
+        self.assertIn("session.ownsInstalledOffer(it.feed.sourceStream)", queue)
+        self.assertIn("!awaitingLayout && !keepForUndo && canReplaceCastSelection()", queue)
+
     def test_protected_source_preflight_transfers_the_prepared_media3_source(self):
         player = contents("app/src/main/java/app/grandvisor/FeedPlayer.kt")
         prepared = player.split("internal class PreparedProtectedPlayback(", 1)[1].split(

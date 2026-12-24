@@ -4,6 +4,7 @@ import app.grandvisor.tiled.ArchiveCameraChange.Block as CameraBlock
 
 import app.grandvisor.cast.LocalCastMedia
 import app.grandvisor.cast.local.ExternalPresentationOutput
+import app.grandvisor.cast.local.RetainedLayoutSubmission
 import app.grandvisor.scene.VideoScene
 import app.grandvisor.tiled.NativeStitchingSelection
 
@@ -1067,7 +1068,22 @@ class AppState(
     private fun localCastSelection() = tiles.map { Triple(it.id, it.feed.sourceStream.profileLabel, it.audible) }
     private var localTimingSupported = false
     private var localRetainedLayoutSupported = false
+    private var localRetainedLayoutReceiptSupported = false
     private var localRetainedLoadCancelSupported = false
+    private data class PendingRetainedLayout(
+        val session: app.grandvisor.cast.NativeComposedCastSession,
+        val connection: app.grandvisor.cast.local.FcastConnection,
+        val submission: RetainedLayoutSubmission,
+        val sentAtMs: Long,
+    )
+    private data class RetainedCastUndo(
+        val session: app.grandvisor.cast.NativeComposedCastSession,
+        val playbackId: String,
+        val retireAtMs: Long,
+    )
+    private var retainedLayoutSerial = 0L
+    private var pendingRetainedLayout: PendingRetainedLayout? = null
+    private var retainedCastUndo: RetainedCastUndo? = null
     private var localOvertakesSupported = false
     private var localWidevineSupported = false
     private var localCaptionsSupported = false
@@ -1103,6 +1119,8 @@ class AppState(
         castTimingClockProbe.invalidate()
         googleTimingClockProbe.invalidate()
         castCoordinator.beginLoad(id, holdAudio)
+        pendingRetainedLayout = null
+        retainedCastUndo = null
         localReceiverDecoderReceipt = null
         watchLocalLoad(id)
         remoteCaptionTracks = emptyList()
@@ -1478,6 +1496,8 @@ class AppState(
                         localConnection?.handshakeComplete()
                         localTimingSupported = body?.optInt("pitwallOverlays") == 1
                         localRetainedLayoutSupported = body?.optInt("pitwallRetainedLayout") == 1
+                        localRetainedLayoutReceiptSupported = localRetainedLayoutSupported &&
+                            body?.optInt("pitwallRetainedLayoutReceipt") == 1
                         localRetainedLoadCancelSupported = body?.optInt("pitwallRetainedLoadCancel") == 1
                         localOvertakesSupported = localTimingSupported && body?.optInt("pitwallOvertakes") == 1
                         localWidevineSupported = body?.optInt("pitwallWidevine") == 1
@@ -1519,6 +1539,29 @@ class AppState(
                 }
                 protocol.UI_CONTROL -> if (body != null) {
                     val action = body.optString("action")
+                    if (action == "retainedLayoutSubmitted") {
+                        val pending = pendingRetainedLayout ?: return
+                        val receipt = RetainedLayoutSubmission.decode(body) ?: return
+                        if (receipt != pending.submission || pending.connection !== localConnection ||
+                            pending.session !== nativeComposedCast || !castCoordinator.accepts(receipt.playbackId) ||
+                            !castSceneConfirmed) return
+                        pendingRetainedLayout = null
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        val elapsed = now - pending.sentAtMs
+                        val priorUndo = retainedCastUndo?.takeIf { it.session === pending.session &&
+                            it.playbackId == receipt.playbackId }
+                        retainedCastUndo = if (!pending.session.live && playing && !castRemoteBuffering &&
+                            receipt.visibleWindows in 2 until pending.session.sourceLabels.size) {
+                            val deadline = RetainedArchiveProjection.undoDeadline(now, priorUndo?.retireAtMs,
+                                body.optLong("bufferedMs", 0L).coerceIn(0L, 60_000L), playbackSpeed,
+                                archiveWorkThermalStatus, pending.session.sourceLabels.size)
+                            deadline?.let { RetainedCastUndo(pending.session, receipt.playbackId, it) }
+                                ?: priorUndo?.copy(retireAtMs = minOf(now, priorUndo.retireAtMs))
+                        } else null
+                        android.util.Log.i("PitwallCast", "CAST_RETAINED_LAYOUT_CONFIRMED load=${receipt.playbackId} " +
+                            "revision=${receipt.revision} visible=${receipt.visibleWindows} elapsedMs=$elapsed physicalPresentation=NOT_MEASURED")
+                        return
+                    }
                     if (action == "nativeAudioResult") {
                         if (!castCoordinator.accepts(body.optString("playbackId"))) return
                         val session = nativeComposedCast ?: return
@@ -2743,6 +2786,8 @@ class AppState(
         googleTimingClockProbe.invalidate()
         castCoordinator.beginPreparation()
         castCoordinator.endLoad()
+        pendingRetainedLayout = null
+        retainedCastUndo = null
         retainedLocalLoad = null
         rejectedLocalSelection = null
         localLoadWatchdog?.cancel(); localLoadWatchdog = null
@@ -2853,6 +2898,7 @@ class AppState(
         castResources.closeConnection()
         localReady = false; localTimingSupported = false; localOvertakesSupported = false; localWidevineSupported = false
         localRetainedLayoutSupported = false
+        localRetainedLayoutReceiptSupported = false
         localRetainedLoadCancelSupported = false
         localDirectSupported = false; localDirectQualitySupported = false
         localCaptionsSupported = false; localCaptionOwnerControl = false
@@ -3130,7 +3176,8 @@ class AppState(
             layout
         } ?: throw IOException("The phone layout is not ready. Keep the player open and retry casting.")
 
-    private fun castWindows(labels: List<String>, allowSubset: Boolean = false): List<app.grandvisor.scene.VideoWindow>? {
+    private fun castWindows(labels: List<String>, allowSubset: Boolean = false,
+                            installedWindowIds: Map<Int, Int> = emptyMap()): List<app.grandvisor.scene.VideoWindow>? {
         if (canvasW <= 0 || canvasH <= 0 || tiles.isEmpty() ||
             (if (allowSubset) tiles.size > labels.size else tiles.size != labels.size)) return null
         val windows = tiles.mapNotNull { tile ->
@@ -3139,7 +3186,8 @@ class AppState(
             val width = saved?.w ?: tile.w
             val height = saved?.h ?: tile.h
             if (source < 0 || width <= 0 || height <= 0) null
-            else app.grandvisor.scene.VideoWindow(tile.id, source, saved?.x ?: tile.x, saved?.y ?: tile.y,
+            else app.grandvisor.scene.VideoWindow(installedWindowIds[source] ?: tile.id,
+                source, saved?.x ?: tile.x, saved?.y ?: tile.y,
                 width, height, saved?.z ?: tile.z)
         }
         return windows.takeIf { it.size == tiles.size && it.map { window -> window.source }.distinct().size == tiles.size }
@@ -3148,7 +3196,8 @@ class AppState(
     private fun nativeCastScene(session: app.grandvisor.cast.NativeComposedCastSession,
                                 allowSubset: Boolean = false): VideoScene? {
         val geometry = session.geometry ?: return null
-        val windows = castWindows(session.sourceLabels, allowSubset) ?: return null
+        val windows = castWindows(session.sourceLabels, allowSubset,
+            if (allowSubset) session.installedWindowIds else emptyMap()) ?: return null
         return VideoScene(canvasW, canvasH,
             session.width, session.height, session.sourceLabels.size, windows, geometry.atlasColumns,
             geometry.codedWidth, geometry.codedHeight, geometry.displayWidth, geometry.displayHeight,
@@ -3181,8 +3230,8 @@ class AppState(
             .put("container", "application/dash+xml").put("url", session.mediaUrl).put("time", targetMs / 1000.0)
             .put("speed", playbackSpeed).put("volume", if (mutedAll || holdAudio) 0 else 1)
             .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV").put("custom", custom))
+        session.bindInstalledSources(layout, selected.map { it.feed.sourceStream })
         if (!link.sendPlaybackLoad(body, playing)) throw IOException("TV rejected playback load")
-        session.installedLayout = layout
         retainedLocalLoad = retainedLoad(link, nextLoadId, LocalCastMedia.Native(session))
         beginLocalCastLoad(nextLoadId, holdAudio)
         castSceneConfirmed = false
@@ -3190,10 +3239,12 @@ class AppState(
         remoteCastClock.update(targetMs, playing, playbackSpeed, session.durationMs)
         castStatus = "TV is authorizing its licence and preparing one decoder. Waiting for its first frame…"; message = castStatus
     }
-    private fun sendLocalCastScene(model: VideoScene, retainedLayout: Boolean = false) {
+    private fun sendLocalCastScene(model: VideoScene, retainedLayout: Boolean = false,
+                                   layoutRevision: Long? = null) {
         localConnection?.send(app.grandvisor.cast.local.FcastProtocol.SCENE,
             app.grandvisor.cast.CastSceneProtocol.encode(model).put("playbackId", localLoadId).apply {
                 if (retainedLayout) put("retainedLayout", true)
+                layoutRevision?.let { put("layoutRevision", it) }
             })
     }
 
@@ -3311,13 +3362,16 @@ class AppState(
             val installedLabels = session.sourceLabels.toSet()
             var previous: VideoScene? = null
             try { while (nativeComposedCast === session) {
-                val sameSelection = tiles.size == installedLabels.size &&
+                val installedOffers = tiles.isNotEmpty() && tiles.all {
+                    it.contentId == session.contentId && session.ownsInstalledOffer(it.feed.sourceStream)
+                }
+                val sameSelection = installedOffers && tiles.size == installedLabels.size &&
                     tiles.map { it.feed.sourceStream.profileLabel }.toSet() == installedLabels
                 val sameProgramme = (tiles.firstOrNull { it.audible } ?: tiles.firstOrNull())
                     ?.feed?.sourceStream?.profileLabel == session.audioLabel
                 val installed = session.installedLayout
                 val retainedLayout = localRetainedLayoutSupported && installed != null
-                if (castSceneConfirmed && sameProgramme && (sameSelection || retainedLayout)) {
+                if (castSceneConfirmed && sameProgramme && installedOffers && (sameSelection || retainedLayout)) {
                     nativeCastScene(session, allowSubset = retainedLayout)?.let { model ->
                         val shown = previous ?: installed
                         val changesVisibility = model.windows.size < model.sources ||
@@ -3327,7 +3381,13 @@ class AppState(
                                 it.id == window.id && it.source == window.source
                             } == true }
                         if (model != shown && (!changesVisibility || canRetain)) {
-                            sendLocalCastScene(model, changesVisibility)
+                            val connection = localConnection
+                            val receipt = if (changesVisibility && localRetainedLayoutReceiptSupported &&
+                                localLoadId.isNotBlank() && connection?.secureSession != null)
+                                RetainedLayoutSubmission(localLoadId, ++retainedLayoutSerial, model.windows.size) else null
+                            pendingRetainedLayout = if (receipt != null && connection != null)
+                                PendingRetainedLayout(session, connection, receipt, android.os.SystemClock.elapsedRealtime()) else null
+                            sendLocalCastScene(model, changesVisibility, receipt?.revision)
                             if (changesVisibility && DiagnosticLogs.recording)
                                 android.util.Log.i("PitwallCast", "CAST_RETAINED_LAYOUT load=$localLoadId " +
                                     "visible=${model.windows.size} installed=${model.sources}")
@@ -3336,8 +3396,24 @@ class AppState(
                     }
                 }
                 // The handset can veil already authorized windows immediately.
-                // A changed selection still prepares a fresh media owner to retire hidden bytes.
-                if ((!sameSelection || !sameProgramme) && canReplaceCastSelection()) prepareFullSceneCast(true)
+                // On a compatible TV give the same-load submission priority
+                // over teardown, with a fixed fallback if its receipt is lost.
+                val pending = pendingRetainedLayout
+                val now = android.os.SystemClock.elapsedRealtime()
+                val awaitingLayout = pending != null && pending.session === session &&
+                    pending.connection === localConnection && pending.submission.playbackId == localLoadId &&
+                    now - pending.sentAtMs < CAST_RETAINED_LAYOUT_RECEIPT_MS
+                if (!awaitingLayout && pending != null && pending.session === session) {
+                    pendingRetainedLayout = null
+                    android.util.Log.i("PitwallCast", "CAST_RETAINED_LAYOUT_RECEIPT_EXPIRED revision=${pending.submission.revision}")
+                }
+                val undo = retainedCastUndo
+                val keepForUndo = undo != null && undo.session === session && undo.playbackId == localLoadId &&
+                    installedOffers && sameProgramme && !sameSelection && tiles.size > 1 &&
+                    playing && !castRemoteBuffering && playbackSpeed == 1f && archiveWorkThermalStatus in 0..2 &&
+                    now < undo.retireAtMs && now >= retentionPressureUntilMs
+                if ((!sameSelection || !sameProgramme) && !awaitingLayout && !keepForUndo && canReplaceCastSelection())
+                    prepareFullSceneCast(true)
                 publishLocalCastTiming(timing, session.contentId)
                 kotlinx.coroutines.delay(100)
             } } finally { timing.close() }
@@ -19280,6 +19356,7 @@ class AppState(
 
     companion object {
         private const val DIRECTOR_CONTROLLER_IDLE_MS = 4_000L
+        private const val CAST_RETAINED_LAYOUT_RECEIPT_MS = 650L
         private const val SINGLE_DECODER_AUTO_RETRIES = 2
         const val MAX_FEEDS = 4
         const val MAX_SINGLE_DECODER_FEEDS = 24

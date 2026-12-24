@@ -1,6 +1,8 @@
 package app.grandvisor.cast
 
 import app.grandvisor.ManifestProtocol
+import app.grandvisor.PlayInfo
+import app.grandvisor.scene.VideoScene
 import app.grandvisor.tiled.*
 import androidx.media3.datasource.DataSource
 import java.net.InetAddress
@@ -32,7 +34,22 @@ internal class NativeComposedCastSession(
     autoBandwidthBps: Long? = null,
 ) : AutoCloseable {
     val sourceLabels = feeds.map { it.label }
-    internal var installedLayout: app.grandvisor.scene.VideoScene? = null
+    internal var installedLayout: VideoScene? = null
+        private set
+    internal var installedWindowIds: Map<Int, Int> = emptyMap()
+        private set
+    private var installedOffers: Map<String, PlayInfo> = emptyMap()
+
+    fun bindInstalledSources(layout: VideoScene, offers: List<PlayInfo>) {
+        check(layout.sources == feeds.size && layout.windows.size == feeds.size)
+        check(offers.map { it.profileLabel } == sourceLabels)
+        installedWindowIds = layout.windows.associate { it.source to it.id }
+        check(installedWindowIds.size == feeds.size)
+        installedOffers = offers.associateBy { it.profileLabel }
+        installedLayout = layout
+    }
+
+    fun ownsInstalledOffer(offer: PlayInfo): Boolean = installedOffers[offer.profileLabel] == offer
     val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>> get() = capture.offeredSourceDimensions
     private val group = "cast-${UUID.randomUUID()}"
     val compositionGroup: String get() = group

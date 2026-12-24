@@ -72,6 +72,8 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var pending by mutableStateOf<JSONObject?>(null)
     private var scene by mutableStateOf<VideoScene?>(null)
     private var installedScene: VideoScene? = null
+    private var retainedLayoutRevision = 0L
+    private var pendingRetainedLayout: Pair<VideoScene, RetainedLayoutSubmission>? = null
     private var active by mutableStateOf(false)
     private var generation by mutableIntStateOf(0)
     private var player: ExoPlayer? by mutableStateOf(null)
@@ -485,6 +487,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         owner.send(FcastProtocol.INITIAL, JSONObject().put("displayName", receiverName)
             .put("appName", "GrandVisor TV").put("appVersion", BuildConfig.VERSION_NAME).put("pitwallScene", 1).put("pitwallOverlays", 1)
             .put("pitwallRetainedLayout", 1).put("pitwallRetainedLoadCancel", 1)
+            .put("pitwallRetainedLayoutReceipt", 1)
             .put("pitwallWidevine", 1).put("pitwallDirect", 1).put("pitwallCaptions", 1).put("pitwallCaptionOwnerControl", 1)
             .put("pitwallMapPredictionSteps", CastTimingProtocol.MAX_PREDICTION_STEPS).put("pitwallOvertakes",1)
             .put("pitwallCaptionTrackMetadata", 1).put("pitwallDirectQuality", 1).put("pitwallRememberedPeers", 1))
@@ -635,13 +638,18 @@ class PitwallReceiverActivity : ComponentActivity() {
                             if (loadId.isNotEmpty() && loadId != playbackId()) return
                             val old = scene ?: return // The incoming PLAY already carries its first layout.
                             val direct = isDirectPlayback()
+                            val retained = body.optBoolean("retainedLayout")
+                            val revision = if (retained && body.has("layoutRevision")) {
+                                RetainedLayoutSubmission.revision(body)?.takeIf { it > retainedLayoutRevision } ?: return
+                            } else null
                             val (next, changed) = try {
                                 val decoded = CastSceneProtocol.decode(body)
                                 val candidate = if (direct) decoded.copy(atlasWidth = old.atlasWidth, atlasHeight = old.atlasHeight,
                                     atlasColumns = 1, sourceCodedWidth = old.sourceCodedWidth, sourceCodedHeight = old.sourceCodedHeight,
                                     sourceDisplayWidth = old.sourceDisplayWidth, sourceDisplayHeight = old.sourceDisplayHeight) else decoded
-                                val changedAtlas = if (body.optBoolean("retainedLayout")) {
-                                    require(!direct && loadId.isNotEmpty() && connection?.secureSession != null)
+                                val changedAtlas = if (retained) {
+                                    require(!direct && active && renderingReported && pendingAuthorization == null &&
+                                        loadId.isNotEmpty() && connection?.secureSession != null)
                                     val installed = requireNotNull(installedScene)
                                     val programme = requireNotNull(confirmedNativeAudio)
                                     app.grandvisor.cast.CastSceneTransitionPolicy.requireRetained(old, candidate, installed, programme)
@@ -660,6 +668,10 @@ class PitwallReceiverActivity : ComponentActivity() {
                                     "old=${old.atlasWidth}x${old.atlasHeight} " +
                                     "new=${next.atlasWidth}x${next.atlasHeight} " +
                                     "sources=${next.sources} view=ONE_DECODER")
+                            }
+                            pendingRetainedLayout = revision?.let {
+                                retainedLayoutRevision = it
+                                next to RetainedLayoutSubmission(loadId, it, next.windows.size)
                             }
                             scene = next
                         }
@@ -1347,6 +1359,19 @@ class PitwallReceiverActivity : ComponentActivity() {
         reportRendering()
     }
 
+    private fun reportRetainedLayout(current: ExoPlayer, viewGeneration: Int, submitted: VideoScene) {
+        val (model, receipt) = pendingRetainedLayout ?: return
+        if (model !== submitted || scene !== model || player !== current || generation != viewGeneration ||
+            !active || !renderingReported || pendingAuthorization != null || decoderCount != 1 ||
+            receipt.playbackId != playbackId()) return
+        val owner = connection?.takeIf { it.secureSession != null } ?: return
+        pendingRetainedLayout = null
+        owner.send(FcastProtocol.UI_CONTROL, receipt.packet()
+            .put("bufferedMs", current.totalBufferedDuration.coerceIn(0L, 60_000L)))
+        Log.i("PitwallReceiver", "RETAINED_LAYOUT_SUBMITTED load=${receipt.playbackId} " +
+            "revision=${receipt.revision} windows=${receipt.visibleWindows} decoderCount=$decoderCount physicalPresentation=NOT_MEASURED")
+    }
+
     private fun reportRendering() {
         if (!active || renderingReported || pendingAuthorization!=null || pendingReplayPositionMs != null) return
         // Media3 can present its first picture while the replacement is still
@@ -1550,6 +1575,8 @@ class PitwallReceiverActivity : ComponentActivity() {
         secureOutput = false
         window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         installedScene = null
+        retainedLayoutRevision = 0L
+        pendingRetainedLayout = null
         scene = null; playData = null; renderingReported = false; picturePresented = false
         indexedTimeline = null; indexedWindow = -1
         status = "Ready. Choose this TV from Cast on your phone."
@@ -1609,6 +1636,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                                 }
                                 onFailure = { reason -> if (this@PitwallReceiverActivity.player === current && generation == viewGeneration) fail(reason) }
                                 onFirstFrame = { if (this@PitwallReceiverActivity.player === current && generation == viewGeneration) reportPicture() }
+                                onSceneSubmitted = { reportRetainedLayout(current, viewGeneration, it) }
                                 bind(current, model, desiredSpeed, sceneCodecCorrelation)
                             } }, update = { it.bind(current, model, desiredSpeed, sceneCodecCorrelation) }, onRelease = {
                                 if (protectedSceneView === it) protectedSceneView = null
@@ -1623,6 +1651,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                                 }
                                 onFailure = { reason -> if (this@PitwallReceiverActivity.player === current && generation == viewGeneration) fail(reason) }
                                 onFirstFrame = { if (this@PitwallReceiverActivity.player === current && generation == viewGeneration) reportPicture() }
+                                onSceneSubmitted = { reportRetainedLayout(current, viewGeneration, it) }
                                 bind(current, model, desiredSpeed, sceneCodecCorrelation)
                             } }, update = { it.bind(current, model, desiredSpeed, sceneCodecCorrelation) }, onRelease = {
                                 if (sceneView === it) sceneView = null

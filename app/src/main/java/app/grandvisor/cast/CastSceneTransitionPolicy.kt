@@ -29,7 +29,8 @@ internal object CastSceneTransitionPolicy {
     /** A native relay may veil installed cameras while a replacement prepares. */
     fun requireRetained(previous: VideoScene, next: VideoScene, installed: VideoScene, programmeSource: Int) {
         next.quads()
-        require(previous.sources == installed.sources && next.sources == installed.sources)
+        require(installed.sources in 2..6 && previous.sources == installed.sources &&
+            next.sources == installed.sources && next.windows.size in 1..installed.sources)
         require(next.sameEncodedAtlasAs(previous)) { "A retained layout must use the running atlas geometry" }
         require(next.windows.any { it.source == programmeSource }) { "The installed programme must stay visible" }
         val authorized = installed.windows.associate { it.id to it.source }
