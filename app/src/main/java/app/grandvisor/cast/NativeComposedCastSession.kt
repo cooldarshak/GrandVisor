@@ -81,7 +81,9 @@ internal class NativeComposedCastSession(
     @Volatile var audioLabel: String = audioLabel
         private set
     @Volatile private var selectableAudioIndices: Set<Int> = emptySet()
+    @Volatile private var audioInitializationIdentities: Map<Int, String> = emptyMap()
     val selectedAudioIndex: Int get() = sourceLabels.indexOf(audioLabel)
+    val programmeInitializationIdentity: String? get() = audioInitializationIdentities[selectedAudioIndex]
     fun selectAudio(label: String): Int? {
         val index = sourceLabels.indexOf(label)
         if (index !in selectableAudioIndices) return null
@@ -257,6 +259,9 @@ internal class NativeComposedCastSession(
             check(!closed); coroutineContext.ensureActive()
             publication.publish(relay); packaged = null
             videoPublication.published(requireNotNull(outputVersion))
+            if (!captured) audioInitializationIdentities = audioTracks.mapNotNull { (index, track) ->
+                track.initializationIdentity?.let { index to it }
+            }.toMap()
             selectableAudioIndices = audioTracks.filterValues { it.latestSourceUs == sourceUs }.keys.toSet()
             publishedCoverage = nextCoverage
             geometry = shape; width = video.width; height = video.height

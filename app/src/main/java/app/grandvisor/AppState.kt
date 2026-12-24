@@ -5369,6 +5369,7 @@ class AppState(
                 .put("codedWidth", session.codedWidth).put("codedHeight", session.codedHeight).apply {
                 session.phoneWindowStartMs?.let { put("wallClockBaseMs", it) }
             })
+        session.programmeInitializationIdentity?.let { custom.put("pitwallProgrammeInitId", it) }
         if (session.protectedOutput) {
             val channels = selected.map { requireNotNull(it.channel.channelId) } + director?.cameras.orEmpty().map { it.channelId }
             val license = app.grandvisor.cast.local.ReceiverLicenseRequest(session.contentId, channels,

@@ -93,6 +93,18 @@ class ReceiverReplayWindowTest {
         assertFalse(ReceiverTimeline.continuedPreparedPosition(800L, 800L, 799L, 6L))
     }
 
+    @Test fun theQueuedCutRequiresAnExactEndAndStartForTheSameProgramme() {
+        val originUs = 10_000_000L
+        val cut = ReceiverReplayWindow.AlignedCut(16_000_000L, 3_000_000L, 3_000_000L)
+        val aligned = manifest(audioFirstMs = 3_000)
+        val shifted = manifest()
+        assertTrue(ReceiverReplayWindow.programmeEdgesMatch(aligned, originUs, aligned, originUs, cut, 0))
+        assertFalse(ReceiverReplayWindow.programmeEdgesMatch(shifted, originUs, aligned, originUs, cut, 0))
+        assertFalse(ReceiverReplayWindow.programmeEdgesMatch(aligned, originUs, shifted, originUs, cut, 0))
+        assertFalse(ReceiverReplayWindow.programmeEdgesMatch(aligned, originUs, aligned, originUs + 1L, cut, 0))
+        assertFalse(ReceiverReplayWindow.programmeEdgesMatch(aligned, originUs, aligned, originUs, cut, 1))
+    }
+
     @Test fun replacementStartupConsumesOnlyExactWholeResourcesOnceAndExpiresUnusedBytes() {
         var now = 0L
         val reads = mutableListOf<String?>()
@@ -135,7 +147,7 @@ class ReceiverReplayWindowTest {
         } finally { cache.close() }
     }
 
-    private fun manifest(videoSecond: Int = 6_000) = DashManifestParser().parse(
+    private fun manifest(videoSecond: Int = 6_000, audioFirstMs: Int = 4_200) = DashManifestParser().parse(
         Uri.parse("https://example.test/manifest.mpd"),
         """
         <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic"
@@ -155,7 +167,7 @@ class ReceiverReplayWindowTest {
               <Representation id="pitwall-audio-0" bandwidth="128000" audioSamplingRate="48000">
                 <SegmentList timescale="1000" presentationTimeOffset="30000">
                   <Initialization sourceURL="audio-init.mp4"/>
-                  <SegmentTimeline><S t="34200" d="3000" r="1"/></SegmentTimeline>
+                  <SegmentTimeline><S t="${30_000 + audioFirstMs}" d="3000" r="1"/></SegmentTimeline>
                   <SegmentURL media="a1.m4s"/><SegmentURL media="a2.m4s"/>
                 </SegmentList>
               </Representation>

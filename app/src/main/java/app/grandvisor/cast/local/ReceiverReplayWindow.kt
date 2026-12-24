@@ -16,6 +16,39 @@ internal object ReceiverReplayWindow {
         val programmePositionMs: Long get() = (programmeTimeUs + 999L) / 1_000L
     }
 
+    /** Queued periods use an exact whole-audio boundary and keep the installed track identity. */
+    fun programmeEdgesMatch(incumbent: DashManifest, incumbentOriginUs: Long,
+                            candidate: DashManifest, candidateOriginUs: Long,
+                            cut: AlignedCut, programme: Int): Boolean {
+        fun track(manifest: DashManifest) = manifest.getPeriod(0).adaptationSets.asSequence()
+            .filter { it.type == C.TRACK_TYPE_AUDIO }.flatMap { it.representations.asSequence() }
+            .singleOrNull { it.format.id == NativeAudioControl.representationId(programme) }
+        if (incumbent.periodCount != 1 || candidate.periodCount != 1) return false
+        val oldTrack = track(incumbent) ?: return false
+        val newTrack = track(candidate) ?: return false
+        if (oldTrack.format != newTrack.format) return false
+        val oldIndex = oldTrack.index?.takeIf { it.isExplicit } ?: return false
+        val oldCutUs = cut.programmeTimeUs - incumbentOriginUs
+        val oldDuration = incumbent.getPeriodDurationUs(0)
+        if (oldCutUs <= 0L || oldIndex.getSegmentCount(oldDuration) <= 0 ||
+            !oldIndex.covers(oldCutUs - 1L, oldDuration)) return false
+        val oldSegment = oldIndex.getSegmentNum(oldCutUs - 1L, oldDuration)
+        return Math.addExact(oldIndex.getTimeUs(oldSegment), oldIndex.getDurationUs(oldSegment, oldDuration)) == oldCutUs &&
+            programmeStartsAt(candidate, candidateOriginUs, cut, programme)
+    }
+
+    fun programmeStartsAt(manifest: DashManifest, originUs: Long, cut: AlignedCut, programme: Int): Boolean {
+        if (manifest.periodCount != 1) return false
+        val index = manifest.getPeriod(0).adaptationSets.asSequence().filter { it.type == C.TRACK_TYPE_AUDIO }
+            .flatMap { it.representations.asSequence() }
+            .singleOrNull { it.format.id == NativeAudioControl.representationId(programme) }
+            ?.index?.takeIf { it.isExplicit } ?: return false
+        val positionUs = cut.programmeTimeUs - originUs
+        val duration = manifest.getPeriodDurationUs(0)
+        return index.getSegmentCount(duration) > 0 && index.covers(positionUs, duration) &&
+            index.getTimeUs(index.getSegmentNum(positionUs, duration)) == positionUs
+    }
+
     /** Millisecond-only peers are valid normal loads, but cannot prove an exact common cut. */
     fun programmeOriginUs(stream: JSONObject?): Long? {
         stream ?: return null

@@ -12,6 +12,7 @@ import androidx.media3.exoplayer.hls.playlist.HlsPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser
 import app.grandvisor.tiled.*
 import java.util.Base64
+import java.security.MessageDigest
 import kotlin.math.abs
 
 /** Relays the selected original CMAF audio unchanged. All CDN credentials stay on the phone. */
@@ -26,6 +27,8 @@ internal class CmafCastAudio(
     val representationId = app.grandvisor.cast.local.NativeAudioControl.representationId(trackIndex)
     val ready get() = segments.isNotEmpty()
     val latestSourceUs get() = lastSourceUs
+    var initializationIdentity: String? = null
+        private set
 
     /** Alternatives must use the same verified crypto defaults and codec shape
      * as the initially authorized audio. No additional DRM session or key fetch. */
@@ -161,7 +164,9 @@ internal class CmafCastAudio(
             val protection = if (track.encrypted)
                 ProtectedHevcComposedDashPackageBuilder.protectionXml(bytes, manifestPssh, requireNotNull(track.protectionScheme))
             else ""
+            val identity = Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes))
             init = budget.own(bytes)
+            initializationIdentity = identity
             protectionXml = protection
             report = inspected; initKey = key; encrypted = track.encrypted
             timescale = verifiedTimescale
@@ -239,6 +244,7 @@ internal class CmafCastAudio(
     override fun close() {
         init?.close()
         init = null
+        initializationIdentity = null
         segments.forEach { it.bytes.close() }
         segments.clear()
         manifestPssh?.fill(0)
