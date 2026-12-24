@@ -12,7 +12,8 @@ import org.json.JSONObject
 internal object ReceiverReplayWindow {
     private const val REPLAY_LIMIT_MS = 604_800_000L
 
-    data class AlignedCut(val programmeTimeUs: Long, val oldWindowEndUs: Long, val newWindowStartUs: Long) {
+    data class AlignedCut(val programmeTimeUs: Long, val oldWindowEndUs: Long,
+                          val oldPeriodEndUs: Long, val newWindowStartUs: Long) {
         val programmePositionMs: Long get() = (programmeTimeUs + 999L) / 1_000L
     }
 
@@ -88,7 +89,7 @@ internal object ReceiverReplayWindow {
         val previous = incumbentVideo.getSegmentNum(incumbentCut - 1L, incumbentDuration)
         val previousEnd = Math.addExact(incumbentVideo.getTimeUs(previous),
             incumbentVideo.getDurationUs(previous, incumbentDuration))
-        val cut = AlignedCut(boundaryUs, incumbentCut - incumbentWindowStartUs, candidateCutUs - candidateWindowStartUs)
+        val cut = AlignedCut(boundaryUs, incumbentCut - incumbentWindowStartUs, incumbentCut, candidateCutUs - candidateWindowStartUs)
         return cut.takeIf { previousEnd == incumbentCut && it.programmePositionMs - positionMs in 1L..maxWaitMs &&
             startPositionMs(candidate, candidateOriginUs / 1_000L, it.programmePositionMs, candidateWindowStartUs) != null }
     }

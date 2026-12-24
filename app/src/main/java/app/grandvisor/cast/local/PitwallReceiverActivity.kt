@@ -221,13 +221,14 @@ class PitwallReceiverActivity : ComponentActivity() {
     private data class QueuedReplayCut(
         val request: PendingReceiverLoad, val body: JSONObject, val continuation: ReplayContinuation,
         val originalItem: MediaItem, val rollback: ReceiverContinuationRollback,
+        val candidateSource: ReceiverProgrammeWindows.Source,
         val cut: ReceiverReplayWindow.AlignedCut, val candidatePeriodStartUs: Long,
         val candidateOriginUs: Long, val expectedAudio: Format,
         val decoderSerial: Long, val startedMs: Long,
     )
     private var queuedReplayCut: QueuedReplayCut? = null
     private var queuedReplayWatch: Job? = null
-    private var receiverClipStartUs = 0L
+    private var receiverProgrammeSource: ReceiverProgrammeWindows.Source? = null
     private var samePlayerDecoderSerial = 0L
     private var samePlayerReplayStartedMs = 0L
     private var receiverProgrammeTrace: ProgrammeSinkTrace? = null
@@ -1478,13 +1479,14 @@ class PitwallReceiverActivity : ComponentActivity() {
             prepared.dataFactory.transport = data
             prepared.preflight.source
         } else nativeReceiverDashSource(data, mediaItem)
-        val source = requireNotNull(receiverSourceAllocations).source(
-            ReceiverProgrammeWindows.clipped(candidate), Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
+        val programmeSource = ReceiverProgrammeWindows.Source(candidate)
+        val source = requireNotNull(receiverSourceAllocations).source(programmeSource,
+            Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
         check(player === current && (decoderCount == 1 || continuationRollback?.returning == true && decoderCount == 0))
         continuationAudioBaseline = receiverProgrammeTrace?.takeIf { DiagnosticLogs.recording }?.snapshot()
         beginReplayContinuation(continuation, body, requested, requested.positionMs)
         movingPreparedReplay = moving
-        receiverClipStartUs = 0L
+        receiverProgrammeSource = programmeSource
         if (moving == null) current.playWhenReady = false
         // The prepared period may start on the playback looper before the UI
         // receives its timeline. Silence it until the requested audio track is observed.
@@ -1598,12 +1600,13 @@ class PitwallReceiverActivity : ComponentActivity() {
             requested.volume != current.volume ||
             cut.oldWindowEndUs / 1_000L <= current.currentPosition) return false
         val rollback = captureContinuationRollback(request.id, current) ?: return false
-        val original = ReceiverProgrammeWindows.itemClip(current.getMediaItemAt(0), receiverClipStartUs)
-        val clipped = ReceiverProgrammeWindows.itemClip(original, receiverClipStartUs,
-            Math.addExact(receiverClipStartUs, cut.oldWindowEndUs))
-        val source = requireNotNull(receiverSourceAllocations).source(
-            ReceiverProgrammeWindows.queued(ready.preflight.source, cut.newWindowStartUs), Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
-        val queue = QueuedReplayCut(request, body, continuation, original, rollback, cut,
+        val incumbentSource = receiverProgrammeSource ?: return false
+        val original = incumbentSource.itemClip(current.getMediaItemAt(0))
+        val clipped = incumbentSource.itemEndingAt(original, cut.oldPeriodEndUs) ?: return false
+        val candidateSource = ReceiverProgrammeWindows.Source(ready.preflight.source, cut.newWindowStartUs, queued = true)
+        val source = requireNotNull(receiverSourceAllocations).source(candidateSource,
+            Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
+        val queue = QueuedReplayCut(request, body, continuation, original, rollback, candidateSource, cut,
             Math.addExact(ready.startUs, cut.newWindowStartUs), originUs, expectedAudio,
             videoDecoderSerial, android.os.SystemClock.elapsedRealtime())
         val bytes = cache.seal()
@@ -1661,7 +1664,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             requested.positionMs.takeUnless { valid }, programme)
         samePlayerDecoderSerial = queue.decoderSerial
         samePlayerReplayStartedMs = queue.startedMs
-        receiverClipStartUs = queue.cut.newWindowStartUs
+        receiverProgrammeSource = queue.candidateSource
         if (!valid) {
             current.playWhenReady = false
             applyReceiverVolume(current)
@@ -2226,8 +2229,14 @@ class PitwallReceiverActivity : ComponentActivity() {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val queued = queuedReplayCut?.takeIf { it.continuation.owner === next && player === next } ?: return
                 if (mediaItem?.mediaId != queued.request.id) return
-                val window = next.currentTimeline.getWindow(next.currentMediaItemIndex, Timeline.Window())
+                val timeline = next.currentTimeline
+                val window = timeline.getWindow(next.currentMediaItemIndex, Timeline.Window())
+                val outgoing = timeline.getWindow(0, Timeline.Window())
                 val valid = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && !window.isPlaceholder &&
+                    outgoing.mediaItem.mediaId == queued.rollback.previousLoad && !outgoing.isPlaceholder &&
+                    outgoing.durationUs > 0L &&
+                    Math.addExact(outgoing.positionInFirstPeriodUs, outgoing.durationUs) == queued.cut.oldPeriodEndUs &&
+                    queued.candidateSource.activePeriodStartUs == queued.candidatePeriodStartUs &&
                     queuedWindowMatches(queued, window) && DefaultNetworkEpoch.snapshot() == queued.rollback.network &&
                     connection === queued.rollback.connection && widevine === queued.rollback.grant
                 adoptQueuedReplay(queued, valid)
@@ -2398,7 +2407,9 @@ class PitwallReceiverActivity : ComponentActivity() {
             body.optJSONObject("metadata")?.optJSONObject("custom")?.optBoolean("pitwallBaked") == true,
             (body.optDouble("time", 0.0) * 1000).toLong(), originMs)
         if (nativeAtlas && !direct && MimeTypes.APPLICATION_MPD.equals(mime, ignoreCase = true)) {
-            val source = sourceAllocations.source(ReceiverProgrammeWindows.clipped(nativeReceiverDashSource(data, item)),
+            val programmeSource = ReceiverProgrammeWindows.Source(nativeReceiverDashSource(data, item))
+            receiverProgrammeSource = programmeSource
+            val source = sourceAllocations.source(programmeSource,
                 Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
             if (start == null) next.setMediaSource(source) else next.setMediaSource(source, start)
         } else if (start == null) next.setMediaItem(item) else next.setMediaItem(item, start)
@@ -2770,7 +2781,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         loadingRequested = false
         queuedReplayCut = null
         queuedReplayWatch?.cancel(); queuedReplayWatch = null
-        receiverClipStartUs = 0L
+        receiverProgrammeSource = null
         pendingAuthorization=null
         pendingReplayPositionMs = null
         samePlayerReplayLoad = null

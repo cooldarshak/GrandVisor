@@ -1,6 +1,7 @@
 package app.grandvisor
 
 import android.net.Uri
+import android.os.Handler
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -12,6 +13,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.dash.manifest.DashManifest
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
+import androidx.media3.exoplayer.source.ForwardingTimeline
 import androidx.media3.exoplayer.source.SilenceMediaSource
 import androidx.media3.exoplayer.source.WrappingMediaSource
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
@@ -82,7 +84,32 @@ class Media3TimelinePreflightAndroidTest {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val prior = Source("queued-prior")
         val successor = Source("queued-successor")
+        val currentReady = CompletableDeferred<Unit>()
+        val slid = CompletableDeferred<Unit>()
         val nextWindow = CompletableDeferred<Pair<Long, Long>>()
+        val rolling = object : WrappingMediaSource(prior) {
+            private lateinit var original: Timeline
+
+            override fun onChildSourceInfoRefreshed(newTimeline: Timeline) {
+                original = newTimeline
+                super.onChildSourceInfoRefreshed(newTimeline)
+            }
+
+            fun slide(offsetUs: Long) {
+                refreshSourceInfo(object : ForwardingTimeline(original) {
+                    override fun getWindow(windowIndex: Int, window: Timeline.Window,
+                                           defaultPositionProjectionUs: Long): Timeline.Window =
+                        super.getWindow(windowIndex, window, defaultPositionProjectionUs).apply {
+                            positionInFirstPeriodUs += offsetUs
+                            durationUs -= offsetUs
+                        }
+
+                    override fun getPeriod(periodIndex: Int, period: Timeline.Period, setIds: Boolean): Timeline.Period =
+                        super.getPeriod(periodIndex, period, setIds).apply { positionInWindowUs -= offsetUs }
+                })
+            }
+        }
+        val programmeSource = ReceiverProgrammeWindows.Source(rolling)
         lateinit var player: ExoPlayer
         lateinit var lease: Media3TimelinePreflight
         instrument.runOnMainSync {
@@ -90,6 +117,15 @@ class Media3TimelinePreflightAndroidTest {
             player = ExoPlayer.Builder(instrument.targetContext).setBandwidthMeter(bandwidth).build()
             player.volume = 0f
             player.addListener(object : Player.Listener {
+                override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                    if (!timeline.isEmpty && player.currentMediaItemIndex == 0 &&
+                        timeline.getWindow(0, Timeline.Window()).positionInFirstPeriodUs == 1_000_000L)
+                        slid.complete(Unit)
+                }
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY && player.currentMediaItem?.localConfiguration?.tag == "queued-prior")
+                        currentReady.complete(Unit)
+                }
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     if (mediaItem?.localConfiguration?.tag != "queued-successor" ||
                         reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
@@ -97,17 +133,24 @@ class Media3TimelinePreflightAndroidTest {
                     nextWindow.complete(window.positionInFirstPeriodUs to window.defaultPositionUs)
                 }
             })
-            player.setMediaSource(ReceiverProgrammeWindows.clipped(prior))
+            player.setMediaSource(programmeSource, 2_000L)
             player.prepare()
             lease = Media3TimelinePreflight(successor, player.playbackLooper, bandwidth)
         }
         try {
             assertTrue(runBlocking { withTimeout(5_000L) { lease.begin().await() } })
+            runBlocking { withTimeout(5_000L) { currentReady.await() } }
+            assertTrue(Handler(player.playbackLooper).post { rolling.slide(1_000_000L) })
+            runBlocking { withTimeout(5_000L) { slid.await() } }
             instrument.runOnMainSync {
                 val original = checkNotNull(player.currentMediaItem)
                 assertEquals("queued-prior", original.localConfiguration?.tag)
-                player.addMediaSource(ReceiverProgrammeWindows.queued(lease.source, 4_000_000L))
-                player.replaceMediaItem(0, ReceiverProgrammeWindows.itemClip(original, 0L, 1_000_000L))
+                val queuedSource = ReceiverProgrammeWindows.Source(lease.source, 4_000_000L, queued = true)
+                player.addMediaSource(queuedSource)
+                assertEquals(0L, programmeSource.activePeriodStartUs)
+                val clipped = checkNotNull(programmeSource.itemEndingAt(original, 3_000_000L))
+                assertEquals(3_000_000L, clipped.clippingConfiguration.endPositionUs)
+                player.replaceMediaItem(0, clipped)
                 player.play()
             }
             assertEquals(4_000_000L to 0L, runBlocking { withTimeout(8_000L) { nextWindow.await() } })
@@ -115,6 +158,8 @@ class Media3TimelinePreflightAndroidTest {
             assertTrue(runBlocking { withTimeout(5_000L) { lease.retire().await() } })
             instrument.runOnMainSync {
                 assertEquals(1, player.currentMediaItemIndex)
+                val outgoing = player.currentTimeline.getWindow(0, Timeline.Window())
+                assertEquals(3_000_000L, outgoing.positionInFirstPeriodUs + outgoing.durationUs)
                 player.removeMediaItem(0)
                 assertEquals("queued-successor", player.currentMediaItem?.localConfiguration?.tag)
             }

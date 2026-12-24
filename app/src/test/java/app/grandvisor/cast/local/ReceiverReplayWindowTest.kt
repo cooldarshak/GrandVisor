@@ -73,7 +73,7 @@ class ReceiverReplayWindowTest {
         assertNull(cut(windowUs = 6_100_000L))
         val shared = ReceiverReplayWindow.nextAlignedNativeCut(incumbent, origin, manifest(), origin,
             15_700L, 4_600_000L, 4_200_000L, 350L)
-        assertEquals(ReceiverReplayWindow.AlignedCut(16_000_000L, 1_400_000L, 1_800_000L), shared)
+        assertEquals(ReceiverReplayWindow.AlignedCut(16_000_000L, 1_400_000L, 6_000_000L, 1_800_000L), shared)
         assertNull(ReceiverReplayWindow.nextAlignedNativeCut(incumbent, origin,
             manifest(videoSecond = 12_000), origin, 15_700L, 4_200_000L, 4_200_000L, 7_000L))
     }
@@ -95,7 +95,7 @@ class ReceiverReplayWindowTest {
 
     @Test fun theQueuedCutRequiresAnExactEndAndStartForTheSameProgramme() {
         val originUs = 10_000_000L
-        val cut = ReceiverReplayWindow.AlignedCut(16_000_000L, 3_000_000L, 3_000_000L)
+        val cut = ReceiverReplayWindow.AlignedCut(16_000_000L, 3_000_000L, 6_000_000L, 3_000_000L)
         val aligned = manifest(audioFirstMs = 3_000)
         val shifted = manifest()
         assertTrue(ReceiverReplayWindow.programmeEdgesMatch(aligned, originUs, aligned, originUs, cut, 0))
