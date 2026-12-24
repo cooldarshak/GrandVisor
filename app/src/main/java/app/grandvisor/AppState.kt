@@ -3978,7 +3978,7 @@ class AppState(
             .onFailure { android.util.Log.w("PitwallCast", "CAST_BACKGROUND_SERVICE_FAILED route=GOOGLE_SESSION type=${it.javaClass.simpleName}") }
         if (usesLayoutCastReceiver) registerGoogleReceiverMessages(session)
         fun proceed() {
-            if (googleCastSession !== session || localChosen) return
+            if (googleCastSession !== session || !session.isConnected || localChosen || !googleCastSelected) return
             val baked = bakedCastSession
             val relay = castRelay
             if (baked != null) { if (baked.playable) loadGoogleBakedCast(baked) }
@@ -4011,7 +4011,7 @@ class AppState(
         googleCastRemoteClient?.unregisterCallback(googleRemoteCallback)
         googleCastSession = null
         googleCastRemoteClient = null
-        if (localChosen) return
+        if (localChosen || !googleCastSelected) return
         castPreparationJob?.cancel(); castPreparationJob = null
         releaseCastRelay()
         castBusy = false
@@ -4064,7 +4064,10 @@ class AppState(
             return
         }
         if (localChosen && !localReady) { message = "Choose the TV again to reconnect."; return }
-        if (!localChosen && googleCastRemoteClient == null) { message = "Choose a Cast device first."; return }
+        if (!localChosen && (!googleCastSelected || googleCastSession?.isConnected != true || googleCastRemoteClient == null)) {
+            message = "Choose a Cast device first."
+            return
+        }
         if (tiles.isEmpty()) {
             castStatus = "Open an authorized archive session before casting."
             message = castStatus
@@ -4995,6 +4998,7 @@ class AppState(
                             preparedRollingVideo: FeedPlayer? = null,
                             keepBaked: app.grandvisor.cast.BakedCastLiveSession? = null) {
         castCoordinator.cancelGoogleSessionStart()
+        googleTimingNegotiationJob?.cancel(); googleTimingNegotiationJob = null
         cancelDeferredRouteRestore(onlyCast=true)
         playbackWork.cancelCastRestart()
         castVideoOnlyOffer = false

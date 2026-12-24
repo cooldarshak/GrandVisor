@@ -2764,6 +2764,14 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertNotIn("stopFullSceneCast()", refresh)
         stop = sender.split("private fun stopCasting(", 1)[1].split("private fun prepareDirectCast(", 1)[0]
         self.assertIn("castCoordinator.cancelGoogleSessionStart()", stop)
+        self.assertLess(stop.index("googleTimingNegotiationJob?.cancel()"), stop.index("releaseCastRelay("))
+        activation = sender.split("private fun activateGoogleCastSession(", 1)[1].split(
+            "fun onGoogleCastSessionEnded(", 1)[0]
+        self.assertLess(activation.index("|| !googleCastSelected) return"), activation.index("loadGoogleCastMedia(relay)"))
+        disconnection = sender.split("fun onGoogleCastSessionEnded(", 1)[1].split(
+            "fun onGoogleCastStartFailed(", 1)[0]
+        self.assertLess(disconnection.index("if (localChosen || !googleCastSelected) return"),
+                        disconnection.index("releaseCastRelay()"))
         wireless_picker = sender.split("fun openMiracast()", 1)[1].split("internal fun connectLocalCast(", 1)[0]
         self.assertNotIn("stopFullSceneCast()", wireless_picker)
         activate_wireless = sender.split("internal fun activateExternalDisplay(", 1)[1].split(
