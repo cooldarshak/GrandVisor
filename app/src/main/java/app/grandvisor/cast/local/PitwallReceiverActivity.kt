@@ -198,6 +198,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var pendingAuthorization: PendingReceiverLoad? = null
     private var pendingReplayPositionMs by mutableStateOf<Long?>(null)
     private var samePlayerReplayLoad: String? = null
+    private var samePlayerPreviousAuthorization: ReceiverWidevine? = null
     private var samePlayerDecoderSerial = 0L
     private var samePlayerReplayStartedMs = 0L
     private var videoDecoderSerial = 0L
@@ -962,8 +963,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                     owned=requireNotNull(account).authorize(request)
                 }
                 if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
-                // The authorization has not opened a playback decoder or
-                // license session. Retire the old graph before installation.
+                // Authorization has not started playback or opened a codec.
+                // Recheck the incumbent position before committing the source.
                 fun requestedPosition() = candidate.snapshot(replayOrigin?.let { displayedControllerPosition() })
                 var requested = requestedPosition()
                 var continuationManifest = timeline?.manifest
@@ -1002,9 +1003,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                     .put("speed",requested.speed).put("volume",requested.volume)
                 val bytesStaged = startup?.seal() ?: 0
                 startupJob?.cancel()
-                val continuation = if (request == null && preparedStartMs != null && nativeFormat != null && priorPlayer != null &&
-                    continuationManifest?.let(::isClearReplayManifest) == true)
-                    clearReplayContinuation(priorPlayer, candidateMetadata, nativeFormat) else null
+                val continuation = if (preparedStartMs != null && nativeFormat != null && priorPlayer != null && continuationManifest != null)
+                    replayContinuation(priorPlayer, candidateMetadata, nativeFormat, continuationManifest, owned) else null
                 // Clear relay validation can await a fresher timeline. Keep
                 // the incumbent demand and its sampled clock until commit.
                 loadingJob=null // Do not cancel this coroutine inside stopPlayback.
@@ -1013,7 +1013,10 @@ class PitwallReceiverActivity : ComponentActivity() {
                         ownReplayStartup(requireNotNull(startup), bytesStaged)
                         startup = null
                     }
-                    installClearReplayContinuation(continuation, nextBody, requested, requireNotNull(preparedStartMs))
+                    samePlayerPreviousAuthorization = widevine
+                    widevine = owned
+                    owned = null
+                    installReplayContinuation(continuation, nextBody, requested, requireNotNull(preparedStartMs))
                     return@launch
                 }
                 stopPlayback()
@@ -1073,7 +1076,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             model.sourceRects, model.sourceFrameRate, formatId, retainedInput)
     }
 
-    private data class ClearReplayContinuation(val owner: ExoPlayer, val atlas: InstalledAtlasDescriptor, val model: VideoScene)
+    private data class ReplayContinuation(val owner: ExoPlayer, val atlas: InstalledAtlasDescriptor, val model: VideoScene)
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun isClearReplayManifest(manifest: DashManifest): Boolean = manifest.periodCount == 1 &&
@@ -1081,15 +1084,23 @@ class PitwallReceiverActivity : ComponentActivity() {
             .all { group -> group.representations.all { it.format.drmInitData == null } }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private fun clearReplayContinuation(owner: ExoPlayer, metadata: JSONObject, format: Format): ClearReplayContinuation? {
-        if (player !== owner || secureOutput || widevine != null || isDirectPlayback() || decoderCount != 1 ||
+    private fun replayContinuation(owner: ExoPlayer, metadata: JSONObject, format: Format, manifest: DashManifest,
+                                   authorization: ReceiverWidevine?): ReplayContinuation? {
+        if (player !== owner || isDirectPlayback() || decoderCount != 1 || samePlayerPreviousAuthorization != null ||
             owner.playerError != null || !renderingReported || receiverSourceAllocations == null) return null
         val fence = sceneCodecCorrelation?.atlasFence ?: return null
         val currentAtlas = fence.installedDescriptor() ?: return null
         val currentFormat = owner.videoFormat ?: return null
+        val sameClearRoute = !secureOutput && widevine == null && authorization == null &&
+            currentFormat.drmInitData == null && isClearReplayManifest(manifest)
+        // A secure continuation still needs a fresh TV-owned authorization.
+        // Only the already-secure output and the existing player can carry over.
+        val sameSecureRoute = secureOutput && window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0 &&
+            widevine?.sessions != null && authorization?.secureOutput == true &&
+            authorization.sessions != null && currentFormat.drmInitData != null && format.drmInitData != null
         val candidateId = nativeReplayRepresentation(metadata) ?: return null
-        if (!fence.canReinstallInput(currentAtlas) || candidateId == currentAtlas.codecFormatId || candidateId != format.id ||
-            currentFormat.id != currentAtlas.codecFormatId || format.drmInitData != null || currentFormat.drmInitData != null ||
+        if ((!sameClearRoute && !sameSecureRoute) || !fence.canReinstallInput(currentAtlas) || currentAtlas.owner !== owner ||
+            candidateId == currentAtlas.codecFormatId || candidateId != format.id || currentFormat.id != currentAtlas.codecFormatId ||
             currentFormat.sampleMimeType != format.sampleMimeType || currentFormat.codecs != format.codecs ||
             currentFormat.width != format.width || currentFormat.height != format.height) return null
         val old = scene ?: return null
@@ -1098,19 +1109,21 @@ class PitwallReceiverActivity : ComponentActivity() {
             !next.copy(atlasGeneration = old.atlasGeneration, codecFormatId = old.codecFormatId).sameEncodedAtlasAs(old)) return null
         val atlas = replayDescriptor(owner, next, candidateId, currentAtlas.generation, metadata)
         if (atlas.codedWidth != currentAtlas.codedWidth || atlas.codedHeight != currentAtlas.codedHeight) return null
-        return ClearReplayContinuation(owner, atlas, atlas.scene(next.width, next.height, next.windows))
+        return ReplayContinuation(owner, atlas, atlas.scene(next.width, next.height, next.windows))
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private fun installClearReplayContinuation(continuation: ClearReplayContinuation, body: JSONObject,
-                                               requested: PendingReceiverLoad.Snapshot, startMs: Long) {
+    private fun installReplayContinuation(continuation: ReplayContinuation, body: JSONObject,
+                                          requested: PendingReceiverLoad.Snapshot, startMs: Long) {
         val current = continuation.owner
         val data = relayDataFactory(body).let { replayStartup?.factory(it) ?: it }
         val custom = body.getJSONObject("metadata").getJSONObject("custom")
         val id = custom.getString("playbackId")
         val mediaItem = MediaItem.Builder().setMediaId(id).setUri(body.getString("url")).setMimeType(MimeTypes.APPLICATION_MPD).build()
+        val factory = DashMediaSource.Factory(data)
+        widevine?.sessions?.let { sessions -> factory.setDrmSessionManagerProvider { sessions } }
         val source = requireNotNull(receiverSourceAllocations).source(
-            DashMediaSource.Factory(data).createMediaSource(mediaItem), Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
+            factory.createMediaSource(mediaItem), Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
         check(player === current && decoderCount == 1)
         beginRequestedLoad(body, requested.playing, requested.speed, requested.volume)
         samePlayerReplayLoad = id
@@ -1434,7 +1447,8 @@ class PitwallReceiverActivity : ComponentActivity() {
             receiverAllocator, PitwallPlayerMemoryPolicy.Role.RECEIVER)
         val nextScene = requestedScene?.let { model ->
             val formatId = nativeReplayRepresentation(custom)
-            if (formatId != null && widevine == null && !secureOutput && !surfacePlayback(model, direct)) {
+            val supportsRetainedInput = if (secureOutput) widevine?.sessions != null else widevine == null
+            if (formatId != null && supportsRetainedInput && !surfacePlayback(model, direct)) {
                 val atlas = replayDescriptor(next, model, formatId, metadata = custom)
                 atlas.scene(model.width, model.height, model.windows).also { correlation.atlasFence.install(atlas, it) }
             } else model
@@ -1580,10 +1594,14 @@ class PitwallReceiverActivity : ComponentActivity() {
                 // The relay may roll during decoder turnover or TV-owned authorization.
                 // Validate the same race position against the manifest Media3 actually loaded.
                 val manifest = window.manifest as? androidx.media3.exoplayer.dash.manifest.DashManifest
-                if (samePlayerReplayLoad == playbackId() && (manifest == null || !isClearReplayManifest(manifest) ||
-                        runCatching { nativeRelayVideoFormat(manifest).id }.getOrNull() != scene?.codecFormatId)) {
-                    fail("The replacement replay changed its video identity or protection")
-                    return
+                if (samePlayerReplayLoad == playbackId()) {
+                    val actual = manifest?.let { runCatching { nativeRelayVideoFormat(it) }.getOrNull() }
+                    val authorized = if (secureOutput) widevine?.sessions != null && actual?.drmInitData != null
+                        else manifest?.let(::isClearReplayManifest) == true
+                    if (!authorized || actual == null || actual.id != scene?.codecFormatId) {
+                        fail("The replacement replay changed its video identity or protection")
+                        return
+                    }
                 }
                 val retainedOrigin = streamMetadata()?.optLong("originMs") ?: originMs
                 val startMs = manifest?.let {
@@ -1746,6 +1764,13 @@ class PitwallReceiverActivity : ComponentActivity() {
             val elapsed = android.os.SystemClock.elapsedRealtime() - samePlayerReplayStartedMs
             Log.i("PitwallReceiver", "CAST_REPLAY_REUSED_PLAYER_READY load=$load elapsedMs=$elapsed " +
                 "retainedCodec=${samePlayerDecoderSerial == videoDecoderSerial} active=$decoderCount")
+            samePlayerPreviousAuthorization?.let { previous ->
+                samePlayerPreviousAuthorization = null
+                runCatching { previous.close() }.onFailure {
+                    receiverRetirementUnverified = true
+                    Log.e("PitwallReceiver", "RECEIVER_RELEASE_FAILED owner=previous-DRM type=${it.javaClass.simpleName}")
+                }
+            }
         }
         showReceiverControls()
         status = if (scene == null) "Playing on this TV" else "Playing ${scene!!.sources} feeds in the phone layout"
@@ -1921,6 +1946,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         receiverMemorySnapshot = null
         receiverTrackSelector = null
         val previousAuthorization = widevine.also { widevine = null }
+        val previousReplayAuthorization = samePlayerPreviousAuthorization.also { samePlayerPreviousAuthorization = null }
         val previousAllocator = activeReceiverAllocator.also { activeReceiverAllocator = null }
         fun retire(owner: String, release: () -> Unit) {
             try { release() }
@@ -1945,6 +1971,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         if(previous!=null&&!playerReleased)receiverRetirementUnverified=true
         retire("allocator") { previousAllocator?.let { app.grandvisor.Media3MemoryOwners.retire(it, playerReleased) } }
         retire("DRM") { previousAuthorization?.close() }
+        retire("previous-DRM") { previousReplayAuthorization?.close() }
         secureOutput = false
         window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         installedScene = null
@@ -2002,6 +2029,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                             }
                             else if (secureOutput) AndroidView(factory = { ProtectedDecoderSceneView(it).apply {
                                 protectedSceneView = this
+                                retainAuthorizedReplayInput = model.atlasGeneration != 0L
                                 val displayOwner = this
                                 onDisplaySelected = { displayId ->
                                     if (this@PitwallReceiverActivity.player === current && generation == viewGeneration)

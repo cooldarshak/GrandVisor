@@ -3369,18 +3369,24 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(prepared.index("player.prepare()"), prepared.index("prepared.markInstalled()"))
         self.assertLess(prepared.index("preflight.playerAttached.await()"), prepared.index("preflight.retire().await()"))
 
-    def test_relay_reuses_the_ready_player_only_with_a_matching_clear_replay_proof(self):
+    def test_relay_reuses_the_ready_player_only_with_a_compatible_authorized_replay_proof(self):
         receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
         play = receiver.split("private fun play(body: JSONObject)", 1)[1].split("private fun ownReplayStartup(", 1)[0]
-        self.assertIn("continuationManifest?.let(::isClearReplayManifest) == true", play)
-        self.assertIn("clearReplayContinuation(priorPlayer, candidateMetadata, nativeFormat)", play)
+        gate = "replayContinuation(priorPlayer, candidateMetadata, nativeFormat, continuationManifest, owned)"
+        self.assertLess(play.index("owned=requireNotNull(account).authorize(request)"), play.index(gate))
         fast = play.split("if (continuation != null)", 1)[1].split("stopPlayback()", 1)[0]
-        self.assertIn("installClearReplayContinuation", fast)
+        self.assertIn("samePlayerPreviousAuthorization = widevine", fast)
+        self.assertLess(fast.index("widevine = owned"), fast.index("installReplayContinuation"))
         self.assertIn("return@launch", fast)
-        install = receiver.split("private fun installClearReplayContinuation(", 1)[1].split(
+        proof = receiver.split("private fun replayContinuation(", 1)[1].split("private fun installReplayContinuation(", 1)[0]
+        self.assertIn("currentFormat.drmInitData == null && isClearReplayManifest(manifest)", proof)
+        self.assertIn("authorization?.secureOutput == true", proof)
+        self.assertIn("authorization.sessions != null", proof)
+        install = receiver.split("private fun installReplayContinuation(", 1)[1].split(
             "private fun retainReceiverProgramme(", 1)[0]
         self.assertLess(install.index("correlation.atlasFence.install"), install.index("current.setMediaSource"))
         self.assertNotIn("ExoPlayer.Builder", install)
+        self.assertIn("factory.setDrmSessionManagerProvider { sessions }", install)
         self.assertIn("window.mediaItem.mediaId != playbackId()", receiver)
         self.assertIn("retainedCodec=${samePlayerDecoderSerial == videoDecoderSerial}", receiver)
 

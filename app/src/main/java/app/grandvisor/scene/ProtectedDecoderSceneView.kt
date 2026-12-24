@@ -315,6 +315,7 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
     // Share the same camera-driven, 50fps-aware scheduling and frame metrics
     // as the clear HEVC archive; the independent SurfaceView remains distinct.
     @Volatile private var codecCorrelation: SceneCodecTimestampCorrelation? = null
+    internal var retainAuthorizedReplayInput = false
     private val frameDemand = SceneFrameDemand()
     private var latchContended=false
     private val cadenceGate = SceneFrameCadenceGate()
@@ -406,7 +407,8 @@ internal class ProtectedDecoderSceneView(context: Context, private val protected
         }
         val changed = scene != nextScene
         val firstBinding = scene == null
-        val continuingInput = !protectedOutput && codecCorrelation?.atlasFence?.continuesInput(scene, nextScene) == true
+        val continuingInput = (!protectedOutput || retainAuthorizedReplayInput) &&
+            codecCorrelation?.atlasFence?.continuesInput(scene, nextScene) == true
         val atlasChanged = !continuingInput && scene?.let { !it.sameEncodedAtlasAs(nextScene) || it.atlasGeneration != nextScene.atlasGeneration } == true
         val playerChanged = player != null && player !== nextPlayer
         // The Android surface may already exist before the first player
