@@ -27,6 +27,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performKeyInput
@@ -55,22 +57,33 @@ class PlayerControlsFocusTest {
             "OfflineOvertakes", "0") {}
         val initialMode = owner.settings.directorMode
         val initialOptions = owner.settings.overtakeOptions
+        val initialDirectorViews = owner.settings.directorViews
         try {
             owner.setDirectorMode(DirectorMode.OFF)
-            rule.setContent { AppTheme { Column { OvertakeSettingsPanel(owner) } } }
+            rule.setContent { AppTheme { Column(Modifier.verticalScroll(rememberScrollState())) { OvertakeSettingsPanel(owner) } } }
             rule.onNodeWithText("Overtake predictor").requestFocus()
             rule.onRoot().performKeyInput { pressKey(Key.DirectionDown) }
             val director = rule.onNodeWithText("Smart Director")
             director.assertIsOff().assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
             director.assertIsOn().assertIsFocused()
             rule.runOnIdle {
-                assertEquals(DirectorMode.SUGGEST, Settings(context).directorMode)
+                assertEquals(DirectorMode.AUTO, Settings(context).directorMode)
                 assertEquals(initialOptions, owner.settings.overtakeOptions)
             }
+            DirectorView.entries.forEach { rule.onNodeWithText(it.title).assertExists() }
+            val battlePair = rule.onNodeWithText("Battle Pair")
+            battlePair.requestFocus().assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+            rule.runOnIdle {
+                assertEquals(initialDirectorViews - DirectorView.BATTLE_PAIR +
+                    if (DirectorView.BATTLE_PAIR in initialDirectorViews) emptySet() else setOf(DirectorView.BATTLE_PAIR),
+                    Settings(context).directorViews)
+            }
+            director.requestFocus()
             director.performKeyInput { pressKey(Key.DirectionCenter) }
             director.assertIsOff().assertIsFocused()
             rule.runOnIdle { assertEquals(DirectorMode.OFF, Settings(context).directorMode) }
         } finally {
+            DirectorView.entries.forEach { owner.setDirectorView(it, it in initialDirectorViews) }
             owner.setDirectorMode(initialMode)
             owner.close()
             job.cancel()

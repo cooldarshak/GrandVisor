@@ -419,7 +419,11 @@ class Settings(context: Context) {
     }
 
     internal var directorMode by mutableStateOf(
-        DirectorMode.entries.firstOrNull { it.name == prefs.getString("smartDirectorMode", null) } ?: DirectorMode.OFF
+        when (prefs.getString("smartDirectorMode", null)) {
+            "SUGGEST", "AUTO" -> DirectorMode.AUTO
+            "SHADOW" -> DirectorMode.SHADOW
+            else -> DirectorMode.OFF
+        }
     )
         private set
 
@@ -428,12 +432,20 @@ class Settings(context: Context) {
         prefs.edit().putString("smartDirectorMode", mode.name).apply()
     }
 
-    internal var directorPitOnboards by mutableStateOf(prefs.getBoolean("directorPitOnboards", true))
+    internal var directorViews by mutableStateOf(
+        prefs.getStringSet("smartDirectorViews", null)?.let { names ->
+            DirectorView.entries.filter { it.name in names }.toSet()
+        } ?: DirectorView.entries.filter { view ->
+            if (view == DirectorView.PIT_STOPS) prefs.getBoolean("directorPitOnboards", true) else view.defaultOn
+        }.toSet()
+    )
         private set
 
-    internal fun updateDirectorPitOnboards(enabled: Boolean) {
-        directorPitOnboards = enabled
-        prefs.edit().putBoolean("directorPitOnboards", enabled).apply()
+    internal val directorPitOnboards get() = DirectorView.PIT_STOPS in directorViews
+
+    internal fun updateDirectorView(view: DirectorView, enabled: Boolean) {
+        directorViews = if (enabled) directorViews + view else directorViews - view
+        prefs.edit().putStringSet("smartDirectorViews", directorViews.map { it.name }.toSet()).apply()
     }
 
     internal var overtakeOptions by mutableStateOf(OvertakeOptions(

@@ -590,7 +590,7 @@ fun ViewerScreen(app: AppState) {
         Modifier
             .fillMaxSize()
             .then(measureCapture)
-            .then(if (app.layoutSheetOpen && app.inlineTvLayout) Modifier.clearAndSetSemantics { } else Modifier)
+            .then(if ((app.layoutSheetOpen || app.mapSheetOpen) && app.inlineTvLayout) Modifier.clearAndSetSemantics { } else Modifier)
             .background(Ink.background)
             .onFocusChanged { app.controlsFocused = it.hasFocus }
             .focusGroup()
@@ -727,6 +727,10 @@ fun ViewerScreen(app: AppState) {
                     FilledTonalButton(onClick = app::stopFullSceneCast) { Text("Disconnect TV") }
                 }
                 PlayerRail(app, Modifier.align(Alignment.CenterEnd).zIndex(2e9f))
+                if (!app.arranging && app.castPlaybackHandedOff) {
+                    OvertakeOverlay(app, Modifier.align(Alignment.TopCenter).padding(top = 84.dp, start = 8.dp, end = 8.dp),
+                        observeDirectorOnly = true)
+                }
                 if (!app.arranging) Box(Modifier.align(Alignment.BottomCenter)) {
                     BottomChrome(app, clearOf(cutouts, width, height - with(density) { 150.dp.toPx() }, height))
                 }
@@ -3743,12 +3747,25 @@ private fun LayoutSheet(app: AppState) {
 @Composable
 private fun MapSheet(app: AppState) {
     var overlayTab by rememberSaveable { mutableStateOf("Track map") }
-    val dismiss = { app.mapSheetOpen = false; app.showChrome() }
-    PlayerOptionsPanel(onDismiss = dismiss, tvTrace = app.tvPanelTrace(), tvRoute = "race-data") {
+    val inline = app.inlineTvLayout
+    val dismiss = {
+        app.mapSheetOpen = false
+        app.showChrome()
+        if (inline) app.wantFeedFocus = true
+    }
+    PlayerOptionsPanel(onDismiss = dismiss, tvTrace = app.tvPanelTrace(), tvRoute = "race-data",
+        inlinePanelTitle = if (inline) "Race data" else null) {
         val density = LocalDensity.current
         val config = LocalConfiguration.current
         val selectedMapMode = remember { FocusRequester() }
-        LaunchedEffect(Unit) { runCatching { selectedMapMode.requestFocus() } }
+        val canFocus = !app.isTv || androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+        var placedInitialFocus by remember { mutableStateOf(false) }
+        LaunchedEffect(canFocus) {
+            if (canFocus && !placedInitialFocus) {
+                if (app.isTv) androidx.compose.runtime.withFrameNanos { }
+                placedInitialFocus = runCatching { selectedMapMode.requestFocus() }.getOrDefault(false)
+            }
+        }
         val widthRange = with(density) {
             val widthPx = app.canvasSize.first.takeIf { it > 0f } ?: config.screenWidthDp.dp.toPx()
             app.towerWidthRange(widthPx).let { it.start.toDp().value..it.endInclusive.toDp().value }
@@ -3777,7 +3794,7 @@ private fun MapSheet(app: AppState) {
                 GlyphButton(Icons.Rounded.Close, "Close race data", onClick = dismiss)
             }
             PlayerSheetTabs(listOf("Track map", "Timing tower", "Onboard badge", "Team radio", "Overtakes"),
-                overlayTab, { overlayTab = it }, selectedMapMode)
+                overlayTab, { overlayTab = it }, selectedMapMode, tvNavigation = app.isTv)
             if (overlayTab == "Track map") {
             Text("Track map", style = UiType.headline, modifier = Modifier.padding(top = 18.dp))
             app.mapStatus?.let { Text(it, style = UiType.footnote, modifier = Modifier.padding(top = 4.dp)) }

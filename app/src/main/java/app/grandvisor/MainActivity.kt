@@ -217,6 +217,7 @@ class MainActivity : FragmentActivity() {
             val route = when {
                 app.picker != null -> "picker"
                 app.layoutSheetOpen && app.inlineTvLayout -> "layout"
+                app.mapSheetOpen && app.inlineTvLayout -> "race-data"
                 app.browsing -> "browse"
                 else -> "player"
             }
@@ -232,7 +233,8 @@ class MainActivity : FragmentActivity() {
             app.tiles.isNotEmpty() && !app.retainForCast()) return true
         // A keyboard attached during a touch edit must reach Compose input-mode
         // handling without seeking or toggling the underlying player.
-        if (app.picker != null || app.layoutSheetOpen && app.inlineTvLayout) return super.dispatchKeyEvent(event)
+        if (app.picker != null || (app.layoutSheetOpen || app.mapSheetOpen) && app.inlineTvLayout)
+            return super.dispatchKeyEvent(event)
         return app.onRemoteKey(event) || super.dispatchKeyEvent(event)
     }
 

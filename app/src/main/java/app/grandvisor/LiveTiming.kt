@@ -693,6 +693,7 @@ class SessionTiming(
     internal var overtakeHints: List<OvertakeHint> = emptyList()
     internal var overtakeLiveRows: Map<String,List<OvertakeLiveRow>> = emptyMap()
     internal var overtakeRestrictions: List<OvertakeRestriction> = emptyList()
+    internal var directorControl: List<DirectorControlEvent> = emptyList()
     internal var publicationStage = ReplayTimingStage.CORE
     internal var towerThroughUtc = Long.MAX_VALUE
     internal var previewTowerFromUtc: Long? = null
@@ -809,6 +810,12 @@ class ClockReading(val remainingMs: Long, val running: Boolean, val part: Int?)
  */
 class SessionClock(private val marks: List<Mark>, private val parts: List<Pair<Long, Int>> = emptyList()) {
     class Mark(val utc: Long, val remainingMs: Long, val running: Boolean)
+
+    internal fun observedAt(utc: Long): ClockReading? {
+        if (marks.firstOrNull()?.let { utc < it.utc } != false) return null
+        val reading = at(utc) ?: return null
+        return ClockReading(reading.remainingMs, reading.running, parts.lastOrNull { it.first <= utc }?.second)
+    }
 
     fun at(utc: Long): ClockReading? {
         if (marks.isEmpty()) return null
@@ -2109,6 +2116,7 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
         ).also {
             it.startLine = grid?.startLine; it.overtakeHints = overtakeTask?.await().orEmpty()
             it.overtakeRestrictions = rulings.restrictions
+            it.directorControl = rulings.director
         }
     }
 
@@ -2158,6 +2166,7 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
         val chequered: Long?, val sectors: List<SectorFlag>, val safetyCar: List<Long>,
         val resumptions: List<Resumption>, val red: List<Pair<Long, Long>>,
         val restrictions: List<OvertakeRestriction>,
+        val director: List<DirectorControlEvent>,
     )
 
     internal fun summarizeControl(stream: String, start: Long, offset: String?, restrictions: Boolean,
@@ -2173,6 +2182,7 @@ class LiveTimingArchive(private val token: String, private val userAgent: String
             offset?.let { runCatching { parseResumptions(messages, it) }.getOrNull() }.orEmpty(),
             runCatching { parseRedFlags(messages) }.getOrDefault(emptyList()),
             if (restrictions) runCatching { parseOvertakeRestrictions(messages) }.getOrDefault(emptyList()) else emptyList(),
+            messages.mapNotNull { (message, utc) -> directorControlEvent(message, utc) }.distinct().sortedBy { it.utc },
         )
     }
 

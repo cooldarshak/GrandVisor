@@ -414,6 +414,13 @@ run_tv_multiview_gate() {
   run_extra_integration_gate app.grandvisor.TvMultiviewNavigationAndroidTest 'OK (1 test)'
 }
 
+run_candidate_cast_gates() {
+  run_extra_integration_gate app.grandvisor.cast.CastLifecycleAndroidTest 'OK (1 test)'
+  if [[ "$PITWALL_TEST_PROFILE" == phone31 ]]; then
+    run_extra_integration_gate app.grandvisor.scene.BakedCastEncodedAvAndroidTest 'OK (1 test)'
+  fi
+}
+
 if [[ "$mode" == a4 ]]; then
   # Local synthetic data only. No account, protected streams or signing secrets.
   sha256sum "$apk" "$tests"
@@ -436,6 +443,9 @@ if [[ "$mode" == a4 ]]; then
   if [[ "${PITWALL_TEST_PROFILE:-}" == tv31-lowram ]]; then
     run_tv_multiview_gate
   fi
+  case "${PITWALL_TEST_PROFILE:-}" in
+    phone31|tv31-lowram) run_candidate_cast_gates ;;
+  esac
   finish_gates
   exit 0
 fi

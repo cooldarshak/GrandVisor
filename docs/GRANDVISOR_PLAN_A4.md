@@ -1,5 +1,12 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
+
+### Output acceptance coverage
+
+A4 applies to local clear and authorized protected playback, GrandVisor Cast and Google Cast. Evaluate each route against its actual video owner and receiver capabilities. A pass on the local clear atlas cannot close a protected or receiver-owned path. Separate secure single-decoder composition from independently owned Media3 players, and distinguish Google’s standard receiver from the registered layout receiver. Use the existing protected and Cast authorization paths throughout.
+
+For each supported route, collect separate switching, incumbent picture and audio, cache, decoder/renderer retirement, resource and reconnect receipts. On both Cast routes, record the receiver’s accepted load, visible picture and decoder count as well as the sender’s request. The cross-plan route matrix records the candidate behavior and what still requires implementation or physical evidence. [A5 output coverage](GRANDVISOR_PLAN_A5.md#output-coverage-for-a4-and-a5)
+
 ### Current signed candidate · build 91
 
 GrandVisor 1.0.2654 at `82acd9813dfc87408fea68bd659cc63ecd247007`

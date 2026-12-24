@@ -532,6 +532,7 @@ class LiveTimingFeed(
                 }else {overtakeHistory.clear();overtakeHints.clear()}
             }
             if (overtakesEnabled()) it.overtakeRestrictions = rulings.restrictions
+            it.directorControl = rulings.director
             it.speeds = builtSpeeds
             it.positionsFromUtc = built.values.filter { track -> track.endMs > 0 }.minOfOrNull { track -> track.startMs }
         }

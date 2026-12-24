@@ -1,0 +1,108 @@
+package app.grandvisor
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DirectorCoverageTest {
+    private val outline = floatArrayOf(0f, 0f, 100f, 0f, 100f, 100f, 0f, 100f)
+    private val racers = mapOf("4" to DriverInfo("4", "NOR", 0), "16" to DriverInfo("16", "LEC", 0))
+    private fun row(rank: Int, inPit: Boolean = false, stopped: Boolean = false) =
+        DriverLaps.Snapshot(rank, emptyList(), emptyList(), SectorCell("1:34.123", Pace.GREEN),
+            null, inPit, null, null, stopped = stopped)
+
+    private fun laps(vararg rows: Pair<Long, DriverLaps.Snapshot>) =
+        DriverLaps(rows.map { it.first }.toLongArray(), rows.map { it.second }, LongArray(0),
+            longArrayOf(1_000), intArrayOf(5))
+
+    private fun position(x: Float) = DriverTrack(longArrayOf(1_000, 6_000),
+        floatArrayOf(x, x), floatArrayOf(0f, 0f), 2)
+
+    private fun timing(laps: Map<String, DriverLaps>, flags: TrackFlags = TrackFlags.NONE,
+                       tracks: Map<String, DriverTrack> = emptyMap(), type: String = "Race",
+                       states: Map<String, StateLog> = emptyMap(), clock: SessionClock = SessionClock.NONE) =
+        SessionTiming(type, racers, tracks, states, outline, true, emptyList(), 1_000L, laps = laps,
+            flags = flags, clock = clock, marshalSectors = listOf(Corner(1, 0f, 0f)))
+
+    @Test fun battlePairWaitsForSustainedClosingAndDropsLappingOrSeparatedCars() {
+        val source = timing(mapOf("4" to laps(1_000L to row(1)), "16" to laps(1_000L to row(2))))
+        val director = DirectorCoverage()
+        val enabled = setOf(DirectorView.BATTLE_PAIR)
+        fun frame(utc: Long, gap: Int, distance: Double = 5.013) = OvertakeFrame(utc,
+            listOf(OvertakeCar("4", 1, 5.02, null, utc, true),
+                OvertakeCar("16", 2, distance, gap, utc, true)), OvertakeCondition.CLEAR)
+        assertTrue(director.sample(source, 2_000, frame(2_000, 910), emptyList(), enabled).isEmpty())
+        assertTrue(director.sample(source, 2_500, frame(2_500, 780), emptyList(), enabled).isEmpty())
+        assertEquals(listOf("16", "4"),
+            director.sample(source, 3_100, frame(3_100, 640), emptyList(), enabled).single().drivers)
+        assertTrue(director.sample(source, 3_300, frame(3_300, 450, 4.02), emptyList(), enabled).isEmpty())
+        assertTrue(director.sample(source, 3_500, frame(3_500, 2_000), emptyList(), enabled).isEmpty())
+    }
+
+    @Test fun restartUsesObservedAnnouncementAndDropsThePairOnWithdrawal() {
+        val source = timing(mapOf("4" to laps(1_000L to row(1)), "16" to laps(1_000L to row(2))),
+            TrackFlags(emptyList(), listOf(1_800L to 4, 3_000L to 1), safetyCarIn = listOf(2_000L)))
+        val director = DirectorCoverage()
+        val enabled = setOf(DirectorView.RESTART)
+        assertTrue(director.sample(source, 1_999, null, emptyList(), enabled).isEmpty())
+        assertEquals(listOf("4", "16"), director.sample(source, 2_000, null, emptyList(), enabled).single().drivers)
+        assertEquals(DirectorView.RESTART, director.sample(source, 3_000, null, emptyList(), enabled).single().view)
+        source.directorControl = listOf(DirectorControlEvent(2_400, null, "Safety car will remain out"))
+        director.reset()
+        assertTrue(director.sample(source, 2_400, null, emptyList(), enabled).isEmpty())
+    }
+
+    @Test fun pitExitPairsAnApproachingRivalAndVerifiesBothStopsBeforeCallingAnUndercut() {
+        val source = timing(mapOf(
+            "4" to laps(1_000L to row(2), 1_400L to row(2, true), 2_000L to row(2), 3_000L to row(1)),
+            "16" to laps(1_000L to row(1), 2_500L to row(1, true), 3_100L to row(2)),
+        ), tracks = mapOf("4" to position(40f), "16" to position(34f)))
+        val director = DirectorCoverage()
+        val enabled = setOf(DirectorView.PIT_EXIT)
+        assertTrue(director.sample(source, 1_999, null, emptyList(), enabled).isEmpty())
+        val developing = director.sample(source, 2_050, null, emptyList(), enabled).single()
+        assertEquals(listOf("4", "16"), developing.drivers)
+        assertTrue(developing.detail.contains("developing"))
+        assertEquals("Undercut confirmed", director.sample(source, 3_200, null, emptyList(), enabled).single().detail)
+    }
+
+    @Test fun incidentNeedsNamedRaceControlOrAStoppedCarInTheYellowSector() {
+        val source = timing(mapOf("4" to laps(1_000L to row(1), 2_000L to row(1, stopped = true))),
+            TrackFlags(listOf(SectorFlag(1_500, 1, 2)), emptyList()), tracks = mapOf("4" to position(30f)))
+        val director = DirectorCoverage()
+        val enabled = setOf(DirectorView.INCIDENT)
+        assertTrue(director.sample(source, 1_800, null, emptyList(), enabled).isEmpty())
+        val event = DirectorMoment("4", 2_000, DirectorReason.INCIDENT)
+        assertEquals(listOf("4"), director.sample(source, 2_100, null, listOf(event), enabled).single().drivers)
+        director.reset()
+        source.directorControl = listOf(checkNotNull(directorControlEvent(
+            JSONObject().put("Message", "CAR 16 INCIDENT AT TURN 2"), 2_200)))
+        assertTrue(director.sample(source, 2_199, null, emptyList(), enabled).isEmpty())
+        assertEquals("CAR 16 INCIDENT AT TURN 2",
+            director.sample(source, 2_200, null, emptyList(), enabled).single().detail)
+    }
+
+    @Test fun qualifyingCloserRequiresAnObservedClockAndRetiresAnAbandonedLap() {
+        val source = timing(mapOf("4" to laps(1_000L to row(1)), "16" to laps(1_000L to row(2))),
+            type = "Qualifying", states = mapOf("4" to StateLog(longArrayOf(1_800L, 3_000L),
+                arrayOf(LapState.PUSH, LapState.COOL_DOWN))),
+            clock = SessionClock(listOf(SessionClock.Mark(2_000, 40_000, true)), listOf(2_000L to 3)))
+        val director = DirectorCoverage()
+        val enabled = setOf(DirectorView.QUALIFYING)
+        assertTrue(director.sample(source, 1_950, null, emptyList(), enabled).isEmpty())
+        assertEquals(listOf("4"), director.sample(source, 2_100, null, emptyList(), enabled).single().drivers)
+        assertTrue(director.sample(source, 3_000, null, emptyList(), enabled).isEmpty())
+    }
+
+    @Test fun individualToggleAndSeekDropPriorCoverage() {
+        val source = timing(mapOf("4" to laps(1_000L to row(1))))
+        val director = DirectorCoverage()
+        val lap = DirectorMoment("4", 2_000, DirectorReason.FASTEST_LAP)
+        val enabled = setOf(DirectorView.FASTEST_LAPS)
+        assertEquals(DirectorView.FASTEST_LAPS, director.sample(source, 2_100, null, listOf(lap), enabled).single().view)
+        assertTrue(director.sample(source, 2_200, null, emptyList(), emptySet()).isEmpty())
+        director.sample(source, 2_300, null, listOf(lap), enabled)
+        assertTrue(director.sample(source, 1_999, null, emptyList(), enabled).isEmpty())
+    }
+}
