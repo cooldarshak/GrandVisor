@@ -49,6 +49,7 @@ import app.grandvisor.tiled.ArchiveCompositionStartup
 import app.grandvisor.tiled.F1ArchiveFeedCapture
 import app.grandvisor.tiled.ArchiveBufferPolicy
 import app.grandvisor.tiled.ArchiveStartupClock
+import app.grandvisor.cast.NativeCastFeedLimit
 import app.grandvisor.tiled.HevcArchiveVodSession
 import app.grandvisor.tiled.PickerArchiveAccess
 
@@ -1102,6 +1103,7 @@ class AppState(
     private var localRetainedLoadCancelSupported = false
     private var localNativeLiveContinuationSupported = false
     private var localNativeDirectorPreparationSupported = false
+    private var localNativeAtlasLimit = NativeCastFeedLimit.LEGACY
     private var localOutputHandoffMuteSupported = false
     private data class PendingRetainedLayout(
         val session: app.grandvisor.cast.NativeComposedCastSession,
@@ -1698,7 +1700,8 @@ class AppState(
             return null
         val connection = localConnection?.takeIf { it.secureSession != null } ?: return null
         val installed = tiles.map { it to it.feed }
-        if (installed.size !in 2..6 || installed.map { it.second.sourceStream.profileLabel } != relay.sourceLabels ||
+        if (installed.size !in 2..NativeCastFeedLimit.CURRENT ||
+            installed.map { it.second.sourceStream.profileLabel } != relay.sourceLabels ||
             installed.any { (tile, feed) -> tile.contentId != relay.contentId || !relay.ownsInstalledOffer(feed.sourceStream) ||
                 feed.isDescriptorOnly || feed.playerOrNull == null || relay.protectedOutput && feed.usesSoftwareDrm }) return null
         val programme = tiles.singleOrNull { it.audible && it.feed.sourceStream.profileLabel == relay.audioLabel } ?: return null
@@ -2417,6 +2420,7 @@ class AppState(
                     is PairedDestinationMedia.Native -> {
                         val incumbent = media.session
                         if (capabilities.optInt("pitwallHandoffNative") != 1 ||
+                            incumbent.sourceLabels.size > NativeCastFeedLimit.reported(capabilities.optInt("pitwallNativeAtlasLimit")) ||
                             incumbent.protectedOutput && capabilities.optInt("pitwallWidevine") != 1) return@launch
                         val address = (link.socket.localAddress as? java.net.Inet4Address)?.hostAddress ?: return@launch
                         val factory = PlanRMediaTransport.factory(userAgent,
@@ -2804,6 +2808,7 @@ class AppState(
         localRetainedLoadCancelSupported = body.optInt("pitwallRetainedLoadCancel") == 1
         localNativeLiveContinuationSupported = body.optInt("pitwallNativeLiveContinuation") == 1
         localNativeDirectorPreparationSupported = body.optInt("pitwallNativeDirectorPreparation") == 1
+        localNativeAtlasLimit = NativeCastFeedLimit.reported(body.optInt("pitwallNativeAtlasLimit"))
         localOutputHandoffMuteSupported = body.optInt("pitwallOutputHandoffMute") == 1
         localOvertakesSupported = localTimingSupported && body.optInt("pitwallOvertakes") == 1
         localWidevineSupported = body.optInt("pitwallWidevine") == 1
@@ -4985,6 +4990,7 @@ class AppState(
         localRetainedLoadCancelSupported = false
         localNativeLiveContinuationSupported = false
         localNativeDirectorPreparationSupported = false
+        localNativeAtlasLimit = NativeCastFeedLimit.LEGACY
         localOutputHandoffMuteSupported = false
         localDirectSupported = false; localDirectQualitySupported = false
         localCaptionsSupported = false; localCaptionOwnerControl = false
@@ -5096,8 +5102,8 @@ class AppState(
             return
         }
         val extra = director?.cameras.orEmpty()
-        if (selected.size + extra.size !in 2..6 || selected.any { it.channel.channelId == null }) {
-            message = "Protected multiview casting needs two to six explicit F1 channels from one session."
+        if (selected.size + extra.size !in 2..localNativeAtlasLimit || selected.any { it.channel.channelId == null }) {
+            message = "This TV accepts 2–$localNativeAtlasLimit explicit F1 channels from one session."
             return
         }
         logStitchingEngine(NativeStitchingSelection.Path.CAST)
@@ -5186,6 +5192,11 @@ class AppState(
                         selection != tiles.map { it.id to it.feed } || sourceQualities() != selectedQualities ||
                         director?.isCurrent() == false)
                         throw kotlinx.coroutines.CancellationException("Cast selection, connection or quality changed during preparation")
+                }
+                if (streams.size > NativeCastFeedLimit.LEGACY) {
+                    val available = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { protectedCaptureMemoryAvailable() }
+                    if (!available) throw IOException("The sender cannot hold the requested atlas within its playback memory budget")
+                    validateCastSelection()
                 }
                 // Layout readiness can consume part of the captured media
                 // window. Recheck against the real receiver clock and fetch
@@ -16017,7 +16028,7 @@ class AppState(
         if ((received.bufferedMs ?: 0L) < 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) return false
         val selectedDrivers = tiles.mapNotNullTo(hashSetOf()) { it.channel.racingNumber?.toString() }
         val wanted = drivers.distinct().filterNot(selectedDrivers::contains)
-        if (wanted.isEmpty() || tiles.size + wanted.size > MAX_FEEDS) return false
+        if (wanted.isEmpty() || tiles.size + wanted.size > minOf(localNativeAtlasLimit, feedSelectionLimit)) return false
         val account = api
         val token = account.ascendon ?: return false
         val entitlement = account.entitlement ?: return false

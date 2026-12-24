@@ -65,7 +65,7 @@ internal class NativeComposedCastSession(
     private val group = "cast-${UUID.randomUUID()}"
     val videoRepresentationId = "$group-video"
     val compositionGroup: String get() = group
-    init { require(feeds.size in 2..6 && sourceLabels.distinct().size == feeds.size) }
+    init { require(feeds.size in 2..NativeCastFeedLimit.CURRENT && sourceLabels.distinct().size == feeds.size) }
     @Volatile private var nativeRequested = initialNativeRequested
     fun setNativePreference(enabled: Boolean) { nativeRequested = enabled }
     private val capture = F1ArchiveFeedCapture(userAgent, ascendon, entitlement, factory, 0, preferredHeight,
@@ -88,7 +88,9 @@ internal class NativeComposedCastSession(
         audioLabel = label
         return index
     }
-    private val relay = ComposedCmafRelay(address, peer, tls = tls)
+    private val captionsPerFeed = (NativeCastFeedLimit.CURRENT / feeds.size).coerceIn(1, 4)
+    private val resources = 2 + (feeds.size + 1 + feeds.size * captionsPerFeed) * (1 + ArchiveBufferPolicy.RETAINED_SEGMENTS)
+    private val relay = ComposedCmafRelay(address, peer, tls = tls, maximumResources = maxOf(64, resources))
     val mediaUrl get() = relay.url
     internal val diagnosticRelayId get() = relay.diagnosticRelayId
     private var sourceStartUs: Long? = null
@@ -219,7 +221,7 @@ internal class NativeComposedCastSession(
             val captionWork=audioTracks.keys.mapNotNull{index->
                 val feed=feeds[index]
                 if(snapshot.actualManifests[feed.label]==ManifestProtocol.HLS&&feed.label !in programmes)null
-                else index to textTracks.getOrPut(index){CmafCastText(audioReader,sidecars,index,(8/feeds.size).coerceIn(1,4),sidecarMetadata)}
+                else index to textTracks.getOrPut(index) { CmafCastText(audioReader, sidecars, index, captionsPerFeed, sidecarMetadata) }
             }
             val videoStart=requireNotNull(sourceStartUs)
             mapArchiveFeedsBounded(captionWork, concurrency = parallelism) { (index, captions) ->

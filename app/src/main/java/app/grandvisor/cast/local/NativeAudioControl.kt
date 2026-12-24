@@ -5,18 +5,19 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.dash.manifest.DashManifest
+import app.grandvisor.cast.NativeCastFeedLimit
 import org.json.JSONObject
 
 /** A stable representation ID scoped to the active receiver load. */
 internal object NativeAudioControl {
     fun representationId(index: Int): String {
-        require(index in 0..5)
+        require(index in 0 until NativeCastFeedLimit.CURRENT)
         return "pitwall-audio-$index"
     }
 
     fun initialIndex(metadata: JSONObject?): Int? {
         val value = metadata?.opt("pitwallAudio") ?: return null
-        require(value is Int && value in 0..5) { "Invalid programme audio index" }
+        require(value is Int && value in 0 until NativeCastFeedLimit.CURRENT) { "Invalid programme audio index" }
         return value
     }
 
@@ -44,7 +45,7 @@ internal object NativeAudioControl {
         if (body.optString("action") != "nativeAudio" || loadId.isBlank() ||
             body.optString("playbackId") != loadId) return null
         val index = body.optInt("index", -1)
-        return index.takeIf { it in 0..5 }
+        return index.takeIf { it in 0 until NativeCastFeedLimit.CURRENT }
     }
     fun acknowledgment(loadId: String, index: Int, selected: Boolean): JSONObject =
         command(loadId, index).put("action", "nativeAudioResult").put("selected", selected)

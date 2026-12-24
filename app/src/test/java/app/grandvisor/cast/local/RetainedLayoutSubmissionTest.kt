@@ -20,6 +20,7 @@ class RetainedLayoutSubmissionTest {
         assertNull(RetainedLayoutSubmission.decode(pending.packet().put("layoutRevision", 3.1)))
         assertNull(RetainedLayoutSubmission.decode(pending.packet().put("layoutRevision", 0)))
         assertNull(RetainedLayoutSubmission.decode(pending.packet().put("visibleWindows", 0)))
-        assertNull(RetainedLayoutSubmission.decode(pending.packet().put("visibleWindows", 7)))
+        assertEquals(8, RetainedLayoutSubmission.decode(pending.packet().put("visibleWindows", 8))?.visibleWindows)
+        assertNull(RetainedLayoutSubmission.decode(pending.packet().put("visibleWindows", 9)))
     }
 }

@@ -18,7 +18,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class ComposedCmafRelay(address: String, private val peer: InetAddress?, private val liveHls: Boolean = false,
                                  tls: app.grandvisor.cast.local.PitwallTls.Session? = null,
                                  private val requestDeadlineMs: Long = 30_000L,
-                                 nowUs: () -> Long = { System.nanoTime() / 1000L }) : AutoCloseable {
+                                 nowUs: () -> Long = { System.nanoTime() / 1000L },
+                                 maximumResources: Int = 64) : AutoCloseable {
     init { require(requestDeadlineMs > 0L) }
     private val token = ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
     private val server = tls?.mediaServer(CastRelayBinding.address(address))
@@ -44,7 +45,7 @@ internal class ComposedCmafRelay(address: String, private val peer: InetAddress?
     @Volatile private var releaseCompleted = false
     internal fun retirementVerified(): Boolean = releaseCompleted && !releaseFailed && server.isClosed &&
         accepting.isTerminated && workers.isTerminated && deadlines.isTerminated && sockets.isEmpty() && resources.retirementVerified()
-    private val resources = RelayResourceStore(nowUs = nowUs)
+    private val resources = RelayResourceStore(maxResources = maximumResources, nowUs = nowUs)
     internal fun expireDisk() { if (liveHls) resources.expireDisk() }
     private val relayId = java.util.UUID.randomUUID().toString()
     internal val diagnosticRelayId get() = relayId

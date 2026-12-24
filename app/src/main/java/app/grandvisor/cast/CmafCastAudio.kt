@@ -21,7 +21,7 @@ internal class CmafCastAudio(
     private val nativeRequested: () -> Boolean = { false },
     private val metadata: CastSidecarMetadata = CastSidecarMetadata(reader),
 ) : AutoCloseable {
-    init { require(trackIndex in 0..5) }
+    init { require(trackIndex in 0 until NativeCastFeedLimit.CURRENT) }
     private val namespace = "audio-$trackIndex"
     val representationId = app.grandvisor.cast.local.NativeAudioControl.representationId(trackIndex)
     val ready get() = segments.isNotEmpty()

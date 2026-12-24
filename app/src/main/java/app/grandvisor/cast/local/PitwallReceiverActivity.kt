@@ -51,6 +51,7 @@ import androidx.media3.ui.PlayerView
 import app.grandvisor.*
 import app.grandvisor.R
 import app.grandvisor.cast.CastSceneProtocol
+import app.grandvisor.cast.NativeCastFeedLimit
 import app.grandvisor.cast.CastTimingProtocol
 import app.grandvisor.cast.CastTimingReceiver
 import app.grandvisor.cast.CastTimingLayer
@@ -531,6 +532,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             .put("pitwallRetainedLayoutReceipt", 1)
             .put("pitwallNativeLiveContinuation", 1)
             .put("pitwallNativeDirectorPreparation", 1)
+            .put("pitwallNativeAtlasLimit", NativeCastFeedLimit.CURRENT)
             .put("pitwallOutputHandoffMute", 1)
             .put("pitwallOutputHandoffAlign", 1)
             .put("pitwallHandoffTiming", 1)
@@ -809,6 +811,13 @@ class PitwallReceiverActivity : ComponentActivity() {
             CastSceneProtocol.decode(it)
         }
         val custom = body.optJSONObject("metadata")?.optJSONObject("custom")
+        if (custom?.has("pitwallStream") == true && (requestedScene?.optInt("sources") ?: 0) > NativeCastFeedLimit.LEGACY) {
+            require(pitwallPeer && direct == null && requireNotNull(requestedScene).getInt("sources") <= NativeCastFeedLimit.CURRENT &&
+                nativeComposedRepresentation(custom) != null && NativeAudioControl.initialIndex(custom) != null &&
+                body.getString("container").equals(MimeTypes.APPLICATION_MPD, ignoreCase = true)) {
+                "An extended atlas requires an authorized paired HEVC composition"
+            }
+        }
         if (custom?.has("pitwallBakedClockId") == true) {
             require(pitwallPeer && direct == null && custom.optBoolean("pitwallBaked") &&
                 custom.getString("pitwallBakedClockId").length in 1..80)
@@ -895,7 +904,9 @@ class PitwallReceiverActivity : ComponentActivity() {
             require(!id.isNullOrBlank() && id.length <= 80 && id != playbackId() && id != pendingAuthorization?.id) {
                 "Invalid or duplicated playback ID"
             }
-            val relayPreflight = retainPrevious && pitwallPeer && !metadata.optBoolean("pitwallDirect") &&
+            val extendedNative = metadata.has("pitwallStream") &&
+                (metadata.optJSONObject("pitwallScene")?.optInt("sources") ?: 0) > NativeCastFeedLimit.LEGACY
+            val relayPreflight = (retainPrevious || extendedNative) && pitwallPeer && !metadata.optBoolean("pitwallDirect") &&
                 body.getString("container").lowercase() in setOf("application/x-mpegurl", "application/vnd.apple.mpegurl", "application/dash+xml")
             PreparedPlay(metadata, authorization, if (relayPreflight) relayDataFactory(body, preflight = true) else null)
         } catch (error: Exception) {
@@ -1150,6 +1161,16 @@ class PitwallReceiverActivity : ComponentActivity() {
                     }
                 }
                 if (!ownsCandidate()) return@launch
+                val nativeSources = candidateMetadata.optJSONObject("pitwallScene")?.optInt("sources") ?: 0
+                if (nativeSources > NativeCastFeedLimit.LEGACY && candidateMetadata.has("pitwallStream")) {
+                    val format = requireNotNull(nativeFormat)
+                    val actualSecureOutput = (retainedGrant ?: owned)?.secureOutput == true
+                    val supported = withContext(Dispatchers.Default) {
+                        ReceiverCodecSelector().offersVideoFormat(format, request != null, actualSecureOutput)
+                    }
+                    if (!ownsCandidate()) return@launch
+                    require(supported) { "The TV's authorized output mode cannot decode the extended HEVC atlas" }
+                }
                 // The clock can move again while the TV obtains the grant.
                 checkReplayWindow()
                 if (!ownsCandidate()) return@launch

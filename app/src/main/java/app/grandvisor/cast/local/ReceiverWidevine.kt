@@ -15,6 +15,7 @@ import app.grandvisor.DefaultNetworkEpochReducer
 import app.grandvisor.F1TvApi
 import app.grandvisor.Settings
 import app.grandvisor.TokenStore
+import app.grandvisor.cast.NativeCastFeedLimit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -35,7 +36,7 @@ internal data class ReceiverLicenseRequest(val contentId: Long, val channels: Li
         fun decode(j: JSONObject): ReceiverLicenseRequest {
             require(j.keys().asSequence().all { it in setOf("contentId", "channels", "audioChannel") }) { "Unexpected licence request fields" }
             val id = j.getLong("contentId"); require(id > 0)
-            val a = j.getJSONArray("channels"); require(a.length() in 1..6)
+            val a = j.getJSONArray("channels"); require(a.length() in 1..NativeCastFeedLimit.CURRENT)
             val channels = (0 until a.length()).map { a.getInt(it).also { n -> require(n > 0) } }
             require(channels.distinct().size == channels.size)
             val audio = j.getInt("audioChannel"); require(audio in channels)
