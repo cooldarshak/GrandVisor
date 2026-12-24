@@ -518,8 +518,12 @@ class AppState(
     }
     private var protectedDirectorSubmission: Pair<app.grandvisor.scene.InstalledAtlasDescriptor, Set<Int>>? = null
 
-    internal fun onRollingSceneSubmitted(host: FeedPlayer, scene: app.grandvisor.scene.VideoScene) {
+    internal fun onRollingSceneSubmitted(host: FeedPlayer, scene: app.grandvisor.scene.VideoScene, viewerOutput: ViewerOutput?) {
         val rolling = protectedRollingScene ?: return
+        val presentation = externalDisplayOutput
+        if (presentation == null && viewerOutput?.presentationDisplayId != null) return
+        if (presentation != null && (viewerOutput !== presentation.video ||
+                host.planSOutputDisplayId() != presentation.displayId)) return
         if (installedAtlasFor(host) !== rolling.descriptor ||
             scene.atlasGeneration != rolling.descriptor.generation ||
             scene.sourceRevision != rolling.descriptor.sourceRevision) return
@@ -533,7 +537,7 @@ class AppState(
                 android.util.Log.i("GrandVisorDirector", "PROTECTED_DIRECTOR_SCENE_SUBMITTED " +
                     "generation=${scene.atlasGeneration} windows=${scene.windows.size} decoderCount=1 " +
                     "programmePlaying=${protectedCompositionAudioMaster?.feed?.playerOrNull?.isPlaying == true} " +
-                    "physicalPresentation=NOT_MEASURED")
+                    "wirelessPresentation=${presentation != null} physicalPresentation=NOT_MEASURED")
             }
         }
         val preview = activeProtectedRemovalPreview(rolling.descriptor) ?: return
@@ -1336,6 +1340,19 @@ class AppState(
         private set
     private var externalDisplayGeneration = 0L
     private val externalDisplaySecure get() = externalDisplayOutput?.secure == true
+    private data class ProtectedPlaybackOutput(val generation: Long, val presentation: ExternalPresentationOutput?)
+
+    private fun protectedPlaybackOutput(): ProtectedPlaybackOutput? {
+        val presentation = externalDisplayOutput
+        if (presentation == null && externalDisplayRequested ||
+            presentation != null && (!externalDisplayRequested || !presentation.supportsProtectedEdits())) return null
+        return ProtectedPlaybackOutput(externalDisplayGeneration, presentation)
+    }
+
+    private fun ownsProtectedPlaybackOutput(owner: ProtectedPlaybackOutput?): Boolean =
+        if (owner == null) !externalDisplayActive && !externalDisplayRequested else
+            owner.generation == externalDisplayGeneration && owner.presentation === externalDisplayOutput &&
+                (owner.presentation?.let { externalDisplayRequested && it.supportsProtectedEdits() } ?: !externalDisplayRequested)
     internal var stopExternalDisplay: () -> Unit = {}
     private var externalRequestDeadline = 0L
     internal fun reportExternalDisplayStatus(text: String) { message = text }
@@ -3594,6 +3611,7 @@ class AppState(
         val atlas: app.grandvisor.scene.InstalledAtlasDescriptor,
         val capture: PlaybackWorkCoordinator.CaptureTicket,
         val epoch: Long,
+        val output: ProtectedPlaybackOutput?,
         val hiddenIds: Set<Int>,
         val programmeId: Int,
         val requestedAtMs: Long,
@@ -3608,7 +3626,7 @@ class AppState(
                 selectionTransitions.currentEpoch() == it.epoch &&
                 protectedCompositionAudioMaster?.let { programme -> programme.id == it.programmeId && programme.audible } == true &&
                 !browsing && !arranging && !laptopActive && focusTileId == null && !inPip &&
-                !castingActive && !castBusy && !castPlaybackHandedOff && !externalDisplayRequested && !externalDisplayActive &&
+                !castingActive && !castBusy && !castPlaybackHandedOff && ownsProtectedPlaybackOutput(it.output) &&
                 !replayClipRunning && !replayClipRequested
         }
 
@@ -7934,9 +7952,11 @@ class AppState(
             // feeds are validated. No offer or licence may be substituted.
             if (single && !fromStart && adds.isEmpty() && replacementOffers.isEmpty() &&
                 !isLive && !needsDeferredModeRestore() && protectedRollingSceneActive &&
-                protectedCompositionAudioMaster?.let(::localProgrammeMayAdvance) == true &&
+                protectedCompositionAudioMaster?.let { localProgrammeMayAdvance(it, protectedPlaybackOutput()) } == true &&
+                protectedCompositionAudioMaster?.let(::externalProgrammeFrameReady) == true &&
                 tiles.all { it.contentId == contentId } && tiles.singleOrNull { it.audible } === protectedCompositionAudioMaster &&
-                canRetainRollingHost(contentId,tiles.map { it.feed.sourceStream },backendConfirmed=true)) {
+                canRetainRollingHost(contentId, tiles.map { it.feed.sourceStream }, backendConfirmed = true,
+                    outputOwner = protectedPlaybackOutput())) {
                 val retiring = freed.map { it.id }.toSet()
                 val successor = protectedCompositionAudioMaster?.takeIf { it in freed }?.let { old ->
                     tiles.firstOrNull { it !in freed && it !== protectedCompositionHost &&
@@ -9935,10 +9955,10 @@ class AppState(
         }
     }
 
-    private fun localProgrammeMayAdvance(tile: Tile) =
+    private fun localProgrammeMayAdvance(tile: Tile, outputOwner: ProtectedPlaybackOutput? = null) =
         tile.audible && playing && !browsing && pressurePausedFeed == null &&
-            !castPlaybackHandedOff && !castingActive && !castBusy && !externalDisplayRequested &&
-            !externalDisplayActive && !replayClipRequested && !replayClipRunning && !inPip &&
+            !castPlaybackHandedOff && !castingActive && !castBusy && ownsProtectedPlaybackOutput(outputOwner) &&
+            !replayClipRequested && !replayClipRunning && !inPip &&
             !tile.feed.isArchiveVodPlayback && !tile.feed.deferredClearOrdinarySource
 
     private fun alignedRollingProgramme(old:Tile,next:Tile):Boolean {
@@ -9955,11 +9975,13 @@ class AppState(
     /** Validate authorised archive media completely before changing any source decoder. */
     private fun startRollingArchiveSingleDecoderComposition(contentId: Long, attempt: Int, traceId: Long?,
         retiringIds:Set<Int> = emptySet(), removalEpoch:Long? = null, successorId:Int? = null,
-        directorEdit: ProtectedDirectorEdit? = null) {
+        directorEdit: ProtectedDirectorEdit? = null, retainedOutput: ProtectedPlaybackOutput? = null) {
         // Rolling captures can outlive the tap by hours. Keep only its ID.
         fun activeTrace() = selectionTrace?.takeIf { it.id == traceId && it.contentId == contentId }
         logStitchingEngine(NativeStitchingSelection.Path.PROTECTED)
         var pendingRemoval = retiringIds.isNotEmpty()
+        val handoffOutput = retainedOutput ?: directorEdit?.output ?: if (pendingRemoval) protectedPlaybackOutput() else null
+        if (handoffOutput != null && (!protectedRollingSceneActive || !ownsProtectedPlaybackOutput(handoffOutput))) return
         val directorDraft = directorEdit?.draft.orEmpty()
         val selectedTiles = tiles.filter { it.contentId == contentId && it.id !in retiringIds } + directorDraft
         if (directorEdit != null && (!directorEdit.admission.canStart() ||
@@ -10048,8 +10070,8 @@ class AppState(
         if (singleDecoderSceneActive && previousFiniteHost == null)
             stopProtectedCompositionPresentation(keepSourceVideoDisabled=true)
         val retainedRolling=canRetainRollingHost(contentId,selectedTiles.map{it.feed.sourceStream},
-            backendConfirmed = true)
-        if ((pendingRemoval || directorEdit != null) && !retainedRolling) return
+            backendConfirmed = true, outputOwner = handoffOutput)
+        if ((pendingRemoval || directorEdit != null || retainedOutput != null) && !retainedRolling) return
         // Same tile IDs can rebind players during authorization or recovery.
         // Do not let a suspended removal retire a replacement owner.
         var removalVideo = if (pendingRemoval) protectedCompositionHost?.feed?.playerOrNull else null
@@ -10155,14 +10177,14 @@ class AppState(
                      else original === audioMaster && original.feed === previousProgrammeFeed)
             } == true &&
             tiles.map { it.id to it.feed } == sourceIdentity &&
-            !castingActive && !castBusy && !castPlaybackHandedOff && !externalDisplayActive &&
-            !externalDisplayRequested && !replayClipRunning && !replayClipRequested &&
+            !castingActive && !castBusy && !castPlaybackHandedOff && ownsProtectedPlaybackOutput(handoffOutput) &&
+            !replayClipRunning && !replayClipRequested &&
             settings.decoderMode == DecoderMode.SINGLE
         val protectedPreview = protectedRollingScene?.takeIf {
             removalEpoch != null && successor == null && currentRemoval() &&
                 it.submitted?.windows?.any { window -> window.id == audioMaster.id } == true
         }?.let { incumbent ->
-            ProtectedRemovalPreview(incumbent.descriptor, captureTicket, requireNotNull(removalEpoch),
+            ProtectedRemovalPreview(incumbent.descriptor, captureTicket, requireNotNull(removalEpoch), handoffOutput,
                 retiringIds, audioMaster.id, android.os.SystemClock.elapsedRealtime())
         }
         if (protectedPreview != null) protectedRemovalPreview = protectedPreview
@@ -10270,8 +10292,8 @@ class AppState(
             (if (pendingRemoval && successor != null) currentRemoval()
              else protectedCompositionAudioMaster === audioMaster && audioMaster.audible &&
                 audioMaster.feed.playerOrNull === programmeOwner) &&
-            !castingActive && !castBusy && !castPlaybackHandedOff && !externalDisplayActive &&
-            !externalDisplayRequested && !replayClipRunning && !replayClipRequested &&
+            !castingActive && !castBusy && !castPlaybackHandedOff && ownsProtectedPlaybackOutput(handoffOutput) &&
+            !replayClipRunning && !replayClipRequested &&
             observedActiveVideoDecoders == 1 && selectedTiles.none { it !== host && it.feed.activeVideoDecoderCount != 0 } &&
             host.feed.canKeepRollingVideoRole(previousRollingAtlas,capture.clearOutput)
         var rollingReleaseStarted=false
@@ -10962,10 +10984,13 @@ class AppState(
                     if (playbackWork.refreshing(capture)) {
                         // Do not compete for bandwidth while the incumbent
                         // already has its normal playback runway.
+                        val supportedRefreshOutput = protectedPlaybackOutput()?.let { output ->
+                            output.presentation == null || externalProgrammeFrameReady(audioMaster)
+                        } == true
                         if (protectedCompositionHost !== host || protectedCompositionAudioMaster !== audioMaster ||
                             selectedTiles.any { it !in tiles } || selectedTiles.map { it.id to it.feed } != sourceIdentity ||
                             selectedTiles.map(::qualityFor) != selectedQualities || castingActive || castBusy ||
-                            castPlaybackHandedOff || externalDisplayRequested || externalDisplayActive)
+                            castPlaybackHandedOff || !supportedRefreshOutput)
                             throw kotlinx.coroutines.CancellationException("Rolling refresh no longer eligible")
                         if (rollingPublication.coversProgramme(programmePosition,audioMaster.feed.player.duration,
                                 ArchiveBufferPolicy.protectedLeadUs(playbackSpeed))) {
@@ -11106,8 +11131,9 @@ class AppState(
                         playbackWork.scheduleRetry(scope, 0L) {
                             if ((playbackWork.capture == null || playbackWork.capture === capture) &&
                                 protectedCompositionHost === host && protectedRollingScene?.descriptor === previousRollingAtlas &&
-                                selectionTransitions.currentEpoch() == directorEdit.epoch && !archiveCompositionStarting)
-                                startRollingArchiveSingleDecoderComposition(contentId, 0, null)
+                                selectionTransitions.currentEpoch() == directorEdit.epoch && !archiveCompositionStarting &&
+                                ownsProtectedPlaybackOutput(handoffOutput))
+                                startRollingArchiveSingleDecoderComposition(contentId, 0, null, retainedOutput = handoffOutput)
                         }
                     if (!startup.sourceDecodersTouched && settings.decoderMode == DecoderMode.MULTIPLE)
                         selectedTiles.filter { it in tiles }.forEach { it.feed.playerOrNull?.playWhenReady = playing }
@@ -11122,7 +11148,7 @@ class AppState(
                 playbackWork.scheduleRetry(scope, 0L) {
                     if (currentRemoval() && (playbackWork.capture == null || playbackWork.capture === capture) &&
                         !archiveCompositionStarting && !qualityRestartPending)
-                        startRollingArchiveSingleDecoderComposition(contentId,0,null)
+                        startRollingArchiveSingleDecoderComposition(contentId, 0, null, retainedOutput = handoffOutput)
                 }
                 return@launchCapture
             }
@@ -11818,14 +11844,15 @@ class AppState(
     val roomForFeeds get() = (feedSelectionLimit - tiles.size).coerceAtLeast(0)
 
     private fun canRetainRollingHost(contentId:Long,streams:List<PlayInfo>,changedTile:Tile?=null,
-                                     backendConfirmed:Boolean=false, prospectiveResize:Boolean=false):Boolean{
+                                     backendConfirmed:Boolean=false, prospectiveResize:Boolean=false,
+                                     outputOwner: ProtectedPlaybackOutput? = null):Boolean{
         val host=protectedCompositionHost?:return false
         val audio=protectedCompositionAudioMaster?:return false
         return settings.decoderMode==DecoderMode.SINGLE&&protectedRollingSceneActive&&composedArchiveOriginMs!=null&&
             host in tiles&&audio in tiles&&host!==audio&&host.contentId==contentId&&audio.contentId==contentId&&audio.audible&&
             host.feed.hasRenderedFirstFrame&&host.feed.activeVideoDecoderCount==1&&observedActiveVideoDecoders==1&&
             !archiveCompositionStarting&&compositionHandoffOwner==null&&!castingActive&&!castBusy&&!castPlaybackHandedOff&&
-            !externalDisplayActive&&!externalDisplayRequested&&!replayClipRunning&&!replayClipRequested&&
+            ownsProtectedPlaybackOutput(outputOwner)&&!replayClipRunning&&!replayClipRequested&&
             (changedTile==null||changedTile!==host&&changedTile!==audio&&!changedTile.audible)&&
             streams.size in 2..8&&streams.map{it.profileLabel}.distinct().size==streams.size&&
             (backendConfirmed || !ArchiveCompositionSourcePolicy.select(streams).mayContainClearArchive ||
@@ -11909,6 +11936,7 @@ class AppState(
     private class ProtectedDirectorEdit(
         val admission: DirectorCameraAdmission,
         val epoch: Long,
+        val output: ProtectedPlaybackOutput,
         val draft: List<Tile>,
         val onInstalled: (Tile) -> Unit = {},
     ) {
@@ -11986,6 +12014,7 @@ class AppState(
                 !awaitCameraPublication(::currentAddition)) return@task
             if (directorPit?.protectedReplay == true) {
                 val programme = tiles.singleOrNull { it.audible } ?: return@task
+                val output = protectedPlaybackOutput() ?: return@task
                 if (protectedDirectorPolicy(programme) == null ||
                     streams.any { !directorOfferCompatible(it.second, programme, false, protectedReplay = true) })
                     return@task
@@ -12001,7 +12030,7 @@ class AppState(
                         feed.setProtectedCompositionVideoRole(false, 1, 1)
                     }
                     if (!currentAddition() || !selectionTransitions.accept(transition)) return@task
-                    val candidate = ProtectedDirectorEdit(directorPit.admission, transition, draft.toList(), added)
+                    val candidate = ProtectedDirectorEdit(directorPit.admission, transition, output, draft.toList(), added)
                     edit = candidate
                     startRollingArchiveSingleDecoderComposition(contentId, 0, actionTrace?.id, directorEdit = candidate)
                 } finally {
@@ -13356,23 +13385,29 @@ class AppState(
 
     private val standardDirectorPolicy = DirectorCutPolicy(dwellMs = 500L, minimumScoreGap = 0, pitOnboards = true)
 
-    internal fun canEvaluateLocalProtectedReplay(): Boolean =
-        protectedRollingSceneActive && !isLive && directorAndroidOutput == DirectorAndroidOutput.LOCAL &&
+    internal fun canEvaluateProtectedReplay(): Boolean =
+        protectedRollingSceneActive && !isLive && externalDisplayRequested == externalDisplayActive &&
+            (!externalDisplayActive || externalDisplaySecure) &&
             !castingActive && !castBusy && !castPlaybackHandedOff
 
     private fun protectedDirectorPolicy(programme: Tile): DirectorCutPolicy? {
         val host = protectedCompositionHost ?: return null
         val scene = protectedRollingScene ?: return null
-        if (!canEvaluateLocalProtectedReplay() || !playing || isTclG09() ||
+        if (!canEvaluateProtectedReplay() || !playing || isTclG09() ||
             archiveCompositionStarting || !playbackWork.canRefreshInstalled() ||
             pressurePausedFeed != null || protectedCompositionAudioMaster !== programme || !programme.audible ||
             programme.feed.sourceStream.licenseUrl == null || host === programme ||
             programme.feed.playerOrNull?.isPlaying != true) return null
-        val key = exactDirectorRoute(host.feed) ?: return null
+        val output = ProtectedPlaybackOutput(externalDisplayGeneration, externalDisplayOutput)
+        val localKey = exactDirectorRoute(host.feed) ?: return null
+        val key = if (output.presentation == null) localKey else localKey.copy(
+            protectedPresentationProfile = output.presentation.protectedQualificationProfile ?: return null)
         val policy = qualifiedDirectorPolicy(key)?.takeIf { it.protectedReplayEdits } ?: return null
         return policy.takeIf {
-            canRetainRollingHost(programme.contentId, tiles.map { tile -> tile.feed.sourceStream }, backendConfirmed = true) &&
+            canRetainRollingHost(programme.contentId, tiles.map { tile -> tile.feed.sourceStream }, backendConfirmed = true,
+                outputOwner = output) &&
                 host.feed.canKeepRollingVideoRole(scene.descriptor, false) &&
+                externalProgrammeFrameReady(programme) &&
                 scene.submitted?.windows?.any { window -> window.id == programme.id } == true
         }
     }
@@ -13473,6 +13508,7 @@ class AppState(
         val scene = protectedRollingScene ?: return
         val retiring = expired.associateWith { it.feed }
         val host = protectedCompositionHost ?: return
+        val output = protectedPlaybackOutput() ?: return
         val account = api
         val token = account.ascendon ?: return
         val entitlement = account.entitlement ?: return
@@ -13485,7 +13521,8 @@ class AppState(
                     account.entitlement == entitlement && playOfferEpoch.owns(permission) &&
                     DefaultNetworkEpoch.snapshot() == network && hudClockEpoch == clockEpoch &&
                     protectedRollingScene === scene && protectedCompositionHost === host &&
-                    protectedCompositionAudioMaster === programme && programme.audible && canEvaluateLocalProtectedReplay() &&
+                    protectedCompositionAudioMaster === programme && programme.audible && canEvaluateProtectedReplay() &&
+                    ownsProtectedPlaybackOutput(output) &&
                     retiring.all { (tile, feed) -> tile in tiles && tile.feed === feed && isTemporaryDirectorOnboard(tile) }
             },
             wanted = { playing && !browsing && !arranging && !benchmarkSeekPending },
@@ -13496,7 +13533,7 @@ class AppState(
         directorProtectedRetireRetryAtMs = now + DIRECTOR_PROTECTED_RETIRE_RETRY_MS
         startRollingArchiveSingleDecoderComposition(programme.contentId, 0, selectionTrace?.id,
             expired.map { it.id }.toSet(), epoch,
-            directorEdit = ProtectedDirectorEdit(admission, epoch, emptyList()))
+            directorEdit = ProtectedDirectorEdit(admission, epoch, output, emptyList()))
     }
 
     /** Independent feeds can retire while paused. A protected replay waits
@@ -13567,7 +13604,9 @@ class AppState(
 
     internal fun externalProgrammeFrameReady(programme: Tile): Boolean {
         val output = externalDisplayOutput ?: return true
-        val owner = singleDecoderScenePlayer ?: return programme.feed.hasDirectFrameOnDisplay(output.displayId)
+        val rolling = protectedRollingScenePlayer
+        if (rolling != null && !rolling.usesSoftwareDrm && !output.supportsProtectedEdits()) return false
+        val owner = rolling ?: singleDecoderScenePlayer ?: return programme.feed.hasDirectFrameOnDisplay(output.displayId)
         val atlas = installedAtlasFor(owner) ?: return false
         return owner.planSOutputDisplayId() == output.displayId &&
             output.video.hasSubmitted(atlas.generation, atlas.sourceRevision, programme.id)
@@ -13682,7 +13721,7 @@ class AppState(
                     programme.feed === programmeFeed && (independentPlayers || protectedCompositionHost?.feed === owner) &&
                     !inPip && externalDisplayGeneration == displayGeneration && bakedCastSession === bakedOwner &&
                     (when {
-                        protectedReplay -> canEvaluateLocalProtectedReplay() && protectedCompositionAudioMaster === programme
+                        protectedReplay -> canEvaluateProtectedReplay() && protectedCompositionAudioMaster === programme
                         independentPlayers -> directorIndependentOutputAllowed(programmeFeed)
                         else -> clearProgrammeOutputAllowed(true)
                     }) &&
@@ -13915,7 +13954,7 @@ class AppState(
                     programme.feed === programmeFeed && (independentPlayers || protectedCompositionHost?.feed === owner) &&
                     !inPip && externalDisplayGeneration == displayGeneration && bakedCastSession === bakedOwner &&
                     (when {
-                        protectedReplay -> canEvaluateLocalProtectedReplay() && protectedCompositionAudioMaster === programme
+                        protectedReplay -> canEvaluateProtectedReplay() && protectedCompositionAudioMaster === programme
                         independentPlayers -> directorIndependentOutputAllowed(programmeFeed)
                         else -> clearProgrammeOutputAllowed(true)
                     }) &&

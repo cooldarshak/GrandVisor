@@ -3336,6 +3336,20 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(swap.index("installPreparedProtectedPlayback"), swap.index("directorDraft.forEach { tile -> tiles.add(tile)"))
         self.assertIn("retireDirectorDraft()", rolling)
 
+    def test_protected_wireless_edit_uses_the_current_presentation_submission(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        receipt = sender.split("internal fun onRollingSceneSubmitted(", 1)[1].split(
+            "private fun publishInstalledRollingScene(", 1)[0]
+        self.assertLess(receipt.index("viewerOutput !== presentation.video"), receipt.index("rolling.submitted = scene"))
+        self.assertIn("presentation == null && viewerOutput?.presentationDisplayId != null", receipt)
+        visible = sender.split("internal fun externalProgrammeFrameReady(", 1)[1].split(
+            "internal fun hasConfirmedClearPresentation(", 1)[0]
+        self.assertIn("rolling ?: singleDecoderScenePlayer", visible)
+        self.assertIn("output.video.hasSubmitted(atlas.generation, atlas.sourceRevision, programme.id)", visible)
+        owner = sender.split("private fun ownsProtectedPlaybackOutput(", 1)[1].split("internal var stopExternalDisplay", 1)[0]
+        self.assertIn("owner.presentation === externalDisplayOutput", owner)
+        self.assertIn("it.supportsProtectedEdits()", owner)
+
     def test_build896_tv_admission_transport_and_generation_fences(self):
         base = "app/src/main/java/app/grandvisor/"
         capture = contents(base + "tiled/F1HlsFeedCapture.kt")

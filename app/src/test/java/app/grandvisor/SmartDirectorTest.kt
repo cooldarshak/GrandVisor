@@ -112,6 +112,17 @@ class SmartDirectorTest {
         assertTrue(checkNotNull(directorRouteQualification(manifest(rule), protected)).protectedReplayEdits)
         rule.put("protectedReplayEditEvidenceSha256", "unverified")
         assertFalse(checkNotNull(directorRouteQualification(manifest(rule), protected)).protectedReplayEdits)
+
+        val displayProfile = "TEST/panel/1920x1080@60000"
+        val wireless = protected.copy(protectedPresentationProfile = displayProfile)
+        assertNull(directorRouteQualification(manifest(rule), wireless))
+        rule.put("protectedPresentationProfile", displayProfile)
+        rule.put("protectedReplayEditEvidenceSha256", "e".repeat(64))
+        assertFalse(checkNotNull(directorRouteQualification(manifest(rule), wireless)).protectedReplayEdits)
+        rule.put("protectedPresentationEditEvidenceSha256", "f".repeat(64))
+        assertTrue(checkNotNull(directorRouteQualification(manifest(rule), wireless)).protectedReplayEdits)
+        assertNull(directorRouteQualification(manifest(rule), wireless.copy(protectedPresentationProfile = "other-display")))
+        assertNull(directorRouteQualification(manifest(rule), protected))
     }
 
     @Test fun choosesConfirmedOvertakeAndExcludesUnknownFutureAndStaleCameras() {

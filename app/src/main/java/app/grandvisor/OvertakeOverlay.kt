@@ -115,12 +115,12 @@ private data class DirectorOvertakeSample(
  * or map/tower invalidation is created. Only active cells animate. */
 @Composable
 internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked: Boolean = false,
-                             castController: Boolean = false) {
-    val localProtectedReplay = app.canEvaluateLocalProtectedReplay()
+                             castController: Boolean = false, presentationDirector: Boolean = false) {
+    val editableProtectedReplay = app.canEvaluateProtectedReplay()
     val observeOnly = app.isLive && !app.canDirectLiveOutput() ||
-        castController && !app.canDirectBakedOutput() || app.protectedRollingSceneActive && !localProtectedReplay
+        castController && !app.canDirectBakedOutput() || app.protectedRollingSceneActive && !editableProtectedReplay
     val setting = app.settings.activeOvertakeOptions
-    val o = if (castController) setting.copy(predictor = false, confirmed = false) else setting
+    val o = if (castController || presentationDirector) setting.copy(predictor = false, confirmed = false) else setting
     val director = !baked && app.settings.directorMode != DirectorMode.OFF
     val pitDirector = !observeOnly && (director || !baked && app.directorHasTemporaryOnboards)
     val views = app.settings.directorViews
@@ -267,7 +267,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
         val showOvertakes = o.enabled && visible.isNotEmpty() && app.overtakePlaybackReady()
         val showDirector = director && !app.mapSheetOpen && app.picker == null &&
             !app.layoutSheetOpen && !app.helpOpen &&
-            (if (observeOnly || localProtectedReplay) app.settings.directorMode == DirectorMode.AUTO && app.overtakePlaybackReady()
+            (if (observeOnly || editableProtectedReplay) app.settings.directorMode == DirectorMode.AUTO && app.overtakePlaybackReady()
              else app.directorPlaybackReady())
         if (showOvertakes || showDirector) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {

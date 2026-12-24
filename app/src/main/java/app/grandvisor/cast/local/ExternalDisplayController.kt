@@ -3,6 +3,7 @@ package app.grandvisor.cast.local
 import android.app.Presentation
 import android.content.Context
 import android.media.MediaRouter
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.Display
@@ -41,8 +42,14 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-internal class ExternalPresentationOutput(val displayId: Int, val secure: Boolean) {
-    val video = ViewerOutput()
+internal class ExternalPresentationOutput(
+    val displayId: Int,
+    val secure: Boolean,
+    val protectedQualificationProfile: String? = null,
+    private val protectedSupportCurrent: () -> Boolean = { false },
+) {
+    val video = ViewerOutput(presentationDisplayId = displayId)
+    fun supportsProtectedEdits(): Boolean = secure && protectedSupportCurrent()
 }
 
 /** Public Android presentation route only. OEM Miracast negotiation remains with the OS. */
@@ -88,7 +95,8 @@ internal class ExternalDisplayController(private val activity: FragmentActivity,
         val protectedVideo = requiresProtectedExternalVideo(app)
         val existing = presentation
         if (existing != null && canRetainPresentation(existing.display.displayId, existing.protectedVideo,
-                display.displayId, protectedVideo, display.flags)) return
+                display.displayId, protectedVideo, display.flags) &&
+            (!protectedVideo || existing.displayModeId == display.mode.modeId)) return
         // Same-display protection changes are actual presentation changes:
         // withdraw the old window before validating/installing the new one.
         if (existing != null && !dismiss()) return
@@ -101,7 +109,11 @@ internal class ExternalDisplayController(private val activity: FragmentActivity,
             return
         }
         // The window can be opened without taking ownership of the programme.
-        val output = ExternalPresentationOutput(display.displayId, protectedVideo)
+        val modeId = display.mode.modeId
+        val output = ExternalPresentationOutput(display.displayId, protectedVideo,
+            if (protectedVideo) protectedProfile(display) else null) {
+            display.isValid && display.mode.modeId == modeId && supportsProtectedDisplay(display.flags)
+        }
         try {
             val next = ExternalPlaybackPresentation(activity, display, app, output)
             presentation = next
@@ -145,6 +157,16 @@ internal class ExternalDisplayController(private val activity: FragmentActivity,
             ownedDisplay == requestedDisplay && ownedProtected == requestedProtected &&
                 (!requestedProtected || supportsProtectedDisplay(flags))
     }
+
+    private fun protectedProfile(display: Display): String? {
+        if (Build.VERSION.SDK_INT < 31) return null
+        val product = display.deviceProductInfo ?: return null
+        val manufacturer = product.manufacturerPnpId?.takeIf { it.isNotBlank() } ?: return null
+        val id = product.productId?.takeIf { it.isNotBlank() } ?: return null
+        val mode = display.mode
+        if (!mode.refreshRate.isFinite() || mode.refreshRate <= 0f) return null
+        return "$manufacturer/$id/${mode.physicalWidth}x${mode.physicalHeight}@${(mode.refreshRate * 1_000).roundToInt()}"
+    }
 }
 
 private fun requiresProtectedExternalVideo(app: AppState) =
@@ -153,6 +175,7 @@ private fun requiresProtectedExternalVideo(app: AppState) =
 internal class ExternalPlaybackPresentation(private val hostContext: Context, display: Display, private val app: AppState,
                                             private val output: ExternalPresentationOutput) : Presentation(hostContext, display) {
     val protectedVideo get() = output.secure
+    val displayModeId = display.mode.modeId
     private val owner = PresentationOwner()
     private var retired by mutableStateOf(false)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -217,6 +240,11 @@ private fun ExternalCanvas(sourceContext: Context, app: AppState, video: ViewerO
                 }
                 if (app.mapMode != MapMode.OFF || app.towerOpen || app.settings.activeOvertakeOptions.enabled) {
                     ExternalTimingOverlays(sourceContext, app, width, height)
+                }
+                if (!app.arranging) {
+                    val belowOvertakes = if (app.settings.activeOvertakeOptions.enabled) 48.dp else 12.dp
+                    OvertakeOverlay(app, Modifier.align(Alignment.TopCenter).padding(
+                        top = belowOvertakes, start = 8.dp, end = 8.dp), presentationDirector = true)
                 }
             }
         }

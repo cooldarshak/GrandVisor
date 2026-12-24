@@ -1161,7 +1161,7 @@ internal fun ViewerLayers(
             )
         }
 
-        if (!app.arranging && (!controllerOnly || captureOverlay != null)) {
+        if (!app.arranging && !app.externalDisplayActive && (!controllerOnly || captureOverlay != null)) {
             val topClear = cutouts.filter { it.top <= 0 && it.bottom > 0 }.maxOfOrNull { it.bottom } ?: 0
             val safeTop = with(density) { topClear.toDp() } + if (app.chromeVisible) 70.dp else 12.dp
             OvertakeOverlay(app, Modifier.align(Alignment.TopCenter).zIndex(CHROME_Z)
@@ -1991,8 +1991,13 @@ internal fun PlaybackVideoCanvas(
             // particular model, not merely when a first-frame flag is set.
             if(actual==outputScene && app.installedAtlasFor(host)?.generation==scene.atlasGeneration &&
                 (protectedScene || atlas != null && app.isInstalledClearSceneOwner(host, atlas))) {
-                if (protectedScene) app.onRollingSceneSubmitted(host,scene) else app.onClearSceneSubmitted(host,scene)
-                viewerOutput?.publish(presentationOwner,scene)
+                if (protectedScene) {
+                    viewerOutput?.publish(presentationOwner, scene)
+                    app.onRollingSceneSubmitted(host, scene, viewerOutput)
+                } else {
+                    app.onClearSceneSubmitted(host, scene)
+                    viewerOutput?.publish(presentationOwner, scene)
+                }
             }
         }
         // This must happen as soon as the composed scene activates, not after
@@ -2247,7 +2252,7 @@ internal fun viewerTileControlVisible(hidden:Boolean,pipVisible:Boolean,tracksAt
     return independentCapture||!awaitingLocalMultiview||localPreview
 }
 
-internal class ViewerOutput {
+internal class ViewerOutput(val presentationDisplayId: Int? = null) {
     private var owner:Any?=null
     var submitted by mutableStateOf<app.grandvisor.scene.VideoScene?>(null)
         private set

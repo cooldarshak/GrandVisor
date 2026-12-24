@@ -5,7 +5,7 @@ import org.json.JSONObject
 internal enum class DirectorMode { OFF, SHADOW, SUGGEST, AUTO }
 
 internal data class DirectorRouteKey(val fingerprint: String, val decoder: String, val output: String,
-                                     val workload: String) {
+                                     val workload: String, val protectedPresentationProfile: String? = null) {
     val hasComposedOutput get() = output == "COMPOSED_SURFACE_VIEW" || output == "COMPOSED_TEXTURE_VIEW"
 }
 internal data class DirectorCutPolicy(val dwellMs: Long, val minimumScoreGap: Int,
@@ -20,7 +20,8 @@ internal fun directorRouteQualification(routes: JSONObject?, key: DirectorRouteK
     val entries = routes.optJSONArray("qualifiedRoutes") ?: return null
     val match = (0 until entries.length()).mapNotNull(entries::optJSONObject).singleOrNull { row ->
         row.optString("fingerprint") == key.fingerprint && row.optString("decoder") == key.decoder &&
-            row.optString("output") == key.output && row.optString("workload") == key.workload
+            row.optString("output") == key.output && row.optString("workload") == key.workload &&
+            row.optString("protectedPresentationProfile").ifBlank { null } == key.protectedPresentationProfile
     } ?: return null
     if (!DIRECTOR_HASH.matches(match.optString("evidenceSha256"))) return null
     val dwell = when (val value = match.opt("dwellMs")) {
@@ -33,7 +34,8 @@ internal fun directorRouteQualification(routes: JSONObject?, key: DirectorRouteK
         DirectorCutPolicy(dwell, gap, pitOnboards = DIRECTOR_HASH.matches(match.optString("pitEvidenceSha256")),
             preparedCuts = DIRECTOR_HASH.matches(match.optString("preparedCutEvidenceSha256")),
             protectedReplayEdits = key.output == "COMPOSED_SURFACE_VIEW" &&
-                DIRECTOR_HASH.matches(match.optString("protectedReplayEditEvidenceSha256"))) else null
+                DIRECTOR_HASH.matches(match.optString(if (key.protectedPresentationProfile == null)
+                    "protectedReplayEditEvidenceSha256" else "protectedPresentationEditEvidenceSha256"))) else null
 }
 
 private val DIRECTOR_HASH = Regex("[0-9a-f]{64}")
