@@ -210,7 +210,7 @@ jobs:
             --tests '*NetworkBandwidthEvidenceTest' --tests '*PlanVOverlayComparisonTest' \
             --tests '*OverlayPositionSamplerTest' --tests '*OverlayPoseSlotLanesTest' \
             --tests '*VideoThermalBudgetTest' --tests '*OverlaySampleScheduleTest' \
-            --tests '*SmartDirectorTest' --tests '*DirectorCoverageTest' --tests '*DirectorPitStopsTest' --tests '*CastRecoveryPolicyTest' --tests '*CastSessionCoordinatorTest' --tests '*RemotePlaybackClockTest' --tests '*ReceiverReplayWindowTest' --tests '*FcastProtocolTest' --tests '*ProtectedCompositionOwnershipTest' --tests '*PlayerControlsFocusTest' --tests '*PlanVPickerComparisonTest' --tests '*Media3MemoryOwnersTest' \
+            --tests '*SmartDirectorTest' --tests '*DirectorCoverageTest' --tests '*DirectorPitStopsTest' --tests '*CastRecoveryPolicyTest' --tests '*CastSessionCoordinatorTest' --tests '*RemotePlaybackClockTest' --tests '*ReceiverReplayWindowTest' --tests '*NativeAudioControlTest' --tests '*FcastProtocolTest' --tests '*ProtectedCompositionOwnershipTest' --tests '*PlayerControlsFocusTest' --tests '*PlanVPickerComparisonTest' --tests '*Media3MemoryOwnersTest' \
             --tests '*SceneAtlasFrameFenceTest' --tests '*SceneFramePacingTest' --tests '*SceneVideoShaderStateTest' --tests '*CodecReleaseTimingTest' --tests '*F1HlsFeedCaptureTest'
           python3 - <<'PYTEST'
           from pathlib import Path
@@ -468,6 +468,8 @@ jobs:
               "retainedReplayRejectsPositionsBetweenPublishedSegments",
               "explicitSeekOverridesTheRetainedReplayPosition",
               "retainedLoadErrorsRequireDistinctScopedPlaybackIds",
+              "receiverWaitsForBothPictureAndRequestedProgramme",
+              "pairedManifestExposesTheExactProgrammeAndItsSelectionLabel",
               "backdropClosesOnlyThePickerAndPanelPressesStayInside",
               "intentStartsOncePerPressAndCancelsOnlyForAnAbortedGesture",
               "lateHandoffMayProbeLocal455ButOnlyADualProofCanArmIt",

@@ -269,6 +269,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var pitwallPeer = false
     private var playData: JSONObject? = null
     private var renderingReported = false
+    private var picturePresented = false
     private var destroyed = false
     private var listeningJob: kotlinx.coroutines.Job? = null
     private var decoderCount = 0
@@ -573,7 +574,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                         FcastProtocol.SET_VOLUME -> {
                             desiredVolume = number(body, "volume", 0.0, 1.0).toFloat()
                             val pendingLoad=pendingAuthorization
-                            if(pendingLoad!=null)pendingLoad.volume=desiredVolume else player?.volume = desiredVolume
+                            if(pendingLoad!=null)pendingLoad.volume=desiredVolume else player?.let(::applyReceiverVolume)
                         }
                         FcastProtocol.UI_CONTROL -> when (body?.optString("action")) {
                             "captions" -> {
@@ -600,7 +601,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                                 submittedNativeAudio = null
                                 player?.let {
                                     selectNativeAudio(it, it.currentTracks)
-                                    updateReceiverCaptions(it, it.currentTracks)
+                                    if (player === it) updateReceiverCaptions(it, it.currentTracks)
                                 }
                             }
                         }
@@ -686,6 +687,8 @@ class PitwallReceiverActivity : ComponentActivity() {
             require(custom.optBoolean("pitwallDirect")) { "Quality metadata is for direct playback only" }
             DirectQualityProtocol.parseHeight(custom.get("pitwallQualityHeight"))
         }
+        if (NativeAudioControl.initialIndex(custom) != null)
+            require(direct == null && body.getString("container").equals("application/dash+xml", ignoreCase = true))
         if (body.has("time")) number(body, "time", 0.0, 604800.0)
         if (body.has("speed")) number(body, "speed", 0.25, 4.0)
         if (body.has("volume")) number(body, "volume", 0.0, 1.0)
@@ -792,6 +795,11 @@ class PitwallReceiverActivity : ComponentActivity() {
                     verifyRelayManifest(nextBody,preflightFactory)
                 } else null
                 if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
+                if (preflightFactory != null) NativeAudioControl.initialIndex(candidateMetadata)?.let { programme ->
+                    require(NativeAudioControl.containsProgramme(verifiedDash, programme)) {
+                        "The replacement relay does not contain the requested programme audio"
+                    }
+                }
                 val continuationId = candidateMetadata.optString("pitwallReplayContinuation")
                 val continuationMs = if (continuationId.isNotEmpty() && !candidate.explicitlySought) {
                     val old = streamMetadata()
@@ -896,10 +904,22 @@ class PitwallReceiverActivity : ComponentActivity() {
             }
         }
         val selected = choice?.let { (group, index) -> group.isTrackSelected(index) } == true
+        if (!selected && confirmedNativeAudio == null) {
+            // Track discovery and the explicit override can each update asynchronously.
+            if (choice != null || current.playbackState != Player.STATE_READY) return
+            fail("The TV could not select the requested programme audio")
+            return
+        }
         if (selected) confirmedNativeAudio = requested
         pendingNativeAudio = null; submittedNativeAudio = null
+        if (selected) applyReceiverVolume(current)
         connection?.send(FcastProtocol.UI_CONTROL, NativeAudioControl.acknowledgment(playbackId(), requested, selected))
         Log.i("PitwallReceiver", "NATIVE_AUDIO_TRACK_SELECTION index=$requested selected=$selected")
+        if (selected) reportRendering()
+    }
+
+    private fun applyReceiverVolume(current: ExoPlayer) {
+        current.volume = if (nativeProgrammeAudio && confirmedNativeAudio == null) 0f else desiredVolume
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -993,7 +1013,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         val custom = body.optJSONObject("metadata")?.optJSONObject("custom")
         val direct = custom?.optBoolean("pitwallDirect") == true
         submittedNativeAudio = null
-        pendingNativeAudio = custom?.optInt("pitwallAudio", -1)?.takeIf { it in 0..5 }
+        pendingNativeAudio = NativeAudioControl.initialIndex(custom)
         nativeProgrammeAudio = pendingNativeAudio != null
         confirmedNativeAudio = null
         receiverCaptionReady = false
@@ -1145,7 +1165,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 if (player === next && pendingAuthorization==null && view != null && standardOwner?.owns(view) == true &&
                     (scene == null || surfacePlayback(scene, direct)) &&
                     standardLifecycle.acknowledge(output, renderTimeMs)) {
-                    reportRendering()
+                    reportPicture()
                 }
             }
         })
@@ -1156,6 +1176,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 if(pendingAuthorization!=null){updateReceiverMemoryOwner();return}
                 if (direct) applyDirectQuality(next, tracks)
                 selectNativeAudio(next, tracks)
+                if (player !== next) return
                 updateReceiverCaptions(next, tracks)
                 updateReceiverMemoryOwner()
                 Log.i("PitwallReceiver", "CC_TRACKS count=$receiverCaptionTrackCount")
@@ -1212,7 +1233,10 @@ class PitwallReceiverActivity : ComponentActivity() {
                     "media3InUseBytes=${receiverAllocator.totalBytesAllocated} media3FreePoolBytes=${receiverAllocator.unusedBytesAllocated}")
                 sendPlayback()
                 if(pendingAuthorization!=null)return
-                if (state == Player.STATE_READY) liveWindowRecovery.ready() else liveWindowRecovery.notReady()
+                if (state == Player.STATE_READY) {
+                    liveWindowRecovery.ready()
+                    if (confirmedNativeAudio == null) selectNativeAudio(next, next.currentTracks)
+                } else liveWindowRecovery.notReady()
                 if (state == Player.STATE_ENDED) stopPlayback()
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -1223,6 +1247,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             .setPreferredTextLanguage(CaptionPolicy.textLanguage(captionLanguage, "en"))
             .setSelectUndeterminedTextLanguage(captionsOn)
+            .apply { pendingNativeAudio?.let { setPreferredAudioLabels(NativeAudioControl.representationId(it)) } }
             .build()
         val originMs = body.optJSONObject("metadata")?.optJSONObject("custom")?.optJSONObject("pitwallStream")?.optLong("originMs") ?: 0L
         val ownSource = if (direct) requireNotNull(widevine).source else null
@@ -1234,7 +1259,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             (body.optDouble("time", 0.0) * 1000).toLong(), originMs)
         if (start == null) next.setMediaItem(item) else next.setMediaItem(item, start)
         next.setPlaybackSpeed(desiredSpeed)
-        next.volume = desiredVolume
+        applyReceiverVolume(next)
         next.playWhenReady = desiredPlaying
         loadingRequested = false
         next.prepare()
@@ -1244,8 +1269,15 @@ class PitwallReceiverActivity : ComponentActivity() {
         sendPlayback()
     }
 
+    private fun reportPicture() {
+        picturePresented = true
+        reportRendering()
+    }
+
     private fun reportRendering() {
         if (!active || renderingReported || pendingAuthorization!=null) return
+        if (!NativeAudioControl.canConfirmPicture(picturePresented, nativeProgrammeAudio,
+                confirmedNativeAudio, pendingNativeAudio)) return
         renderingReported = true
         showReceiverControls()
         status = if (scene == null) "Playing on this TV" else "Playing ${scene!!.sources} feeds in the phone layout"
@@ -1424,7 +1456,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         retire("DRM") { previousAuthorization?.close() }
         secureOutput = false
         window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        scene = null; playData = null; renderingReported = false
+        scene = null; playData = null; renderingReported = false; picturePresented = false
         indexedTimeline = null; indexedWindow = -1
         status = "Ready. Choose this TV from Cast on your phone."
     }
@@ -1482,7 +1514,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                                         setReceiverOutputDisplay(displayOwner, displayId)
                                 }
                                 onFailure = { reason -> if (this@PitwallReceiverActivity.player === current && generation == viewGeneration) fail(reason) }
-                                onFirstFrame = { if (this@PitwallReceiverActivity.player === current && generation == viewGeneration) reportRendering() }
+                                onFirstFrame = { if (this@PitwallReceiverActivity.player === current && generation == viewGeneration) reportPicture() }
                                 bind(current, model, desiredSpeed, sceneCodecCorrelation)
                             } }, update = { it.bind(current, model, desiredSpeed, sceneCodecCorrelation) }, onRelease = {
                                 if (protectedSceneView === it) protectedSceneView = null
@@ -1496,7 +1528,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                                         setReceiverOutputDisplay(displayOwner, displayId)
                                 }
                                 onFailure = { reason -> if (this@PitwallReceiverActivity.player === current && generation == viewGeneration) fail(reason) }
-                                onFirstFrame = { if (this@PitwallReceiverActivity.player === current && generation == viewGeneration) reportRendering() }
+                                onFirstFrame = { if (this@PitwallReceiverActivity.player === current && generation == viewGeneration) reportPicture() }
                                 bind(current, model, desiredSpeed, sceneCodecCorrelation)
                             } }, update = { it.bind(current, model, desiredSpeed, sceneCodecCorrelation) }, onRelease = {
                                 if (sceneView === it) sceneView = null

@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NativeAudioControlTest {
+    @Test fun receiverWaitsForBothPictureAndRequestedProgramme() {
+        assertFalse(NativeAudioControl.canConfirmPicture(false, true, 2, null))
+        assertFalse(NativeAudioControl.canConfirmPicture(true, true, null, 2))
+        assertFalse(NativeAudioControl.canConfirmPicture(true, true, 2, 3))
+        assertTrue(NativeAudioControl.canConfirmPicture(true, true, 2, null))
+        assertTrue(NativeAudioControl.canConfirmPicture(true, false, null, null))
+    }
+
     @Test fun selectionUsesOnlyCurrentLoadAndBoundedRepresentation() {
         val command = NativeAudioControl.command("active-load", 3)
         assertEquals(3, NativeAudioControl.decode(command, "active-load"))
@@ -11,5 +19,9 @@ class NativeAudioControlTest {
         assertNull(NativeAudioControl.decode(command.put("index", 6), "active-load"))
         assertEquals("pitwall-audio-0", NativeAudioControl.representationId(0))
         assertThrows(IllegalArgumentException::class.java) { NativeAudioControl.command("active", -1) }
+        assertEquals(3, NativeAudioControl.initialIndex(command.put("pitwallAudio", 3)))
+        assertThrows(IllegalArgumentException::class.java) {
+            NativeAudioControl.initialIndex(command.put("pitwallAudio", "3"))
+        }
     }
 }

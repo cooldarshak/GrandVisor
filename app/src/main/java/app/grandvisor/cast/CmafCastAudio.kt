@@ -23,7 +23,7 @@ internal class CmafCastAudio(
 ) : AutoCloseable {
     init { require(trackIndex in 0..5) }
     private val namespace = "audio-$trackIndex"
-    val representationId = "pitwall-audio-$trackIndex"
+    val representationId = app.grandvisor.cast.local.NativeAudioControl.representationId(trackIndex)
     val ready get() = segments.isNotEmpty()
     val latestSourceUs get() = lastSourceUs
 
@@ -214,6 +214,7 @@ internal class CmafCastAudio(
         val urls = segments.joinToString("") { "<SegmentURL media=\"${it.name}\"/>" }
         val codec = format?.codecs?.takeIf { it.matches(Regex("[A-Za-z0-9.,]+")) } ?: "mp4a.40.2"
         val audio = """<AdaptationSet id="${10 + trackIndex}" contentType="audio" mimeType="audio/mp4" segmentAlignment="true">$protectionXml
+          <Label>$representationId</Label>
           <Representation id="$representationId" bandwidth="${format?.bitrate?.coerceAtLeast(1) ?: 128000}" codecs="$codec">
             <SegmentList timescale="$timescale" presentationTimeOffset="$pto"><Initialization sourceURL="$namespace-init.mp4"/>
               <SegmentTimeline>$timeline</SegmentTimeline>$urls</SegmentList></Representation></AdaptationSet>"""

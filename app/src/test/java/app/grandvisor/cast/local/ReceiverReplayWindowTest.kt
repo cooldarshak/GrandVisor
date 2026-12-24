@@ -1,15 +1,28 @@
 package app.grandvisor.cast.local
 
 import android.net.Uri
+import androidx.media3.common.C
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class ReceiverReplayWindowTest {
+    @Test fun pairedManifestExposesTheExactProgrammeAndItsSelectionLabel() {
+        val manifest = manifest()
+        assertTrue(NativeAudioControl.containsProgramme(manifest, 0))
+        assertFalse(NativeAudioControl.containsProgramme(manifest, 1))
+        val audio = manifest.getPeriod(0).adaptationSets.single { it.type == C.TRACK_TYPE_AUDIO }
+        val format = audio.representations.single().format
+        assertEquals("pitwall-audio-0", format.id)
+        assertEquals("pitwall-audio-0", format.labels.single().value)
+    }
+
     @Test fun retainedReplayUsesTheTvPositionWithinTheCommonMediaWindow() {
         val manifest = manifest()
         // The first available audio segment starts 4.2 s into the period
@@ -42,6 +55,7 @@ class ReceiverReplayWindowTest {
               </Representation>
             </AdaptationSet>
             <AdaptationSet contentType="audio" mimeType="audio/mp4" codecs="mp4a.40.2">
+              <Label>pitwall-audio-0</Label>
               <Representation id="pitwall-audio-0" bandwidth="128000" audioSamplingRate="48000">
                 <SegmentList timescale="1000" presentationTimeOffset="30000">
                   <Initialization sourceURL="audio-init.mp4"/>

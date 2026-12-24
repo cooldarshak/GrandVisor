@@ -1737,6 +1737,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(play.index("verifyRelayManifest(nextBody,preflightFactory)"),play.index("if(request!=null){"))
         self.assertLess(play.index("rollback.checkingRelay = false"),play.index("owned=ReceiverWidevine.authorize"))
         self.assertLess(play.index("ReceiverReplayWindow.startPositionMs("),play.index("owned=ReceiverWidevine.authorize"))
+        self.assertLess(play.index("NativeAudioControl.containsProgramme(verifiedDash, programme)"),
+                        play.index("owned=ReceiverWidevine.authorize"))
         self.assertIn("candidate.snapshot(continuationMs)",play)
         self.assertIn("startPlayer(nextBody, preparedStartMs)",play)
         self.assertIn('put("retainedProgramme", JSONObject().put("playbackId", playbackId())',receiver)
@@ -1757,6 +1759,9 @@ class ProductionWiringTests(unittest.TestCase):
         old_state=receiver.split("override fun onPlaybackStateChanged(state: Int)",1)[1].split("override fun onIsPlayingChanged",1)[0]
         self.assertLess(old_state.index("if(pendingAuthorization!=null)return"),old_state.index("if (state == Player.STATE_ENDED) stopPlayback()"))
         self.assertIn("if (!active || renderingReported || pendingAuthorization!=null) return",receiver)
+        self.assertIn("NativeAudioControl.canConfirmPicture(picturePresented, nativeProgrammeAudio,",receiver)
+        self.assertIn("if (nativeProgrammeAudio && confirmedNativeAudio == null) 0f else desiredVolume",receiver)
+        self.assertIn("setPreferredAudioLabels(NativeAudioControl.representationId(it))",receiver)
         self.assertIn("if(pendingAuthorization!=null){updateReceiverMemoryOwner();return}",receiver)
         self.assertIn("if(previous!=null&&!playerReleased)receiverRetirementUnverified=true",receiver)
         self.assertIn("check(player==null&&!receiverRetirementUnverified)",receiver)
