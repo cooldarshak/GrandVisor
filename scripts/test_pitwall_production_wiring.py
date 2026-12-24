@@ -1756,7 +1756,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("retainedLoadRollback?.takeIf{it.owner===priorPlayer}",play)
         self.assertLess(play.index("rollback?.entitlementUntouched=false"),play.index(authorize))
         self.assertNotIn("priorPlayer?.pause()", play)
-        self.assertLess(play.index(authorize), play.index("fun requestedPosition()"))
+        self.assertLess(play.index(authorize), play.index("val requested = requestedPosition()"))
         self.assertIn("retainedLoadRollback=null",play)
         self.assertIn("callTimeout(2L,java.util.concurrent.TimeUnit.SECONDS)",receiver)
         self.assertIn("ReceiverMediaPolicy.validateResource(spec.uri.toString(), peer, origin, scopedPitwallPeer)",receiver)
@@ -1778,7 +1778,11 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(play.index("verifyRelayManifest(nextBody,preflightFactory)"),play.index("if(request!=null){"))
         self.assertLess(play.index("rollback.checkingReplacement = false"),play.index(authorize))
         self.assertLess(play.index("prepareRelayReplayTimeline(nextBody,"),play.index(authorize))
-        self.assertLess(play.index("timeline?.position(replayOrigin, requestedMs)"),play.index(authorize))
+        window_check = "checkReplayWindow()\n                    if (!ownsCandidate()) return@launch"
+        self.assertLess(play.index(window_check), play.index(authorize))
+        self.assertLess(play.index("val pendingAccount"), play.index("val initialTimeline"))
+        self.assertLess(play.index("val relayReadyMs"), play.index("pendingAccount?.await()"))
+        self.assertLess(play.index("refreshed.authorize(request)"), play.index("val requested = requestedPosition()"))
         self.assertLess(play.index("NativeAudioControl.containsProgramme(verifiedDash, programme)"),
                         play.index(authorize))
         self.assertIn("candidate.snapshot(displayedControllerPosition())",play)
