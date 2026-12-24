@@ -113,22 +113,25 @@ const drawGate=new ReceiverDrawGate();
 const hasVideoCallback=typeof video.requestVideoFrameCallback==='function';
 const scheduler=new ReceiverFrameScheduler(cb=>requestAnimationFrame(cb),id=>cancelAnimationFrame(id),render);
 function requestDraw(){if(!failed)scheduler.request();}
+let frameMediaTime=null;
 function watchVideoFrame(epoch){
   if(!hasVideoCallback)return;
-  videoCallback=video.requestVideoFrameCallback(()=>{
+  videoCallback=video.requestVideoFrameCallback((_,metadata)=>{
     if(epoch!==loadEpoch||failed)return;
+    frameMediaTime=metadata.mediaTime;
     frameSerial++;requestDraw();watchVideoFrame(epoch);
   });
 }
-function resetFrameOwner(){
-  loadEpoch++;frameSerial=0;uploadedFrame=null;loadReady=false;drawGate.invalidate();
+function resetFrameOwner(waitForData=true){
+  loadEpoch++;frameSerial=0;frameMediaTime=null;uploadedFrame=null;drawGate.invalidate();
+  if(waitForData)loadReady=false;
   if(videoCallback!==null&&typeof video.cancelVideoFrameCallback==='function')
     video.cancelVideoFrameCallback(videoCallback);
   watchVideoFrame(loadEpoch);
 }
 video.addEventListener('loadeddata',()=>{loadReady=true;uploadedFrame=null;drawGate.invalidate();requestDraw();});
 video.addEventListener('seeking',()=>{
-  if(channel?.hasOutputHandoff()){reported=false;uploadedFrame=null;drawGate.invalidate();}
+  if(channel?.hasOutputHandoff()){reported=false;resetFrameOwner(false);}
 });
 for(const event of ['play','pause','playing','seeked','seeking','waiting','resize','ended','timeupdate'])
   video.addEventListener(event,requestDraw);
@@ -201,7 +204,7 @@ function render(){
       }
       // CAF may adopt the load after our first valid draw. Acknowledgement
       // polling must not depend on another picture being produced.
-      if(!reported&&channel?.rendered(scene.sources)){reported=true;canvas.hidden=false;message('');}
+      if(!reported&&channel?.rendered(scene.sources,frameMediaTime)){reported=true;canvas.hidden=false;message('');}
       renderTiming(fit);
     }catch(error){failed=true;scheduler.cancel();canvas.hidden=true;hudPanels.forEach(hideHud);hideOvertakes();message(error.message);channel?.failed(error.message);}
   }else{hudPanels.forEach(hideHud);hideOvertakes();}

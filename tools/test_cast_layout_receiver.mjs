@@ -195,10 +195,11 @@ assert.equal(load({...handoffRequest,autoplay:true}),null);
 assert.equal(load(handoffRequest),handoffRequest);
 assert.equal(channel.hasOutputHandoff(),true);
 mediaInfo={contentId:'handoff',customData:{playbackId:'handoff1'}};
-Object.assign(video,{currentTime:32.5,seeking:true});
-assert.equal(channel.rendered(4),false);
+Object.assign(video,{currentTime:32.7,seeking:true});
+assert.equal(channel.rendered(4,32.5),false);
 video.seeking=false;
-assert.equal(channel.rendered(4),true);
+assert.equal(channel.rendered(4),false);
+assert.equal(channel.rendered(4,32.5),true);
 assert.deepEqual(messages.at(-1),{type:'rendering',sources:4,playbackId:'handoff1',positionMs:32500});
 console.log('CAST_LAYOUT_RECEIVER_PASS: CAF load, main+three, source order, live geometry, quality floor, baked picture and load identity');
 

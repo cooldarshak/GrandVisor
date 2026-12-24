@@ -155,12 +155,13 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       timingAck=key;
       context.sendCustomMessage(NAMESPACE,timing.sender,{type:'timingDrawn',playbackId:timing.id,...result});
     },
-    rendered:sources=>{
+    rendered:(sources,frameMediaTime)=>{
       // The CAF player must have adopted this exact media, not the previous
       // load whose final frame can remain visible during preparation.
       if(!adopted())return false;
-      const positionMs=Math.round(video.currentTime*1000);
-      if(outputHandoff&&(video.seeking||!Number.isSafeInteger(positionMs)||positionMs<0||positionMs>604800000))return false;
+      const positionMs=Math.round(frameMediaTime*1000);
+      if(outputHandoff&&(video.seeking||!Number.isFinite(frameMediaTime)||
+        !Number.isSafeInteger(positionMs)||positionMs<0||positionMs>604800000))return false;
       context.sendCustomMessage(NAMESPACE,undefined,{type:'rendering',sources,playbackId,...(outputHandoff?{positionMs}:{})});
       return true;
     },

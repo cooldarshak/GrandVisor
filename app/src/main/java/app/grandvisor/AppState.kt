@@ -3041,6 +3041,7 @@ class AppState(
                         val drift = remotePosition - castFramePositionMs
                         val frame = googleRenderingPositionMs
                         if (castSceneConfirmed && frame != null && frame >= target - CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
+                            frame <= remotePosition + CAST_EXTERNAL_HANDOFF_DRIFT_MS &&
                             (googleTimingLoadId != loadId || googleTimingAckId == loadId) &&
                             (if (advancing) client.isPlaying else client.isPaused) &&
                             abs(drift) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS) return@withTimeoutOrNull true
@@ -3057,6 +3058,8 @@ class AppState(
                 googlePendingControls.begin(loadId)
                 googleHasPlayed = true
                 googleLoadWatchdog?.cancel(); googleLoadWatchdog = null
+                if (DiagnosticLogs.recording) android.util.Log.i("PitwallCast", "GOOGLE_PRESENTATION_ALIGNED load=$loadId " +
+                    "renderedPositionMs=$googleRenderingPositionMs localClockMs=$castFramePositionMs receiverClockMs=${client.approximateStreamPosition}")
                 handOffCastPlayback(client.approximateStreamPosition, client.streamDuration)
                 client.setPlaybackRate(speed.toDouble())
                 applyGoogleOwnedPlaybackSettings(client)
