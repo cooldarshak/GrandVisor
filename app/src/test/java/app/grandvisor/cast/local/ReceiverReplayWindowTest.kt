@@ -64,15 +64,18 @@ class ReceiverReplayWindowTest {
         val incumbent = manifest()
         val origin = 10_000_000L
         fun cut(positionMs: Long = 15_700L, windowUs: Long = 4_200_000L,
-                oldOriginUs: Long = origin, newOriginUs: Long = origin) = ReceiverReplayWindow.nextAlignedNativeCutMs(
-            incumbent, oldOriginUs, manifest(), newOriginUs, positionMs, windowUs, 350L)
+                oldOriginUs: Long = origin, newOriginUs: Long = origin) = ReceiverReplayWindow.nextAlignedNativeCut(
+            incumbent, oldOriginUs, manifest(), newOriginUs, positionMs, 4_600_000L, windowUs, 350L)?.programmePositionMs
         assertEquals(16_000L, cut())
         assertEquals(16_001L, cut(oldOriginUs = origin + 250L, newOriginUs = origin + 250L))
         assertNull(cut(oldOriginUs = origin + 250L))
         assertNull(cut(positionMs = 15_600L))
         assertNull(cut(windowUs = 6_100_000L))
-        assertNull(ReceiverReplayWindow.nextAlignedNativeCutMs(incumbent, origin,
-            manifest(videoSecond = 12_000), origin, 15_700L, 4_200_000L, 7_000L))
+        val shared = ReceiverReplayWindow.nextAlignedNativeCut(incumbent, origin, manifest(), origin,
+            15_700L, 4_600_000L, 4_200_000L, 350L)
+        assertEquals(ReceiverReplayWindow.AlignedCut(16_000_000L, 1_400_000L, 1_800_000L), shared)
+        assertNull(ReceiverReplayWindow.nextAlignedNativeCut(incumbent, origin,
+            manifest(videoSecond = 12_000), origin, 15_700L, 4_200_000L, 4_200_000L, 7_000L))
     }
 
     @Test fun aRoundedOrConflictingOriginCannotQualifyAnExactCut() {

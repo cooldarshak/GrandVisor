@@ -12,6 +12,10 @@ import org.json.JSONObject
 internal object ReceiverReplayWindow {
     private const val REPLAY_LIMIT_MS = 604_800_000L
 
+    data class AlignedCut(val programmeTimeUs: Long, val oldWindowEndUs: Long, val newWindowStartUs: Long) {
+        val programmePositionMs: Long get() = (programmeTimeUs + 999L) / 1_000L
+    }
+
     /** Millisecond-only peers are valid normal loads, but cannot prove an exact common cut. */
     fun programmeOriginUs(stream: JSONObject?): Long? {
         stream ?: return null
@@ -26,11 +30,12 @@ internal object ReceiverReplayWindow {
 
     /** Both atlases must contain the same independently decodable boundary on
      * the programme clock. The old atlas must be able to play up to it. */
-    fun nextAlignedNativeCutMs(
+    fun nextAlignedNativeCut(
         incumbent: DashManifest, incumbentOriginUs: Long, candidate: DashManifest, candidateOriginUs: Long,
-        positionMs: Long, candidateWindowStartUs: Long, maxWaitMs: Long,
-    ): Long? {
+        positionMs: Long, incumbentWindowStartUs: Long, candidateWindowStartUs: Long, maxWaitMs: Long,
+    ): AlignedCut? {
         if (positionMs !in 0L..REPLAY_LIMIT_MS ||
+            incumbentWindowStartUs < 0L || candidateWindowStartUs < 0L ||
             incumbentOriginUs !in 0L..REPLAY_LIMIT_MS * 1_000L || candidateOriginUs !in 0L..REPLAY_LIMIT_MS * 1_000L)
             return null
         val positionUs = positionMs * 1_000L
@@ -40,17 +45,19 @@ internal object ReceiverReplayWindow {
         if (!candidateVideo.covers(candidatePositionUs, candidateDuration)) return null
         val next = candidateVideo.getSegmentNum(candidatePositionUs, candidateDuration) + 1L
         if (next - candidateVideo.firstSegmentNum !in 0L until candidateVideo.getSegmentCount(candidateDuration)) return null
-        val boundaryUs = candidateVideo.getTimeUs(next) + candidateOriginUs
+        val candidateCutUs = candidateVideo.getTimeUs(next)
+        val boundaryUs = Math.addExact(candidateCutUs, candidateOriginUs)
         val incumbentVideo = videoIndex(incumbent) ?: return null
         val incumbentDuration = incumbent.getPeriodDurationUs(0)
         val incumbentCut = boundaryUs - incumbentOriginUs
-        if (incumbentCut <= 0L || !incumbentVideo.covers(incumbentCut - 1L, incumbentDuration)) return null
+        if (incumbentCut <= incumbentWindowStartUs || candidateCutUs < candidateWindowStartUs ||
+            !incumbentVideo.covers(incumbentCut - 1L, incumbentDuration)) return null
         val previous = incumbentVideo.getSegmentNum(incumbentCut - 1L, incumbentDuration)
         val previousEnd = Math.addExact(incumbentVideo.getTimeUs(previous),
             incumbentVideo.getDurationUs(previous, incumbentDuration))
-        val boundaryMs = (boundaryUs + 999L) / 1_000L
-        return boundaryMs.takeIf { previousEnd == incumbentCut && it - positionMs in 1L..maxWaitMs &&
-            startPositionMs(candidate, candidateOriginUs / 1_000L, it, candidateWindowStartUs) != null }
+        val cut = AlignedCut(boundaryUs, incumbentCut - incumbentWindowStartUs, candidateCutUs - candidateWindowStartUs)
+        return cut.takeIf { previousEnd == incumbentCut && it.programmePositionMs - positionMs in 1L..maxWaitMs &&
+            startPositionMs(candidate, candidateOriginUs / 1_000L, it.programmePositionMs, candidateWindowStartUs) != null }
     }
 
     fun startPositionMs(manifest: DashManifest, originMs: Long, targetMs: Long,
