@@ -217,6 +217,8 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var continuationPictureWatch: Job? = null
     private var samePlayerDecoderSerial = 0L
     private var samePlayerReplayStartedMs = 0L
+    private var receiverProgrammeTrace: ProgrammeSinkTrace? = null
+    private var continuationAudioBaseline: JSONObject? = null
     private var videoDecoderSerial = 0L
     private var receiverSourceAllocations: Media3SourceAllocationLedger? = null
     private var unretiredTimelineOwner: ExoPlayer? = null
@@ -1030,13 +1032,11 @@ class PitwallReceiverActivity : ComponentActivity() {
                         "The replacement relay does not contain the requested programme audio"
                     }
                 }
-                val nativeFormat = if (verifiedDash != null && candidateMetadata.has("pitwallStream"))
-                    requireNativeRelayVideoFormat(verifiedDash, request != null) else null
-                if (nativeFormat != null) nativeComposedRepresentation(candidateMetadata)?.let { expected ->
-                    require(expected == nativeFormat.id) { "The replacement relay video identity changed" }
+                val offeredFormat = verifiedDash?.takeIf { candidateMetadata.has("pitwallStream") }
+                    ?.let(::nativeRelayVideoFormat)
+                if (offeredFormat != null) nativeComposedRepresentation(candidateMetadata)?.let { expected ->
+                    require(expected == offeredFormat.id) { "The replacement relay video identity changed" }
                 }
-                val relayReadyMs = android.os.SystemClock.elapsedRealtime()
-                if (!ownsCandidate()) return@launch
                 if (replayOrigin != null && initialTimeline != null && priorPlayer != null) {
                     val requestedMs = candidate.snapshot(displayedControllerPosition()).positionMs
                     if (initialTimeline.position(replayOrigin, requestedMs) != null &&
@@ -1063,6 +1063,11 @@ class PitwallReceiverActivity : ComponentActivity() {
                         optionalReplayWarmup = startupJob
                     }
                 }
+                // Relay bytes are scoped to the validated offer. Warm them while
+                // the decoder probe runs, even when no entitlement call is needed.
+                val nativeFormat = offeredFormat?.let { requireNativeRelayVideoFormat(it, request != null) }
+                val relayReadyMs = android.os.SystemClock.elapsedRealtime()
+                if (!ownsCandidate()) return@launch
                 fun requestedPosition() = candidate.snapshot(replayOrigin?.let { displayedControllerPosition() })
                 fun sameGrantProgramme(target: DashManifest?): Boolean {
                     val incumbentPlayer = priorPlayer ?: return false
@@ -1375,6 +1380,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         val source = requireNotNull(receiverSourceAllocations).source(
             candidate, Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
         check(player === current && (decoderCount == 1 || continuationRollback?.returning == true && decoderCount == 0))
+        continuationAudioBaseline = receiverProgrammeTrace?.takeIf { DiagnosticLogs.recording }?.snapshot()
         beginRequestedLoad(body, requested.playing, requested.speed, requested.volume)
         samePlayerReplayLoad = id
         samePlayerDecoderSerial = videoDecoderSerial
@@ -1440,6 +1446,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         fun current() = ownsRecovery() && DefaultNetworkEpoch.snapshot() == rollback.network
         if (rollback.returning || samePlayerReplayLoad != rollback.rejectedLoad || !current()) return false
         rollback.returning = true
+        reportContinuationAudio(rollback.rejectedLoad, "RECOVERY")
         Log.w("PitwallReceiver", "CAST_REPLAY_OUTPUT_RECOVERY load=${rollback.rejectedLoad} reason=$reason")
         continuationRecoveryJob = lifecycleScope.launch {
             var prepared: PreparedReplayTimeline? = null
@@ -1652,8 +1659,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    private suspend fun requireNativeRelayVideoFormat(manifest: DashManifest, protectedOffer: Boolean): Format {
-        val format = nativeRelayVideoFormat(manifest)
+    private suspend fun requireNativeRelayVideoFormat(format: Format, protectedOffer: Boolean): Format {
         val supported = withContext(Dispatchers.Default) { ReceiverCodecSelector().offersVideoFormat(format, protectedOffer) }
         require(supported) { "The TV has no hardware decoder advertising the replacement video format" }
         return format
@@ -1748,7 +1754,9 @@ class PitwallReceiverActivity : ComponentActivity() {
         val requestedScene = custom?.optJSONObject("pitwallScene")?.let(CastSceneProtocol::decode)
         val correlation = SceneCodecTimestampCorrelation()
         val cadence = AdaptivePlaybackCadenceObserver(this, correlation).apply { composedSingle = requestedScene != null }
-        val renderers = ThinningRenderersFactory(this, cadence).setEnableDecoderFallback(false)
+        val programmeTrace = if (nativeComposedRepresentation(custom) != null) ProgrammeSinkTrace() else null
+        receiverProgrammeTrace = programmeTrace
+        val renderers = ThinningRenderersFactory(this, cadence, programmeTrace).setEnableDecoderFallback(false)
             .setMediaCodecSelector(ReceiverCodecSelector())
         val selector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(this)
         if (direct) selector.parameters = selector.buildUponParameters()
@@ -2132,6 +2140,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         val retainedPlayerLoad = samePlayerReplayLoad
         retainedPlayerLoad?.let { load ->
             samePlayerReplayLoad = null
+            reportContinuationAudio(load, "FIRST_PICTURE")
             continuationPictureWatch?.cancel(); continuationPictureWatch = null
             val rollback = continuationRollback
             continuationRollback = null
@@ -2164,6 +2173,15 @@ class PitwallReceiverActivity : ComponentActivity() {
             "videoDecoders=$decoderCount")
         if (pitwallPeer) connection?.send(FcastProtocol.RENDERING, JSONObject().put("sources", scene?.sources ?: 1)
             .put("playbackId", playbackId()))
+    }
+
+    private fun reportContinuationAudio(load: String, stage: String) {
+        val before = continuationAudioBaseline.also { continuationAudioBaseline = null } ?: return
+        if (!DiagnosticLogs.recording) return
+        val after = receiverProgrammeTrace?.snapshot() ?: return
+        val verdict = ProgrammeSinkTrace.verdict(before, after)
+        Log.i("PitwallReceiver", "CAST_REPLAY_PROGRAMME_SINK load=$load stage=$stage verdict=$verdict " +
+            "before=$before after=$after")
     }
 
     private fun alignOutputHandoff(body: JSONObject) {
@@ -2432,6 +2450,8 @@ class PitwallReceiverActivity : ComponentActivity() {
         pendingAuthorization=null
         pendingReplayPositionMs = null
         samePlayerReplayLoad = null
+        continuationAudioBaseline = null
+        receiverProgrammeTrace = null
         continuationRollback = null
         continuationRecoveryJob?.cancel(); continuationRecoveryJob = null
         continuationPictureWatch?.cancel(); continuationPictureWatch = null
