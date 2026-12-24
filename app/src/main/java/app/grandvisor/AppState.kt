@@ -1135,6 +1135,7 @@ class AppState(
     private var remoteWallClockBaseMs: Long? = null
     private data class DirectReceiverWallClock(val loadId: String, val epoch: Long, val windowUtcMs: Long, val receivedAtMs: Long)
     private var directReceiverWallClock: DirectReceiverWallClock? = null
+    private var lastPairedPlaybackClockMs: Long? = null
     private data class BakedReceiverPlayhead(val loadId: String, val epoch: Long, val positionMs: Long,
                                              val receivedAtMs: Long, val running: Boolean, val speed: Float)
     private var bakedReceiverPlayhead: BakedReceiverPlayhead? = null
@@ -1160,6 +1161,7 @@ class AppState(
         googleTimingClockProbe.invalidate()
         castCoordinator.beginLoad(id, holdAudio)
         directReceiverWallClock = null
+        lastPairedPlaybackClockMs = null
         bakedReceiverPlayhead = null
         pendingRetainedLayout = null
         retainedCastUndo = null
@@ -1805,10 +1807,12 @@ class AppState(
         val advancing = playing
         fun current() = currentExternalArchiveHandoff(handoff) && playing == advancing
         fun exactTarget(): Long? {
+            val sample = lastPairedPlaybackClockMs ?: return null
+            if (android.os.SystemClock.elapsedRealtime() - sample !in 0L..CAST_EXTERNAL_LIVE_CLOCK_AGE_MS) return null
             val remoteStart = remoteWallClockBaseMs ?: castSourceWallClockBaseMs ?: native.relay.phoneWindowStartMs
             val programmeStart = programme.windowStartMs()
-            if (remoteStart == null || programmeStart == null || remoteStart <= 0L || programmeStart <= 0L) return null
-            return (remoteStart + remoteCastClock.positionMs() - programmeStart).takeIf { it >= 0L }
+            if (remoteStart == null || remoteStart <= 0L) return null
+            return directorLiveJoinPosition(Math.addExact(remoteStart, remoteCastClock.positionMs()), programmeStart, audio.duration)
         }
         programme.suspendForRemotePlayback(false)
         programme.setProtectedCompositionVideoRole(false, 1, 1)
@@ -2809,6 +2813,8 @@ class AppState(
                     } else null
                     val previousClockEpoch = castTimingEpoch
                     if (!castCoordinator.acceptClock(packetId, body.optLong("clockEpoch", 0L))) return
+                    lastPairedPlaybackClockMs = android.os.SystemClock.elapsedRealtime()
+                        .takeIf { packetId == localLoadId && state in 1..2 && !body.optBoolean("buffering", true) }
                     if (previousClockEpoch != castTimingEpoch) castTimingClockProbe.invalidate()
                     if (DiagnosticLogs.recording && packetId == localLoadId && state in 1..2) {
                         app.grandvisor.cast.local.ReceiverDecoderReceipt.decode(body.optJSONObject("decoderReceipt"),
