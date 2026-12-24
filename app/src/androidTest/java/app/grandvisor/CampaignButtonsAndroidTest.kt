@@ -95,6 +95,18 @@ class CampaignButtonsAndroidTest {
             }
             top()
         }
+        fun setResourcesVisible(visible: Boolean) {
+            val show = "A4 resource tests"
+            val hide = "Hide resource tests"
+            val expectedState = if (visible) hide else show
+            val action = if (visible) show else hide
+            top()
+            waitFor("Resource tests are ${if (visible) "expanded" else "collapsed"}") {
+                if (find(expectedState, false)) return@waitFor true
+                if (find(action, true)) inst.waitForIdleSync()
+                find(expectedState, false)
+            }
+        }
         fun idle() {
             assertFalse(PlanRBenchmarkRequest.running)
             inst.runOnMainSync {
@@ -143,17 +155,17 @@ class CampaignButtonsAndroidTest {
             tap("Run A3.1 qualification", "Start a recorded replay", 1, PlanA22Launch.Action.QUALIFICATION)
             refuseWithoutLogging("Run A4-01 feed switching test")
             tap("Run remaining A3.1 tests", "Start a recorded replay", 2, PlanA22Launch.Action.QUALIFICATION_REMAINING)
-            press("A4 resource tests")
+            setResourcesVisible(true)
             refuseWithoutLogging(A4ResourceRun.SCREEN.label)
-            press("Hide resource tests")
+            setResourcesVisible(false)
             tap("Run complete Plan", "Start a recorded replay", 3, PlanA22Launch.Action.COMPLETE)
-            press("A4 resource tests")
+            setResourcesVisible(true)
             refuseWithoutLogging("Compare map and tower CPU · 1 feed")
-            press("Hide resource tests")
+            setResourcesVisible(false)
             tap("Run complete Plan", "Start a recorded replay", 4, PlanA22Launch.Action.COMPLETE)
-            press("A4 resource tests")
+            setResourcesVisible(true)
             refuseWithoutLogging("Compare map and tower CPU · 4 feeds")
-            press("Hide resource tests")
+            setResourcesVisible(false)
             repeat(3) { tap("Run complete Plan", "Start a recorded replay", it + 5, PlanA22Launch.Action.COMPLETE) }
             repeat(2) { tap("Run remaining benchmark", "No saved benchmark", it + 8, PlanA22Launch.Action.REMAINING) }
         } finally {
