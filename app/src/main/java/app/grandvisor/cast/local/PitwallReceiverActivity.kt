@@ -1633,6 +1633,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             (0 until group.length).any { group.isTrackSelected(it) && group.getTrackFormat(it).id == id } }
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun queuedWindowMatches(queue: QueuedReplayCut, window: Timeline.Window): Boolean {
         val manifest = window.manifest as? DashManifest ?: return false
         val format = runCatching { nativeRelayVideoFormat(manifest) }.getOrNull() ?: return false
@@ -1654,7 +1655,10 @@ class PitwallReceiverActivity : ComponentActivity() {
         queue.body.put("time", requested.positionMs / 1_000.0).put("speed", requested.speed).put("volume", requested.volume)
         val programme = queue.rollback.programmeIndex?.takeIf { isProgrammeSelected(current, it) && valid }
         continuationRollback = queue.rollback
-        beginReplayContinuation(queue.continuation, queue.body, requested, null, programme)
+        // Leave the frame gate closed if the transition arrived on a different
+        // timeline. Recovery can then restore the verified incumbent layout.
+        beginReplayContinuation(queue.continuation, queue.body, requested,
+            requested.positionMs.takeUnless { valid }, programme)
         samePlayerDecoderSerial = queue.decoderSerial
         samePlayerReplayStartedMs = queue.startedMs
         receiverClipStartUs = queue.cut.newWindowStartUs
