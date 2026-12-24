@@ -198,6 +198,8 @@ Smart Director loads its route qualification file off the UI thread and reuses t
 
 ### Output coverage for A4 and A5
 
+The current candidate defers standalone protected Chromecast pending an independent receiver grant from F1 TV. The clear Google Cast, GrandVisor Cast, local playback and supported wireless-display entries below remain in the candidate verification scope.
+
 Treat protection, playback ownership and receiver capability as independent acceptance dimensions. Use the existing authorization, Widevine and receiver protocol on each route. Run the same scenario with current-source identity, picture and audio continuity, focus, decoder ownership, timing and resources measured separately. Keep receiver load IDs in the evidence so a sender receipt cannot stand in for TV presentation.
 
 | Route | Director candidate | Open evidence or engineering |

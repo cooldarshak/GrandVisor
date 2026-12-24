@@ -1,5 +1,6 @@
 package app.grandvisor.cast.local
 
+import android.content.Context
 import androidx.annotation.OptIn
 import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
@@ -16,12 +17,12 @@ internal class ReceiverCodecSelector(private val upstream: MediaCodecSelector = 
 
     /** Check advertised capability without acquiring a codec. Before the TV
      * requests a protected offer, its eventual DRM output mode is unknown. */
-    fun offersVideoFormat(format: Format, protectedOffer: Boolean, secureOutput: Boolean? = null): Boolean {
+    fun offersVideoFormat(context: Context, format: Format, protectedOffer: Boolean, secureOutput: Boolean? = null): Boolean {
         val mime = format.sampleMimeType?.takeIf { it.startsWith("video/") } ?: return false
         if (format.drmInitData != null && !protectedOffer) return false
         val modes = if (secureOutput != null) listOf(secureOutput) else if (protectedOffer) listOf(true, false) else listOf(false)
         return modes.any { secure ->
-            getDecoderInfos(mime, secure, false).any { it.isFormatSupported(format) }
+            getDecoderInfos(mime, secure, false).any { it.isFormatSupported(context, format) }
         }
     }
 }

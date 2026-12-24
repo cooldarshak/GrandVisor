@@ -1,5 +1,6 @@
 package app.grandvisor.cast.local
 
+import android.content.Context
 import android.media.MediaFormat
 import androidx.annotation.OptIn
 import androidx.media3.common.Format
@@ -15,13 +16,13 @@ internal class ReceiverCodecEnvelope private constructor(
     private val width: Int,
     private val height: Int,
 ) {
-    fun supports(decoderName: String?, secureOutput: Boolean, current: Format, candidate: Format,
+    fun supports(context: Context, decoderName: String?, secureOutput: Boolean, current: Format, candidate: Format,
                  codedWidth: Int, codedHeight: Int, speed: Float): Boolean {
         val rate = candidate.frameRate.toDouble() * speed
         if (info.name != decoderName || info.secure != secureOutput || !rate.isFinite() || rate <= 0.0 ||
             codedWidth !in 1..width || codedHeight !in 1..height) return false
         return runCatching {
-            info.isFormatSupported(candidate) && info.isVideoSizeAndRateSupportedV21(codedWidth, codedHeight, rate) &&
+            info.isFormatSupported(context, candidate) && info.isVideoSizeAndRateSupportedV21(codedWidth, codedHeight, rate) &&
                 info.canReuseCodec(current, candidate).result != DecoderReuseEvaluation.REUSE_RESULT_NO
         }.getOrDefault(false)
     }

@@ -9,6 +9,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -42,9 +43,10 @@ class ReceiverCodecSelectorTest {
             .setDrmInitData(DrmInitData(DrmInitData.SchemeData(C.WIDEVINE_UUID, "video/mp4", byteArrayOf(1))))
             .build()
 
-        assertFalse(selector.offersVideoFormat(protected, protectedOffer = false))
+        val context = RuntimeEnvironment.getApplication()
+        assertFalse(selector.offersVideoFormat(context, protected, protectedOffer = false))
         assertTrue(secureQueries.isEmpty())
-        assertFalse(selector.offersVideoFormat(protected, protectedOffer = true))
+        assertFalse(selector.offersVideoFormat(context, protected, protectedOffer = true))
         assertEquals(listOf(true, false), secureQueries)
     }
 }

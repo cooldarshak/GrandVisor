@@ -3,7 +3,6 @@ package app.grandvisor.cast.local
 import android.app.Presentation
 import android.content.Context
 import android.media.MediaRouter
-import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.Display
@@ -162,7 +161,6 @@ internal class ExternalDisplayController(private val activity: FragmentActivity,
     }
 
     private fun protectedProfile(display: Display): String? {
-        if (Build.VERSION.SDK_INT < 31) return null
         val product = display.deviceProductInfo ?: return null
         val manufacturer = product.manufacturerPnpId?.takeIf { it.isNotBlank() } ?: return null
         val id = product.productId?.takeIf { it.isNotBlank() } ?: return null

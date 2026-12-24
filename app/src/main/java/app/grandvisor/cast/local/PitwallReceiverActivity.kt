@@ -64,10 +64,12 @@ import java.net.ServerSocket
 import java.net.Socket
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import org.json.JSONObject
 
@@ -1220,7 +1222,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                     val format = requireNotNull(nativeFormat)
                     val actualSecureOutput = (retainedGrant ?: owned)?.secureOutput == true
                     val supported = withContext(Dispatchers.Default) {
-                        ReceiverCodecSelector().offersVideoFormat(format, request != null, actualSecureOutput)
+                        ReceiverCodecSelector().offersVideoFormat(applicationContext, format, request != null, actualSecureOutput)
                     }
                     if (!ownsCandidate()) return@launch
                     require(supported) { "The TV's authorized output mode cannot decode the extended HEVC atlas" }
@@ -1456,7 +1458,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             val decoderSerial = videoDecoderSerial
             val secure = secureOutput
             val supported = withContext(Dispatchers.Default) {
-                envelope.supports(decoder, secure, currentFormat, format, atlas.codedWidth, atlas.codedHeight, speed)
+                envelope.supports(applicationContext, decoder, secure, currentFormat, format, atlas.codedWidth, atlas.codedHeight, speed)
             }
             if (!supported || owner !== player || owner.videoFormat != currentFormat ||
                 decoderSerial != videoDecoderSerial || decoderCount != 1 ||
@@ -1956,7 +1958,9 @@ class PitwallReceiverActivity : ComponentActivity() {
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private suspend fun requireNativeRelayVideoFormat(format: Format, protectedOffer: Boolean): Format {
-        val supported = withContext(Dispatchers.Default) { ReceiverCodecSelector().offersVideoFormat(format, protectedOffer) }
+        val supported = withContext(Dispatchers.Default) {
+            ReceiverCodecSelector().offersVideoFormat(applicationContext, format, protectedOffer)
+        }
         require(supported) { "The TV has no hardware decoder advertising the replacement video format" }
         return format
     }

@@ -16118,7 +16118,7 @@ class AppState(
         val base = nativeCastScene(session, allowSubset = true) ?: return
         val sources = edit.cameras.associate { it.driver to session.sourceLabels.indexOf(it.offer.profileLabel) }
         val now = android.os.SystemClock.elapsedRealtime()
-        val directed = NativeDirectorScene(session, localLoadId, edit.epoch, localCastSelection(), base, layout,
+        val directed = NativeDirectorScene(session, localLoadId, edit.epoch, localCastSelection(), base, layout, sources,
             edit.deadlineMs, edit.view, edit.shot, edit.visits.filter { it.driver in sources },
             if (edit.view == DirectorView.PIT_EXIT) PitExitPresentation().also { it.installed(now) } else null,
             edit.isAuthorized)
@@ -16163,7 +16163,7 @@ class AppState(
         val authorization = sessions[session.contentId] ?: return false
         val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return false
         val permission = playOfferEpoch.ticket()
-        val directed = NativeDirectorScene(session, undo.playbackId, epoch, localCastSelection(), base, projection,
+        val directed = NativeDirectorScene(session, undo.playbackId, epoch, localCastSelection(), base, projection, sources,
             undo.retireAtMs, view, shot, visits,
             if (view == DirectorView.PIT_EXIT) PitExitPresentation().also { it.installed(now) } else null) {
                 auth == AuthState.SIGNED_IN && api === account && account.ascendon == token &&

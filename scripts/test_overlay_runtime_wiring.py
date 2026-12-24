@@ -397,7 +397,7 @@ class LiveOverlayWiringTest(unittest.TestCase):
         self.assertIn("FrameOptions(app.settings.nativeRustStitching", cast_protocol)
         self.assertIn("val nativeRequested = options.nativeRequested", sender)
         frame_worker = sender.split("val (message, carCount) = withContext(Dispatchers.Default)", 1)[1].split(
-            "if (app.castTimingEpoch!=epoch", 1)[0]
+            "if (currentEpoch()!=epoch", 1)[0]
         self.assertIn("samplePitBasis(pitTiming, now, leader, nativeRequested, savedPitLoss)", frame_worker)
         self.assertIn("carFractions = fractions", frame_worker)
         self.assertNotIn("app.", frame_worker)
@@ -529,21 +529,21 @@ class LiveOverlayWiringTest(unittest.TestCase):
         )
         self.assertIn("check(protectedCompositionHost === host)", clear)
         self.assertIn("F1_SCENE_UI_ACTIVATED path=CLEAR_ARCHIVE", clear)
-        live = app.split("private fun startTvLiveCompositionIfEligible", 1)
-        # Verify the live rolling capture activation, not a dormant helper.
-        live = live[-1]
+        live = app.split("private fun startRealF1DashCapture(", 1)[1]
+        retained, activation = live.split("} else if (!composedPlaybackStarted) {", 1)
+        self.assertIn("if (!composedPlaybackStarted && ownsRetainedLive())", retained)
         self.assertLess(
-            live.index("showProtectedCompositionPresentation(host, selectedTiles, audioTile,"),
-            live.index("publishInstalledRollingScene(host.feed, labels, layout, selectedTiles, rollingTileBinding)")
+            activation.index("showProtectedCompositionPresentation(host, selectedTiles, audioTile,"),
+            activation.index("publishInstalledRollingScene(host.feed, labels, layout, selectedTiles, rollingTileBinding)")
         )
-        self.assertIn("F1_SCENE_UI_ACTIVATED path=PROTECTED_LIVE", live)
+        self.assertIn("F1_SCENE_UI_ACTIVATED path=PROTECTED_LIVE", activation)
         self.assertIn("F1_SCENE_UI_ACTIVATED path=PROTECTED_ARCHIVE", app)
 
     def test_cast_receiver_waits_for_gl_draw_and_rejects_raw_atlas(self):
         app = source("AppState.kt")
         receiver = source("cast/local/PitwallReceiverActivity.kt")
         self.assertIn("castVideoScene(relay.session)", app)
-        self.assertIn("nativeCastScene(session)", app)
+        self.assertIn("nativeCastScene(next)", app)
         self.assertIn("scene.quads() // Validate coordinates", source("cast/CastSceneProtocol.kt"))
         self.assertIn("raw-atlas fallback is disabled", receiver)
         self.assertIn("onFirstFrame = { if (this@PitwallReceiverActivity.player === current", receiver)

@@ -27,7 +27,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("newFeed(stream, startWithVideo = false)", staged)
         self.assertLess(staged.index("if (!currentAddition()) return@task"), staged.index("player.seekTo(position)"))
         self.assertLess(staged.index("if (positions.size != staged.size)"), staged.index("player.seekTo(position)"))
-        self.assertIn("it >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS", app)
+        reserve = app.split("private fun directorLiveProgrammeHasReserve()", 1)[1].split(
+            "private fun directorMayStartCamera()", 1)[0]
+        self.assertIn("(sample.bufferedMs ?: 0L) >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS", reserve)
+        self.assertRegex(reserve, r"totalBufferedDuration \?: 0L\) >=\s+PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS")
         self.assertIn("playing && directorLiveProgrammeHasReserve()", app)
 
     def test_director_automation_uses_an_owned_installed_exchange(self):
@@ -267,8 +270,8 @@ class ProductionWiringTests(unittest.TestCase):
         invalidate=state.split("private fun invalidateCatalogue(",1)[1].split("private fun catalogueCurrent",1)[0]
         self.assertLess(invalidate.index("cataloguePageLoads.clear()"),invalidate.index("catalogueFlights.invalidate()"))
         self.assertLess(invalidate.index("catalogueFlights.invalidate()"),invalidate.index("retiredHome?.cancel()"))
-        self.assertEqual(2,state.count("val captureTicket=playbackWork.prepareCapture(capture)"))
-        self.assertEqual(1,state.count("val captureTicket=playbackWork.prepareCapture(capture,refreshInstalled=overlap)"))
+        self.assertEqual(1,state.count("val captureTicket=playbackWork.prepareCapture(capture)"))
+        self.assertEqual(2,len(re.findall(r"val captureTicket=playbackWork.prepareCapture\(capture,\s*refreshInstalled\s*=\s*overlap\)",state)))
         self.assertEqual(3,state.count("if(!playbackWork.ownsCapture(captureTicket))return"))
         self.assertEqual(3,state.count("playbackWork.launchCapture(scope,captureTicket"))
         publisher=contents("app/src/main/java/app/grandvisor/cast/CastTimingPublisher.kt")
@@ -1303,7 +1306,10 @@ class ProductionWiringTests(unittest.TestCase):
         cast = state.split("private fun prepareNativeComposedCast(", 1)[1].split("private suspend fun awaitCastLayout(", 1)[0]
         self.assertIn("selection != tiles.map { it.id to it.feed }", cast)
         self.assertIn("while (accepted == null)", cast)
-        self.assertLess(cast.index("val candidate = awaitCastLayout"), cast.index("if (live || next.coversReplayClock(admittedTarget)) accepted = candidate"))
+        self.assertLess(cast.index("val candidate = awaitCastLayout"),
+                        cast.index("if (incumbentClockReady() && (liveEdge || next.coversHandoffClock(admittedTarget))) accepted = candidate"))
+        self.assertLess(cast.index("if (!incumbentClockReady() || !liveEdge && !next.coversHandoffClock(admittedTarget))"),
+                        cast.index("loadNativeComposedCast(next"))
         self.assertLess(cast.index("next.selectAudio(latestAudio.feed.sourceStream.profileLabel)"), cast.index("loadNativeComposedCast(next"))
         self.assertIn("(nativeComposedCast ?: preparingNativeCast)?.let", state)
         self.assertIn("nativeComposedCast != null || preparingNativeCast != null", state)
@@ -1603,7 +1609,7 @@ class ProductionWiringTests(unittest.TestCase):
         audio=state.split("fun setAudio(",1)[1].split("private fun deferArchiveAudioSelection(",1)[0]
         self.assertIn("protectedRollingSceneActive&&tile===protectedCompositionHost",audio)
         self.assertIn("resumeLocalSingleFallback(selected,tile)",audio)
-        self.assertIn("if(!isLive&&(restartRollingComposition||restartPreflightComposition))target",state)
+        self.assertIn("!isLive && (restartRollingComposition || restartPreflightComposition) -> target",state)
         self.assertIn("--tests app.grandvisor.PlanRNativeFallbackPolicyTest",contents(".github/workflows/android-debug-apk.yml"))
 
     def test_plan_r_detached_protected_retirement_and_surface_watchdog(self):
@@ -1697,7 +1703,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("PlanRNativeFallbackPolicy.choose",handback)
         self.assertLess(handback.index("applyVideoBudget()"),handback.index("prepareAfterRemoteHandback()"))
         self.assertIn("if(single&&returning.size>=2)",handback)
-        self.assertIn("if(finiteHost==null||it===finiteHost)it.feed.prepareAfterRemoteHandback()",handback)
+        self.assertIn("if(it.feed !== preparedExternalFeed && (finiteHost==null||it===finiteHost)) it.feed.prepareAfterRemoteHandback()",handback)
         self.assertIn("seekFromControls(localTarget)",handback)
         clear=state.split("private fun prepareFullSceneCast(",1)[1].split("private fun prepareBakedCast(",1)[0]
         self.assertIn("val sourceOwners=castTiles.map{it.id to it.feed}",clear)
@@ -1745,7 +1751,9 @@ class ProductionWiringTests(unittest.TestCase):
         authorize="requireNotNull(account).authorize(request)"
         self.assertIn("val retainPrevious=active&&player!=null&&renderingReported",play)
         self.assertIn("pendingAuthorization!==candidate",play)
-        self.assertLess(play.index("requireNativeRelayVideoFormat(verifiedDash"), play.index(authorize))
+        self.assertLess(play.index("verifyRelayManifest(nextBody,preflightFactory)"),
+                        play.index("requireNativeRelayVideoFormat(it, request != null)"))
+        self.assertLess(play.index("requireNativeRelayVideoFormat(it, request != null)"), play.index(authorize))
         self.assertLess(play.index(authorize),play.index("loadingJob=null // Do not cancel"))
         self.assertLess(play.index("verifyRelayManifest(nextBody,preflightFactory)"),play.index("loadingJob=null // Do not cancel"))
         self.assertIn("connection!==priorConnection",play)
@@ -1754,10 +1762,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("candidate.retainedTransport(PendingReceiverLoad.Transport(",play)
         self.assertIn("incumbent.playWhenReady = transport.playing",play)
         self.assertIn("retainedLoadRollback?.takeIf{it.owner===priorPlayer}",play)
-        self.assertLess(play.index("rollback?.entitlementUntouched=false"),play.index(authorize))
+        self.assertLess(play.index("rollback?.entitlementUntouched = false"),play.index(authorize))
         self.assertNotIn("priorPlayer?.pause()", play)
-        self.assertLess(play.index(authorize), play.index("val requested = requestedPosition()"))
-        self.assertIn("retainedLoadRollback=null",play)
+        self.assertLess(play.index(authorize), play.index("var requested = requestedPosition()"))
+        self.assertIn("retainedLoadRollback = null",receiver.split("private fun beginReplayContinuation(",1)[1])
         self.assertIn("callTimeout(2L,java.util.concurrent.TimeUnit.SECONDS)",receiver)
         self.assertIn("ReceiverMediaPolicy.validateResource(spec.uri.toString(), peer, origin, scopedPitwallPeer)",receiver)
         self.assertIn("else relayDataFactory(body)",receiver)
@@ -1782,7 +1790,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(play.index(window_check), play.index(authorize))
         self.assertLess(play.index("val pendingAccount"), play.index("val initialTimeline"))
         self.assertLess(play.index("val relayReadyMs"), play.index("pendingAccount?.await()"))
-        self.assertLess(play.index("refreshed.authorize(request)"), play.index("val requested = requestedPosition()"))
+        self.assertLess(play.index("refreshed.authorize(request)"), play.index("var requested = requestedPosition()"))
         self.assertLess(play.index("NativeAudioControl.containsProgramme(verifiedDash, programme)"),
                         play.index(authorize))
         self.assertIn("candidate.snapshot(displayedControllerPosition())",play)
@@ -1803,11 +1811,12 @@ class ProductionWiringTests(unittest.TestCase):
         prefix = "app/src/main/java/app/grandvisor/"
         controller = contents(prefix + "AppState.kt")
         receiver = contents(prefix + "cast/local/PitwallReceiverActivity.kt")
+        play = receiver.split("private fun play(body: JSONObject)", 1)[1].split("private fun ownReplayStartup(", 1)[0]
         watchdog = controller.split("private fun watchLocalLoad(", 1)[1].split("private fun watchGoogleLoad(", 1)[0]
         self.assertLess(watchdog.index('put("action", "cancelReplacement")'), watchdog.index("FcastProtocol.STOP"))
         self.assertIn("it.nextId == loadId && it.connection === connection", watchdog)
-        self.assertIn('request.optString("retainedPlaybackId") != playbackId()', receiver)
-        self.assertIn('request.optString("playbackId") != candidate.id', receiver)
+        self.assertIn("FcastProtocol.matchesReplacementCancellation(request, playbackId(), candidate.id)", receiver)
+        self.assertIn("FcastProtocol.matchesReplacementCancellation(request, changing.previousLoad, changing.rejectedLoad)", receiver)
         keep = receiver.split("private fun retainReceiverProgramme(", 1)[1].split("private fun selectNativeAudio(", 1)[0]
         self.assertLess(keep.index("!rollback.entitlementUntouched"), keep.index("++loadEpoch"))
         self.assertLess(keep.index("pendingAuthorization = null"), keep.index("previousJob?.cancel()"))
@@ -1817,9 +1826,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("retiredNativePump?.cancel()",owners)
         self.assertIn("pendingLoad.seek(target)",receiver)
         self.assertIn("pendingAuthorization?.snapshot()?.positionMs ?: pendingReplayPositionMs ?: displayedControllerPosition()",receiver)
-        self.assertIn("val requestedMs = candidate.snapshot(time).positionMs", play)
-        self.assertIn("ReceiverReplayWindow.startPositionMs(it, originMs, targetMs, window.positionInFirstPeriodUs)", receiver)
-        self.assertIn("if (active && current != null && pendingReplayPositionMs == null)", receiver)
+        self.assertIn("val requestedMs = candidate.snapshot(displayedControllerPosition()).positionMs", play)
+        self.assertIn("ReceiverReplayWindow.startPositionMs(it, retainedOrigin, targetMs, window.positionInFirstPeriodUs)", receiver)
+        self.assertIn("if (active && current != null && (pendingReplayPositionMs == null || samePlayerReplayLoad != null))", receiver)
         self.assertIn("next.playWhenReady = pendingReplayPositionMs == null && desiredPlaying", receiver)
         self.assertIn("CastTimingLayer(timingState, model.width, model.height, remember { { displayedControllerPosition() } }",receiver)
         self.assertIn("setReceiverPlaying(!requested)",receiver)
@@ -1829,9 +1838,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(old_error.index("if(pendingAuthorization!=null)"),old_error.index("liveWindowRecovery.tryRecover"))
         old_state=receiver.split("override fun onPlaybackStateChanged(state: Int)",1)[1].split("override fun onIsPlayingChanged",1)[0]
         self.assertLess(old_state.index("if(pendingAuthorization!=null)return"),old_state.index("if (state == Player.STATE_ENDED) stopPlayback()"))
-        self.assertIn("if (!active || renderingReported || pendingAuthorization!=null || pendingReplayPositionMs != null) return",receiver)
+        self.assertRegex(receiver,r"if \(!active \|\| renderingReported \|\| pendingAuthorization!=null \|\| pendingReplayPositionMs != null \|\|\s+retiringFailedContinuation\(\)\) return")
         self.assertIn("NativeAudioControl.canConfirmPicture(picturePresented, nativeProgrammeAudio,",receiver)
-        self.assertIn("if (nativeProgrammeAudio && confirmedNativeAudio == null) 0f else desiredVolume",receiver)
+        self.assertIn("if (waitingForWindow || nativeProgrammeAudio && confirmedNativeAudio == null) 0f else desiredVolume",receiver)
         self.assertIn("setPreferredAudioLabels(NativeAudioControl.representationId(it))",receiver)
         self.assertIn("if(pendingAuthorization!=null){updateReceiverMemoryOwner();return}",receiver)
         self.assertIn("if(previous!=null&&!playerReleased)receiverRetirementUnverified=true",receiver)
@@ -1855,8 +1864,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if(retainGrowingFinite&&warmedProgramme&&tile===audioMaster)",rolling)
         self.assertIn("audioMaster.feed.suspendForArchiveComposition()",rolling)
         self.assertIn("previousFiniteFeed?.archiveSceneSession === previousFiniteSession",rolling)
-        self.assertIn("val captureClockMs = preflightClock().currentPosition",rolling)
-        self.assertIn("val observedClockMs = preflightClock().currentPosition",rolling)
+        self.assertIn("val captureClockMs = clockPositionOrNull(captureClock)",rolling)
+        self.assertIn("val observedClockMs = clockPositionOrNull(preflightClock())",rolling)
+        self.assertLess(rolling.index("if (captureClockMs == null)"), rolling.index("captureProgramme(captureClockMs)"))
+        self.assertLess(rolling.index("if (observedClockMs == null)"), rolling.index("ArchiveBufferPolicy.preflightClockInvalidated(captureClockMs, observedClockMs"))
         release=rolling.split("releaseSources = {",1)[1].split("replaceHost = {",1)[0]
         self.assertIn("!ownsFiniteFallback() && playing && !browsing && clock.isPlaying",release)
         self.assertIn("clock === audioMaster.feed.playerOrNull",release)
@@ -1895,7 +1906,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("it.feed.playerOrNull === rollingProgramme && localProgrammeMayAdvance(it)",app)
         self.assertIn("protectedCompositionAudioMaster === it",app)
         self.assertIn("withTimeoutOrNull(releaseBudgetMs) { releases.awaitAll() }",release)
-        self.assertIn("if (it !== audioMaster || movingProgramme == null)",rolling)
+        self.assertIn("if (it !== audioMaster || movingProgramme == null && !wirelessPreparation)",rolling)
         self.assertEqual(2, app.count("startRollingArchiveSingleDecoderComposition(contentId, attempt, actionTrace?.id)"))
         self.assertIn("it.id == traceId && it.contentId == contentId",rolling)
         self.assertIn("observeSelectionOwner(host.feed, trace)",rolling)
@@ -1912,7 +1923,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("audioMaster.feed.playerOrNull === installedAudio",expiry)
         self.assertIn("composedArchiveFillingBuffer && compositionHandoffOwner === capture",expiry)
         self.assertIn("val frozen = ArchiveBufferPolicy.freezeCoveredPosition(",release)
-        self.assertIn("positionMs = { clock.currentPosition }",release)
+        self.assertIn("positionMs = { clockPosition(clock) }",release)
         self.assertLess(release.index("if (ownsFiniteFallback()) frozenFinitePosition = frozen"),
                         release.index("rollingReleaseStarted=true"))
         policy=contents("app/src/main/java/app/grandvisor/tiled/ArchiveBufferPolicy.kt")
@@ -1922,8 +1933,8 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(rolling.index("releaseResults.any { !it } || remaining != 0"),rolling.index("tile.feed.stopProtectedComposedPlayback(target, playWhenReady=false, enableVideo=false)"))
         self.assertLess(rolling.index("finiteTransitionRetired = true"),rolling.index("host.feed.installPreparedProtectedPlayback"))
         self.assertIn("restorePositionOverride=frozenFinitePosition",rolling)
-        self.assertIn("((frozenFinitePosition ?: audioMaster.feed.player.currentPosition)",rolling)
-        self.assertIn("val programmePosition = frozenFinitePosition ?: audioMaster.feed.player.currentPosition",rolling)
+        self.assertIn("((frozenFinitePosition ?: replacementProgrammePosition ?:",rolling)
+        self.assertIn("val programmePosition = frozenFinitePosition ?: clockPositionOrNull(audioMaster.feed.player)",rolling)
         self.assertIn("frozenFinitePosition = null",rolling)
         self.assertIn("composedArchiveFillingBuffer && frozenFinitePosition == null",rolling)
         self.assertIn("Selected programme playback failed",rolling)
@@ -2251,7 +2262,7 @@ class ProductionWiringTests(unittest.TestCase):
                         state.index("rollingPublication.published(requireNotNull(outputVersion),snapshot.outputTiming)"))
         installed = state.index("rollingPublication.published(it,lastSnapshot?.outputTiming)")
         release = state.index("rollingPublication.coversProgramme(", installed)
-        poll = state.index("capture.captureAtPosition(", installed)
+        poll = state.index("captureProgramme(programmePosition)", installed)
         self.assertLess(installed, release)
         self.assertLess(release, poll)
         self.assertIn("protectedCompositionAudioMaster !== audioMaster", state[installed:release])
@@ -2259,7 +2270,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("startupJob?.isActive != true", state[installed:release])
         self.assertIn("host.feed.playerOrNull !== installedVideo", state[installed:release])
         self.assertIn("audioMaster.feed.playerOrNull !== installedAudio", state[installed:release])
-        self.assertIn("!castPlaybackHandedOff && pressurePausedFeed !== host.feed", state[release:poll])
+        self.assertIn("(!castPlaybackHandedOff || stagingWireless) && pressurePausedFeed !== host.feed", state[release:poll])
         self.assertIn("installedVideo.playWhenReady = true", state[release:poll])
         self.assertIn("installedAudio.playWhenReady = true", state[release:poll])
         self.assertIn("startupWake?.close()", state[poll:])
@@ -3284,7 +3295,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("MessageDigest.isEqual(pinned.encoded, cert.encoded)", tls)
         self.assertIn("tls?.mediaServer(", relay)
         self.assertIn("tls?.mediaServer(", archive)
-        self.assertIn("castResources.releaseMedia()", sender)
+        self.assertIn("castResources.releaseMedia(keepBaked)", sender)
         self.assertIn("castResources.retainedCompositionGroups()", sender)
 
     def test_post834_native_audio_and_declared_text_use_actual_receiver_tracks(self):
@@ -3514,21 +3525,27 @@ class ProductionWiringTests(unittest.TestCase):
     def test_relay_reuses_the_ready_player_only_with_a_compatible_authorized_replay_proof(self):
         receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
         play = receiver.split("private fun play(body: JSONObject)", 1)[1].split("private fun ownReplayStartup(", 1)[0]
-        gate = "replayContinuation(priorPlayer, candidateMetadata, nativeFormat, continuationManifest, owned)"
+        gate = "replayContinuation(priorPlayer, candidateMetadata, nativeFormat, continuationManifest, retainedGrant ?: owned)"
         self.assertLess(play.index("requireNotNull(account).authorize(request)"), play.index(gate))
+        self.assertLess(play.index("activeGrant.coversContinuation(request)"), play.index("retainedGrant = requireNotNull(activeGrant)"))
+        self.assertIn("require(it === widevine && it.coversContinuation(requireNotNull(request)) && continuation != null", play)
         fast = play.split("if (continuation != null)", 1)[1].split("stopPlayback()", 1)[0]
         self.assertIn("samePlayerPreviousAuthorization = widevine", fast)
         self.assertLess(fast.index("widevine = owned"), fast.index("installReplayContinuation"))
         self.assertIn("return@launch", fast)
-        proof = receiver.split("private fun replayContinuation(", 1)[1].split("private fun installReplayContinuation(", 1)[0]
+        proof = receiver.split("private suspend fun replayContinuation(", 1)[1].split("private fun installReplayContinuation(", 1)[0]
         self.assertIn("currentFormat.drmInitData == null && isClearReplayManifest(manifest)", proof)
         self.assertIn("authorization?.secureOutput == true", proof)
         self.assertIn("authorization.sessions != null", proof)
         install = receiver.split("private fun installReplayContinuation(", 1)[1].split(
-            "private fun retainReceiverProgramme(", 1)[0]
-        self.assertLess(install.index("correlation.atlasFence.install"), install.index("current.setMediaSource"))
+            "private fun beginReplayContinuation(", 1)[0]
+        begin = receiver.split("private fun beginReplayContinuation(", 1)[1].split(
+            "private fun awaitContinuationPicture(", 1)[0]
+        self.assertLess(install.index("beginReplayContinuation(continuation, body"), install.index("current.setMediaSource"))
+        self.assertIn("correlation.atlasFence.install(continuation.atlas", begin)
         self.assertNotIn("ExoPlayer.Builder", install)
-        self.assertIn("factory.setDrmSessionManagerProvider { sessions }", install)
+        self.assertIn("nativeReceiverDashSource(data, mediaItem)", install)
+        self.assertIn("widevine?.sessions?.let { sessions -> setDrmSessionManagerProvider { sessions } }", receiver)
         self.assertIn("window.mediaItem.mediaId != playbackId()", receiver)
         self.assertIn("retainedCodec=${samePlayerDecoderSerial == videoDecoderSerial}", receiver)
         self.assertIn("if (retainedPlayerLoad == null) showReceiverControls()", receiver)
