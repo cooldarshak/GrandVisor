@@ -60,6 +60,24 @@ class PairedArchiveHandoffTest {
         assertFalse(staged.timingReady(map = true, tower = true))
     }
 
+    @Test fun `rolling atlas has a bounded handoff window even when media duration is unknown`() {
+        var now = 500L
+        val staged = PairedArchiveHandoff("candidate") { now }
+        staged.accept(FcastProtocol.Packet(FcastProtocol.RENDERING, JSONObject().put("playbackId", "candidate")))
+        val packet = status("candidate", epoch = 1L)
+        val body = requireNotNull(packet.body).put("duration", 0.0)
+        staged.accept(packet)
+        assertNull(staged.playingPosition(true, 1f, 2_000L))
+        body.put("handoffNativeWindow", JSONObject().put("startMs", 4_000L).put("endMs", 6_000L))
+        staged.accept(packet)
+        assertEquals(4_000L until 6_000L, staged.status?.nativeWindow)
+        now += 250L
+        assertEquals(5_250L, staged.playingPosition(true, 1f, 2_000L))
+        body.put("handoffNativeWindow", JSONObject().put("startMs", 6_000L).put("endMs", 7_000L))
+        staged.accept(packet)
+        assertNull(staged.playingPosition(true, 1f, 2_000L))
+    }
+
     private fun status(id: String, epoch: Long, state: Int = 1, buffering: Boolean = false) =
         FcastProtocol.Packet(FcastProtocol.PLAYBACK_UPDATE, JSONObject().put("playbackId", id)
             .put("clockEpoch", epoch).put("time", 5.0).put("duration", 120.0).put("speed", 1.0)

@@ -518,6 +518,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             .put("pitwallOutputHandoffMute", 1)
             .put("pitwallOutputHandoffAlign", 1)
             .put("pitwallHandoffTiming", 1)
+            .put("pitwallHandoffNative", 1)
             .put("pitwallWidevine", 1).put("pitwallDirect", 1).put("pitwallCaptions", 1).put("pitwallCaptionOwnerControl", 1)
             .put("pitwallMapPredictionSteps", CastTimingProtocol.MAX_PREDICTION_STEPS).put("pitwallOvertakes",1)
             .put("pitwallCaptionTrackMetadata", 1).put("pitwallDirectQuality", 1).put("pitwallRememberedPeers", 1))
@@ -791,6 +792,11 @@ class PitwallReceiverActivity : ComponentActivity() {
             CastSceneProtocol.decode(it)
         }
         val custom = body.optJSONObject("metadata")?.optJSONObject("custom")
+        if (custom?.optBoolean("pitwallHandoffNative") == true) {
+            require(pitwallPeer && direct == null && body.getString("container").equals("application/dash+xml", true) &&
+                custom.optJSONObject("pitwallStream") != null && requestedScene != null &&
+                NativeAudioControl.initialIndex(custom) != null) { "Native handoff requires a paired composed DASH stream" }
+        }
         if (custom?.has("pitwallQualityHeight") == true) {
             require(custom.optBoolean("pitwallDirect")) { "Quality metadata is for direct playback only" }
             DirectQualityProtocol.parseHeight(custom.get("pitwallQualityHeight"))
@@ -1678,7 +1684,9 @@ class PitwallReceiverActivity : ComponentActivity() {
         })
         val liveWindowRecovery = BakedLiveWindowRecoveryBudget()
         val originMs = custom?.optJSONObject("pitwallStream")?.optLong("originMs") ?: 0L
-        pendingReplayPositionMs = preparedStartMs?.let { (body.optDouble("time", 0.0) * 1000).toLong() }
+        val nativeHandoff = custom?.optBoolean("pitwallHandoffNative") == true
+        pendingReplayPositionMs = if (preparedStartMs != null || nativeHandoff)
+            (body.optDouble("time", 0.0) * 1_000L).toLong() else null
         next.addListener(object : Player.Listener {
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                 if (player !== next || timeline.isEmpty) return
@@ -1705,7 +1713,14 @@ class PitwallReceiverActivity : ComponentActivity() {
                     fail("The replacement relay no longer covers the requested TV replay position")
                     return
                 }
-                if (next.currentPosition != startMs) next.seekTo(startMs)
+                if (next.currentPosition != startMs) {
+                    if (nativeHandoff) {
+                        picturePresented = false
+                        correlation.reset()
+                        codecReleaseTiming.resetEpoch()
+                    }
+                    next.seekTo(startMs)
+                }
                 pendingReplayPositionMs = null
                 next.playWhenReady = desiredPlaying
                 Log.i("PitwallReceiver", "CAST_REPLAY_CONTINUATION targetMs=$targetMs windowPositionMs=$startMs")
@@ -1797,7 +1812,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         val mediaUri = ownSource?.url ?: body.getString("url")
         val mime = if (ownSource == null) body.getString("container") else if (ManifestProtocol.fromUrl(mediaUri) == ManifestProtocol.HLS || ownSource.streamType.contains("HLS", true)) "application/x-mpegURL" else "application/dash+xml"
         val item = MediaItem.Builder().setMediaId(playbackId()).setUri(mediaUri).setMimeType(mime).build()
-        val start = if (direct && custom?.optBoolean("pitwallHandoffLiveEdge") == true) null
+        val start = if (nativeHandoff || direct && custom?.optBoolean("pitwallHandoffLiveEdge") == true) null
             else preparedStartMs ?: app.grandvisor.cast.CastRecoveryPolicy.receiverStartPosition(
             body.optJSONObject("metadata")?.optJSONObject("custom")?.optBoolean("pitwallBaked") == true,
             (body.optDouble("time", 0.0) * 1000).toLong(), originMs)
@@ -2082,6 +2097,14 @@ class PitwallReceiverActivity : ComponentActivity() {
                         put("decoderReceipt", ReceiverDecoderReceipt(id,timingState.clockEpoch,generation,
                             android.os.SystemClock.elapsedRealtime(),decoderCount,
                             counters.renderedOutputBufferCount,counters.droppedBufferCount).json())
+                    }
+                    val nativeHandoff = playData?.optJSONObject("metadata")?.optJSONObject("custom")
+                        ?.optBoolean("pitwallHandoffNative") == true
+                    if (nativeHandoff && current != null && current.isCurrentMediaItemSeekable && current.duration > 0) {
+                        val start = ReceiverTimeline.position(streamMetadata()?.getLong("originMs"), windowOffsetMs(current), 0)
+                        val end = Math.addExact(start, current.duration)
+                        if (start >= 0L && end in (start + 1L)..604_800_000L)
+                            put("handoffNativeWindow", JSONObject().put("startMs", start).put("endMs", end))
                     }
                 }
                 streamMetadata()?.takeIf { it.has("wallClockBaseMs") }?.let {

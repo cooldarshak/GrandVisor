@@ -9,7 +9,7 @@ import java.util.UUID
 internal class PairedArchiveHandoff(val loadId: String, private val nowMs: () -> Long) {
     data class Status(val epoch: Long, val playing: Boolean, val buffering: Boolean,
                       val positionMs: Long, val durationMs: Long, val speed: Float, val receivedAtMs: Long,
-                      val liveWindowUtcMs: Long?)
+                      val liveWindowUtcMs: Long?, val nativeWindow: LongRange?)
 
     val capabilities = CompletableDeferred<JSONObject>()
     var rendered = false
@@ -44,7 +44,7 @@ internal class PairedArchiveHandoff(val loadId: String, private val nowMs: () ->
 
     fun requestAlignment(connection: FcastConnection, targetMs: Long): Boolean {
         val previous = status ?: return false
-        if (targetMs !in 0L until previous.durationMs) return false
+        if (targetMs !in (previous.nativeWindow ?: 0L until previous.durationMs)) return false
         val ticket = UUID.randomUUID().toString()
         alignRequest = ticket to previous.epoch
         alignedEpoch = null
@@ -108,15 +108,22 @@ internal class PairedArchiveHandoff(val loadId: String, private val nowMs: () ->
         val speed = body.optDouble("speed", Double.NaN)
         if (epoch < 0L || epoch < latestEpoch || !CastRecoveryPolicy.validPlaybackStatus(state, time, duration, speed)) return
         latestEpoch = epoch
-        if (state == 0 || duration <= 0.0) {
+        val position = (time * 1_000L).toLong()
+        val nativeWindow = body.optJSONObject("handoffNativeWindow")?.let { window ->
+            val start = window.optLong("startMs", -1L)
+            val end = window.optLong("endMs", -1L)
+            if (start !in 0L until 604_800_000L || end !in (start + 1L)..604_800_000L || position !in start until end) null
+            else start until end
+        }
+        if (state == 0 || duration <= 0.0 && nativeWindow == null) {
             status = null
             return
         }
-        val position = (time * 1_000L).toLong()
         val wallClock = body.optLong("wallClockMs", -1L).takeIf {
             body.optBoolean("seekableLiveWindow") && it in 946684800000L..4102444800000L
         }?.minus(position)
         status = Status(epoch, state == 1, body.optBoolean("buffering", true), position,
-            (duration * 1_000L).toLong(), speed.toFloat(), nowMs(), wallClock)
+            nativeWindow?.let { it.last + 1L } ?: (duration * 1_000L).toLong(), speed.toFloat(), nowMs(),
+            wallClock, nativeWindow)
     }
 }

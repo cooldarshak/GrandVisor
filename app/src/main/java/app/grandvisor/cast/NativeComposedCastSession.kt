@@ -32,6 +32,7 @@ internal class NativeComposedCastSession(
     private val nativeContext: android.content.Context? = null,
     initialNativeRequested: Boolean = false,
     private val autoBandwidthBps: Long? = null,
+    private val trackLiveHandoffCoverage: Boolean = false,
 ) : AutoCloseable {
     val sourceLabels = feeds.map { it.label }
     internal var installedLayout: VideoScene? = null
@@ -52,13 +53,13 @@ internal class NativeComposedCastSession(
     fun ownsInstalledOffer(offer: PlayInfo): Boolean = installedOffers[offer.profileLabel] == offer
 
     /** The new TV receives a relay tied to its own paired connection and authorizes its local playback separately. */
-    fun replayForPeer(userAgent: String, token: String, entitlement: String, factory: DataSource.Factory,
-                      address: String, peer: InetAddress, tls: app.grandvisor.cast.local.PitwallTls.Session): NativeComposedCastSession {
-        check(!live && ready && !closed)
+    fun forHandoffPeer(userAgent: String, token: String, entitlement: String, factory: DataSource.Factory,
+                       address: String, peer: InetAddress, tls: app.grandvisor.cast.local.PitwallTls.Session): NativeComposedCastSession {
+        check(ready && !closed && (!live || phoneWindowStartMs != null))
         return NativeComposedCastSession(feeds, contentId, userAgent, token, entitlement, factory,
-            address, peer, preferredHeight, language, false, durationMs, dashClockOffsetMs, hlsClockOffsetMs,
+            address, peer, preferredHeight, language, live, durationMs, dashClockOffsetMs, hlsClockOffsetMs,
             audioLabel, phoneWindowStartMs = phoneWindowStartMs, tls = tls, nativeContext = nativeContext,
-            initialNativeRequested = nativeRequested, autoBandwidthBps = autoBandwidthBps)
+            initialNativeRequested = nativeRequested, autoBandwidthBps = autoBandwidthBps, trackLiveHandoffCoverage = live)
     }
     val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>> get() = capture.offeredSourceDimensions
     private val group = "cast-${UUID.randomUUID()}"
@@ -114,9 +115,11 @@ internal class NativeComposedCastSession(
     var codedHeight = 0
         private set
     val ready get() = geometry != null
-    @Volatile private var replayCoverage:CmafWindowTiming?=null
-    fun coversReplayClock(positionMs:Long):Boolean=if(live)false else
-        replayCoverage?.let{app.grandvisor.cast.PreparedCastClock.covers(it.startUs,it.endUs,positionMs,durationMs)}==true
+    @Volatile private var publishedCoverage: CmafWindowTiming? = null
+    fun coversReplayClock(positionMs: Long): Boolean = !live && coversHandoffClock(positionMs)
+    fun coversHandoffClock(positionMs: Long): Boolean = publishedCoverage?.let {
+        app.grandvisor.cast.PreparedCastClock.covers(it.startUs, it.endUs, positionMs, durationMs)
+    } == true
     var protectedOutput = true
         private set
     private var registered=false
@@ -227,7 +230,7 @@ internal class NativeComposedCastSession(
                     android.util.Log.w("PitwallCast", "NATIVE_TEXT_MANIFEST_UNAVAILABLE index=$index type=${failure.javaClass.simpleName}")
                 }
             }
-            val nextCoverage=if(!live){
+            val nextCoverage = if (!live || trackLiveHandoffCoverage) {
                 val timing=requireNotNull(CmafWindowTiming.from(window.fragments))
                 val first=window.fragments.first()
                 val shift=Math.subtractExact(Math.multiplyExact(originMs,1000L),CmafWindowTiming.ticksToUs(pto,first.timescale))
@@ -247,7 +250,7 @@ internal class NativeComposedCastSession(
             publication.publish(relay); packaged = null
             videoPublication.published(requireNotNull(outputVersion))
             selectableAudioIndices = audioTracks.filterValues { it.latestSourceUs == sourceUs }.keys.toSet()
-            replayCoverage=nextCoverage
+            publishedCoverage = nextCoverage
             geometry = shape; width = video.width; height = video.height
             codedWidth = video.codedWidth; codedHeight = video.codedHeight
             protectedOutput = !capture.clearOutput || audioTracks.values.any { it.encrypted }

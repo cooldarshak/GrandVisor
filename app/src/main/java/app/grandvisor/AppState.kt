@@ -1269,7 +1269,7 @@ class AppState(
     private sealed interface PairedDestinationMedia {
         data class Clear(val relay: app.grandvisor.cast.SceneCastRelay) : PairedDestinationMedia
         data class Direct(val route: app.grandvisor.cast.DirectCastRoute, val live: Boolean) : PairedDestinationMedia
-        data class NativeReplay(val session: app.grandvisor.cast.NativeComposedCastSession) : PairedDestinationMedia
+        data class Native(val session: app.grandvisor.cast.NativeComposedCastSession) : PairedDestinationMedia
     }
     private class PairedDestinationTransfer(
         val media: PairedDestinationMedia,
@@ -1740,12 +1740,12 @@ class AppState(
     private fun pairedDestinationMedia(): PairedDestinationMedia? {
         castRelay?.takeIf { hasVerifiedClearCastScene(tiles) }?.let { return PairedDestinationMedia.Clear(it) }
         if (localChosen) nativeComposedCast?.takeIf { session ->
-            !session.live && session.ready && tiles.size == session.sourceLabels.size &&
+            (!session.live || session.phoneWindowStartMs != null) && session.ready && tiles.size == session.sourceLabels.size &&
                 tiles.map { it.feed.sourceStream.profileLabel } == session.sourceLabels &&
                 tiles.all { it.contentId == session.contentId && it.channel.channelId != null &&
                     session.ownsInstalledOffer(it.feed.sourceStream) } &&
                 tiles.singleOrNull { it.audible }?.feed?.sourceStream?.profileLabel == session.audioLabel
-        }?.let { return PairedDestinationMedia.NativeReplay(it) }
+        }?.let { return PairedDestinationMedia.Native(it) }
         val route = directCast ?: return null
         val tile = tiles.singleOrNull()?.takeIf { it.audible && it.id == route.tileId && it.contentId == route.contentId &&
             it.channel.channelId == route.channel && it.feed.sourceStream.profileLabel == route.label }
@@ -1816,6 +1816,10 @@ class AppState(
         fun incumbentPosition() = (origin as? ExternalArchiveReceiver.Google)?.client?.approximateStreamPosition ?: castFramePositionMs
         fun incumbentBuffering() = (origin as? ExternalArchiveReceiver.Google)?.client?.isBuffering ?: castRemoteBuffering
         fun targetInCandidate(): Long? {
+            if (media is PairedDestinationMedia.Native) {
+                val window = candidate.status?.nativeWindow ?: return null
+                return incumbentPosition().takeIf { it in window }
+            }
             if (!liveDirect) return incumbentPosition()
             val sample = candidate.status ?: return null
             val now = android.os.SystemClock.elapsedRealtime()
@@ -1915,23 +1919,24 @@ class AppState(
                                     put("pitwallQualityHeight", qualityFor(tile).targetHeight)
                             }
                     }
-                    is PairedDestinationMedia.NativeReplay -> {
+                    is PairedDestinationMedia.Native -> {
                         val incumbent = media.session
-                        if (incumbent.protectedOutput && capabilities.optInt("pitwallWidevine") != 1) return@launch
+                        if (capabilities.optInt("pitwallHandoffNative") != 1 ||
+                            incumbent.protectedOutput && capabilities.optInt("pitwallWidevine") != 1) return@launch
                         val address = (link.socket.localAddress as? java.net.Inet4Address)?.hostAddress ?: return@launch
                         val factory = PlanRMediaTransport.factory(userAgent,
                             mapOf("ascendontoken" to token, "entitlementtoken" to entitlement))
-                        val relay = incumbent.replayForPeer(userAgent, token, entitlement, factory, address,
+                        val relay = incumbent.forHandoffPeer(userAgent, token, entitlement, factory, address,
                             link.socket.inetAddress, secured.session)
                         pendingNative = relay
                         var scene: VideoScene? = null
                         kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
                             while (current() && !incumbentBuffering() && scene == null) {
-                                if (!relay.coversReplayClock(incumbentPosition()))
+                                if (!relay.coversHandoffClock(incumbentPosition()))
                                     relay.update(incumbentPosition(), preparation = true)
-                                if (relay.ready && relay.coversReplayClock(incumbentPosition())) {
+                                if (relay.ready && relay.coversHandoffClock(incumbentPosition())) {
                                     val layout = awaitCastLayout { nativeCastScene(relay) }
-                                    if (relay.coversReplayClock(incumbentPosition())) scene = layout
+                                    if (relay.coversHandoffClock(incumbentPosition())) scene = layout
                                 }
                                 if (scene == null) kotlinx.coroutines.delay(250L)
                             }
@@ -1940,10 +1945,10 @@ class AppState(
                         if (relay.protectedOutput != incumbent.protectedOutput) return@launch
                         relay.bindInstalledSources(layout, selectedTiles.map { it.feed.sourceStream })
                         JSONObject().put("container", "application/dash+xml").put("url", relay.mediaUrl) to
-                            nativeCastMediaDescriptor(relay, selectedTiles, layout, loadId)
+                            nativeCastMediaDescriptor(relay, selectedTiles, layout, loadId).put("pitwallHandoffNative", true)
                     }
                 }
-                if (!current() || incumbentBuffering() || pendingNative?.coversReplayClock(incumbentPosition()) == false)
+                if (!current() || incumbentBuffering() || pendingNative?.coversHandoffClock(incumbentPosition()) == false)
                     return@launch
                 if (needsTiming) custom.put("pitwallHandoffTiming", JSONObject()
                     .put("map", requestedMap != MapMode.OFF).put("tower", requestedTower))
@@ -2043,14 +2048,15 @@ class AppState(
                 when (media) {
                     is PairedDestinationMedia.Clear -> castRelay = requireNotNull(pendingRelay)
                     is PairedDestinationMedia.Direct -> directCast = media.route
-                    is PairedDestinationMedia.NativeReplay -> nativeComposedCast = requireNotNull(pendingNative)
+                    is PairedDestinationMedia.Native -> nativeComposedCast = requireNotNull(pendingNative)
                 }
                 castPlaybackHandedOff = true
                 beginLocalCastLoad(loadId)
                 castCoordinator.acceptClock(loadId, status.epoch)
                 localLoadWatchdog?.cancel(); localLoadWatchdog = null
                 castSceneConfirmed = true
-                remoteCastClock.update(position, advancing, speed, status.durationMs)
+                remoteCastClock.update(position, advancing, speed,
+                    if ((media as? PairedDestinationMedia.Native)?.session?.live == true) 0L else status.durationMs)
                 castSourceWallClockBaseMs = status.liveWindowUtcMs ?: wall
                 if (status.liveWindowUtcMs != null) {
                     remoteWallClockBaseMs = status.liveWindowUtcMs
@@ -2063,7 +2069,7 @@ class AppState(
                 when (media) {
                     is PairedDestinationMedia.Clear -> startCastSceneUpdates(requireNotNull(pendingRelay), stagedTiming)
                     is PairedDestinationMedia.Direct -> startDirectCastSceneUpdates(media.route, stagedTiming)
-                    is PairedDestinationMedia.NativeReplay -> {
+                    is PairedDestinationMedia.Native -> {
                         val relay = requireNotNull(pendingNative)
                         startNativeCastPump(relay, selectedTiles, position)
                         startNativeCastSceneUpdates(relay, stagedTiming)
