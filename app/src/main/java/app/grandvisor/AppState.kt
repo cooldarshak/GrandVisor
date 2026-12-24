@@ -5362,7 +5362,8 @@ class AppState(
         val custom = JSONObject().put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(layout)).put("playbackId", loadId)
             .put("pitwallAudio", session.selectedAudioIndex)
             .put("pitwallProgrammeChannel", requireNotNull(audible.channel.channelId))
-            .put("pitwallStream", JSONObject().put("originMs", session.originMs).put("durationMs", session.durationMs)
+            .put("pitwallStream", JSONObject().put("originMs", session.originMs).put("originUs", session.originUs)
+                .put("durationMs", session.durationMs)
                 .put("contentId", session.contentId).put("live", session.live)
                 .put("videoRepresentationId", session.videoRepresentationId)
                 .put("codedWidth", session.codedWidth).put("codedHeight", session.codedHeight).apply {

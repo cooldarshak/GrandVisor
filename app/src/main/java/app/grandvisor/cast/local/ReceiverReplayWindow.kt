@@ -5,30 +5,57 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.dash.DashSegmentIndex
 import androidx.media3.exoplayer.dash.manifest.DashManifest
+import org.json.JSONObject
 
 /** Starting coordinates for a frozen, explicit relay manifest with one period. */
 @OptIn(UnstableApi::class)
 internal object ReceiverReplayWindow {
-    /** The native relay exposes explicit independent video segments. Only a
-     * boundary also covered by programme audio can become a replacement cut. */
-    fun nextNativeCutMs(manifest: DashManifest, originMs: Long, positionMs: Long,
-                        actualWindowStartUs: Long, maxWaitMs: Long): Long? {
-        if (maxWaitMs <= 0L || startPositionMs(manifest, originMs, positionMs, actualWindowStartUs) == null) return null
-        val index = manifest.getPeriod(0).adaptationSets.singleOrNull { it.type == C.TRACK_TYPE_VIDEO }
-            ?.representations?.singleOrNull()?.index ?: return null
-        val durationUs = manifest.getPeriodDurationUs(0)
-        val periodPositionUs = (positionMs - originMs) * 1_000L
-        val next = index.getSegmentNum(periodPositionUs, durationUs) + 1L
-        if (next - index.firstSegmentNum !in 0L until index.getSegmentCount(durationUs)) return null
-        val boundaryMs = originMs + (index.getTimeUs(next) + 999L) / 1_000L
-        if (boundaryMs - positionMs !in 1L..maxWaitMs ||
-            startPositionMs(manifest, originMs, boundaryMs, actualWindowStartUs) == null) return null
-        return boundaryMs
+    private const val REPLAY_LIMIT_MS = 604_800_000L
+
+    /** Millisecond-only peers are valid normal loads, but cannot prove an exact common cut. */
+    fun programmeOriginUs(stream: JSONObject?): Long? {
+        stream ?: return null
+        val origin = when (val value = stream.opt("originUs")) {
+            is Long -> value
+            is Int -> value.toLong()
+            else -> return null
+        }
+        return origin.takeIf { it in 0L..REPLAY_LIMIT_MS * 1_000L &&
+            it / 1_000L == stream.optLong("originMs", -1L) }
+    }
+
+    /** Both atlases must contain the same independently decodable boundary on
+     * the programme clock. The old atlas must be able to play up to it. */
+    fun nextAlignedNativeCutMs(
+        incumbent: DashManifest, incumbentOriginUs: Long, candidate: DashManifest, candidateOriginUs: Long,
+        positionMs: Long, candidateWindowStartUs: Long, maxWaitMs: Long,
+    ): Long? {
+        if (positionMs !in 0L..REPLAY_LIMIT_MS ||
+            incumbentOriginUs !in 0L..REPLAY_LIMIT_MS * 1_000L || candidateOriginUs !in 0L..REPLAY_LIMIT_MS * 1_000L)
+            return null
+        val positionUs = positionMs * 1_000L
+        val candidatePositionUs = positionUs - candidateOriginUs
+        val candidateVideo = videoIndex(candidate) ?: return null
+        val candidateDuration = candidate.getPeriodDurationUs(0)
+        if (!candidateVideo.covers(candidatePositionUs, candidateDuration)) return null
+        val next = candidateVideo.getSegmentNum(candidatePositionUs, candidateDuration) + 1L
+        if (next - candidateVideo.firstSegmentNum !in 0L until candidateVideo.getSegmentCount(candidateDuration)) return null
+        val boundaryUs = candidateVideo.getTimeUs(next) + candidateOriginUs
+        val incumbentVideo = videoIndex(incumbent) ?: return null
+        val incumbentDuration = incumbent.getPeriodDurationUs(0)
+        val incumbentCut = boundaryUs - incumbentOriginUs
+        if (incumbentCut <= 0L || !incumbentVideo.covers(incumbentCut - 1L, incumbentDuration)) return null
+        val previous = incumbentVideo.getSegmentNum(incumbentCut - 1L, incumbentDuration)
+        val previousEnd = Math.addExact(incumbentVideo.getTimeUs(previous),
+            incumbentVideo.getDurationUs(previous, incumbentDuration))
+        val boundaryMs = (boundaryUs + 999L) / 1_000L
+        return boundaryMs.takeIf { previousEnd == incumbentCut && it - positionMs in 1L..maxWaitMs &&
+            startPositionMs(candidate, candidateOriginUs / 1_000L, it, candidateWindowStartUs) != null }
     }
 
     fun startPositionMs(manifest: DashManifest, originMs: Long, targetMs: Long,
                         actualWindowStartUs: Long? = null): Long? {
-        if (originMs < 0 || targetMs < originMs || targetMs > 604_800_000L || manifest.periodCount != 1) return null
+        if (originMs < 0 || targetMs < originMs || targetMs > REPLAY_LIMIT_MS || manifest.periodCount != 1) return null
         val period = manifest.getPeriod(0)
         if (period.startMs != 0L) return null
         val tracks = period.adaptationSets.filter { it.type == C.TRACK_TYPE_VIDEO || it.type == C.TRACK_TYPE_AUDIO }
@@ -54,7 +81,15 @@ internal object ReceiverReplayWindow {
         return startMs.takeIf { indexes.all { index -> index.covers(actualUs, durationUs) } }
     }
 
+    private fun videoIndex(manifest: DashManifest): DashSegmentIndex? =
+        if (manifest.periodCount != 1 || manifest.getPeriod(0).startMs != 0L) null else
+            manifest.getPeriod(0).adaptationSets.singleOrNull { it.type == C.TRACK_TYPE_VIDEO }
+                ?.representations?.singleOrNull()?.index?.takeIf {
+                    it.isExplicit && it.getSegmentCount(manifest.getPeriodDurationUs(0)) > 0
+                }
+
     private fun DashSegmentIndex.covers(positionUs: Long, periodDurationUs: Long): Boolean {
+        if (positionUs < 0L) return false
         val segment = getSegmentNum(positionUs, periodDurationUs)
         val startUs = getTimeUs(segment)
         val durationUs = getDurationUs(segment, periodDurationUs)

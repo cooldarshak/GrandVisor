@@ -104,8 +104,9 @@ internal class NativeComposedCastSession(
     @Volatile private var releaseFailed = false
     @Volatile private var captureRetired = false
     internal fun retirementVerified(): Boolean = closed && captureRetired && !releaseFailed && relay.retirementVerified()
-    var originMs = 0L
+    var originUs = 0L
         private set
+    val originMs: Long get() = originUs / 1_000L
     var geometry: ProtectedHevcLiveComposition.SourceGeometry? = null
         private set
     var width = 0
@@ -167,7 +168,8 @@ internal class NativeComposedCastSession(
             if (sourceStartUs == null) {
                 sourceStartUs = sourceUs; pto = window.fragments.first().baseDecodeTimeTicks
                 val actualHls = snapshot.actualManifests.values.firstOrNull() == ManifestProtocol.HLS
-                originMs = sourceUs / 1000 + if (live) if (actualHls) hlsClockOffsetMs else dashClockOffsetMs else 0L
+                val offsetMs = if (!live) 0L else if (actualHls) hlsClockOffsetMs else dashClockOffsetMs
+                originUs = Math.addExact(sourceUs, Math.multiplyExact(offsetMs, 1_000L))
             }
             val programmes = capture.hlsProgrammes
             val selected = feeds[initialAudioIndex]
@@ -238,7 +240,7 @@ internal class NativeComposedCastSession(
             val nextCoverage = if (!live || trackLiveHandoffCoverage) {
                 val timing=requireNotNull(CmafWindowTiming.from(window.fragments))
                 val first=window.fragments.first()
-                val shift=Math.subtractExact(Math.multiplyExact(originMs,1000L),CmafWindowTiming.ticksToUs(pto,first.timescale))
+                val shift=Math.subtractExact(originUs,CmafWindowTiming.ticksToUs(pto,first.timescale))
                 timing.shifted(shift)
             }else null
             val video = ProtectedHevcComposedDashPackageBuilder.build(window, pssh, pto, ast,

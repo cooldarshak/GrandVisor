@@ -989,6 +989,17 @@ class PitwallReceiverActivity : ComponentActivity() {
                     }
                     replacement.optLong("originMs", -1L)
                 } else null
+                fun alignedCut(timeline: PreparedReplayTimeline, positionMs: Long): Long? {
+                    val incumbent = priorPlayer?.takeIf { it === player && playbackId() == continuationId } ?: return null
+                    if (incumbent.currentTimeline.isEmpty) return null
+                    val activeWindow = incumbent.currentTimeline.getWindow(incumbent.currentMediaItemIndex, Timeline.Window())
+                    if (activeWindow.isPlaceholder || activeWindow.mediaItem.mediaId != continuationId) return null
+                    val manifest = activeWindow.manifest as? DashManifest ?: return null
+                    val oldOriginUs = ReceiverReplayWindow.programmeOriginUs(streamMetadata()) ?: return null
+                    val newOriginUs = ReceiverReplayWindow.programmeOriginUs(candidateMetadata.optJSONObject("pitwallStream")) ?: return null
+                    return ReceiverReplayWindow.nextAlignedNativeCutMs(manifest, oldOriginUs,
+                        timeline.manifest, newOriginUs, positionMs, timeline.startUs, REPLACEMENT_NEAR_CUT_MS)
+                }
                 fun automaticProgrammeReady(): Boolean {
                     if (!automaticCamera) return true
                     val incumbent = priorPlayer ?: return false
@@ -1053,8 +1064,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                             priorPlayer.totalBufferedDuration >= 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS)) {
                         val cache = ReceiverReplayStartup()
                         val warmMs = if (!candidate.explicitlySought && priorPlayer.isPlaying && priorPlayer.playbackParameters.speed == 1f)
-                            ReceiverReplayWindow.nextNativeCutMs(initialTimeline.manifest, replayOrigin, requestedMs,
-                                initialTimeline.startUs, REPLACEMENT_NEAR_CUT_MS) ?: requestedMs else requestedMs
+                            alignedCut(initialTimeline, requestedMs) ?: requestedMs else requestedMs
                         startup = cache
                         // Speculate only during work already required for the
                         // candidate. The normal load never waits for this job.
@@ -1210,8 +1220,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 if (reusableTimeline != null && priorPlayer != null && replayOrigin != null && programme != null && requested.playing &&
                     !candidate.explicitlySought && requested.speed == 1f && priorPlayer.isPlaying &&
                     priorPlayer.totalBufferedDuration >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) {
-                    val cut = ReceiverReplayWindow.nextNativeCutMs(reusableTimeline.manifest, replayOrigin, requested.positionMs,
-                        reusableTimeline.startUs, REPLACEMENT_NEAR_CUT_MS)?.takeIf {
+                    val cut = alignedCut(reusableTimeline, requested.positionMs)?.takeIf {
                         startup?.coversCut(reusableTimeline.manifest, replayOrigin, it, programme) == true
                     }
                     if (cut != null) {

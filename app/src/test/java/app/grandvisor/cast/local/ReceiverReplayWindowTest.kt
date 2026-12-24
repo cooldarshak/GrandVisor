@@ -12,6 +12,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.json.JSONObject
 import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
@@ -59,11 +60,27 @@ class ReceiverReplayWindowTest {
         assertNull(ReceiverReplayWindow.startPositionMs(manifest(videoSecond = 7_000), 10_000L, explicit))
     }
 
-    @Test fun aNearVideoBoundaryMustAlsoHaveProgrammeCoverageInTheOpenedWindow() {
-        assertEquals(16_000L, ReceiverReplayWindow.nextNativeCutMs(manifest(), 10_000L, 15_700L, 4_200_000L, 350L))
-        assertNull(ReceiverReplayWindow.nextNativeCutMs(manifest(), 10_000L, 15_600L, 4_200_000L, 350L))
-        assertNull(ReceiverReplayWindow.nextNativeCutMs(manifest(), 10_000L, 15_700L, 5_800_000L, 350L))
-        assertNull(ReceiverReplayWindow.nextNativeCutMs(manifest(videoSecond = 12_000), 10_000L, 15_700L, 4_200_000L, 7_000L))
+    @Test fun aNearVideoBoundaryMustHaveAnExactIncumbentTailAndCandidateCoverage() {
+        val incumbent = manifest()
+        val origin = 10_000_000L
+        fun cut(positionMs: Long = 15_700L, windowUs: Long = 4_200_000L,
+                oldOriginUs: Long = origin, newOriginUs: Long = origin) = ReceiverReplayWindow.nextAlignedNativeCutMs(
+            incumbent, oldOriginUs, manifest(), newOriginUs, positionMs, windowUs, 350L)
+        assertEquals(16_000L, cut())
+        assertEquals(16_001L, cut(oldOriginUs = origin + 250L, newOriginUs = origin + 250L))
+        assertNull(cut(oldOriginUs = origin + 250L))
+        assertNull(cut(positionMs = 15_600L))
+        assertNull(cut(windowUs = 6_100_000L))
+        assertNull(ReceiverReplayWindow.nextAlignedNativeCutMs(incumbent, origin,
+            manifest(videoSecond = 12_000), origin, 15_700L, 4_200_000L, 7_000L))
+    }
+
+    @Test fun aRoundedOrConflictingOriginCannotQualifyAnExactCut() {
+        val stream = JSONObject().put("originMs", 10_000L)
+        assertNull(ReceiverReplayWindow.programmeOriginUs(stream))
+        assertEquals(10_000_250L, ReceiverReplayWindow.programmeOriginUs(stream.put("originUs", 10_000_250L)))
+        assertNull(ReceiverReplayWindow.programmeOriginUs(stream.put("originUs", 10_001_250L)))
+        assertNull(ReceiverReplayWindow.programmeOriginUs(stream.put("originUs", "10000250")))
     }
 
     @Test fun replacementStartupConsumesOnlyExactWholeResourcesOnceAndExpiresUnusedBytes() {
