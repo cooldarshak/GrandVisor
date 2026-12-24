@@ -516,6 +516,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             .put("pitwallRetainedLayout", 1).put("pitwallRetainedLoadCancel", 1)
             .put("pitwallRetainedLayoutReceipt", 1)
             .put("pitwallNativeLiveContinuation", 1)
+            .put("pitwallNativeDirectorPreparation", 1)
             .put("pitwallOutputHandoffMute", 1)
             .put("pitwallOutputHandoffAlign", 1)
             .put("pitwallHandoffTiming", 1)
@@ -809,6 +810,12 @@ class PitwallReceiverActivity : ComponentActivity() {
                 "Live continuation requires the current paired load and a composed DASH programme clock"
             }
         }
+        if (custom?.optBoolean("pitwallAutomaticCamera") == true) {
+            require(pitwallPeer && direct == null && requestedScene != null && custom.optInt("pitwallProgrammeChannel", -1) > 0 &&
+                (custom.has("pitwallReplayContinuation") || custom.has("pitwallLiveContinuation"))) {
+                "Automatic cameras require a compatible paired programme continuation"
+            }
+        }
         if (custom?.optBoolean("pitwallHandoffNative") == true) {
             require(pitwallPeer && direct == null && body.getString("container").equals("application/dash+xml", true) &&
                 custom.optJSONObject("pitwallStream") != null && requestedScene != null &&
@@ -923,6 +930,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             var authorizationStarted=false
             try {
                 val preparationStartedMs = android.os.SystemClock.elapsedRealtime()
+                val automaticCamera = candidateMetadata.optBoolean("pitwallAutomaticCamera")
                 val liveContinuationId = candidateMetadata.optString("pitwallLiveContinuation")
                 val liveContinuation = liveContinuationId.isNotBlank()
                 val continuationId = liveContinuationId.ifEmpty { candidateMetadata.optString("pitwallReplayContinuation") }
@@ -944,6 +952,18 @@ class PitwallReceiverActivity : ComponentActivity() {
                     }
                     replacement.optLong("originMs", -1L)
                 } else null
+                fun automaticProgrammeReady(): Boolean {
+                    if (!automaticCamera) return true
+                    val incumbent = priorPlayer ?: return false
+                    val old = playData?.optJSONObject("metadata")?.optJSONObject("custom") ?: return false
+                    val currentProgramme = old.optInt("pitwallProgrammeChannel", -1)
+                    return replayOrigin != null && incumbent === player && incumbent.playWhenReady &&
+                        incumbent.playbackState == Player.STATE_READY && incumbent.playerError == null &&
+                        incumbent.totalBufferedDuration >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS &&
+                        confirmedNativeAudio != null && confirmedNativeAudio == NativeAudioControl.initialIndex(old) &&
+                        currentProgramme > 0 && currentProgramme == candidateMetadata.optInt("pitwallProgrammeChannel", -1)
+                }
+                require(automaticProgrammeReady()) { "The current TV programme cannot stage an automatic camera" }
                 val activeGrant = widevine
                 val reusableAccount = request?.takeIf { replayOrigin != null }?.let { activeGrant?.continuationAccount(it.contentId) }
                     ?.takeIf { it.matchesCurrent(this@PitwallReceiverActivity) }
@@ -1076,6 +1096,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                         retainedGrant = activeGrant
                         Log.i("PitwallReceiver", "TV_COMPOSED_GRANT_REUSED load=${candidate.id} channels=${request.channels.size}")
                     } else {
+                        require(!automaticCamera) { "The automatic camera needs a new playback grant" }
                         val grantRequestedMs = android.os.SystemClock.elapsedRealtime()
                         // A fresh PLAY may supersede the incumbent. Stop
                         // extending that relay before the provider request.
@@ -1120,6 +1141,9 @@ class PitwallReceiverActivity : ComponentActivity() {
                 startupJob?.cancel()
                 val continuation = if (preparedStartMs != null && nativeFormat != null && priorPlayer != null && continuationManifest != null)
                     replayContinuation(priorPlayer, candidateMetadata, nativeFormat, continuationManifest, retainedGrant ?: owned) else null
+                require(!automaticCamera || continuation != null && automaticProgrammeReady()) {
+                    "The automatic camera cannot continue on the current TV player"
+                }
                 retainedGrant?.let {
                     require(it === widevine && it.coversContinuation(requireNotNull(request)) && continuation != null &&
                         sameGrantProgramme(continuationManifest)) {

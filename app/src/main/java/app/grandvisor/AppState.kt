@@ -1101,6 +1101,7 @@ class AppState(
     private var localRetainedLayoutReceiptSupported = false
     private var localRetainedLoadCancelSupported = false
     private var localNativeLiveContinuationSupported = false
+    private var localNativeDirectorPreparationSupported = false
     private var localOutputHandoffMuteSupported = false
     private data class PendingRetainedLayout(
         val session: app.grandvisor.cast.NativeComposedCastSession,
@@ -2765,6 +2766,7 @@ class AppState(
             body.optInt("pitwallRetainedLayoutReceipt") == 1
         localRetainedLoadCancelSupported = body.optInt("pitwallRetainedLoadCancel") == 1
         localNativeLiveContinuationSupported = body.optInt("pitwallNativeLiveContinuation") == 1
+        localNativeDirectorPreparationSupported = body.optInt("pitwallNativeDirectorPreparation") == 1
         localOutputHandoffMuteSupported = body.optInt("pitwallOutputHandoffMute") == 1
         localOvertakesSupported = localTimingSupported && body.optInt("pitwallOvertakes") == 1
         localWidevineSupported = body.optInt("pitwallWidevine") == 1
@@ -2862,7 +2864,7 @@ class AppState(
                                 bufferedMs, playbackSpeed, archiveWorkThermalStatus, pending.session.sourceLabels.size)
                             if (deadline == null) nativeDirectorScene = null
                             priorUndo?.let { if (deadline == null) it.copy(retireAtMs = now) else it }
-                        } else if (!pending.session.live && playing && !castRemoteBuffering &&
+                        } else if ((!pending.session.live || localNativeLiveContinuationSupported) && playing && !castRemoteBuffering &&
                             receipt.visibleWindows in 2 until pending.session.sourceLabels.size) {
                             val deadline = RetainedArchiveProjection.undoDeadline(now, priorUndo?.retireAtMs,
                                 bufferedMs, playbackSpeed, archiveWorkThermalStatus, pending.session.sourceLabels.size)
@@ -2980,6 +2982,18 @@ class AppState(
                     localLoadWatchdog?.cancel(); localLoadWatchdog = null
                     castSceneConfirmed = true
                     reconnectingDirect = null
+                    val preparedDirector = nativeDirectorPreflight
+                    if (preparedDirector != null && nativeDirectorScene?.loadId == renderedId) {
+                        nativeDirectorPreflight = null
+                        val directed = nativeDirectorScene
+                        if (directed != null && preparedDirector.eventCurrent && directed.isAuthorized() &&
+                            settings.directorMode == DirectorMode.AUTO && directed.view in settings.directorViews) {
+                            directed.presented = true
+                            directed.presentation?.submitted(android.os.SystemClock.elapsedRealtime())
+                            android.util.Log.i("GrandVisorDirector", "DIRECTOR_PAIRED_PREPARED_SUBMITTED " +
+                                "view=${directed.view} cameras=${directed.sources.size} live=${directed.session.live}")
+                        } else nativeDirectorScene = null
+                    }
                     android.util.Log.i("PitwallCast", "LOCAL_LOAD_RENDERED id=$localLoadId")
                     castResources.confirmRendering()
                     if (bakedCastSession == null) {
@@ -3165,7 +3179,11 @@ class AppState(
             castSceneConfirmed || !castPlaybackHandedOff ||
             !castResources.restoreLocalMedia(load.incumbent, load.replacement)) return false
         retainedLocalLoad = null
-        rejectedLocalSelection = load.requested
+        val automatic = nativeDirectorPreflight != null
+        if (automatic) nativeDirectorRetryAtMs =
+            android.os.SystemClock.elapsedRealtime() + SmartDirector.COOLDOWN_MS
+        nativeDirectorPreflight = null
+        rejectedLocalSelection = load.requested.takeUnless { automatic }
         castPreparationJob?.cancel()
         castPreparationJob = null
         check(castCoordinator.restoreLoad(load.nextId, load.previousId, load.previousClockEpoch))
@@ -3178,8 +3196,9 @@ class AppState(
         remoteCastClock.update(retainedPosition, false, playbackSpeed, durationMs)
         castSceneConfirmed = true
         castBusy = false
-        castStatus = "The TV kept playing the previous layout. Change the selection or retry casting."
-        message = castStatus
+        castStatus = if (automatic) "Playing on $castDeviceName."
+            else "The TV kept playing the previous layout. Change the selection or retry casting."
+        if (!automatic) message = castStatus
         when (val incumbent = load.incumbent) {
             is LocalCastMedia.Archive -> startCastSceneUpdates(incumbent.relay)
             is LocalCastMedia.Direct -> startDirectCastSceneUpdates(incumbent.route)
@@ -4793,6 +4812,7 @@ class AppState(
         lastPairedPlaybackClock = null
         bakedReceiverPlayhead = null
         nativeDirectorScene = null
+        nativeDirectorPreflight = null
         retainedLocalLoad = null
         rejectedLocalSelection = null
         localLoadWatchdog?.cancel(); localLoadWatchdog = null
@@ -4910,6 +4930,7 @@ class AppState(
         localRetainedLayoutReceiptSupported = false
         localRetainedLoadCancelSupported = false
         localNativeLiveContinuationSupported = false
+        localNativeDirectorPreparationSupported = false
         localOutputHandoffMuteSupported = false
         localDirectSupported = false; localDirectQualitySupported = false
         localCaptionsSupported = false; localCaptionOwnerControl = false
@@ -5006,7 +5027,8 @@ class AppState(
         }
         pendingNativeCastControl=job;job.start()
     }
-    private fun prepareNativeComposedCast(selected: List<Tile>, targetMs: Long? = null, liveEdge: Boolean = false) {
+    private fun prepareNativeComposedCast(selected: List<Tile>, targetMs: Long? = null, liveEdge: Boolean = false,
+                                          director: NativeDirectorPreparation? = null) {
         if (selected.any { it.feed.isDescriptorOnly }) {
             message = "Wait for the selected feeds to finish preparing before casting."
             return
@@ -5019,16 +5041,18 @@ class AppState(
             message = "Wait for the current TV transition or reconnect."
             return
         }
-        if (selected.size !in 2..6 || selected.any { it.channel.channelId == null }) {
+        val extra = director?.cameras.orEmpty()
+        if (selected.size + extra.size !in 2..6 || selected.any { it.channel.channelId == null }) {
             message = "Protected multiview casting needs two to six explicit F1 channels from one session."
             return
         }
         logStitchingEngine(NativeStitchingSelection.Path.CAST)
         // Native Cast uses the same independently validated mixed protected atlas.
         // No decoder is allocated by the phone's protected CMAF capture.
-        val selectedQualities = selected.map(::qualityFor)
-        val requestedHeights = selected.map { it.feed.sourceStream.profileLabel }
-            .zip(selectedQualities.map { it.targetHeight }).toMap()
+        val streams = selected.map { it.feed.sourceStream } + extra.map { it.offer }
+        fun sourceQualities() = selected.map(::qualityFor) + extra.map { settings.videoQualityForFeed(it.offer.profileLabel) }
+        val selectedQualities = sourceQualities()
+        val requestedHeights = streams.map { it.profileLabel }.zip(selectedQualities.map { it.targetHeight }).toMap()
         val mixedRequested = PerFeedQualityPolicy.commonDecoderQuality(selectedQualities) == null
         val commonQuality = PerFeedQualityPolicy.commonDecoderQuality(selectedQualities) ?: VideoQuality.AUTO
         val connection = localConnection?.takeIf { it.secureSession != null } ?: return
@@ -5073,7 +5097,11 @@ class AppState(
             val wallBase = pairedPlaybackClock(incumbentLoad)?.wallBaseMs ?: return false
             return incumbentClock?.let { abs(wallBase - it.utcBaseMs) <= 1L } == true
         }
-        castBusy = true; castStatus = "Preparing complete HD feeds and protected audio for the TV…"; message = castStatus
+        castBusy = true
+        if (director == null) {
+            castStatus = "Preparing complete HD feeds and protected audio for the TV…"
+            message = castStatus
+        }
         val generation = castCoordinator.beginPreparation()
         castRetryAfter = android.os.SystemClock.elapsedRealtime() + 5_000
         castPreparationJob = scope.launch {
@@ -5081,8 +5109,8 @@ class AppState(
             try {
                 val factory = PlanRMediaTransport.factory(userAgent, mapOf("ascendontoken" to token, "entitlementtoken" to entitlement))
                 owned = app.grandvisor.cast.NativeComposedCastSession(
-                    selected.map { F1DashFeedCapture.Feed(it.feed.sourceStream.profileLabel, it.feed.sourceStream.url,
-                        requestedHeights.getValue(it.feed.sourceStream.profileLabel).takeIf { height -> height > 0 }) },
+                    streams.map { F1DashFeedCapture.Feed(it.profileLabel, it.url,
+                        requestedHeights.getValue(it.profileLabel).takeIf { height -> height > 0 }) },
                     contentId,
                     userAgent, token, entitlement, factory,
                     socket.localAddress.hostAddress!!, socket.inetAddress,
@@ -5101,15 +5129,15 @@ class AppState(
                         sessions[contentId] !== sessionAuthorization || !playOfferEpoch.owns(offerEpoch) || DefaultNetworkEpoch.snapshot() != network ||
                         incumbent != null && (nativeComposedCast !== incumbent || !castSceneConfirmed || localLoadId != incumbentLoad ||
                             castTimingEpoch != incumbentClockEpoch) ||
-                        selection != tiles.map { it.id to it.feed } ||
-                        selected.associate { it.feed.sourceStream.profileLabel to qualityFor(it).targetHeight } != requestedHeights)
+                        selection != tiles.map { it.id to it.feed } || sourceQualities() != selectedQualities ||
+                        director?.isCurrent() == false)
                         throw kotlinx.coroutines.CancellationException("Cast selection, connection or quality changed during preparation")
                 }
                 // Layout readiness can consume part of the captured media
                 // window. Recheck against the real receiver clock and fetch
                 // again within the same deadline, without discarding the
                 // candidate or interrupting the currently loaded relay.
-                val layout = kotlinx.coroutines.withTimeout(60_000L) {
+                val layout = kotlinx.coroutines.withTimeout(if (director == null) 60_000L else CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
                     var accepted: VideoScene? = null
                     while (accepted == null) {
                         validateCastSelection()
@@ -5127,7 +5155,9 @@ class AppState(
                             validateCastSelection()
                         }
                         if (next.ready) {
-                            val candidate = awaitCastLayout { nativeCastScene(next) }
+                            val candidate = awaitCastLayout {
+                                if (director == null) nativeCastScene(next) else nativeDirectorPreparedLayout(next, director)
+                            }
                             validateCastSelection()
                             admittedTarget = if (liveEdge) initialTarget else requestedClock()
                             if (incumbentClockReady() && (liveEdge || next.coversHandoffClock(admittedTarget))) accepted = candidate
@@ -5147,7 +5177,7 @@ class AppState(
                     throw IOException("Prepared Cast media no longer covers the receiver clock; existing playback retained")
                 castResources.ensureReplacementCapacity()
                 loadNativeComposedCast(next, selected, admittedTarget, layout,
-                    continueProgramme = targetMs == null && !liveEdge)
+                    continueProgramme = targetMs == null && !liveEdge, director = director)
                 castResources.retireBaked()
                 castResources.retireNative((retainedLocalLoad?.incumbent as? LocalCastMedia.Native)?.session)
                 castResources.retireArchive()
@@ -5155,17 +5185,28 @@ class AppState(
                 if (preparingNativeCast === next) preparingNativeCast = null
                 startNativeCastPump(next, selected, admittedTarget)
                 startNativeCastSceneUpdates(next)
+                if (director != null) adoptPreparedDirectorLayout(next, director, layout)
             } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
-                if (generation == castPreparationGeneration) { castStatus = "HD protected feeds did not become ready in time. Retry casting."; message = castStatus }
+                if (director == null && generation == castPreparationGeneration) {
+                    castStatus = "HD protected feeds did not become ready in time. Retry casting."
+                    message = castStatus
+                }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (error: Exception) {
                 if (generation == castPreparationGeneration) {
-                    castStatus = DiagnosticRedaction.redact(error.message ?: "Protected TV preparation failed").take(240); message = castStatus
+                    if (director == null) {
+                        castStatus = DiagnosticRedaction.redact(error.message ?: "Protected TV preparation failed").take(240)
+                        message = castStatus
+                    }
                     android.util.Log.w("PitwallCast", DiagnosticRedaction.redact(error.stackTraceToString()))
                 }
             } finally {
                 if (preparingNativeCast === owned) preparingNativeCast = null
                 castResources.closeNativeSession(owned)
+                if (director != null && nativeDirectorPreflight === director && nativeComposedCast === incumbent) {
+                    nativeDirectorPreflight = null
+                    nativeDirectorRetryAtMs = android.os.SystemClock.elapsedRealtime() + SmartDirector.COOLDOWN_MS
+                }
                 if (generation == castPreparationGeneration) { castBusy = false; castPreparationJob = null }
             }
         }
@@ -5250,9 +5291,12 @@ class AppState(
     }
 
     private fun nativeCastMediaDescriptor(session: app.grandvisor.cast.NativeComposedCastSession,
-                                          selected: List<Tile>, layout: VideoScene, loadId: String): JSONObject {
+                                          selected: List<Tile>, layout: VideoScene, loadId: String,
+                                          director: NativeDirectorPreparation? = null): JSONObject {
+        val audible = selected.firstOrNull { it.audible } ?: selected.first()
         val custom = JSONObject().put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(layout)).put("playbackId", loadId)
             .put("pitwallAudio", session.selectedAudioIndex)
+            .put("pitwallProgrammeChannel", requireNotNull(audible.channel.channelId))
             .put("pitwallStream", JSONObject().put("originMs", session.originMs).put("durationMs", session.durationMs)
                 .put("contentId", session.contentId).put("live", session.live)
                 .put("videoRepresentationId", session.videoRepresentationId)
@@ -5260,8 +5304,7 @@ class AppState(
                 session.phoneWindowStartMs?.let { put("wallClockBaseMs", it) }
             })
         if (session.protectedOutput) {
-            val channels = selected.map { requireNotNull(it.channel.channelId) }
-            val audible = selected.firstOrNull { it.audible } ?: selected.first()
+            val channels = selected.map { requireNotNull(it.channel.channelId) } + director?.cameras.orEmpty().map { it.channelId }
             val license = app.grandvisor.cast.local.ReceiverLicenseRequest(session.contentId, channels,
                 requireNotNull(audible.channel.channelId))
             custom.put("pitwallLicense", license.encode())
@@ -5271,12 +5314,12 @@ class AppState(
 
     private fun loadNativeComposedCast(
         session: app.grandvisor.cast.NativeComposedCastSession, selected: List<Tile>, targetMs: Long, layout: VideoScene,
-        continueProgramme: Boolean,
+        continueProgramme: Boolean, director: NativeDirectorPreparation? = null,
     ) {
         val link = localConnection ?: throw IOException("TV disconnected during preparation")
         val nextLoadId = java.util.UUID.randomUUID().toString()
         val holdAudio = !castPlaybackHandedOff
-        val custom = nativeCastMediaDescriptor(session, selected, layout, nextLoadId)
+        val custom = nativeCastMediaDescriptor(session, selected, layout, nextLoadId, director)
         val previous = nativeComposedCast
         if (continueProgramme && previous != null && previous.contentId == session.contentId && previous.live == session.live &&
             castSceneConfirmed && castPlaybackHandedOff && localLoadId.isNotBlank()) {
@@ -5284,18 +5327,25 @@ class AppState(
             else if (localNativeLiveContinuationSupported && previous.phoneWindowStartMs != null &&
                 previous.phoneWindowStartMs == session.phoneWindowStartMs) custom.put("pitwallLiveContinuation", localLoadId)
         }
+        if (director != null) {
+            check(custom.has("pitwallReplayContinuation") || custom.has("pitwallLiveContinuation"))
+            custom.put("pitwallAutomaticCamera", true)
+        }
         val body = JSONObject()
             .put("container", "application/dash+xml").put("url", session.mediaUrl).put("time", targetMs / 1000.0)
             .put("speed", playbackSpeed).put("volume", if (mutedAll || holdAudio) 0 else 1)
             .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV").put("custom", custom))
-        session.bindInstalledSources(layout, selected.map { it.feed.sourceStream })
+        session.bindInstalledSources(layout, selected.map { it.feed.sourceStream } + director?.cameras.orEmpty().map { it.offer })
         if (!link.sendPlaybackLoad(body, playing)) throw IOException("TV rejected playback load")
         retainedLocalLoad = retainedLoad(link, nextLoadId, LocalCastMedia.Native(session))
         beginLocalCastLoad(nextLoadId, holdAudio)
         castSceneConfirmed = false
         android.util.Log.i("PitwallCast", "CAST_RELAY_LOAD id=$localLoadId relay=${session.diagnosticRelayId} route=PITWALL_COMPOSED")
         remoteCastClock.update(targetMs, playing, playbackSpeed, session.durationMs)
-        castStatus = "TV is authorizing its licence and preparing one decoder. Waiting for its first frame…"; message = castStatus
+        if (director == null) {
+            castStatus = "TV is authorizing its licence and preparing one decoder. Waiting for its first frame…"
+            message = castStatus
+        }
     }
     private fun sendLocalCastScene(model: VideoScene, retainedLayout: Boolean = false,
                                    layoutRevision: Long? = null): Boolean =
@@ -5477,7 +5527,7 @@ class AppState(
                 }
                 val undo = retainedCastUndo
                 val keepForUndo = undo != null && undo.session === session && undo.playbackId == localLoadId &&
-                    installedOffers && sameProgramme && !sameSelection && tiles.size > 1 &&
+                    installedOffers && sameProgramme && !sameSelection && (tiles.size > 1 || nativeDirectorScene != null) &&
                     playing && !castRemoteBuffering && playbackSpeed == 1f && archiveWorkThermalStatus in 0..2 &&
                     now < undo.retireAtMs && now >= retentionPressureUntilMs
                 if ((!sameSelection || !sameProgramme) && !awaitingLayout && !keepForUndo && canReplaceCastSelection())
@@ -15453,6 +15503,17 @@ class AppState(
     private var directorLastCoverageUtc: Long? = null
     private var directorPendingShot: DirectorShot? = null
     private var directorLoggedShot: DirectorShot? = null
+    private data class NativeDirectorCamera(val id: Int, val driver: String, val channelId: Int, val offer: PlayInfo)
+    private class NativeDirectorPreparation(
+        val view: DirectorView, val epoch: Long, val cameras: List<NativeDirectorCamera>,
+        val deadlineMs: Long, val shot: DirectorShot?, val visits: List<DirectorPitVisit>,
+        val isAuthorized: () -> Boolean, private val ownsIncumbent: () -> Boolean,
+    ) {
+        var eventCurrent = true
+        fun isCurrent() = eventCurrent && android.os.SystemClock.elapsedRealtime() < deadlineMs &&
+            isAuthorized() && ownsIncumbent()
+    }
+    private var nativeDirectorPreflight: NativeDirectorPreparation? = null
     private class NativeDirectorScene(
         val session: app.grandvisor.cast.NativeComposedCastSession,
         val loadId: String,
@@ -15824,7 +15885,7 @@ class AppState(
             directed.isAuthorized() && settings.directorMode == DirectorMode.AUTO &&
             directed.view in settings.directorViews && playing && !castRemoteBuffering &&
             playbackSpeed == 1f && now < directed.deadlineMs && now >= retentionPressureUntilMs &&
-            archiveWorkThermalStatus in 0..2 && !castBusy && !castReplacementPending && !arranging &&
+            archiveWorkThermalStatus in 0..2 && !castBusy && retainedLocalLoad == null && !arranging &&
             !handPlaced && layoutMode != LayoutMode.CUSTOM && !laptopActive && focusTileId == null &&
             !inPip && !benchmarkSeekPending
 
@@ -15848,6 +15909,110 @@ class AppState(
             }.toMap()
     }
 
+    private fun nativeDirectorProjection(base: VideoScene, additions: List<app.grandvisor.scene.VideoWindow>): VideoScene? {
+        if (additions.any { new -> base.windows.any { it.source == new.source || it.id == new.id } }) return null
+        val mainId = bigTileIdForUi
+        val windows = base.windows.sortedByDescending { it.id == mainId } + additions
+        val area = combinedOverlayPlan?.feeds ?: Area(0f, 0f, base.width, base.height)
+        val slots = Layouts.place(layoutMode, windows.size, area.w, area.h, landscape = base.width > base.height)
+            .map { it.copy(x = it.x + area.x, y = it.y + area.y) }
+        if (slots.size != windows.size || !Layouts.restoredSlotsFit(slots, area,
+                listOfNotNull(currentReservedTower(), currentReservedMap(), radioDockArea))) return null
+        return base.copy(windows = windows.zip(slots) { window, slot ->
+            window.copy(x = slot.x, y = slot.y, width = slot.w, height = slot.h)
+        })
+    }
+
+    private fun nativeDirectorPreparedLayout(session: app.grandvisor.cast.NativeComposedCastSession,
+                                             edit: NativeDirectorPreparation): VideoScene? {
+        val base = nativeCastScene(session, allowSubset = true) ?: return null
+        val additions = edit.cameras.map { camera ->
+            val source = session.sourceLabels.indexOf(camera.offer.profileLabel)
+            if (source < 0) return null
+            app.grandvisor.scene.VideoWindow(camera.id, source, 0f, 0f, 0f, 0f, topZ)
+        }
+        return nativeDirectorProjection(base, additions)
+    }
+
+    private fun prepareColdNativeDirector(epoch: Long, view: DirectorView, drivers: List<String>,
+                                          shot: DirectorShot? = null, visits: List<DirectorPitVisit> = emptyList()): Boolean {
+        val incumbent = nativeComposedCast ?: return false
+        val programme = tiles.singleOrNull { it.audible && it.channel.hasBroadcastGraphics } ?: return false
+        if (!localNativeDirectorPreparationSupported || !localRetainedLoadCancelSupported || !canDirectPairedAtlas() || nativeDirectorPreflight != null ||
+            nativeDirectorScene != null || castBusy || castReplacementPending || externalDisplayRequested ||
+            !directorMayStartCamera() || playbackSpeed != 1f || archiveWorkThermalStatus !in 0..2 ||
+            handPlaced || layoutMode == LayoutMode.CUSTOM || inPip || benchmarkSeekPending ||
+            programme.feed.sourceStream.profileLabel != incumbent.audioLabel || !incumbent.ownsInstalledOffer(programme.feed.sourceStream)) return false
+        val received = pairedPlaybackClock(localLoadId) ?: return false
+        if ((received.bufferedMs ?: 0L) < 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) return false
+        val selectedDrivers = tiles.mapNotNullTo(hashSetOf()) { it.channel.racingNumber?.toString() }
+        val wanted = drivers.distinct().filterNot(selectedDrivers::contains)
+        if (wanted.isEmpty() || tiles.size + wanted.size > MAX_FEEDS) return false
+        val account = api
+        val token = account.ascendon ?: return false
+        val entitlement = account.entitlement ?: return false
+        val authorization = sessions[programme.contentId] ?: return false
+        val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return false
+        val permission = playOfferEpoch.ticket()
+        val visibleLabels = tiles.mapTo(hashSetOf()) { it.feed.sourceStream.profileLabel }
+        val offers = wanted.map { driver ->
+            val channel = channelsFor(programme).singleOrNull { it.racingNumber?.toString() == driver } ?: return false
+            val channelId = channel.channelId ?: return false
+            val offer = runCatching { authorization.channelStream(channel, programme.contentId) }.getOrNull() ?: return false
+            if (offer.profileLabel in visibleLabels || (offer.licenseUrl != null) != incumbent.protectedOutput) return false
+            Triple(driver, channelId, offer)
+        }
+        if (offers.map { it.third.profileLabel }.distinct().size != offers.size) return false
+        val load = localLoadId
+        val owner = localConnection ?: return false
+        val selection = localCastSelection()
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now < retentionPressureUntilMs || now < nativeDirectorRetryAtMs || !ProtectedHevcLiveComposition.hasSpareSession()) return false
+        val cameras = offers.map { (driver, channelId, offer) -> NativeDirectorCamera(nextTileId++, driver, channelId, offer) }
+        val edit = NativeDirectorPreparation(view, epoch, cameras, now + CAST_EXTERNAL_HANDOFF_TIMEOUT_MS, shot, visits, {
+            auth == AuthState.SIGNED_IN && api === account && account.ascendon == token && account.entitlement == entitlement &&
+                sessions[programme.contentId] === authorization && DefaultNetworkEpoch.snapshot() == network && playOfferEpoch.owns(permission)
+        }, {
+            nativeComposedCast === incumbent && localConnection === owner && localLoadId == load && localCastSelection() == selection &&
+                hudClockEpoch == epoch && settings.directorMode == DirectorMode.AUTO && view in settings.directorViews &&
+                directorMayStartCamera() && playbackSpeed == 1f && archiveWorkThermalStatus in 0..2
+        })
+        if (!edit.isCurrent()) return false
+        nativeDirectorPreflight = edit
+        prepareNativeComposedCast(tiles.toList(), director = edit)
+        if (!castBusy) { nativeDirectorPreflight = null; return false }
+        android.util.Log.i("GrandVisorDirector", "DIRECTOR_PAIRED_PREPARATION_STARTED view=$view cameras=${cameras.size} live=${incumbent.live}")
+        return true
+    }
+
+    private fun adoptPreparedDirectorLayout(session: app.grandvisor.cast.NativeComposedCastSession,
+                                            edit: NativeDirectorPreparation, layout: VideoScene) {
+        val base = nativeCastScene(session, allowSubset = true) ?: return
+        val sources = edit.cameras.associate { it.driver to session.sourceLabels.indexOf(it.offer.profileLabel) }
+        val now = android.os.SystemClock.elapsedRealtime()
+        val directed = NativeDirectorScene(session, localLoadId, edit.epoch, localCastSelection(), base, layout,
+            edit.deadlineMs, edit.view, edit.shot, edit.visits.filter { it.driver in sources },
+            if (edit.view == DirectorView.PIT_EXIT) PitExitPresentation().also { it.installed(now) } else null,
+            edit.isAuthorized)
+        nativeDirectorScene = directed
+        retainedCastUndo = RetainedCastUndo(session, localLoadId, edit.deadlineMs, base)
+        val pending = retainedLocalLoad ?: return
+        scope.launch {
+            while (nativeDirectorPreflight === edit && retainedLocalLoad === pending && localConnection === pending.connection) {
+                val stillWanted = edit.eventCurrent && edit.isAuthorized() && hudClockEpoch == edit.epoch &&
+                    settings.directorMode == DirectorMode.AUTO && edit.view in settings.directorViews &&
+                    android.os.SystemClock.elapsedRealtime() < edit.deadlineMs
+                if (!stillWanted) {
+                    pending.connection.send(app.grandvisor.cast.local.FcastProtocol.UI_CONTROL,
+                        JSONObject().put("action", "cancelReplacement").put("playbackId", pending.nextId)
+                            .put("retainedPlaybackId", pending.previousId))
+                    return@launch
+                }
+                kotlinx.coroutines.delay(CAST_EXTERNAL_STATUS_POLL_MS)
+            }
+        }
+    }
+
     private fun selectNativeDirectorScene(epoch: Long, view: DirectorView, sources: Map<String, Int>,
                                           shot: DirectorShot? = null, visits: List<DirectorPitVisit> = emptyList()): Boolean {
         val undo = retainedCastUndo ?: return false
@@ -15863,18 +16028,7 @@ class AppState(
         if (base != undo.scene || !base.sameEncodedAtlasAs(installed) ||
             base.windows.size + sources.size > installed.sources) return false
         val additions = sources.values.map { source -> installed.windows.singleOrNull { it.source == source } ?: return false }
-        if (additions.any { new -> base.windows.any { it.source == new.source || it.id == new.id } }) return false
-        val mainSource = tiles.firstOrNull { it.id == bigTileIdForUi }?.feed?.sourceStream?.profileLabel
-            ?.let(session.sourceLabels::indexOf)
-        val windows = base.windows.sortedByDescending { it.source == mainSource } + additions
-        val area = combinedOverlayPlan?.feeds ?: Area(0f, 0f, base.width, base.height)
-        val slots = Layouts.place(layoutMode, windows.size, area.w, area.h, landscape = base.width > base.height)
-            .map { it.copy(x = it.x + area.x, y = it.y + area.y) }
-        if (slots.size != windows.size || !Layouts.restoredSlotsFit(slots, area,
-                listOfNotNull(currentReservedTower(), currentReservedMap(), radioDockArea))) return false
-        val projection = base.copy(windows = windows.zip(slots) { window, slot ->
-            window.copy(x = slot.x, y = slot.y, width = slot.w, height = slot.h)
-        })
+        val projection = nativeDirectorProjection(base, additions) ?: return false
         val account = api
         val token = account.ascendon ?: return false
         val entitlement = account.entitlement ?: return false
@@ -15905,11 +16059,15 @@ class AppState(
         if (nativeDirectorScene?.let { it.view.priority > DirectorView.PIT_STOPS.priority } == true ||
             directorPendingShot?.let { it.view.priority > DirectorView.PIT_STOPS.priority } == true ||
             !directorPitEnabled() || !directorMayStartCamera() || frame.visits.isEmpty()) return
-        val session = retainedCastUndo?.session ?: return
-        val available = nativeDirectorSources(session, frame.visits.mapTo(hashSetOf()) { it.driver })
-        val visits = frame.visits.filter { it.driver in available && !frame.hasExited(it) }
-        selectNativeDirectorScene(epoch, DirectorView.PIT_STOPS,
-            visits.associate { it.driver to available.getValue(it.driver) }, visits = visits)
+        val activeVisits = frame.visits.filterNot(frame::hasExited)
+        val available = retainedCastUndo?.session?.let { session ->
+            nativeDirectorSources(session, activeVisits.mapTo(hashSetOf()) { it.driver })
+        }.orEmpty()
+        val installed = activeVisits.filter { it.driver in available }
+        if (!selectNativeDirectorScene(epoch, DirectorView.PIT_STOPS,
+                installed.associate { it.driver to available.getValue(it.driver) }, visits = installed)) {
+            prepareColdNativeDirector(epoch, DirectorView.PIT_STOPS, activeVisits.map { it.driver }, visits = activeVisits)
+        }
     }
 
     private fun nativeDirectorCoverageTick(epoch: Long, utc: Long, shots: List<DirectorShot>, yellowOnly: Boolean) {
@@ -15948,9 +16106,20 @@ class AppState(
         val candidate = directorCameraCandidates(eligible,
             visibleDrivers, available.size, available::get).firstOrNull()
         if (candidate == null) {
-            directorPendingShot = null
-            if (decision.drivers.any { it !in visibleDrivers && it !in available })
-                logDirectorWait(decision, "PAIRED_CAMERA_NOT_IN_RETAINED_ATLAS")
+            val cold = eligible.firstOrNull { shot -> shot.drivers.any { it !in visibleDrivers && it !in available } }
+            if (cold == null) { directorPendingShot = null; return }
+            if (directorPendingShot?.sameEvent(cold) != true) {
+                directorPendingShot = cold
+                directorPendingSinceUtc = utc
+                return
+            }
+            if (utc - directorPendingSinceUtc < standardDirectorPolicy.dwellMs) return
+            if (prepareColdNativeDirector(epoch, cold.view, cold.drivers, shot = cold)) {
+                if (directorAttempts.size == 32) directorAttempts.removeFirst()
+                directorAttempts.addLast(cold)
+                directorPendingShot = null
+                directorLastCoverageUtc = utc
+            } else logDirectorWait(cold, "PAIRED_REPLACEMENT_NOT_READY")
             return
         }
         val (shot, sources) = candidate
@@ -15986,6 +16155,9 @@ class AppState(
 
     internal fun directorPitTick(epoch: Long, frame: DirectorPitFrame) {
         if (epoch != hudClockEpoch) return
+        nativeDirectorPreflight?.takeIf { it.view == DirectorView.PIT_STOPS }?.let { pending ->
+            pending.eventCurrent = pending.visits.none(frame::hasExited)
+        }
         val mode = settings.directorMode
         directorPitVisits = if (mode == DirectorMode.OFF || mode == DirectorMode.SHADOW) emptyList() else frame.visits
         if (canDirectPairedAtlas()) {
@@ -16158,6 +16330,9 @@ class AppState(
 
     internal fun directorCoverageTick(epoch: Long, utc: Long, shots: List<DirectorShot>, yellowOnly: Boolean) {
         if (hudClockEpoch != epoch) return
+        nativeDirectorPreflight?.takeIf { it.shot != null }?.let { pending ->
+            pending.eventCurrent = pending.shot?.let { shot -> shots.any(shot::sameEvent) } == true
+        }
         if (canDirectPairedAtlas()) {
             nativeDirectorCoverageTick(epoch, utc, shots, yellowOnly)
             return
