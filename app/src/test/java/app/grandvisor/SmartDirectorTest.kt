@@ -4,12 +4,44 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.json.JSONArray
 import org.json.JSONObject
 
 class SmartDirectorTest {
     private val drivers = setOf("4", "16")
+
+    @Test fun eventExpiryAfterTheQueueIsArmedDoesNotCancelPublication() {
+        var authorized = true
+        var wanted = true
+        val admission = DirectorCameraAdmission({ authorized }, { wanted })
+        admission.requireCurrent(armed = false)
+        wanted = false
+        assertFalse(admission.canStart())
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+            admission.requireCurrent(armed = false)
+        }
+        admission.requireCurrent(armed = true)
+        authorized = false
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+            admission.requireCurrent(armed = true)
+        }
+    }
+
+    @Test fun aHigherRankedShotWithoutUsableCamerasDoesNotBlockTheNextShot() {
+        val installed = DirectorShot(DirectorView.INCIDENT, listOf("16"), 12_000L)
+        val pair = DirectorShot(DirectorView.PIT_EXIT, listOf("4", "11"), 11_200L)
+        val unavailable = DirectorShot(DirectorView.OVERTAKES, listOf("63"), 11_400L)
+        val battle = DirectorShot(DirectorView.CLOSE_BATTLES, listOf("55"), 11_600L)
+        val offers = mapOf("4" to "Norris", "55" to "Sainz")
+        assertEquals(listOf(battle to listOf("Sainz")), directorCameraCandidates(
+            listOf(installed, unavailable, pair, battle), setOf("16"), 2, offers::get,
+        ))
+        assertEquals(listOf(pair to listOf("Norris"), battle to listOf("Sainz")), directorCameraCandidates(
+            listOf(installed, unavailable, pair, battle), setOf("16", "11"), 1, offers::get,
+        ))
+    }
 
     @Test fun automaticCutNeedsStableLeadAndManualControlsRestartTheDwell() {
         val director = SmartDirector()

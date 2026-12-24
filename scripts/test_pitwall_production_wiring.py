@@ -50,7 +50,9 @@ class ProductionWiringTests(unittest.TestCase):
             self.assertIn(fence, trial)
         pit = app.split("internal fun directorPitTick(", 1)[1].split("private fun rollbackDirectorPitDraft(", 1)[0]
         self.assertIn("session.channelStream(channel, programme.contentId)", pit)
-        self.assertIn("directorPitEnabled() && hudClockEpoch == epoch", pit)
+        self.assertIn("directorPitEnabled() && directorPitVisits.containsAll(batch)", pit)
+        self.assertIn("hudClockEpoch == epoch && auth == AuthState.SIGNED_IN", pit)
+        self.assertIn("directorAdmission?.requireCurrent(directorSpliceArmed)", app)
         self.assertIn("owner.activeVideoDecoderCount == 1 && observedActiveVideoDecoders == 1", pit)
         self.assertNotIn("streamFor(", pit)
 

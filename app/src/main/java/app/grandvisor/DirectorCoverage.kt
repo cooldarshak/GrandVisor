@@ -244,3 +244,15 @@ internal class DirectorCoverage {
         } else OvertakeGap.feed(value)
     }
 }
+
+
+/** Rank only shots that would make an actual, fully authorized layout change. */
+internal fun <T : Any> directorCameraCandidates(shots: List<DirectorShot>, installed: Set<String>, freeSlots: Int,
+                                               offer: (String) -> T?): List<Pair<DirectorShot, List<T>>> {
+    return shots.mapNotNull { shot ->
+        val missing = shot.drivers.filterNot(installed::contains)
+        if (shot.view == DirectorView.PIT_STOPS || missing.isEmpty() || missing.size > freeSlots) return@mapNotNull null
+        val feeds = missing.mapNotNull(offer)
+        if (feeds.size == missing.size) shot to feeds else null
+    }
+}

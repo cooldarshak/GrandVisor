@@ -35,15 +35,15 @@ import kotlinx.coroutines.withContext
 internal fun OvertakeSettingsPanel(app:AppState){
     val o=app.settings.overtakeOptions
     fun update(v:OvertakeOptions)=app.settings.updateOvertakeOptions(v)
-    Text("Overtakes",style=Type.headline,modifier=Modifier.padding(top=18.dp))
-    PlayerSwitchRow("Overtake predictor", o.predictor, Modifier.tvFocusReceipt(app, "Overtake predictor")) {
-        update(o.copy(predictor = it))
-    }
     PlayerSwitchRow("Smart Director", app.settings.directorMode != DirectorMode.OFF,
         Modifier.tvFocusReceipt(app, "Smart Director")) { enabled ->
         app.setDirectorMode(if (enabled) DirectorMode.AUTO else DirectorMode.OFF)
     }
-    if (app.settings.directorMode != DirectorMode.OFF) SmartDirectorOptions(app)
+    if (app.settings.directorMode == DirectorMode.OFF) return
+    PlayerSwitchRow("Overtake predictor", o.predictor, Modifier.tvFocusReceipt(app, "Overtake predictor")) {
+        update(o.copy(predictor = it))
+    }
+    SmartDirectorOptions(app)
     if(o.predictor){
         var input by remember{mutableStateOf(OvertakeGap.format(o.thresholdMs))}
         val value=OvertakeGap.setting(input)
@@ -110,7 +110,7 @@ private data class OvertakeTick(val timing:SessionTiming?,val utc:Long,val epoch
 internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked: Boolean = false,
                              observeDirectorOnly: Boolean = false) {
     val observeOnly = observeDirectorOnly || app.protectedRollingSceneActive
-    val setting = app.settings.overtakeOptions
+    val setting = app.settings.activeOvertakeOptions
     val o = if (observeDirectorOnly) setting.copy(predictor = false, confirmed = false) else setting
     val director = !baked && !app.isLive && app.settings.directorMode != DirectorMode.OFF
     val pitDirector = !observeOnly && (director || !baked && app.directorHasTemporaryOnboards)
@@ -161,7 +161,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                     val sampleDue=lastTiming!==t||lastProcessedUtc==Long.MIN_VALUE||tick.utc<lastProcessedUtc||tick.utc/100L!=lastProcessedUtc/100L
                     if(!sampleDue)return@collect
                     lastProcessedUtc=tick.utc;lastTiming=t
-                    val forDirector = director && (observeOnly || app.directorPlaybackReady())
+                    val forDirector = director
                     if (!o.enabled && !forDirector && !pitDirector) {
                         directorUtc = null
                         if (!observeOnly) app.clearDirectorSuggestion()

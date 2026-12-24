@@ -218,7 +218,9 @@ jobs:
           required = {
               "tvFocusScrollSettlesSoonerWithoutChangingTheFocusDestination",
               "remoteRepeatsExtendOneDeadlineAndPanelDismissalRestartsTheIdleWindow",
-              "smartDirectorTogglesIndependentlyNextToOvertakePredictorWithDpad",
+              "smartDirectorMasterGatesAllOptionsAndRestoresThemWithDpad",
+              "eventExpiryAfterTheQueueIsArmedDoesNotCancelPublication",
+              "aHigherRankedShotWithoutUsableCamerasDoesNotBlockTheNextShot",
               "smartDirectorKeepsEveryPitVisitVisibleUntilItsOwnExit",
               "battlePairWaitsForSustainedClosingAndDropsLappingOrSeparatedCars",
               "restartUsesObservedAnnouncementAndDropsThePairOnWithdrawal",

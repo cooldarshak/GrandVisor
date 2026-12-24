@@ -248,10 +248,10 @@ internal class CastTimingPublisher(private val context: Context, private val app
                 prediction?.sample(now,receiverPredictionSteps))
         }
         if(receiverOvertakes&&timing!=null&&app.bakedCastSession==null){
-            val options=app.settings.overtakeOptions
+            val options=app.settings.activeOvertakeOptions
             val owner=Triple(playbackId,epoch,timingOverlayKey(app.timingOverlayOwner,timing,timing.radioBase,timing.live,timing.startUtcMs))
             val payload=overtakePublication.sample(owner,options,timing,now,position,nativeRequested,app.overtakePlaybackReady())
-            if(app.castTimingEpoch!=epoch||app.settings.overtakeOptions!=options||
+            if(app.castTimingEpoch!=epoch||app.settings.activeOvertakeOptions!=options||
                 owner.third!=currentTimingOverlayKey(app.timingOverlayOwner,app.timing)){
                 overtakePublication.clear();requestFullRefresh();return emptyList()
             }

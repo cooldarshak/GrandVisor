@@ -462,6 +462,12 @@ class Settings(context: Context) {
     ))
         private set
 
+    internal val activeOvertakeOptions: OvertakeOptions
+        get() = when (directorMode) {
+            DirectorMode.OFF, DirectorMode.SHADOW -> overtakeOptions.copy(predictor = false, confirmed = false)
+            DirectorMode.AUTO, DirectorMode.SUGGEST -> overtakeOptions
+        }
+
     internal fun updateOvertakeOptions(v:OvertakeOptions){
         if(v.thresholdMs !in 1..5000||v.size !in 60..150||v.opacity !in 30..100||!OvertakeDuration.valid(v.durationMs)||v==overtakeOptions)return
         overtakeOptions=v

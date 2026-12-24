@@ -142,3 +142,19 @@ internal fun directorTimingMoments(history: DriverLaps, driver: String, afterUtc
 internal fun directorOvertakeMoments(batch: OvertakeFrameSampler.Batch): List<DirectorMoment> = batch.events.map {
     DirectorMoment(it.driver, it.utc, if (it.kind == OvertakeKind.CONFIRMED) DirectorReason.OVERTAKE else DirectorReason.BATTLE)
 }
+
+
+/** An armed splice can already be in Media3's queue. A changing race event or
+ * control overlay may stop a new edit, but cannot invalidate that queue.
+ * Authority and playback identity are still checked through publication. */
+internal class DirectorCameraAdmission(
+    private val authorized: () -> Boolean,
+    private val wanted: () -> Boolean,
+) {
+    fun canStart(): Boolean = authorized() && wanted()
+
+    fun requireCurrent(armed: Boolean) {
+        if (!authorized()) throw kotlinx.coroutines.CancellationException("Director playback authority changed")
+        if (!armed && !wanted()) throw kotlinx.coroutines.CancellationException("Director selection expired before queue arm")
+    }
+}
