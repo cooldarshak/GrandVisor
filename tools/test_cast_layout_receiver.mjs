@@ -189,6 +189,17 @@ mediaInfo={contentId:'timed',customData:{playbackId:'previous'}};
 assert.equal(channel.isAdopted(),false);
 mediaInfo={contentId:'timed',customData:{playbackId:'timed1'}};
 assert.equal(channel.isAdopted(),true);
+const handoffRequest={senderId:'controller',autoplay:false,media:{contentId:'handoff',
+  customData:{pitwallScene:scene,playbackId:'handoff1',pitwallOutputHandoff:true}}};
+assert.equal(load({...handoffRequest,autoplay:true}),null);
+assert.equal(load(handoffRequest),handoffRequest);
+assert.equal(channel.hasOutputHandoff(),true);
+mediaInfo={contentId:'handoff',customData:{playbackId:'handoff1'}};
+Object.assign(video,{currentTime:32.5,seeking:true});
+assert.equal(channel.rendered(4),false);
+video.seeking=false;
+assert.equal(channel.rendered(4),true);
+assert.deepEqual(messages.at(-1),{type:'rendering',sources:4,playbackId:'handoff1',positionMs:32500});
 console.log('CAST_LAYOUT_RECEIVER_PASS: CAF load, main+three, source order, live geometry, quality floor, baked picture and load identity');
 
 // Classification packets may arrive in prior driver order. The validated

@@ -127,6 +127,9 @@ function resetFrameOwner(){
   watchVideoFrame(loadEpoch);
 }
 video.addEventListener('loadeddata',()=>{loadReady=true;uploadedFrame=null;drawGate.invalidate();requestDraw();});
+video.addEventListener('seeking',()=>{
+  if(channel?.hasOutputHandoff()){reported=false;uploadedFrame=null;drawGate.invalidate();}
+});
 for(const event of ['play','pause','playing','seeked','seeking','waiting','resize','ended','timeupdate'])
   video.addEventListener(event,requestDraw);
 window.addEventListener('resize',requestDraw);
@@ -154,7 +157,7 @@ function initialize(){
 let resources;
 try{resources=initialize();}catch(error){failed=true;message(error.message);}
 function render(){
-  if(!failed&&scene&&loadReady&&video.readyState>=2&&
+  if(!failed&&scene&&loadReady&&video.readyState>=2&&(!channel?.hasOutputHandoff()||!video.seeking)&&
       (reported||channel?.isAdopted())){
     try{
       // Logical phone coordinates stay unchanged; the TV's graphics plane sets raster size.

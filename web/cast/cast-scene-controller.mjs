@@ -29,7 +29,7 @@ export class ReceiverFrameScheduler {
 /** CAF owns media playback and remote commands; this channel carries layout only. */
 export function attachCastScene(context, framework, video, onScene, onError, onTiming=()=>{}) {
   const manager=context.getPlayerManager();
-  let playbackId='', contentId='', baked=false, statsSequence=0, lastStatsMs=-1, lastAdoptionProbeMs=-1;
+  let playbackId='', contentId='', baked=false, outputHandoff=false, statsSequence=0, lastStatsMs=-1, lastAdoptionProbeMs=-1;
   let sceneSender, sourceByWindow=new Map();
   const timing=new ReceiverTimingState(), capabilities=new Map();
   let timingAck='', lastResync=-1,lastGoodTiming=-1;
@@ -69,12 +69,14 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       const next=validate(data?.pitwallScene,isBaked);
       const id=data?.playbackId??'';
       if(typeof id!=='string'||id.length>80)throw Error('Invalid Cast playback identity.');
+      const handoff=data?.pitwallOutputHandoff===true;
+      if(handoff&&(isBaked||!id||request.autoplay!==false))throw Error('Output transfer must load a paused archive.');
       const descriptor=data?.pitwallTiming;
       if(descriptor!==undefined){
         if(isBaked||!id||descriptor?.version!==1||descriptor.drawIdentity!==true||descriptor.clockProbe!==true||
           capabilities.get(request.senderId)!==descriptor.nonce)throw Error('Timing capability was not negotiated for this load.');
       }
-      playbackId=id; contentId=request.media?.contentId??''; baked=isBaked;
+      playbackId=id; contentId=request.media?.contentId??''; baked=isBaked; outputHandoff=handoff;
       sceneSender=typeof request.senderId==='string'&&request.senderId.length>0?request.senderId:null;
       sourceByWindow=new Map(next.windows.map(w=>[w.id,w.source]));
       timing.reset();timingAck='';lastResync=-1;lastGoodTiming=-1;
@@ -133,6 +135,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
   context.start({mediaElement:video,customNamespaces:{[NAMESPACE]:framework.system.MessageType.JSON}});
   return {
     isAdopted:()=>{try{return adopted();}catch{return false;}},
+    hasOutputHandoff:()=>outputHandoff,
     hasTiming:()=>!!timing.id,
     timingSnapshot:now=>{
       if(!timing.id||!adopted()||video.readyState<2||video.seeking)return null;
@@ -156,7 +159,9 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       // The CAF player must have adopted this exact media, not the previous
       // load whose final frame can remain visible during preparation.
       if(!adopted())return false;
-      context.sendCustomMessage(NAMESPACE,undefined,{type:'rendering',sources,playbackId});
+      const positionMs=Math.round(video.currentTime*1000);
+      if(outputHandoff&&(video.seeking||!Number.isSafeInteger(positionMs)||positionMs<0||positionMs>604800000))return false;
+      context.sendCustomMessage(NAMESPACE,undefined,{type:'rendering',sources,playbackId,...(outputHandoff?{positionMs}:{})});
       return true;
     },
     // Observations only: do not infer physical display, decoder memory or

@@ -2790,6 +2790,18 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(mute.index("applyReceiverVolume(current)"), mute.index("current.createMessage"))
         self.assertIn("setLooper(current.playbackLooper)", mute)
 
+    def test_clear_wireless_google_transfer_primes_paused_and_waits_for_aligned_rendering(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        load = sender.split("private fun loadGoogleCastMedia(", 1)[1].split(
+            "private fun startGooglePresentationTransfer(", 1)[0]
+        self.assertIn("client.load(media, presentationTransfer == null && playing, startPosition)", load)
+        self.assertIn('put("pitwallOutputHandoff", true)', load)
+        transfer = sender.split("private fun startGooglePresentationTransfer(", 1)[1].split(
+            "private fun watchLocalLoad(", 1)[0]
+        self.assertLess(transfer.index("muted.await()"), transfer.index("client.play()"))
+        self.assertLess(transfer.index("abs(drift) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS"), transfer.index("handOffCastPlayback("))
+        self.assertLess(transfer.index("handOffCastPlayback("), transfer.index("applyGoogleOwnedPlaybackSettings(client)"))
+
     def test_post834_protected_payload_written_directly_to_final_fragment(self):
         base = "app/src/main/java/app/grandvisor/tiled/"
         live = contents(base + "ProtectedHevcLiveComposition.kt")
