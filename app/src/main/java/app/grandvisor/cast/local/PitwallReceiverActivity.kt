@@ -2084,12 +2084,13 @@ class PitwallReceiverActivity : ComponentActivity() {
         val current = player
         if (current != null) reportOutputHandoffAlignment(current)
         val preparing = loadingRequested || pendingReplayPositionMs != null
+        val positionMs = controllerPosition().coerceAtLeast(0L)
         connection?.send(FcastProtocol.PLAYBACK_UPDATE, JSONObject().put("generationTime", System.currentTimeMillis())
             .put("playbackId", playData?.optJSONObject("metadata")?.optJSONObject("custom")?.optString("playbackId").orEmpty())
             .put("clockEpoch", timingState.clockEpoch)
             .put("state", if (preparing) if (desiredPlaying) 1 else 2 else if (!active || current?.playbackState == Player.STATE_ENDED) 0 else if (current?.playWhenReady == true) 1 else 2)
             .put("time", if (loadingRequested) (playData?.optDouble("time", 0.0) ?: 0.0).coerceAtLeast(0.0)
-                else controllerPosition().coerceAtLeast(0L) / 1000.0)
+                else positionMs / 1000.0)
             .put("duration", (streamMetadata()?.optLong("durationMs") ?: current?.duration ?: 0L).coerceAtLeast(0L) / 1000.0)
             .put("speed", current?.playbackParameters?.speed ?: 1f)
             .put("buffering", preparing || current?.playbackState == Player.STATE_BUFFERING)
@@ -2113,7 +2114,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                     }
                 }
                 streamMetadata()?.takeIf { it.has("wallClockBaseMs") }?.let {
-                    put("wallClockMs", Math.addExact(it.getLong("wallClockBaseMs"), controllerPosition()))
+                    put("wallClockMs", Math.addExact(it.getLong("wallClockBaseMs"), positionMs))
                 }
                 if (isDirectPlayback()) {
                     put("directQualityOffers", directQualityOffers)
@@ -2125,7 +2126,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                     val window=current.currentTimeline.getWindow(current.currentMediaItemIndex, Timeline.Window())
                     val start=window.windowStartTimeMs
                     if (!window.isPlaceholder && start != C.TIME_UNSET) {
-                        put("wallClockMs", start + current.currentPosition)
+                        put("wallClockMs", start + positionMs)
                         if (current.isCurrentMediaItemLive && current.isCurrentMediaItemSeekable)
                             put("seekableLiveWindow", true)
                     }
