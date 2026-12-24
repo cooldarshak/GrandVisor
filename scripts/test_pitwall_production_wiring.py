@@ -3286,6 +3286,17 @@ class ProductionWiringTests(unittest.TestCase):
                      "NativeAudioControl.canConfirmPicture(picturePresented"):
             self.assertLess(report.index(gate), report.index("FcastProtocol.RENDERING"))
 
+    def test_clear_cast_requires_the_current_installed_camera_binding(self):
+        sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        clear = sender.split("private fun hasVerifiedClearCastScene(", 1)[1].split(
+            "private fun googleCastSourceUnavailable(", 1)[0]
+        self.assertIn("bindingFor(atlas)", clear)
+        self.assertIn("binding.presentation[tile.id]?.channel == tile.channel", clear)
+        self.assertIn("binding.tiles.source(tile.id, label)", clear)
+        baked = sender.split("private fun prepareBakedCast(", 1)[1].split(
+            "val secureWindow = controllerSecurity.secure()", 1)[0]
+        self.assertIn("if (!hasVerifiedClearCastScene(castTiles))", baked)
+
     def test_cast_retained_camera_layout_is_confirmed_by_the_current_renderer(self):
         base = "app/src/main/java/app/grandvisor/"
         receiver = contents(base + "cast/local/PitwallReceiverActivity.kt")

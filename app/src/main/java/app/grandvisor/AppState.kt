@@ -1993,9 +1993,20 @@ class AppState(
             (format == null && tile.feed.sourceStream.licenseUrl != null)
     }
 
-    private fun hasVerifiedClearCastScene(selected: List<Tile>): Boolean =
-        singleDecoderSceneActive && singleDecoderScenePlayer?.archiveSceneSession?.sourceLabels?.toSet() ==
-            selected.map { it.feed.sourceStream.profileLabel }.toSet()
+    private fun hasVerifiedClearCastScene(selected: List<Tile>): Boolean {
+        if (!singleDecoderSceneActive || selected.isEmpty() || selected.any { it !in tiles }) return false
+        val owner = singleDecoderScenePlayer ?: return false
+        val atlas = owner.installedArchiveAtlas ?: return false
+        val binding = bindingFor(atlas) ?: return false
+        val labels = owner.archiveSceneSession?.sourceLabels ?: return false
+        if (labels.size != selected.size || labels.toSet() != selected.map { it.feed.sourceStream.profileLabel }.toSet())
+            return false
+        return selected.all { tile ->
+            val label = tile.feed.sourceStream.profileLabel
+            binding.presentation[tile.id]?.channel == tile.channel &&
+                binding.tiles.source(tile.id, label)?.let(atlas.sourceLabels::getOrNull) == label
+        }
+    }
 
     private fun googleCastSourceUnavailable(selected: List<Tile>): String? = when {
         selected.isEmpty() -> "Open an authorized replay before casting."
@@ -2461,6 +2472,10 @@ class AppState(
         }
         val host = singleDecoderScenePlayer ?: return
         val archive = host.archiveSceneSession ?: return
+        if (!hasVerifiedClearCastScene(castTiles)) {
+            message = "Wait for the current clear camera selection to finish before starting continuous Cast."
+            return
+        }
         if (compactTrialPreparing || archive.compactTrialActive) {
             message = "Restore the standard local atlas before starting Cast."
             return
