@@ -112,8 +112,9 @@ class CastLifecycleAndroidTest {
                 val owner = FeedPlayer(activity,PlayInfo("https://offline.invalid/hud.mpd",null,"DASH"),
                     "","","PitwallOfflineCastProof",false,false,"en",startWithVideo=false,offlineHudProof=true)
                 feed = owner
+                owner.setAudible(true)
                 app = AppState(activity,scope,"PitwallOfflineCastProof","0") {}.apply {
-                    installOfflineCastProof(Tile(991,999999991L,Channel("Offline",1),owner))
+                    installOfflineCastProof(Tile(991,999999991L,Channel("Offline",1),owner).apply { audible = true })
                     connectLocalCast(PitwallDevice("offline","Offline proof",loopback,server.localPort))
                 }
             }
@@ -121,7 +122,23 @@ class CastLifecycleAndroidTest {
             first = accepted.socket
             val initial = negotiate(accepted.socket,false)
             val oldId = playbackId(initial)
+            assertEquals(0, initial.getInt("volume"))
+            assertEquals(1f, main { checkNotNull(feed).player.volume }, 0f)
+            acknowledge(accepted.socket, "stale-initial-load", 17.0)
+            send(accepted.socket, FcastProtocol.PING)
+            awaitPacket(accepted.socket, FcastProtocol.PONG)
+            assertFalse(main { checkNotNull(app).castPlaybackHandedOff })
+            main { checkNotNull(app).stopRadio() }
+            assertEquals(1f, main { checkNotNull(feed).player.volume }, 0f)
+
+            main { checkNotNull(app).toggleMuteAll() }
+            assertEquals(0, requireNotNull(awaitPacket(accepted.socket, FcastProtocol.SET_VOLUME).body).getInt("volume"))
+            assertEquals(0f, main { checkNotNull(feed).player.volume }, 0f)
+            main { checkNotNull(app).toggleMuteAll() }
+            assertEquals(0, requireNotNull(awaitPacket(accepted.socket, FcastProtocol.SET_VOLUME).body).getInt("volume"))
+            assertEquals(1f, main { checkNotNull(feed).player.volume }, 0f)
             acknowledge(accepted.socket,oldId,123.45)
+            assertEquals(1, requireNotNull(awaitPacket(accepted.socket, FcastProtocol.SET_VOLUME).body).getInt("volume"))
             until("Actual first load handoff") { main { app?.castPlaybackHandedOff == true && app?.castFramePositionMs == 123450L } }
             until("Actual connected-device service active") { CastConnectionService.activeGenerationForProof() != null }
             val serviceGeneration = CastConnectionService.activeGenerationForProof()
@@ -157,6 +174,7 @@ class CastLifecycleAndroidTest {
             val next = negotiate(reconnected.socket,true)
             val newId = playbackId(next)
             assertNotEquals(oldId,newId)
+            assertEquals(1, next.getInt("volume"))
             assertEquals(123.45,next.getDouble("time"),.1)
             // A stale load acknowledgement must not adopt the replacement.
             acknowledge(reconnected.socket,oldId,17.0)

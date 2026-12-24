@@ -2132,7 +2132,7 @@ class ProductionWiringTests(unittest.TestCase):
             ("private fun prepareDirectCast(","private fun directCastScene("),
             ("private fun loadNativeComposedCast(","private fun sendLocalCastScene(")]:
             part=state.split(begin,1)[1].split(end,1)[0]
-            self.assertLess(part.index("link.sendPlaybackLoad(body,"),part.index("localLoadId = nextLoadId"))
+            self.assertLess(part.index("link.sendPlaybackLoad(body,"),part.index("beginLocalCastLoad(nextLoadId"))
         direct=state.split("private fun prepareDirectCast(",1)[1].split("private fun directCastScene(",1)[0]
         self.assertIn("castReplacementPending get() = retainedLocalLoad != null || castResources.hasRetiredMedia",state)
         self.assertIn("if (castReplacementPending)",direct)
@@ -3247,7 +3247,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("requestFullRefresh()",encoded)
         self.assertLess(receiver.index("val next = decodedFrame ?: CastTimingProtocol.decodeFrame"),
                         receiver.index("if (epoch != null) clockEpoch = epoch"))
-        self.assertIn("watchLocalLoad(value)", app)
+        self.assertIn("watchLocalLoad(id)", app)
         self.assertIn("googlePendingControls.take(googleLoadId, true)", app)
         self.assertIn("tools/validate_baked_rust_ts.py", workflow)
         self.assertIn("PITWALL_BAKED_TS_FIXTURE_DIR", workflow)

@@ -4,6 +4,39 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CastSessionCoordinatorTest {
+    @Test fun onlyTheCurrentFirstPictureReleasesHeldReceiverAudio() {
+        val owner = CastSessionCoordinator()
+        owner.beginConnection()
+        owner.beginLoad("pending", holdAudio = true)
+
+        assertEquals(0, owner.localReceiverVolume(muted = false))
+        assertFalse(owner.finishAudioHandoff("obsolete"))
+        assertEquals(0, owner.localReceiverVolume(muted = false))
+        assertTrue(owner.finishAudioHandoff("pending"))
+        assertEquals(0, owner.localReceiverVolume(muted = true))
+        assertEquals(1, owner.localReceiverVolume(muted = false))
+        assertFalse(owner.finishAudioHandoff("pending"))
+    }
+
+    @Test fun aRetiredAudioHoldCannotSilenceTheReceiverAfterRecovery() {
+        val owner = CastSessionCoordinator()
+        owner.beginLoad("failed", holdAudio = true)
+        owner.endLoad()
+        assertEquals(1, owner.localReceiverVolume(muted = false))
+        assertFalse(owner.finishAudioHandoff("failed"))
+
+        owner.beginLoad("discarded", holdAudio = true)
+        assertTrue(owner.restoreLoad("discarded", "incumbent", 1))
+        assertEquals(1, owner.localReceiverVolume(muted = false))
+        assertFalse(owner.finishAudioHandoff("discarded"))
+
+        owner.beginLoad("disconnected", holdAudio = true)
+        owner.beginConnection()
+        owner.beginLoad("reconnected")
+        assertEquals(1, owner.localReceiverVolume(muted = false))
+        assertFalse(owner.finishAudioHandoff("disconnected"))
+    }
+
     @Test fun googleConnectionOnlyFinishesTheExactPendingSdkSession() {
         data class FakeSession(val id: String)
         val coordinator = CastSessionCoordinator()

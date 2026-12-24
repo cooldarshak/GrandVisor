@@ -1016,6 +1016,7 @@ class AppState(
     /** Baked production is not local presentation. */
     internal val castControllerOnly: Boolean get() =
         app.grandvisor.cast.CastRecoveryPolicy.controllerOnly(castPlaybackHandedOff, bakedCastSession != null, bakedQualityRestartPending || bakedRecoveryPending)
+    private val localProgrammeAudible get() = !mutedAll && !castControllerOnly
     var tvCastingMenuOpen by mutableStateOf(false)
     var castPickerOpen by mutableStateOf(false)
     internal var castVideoOnlyOffer by mutableStateOf(false)
@@ -1094,19 +1095,23 @@ class AppState(
         castTowerBounds = app.grandvisor.cast.CastTimingProtocol.Panel(x, y, width, height)
     }
     internal val castTimingEpoch get() = if (localChosen) castCoordinator.clockEpoch else googleTimingEpoch
-    private var localLoadId: String
-        get() = castCoordinator.playbackId
-        set(value) {
-            castTimingClockProbe.invalidate()
-            googleTimingClockProbe.invalidate()
-            castCoordinator.beginLoad(value)
-            localReceiverDecoderReceipt = null
-            watchLocalLoad(value)
-            remoteCaptionTracks = emptyList()
-            remoteDirectQualityOffers = emptyList()
-            remoteDirectActual = null
-            remoteDirectRequested = null
-        }
+    private val localLoadId get() = castCoordinator.playbackId
+    private fun beginLocalCastLoad(id: String, holdAudio: Boolean = false) {
+        castTimingClockProbe.invalidate()
+        googleTimingClockProbe.invalidate()
+        castCoordinator.beginLoad(id, holdAudio)
+        localReceiverDecoderReceipt = null
+        watchLocalLoad(id)
+        remoteCaptionTracks = emptyList()
+        remoteDirectQualityOffers = emptyList()
+        remoteDirectActual = null
+        remoteDirectRequested = null
+    }
+
+    private fun sendLocalCastVolume() {
+        localConnection?.send(app.grandvisor.cast.local.FcastProtocol.SET_VOLUME,
+            JSONObject().put("volume", castCoordinator.localReceiverVolume(mutedAll)))
+    }
     private var localChosen = false
     var castDeviceName by mutableStateOf("TV")
         private set
@@ -1609,7 +1614,8 @@ class AppState(
                 }
                 protocol.PING -> localConnection?.send(protocol.PONG)
                 protocol.RENDERING -> {
-                    if (!castCoordinator.accepts(body?.optString("playbackId").orEmpty()) || !castingActive) return
+                    val renderedId = body?.optString("playbackId").orEmpty()
+                    if (!castCoordinator.accepts(renderedId) || !castingActive) return
                     retainedLocalLoad = null
                     rejectedLocalSelection = null
                     localLoadWatchdog?.cancel(); localLoadWatchdog = null
@@ -1620,6 +1626,9 @@ class AppState(
                     if (bakedCastSession == null) {
                         val alreadyHandedOff = castPlaybackHandedOff
                         handOffCastPlayback()
+                        if (castPlaybackHandedOff && castCoordinator.finishAudioHandoff(renderedId)) {
+                            sendLocalCastVolume()
+                        }
                         if (alreadyHandedOff) sendCaptionPreferenceToReceiver()
                     }
                     else { bakedCastSession?.receiverRendering = true; singleDecoderScenePlayer?.player?.volume = 0f; sendCaptionPreferenceToReceiver(); android.util.Log.i("PitwallCast", "BAKED_CAST_RECEIVER_CONFIRMED feeds=${bakedCastSession?.feeds} picture=${bakedCastSession?.width}x${bakedCastSession?.height} senderMode=BAKED_PRODUCER visibleVideoRequested=false") }
@@ -1740,14 +1749,15 @@ class AppState(
         val link = localConnection ?: throw IOException("TV disconnected during preparation")
         val time = castFramePositionMs.coerceAtLeast(0L)
         val nextLoadId = java.util.UUID.randomUUID().toString()
+        val holdAudio = !castPlaybackHandedOff
         val body = JSONObject()
             .put("container", "application/x-mpegURL").put("url", relay.googleCastMediaUrl)
-            .put("time", time / 1000.0).put("speed", playbackSpeed).put("volume", if (mutedAll) 0 else 1)
+            .put("time", time / 1000.0).put("speed", playbackSpeed).put("volume", if (mutedAll || holdAudio) 0 else 1)
             .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV")
                 .put("custom", JSONObject().put("pitwallScene", scene).put("playbackId", nextLoadId)))
         if (!link.sendPlaybackLoad(body, playing)) throw IOException("TV rejected playback load")
         retainedLocalLoad = retainedLoad(link, nextLoadId, LocalCastMedia.Archive(relay))
-        localLoadId = nextLoadId
+        beginLocalCastLoad(nextLoadId, holdAudio)
         android.util.Log.i("PitwallCast", "CAST_RELAY_LOAD id=$localLoadId relay=${relay.diagnosticRelayId} route=PITWALL_ARCHIVE")
         castSceneConfirmed = false
         remoteCastClock.update(time, playing, playbackSpeed, relay.session.durationUs / 1000)
@@ -2343,7 +2353,6 @@ class AppState(
                 castStatus = if (localChosen || usesLayoutCastReceiver) "Sending the phone video layout to the TV…"
                     else "Casting ${session.sourceDisplayHeight}p sources. This build uses the standard receiver, which shows the encoded grid; the phone layout needs the registered Pitwall receiver."
                 message = castStatus
-                castTiles.forEach { it.feed.setAudible(false) }
                 if (localChosen) {
                     castStatus = "Waiting for the TV's first rendered frame…"; message = castStatus
                     startCastSceneUpdates(requireNotNull(relay))
@@ -2538,7 +2547,7 @@ class AppState(
                     .put("pitwallBaked", true).put("playbackId", nextLoadId)))
         if (!link.sendPlaybackLoad(body, playing = true)) throw IOException("TV rejected playback load")
         retainedLocalLoad = null
-        localLoadId = nextLoadId
+        beginLocalCastLoad(nextLoadId)
         android.util.Log.i("PitwallCast", "CAST_RELAY_LOAD id=$localLoadId relay=${session.diagnosticRelayId} route=PITWALL_BAKED")
         castSceneConfirmed = false
         castStatus = "Streaming one baked video and commentary track to Pitwall Cast…"
@@ -2845,18 +2854,21 @@ class AppState(
         val link = localConnection ?: run { message = "TV disconnected during preparation."; return }
         castResources.ensureReplacementCapacity()
         val nextLoadId = java.util.UUID.randomUUID().toString()
+        val holdAudio = !castPlaybackHandedOff
         val custom = JSONObject().put("pitwallDirect", true).put("pitwallScene", scene).put("playbackId", nextLoadId)
             .put("pitwallLicense", app.grandvisor.cast.local.ReceiverLicenseRequest(tile.contentId, listOf(channel), channel).encode())
             .apply { if (localDirectQualitySupported) put("pitwallQualityHeight", qualityFor(tile).targetHeight) }
         val body = JSONObject().put("container", "application/dash+xml")
-            .put("time", target / 1000.0).put("speed", playbackSpeed).put("volume", if (mutedAll) 0 else 1)
+            .put("time", target / 1000.0).put("speed", playbackSpeed).put("volume", if (mutedAll || holdAudio) 0 else 1)
             .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV").put("custom", custom))
         if (!link.sendPlaybackLoad(body, playing)) { message = "TV rejected playback load."; return }
         retainedLocalLoad = retainedLoad(link, nextLoadId, LocalCastMedia.Direct(state))
         castResources.retireBaked()
         castResources.retireNative((retainedLocalLoad?.incumbent as? LocalCastMedia.Native)?.session)
         castResources.retireArchive()
-        directCast = state; localLoadId = nextLoadId; castSceneConfirmed = false
+        directCast = state
+        beginLocalCastLoad(nextLoadId, holdAudio)
+        castSceneConfirmed = false
         remoteCastClock.update(target, playing && reconnectingDirect == null, playbackSpeed, durationMs)
         castStatus = "The TV is opening its own authorized HD channel. Waiting for its first frame…"; message = castStatus
         startDirectCastSceneUpdates(requireNotNull(directCast))
@@ -3128,6 +3140,7 @@ class AppState(
         val license = app.grandvisor.cast.local.ReceiverLicenseRequest(selected.first().contentId, channels, requireNotNull(audible.channel.channelId))
         val link = localConnection ?: throw IOException("TV disconnected during preparation")
         val nextLoadId = java.util.UUID.randomUUID().toString()
+        val holdAudio = !castPlaybackHandedOff
         val custom = JSONObject().put("pitwallScene", layout).put("playbackId", nextLoadId)
             .put("pitwallAudio", session.selectedAudioIndex)
             .put("pitwallStream", JSONObject().put("originMs", session.originMs).put("durationMs", session.durationMs)
@@ -3142,11 +3155,12 @@ class AppState(
         if (session.protectedOutput) custom.put("pitwallLicense", license.encode())
         val body = JSONObject()
             .put("container", "application/dash+xml").put("url", session.mediaUrl).put("time", targetMs / 1000.0)
-            .put("speed", playbackSpeed).put("volume", if (mutedAll) 0 else 1)
+            .put("speed", playbackSpeed).put("volume", if (mutedAll || holdAudio) 0 else 1)
             .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV").put("custom", custom))
         if (!link.sendPlaybackLoad(body, playing)) throw IOException("TV rejected playback load")
         retainedLocalLoad = retainedLoad(link, nextLoadId, LocalCastMedia.Native(session))
-        localLoadId = nextLoadId; castSceneConfirmed = false
+        beginLocalCastLoad(nextLoadId, holdAudio)
+        castSceneConfirmed = false
         android.util.Log.i("PitwallCast", "CAST_RELAY_LOAD id=$localLoadId relay=${session.diagnosticRelayId} route=PITWALL_COMPOSED")
         remoteCastClock.update(targetMs, playing, playbackSpeed, session.durationMs)
         castStatus = "TV is authorizing its licence and preparing one decoder. Waiting for its first frame…"; message = castStatus
@@ -9345,7 +9359,7 @@ class AppState(
                         transferred = true
                         if (compactTrialPreparationOwner === capture) compactTrialPreparationOwner = null
                         archiveCompositionStarting = false
-                        host.feed.setAudible(!mutedAll && !castingActive)
+                        host.feed.setAudible(localProgrammeAudible)
                         decoderMode = DecoderMode.SINGLE
                         phase = "BUFFERING"
                     } },
@@ -11315,7 +11329,7 @@ class AppState(
                 }
                 if (it in descriptors) it.feed.playerOrNull?.playWhenReady = playing
                 else it.feed.stopProtectedComposedPlayback(resumePositionMs, playing, enableVideo = false)
-                it.feed.setAudible(it.audible && !mutedAll && !castingActive)
+                it.feed.setAudible(it.audible && localProgrammeAudible)
             }
             else protectedCompositionHost?.takeIf{restoreOnly==null||it in restoreOnly}?.feed?.stopProtectedComposedPlayback(
                 resumePositionMs,playing,enableVideo=!keepSourceVideoDisabled&&settings.decoderMode!=DecoderMode.SINGLE)
@@ -12075,7 +12089,7 @@ class AppState(
             previous.release()
             tile.feed = next
             next.player.playWhenReady = playing && !castPlaybackHandedOff
-            next.setAudible(tile.audible && !mutedAll && !castingActive)
+            next.setAudible(tile.audible && localProgrammeAudible)
         } finally {
             if (tile.feed !== next) retirePlaybackOwners(listOf(next), { it.release() }) { error ->
                 android.util.Log.w("PitwallPlayback","TV_REPLACEMENT_STAGED_RELEASE_FAILED type=${error.javaClass.simpleName}")
@@ -13760,7 +13774,7 @@ class AppState(
                 old.release()
                 tile.feed = feed
                 tile.channel = channel
-                feed.setAudible(!keepFiniteHost&&tile.audible && !mutedAll && !castingActive)
+                feed.setAudible(!keepFiniteHost && tile.audible && localProgrammeAudible)
                 feed.playerOrNull?.playWhenReady = playing&&!keepFiniteHost&&!castPlaybackHandedOff
                 if (failures.isNotEmpty()) message = failures.joinToString("\n")
                 selectionTransitions.accept(transition)
@@ -15626,7 +15640,7 @@ class AppState(
         // An ended clip is not an intentionally paused active player.
         retireRadioPlayer()
         radioPlaying = null
-        tiles.forEach { it.feed.setAudible(it.audible && !mutedAll && !castingActive) }
+        tiles.forEach { it.feed.setAudible(it.audible && localProgrammeAudible) }
     }
 
     /** True while a finger holds the track map; the feeds under it stay put. */
@@ -15927,8 +15941,7 @@ class AppState(
                 remoteCaptionTracks = emptyList()
                 localConnection?.send(app.grandvisor.cast.local.FcastProtocol.UI_CONTROL,
                     app.grandvisor.cast.local.NativeAudioControl.command(localLoadId, index))
-                localConnection?.send(app.grandvisor.cast.local.FcastProtocol.SET_VOLUME,
-                    JSONObject().put("volume", if (mutedAll) 0 else 1))
+                sendLocalCastVolume()
             } else prepareNativeComposedCast(tiles.toList())
             return
         }
@@ -15976,7 +15989,7 @@ class AppState(
                 layoutRequest++
             }
             if (byUser) mutedAll = false
-            applyComposedProgramme(tiles,tile,owner,!mutedAll && !castingActive && bakedCastSession == null,
+            applyComposedProgramme(tiles,tile,owner,localProgrammeAudible,
                 select = { source,selected -> source.audible=selected },
                 feed = { it.feed }, setAudible = { feed,enabled -> feed.setAudible(enabled) })
             applyCaptionPreference()
@@ -16015,7 +16028,7 @@ class AppState(
         }
         tiles.forEach {
             it.audible = it === tile
-            it.feed.setAudible(it.audible && !mutedAll && !castingActive)
+            it.feed.setAudible(it.audible && localProgrammeAudible)
         }
         if (directAvcRoute()) applyVideoBudget()
         applyCaptionPreference()
@@ -16227,14 +16240,14 @@ class AppState(
     fun toggleMuteAll() {
         mutedAll = !mutedAll
         if (castingActive) {
-            if (localChosen) localConnection?.send(app.grandvisor.cast.local.FcastProtocol.SET_VOLUME, JSONObject().put("volume", if (mutedAll) 0 else 1))
+            if (localChosen) sendLocalCastVolume()
             else ownedGoogleRemoteClient()?.setStreamMute(mutedAll)
         }
-        if (directAvcRoute()) avcProgramme().feed.player.volume = if (mutedAll) 0f else 1f
-        else if (bakedCastSession != null) singleDecoderScenePlayer?.player?.volume =
-            0f
-        else if (nativeArchiveTiles.isNotEmpty()) protectedCompositionHost?.feed?.setAudible(!mutedAll && !castingActive)
-        else tiles.forEach { it.feed.setAudible(it.audible && !mutedAll && !castingActive) }
+        val playLocalAudio = localProgrammeAudible
+        if (directAvcRoute()) avcProgramme().feed.player.volume = if (playLocalAudio) 1f else 0f
+        else if (bakedCastSession != null) singleDecoderScenePlayer?.player?.volume = 0f
+        else if (nativeArchiveTiles.isNotEmpty()) protectedCompositionHost?.feed?.setAudible(playLocalAudio)
+        else tiles.forEach { it.feed.setAudible(it.audible && playLocalAudio) }
         showChrome()
     }
 

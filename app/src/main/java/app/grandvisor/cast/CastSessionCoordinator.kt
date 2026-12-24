@@ -17,6 +17,15 @@ internal class CastSessionCoordinator {
     var clockEpoch = 0L
         private set
     private var startingGoogleSession: Any? = null
+    private var waitingForAudioHandoff = false
+
+    fun localReceiverVolume(muted: Boolean): Int = if (muted || waitingForAudioHandoff) 0 else 1
+
+    fun finishAudioHandoff(id: String): Boolean {
+        if (!waitingForAudioHandoff || !accepts(id)) return false
+        waitingForAudioHandoff = false
+        return true
+    }
 
     fun startGoogleSession(session: Any) { startingGoogleSession = session }
     fun isStartingGoogleSession(session: Any): Boolean = startingGoogleSession === session
@@ -28,11 +37,15 @@ internal class CastSessionCoordinator {
     fun cancelGoogleSessionStart() { startingGoogleSession = null }
 
     fun beginPreparation(): Long = ++preparation
-    fun beginConnection(): Long = ++connection
-    fun beginLoad(id: String) {
+    fun beginConnection(): Long {
+        waitingForAudioHandoff = false
+        return ++connection
+    }
+    fun beginLoad(id: String, holdAudio: Boolean = false) {
         require(id.isNotBlank() && id.length <= 80)
         playbackId = id
         clockEpoch = 0L
+        waitingForAudioHandoff = holdAudio
     }
     /** Used only after the paired receiver proves the candidate never took ownership. */
     fun restoreLoad(rejectedId: String, retainedId: String, retainedClockEpoch: Long): Boolean {
@@ -40,10 +53,15 @@ internal class CastSessionCoordinator {
             retainedId.length > 80 || retainedClockEpoch < 0) return false
         playbackId = retainedId
         clockEpoch = retainedClockEpoch
+        waitingForAudioHandoff = false
         return true
     }
 
-    fun endLoad() { playbackId = ""; clockEpoch = 0L }
+    fun endLoad() {
+        playbackId = ""
+        clockEpoch = 0L
+        waitingForAudioHandoff = false
+    }
     fun accepts(id: String): Boolean = playbackId.isNotEmpty() && id == playbackId
     fun acceptClock(id: String?, incoming: Long): Boolean {
         if (playbackId.isEmpty() || (id != null && !accepts(id)) || incoming < clockEpoch) return false
