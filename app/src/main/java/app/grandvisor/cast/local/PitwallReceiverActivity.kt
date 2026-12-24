@@ -1252,14 +1252,28 @@ class PitwallReceiverActivity : ComponentActivity() {
                     replayOrigin != null && programme != null && requested.playing &&
                     !candidate.explicitlySought && requested.speed == 1f && priorPlayer.isPlaying &&
                     priorPlayer.totalBufferedDuration >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS) {
-                    val queuedCut = alignedCut(reusableTimeline, requested.positionMs, programme)?.takeIf {
-                        startup?.coversCut(reusableTimeline.manifest, replayOrigin, it.programmePositionMs, programme) == true
-                    }
-                    if (queuedCut != null && continuation != null && !authorizationStarted &&
+                    val queuedCut = alignedCut(reusableTimeline, requested.positionMs, programme)
+                    val cache = startup
+                    if (queuedCut != null && cache != null && continuation != null && !authorizationStarted &&
                         finalGrant === widevine && (request == null || retainedGrant?.coversContinuation(request) == true) &&
-                        automaticProgrammeReady()) {
-                        val cache = requireNotNull(startup)
-                        if (queueReplayCut(candidate, nextBody, continuation, reusableTimeline, queuedCut, programme, cache)) {
+                        automaticProgrammeReady() && sameQueuedProgramme(candidateMetadata, priorPlayer, programme)) {
+                        val leadMs = priorPlayer.videoFormat?.frameRate?.takeIf { it.isFinite() && it > 0f }
+                            ?.let { kotlin.math.ceil(1_000.0 / it).toLong() } ?: 40L
+                        val waitMs = queuedCut.programmePositionMs - requested.positionMs - leadMs
+                        if (waitMs > 0L && !cache.coversCut(reusableTimeline.manifest, replayOrigin, queuedCut.programmePositionMs, programme)) {
+                            // Keep playing while the existing LAN warmup finishes. Never wait through the cut.
+                            withTimeoutOrNull(waitMs) { startupJob?.join() }
+                        }
+                        if (!ownsCandidate()) return@launch
+                        requested = requestedPosition()
+                        if (!candidate.explicitlySought && requested.playing && requested.speed == 1f && priorPlayer.isPlaying &&
+                            finalGrant === widevine && (request == null || retainedGrant?.coversContinuation(request) == true) &&
+                            priorPlayer.totalBufferedDuration >= PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS &&
+                            queuedCut.programmePositionMs - requested.positionMs >= leadMs &&
+                            alignedCut(reusableTimeline, requested.positionMs, programme) == queuedCut &&
+                            cache.coversCut(reusableTimeline.manifest, replayOrigin, queuedCut.programmePositionMs, programme) &&
+                            automaticProgrammeReady() &&
+                            queueReplayCut(candidate, nextBody, continuation, reusableTimeline, queuedCut, programme, cache)) {
                             startup = null
                             transferredTimeline = reusableTimeline
                             return@launch
@@ -1585,22 +1599,26 @@ class PitwallReceiverActivity : ComponentActivity() {
             current, owner, widevine, network)
     }
 
+    private fun sameQueuedProgramme(next: JSONObject, current: ExoPlayer, programme: Int): Boolean {
+        val past = playData?.optJSONObject("metadata")?.optJSONObject("custom") ?: return false
+        val channel = past.optInt("pitwallProgrammeChannel", -1)
+        val init = past.opt("pitwallProgrammeInitId") as? String ?: return false
+        return channel > 0 && next.optInt("pitwallProgrammeChannel", -1) == channel && init.length == 43 &&
+            next.opt("pitwallProgrammeInitId") == init && confirmedNativeAudio == programme &&
+            pendingNativeAudio == null && isProgrammeSelected(current, programme)
+    }
+
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun queueReplayCut(request: PendingReceiverLoad, body: JSONObject, continuation: ReplayContinuation,
                                ready: PreparedReplayTimeline, cut: ReceiverReplayWindow.AlignedCut,
                                programme: Int, cache: ReceiverReplayStartup): Boolean {
         val current = continuation.owner
-        val old = playData?.optJSONObject("metadata")?.optJSONObject("custom") ?: return false
         val next = body.getJSONObject("metadata").getJSONObject("custom")
-        val channel = old.optInt("pitwallProgrammeChannel", -1)
-        val init = old.opt("pitwallProgrammeInitId") as? String ?: return false
         val originUs = ReceiverReplayWindow.programmeOriginUs(next.optJSONObject("pitwallStream")) ?: return false
         val expectedAudio = NativeAudioControl.programmeFormat(ready.manifest, programme) ?: return false
         val requested = request.snapshot()
         if (queuedReplayCut != null || current.mediaItemCount != 1 || current.currentMediaItem?.mediaId != playbackId() ||
-            current.repeatMode != Player.REPEAT_MODE_OFF || current.shuffleModeEnabled || channel <= 0 ||
-            next.optInt("pitwallProgrammeChannel", -1) != channel || init.length != 43 || next.opt("pitwallProgrammeInitId") != init ||
-            confirmedNativeAudio != programme || pendingNativeAudio != null || !isProgrammeSelected(current, programme) ||
+            current.repeatMode != Player.REPEAT_MODE_OFF || current.shuffleModeEnabled || !sameQueuedProgramme(next, current, programme) ||
             requested.volume != current.volume ||
             cut.oldWindowEndUs / 1_000L <= current.currentPosition) return false
         val rollback = captureContinuationRollback(request.id, current) ?: return false
