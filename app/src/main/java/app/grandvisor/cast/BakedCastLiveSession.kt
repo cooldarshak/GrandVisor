@@ -23,10 +23,12 @@ internal class BakedCastLiveSession(
     tls: app.grandvisor.cast.local.PitwallTls.Session? = null,
     nativeAudioRequested: Boolean = false,
     nativeContext: android.content.Context? = null,
+    absoluteTimeline: Boolean = false,
     private val onFailure: (String) -> Unit,
 ) : AutoCloseable {
     @Volatile private var nativeAudioPreference = nativeAudioRequested
-    private val hls = BakedCastHlsSession(address, peer, tls, { nativeAudioPreference }, nativeContext)
+    private val hls = BakedCastHlsSession(address, peer, tls, { nativeAudioPreference }, nativeContext,
+        absoluteTimeline = absoluteTimeline)
     internal fun nativeProcessingRequested(): Boolean = nativeAudioPreference
     fun setNativePreference(value: Boolean) { nativeAudioPreference = value }
     private val audioReader = reader
@@ -48,6 +50,9 @@ internal class BakedCastLiveSession(
     @Synchronized internal fun beginCaptureRetirement() { captureRetiring = true }
     private var published = 0L
     private var publishedDurationUs = 0L
+    private var publishedVideoStartUs: Long? = null
+    private var presentationHandoff: String? = null
+    private var captureGeneration = 0L
     private var lastPublicationNs = 0L
     @Volatile var receiverRendering = false
     @Volatile private var receiverBuffering = false
@@ -78,6 +83,28 @@ internal class BakedCastLiveSession(
     internal val diagnosticRelayId get() = hls.diagnosticRelayId
     val playable get() = firstSegment.isCompleted && !firstSegment.isCancelled
     fun sequenceStartMs(sequence: Long): Long? = hls.sequenceStartMs(sequence)
+
+    /** The HLS window begins at the first encoded keyframe. The encoder and
+     * copied commentary already use the original Media3 programme clock. */
+    @Synchronized fun sourcePositionForHandoff(hlsPositionMs: Long, minimumRunwayMs: Long): Long? {
+        if (stopped || captureRetiring || sourceStartMs < 0L) return null
+        val startUs = publishedVideoStartUs ?: return null
+        return bakedPresentationSourcePositionMs(sourceStartMs, startUs, publishedDurationUs, hlsPositionMs, minimumRunwayMs)
+    }
+
+    @Synchronized fun holdCaptureForPresentation(ticket: String): Boolean {
+        if (stopped || captureRetiring || presentationHandoff != null) return false
+        captureGeneration++
+        presentationHandoff = ticket
+        return true
+    }
+
+    @Synchronized fun resumeCaptureAfterPresentation(ticket: String) {
+        if (presentationHandoff == ticket) presentationHandoff = null
+    }
+
+    @Synchronized fun currentPresentationCaptureGeneration(): Long? =
+        captureGeneration.takeIf { presentationHandoff == null }
 
     fun stageReceiver(address: String, peer: InetAddress, tls: app.grandvisor.cast.local.PitwallTls.Session): ComposedCmafRelay {
         check(acceptingCapture())
@@ -123,6 +150,7 @@ internal class BakedCastLiveSession(
                     val muxMs = (System.nanoTime() - started) / 1_000_000L
                     synchronized(this@BakedCastLiveSession) {
                         if (stopped) return@launch
+                        if (published == 0L) publishedVideoStartUs = ready.video.first().ptsUs
                         published++
                         publishedDurationUs += ready.durationUs
                         val now = System.nanoTime()
@@ -308,4 +336,12 @@ internal class BakedCastLiveSession(
         }
         publisherJob.cancel()
     }
+}
+
+internal fun bakedPresentationSourcePositionMs(sourceStartMs: Long, firstKeyframeUs: Long, publishedUs: Long,
+                                               hlsPositionMs: Long, minimumRunwayMs: Long): Long? {
+    if (hlsPositionMs !in 0L..(publishedUs / 1_000L) || minimumRunwayMs < 0L) return null
+    val positionUs = hlsPositionMs * 1_000L
+    if (positionUs >= publishedUs || minimumRunwayMs > (publishedUs - positionUs) / 1_000L) return null
+    return Math.addExact(sourceStartMs, Math.addExact(firstKeyframeUs, positionUs) / 1_000L)
 }

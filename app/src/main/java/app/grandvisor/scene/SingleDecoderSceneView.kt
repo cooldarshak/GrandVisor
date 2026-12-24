@@ -117,7 +117,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         val actualDisplay = rootView.display ?: return
         val mode = actualDisplay.mode
         selectedDisplayHz = actualDisplay.refreshRate
-        onDisplaySelected(actualDisplay.displayId)
+        if (decoderInputEnabled && attachedCodecSurface != null) onDisplaySelected(actualDisplay.displayId)
         val sourceFps = scene?.sourceFrameRate ?: 0.0
         val signature = "${actualDisplay.displayId}:${mode.modeId}:${mode.refreshRate}:$selectedDisplayHz:$sourceFps:$playbackSpeed"
         if (signature == previousModeSignature) return
@@ -161,6 +161,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
     private val staleIngress=java.util.concurrent.atomic.AtomicLong()
     private var attachedCodecPlayer: ExoPlayer? = null
     private var attachedCodecSurface: Surface? = null
+    private var decoderInputEnabled = true
     @Volatile private var inputGeneration = -1L
 
     /** The Media3 application looper owns attach/detach, never the GL looper. */
@@ -169,6 +170,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         val owner = attachedCodecPlayer ?: return
         attachedCodecSurface = null
         attachedCodecPlayer = null
+        onDisplaySelected(null)
         codecCorrelation?.atlasFence?.detach(old)
         codecCorrelation?.detach(old)
         // The player can finish release before this view receives its
@@ -185,7 +187,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
     }
 
     private fun attachDecoderInput(surface: Surface, epoch: Long) {
-        if (released || hasCurrentFailure() || input !== surface || inputGeneration != epoch ||
+        if (!decoderInputEnabled || released || hasCurrentFailure() || input !== surface || inputGeneration != epoch ||
             !surfaceLifetime.matches(epoch) || !surface.isValid ||
             !outputReadiness.canAttachInput()) return
         val owner = player ?: return
@@ -209,6 +211,7 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
         attachmentSerial++
         attachedCodecPlayer = owner
         attachedCodecSurface = surface
+        rootView.display?.displayId?.let(onDisplaySelected)
         Log.i("GrandVisorSingleDecoder", "SCENE_CODEC_INPUT_ATTACH " +
             "renderer=TextureView surfaceId=${System.identityHashCode(surface)} " +
             "inputEpoch=$epoch atlasGeneration=$generation owner=Media3 playerId=${System.identityHashCode(owner)} serial=$attachmentSerial attachUs=${(attachedAtNs-attachStart)/1000} staleTotal=${staleIngress.get()}")
@@ -219,6 +222,20 @@ internal class SingleDecoderSceneView(context: Context, independentLatchEnabled:
     var onSceneSubmitted: (VideoScene) -> Unit = {}
     var onOutputLost: () -> Unit = {}
     private val outputReadiness = SceneOutputReadiness()
+
+    /** Park the renderer while another output borrows its Media3 player. The
+     * baked encoder and the private EGL graph can survive a rejected handback. */
+    fun setDecoderInputEnabled(enabled: Boolean) {
+        if (decoderInputEnabled == enabled || released) return
+        decoderInputEnabled = enabled
+        if (enabled) {
+            input?.let { attachDecoderInput(it, inputGeneration) }
+            logDisplayMode("decoder-input-resumed")
+        } else {
+            detachDecoderInput("presentation-handoff")
+            onDisplaySelected(null)
+        }
+    }
     // Surface lifetime is not the same as encoded-atlas generation. A quality
     // change must not discard an otherwise valid pending codec attachment.
     private val surfaceLifetime = SceneSurfaceLifetime()

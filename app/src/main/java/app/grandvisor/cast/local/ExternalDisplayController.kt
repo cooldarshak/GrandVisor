@@ -229,7 +229,12 @@ private fun ExternalCanvas(sourceContext: Context, app: AppState, video: ViewerO
                 else Modifier.fillMaxWidth().aspectRatio(ratio)
             Box(fit) {
                 CompositionLocalProvider(LocalDensity provides sourceDensity) {
-                    Layout(content = { PlaybackVideoCanvas(app, width, height, viewerOutput = video) },
+                    Layout(content = {
+                        if (app.externalPresentationCanBindVideo()) PlaybackVideoCanvas(app, width, height, viewerOutput = video)
+                        else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            androidx.compose.material3.Text("Preparing wireless playback", color = Ink.primary)
+                        }
+                    },
                         modifier = Modifier.fillMaxSize()) { children, constraints ->
                         val child = children.single().measure(Constraints.fixed(width.roundToInt().coerceAtLeast(1), height.roundToInt().coerceAtLeast(1)))
                         val scale = min(constraints.maxWidth / width, constraints.maxHeight / height)

@@ -225,6 +225,15 @@ Object.assign(video,{paused:true,seeking:false,readyState:2,playbackRate:1});
 custom({senderId:'controller',data:bakedProbe});
 assert.deepEqual(messages.at(-1),{type:'bakedClockReply',playbackId:'baked5',clockId:'producer',ticket:'probe1',
   positionUtcMs:1700000010500,running:false,speed:1});
+const initialBaked={senderId:'controller',autoplay:true,media:{contentId:'baked-initial',customData:{
+  pitwallBaked:true,pitwallScene:baked,playbackId:'baked6',pitwallBakedClockId:'second-producer'}}};
+assert.equal(load(initialBaked),initialBaked);
+mediaInfo={contentId:'baked-initial',customData:{playbackId:'baked6'}};
+Object.assign(video,{paused:false,seeking:false,readyState:3});
+assert.equal(channel.rendered(1,10.5),true);
+custom({senderId:'controller',data:{...bakedProbe,playbackId:'baked6',clockId:'second-producer',ticket:'initial'}});
+assert.deepEqual(messages.at(-1),{type:'bakedClockReply',playbackId:'baked6',clockId:'second-producer',ticket:'initial',
+  positionUtcMs:1700000010500,running:true,speed:1});
 console.log('CAST_LAYOUT_RECEIVER_PASS: CAF load, main+three, source order, live geometry, quality floor, baked picture and load identity');
 
 // Classification packets may arrive in prior driver order. The validated

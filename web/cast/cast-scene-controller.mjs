@@ -70,9 +70,11 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       const id=data?.playbackId??'';
       if(typeof id!=='string'||id.length>80)throw Error('Invalid Cast playback identity.');
       const handoff=data?.pitwallOutputHandoff===true;
-      const clockId=typeof data?.pitwallBakedClockId==='string'?data.pitwallBakedClockId:'';
-      if(handoff&&(!id||request.autoplay!==false||isBaked&&(!clockId||clockId.length>80||
-        typeof manager.getAbsoluteTimeForMediaTime!=='function'||typeof manager.getLiveSeekableRange!=='function')))
+      const clockId=data?.pitwallBakedClockId;
+      if(clockId!==undefined&&(!isBaked||!id||typeof clockId!=='string'||!clockId||clockId.length>80||
+        typeof manager.getAbsoluteTimeForMediaTime!=='function'||typeof manager.getLiveSeekableRange!=='function'))
+        throw Error('Baked clock requires a compatible receiver and a current playback identity.');
+      if(handoff&&(!id||request.autoplay!==false||isBaked&&!clockId))
         throw Error('Output transfer must load a paused stream with a compatible clock.');
       const descriptor=data?.pitwallTiming;
       if(descriptor!==undefined){
@@ -80,7 +82,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
           capabilities.get(request.senderId)!==descriptor.nonce)throw Error('Timing capability was not negotiated for this load.');
       }
       playbackId=id; contentId=request.media?.contentId??''; baked=isBaked; outputHandoff=handoff;
-      bakedClockId=isBaked&&handoff?clockId:'';
+      bakedClockId=clockId??'';
       sceneSender=typeof request.senderId==='string'&&request.senderId.length>0?request.senderId:null;
       sourceByWindow=new Map(next.windows.map(w=>[w.id,w.source]));
       timing.reset();timingAck='';lastResync=-1;lastGoodTiming=-1;
@@ -175,7 +177,7 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       // load whose final frame can remain visible during preparation.
       if(!adopted())return false;
       const positionMs=Math.round(frameMediaTime*1000);
-      if(outputHandoff&&(video.seeking||!Number.isFinite(frameMediaTime)||
+      if((outputHandoff||bakedClockId)&&(video.seeking||!Number.isFinite(frameMediaTime)||
         !Number.isSafeInteger(positionMs)||positionMs<0||positionMs>604800000))return false;
       let bakedClock;
       if(bakedClockId){

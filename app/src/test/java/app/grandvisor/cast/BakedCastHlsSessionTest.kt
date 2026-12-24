@@ -5,11 +5,19 @@ import java.net.URL
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class BakedCastHlsSessionTest {
+    @Test fun wirelessHandbackUsesTheFirstPublishedKeyframeAndAvailableRunway() {
+        assertEquals(66_175L, bakedPresentationSourcePositionMs(60_000L, 175_000L, 12_000_000L, 6_000L, 4_000L))
+        assertNull(bakedPresentationSourcePositionMs(60_000L, 175_000L, 12_000_000L, 9_000L, 4_000L))
+        assertNull(bakedPresentationSourcePositionMs(60_000L, 175_000L, 12_000_000L, 12_000L, 0L))
+        assertNull(bakedPresentationSourcePositionMs(60_000L, 175_000L, 12_000_000L, Long.MAX_VALUE, 0L))
+    }
+
     @Test fun startupRequiresThreeAdvertisedTargetDurations() {
         assertFalse(BakedCastStartupPolicy.ready(3, 3_000_000L))
         assertFalse(BakedCastStartupPolicy.ready(11, 11_999_999L))

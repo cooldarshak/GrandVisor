@@ -129,12 +129,14 @@ internal class BakedCastCaptureWorker(
         // commentary remains in source time, including during 1.5× playback.
         main.post {
             if (stopped) return@post
+            val generation = session.currentPresentationCaptureGeneration()
             val position = runCatching { playbackPositionMs() }.getOrNull()
             gl.post capture@ {
                 if (stopped) return@capture
                 when {
                     position == null -> fail(IllegalStateException("Clear Cast playback ended"))
-                    mediaClock.canCapture(position) -> requestFrame(position)
+                    generation != null && generation == session.currentPresentationCaptureGeneration() &&
+                        mediaClock.canCapture(position) -> requestFrame(position, generation)
                     else -> {
                         unchangedClockPolls++
                         gl.postDelayed({ requestNext() }, BakedCastCapturePacing.delayMs(0, 0))
@@ -144,7 +146,7 @@ internal class BakedCastCaptureWorker(
         }
     }
 
-    private fun requestFrame(position: Long) {
+    private fun requestFrame(position: Long, generation: Long) {
         try {
             check(window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE == 0) {
                 "Viewer became protected during clear Cast"
@@ -152,17 +154,24 @@ internal class BakedCastCaptureWorker(
             val requestedAtNs = System.nanoTime()
             val direct = checkNotNull(directCapture) { "Independent Cast capture is unavailable" }
             direct.requestFrame({ placement ->
-                submitFrame(position, requestedAtNs) { encoder, timestamp ->
+                submitFrame(position, requestedAtNs, generation) { encoder, timestamp ->
                     encoder.frame(timestamp) { direct.draw(placement) }
                 }
-            }, { error -> fail(error) })
+            }, { error ->
+                if (generation == session.currentPresentationCaptureGeneration()) fail(error)
+                else gl.postDelayed({ requestNext() }, BakedCastCapturePacing.delayMs(0L, 0L))
+            })
         } catch (error: Exception) {
             fail(error)
         }
     }
 
-    private fun submitFrame(position: Long, requestedAtNs: Long, draw: (ReplayClipEncoder, Long) -> Unit) {
+    private fun submitFrame(position: Long, requestedAtNs: Long, generation: Long, draw: (ReplayClipEncoder, Long) -> Unit) {
         if (stopped) return
+        if (generation != session.currentPresentationCaptureGeneration()) {
+            gl.postDelayed({ requestNext() }, BakedCastCapturePacing.delayMs(0L, 0L))
+            return
+        }
         try {
             val layersReadyNs = System.nanoTime()
             maxCopyMs = maxOf(maxCopyMs, (layersReadyNs - requestedAtNs) / 1_000_000L)

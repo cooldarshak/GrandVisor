@@ -2168,6 +2168,7 @@ internal fun PlaybackVideoCanvas(
                 }
                 it.onFirstFrame = { if (currentOwner()) composedGlReady = true }
                 it.onSceneSubmitted=submitScene
+                it.setDecoderInputEnabled(bakedSession == null || !app.bakedPresentationOwnsInput(bakedSession))
                 it.bind(host.player, outputScene, app.playbackSpeed, host.sceneCodecCorrelation)
             }, onRelease = {
                 viewerOutput?.invalidate(presentationOwner); it.release()

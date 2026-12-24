@@ -1331,13 +1331,21 @@ class AppState(
         private var request: Pair<String, Long>? = null
         private data class Sample(val positionMs: Long, val atMs: Long, val running: Boolean, val speed: Float)
         private var sample: Sample? = null
+        private var lastRequestMs: Long? = null
 
         fun send() {
             val ticket = java.util.UUID.randomUUID().toString()
-            request = ticket to android.os.SystemClock.elapsedRealtime()
+            val now = android.os.SystemClock.elapsedRealtime()
+            lastRequestMs = now
+            request = ticket to now
             session.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE, JSONObject()
                 .put("type", "bakedClockProbe").put("playbackId", loadId).put("clockId", producer.clockId)
                 .put("ticket", ticket).toString())
+        }
+
+        fun requestFresh(intervalMs: Long) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (lastRequestMs?.let { now - it >= intervalMs } != false) send()
         }
 
         fun accept(event: JSONObject) {
@@ -1516,6 +1524,13 @@ class AppState(
         class Native(val relay: app.grandvisor.cast.NativeComposedCastSession, val video: Tile, val videoFeed: FeedPlayer,
                            val liveClock: app.grandvisor.cast.CastLiveProgrammeClock?,
                            val isAuthorized: () -> Boolean) : ExternalArchiveOrigin
+        class Baked(val relay: app.grandvisor.cast.BakedCastLiveSession,
+                    val graph: app.grandvisor.tiled.HevcArchiveVodSession,
+                    val clockProbe: BakedGoogleClockProbe?, val isAuthorized: () -> Boolean) : ExternalArchiveOrigin {
+            var ownsDecoderInput by mutableStateOf(false)
+            var returnPositionMs: Long? = null
+            var phase = "CLOCK"
+        }
     }
     private class ExternalArchiveHandoff(
         val output: ExternalPresentationOutput,
@@ -1533,8 +1548,14 @@ class AppState(
         var rollingJob: Job? = null
         var adopted = false
     }
-    private var externalArchiveHandoff: ExternalArchiveHandoff? = null
+    private var externalArchiveHandoff by mutableStateOf<ExternalArchiveHandoff?>(null)
     internal val externalDisplayPreparing get() = externalArchiveHandoff != null
+    internal fun externalPresentationCanBindVideo(): Boolean =
+        (externalArchiveHandoff?.origin as? ExternalArchiveOrigin.Baked)?.ownsDecoderInput != false
+    internal fun bakedPresentationOwnsInput(session: app.grandvisor.cast.BakedCastLiveSession): Boolean =
+        (externalArchiveHandoff?.origin as? ExternalArchiveOrigin.Baked)?.let {
+            it.relay === session && it.ownsDecoderInput
+        } == true
 
     private fun protectedPlaybackOutput(): ProtectedPlaybackOutput? {
         val presentation = externalDisplayOutput
@@ -1559,7 +1580,8 @@ class AppState(
     }
     internal fun activateExternalDisplay(output: ExternalPresentationOutput, name: String): Boolean {
         if (!externalDisplayRequested || tiles.isEmpty()) return false
-        val handoff = clearArchiveHandback(output) ?: directChannelHandback(output) ?: nativeArchiveHandback(output)
+        val handoff = bakedPresentationHandback(output) ?: clearArchiveHandback(output) ?:
+            directChannelHandback(output) ?: nativeArchiveHandback(output)
         if (handoff != null) {
             setExternalDisplay(output, name)
             stageExternalArchiveHandback(handoff)
@@ -1665,6 +1687,45 @@ class AppState(
             android.os.SystemClock.elapsedRealtime() - it.receivedAtMs in 0L..CAST_EXTERNAL_LIVE_CLOCK_AGE_MS
     }
 
+    private fun bakedPresentationHandback(output: ExternalPresentationOutput): ExternalArchiveHandoff? {
+        val relay = bakedCastSession ?: return null
+        if (output.secure || castBusy || castReplacementPending || castRemoteBuffering ||
+            !castSceneConfirmed || !relay.receiverRendering || !relay.acceptingCapture() ||
+            pressurePausedFeed != null || !hasVerifiedClearCastScene(tiles)) return null
+        val host = singleDecoderScenePlayer ?: return null
+        val graph = host.archiveVideoGraph ?: return null
+        val atlas = host.installedArchiveAtlas ?: return null
+        val programme = tiles.singleOrNull { it.audible && it.feed.sourceStream.profileLabel == relay.programmeLabel } ?: return null
+        val (receiver, id) = if (localChosen) {
+            if (!localReady || !localOutputHandoffMuteSupported) return null
+            val connection = localConnection?.takeIf { it.secureSession != null } ?: return null
+            ExternalArchiveReceiver.Paired(connection) to localLoadId
+        } else {
+            if (!googleHasPlayed || googleBakedClockLoadId != googleLoadId) return null
+            val client = ownedGoogleRemoteClient() ?: return null
+            ExternalArchiveReceiver.Google(client) to googleLoadId
+        }
+        if (id.isBlank() || !host.ownsArchiveSeekProgramme(relay.programmeLabel)) return null
+        val account = api
+        val token = account.ascendon ?: return null
+        val entitlement = account.entitlement ?: return null
+        val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return null
+        val permission = playOfferEpoch.ticket()
+        val selection = tiles.map { it to it.feed }
+        val receiverEpoch = castTimingEpoch
+        val probe = if (receiver is ExternalArchiveReceiver.Google) {
+            val session = googleCastSession ?: return null
+            BakedGoogleClockProbe(session, id, relay)
+        } else null
+        val origin = ExternalArchiveOrigin.Baked(relay, graph, probe) {
+            auth == AuthState.SIGNED_IN && api === account && account.ascendon == token && account.entitlement == entitlement &&
+                DefaultNetworkEpoch.snapshot() == network && playOfferEpoch.owns(permission) && castTimingEpoch == receiverEpoch &&
+                tiles.map { it to it.feed } == selection && host.installedArchiveAtlas === atlas &&
+                !output.secure && pressurePausedFeed == null
+        }
+        return ExternalArchiveHandoff(output, receiver, id, origin, host, programme, hudClockEpoch)
+    }
+
     private fun externalHandoffPosition(handoff: ExternalArchiveHandoff, player: Player): Long? {
         val direct = handoff.origin as? ExternalArchiveOrigin.Direct
         if (direct?.live != true) return externalArchivePosition(handoff.feed)
@@ -1681,8 +1742,9 @@ class AppState(
             is ExternalArchiveOrigin.Composed -> castRelay === origin.relay
             is ExternalArchiveOrigin.Direct -> directCast === origin.route
             is ExternalArchiveOrigin.Native -> nativeComposedCast === origin.relay
+            is ExternalArchiveOrigin.Baked -> bakedCastSession === origin.relay && origin.relay.receiverRendering
         }
-        return ownsMedia && castPlaybackHandedOff && when (val receiver = handoff.receiver) {
+        return ownsMedia && (handoff.origin is ExternalArchiveOrigin.Baked || castPlaybackHandedOff) && when (val receiver = handoff.receiver) {
             is ExternalArchiveReceiver.Paired -> localChosen && localConnection === receiver.connection &&
                 castCoordinator.accepts(handoff.loadId)
             is ExternalArchiveReceiver.Google -> !localChosen && googleLoadId == handoff.loadId &&
@@ -1706,6 +1768,9 @@ class AppState(
                 else !showsCastProtection(programme))
             is ExternalArchiveOrigin.Native -> programme.feed === feed &&
                 programme.feed.sourceStream.profileLabel == origin.relay.audioLabel && origin.isAuthorized()
+            is ExternalArchiveOrigin.Baked -> singleDecoderScenePlayer === feed && feed.archiveVideoGraph === origin.graph &&
+                feed.ownsArchiveSeekProgramme(origin.relay.programmeLabel) &&
+                programme.feed.sourceStream.profileLabel == origin.relay.programmeLabel && origin.isAuthorized()
         }
     }
 
@@ -1717,6 +1782,9 @@ class AppState(
             (!origin.relay.protectedOutput || origin.videoFeed.hasLoadedDrmKeys) &&
             externalProgrammeFrameReady(handoff.programme) &&
             origin.videoFeed.hasCurrentComposedFrameOnDisplay(handoff.output.displayId)
+        is ExternalArchiveOrigin.Baked -> origin.ownsDecoderInput && externalProgrammeFrameReady(handoff.programme) &&
+            handoff.feed.sceneCodecCorrelation.latestSubmittedFrame()?.formatId ==
+                handoff.feed.installedArchiveAtlas?.codecFormatId
     }
 
     private fun currentExternalArchiveHandoff(handoff: ExternalArchiveHandoff): Boolean =
@@ -1742,6 +1810,11 @@ class AppState(
                 val native = handoff.origin as? ExternalArchiveOrigin.Native
                 if (native != null) {
                     stageExternalNativeArchive(handoff, native)
+                    return@launch
+                }
+                val baked = handoff.origin as? ExternalArchiveOrigin.Baked
+                if (baked != null) {
+                    stageExternalBakedArchive(handoff, baked)
                     return@launch
                 }
                 val player = feed.player
@@ -1789,7 +1862,7 @@ class AppState(
                 val route = when (val origin = handoff.origin) {
                     is ExternalArchiveOrigin.Direct -> if (origin.live) "DIRECT_LIVE" else "DIRECT_REPLAY"
                     is ExternalArchiveOrigin.Composed -> "CLEAR_ARCHIVE"
-                    is ExternalArchiveOrigin.Native -> error("Native playback uses its own staging route")
+                    is ExternalArchiveOrigin.Native, is ExternalArchiveOrigin.Baked -> error("Composed playback uses its own staging route")
                 }
                 android.util.Log.i("PitwallCast", "WIRELESS_PRESENTATION_HANDOFF load=${handoff.loadId} " +
                     "destination=ANDROID_PRESENTATION route=$route secure=${handoff.output.secure}")
@@ -1881,6 +1954,87 @@ class AppState(
         android.util.Log.i("PitwallCast", "WIRELESS_NATIVE_HANDOFF load=${handoff.loadId} secure=${handoff.output.secure} live=${native.relay.live}")
     }
 
+    private suspend fun stageExternalBakedArchive(handoff: ExternalArchiveHandoff, baked: ExternalArchiveOrigin.Baked) {
+        val feed = handoff.feed
+        val player = feed.player
+        val advancing = playing
+        val speed = playbackSpeed
+        val muteBudgetMs = CAST_RETAINED_LAYOUT_RECEIPT_MS
+        val frameBudgetMs = muteBudgetMs * 4L
+        fun current() = currentExternalArchiveHandoff(handoff) && player === feed.playerOrNull &&
+            playing == advancing && playbackSpeed == speed && !castRemoteBuffering
+        fun target(runwayMs: Long): Long? {
+            val position = if (baked.clockProbe != null) baked.clockProbe.position(advancing, speed)
+                else pairedBakedPosition(handoff.loadId, advancing, speed)
+            if (position == null) return null
+            val mediaRunwayMs = if (advancing) kotlin.math.ceil(runwayMs * speed.toDouble()).toLong() else 0L
+            return baked.relay.sourcePositionForHandoff(position, mediaRunwayMs)
+                ?.takeIf { player.isCurrentMediaItemSeekable && it in 0L until player.duration }
+        }
+        fun freshFrame(sinceNs: Long) = hasExternalHandoffFrame(handoff) &&
+            feed.sceneCodecCorrelation.latestSubmittedFrame()?.let { it.latchNs >= sinceNs } == true
+        val warmPosition = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_STATUS_NEGOTIATION_MS) {
+            while (current()) {
+                baked.clockProbe?.requestFresh(CAST_EXTERNAL_STATUS_POLL_MS)
+                target(frameBudgetMs + 2L * muteBudgetMs)?.let { return@withTimeoutOrNull it }
+                kotlinx.coroutines.delay(40L)
+            }
+            null
+        } ?: return
+        if (!current() || player.playbackState != Player.STATE_READY || player.volume != 0f ||
+            feed.activeVideoDecoderCount != 1 || feed.archiveSpliceSeekSource(warmPosition) != null ||
+            !baked.relay.holdCaptureForPresentation(handoff.ticket)) return
+        baked.returnPositionMs = player.currentPosition
+        feed.prepareMutedOutputAudio()
+        baked.ownsDecoderInput = true
+        baked.phase = "PRESENTATION_FRAME"
+        var seekIssuedAtNs: Long? = null
+        var realigned = false
+        fun seekToAlignedPosition(position: Long): Long? {
+            if (feed.archiveSpliceSeekSource(position) != null) return null
+            val issuedAt = System.nanoTime()
+            feed.seekFromControls(position)
+            player.playWhenReady = advancing
+            return issuedAt
+        }
+        val ready = kotlinx.coroutines.withTimeoutOrNull(frameBudgetMs) {
+            while (current() && player.playerError == null) {
+                baked.clockProbe?.requestFresh(CAST_EXTERNAL_STATUS_POLL_MS)
+                val position = target(2L * muteBudgetMs)
+                val issuedAt = seekIssuedAtNs
+                if (issuedAt == null && position != null && feed.planSOutputDisplayId() == handoff.output.displayId) {
+                    seekIssuedAtNs = seekToAlignedPosition(position) ?: return@withTimeoutOrNull false
+                }
+                if (issuedAt != null && position != null && player.playbackState == Player.STATE_READY && player.volume == 0f &&
+                    feed.activeVideoDecoderCount == 1 && (mutedAll || feed.observedAudioDecoderCount > 0)) {
+                    val drift = player.currentPosition - position
+                    if (abs(drift) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS && freshFrame(issuedAt)) return@withTimeoutOrNull true
+                    if (!realigned && advancing && abs(drift) > 2L * CAST_EXTERNAL_HANDOFF_DRIFT_MS && freshFrame(issuedAt)) {
+                        realigned = true
+                        seekIssuedAtNs = seekToAlignedPosition(position) ?: return@withTimeoutOrNull false
+                    } else feed.setSpeed(FeedSyncPolicy.decide(drift, player.currentPosition, advancing).speedMultiplier)
+                }
+                kotlinx.coroutines.delay(40L)
+            }
+            false
+        } == true
+        val issuedAt = seekIssuedAtNs ?: return
+        if (!ready || !current()) return
+        baked.phase = "AUDIO_TRANSFER"
+        if (!muteExternalArchiveReceiver(handoff) || !current() || !freshFrame(issuedAt) ||
+            player.playbackState != Player.STATE_READY || player.volume != 0f) return
+        val alignedPosition = target(muteBudgetMs) ?: return
+        if (abs(player.currentPosition - alignedPosition) > CAST_EXTERNAL_HANDOFF_DRIFT_MS) return
+
+        handoff.adopted = true
+        externalArchiveHandoff = null
+        feed.setSpeed(1f)
+        stopCasting(resumeLocal = true, preparedExternalFeed = feed)
+        positionMs = player.currentPosition
+        message = "Playing on $externalDisplayName."
+        android.util.Log.i("PitwallCast", "WIRELESS_BAKED_HANDOFF load=${handoff.loadId} videoDecoders=${feed.activeVideoDecoderCount}")
+    }
+
     private suspend fun muteExternalArchiveReceiver(handoff: ExternalArchiveHandoff): Boolean {
         handoff.muteRequested = true
         when (val receiver = handoff.receiver) {
@@ -1909,6 +2063,12 @@ class AppState(
                 }
             }
         }
+        val baked = handoff.origin as? ExternalArchiveOrigin.Baked
+        if (baked != null) {
+            android.util.Log.i("PitwallCast", "WIRELESS_BAKED_HANDOFF_CANCEL load=${handoff.loadId} phase=${baked.phase}")
+            restoreBakedAfterPresentation(handoff, baked)
+            return
+        }
         (handoff.origin as? ExternalArchiveOrigin.Native)?.let { native ->
             if (handoff.rollingJob != null && playbackWork.captureJob === handoff.rollingJob)
                 playbackWork.cancelCapture()
@@ -1922,6 +2082,38 @@ class AppState(
         if (singleDecoderScenePlayer === handoff.feed || handoff.programme.feed === handoff.feed && handoff.programme in tiles) {
             handoff.feed.setSpeed(1f)
             handoff.feed.suspendForRemotePlayback(true)
+        }
+    }
+
+    private fun restoreBakedAfterPresentation(handoff: ExternalArchiveHandoff, baked: ExternalArchiveOrigin.Baked) {
+        val position = baked.returnPositionMs ?: return
+        val feed = handoff.feed
+        val player = feed.playerOrNull ?: return
+        fun ownsProducer() = bakedCastSession === baked.relay && singleDecoderScenePlayer === feed &&
+            feed.archiveVideoGraph === baked.graph && feed.playerOrNull === player
+        if (!ownsProducer()) return
+        baked.ownsDecoderInput = false
+        feed.setSpeed(1f)
+        player.volume = 0f
+        runCatching { feed.seekFromControls(position) }
+            .onFailure {
+                baked.relay.captureFailed("Could not restore the previous baked playback position")
+                return
+            }
+        player.playWhenReady = playing
+        scope.launch {
+            val restored = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_STATUS_NEGOTIATION_MS) {
+                while (ownsProducer() && player.playerError == null) {
+                    val displayId = feed.planSOutputDisplayId()
+                    if (displayId != null && displayId != handoff.output.displayId &&
+                        player.playbackState == Player.STATE_READY) return@withTimeoutOrNull true
+                    kotlinx.coroutines.delay(40L)
+                }
+                false
+            } == true
+            if (!ownsProducer()) return@launch
+            if (restored) baked.relay.resumeCaptureAfterPresentation(handoff.ticket)
+            else baked.relay.captureFailed("Could not rebind the private baked playback display")
         }
     }
     internal fun ownsExternalDisplay(output: ExternalPresentationOutput): Boolean = externalDisplayOutput === output
@@ -1942,7 +2134,8 @@ class AppState(
     fun openMiracast() {
         castPickerOpen = false
         castCoordinator.cancelGoogleSessionStart()
-        if (externalDisplayActive && localChosen && !castPlaybackHandedOff) stopCasting(resumeLocal = true)
+        if (externalDisplayActive && localChosen && !castPlaybackHandedOff && bakedCastSession?.receiverRendering != true)
+            stopCasting(resumeLocal = true)
         requestExternalDisplayPlayback()
         message = if (app.grandvisor.cast.local.Miracast.open(context)) {
             "Choose your TV in wireless display controls. GrandVisor moves the picture once the separate TV display opens."
@@ -3605,9 +3798,11 @@ class AppState(
                 }
                 when (event.optString("type")) {
                     "timingCapabilities" -> googleTimingNegotiation.accept(event)
-                    "bakedClockReply" -> pairedDestinationTransfer?.bakedClockProbe?.takeIf {
-                        it.session === session
-                    }?.accept(event)
+                    "bakedClockReply" -> {
+                        val probe = pairedDestinationTransfer?.bakedClockProbe ?:
+                            (externalArchiveHandoff?.origin as? ExternalArchiveOrigin.Baked)?.clockProbe
+                        probe?.takeIf { it.session === session }?.accept(event)
+                    }
                     "clockReply" -> if(googleTimingLoadId==googleLoadId) {
                         googleTimingClockProbe.accept(event,googleLoadId,googleTimingEpoch)
                     }
@@ -4105,12 +4300,17 @@ class AppState(
                     ?: manager.getLinkProperties(network)?.linkAddresses?.map { it.address }
                         ?.firstOrNull { it is java.net.Inet4Address && !it.isLoopbackAddress }?.hostAddress
                     ?: throw IOException("The phone has no Wi-Fi IPv4 address for Cast.")
-                val peer = if (localChosen) originalConnection?.socket?.inetAddress else null
+                val absoluteTimeline = !originalLocal && usesLayoutCastReceiver
+                val peer = if (originalLocal) originalConnection?.socket?.inetAddress
+                    else if (absoluteTimeline) googleCastSession?.castDevice?.inetAddress
+                        ?: throw IOException("The registered Cast receiver address is unavailable.")
+                    else null
                 val factory = PlanRMediaTransport.factory(userAgent,mapOf("ascendontoken" to api.ascendon.orEmpty(), "entitlementtoken" to api.entitlement.orEmpty()))
                 val next = app.grandvisor.cast.BakedCastLiveSession(address, peer,
                     app.grandvisor.tiled.CmafHttpReader(MediaOriginRecovery.Factory(factory)), audioUri, audible, castTiles.size, scope,
                     tls = if (localChosen) requireNotNull(originalConnection?.secureSession) else null,
-                    nativeAudioRequested = settings.nativeRustStitching, nativeContext = context) { reason ->
+                    nativeAudioRequested = settings.nativeRustStitching, nativeContext = context,
+                    absoluteTimeline = absoluteTimeline) { reason ->
                     scope.launch {
                         if (bakedCastSession === session) {
                             castStatus = reason.take(220); message = castStatus
@@ -4214,13 +4414,16 @@ class AppState(
         }
         clearGoogleTimingLoad()
         googleLoadId = java.util.UUID.randomUUID().toString()
+        googleBakedClockLoadId = googleLoadId.takeIf { usesLayoutCastReceiver }
         googleRenderingAckId = null; googleRenderingPositionMs = null; googleSettingsAppliedId = null
         googlePendingControls.begin(googleLoadId)
         val media = com.google.android.gms.cast.MediaInfo.Builder(session.url)
             .setContentType("application/x-mpegURL")
             .setStreamType(com.google.android.gms.cast.MediaInfo.STREAM_TYPE_LIVE)
             .setMetadata(metadata).setCustomData(JSONObject().put("pitwallBaked", true)
-                .put("pitwallScene", bakedCastScene(session)).put("playbackId", googleLoadId)).build()
+                .put("pitwallScene", bakedCastScene(session)).put("playbackId", googleLoadId).apply {
+                    if (googleBakedClockLoadId == googleLoadId) put("pitwallBakedClockId", session.clockId)
+                }).build()
         googleCastLoadedUrl = session.url
         castSceneConfirmed = false
         googleLoading = true; googleHasPlayed = false

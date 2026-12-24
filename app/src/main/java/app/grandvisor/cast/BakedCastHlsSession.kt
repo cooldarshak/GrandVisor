@@ -9,7 +9,8 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
     nativeRequested: () -> Boolean = { false },
     private val nativeContext: android.content.Context? = null,
     private val nowUs: () -> Long = { System.nanoTime() / 1000L },
-    private val diskStore: BakedCastDiskStore = BakedCastDiskStore(nativeContext?.cacheDir)) : AutoCloseable {
+    private val diskStore: BakedCastDiskStore = BakedCastDiskStore(nativeContext?.cacheDir),
+    absoluteTimeline: Boolean = false) : AutoCloseable {
     private data class Segment(val sequence: Long, val startUs: Long, val durationUs: Long,
         val heap: app.grandvisor.tiled.HeapFragmentLease?, val native: app.grandvisor.tiled.NativeFragmentLease?) : AutoCloseable {
         init { check((heap == null) != (native == null)) }
@@ -20,7 +21,7 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
     }
 
     private data class Output(val relay: ComposedCmafRelay, val absoluteTimeline: Boolean = false)
-    @Volatile private var output = Output(ComposedCmafRelay(address, peer, liveHls = true, tls = tls, nowUs = nowUs))
+    @Volatile private var output = Output(ComposedCmafRelay(address, peer, liveHls = true, tls = tls, nowUs = nowUs), absoluteTimeline)
     @Volatile private var stagedOutput: Output? = null
     @Volatile private var withdrawnRelay: ComposedCmafRelay? = null
     private val serving = java.util.concurrent.atomic.AtomicBoolean(true)
