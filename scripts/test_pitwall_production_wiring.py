@@ -3207,6 +3207,16 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("receiverTrackSelector = selector", receiver)
         self.assertIn("receiverTrackSelector = null", receiver)
 
+    def test_tv_decoder_discovery_does_not_block_playback_budget(self):
+        app = contents("app/src/main/java/app/grandvisor/AppState.kt")
+        budget = app.split("private fun videoDecoderBudget(", 1)[1].split("var auth by", 1)[0]
+        self.assertLess(budget.index("tvDecoderBudgets[pool]?.let"), budget.index("pendingTvDecoderBudgets.add(pool)"))
+        off_main = budget.split("withContext(kotlinx.coroutines.Dispatchers.IO)", 1)[1].split("}", 1)[0]
+        self.assertIn("queryVideoDecoderBudget(pool)", off_main)
+        self.assertLess(budget.index("if (catalogueClosed) return@launch"), budget.index("tvDecoderBudgets[pool] = budget"))
+        self.assertIn("if (budget > 1 && tiles.size > 1) applyVideoBudget()", budget)
+        self.assertIn("return reportedVideoDecoderBudget(null, isTv = true)", budget)
+
     def test_build896_tv_admission_transport_and_generation_fences(self):
         base = "app/src/main/java/app/grandvisor/"
         capture = contents(base + "tiled/F1HlsFeedCapture.kt")

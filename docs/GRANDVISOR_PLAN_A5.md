@@ -93,6 +93,8 @@ Open UI's F1 TV interaction guide is a reference for keeping the race picture vi
 
 Saved layouts use stable preset IDs in a lazy list so opening the tab only mounts cards around the visible area. The remote test exercises a full 50-layout library while four synthetic feeds share a decoder with the map and tower active. This checks focus, scrolling and advancing playback. Physical input-to-display measurements are still required.
 
+TV decoder discovery runs off the UI thread and caches each advertised codec pool for the current app session. Until the result arrives, the main picture gets the existing one-decoder minimum. When more slots are available, the app reapplies the current visibility and thermal budget. The advertised count remains an upper bound and retains one slot of headroom.
+
 Sources [SmartTube](https://github.com/yuliskov/SmartTube) · [DpadRecyclerView](https://github.com/rubensousa/DpadRecyclerView) · [Android TV Samples](https://github.com/android/tv-samples) · [Wholphin](https://github.com/damontecres/Wholphin) · [Jellyfin Android TV](https://github.com/jellyfin/jellyfin-androidtv) · [Just Player](https://github.com/moneytoo/Player) · [mpvNova](https://github.com/Laskco/mpvNova) · [mpv Android](https://github.com/mpv-android/mpv-android) · [Baseline Profiles](https://developer.android.com/topic/performance/baselineprofiles/overview).
 
 ## A5-03 · Media3, switching and transport

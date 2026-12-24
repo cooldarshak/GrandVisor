@@ -4014,8 +4014,8 @@ class AppState(
     private fun covers(a: Tile, b: Tile) =
         a.x <= b.x && a.y <= b.y && a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h
     val updater = Updater(context, scope)
-    private var cachedDecoderPool: TvDecoderPool? = null
-    private var cachedDecoderBudget = 1
+    private val tvDecoderBudgets = java.util.EnumMap<TvDecoderPool, Int>(TvDecoderPool::class.java)
+    private val pendingTvDecoderBudgets = java.util.EnumSet.noneOf(TvDecoderPool::class.java)
 
     private fun videoDecoderBudget(clearAvc: Boolean): Int {
         if (!isTv) return 4
@@ -4024,15 +4024,24 @@ class AppState(
         val softwareDrm = tiles.isNotEmpty() && tiles.all { it.feed.usesSoftwareDrm }
         val effectiveMode = if (tiles.isEmpty()) settings.softwareDrm else softwareDrm
         val pool = TvDecoderPool.select(clearAvc, effectiveMode)
-        if (cachedDecoderPool != pool) {
-            cachedDecoderPool = pool
-            cachedDecoderBudget = queryVideoDecoderBudget(pool)
-            android.util.Log.i(
-                "GrandVisorVideoBudget",
-                "TV $pool decoder budget=$cachedDecoderBudget, actualSoftwareDrm=$effectiveMode",
-            )
+        tvDecoderBudgets[pool]?.let { return it }
+        if (!catalogueClosed && pendingTvDecoderBudgets.add(pool)) {
+            scope.launch {
+                try {
+                    val budget = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        queryVideoDecoderBudget(pool)
+                    }
+                    if (catalogueClosed) return@launch
+                    tvDecoderBudgets[pool] = budget
+                    if (budget > 1 && tiles.size > 1) applyVideoBudget()
+                } finally {
+                    pendingTvDecoderBudgets.remove(pool)
+                }
+            }
         }
-        return cachedDecoderBudget
+        // Keep the programme visible during discovery. A missing capability
+        // must never grant an extra decoder slot on TV.
+        return reportedVideoDecoderBudget(null, isTv = true)
     }
 
     var auth by mutableStateOf(AuthState.CHECKING)
