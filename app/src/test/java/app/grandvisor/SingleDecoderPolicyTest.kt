@@ -43,4 +43,11 @@ class SingleDecoderPolicyTest {
         assertEquals(false, protectedFeedsShareLicense(listOf(null, null)))
         assertEquals(false, protectedFeedsShareLicense(emptyList()))
     }
+
+    @Test fun aTclDirectorCannotBorrowAnotherCodecsReportedCapacity() {
+        val budget = TvVideoDecoderBudget(4, "test", mapOf("programme.secure" to 2, "another.secure" to 4))
+        assertEquals(2, budget.slotsForCurrentHardwareCodec("programme.secure"))
+        assertEquals(1, budget.slotsForCurrentHardwareCodec("unreported.secure"))
+        assertEquals(1, budget.slotsForCurrentHardwareCodec(null))
+    }
 }

@@ -1293,7 +1293,9 @@ class ProductionWiringTests(unittest.TestCase):
         live = state.split("private fun startRealF1DashCapture(", 1)[1].split("private fun showProtectedCompositionPresentation(", 1)[0]
         self.assertIn("playWhenReady = playing, validatePrepared = ::validateLiveSelection", live)
         self.assertIn("audioTile?.feed?.player?.playWhenReady = playing", live)
-        self.assertLess(live.index("host.feed.installPreparedProtectedPlayback"), live.index("planRHostGeneration++"))
+        retained, initial = live.split("} else if (!composedPlaybackStarted) {", 1)
+        self.assertLess(retained.index("host.feed.replaceRollingAtlas"), retained.index("planRHostGeneration++"))
+        self.assertLess(initial.index("host.feed.installPreparedProtectedPlayback"), initial.index("planRHostGeneration++"))
 
     def test_plan_r_cast_candidate_and_matched_evidence(self):
         prefix = "app/src/main/java/app/grandvisor/"
@@ -1712,15 +1714,22 @@ class ProductionWiringTests(unittest.TestCase):
     def test_plan_r_live_replacement_retains_exact_owner_and_recovers_failed_install(self):
         state=contents("app/src/main/java/app/grandvisor/AppState.kt")
         policy=state.split("private fun canRetainLiveHost(",1)[1].split("private fun startTvLiveCompositionIfEligible(",1)[0]
-        self.assertIn("protectedRollingScene?.sourceLabels==labels",policy)
+        self.assertIn("labels.containsAll(scene.sourceLabels)",policy)
+        self.assertIn("host in installed && audio in installed",policy)
         self.assertIn("audio.feed.player.isCurrentMediaItemLive",policy)
         self.assertIn("observedActiveVideoDecoders==1",policy)
         live=state.split("private fun startRealF1DashCapture(",1)[1].split("private fun showProtectedCompositionPresentation(",1)[0]
         self.assertIn("protectedRollingScene===previousScene",live)
         self.assertIn("retainedAudio?.feed===retainedAudioFeed",live)
         self.assertIn("if(ownsRetainedLive()&&!liveInstallAttempted)",live)
-        self.assertLess(live.index("host.feed.prepareProtectedComposedPlayback"),live.index("liveReleaseStarted=true"))
-        self.assertLess(live.index("observedActiveVideoDecoders!=0"),live.index("liveInstallAttempted=true"))
+        initial=live.split("} else if (!composedPlaybackStarted) {",1)[1]
+        self.assertLess(initial.index("host.feed.prepareProtectedComposedPlayback"),initial.index("liveReleaseStarted=true"))
+        self.assertLess(initial.index("observedActiveVideoDecoders!=0"),initial.index("liveInstallAttempted=true"))
+        retained=live.split("if (!composedPlaybackStarted && ownsRetainedLive()) {",1)[1].split(
+            "} else if (!composedPlaybackStarted) {",1)[0]
+        self.assertIn("host.feed.replaceRollingAtlas(",retained)
+        self.assertIn("playbackWork.drainRollingRefresh(captureTicket)",retained)
+        self.assertNotIn("playWhenReady",retained)
         self.assertIn("val latestOutputVersion = ProtectedHevcLiveComposition.latestOutputVersion(group)",live)
         self.assertIn("preflightDeadline",live)
         self.assertIn("firstFrameDeadline",live)
@@ -1730,41 +1739,64 @@ class ProductionWiringTests(unittest.TestCase):
         prefix="app/src/main/java/app/grandvisor/"
         receiver=contents(prefix+"cast/local/PitwallReceiverActivity.kt")
         play=receiver.split("private fun play(body: JSONObject)",1)[1].split("private fun selectNativeAudio(",1)[0]
+        auth=contents(prefix+"cast/local/ReceiverWidevine.kt")
+        account=auth.split("suspend fun prepareAccount(",1)[1]
+        authorize="owned=requireNotNull(account).authorize(request)"
         self.assertIn("val retainPrevious=active&&player!=null&&renderingReported",play)
         self.assertIn("pendingAuthorization!==candidate",play)
-        self.assertLess(play.index("owned=ReceiverWidevine.authorize"),play.index("loadingJob=null // Do not cancel"))
+        self.assertLess(play.index(authorize),play.index("loadingJob=null // Do not cancel"))
         self.assertLess(play.index("verifyRelayManifest(nextBody,preflightFactory)"),play.index("loadingJob=null // Do not cancel"))
         self.assertIn("connection!==priorConnection",play)
-        self.assertIn("if(!authorizationStarted&&pendingAuthorization===candidate",play)
+        self.assertIn("!authorizationStarted && retainedLoadRollback === rollback",play)
+        self.assertIn("pendingAuthorization !== candidate || !rollback.entitlementUntouched",play)
         self.assertIn("candidate.retainedTransport(PendingReceiverLoad.Transport(",play)
-        self.assertIn("priorPlayer.playWhenReady = transport.playing",play)
+        self.assertIn("incumbent.playWhenReady = transport.playing",play)
         self.assertIn("retainedLoadRollback?.takeIf{it.owner===priorPlayer}",play)
-        self.assertIn("rollback?.entitlementUntouched==true&&retainedLoadRollback===rollback",play)
-        self.assertLess(play.index("rollback?.entitlementUntouched=false"),play.index("owned=ReceiverWidevine.authorize"))
+        self.assertLess(play.index("rollback?.entitlementUntouched=false"),play.index(authorize))
+        self.assertNotIn("priorPlayer?.pause()", play)
+        self.assertLess(play.index(authorize), play.index("fun requestedPosition()"))
         self.assertIn("retainedLoadRollback=null",play)
         self.assertIn("callTimeout(2L,java.util.concurrent.TimeUnit.SECONDS)",receiver)
         self.assertIn("ReceiverMediaPolicy.validateResource(spec.uri.toString(), peer, origin, scopedPitwallPeer)",receiver)
         self.assertIn("else relayDataFactory(body)",receiver)
         self.assertLess(play.index("loadingJob=null // Do not cancel"),play.index("beginRequestedLoad(nextBody"))
-        self.assertIn("if (preflightFactory == null) priorPlayer?.pause()",play)
+        self.assertEqual(1, play.count("priorPlayer?.pause()"))
+        self.assertLess(play.index("ReceiverWidevine.prepareAccount"),play.index("priorPlayer?.pause()"))
+        self.assertLess(play.index("account?.requireCurrent"),play.index("priorPlayer?.pause()"))
+        self.assertIn("api.login(token)",account)
+        self.assertNotIn("api.contentPlay(",account)
+        self.assertNotIn("api.multiPlay(",account)
         self.assertLess(play.index("rejectUnvalidatedPlay(body)"),play.index("stopPlayback()"))
         early_refusal=receiver.split("private fun rejectUnvalidatedPlay(",1)[1].split("private fun beginRequestedLoad(",1)[0]
         self.assertIn("if (pendingAuthorization != null || loadingRequested) return true",early_refusal)
         self.assertIn("FcastProtocol.retainedLoadError(playbackId(), candidateId, message)",early_refusal)
         self.assertNotIn("stopPlayback()",early_refusal)
         authorization = play.split("if(request!=null){",1)[1]
-        self.assertLess(authorization.index("priorPlayer?.pause()"),authorization.index("owned=ReceiverWidevine.authorize"))
+        self.assertLess(authorization.index("priorPlayer?.pause()"),authorization.index(authorize))
         self.assertLess(play.index("verifyRelayManifest(nextBody,preflightFactory)"),play.index("if(request!=null){"))
-        self.assertLess(play.index("rollback.checkingRelay = false"),play.index("owned=ReceiverWidevine.authorize"))
-        self.assertLess(play.index("ReceiverReplayWindow.startPositionMs("),play.index("owned=ReceiverWidevine.authorize"))
+        self.assertLess(play.index("rollback.checkingReplacement = false"),play.index(authorize))
+        self.assertLess(play.index("ReceiverReplayWindow.startPositionMs("),play.index(authorize))
         self.assertLess(play.index("NativeAudioControl.containsProgramme(verifiedDash, programme)"),
-                        play.index("owned=ReceiverWidevine.authorize"))
+                        play.index(authorize))
         self.assertIn("candidate.snapshot(continuationMs)",play)
         self.assertIn("startPlayer(nextBody, preparedStartMs)",play)
         self.assertIn('put("retainedProgramme", JSONObject().put("playbackId", playbackId())',receiver)
         self.assertIn('.put("time", displayedControllerPosition().coerceAtLeast(0L) / 1_000.0)',receiver)
         controller=contents(prefix+"AppState.kt")
         self.assertIn("?.programmeClock?.accept(body)",controller)
+
+    def test_local_cast_timeout_requests_retention_before_stopping_the_receiver(self):
+        prefix = "app/src/main/java/app/grandvisor/"
+        controller = contents(prefix + "AppState.kt")
+        receiver = contents(prefix + "cast/local/PitwallReceiverActivity.kt")
+        watchdog = controller.split("private fun watchLocalLoad(", 1)[1].split("private fun watchGoogleLoad(", 1)[0]
+        self.assertLess(watchdog.index('put("action", "cancelReplacement")'), watchdog.index("FcastProtocol.STOP"))
+        self.assertIn("it.nextId == loadId && it.connection === connection", watchdog)
+        self.assertIn('request.optString("retainedPlaybackId") != playbackId()', receiver)
+        self.assertIn('request.optString("playbackId") != candidate.id', receiver)
+        keep = receiver.split("private fun retainReceiverProgramme(", 1)[1].split("private fun selectNativeAudio(", 1)[0]
+        self.assertLess(keep.index("!rollback.entitlementUntouched"), keep.index("++loadEpoch"))
+        self.assertLess(keep.index("pendingAuthorization = null"), keep.index("previousJob?.cancel()"))
         self.assertIn("else retained?.programmeClock?.positionForPublishing()",controller)
         owners=contents(prefix+"cast/CastResourceCoordinator.kt")
         self.assertIn("nativePump = retiredNativePump",owners)
@@ -2213,8 +2245,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("installedAudio.playWhenReady = true", state[release:poll])
         self.assertIn("startupWake?.close()", state[poll:])
         live=state.split("private fun startTvLiveCompositionIfEligible(",1)[1].split("private suspend fun acquireLocalCompositionWindow(",1)[0]
-        self.assertLess(live.index("if (labels.distinct().size != labels.size || sessionTiles.map{it.feed.sourceStream.profileLabel}!=labels) return"),
-                        live.index("stopProtectedCompositionPresentation()"))
+        self.assertLess(live.index("sessionTiles.map { it.feed.sourceStream.profileLabel } != labels"),
+                        live.index("startRealF1DashCapture(contentId, labels)"))
+        self.assertLess(live.index("!protectedFeedsShareLicense("),live.index("startRealF1DashCapture(contentId, labels)"))
         self.assertIn("return protectedLiveDashSource === source",contents(prefix+"FeedPlayer.kt"))
         cast=contents(prefix+"cast/NativeComposedCastSession.kt")
         self.assertLess(cast.index("videoPublication.shouldPublish(outputVersion)"),cast.index("capture.outputWindow(group"))
@@ -3243,6 +3276,16 @@ class ProductionWiringTests(unittest.TestCase):
         for gate in ("if (player?.playbackState != Player.STATE_READY) return",
                      "NativeAudioControl.canConfirmPicture(picturePresented"):
             self.assertLess(report.index(gate), report.index("FcastProtocol.RENDERING"))
+
+    def test_protected_source_preflight_transfers_the_prepared_media3_source(self):
+        player = contents("app/src/main/java/app/grandvisor/FeedPlayer.kt")
+        prepared = player.split("internal class PreparedProtectedPlayback(", 1)[1].split(
+            "internal suspend fun startProtectedComposedPlayback(", 1)[0]
+        self.assertIn("Media3TimelinePreflight(mediaSource, player.playbackLooper", prepared)
+        self.assertIn("PreparedProtectedPlayback(source, lease?.source ?: mediaSource, lease)", prepared)
+        self.assertIn("val mediaSource = prepared.mediaSource", prepared)
+        self.assertLess(prepared.index("player.prepare()"), prepared.index("prepared.markInstalled()"))
+        self.assertLess(prepared.index("preflight.playerAttached.await()"), prepared.index("preflight.retire().await()"))
 
     def test_build896_tv_admission_transport_and_generation_fences(self):
         base = "app/src/main/java/app/grandvisor/"

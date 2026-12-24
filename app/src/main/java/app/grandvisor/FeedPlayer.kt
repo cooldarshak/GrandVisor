@@ -44,6 +44,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.source.FilteringMediaSource
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import app.grandvisor.scene.SceneCodecTimestampCorrelation
 import app.grandvisor.tiled.HevcArchiveVodSession
@@ -73,7 +74,13 @@ internal enum class TvDecoderPool(val mime: String, val secure: Boolean) {
     }
 }
 
-internal data class TvVideoDecoderBudget(val slots: Int, val diagnostic: String)
+internal data class TvVideoDecoderBudget(
+    val slots: Int,
+    val diagnostic: String,
+    val hardwareSlotsByName: Map<String, Int> = emptyMap(),
+) {
+    fun slotsForCurrentHardwareCodec(name: String?): Int = name?.let(hardwareSlotsByName::get) ?: 1
+}
 
 internal fun supportsF1VideoMimeType(supportedTypes: Array<String>, mime: String = F1_VIDEO_MIME_TYPE): Boolean =
     supportedTypes.any { it.equals(mime, ignoreCase = true) }
@@ -109,7 +116,9 @@ internal fun queryVideoDecoderBudget(target: TvDecoderPool): TvVideoDecoderBudge
             "$target codecs=" + pool.joinToString { it.first.name + ":" + it.second } +
                 "; reportedMax=$reportedMax; appBudget=$budget; secureRequired=${target.secure}"
         Log.i("GrandVisorVideoBudget", diagnostic)
-        TvVideoDecoderBudget(budget, diagnostic)
+        TvVideoDecoderBudget(budget, diagnostic, hardware.associate { (codec, instances) ->
+            codec.name to reportedVideoDecoderBudget(instances, isTv = true)
+        })
     }.getOrElse {
         val diagnostic = "$target capability query failed: ${it.javaClass.simpleName}"
         Log.w("GrandVisorVideoBudget", "Unable to query $target decoder capacity; allowing one TV video decoder", it)
@@ -358,7 +367,8 @@ class FeedPlayer(
     private val outputCadence = AdaptivePlaybackCadenceObserver(context, sceneCodecCorrelation).apply {
         decoderLowLatencyTrial = initialDecoderLowLatencyTrial
     }
-    private val archivePower = context.applicationContext.getSystemService(android.os.PowerManager::class.java)
+    private val playbackContext = context.applicationContext
+    private val archivePower = playbackContext.getSystemService(android.os.PowerManager::class.java)
     // The active scene owns the display-rate decision. A previous renderer
     // disposed after a TextureView/SurfaceView handoff cannot revoke a newer
     // scene's selection.
@@ -2535,9 +2545,33 @@ class FeedPlayer(
      * Preparing it while the old picture is visible removes package building
      * and native resource publication from the frozen handoff interval.
      */
-    internal class PreparedProtectedPlayback(private var source:ProtectedHevcLiveDashSource?):AutoCloseable{
+    internal class PreparedProtectedPlayback(
+        private var source: ProtectedHevcLiveDashSource?,
+        val mediaSource: MediaSource,
+        private val preflight: Media3TimelinePreflight?,
+    ) {
+        private var installed = false
+        val timeline get() = preflight?.preparedTimeline
         fun take():ProtectedHevcLiveDashSource=checkNotNull(source).also{source=null}
-        override fun close(){val owned=source;source=null;owned?.release()}
+        fun markInstalled() { installed = true }
+
+        suspend fun close(): Unit = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            try {
+                if (preflight != null) {
+                    val attached = installed && kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                        preflight.playerAttached.await()
+                        true
+                    } == true
+                    val retired = kotlinx.coroutines.withTimeoutOrNull(1_500L) { preflight.retire().await() } == true
+                    Log.i("PitwallPlayback", "PROTECTED_TIMELINE_PREFLIGHT_RETIRED attached=$attached retired=$retired")
+                }
+            } finally {
+                val owned = source
+                source = null
+                owned?.release()
+            }
+            Unit
+        }
     }
 
     internal suspend fun prepareProtectedComposedPlayback(
@@ -2547,15 +2581,50 @@ class FeedPlayer(
     ):PreparedProtectedPlayback{
         val source=ProtectedHevcLiveDashSource(clearOutput,clock)
         var publisherStarted=false
+        var lease: Media3TimelinePreflight? = null
         try{
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
                 publisherStarted=true
                 source.publish(window,widevinePssh)
             }
-            return PreparedProtectedPlayback(source)
+            val mediaItem = MediaItem.Builder()
+                .setUri(Uri.parse(PROTECTED_COMPOSED_MANIFEST_URI))
+                .setMediaId(source.codecFormatId)
+                .setMimeType(MimeTypes.APPLICATION_MPD).build()
+            val mediaSource = sourceAllocations.source(DashMediaSource.Factory(source.dataSourceFactory())
+                .setDrmSessionManagerProvider { drmManager }.createMediaSource(mediaItem),
+                Media3SourceAllocationLedger.Kind.PROTECTED_COMPOSED)
+            if (protectedLiveDashSource != null && !remotePlaybackSuspended && hasRenderedFirstFrame &&
+                activeVideoDecoderCount == 1 && player.playerError == null) {
+                val candidate = Media3TimelinePreflight(mediaSource, player.playbackLooper,
+                    androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.getSingletonInstance(playbackContext))
+                lease = candidate
+                val ready = kotlinx.coroutines.withTimeoutOrNull(1_500L) { candidate.begin().await() } == true
+                if (!ready) {
+                    check(kotlinx.coroutines.withTimeoutOrNull(1_500L) { candidate.retire().await() } == true) {
+                        "Protected timeline preparation could not retire safely"
+                    }
+                    lease = null
+                }
+                Log.i("PitwallPlayback", "PROTECTED_TIMELINE_PREFLIGHT ready=$ready")
+            }
+            return PreparedProtectedPlayback(source, lease?.source ?: mediaSource, lease)
         }catch(error:Throwable){
             if(!publisherStarted)window.zero()
-            try{source.release()}catch(retirement:Throwable){if(retirement!==error)error.addSuppressed(retirement)}
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                try {
+                    lease?.let { candidate ->
+                        check(kotlinx.coroutines.withTimeoutOrNull(1_500L) { candidate.retire().await() } == true) {
+                            "Protected timeline preparation could not retire safely"
+                        }
+                    }
+                } catch (retirement: Throwable) {
+                    if (retirement !== error) error.addSuppressed(retirement)
+                } finally {
+                    try { source.release() }
+                    catch (retirement: Throwable) { if (retirement !== error) error.addSuppressed(retirement) }
+                }
+            }
             throw error
         }finally{widevinePssh?.fill(0)}
     }
@@ -2577,13 +2646,7 @@ class FeedPlayer(
         var handoffInstalled=false
         try{
             firstFrameRendered=false;error=null;problem=null
-            val mediaItem=MediaItem.Builder()
-                .setUri(Uri.parse(PROTECTED_COMPOSED_MANIFEST_URI))
-                .setMediaId(nextSource.codecFormatId)
-                .setMimeType(MimeTypes.APPLICATION_MPD).build()
-            val mediaSource=sourceAllocations.source(DashMediaSource.Factory(nextSource.dataSourceFactory())
-                .setDrmSessionManagerProvider{drmManager}
-                .createMediaSource(mediaItem),Media3SourceAllocationLedger.Kind.PROTECTED_COMPOSED)
+            val mediaSource = prepared.mediaSource
             protectedLiveDashSource=nextSource
             outputCadence.composedSingle=true
             videoSuppressedByProtectedComposition=false
@@ -2602,6 +2665,7 @@ class FeedPlayer(
             player.prepare()
             installedComposedSource=mediaSource
             handoffInstalled=true
+            prepared.markInstalled()
             parkedForArchive=false
             updateMemoryOwner()
             previous?.release()
@@ -3332,6 +3396,8 @@ class FeedPlayer(
     internal suspend fun replaceRollingAtlas(
         window: ProtectedHevcLiveComposition.OutputWindow,
         widevinePssh: ByteArray?, clearOutput: Boolean,
+        beforeInstall: suspend () -> Unit = {},
+        onInstallStarting: () -> Unit = {},
         validatePrepared: () -> Unit,
     ) {
         var transferred = false
@@ -3349,13 +3415,25 @@ class FeedPlayer(
             try {
                 validatePrepared()
                 check(protectedLiveDashSource === previous && !player.currentTimeline.isEmpty)
-                val oldWindow = player.currentTimeline.getWindow(player.currentMediaItemIndex, Timeline.Window())
-                check(!oldWindow.isPlaceholder)
-                val target = Math.addExact(oldWindow.positionInFirstPeriodMs, player.currentPosition)
-                val proposed = requireNotNull(app.grandvisor.tiled.RollingAtlasClock.windowPosition(target,start,end-start)) {
+                val preflight = prepared.timeline?.getWindow(0, Timeline.Window())
+                fun currentProgrammePosition(): Long {
+                    check(protectedLiveDashSource === previous && !player.currentTimeline.isEmpty)
+                    val current = player.currentTimeline.getWindow(player.currentMediaItemIndex, Timeline.Window())
+                    check(!current.isPlaceholder)
+                    return Math.addExact(current.positionInFirstPeriodMs, player.currentPosition)
+                }
+                fun candidatePosition(position: Long) = app.grandvisor.tiled.RollingAtlasClock.windowPosition(
+                    position, preflight?.positionInFirstPeriodMs ?: start, preflight?.durationMs ?: end - start)
+                if (candidatePosition(currentProgrammePosition()) == null)
+                    throw app.grandvisor.scene.RollingAtlasWindowNotReady()
+                beforeInstall()
+                validatePrepared()
+                val target = currentProgrammePosition()
+                val proposed = requireNotNull(candidatePosition(target)) {
                     "Replacement atlas does not cover the current validated playback position"
                 }
                 val resume = player.playWhenReady
+                onInstallStarting()
                 installPreparedProtectedPlayback(prepared,proposed,playWhenReady=false,validatePrepared=validatePrepared)
                 val installed = checkNotNull(protectedLiveDashSource)
                 // The live window can be clipped by Media3. Its actual timeline,
@@ -3386,6 +3464,8 @@ class FeedPlayer(
                 check(timelineQualified) { "Replacement atlas timeline was not qualified" }
             } finally { prepared.close() }
         } catch (failure: kotlinx.coroutines.CancellationException) {
+            throw failure
+        } catch (failure: app.grandvisor.scene.RollingAtlasWindowNotReady) {
             throw failure
         } catch (failure: Exception) {
             throw app.grandvisor.scene.RollingAtlasReplacementRequired(failure)

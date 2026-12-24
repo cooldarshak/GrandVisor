@@ -32,6 +32,8 @@ internal class Media3TimelinePreflight(
     private val retirement = CompletableDeferred<Boolean>()
     private val actualPeriod = CompletableDeferred<Unit>()
     val playerAttached: Deferred<Unit> get() = actualPeriod
+    @Volatile var preparedTimeline: Timeline? = null
+        private set
     // A real player period is the transfer acknowledgement. Issuing
     // setMediaSource()/prepare() alone is not proof that the player attached
     // its source caller on the playback thread.
@@ -44,9 +46,10 @@ internal class Media3TimelinePreflight(
     private val caller = MediaSource.MediaSourceCaller { actual, timeline ->
         if (!closing.get() && actual === source) {
             onStage("MEDIA3_SOURCE_ONLY_FIRST_CALLBACK")
-            if (!timeline.isEmpty && !timeline.getWindow(0, Timeline.Window()).isPlaceholder)
+            if (!timeline.isEmpty && !timeline.getWindow(0, Timeline.Window()).isPlaceholder) {
+                preparedTimeline = timeline
                 readiness.complete(true)
-            else onStage("MEDIA3_SOURCE_ONLY_PLACEHOLDER")
+            } else onStage("MEDIA3_SOURCE_ONLY_PLACEHOLDER")
         }
     }
 

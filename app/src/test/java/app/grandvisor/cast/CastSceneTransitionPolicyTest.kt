@@ -51,6 +51,28 @@ class CastSceneTransitionPolicyTest {
         })
         assertFalse(CastSceneTransitionPolicy.valid(original, next, true))
     }
+
+    @Test fun retainedLayoutHidesAndRestoresOnlyInstalledWindowsWithTheProgrammeVisible() {
+        val installed = scene(1920, 2160)
+        val programme = installed.windows.first()
+        val hidden = installed.copy(windows = listOf(programme))
+        CastSceneTransitionPolicy.requireRetained(installed, hidden, installed, programme.source)
+        CastSceneTransitionPolicy.requireRetained(hidden, installed, installed, programme.source)
+
+        val unknownWindow = installed.windows.last().copy(id = 13)
+        assertThrows(IllegalArgumentException::class.java) {
+            CastSceneTransitionPolicy.requireRetained(hidden, hidden.copy(windows = listOf(programme, unknownWindow)),
+                installed, programme.source)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            CastSceneTransitionPolicy.requireRetained(installed, hidden.copy(windows = listOf(installed.windows.last())),
+                installed, programme.source)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            CastSceneTransitionPolicy.requireRetained(hidden, hidden.copy(atlasWidth = hidden.atlasWidth + 2),
+                installed, programme.source)
+        }
+    }
 }
 
 class BakedQualityTransitionPolicyTest {

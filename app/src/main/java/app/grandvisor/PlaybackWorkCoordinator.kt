@@ -23,7 +23,7 @@ internal class PlaybackWorkCoordinator(
     internal class CameraRetirement
     private class Capture(
         val source: CmafCaptureLifecycle,
-        val previousCleanup: CompletableDeferred<Boolean>?,
+        var previousCleanup: CompletableDeferred<Boolean>?,
         val afterDrain: () -> Unit,
     ) {
         val cleanup = CompletableDeferred<Boolean>()
@@ -33,7 +33,10 @@ internal class PlaybackWorkCoordinator(
         var handoffClaimed = false
         var refreshable = false
         var refreshing:Capture? = null
+        var rejectedRefresh: RejectedRefresh? = null
     }
+    private data class RejectedRefresh(val combined: CompletableDeferred<Boolean>,
+                                      val detached: CompletableDeferred<Boolean>)
 
     private var currentCapture: Capture? = null
     private var latestCleanup: CompletableDeferred<Boolean>? = null
@@ -60,8 +63,42 @@ internal class PlaybackWorkCoordinator(
         currentCapture?.takeIf { it.ticket===ticket && it.refreshing==null }?.refreshable=true
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun canRefreshInstalled(): Boolean {
+        val incumbent = currentCapture ?: return false
+        val rejected = incumbent.rejectedRefresh
+        if (rejected != null && latestCleanup === rejected.combined && rejected.detached.isCompleted &&
+            rejected.detached.getCompleted()) {
+            latestCleanup = incumbent.cleanup
+            incumbent.rejectedRefresh = null
+        }
+        return incumbent.refreshable && incumbent.job?.isActive == true && latestCleanup === incumbent.cleanup
+    }
+
     fun refreshing(source:CmafCaptureLifecycle):Boolean =
         currentCapture?.refreshing?.source === source
+
+    /** Restore the exact producer after a candidate failed before claiming
+     * the player. Its retired candidate has independent backing storage. */
+    fun restoreRollingRefresh(ticket: CaptureTicket): Boolean {
+        val candidate = currentCapture?.takeIf { it.ticket === ticket && !it.handoffClaimed } ?: return false
+        val incumbent = candidate.refreshing?.takeIf { it.job?.isActive == true } ?: return false
+        if (latestCleanup !== candidate.cleanup || candidate.previousCleanup !== incumbent.cleanup) return false
+        candidate.refreshing = null
+        candidate.previousCleanup = null
+        currentCapture = incumbent
+        // A future producer must await both drains. Independent candidate
+        // storage can be reclaimed immediately while the incumbent runs.
+        val both = CompletableDeferred<Boolean>()
+        latestCleanup = both
+        incumbent.rejectedRefresh = RejectedRefresh(both, candidate.cleanup)
+        cleanupScope.launch {
+            val candidateReleased = candidate.cleanup.await()
+            val incumbentReleased = incumbent.cleanup.await()
+            both.complete(candidateReleased && incumbentReleased)
+        }.invokeOnCompletion { both.complete(false) }
+        return true
+    }
 
     private fun stopRefresh(owner:Capture) {
         val old=owner.refreshing ?: return
@@ -81,11 +118,11 @@ internal class PlaybackWorkCoordinator(
     fun prepareCapture(source: CmafCaptureLifecycle, refreshInstalled:Boolean=false,
                        afterDrain: () -> Unit = {}):CaptureTicket {
         val old=currentCapture
+        val canRefresh = refreshInstalled && canRefreshInstalled()
         val owner=Capture(source,latestCleanup,afterDrain)
         // A cancellation completion may synchronously start an even newer
         // capture. Install the exact successor and its drain chain first.
-        if (refreshInstalled && old != null && old.source !== source &&
-            old.refreshable && old.job?.isActive==true && latestCleanup===old.cleanup)
+        if (canRefresh && old != null && old.source !== source)
             owner.refreshing=old
         currentCapture=owner
         latestCleanup=owner.cleanup

@@ -71,6 +71,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var senderName by mutableStateOf("Phone")
     private var pending by mutableStateOf<JSONObject?>(null)
     private var scene by mutableStateOf<VideoScene?>(null)
+    private var installedScene: VideoScene? = null
     private var active by mutableStateOf(false)
     private var generation by mutableIntStateOf(0)
     private var player: ExoPlayer? by mutableStateOf(null)
@@ -188,7 +189,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var pendingReplayPositionMs by mutableStateOf<Long?>(null)
     private data class RetainedLoadRollback(val owner:ExoPlayer,val playing:Boolean,
                                             var entitlementUntouched:Boolean=true,
-                                            var checkingRelay:Boolean=false)
+                                            var checkingReplacement:Boolean=false)
     private var retainedLoadRollback:RetainedLoadRollback?=null
     private var receiverRetirementUnverified = false
     private var desiredPlaying = true
@@ -483,6 +484,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     private fun sendReceiverInitial(owner: FcastConnection) {
         owner.send(FcastProtocol.INITIAL, JSONObject().put("displayName", receiverName)
             .put("appName", "GrandVisor TV").put("appVersion", BuildConfig.VERSION_NAME).put("pitwallScene", 1).put("pitwallOverlays", 1)
+            .put("pitwallRetainedLayout", 1).put("pitwallRetainedLoadCancel", 1)
             .put("pitwallWidevine", 1).put("pitwallDirect", 1).put("pitwallCaptions", 1).put("pitwallCaptionOwnerControl", 1)
             .put("pitwallMapPredictionSteps", CastTimingProtocol.MAX_PREDICTION_STEPS).put("pitwallOvertakes",1)
             .put("pitwallCaptionTrackMetadata", 1).put("pitwallDirectQuality", 1).put("pitwallRememberedPeers", 1))
@@ -572,6 +574,15 @@ class PitwallReceiverActivity : ComponentActivity() {
                             if(pendingLoad!=null)pendingLoad.volume=desiredVolume else player?.let(::applyReceiverVolume)
                         }
                         FcastProtocol.UI_CONTROL -> when (body?.optString("action")) {
+                            "cancelReplacement" -> {
+                                val request = body ?: return
+                                if (!pitwallPeer || request.optString("retainedPlaybackId") != playbackId()) return
+                                val candidate = pendingAuthorization ?: return
+                                if (request.optString("playbackId") != candidate.id) return
+                                val owner = connection ?: return
+                                retainReceiverProgramme(candidate, owner, "Replacement cancelled; previous playback retained",
+                                    cancelPendingJob = true)
+                            }
                             "captions" -> {
                                 if (!CaptionControlProtocol.matchesLoad(requireNotNull(body), playbackId(), captionOwnerControl)) return
                                 val requested = CaptionControlProtocol.decode(body)
@@ -629,7 +640,14 @@ class PitwallReceiverActivity : ComponentActivity() {
                                 val candidate = if (direct) decoded.copy(atlasWidth = old.atlasWidth, atlasHeight = old.atlasHeight,
                                     atlasColumns = 1, sourceCodedWidth = old.sourceCodedWidth, sourceCodedHeight = old.sourceCodedHeight,
                                     sourceDisplayWidth = old.sourceDisplayWidth, sourceDisplayHeight = old.sourceDisplayHeight) else decoded
-                                candidate to app.grandvisor.cast.CastSceneTransitionPolicy.valid(old, candidate, direct)
+                                val changedAtlas = if (body.optBoolean("retainedLayout")) {
+                                    require(!direct && loadId.isNotEmpty() && connection?.secureSession != null)
+                                    val installed = requireNotNull(installedScene)
+                                    val programme = requireNotNull(confirmedNativeAudio)
+                                    app.grandvisor.cast.CastSceneTransitionPolicy.requireRetained(old, candidate, installed, programme)
+                                    false
+                                } else app.grandvisor.cast.CastSceneTransitionPolicy.valid(old, candidate, direct)
+                                candidate to changedAtlas
                             } catch (error: IllegalArgumentException) {
                                 Log.w("PitwallReceiver", "SCENE_UPDATE_REJECTED type=${error.javaClass.simpleName}")
                                 return
@@ -762,14 +780,10 @@ class PitwallReceiverActivity : ComponentActivity() {
             retainedLoadRollback?.takeIf{it.owner===priorPlayer}
                 ?:RetainedLoadRollback(priorPlayer,priorPlayer.playWhenReady)
             else null
-        val priorPlaying=rollback?.playing==true
         val priorConnection=connection
         if(retainPrevious){
             ++loadEpoch
             loadingJob?.cancel();loadingJob=null
-            // A relay manifest check does not request an entitlement or
-            // touch the incumbent decoder, even when either load is protected.
-            if (preflightFactory == null) priorPlayer?.pause()
         }else stopPlayback()
         val epoch=loadEpoch
         val nextBody=JSONObject(body.toString())
@@ -779,7 +793,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             true,body.optDouble("speed",1.0).toFloat(),body.optDouble("volume",1.0).toFloat())
         pendingAuthorization=candidate
         retainedLoadRollback=rollback
-        rollback?.let { it.checkingRelay = preflightFactory != null && it.entitlementUntouched }
+        rollback?.let { it.checkingReplacement = it.entitlementUntouched }
         loadingRequested=true
         status=if(preflightFactory!=null)"Preparing the replacement relay…"
             else "Authorizing protected feeds with this TV's F1 subscription…"
@@ -789,9 +803,12 @@ class PitwallReceiverActivity : ComponentActivity() {
             var ownedEpoch=epoch
             var authorizationStarted=false
             try {
+                val account = request?.let { ReceiverWidevine.prepareAccount(this@PitwallReceiverActivity) }
+                if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
                 val verifiedDash = if(preflightFactory!=null)kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                     verifyRelayManifest(nextBody,preflightFactory)
                 } else null
+                account?.requireCurrent(this@PitwallReceiverActivity)
                 if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
                 if (preflightFactory != null) NativeAudioControl.initialIndex(candidateMetadata)?.let { programme ->
                     require(NativeAudioControl.containsProgramme(verifiedDash, programme)) {
@@ -813,30 +830,50 @@ class PitwallReceiverActivity : ComponentActivity() {
                     }
                     displayedControllerPosition()
                 } else null
-                val preparedStartMs = continuationMs?.let { time ->
-                    val origin = requireNotNull(candidateMetadata.optJSONObject("pitwallStream")).optLong("originMs", -1L)
-                    val requestedMs = candidate.snapshot(time).positionMs
-                    requireNotNull(verifiedDash?.let { ReceiverReplayWindow.startPositionMs(it, origin, requestedMs) }) {
+                val replayOrigin = continuationMs?.let {
+                    requireNotNull(candidateMetadata.optJSONObject("pitwallStream")).optLong("originMs", -1L)
+                }
+                if (replayOrigin != null) {
+                    val requestedMs = candidate.snapshot(continuationMs).positionMs
+                    require(verifiedDash?.let { ReceiverReplayWindow.startPositionMs(it, replayOrigin, requestedMs) } != null) {
                         "The replacement relay does not cover the current TV position"
                     }
                 }
-                if (rollback?.checkingRelay == true) {
-                    rollback.checkingRelay = false
+                if (rollback?.checkingReplacement == true) {
+                    rollback.checkingReplacement = false
                     // Stop requesting incumbent media before authorization or decoder turnover.
                     sendPlayback()
                 }
                 if(request!=null){
-                    priorPlayer?.pause()
+                    if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
                     authorizationStarted=true
                     // Even if a newer LOAD cancels this coroutine, the
                     // service may already have superseded the prior PLAY.
                     rollback?.entitlementUntouched=false
-                    owned=ReceiverWidevine.authorize(this@PitwallReceiverActivity,request)
+                    owned=requireNotNull(account).authorize(request)
                 }
                 if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
                 // The authorization has not opened a playback decoder or
                 // license session. Retire the old graph before installation.
-                val requested=candidate.snapshot(continuationMs)
+                fun requestedPosition() = candidate.snapshot(replayOrigin?.let { displayedControllerPosition() })
+                var requested = requestedPosition()
+                var preparedStartMs = replayOrigin?.let { origin ->
+                    verifiedDash?.let { ReceiverReplayWindow.startPositionMs(it, origin, requested.positionMs) }
+                }
+                if (replayOrigin != null && preparedStartMs == null && preflightFactory != null) {
+                    val latest = kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                        verifyRelayManifest(nextBody, preflightFactory)
+                    }
+                    if (epoch != loadEpoch || pendingAuthorization !== candidate || connection !== priorConnection ||
+                        !approved || destroyed) return@launch
+                    requested = requestedPosition()
+                    preparedStartMs = latest?.let {
+                        ReceiverReplayWindow.startPositionMs(it, replayOrigin, requested.positionMs)
+                    }
+                }
+                require(replayOrigin == null || preparedStartMs != null) {
+                    "The replacement relay no longer covers the current TV replay position"
+                }
                 nextBody.put("time",requested.positionMs/1000.0)
                     .put("speed",requested.speed).put("volume",requested.volume)
                 loadingJob=null // Do not cancel this coroutine inside stopPlayback.
@@ -851,35 +888,48 @@ class PitwallReceiverActivity : ComponentActivity() {
             }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
             catch(error:Exception){
                 if(ownedEpoch==loadEpoch){
-                    if(!authorizationStarted&&pendingAuthorization===candidate&&
-                        rollback?.entitlementUntouched==true&&retainedLoadRollback===rollback&&
-                        player===priorPlayer&&priorPlayer!=null&&priorPlayer.playerError==null&&
-                        priorPlayer.playbackState!=Player.STATE_ENDED&&connection===priorConnection&&approved&&!destroyed){
-                        // No replacement entitlement request was made. The
-                        // prior exact player remains the only playback owner.
-                        pendingAuthorization=null;loadingRequested=false
-                        retainedLoadRollback=null
-                        status="Replacement relay not ready; previous playback retained"
-                        FcastProtocol.retainedLoadError(playbackId(), candidate.id, status)?.let {
-                            priorConnection?.send(FcastProtocol.ERROR, it)
-                        }
-                        val transport = candidate.retainedTransport(PendingReceiverLoad.Transport(
-                            priorPlaying, priorPlayer.playbackParameters.speed, priorPlayer.volume,
-                        ))
-                        desiredPlaying = transport.playing
-                        desiredSpeed = transport.speed
-                        desiredVolume = transport.volume
-                        priorPlayer.setPlaybackSpeed(transport.speed)
-                        priorPlayer.volume = transport.volume
-                        priorPlayer.playWhenReady = transport.playing
-                        sendPlayback()
-                    }else fail(error.message?:"TV replacement preparation failed",candidate.id)
+                    val retained = !authorizationStarted && retainedLoadRollback === rollback && priorConnection != null &&
+                        retainReceiverProgramme(candidate, priorConnection, "Replacement not ready; previous playback retained")
+                    if (!retained) fail(error.message?:"TV replacement preparation failed",candidate.id)
                 }
             }finally{
                 owned?.close()
                 if(ownedEpoch==loadEpoch)loadingJob=null
             }
         }
+    }
+
+    private fun retainReceiverProgramme(candidate: PendingReceiverLoad, owner: FcastConnection, message: String,
+                                        cancelPendingJob: Boolean = false): Boolean {
+        val rollback = retainedLoadRollback ?: return false
+        val incumbent = rollback.owner
+        if (!approved || destroyed || connection !== owner || owner.secureSession == null ||
+            pendingAuthorization !== candidate || !rollback.entitlementUntouched || player !== incumbent ||
+            incumbent.playerError != null ||
+            (incumbent.playbackState != Player.STATE_READY && incumbent.playbackState != Player.STATE_BUFFERING)) return false
+        val receipt = FcastProtocol.retainedLoadError(playbackId(), candidate.id, message) ?: return false
+
+        ++loadEpoch
+        val previousJob = loadingJob
+        loadingJob = null
+        pendingAuthorization = null
+        loadingRequested = false
+        retainedLoadRollback = null
+        if (cancelPendingJob) previousJob?.cancel()
+
+        status = message
+        val transport = candidate.retainedTransport(PendingReceiverLoad.Transport(
+            rollback.playing, incumbent.playbackParameters.speed, incumbent.volume,
+        ))
+        desiredPlaying = transport.playing
+        desiredSpeed = transport.speed
+        desiredVolume = transport.volume
+        incumbent.setPlaybackSpeed(transport.speed)
+        incumbent.volume = transport.volume
+        incumbent.playWhenReady = transport.playing
+        owner.send(FcastProtocol.ERROR, receipt)
+        sendPlayback()
+        return true
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun selectNativeAudio(current: ExoPlayer, tracks: androidx.media3.common.Tracks) {
@@ -1076,6 +1126,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         })
         receiverTrackSelector = selector
         standardOwner = DirectPresentationOwner { old, replacement -> PlayerView.switchTargetView(next, old, replacement) }
+        installedScene = nextScene
         scene = nextScene; player = next; active = true; generation++; renderingReported = false; decoderCount = 0
         var receiverAudioDecoders = 0
         val receiverLoads = app.grandvisor.Media3LoadLedger()
@@ -1374,7 +1425,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         val candidate = pendingAuthorization
         candidate?.playing = playing
         if (playing && (pendingReplayPositionMs != null ||
-                candidate != null && retainedLoadRollback?.checkingRelay != true)) return
+                candidate != null && retainedLoadRollback?.checkingReplacement != true)) return
         player?.playWhenReady = playing
     }
 
@@ -1392,7 +1443,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 .put("time",requested.positionMs/1000.0)
                 .put("duration",0.0).put("speed",requested.speed)
                 .put("buffering",true).put("finished",false).apply {
-                    retainedLoadRollback?.takeIf { it.checkingRelay && it.entitlementUntouched && player === it.owner }?.let {
+                    retainedLoadRollback?.takeIf { it.checkingReplacement && it.entitlementUntouched && player === it.owner }?.let {
                         val incumbent = it.owner
                         val buffering = incumbent.playbackState == Player.STATE_BUFFERING
                         if (incumbent.playerError == null &&
@@ -1498,6 +1549,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         retire("DRM") { previousAuthorization?.close() }
         secureOutput = false
         window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        installedScene = null
         scene = null; playData = null; renderingReported = false; picturePresented = false
         indexedTimeline = null; indexedWindow = -1
         status = "Ready. Choose this TV from Cast on your phone."

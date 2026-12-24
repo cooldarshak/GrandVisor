@@ -32,6 +32,7 @@ internal class NativeComposedCastSession(
     autoBandwidthBps: Long? = null,
 ) : AutoCloseable {
     val sourceLabels = feeds.map { it.label }
+    internal var installedLayout: app.grandvisor.scene.VideoScene? = null
     val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>> get() = capture.offeredSourceDimensions
     private val group = "cast-${UUID.randomUUID()}"
     val compositionGroup: String get() = group

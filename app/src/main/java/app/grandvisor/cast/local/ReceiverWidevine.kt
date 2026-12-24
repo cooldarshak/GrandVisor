@@ -13,6 +13,8 @@ import androidx.media3.exoplayer.drm.HttpMediaDrmCallback
 import app.grandvisor.F1TvApi
 import app.grandvisor.Settings
 import app.grandvisor.TokenStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -44,15 +46,19 @@ internal class ReceiverWidevine private constructor(private val drm: FrameworkMe
     val sessions: DefaultDrmSessionManager?, val secureOutput: Boolean,
     val source: app.grandvisor.PlayInfo, val mediaHttp: DefaultHttpDataSource.Factory) : AutoCloseable {
     override fun close() { drm?.release() }
-    companion object {
-        /** Executed after TV Allow. Uses this installation's saved subscription and entitlement. */
-        suspend fun authorize(context: Context, request: ReceiverLicenseRequest): ReceiverWidevine {
-            val token = requireNotNull(TokenStore.load(context)) { "Sign in to F1 TV on this TV before receiving protected/live feeds" }
-            val agent = WebSettings.getDefaultUserAgent(context).replace("; wv", "")
-            val chrome = WebView.getCurrentWebViewPackage()?.versionName?.substringBefore('.') ?: "140"
-            val settings = Settings(context)
-            val api = F1TvApi(agent, chrome).also { it.platform = settings.platform }
-            api.login(token)
+    internal class PreparedAccount internal constructor(
+        private val api: F1TvApi,
+        private val agent: String,
+        private val softwareDrm: Boolean,
+    ) {
+        suspend fun requireCurrent(context: Context) = withContext(Dispatchers.IO) {
+            val settings = Settings.readF1PlaybackSettings(context)
+            require(TokenStore.load(context) == api.ascendon && settings.platform == api.platform &&
+                settings.softwareDrm == softwareDrm) { "The TV playback account or settings changed" }
+        }
+
+        /** PLAY can replace the provider session. Call only after the receiver commits to the change. */
+        suspend fun authorize(request: ReceiverLicenseRequest): ReceiverWidevine {
             val streams = if (request.channels.size == 1) listOf(api.contentPlay(request.contentId, request.audioChannel)) else {
                 val play = api.multiPlay(request.contentId, request.audioChannel)
                 require(request.channels.all { it in play.feeds }) { "The TV subscription did not authorize every selected channel" }
@@ -70,7 +76,7 @@ internal class ReceiverWidevine private constructor(private val drm: FrameworkMe
             }
             val drm = FrameworkMediaDrm.newInstance(C.WIDEVINE_UUID)
             try {
-                if (settings.softwareDrm) runCatching { drm.setPropertyString("securityLevel", "L3") }
+                if (softwareDrm) runCatching { drm.setPropertyString("securityLevel", "L3") }
                 val level = drm.getPropertyString("securityLevel")?.takeIf { it.isNotBlank() } ?: "UNKNOWN"
                 val provider = ExoMediaDrm.Provider { uuid ->
                     require(uuid == C.WIDEVINE_UUID); drm.acquire(); drm
@@ -80,6 +86,23 @@ internal class ReceiverWidevine private constructor(private val drm: FrameworkMe
                 Log.i("PitwallReceiver", "TV_WIDEVINE_AUTHORIZED content=${request.contentId} channels=${request.channels.size} level=$level credentials=TV_OWNED")
                 return ReceiverWidevine(drm, sessions, !level.equals("L3", true), streams.first(), media)
             } catch (error: Throwable) { drm.release(); throw error }
+        }
+    }
+
+    companion object {
+        /** Account validation has no PLAY or licence request and can run while the TV keeps playing. */
+        suspend fun prepareAccount(context: Context): PreparedAccount {
+            val (token, settings) = withContext(Dispatchers.IO) {
+                val token = requireNotNull(TokenStore.load(context)) {
+                    "Sign in to F1 TV on this TV before receiving protected/live feeds"
+                }
+                token to Settings.readF1PlaybackSettings(context)
+            }
+            val agent = WebSettings.getDefaultUserAgent(context).replace("; wv", "")
+            val chrome = WebView.getCurrentWebViewPackage()?.versionName?.substringBefore('.') ?: "140"
+            val api = F1TvApi(agent, chrome).also { it.platform = settings.platform }
+            api.login(token)
+            return PreparedAccount(api, agent, settings.softwareDrm)
         }
     }
 }

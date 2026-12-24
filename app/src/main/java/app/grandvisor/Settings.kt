@@ -68,7 +68,7 @@ enum class AppStyle(val label: String, val fixedMode: AppAppearance? = null) {
 
 class Settings(context: Context) {
     private val appContext = context.applicationContext
-    private val prefs = context.getSharedPreferences("f1mv", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(APP_PREFERENCES, Context.MODE_PRIVATE)
 
     // Separate phone/TV preferences; V1 remains untouched for downgrade.
     private val planJTvDevice = isTvDevice(appContext)
@@ -215,10 +215,11 @@ class Settings(context: Context) {
     }
 
     /** Which F1 TV player the app asks streams for. The web one is the tested default. */
-    var platform by mutableStateOf(prefs.getString("platform", "WEB_DASH") ?: "WEB_DASH")
+    private val initialF1PlaybackSettings = readF1PlaybackSettings(prefs)
+    var platform by mutableStateOf(initialF1PlaybackSettings.platform)
         private set
     /** Software DRM: what desktop Chrome gets, and what lets four feeds play at once. */
-    var softwareDrm by mutableStateOf(prefs.getBoolean("softwareDrm", true))
+    var softwareDrm by mutableStateOf(initialF1PlaybackSettings.softwareDrm)
         private set
     var subtitles by mutableStateOf(prefs.getBoolean("subtitles", false))
         private set
@@ -480,9 +481,19 @@ class Settings(context: Context) {
     }
 
     companion object {
+        private const val APP_PREFERENCES = "f1mv"
         private const val FEED_QUALITY_PREFIX = "feedVideoQuality/"
         const val MPH = "mph"
         const val KMH = "kmh"
+
+        internal data class F1PlaybackSettings(val platform: String, val softwareDrm: Boolean)
+
+        internal fun readF1PlaybackSettings(context: Context): F1PlaybackSettings =
+            readF1PlaybackSettings(context.getSharedPreferences(APP_PREFERENCES, Context.MODE_PRIVATE))
+
+        private fun readF1PlaybackSettings(prefs: android.content.SharedPreferences) = F1PlaybackSettings(
+            prefs.getString("platform", "WEB_DASH") ?: "WEB_DASH", prefs.getBoolean("softwareDrm", true),
+        )
 
         /** F1 TV's commentary languages, by ISO 639-1 code. */
         val COMMENTARY = listOf(

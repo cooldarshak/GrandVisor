@@ -415,6 +415,39 @@ class PlaybackTimingWorkCoordinatorTest {
         work.cancelCapture()
     }
 
+    @Test fun rejectedRollingCandidateRestoresTheRunningProducerAndReleasesItsOwnStorage() = runBlocking {
+        val work = PlaybackWorkCoordinator(this)
+        val ready = CompletableDeferred<Unit>()
+        val candidateReleased = CompletableDeferred<Unit>()
+        val incumbentReleased = CompletableDeferred<Unit>()
+        val incumbent = object : app.grandvisor.tiled.CmafCaptureLifecycle {
+            override fun reset() { incumbentReleased.complete(Unit) }
+        }
+        val candidate = object : app.grandvisor.tiled.CmafCaptureLifecycle {
+            override fun reset() { candidateReleased.complete(Unit) }
+        }
+        val first = work.prepareCapture(incumbent)
+        work.launchCapture(this, first) {
+            work.allowRollingRefresh(first)
+            ready.complete(Unit)
+            awaitCancellation()
+        }
+        withTimeout(2_000L) { ready.await() }
+        try {
+            val replacement = work.prepareCapture(candidate, refreshInstalled = true)
+            work.launchCapture(this, replacement) {
+                assertTrue(work.refreshing(incumbent))
+                assertTrue(work.restoreRollingRefresh(replacement))
+            }
+            withTimeout(2_000L) { candidateReleased.await() }
+            assertTrue(work.ownsCapture(first))
+            assertFalse(incumbentReleased.isCompleted)
+        } finally {
+            work.cancelCapture()
+        }
+        withTimeout(2_000L) { incumbentReleased.await() }
+    }
+
     @Test fun thirdRequestCannotNestRollingRefreshOrSkipEitherRetirement() = runBlocking {
         val work=PlaybackWorkCoordinator(this)
         val history=mutableListOf<String>()
