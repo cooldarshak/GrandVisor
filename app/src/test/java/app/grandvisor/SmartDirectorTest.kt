@@ -12,6 +12,29 @@ import org.json.JSONObject
 class SmartDirectorTest {
     private val drivers = setOf("4", "16")
 
+    @Test fun wirelessDisplayDiscoveryKeepsTheLocallyOwnedProgrammeEligible() {
+        val local = DirectorAndroidOutput.current(false, false, false)
+        val mirroring = DirectorAndroidOutput.current(true, false, false)
+        assertEquals(local, mirroring)
+        assertTrue(mirroring.supportsClearComposition)
+        assertTrue(mirroring.supportsIndependentProgramme(protectedProgramme = true))
+        assertFalse(mirroring.supportsIndependentProgramme(protectedProgramme = false))
+    }
+
+    @Test fun activePresentationOnlyAllowsCameraWorkThatFitsItsProtection() {
+        val clear = DirectorAndroidOutput.current(true, true, false)
+        val secure = DirectorAndroidOutput.current(true, true, true)
+        val retiring = DirectorAndroidOutput.current(false, true, true)
+        assertTrue(clear.supportsClearComposition)
+        assertTrue(clear.supportsIndependentProgramme(protectedProgramme = false))
+        assertFalse(clear.supportsIndependentProgramme(protectedProgramme = true))
+        assertFalse(secure.supportsClearComposition)
+        assertTrue(secure.supportsIndependentProgramme(protectedProgramme = true))
+        assertFalse(retiring.supportsClearComposition)
+        assertFalse(retiring.supportsIndependentProgramme(protectedProgramme = true))
+        assertFalse(retiring.supportsIndependentProgramme(protectedProgramme = false))
+    }
+
     @Test fun eventExpiryAfterTheQueueIsArmedDoesNotCancelPublication() {
         var authorized = true
         var wanted = true

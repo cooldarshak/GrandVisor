@@ -7308,7 +7308,7 @@ class AppState(
             tileMenu = null
             handPlaced = false
             val hidden = (previouslyRemoved - restored.toSet()) + removedOffers
-            val directorOutput = if (allowDirectorOutput && (externalDisplayActive || bakedCastSession != null))
+            val directorOutput = if (allowDirectorOutput)
                 DirectorOutputOwner(externalDisplayGeneration, bakedCastSession?.diagnosticRelayId) else null
             val projection = ClearProjection(binding.atlas.generation, tiles.map { it.id }.toSet(),
                 System.nanoTime(), hidden, undoDeadlineMs = deadline?.takeIf { hidden.isNotEmpty() },
@@ -11374,8 +11374,8 @@ class AppState(
             stream.licenseUrl == null && ManifestProtocol.fromUrl(stream.url) != ManifestProtocol.UNKNOWN &&
             singleDecoderScenePlayer?.archiveSceneSession != null
 
-    private fun clearDirectorDisplay(): Boolean =
-        externalDisplayActive && externalDisplayRequested && !externalDisplaySecure
+    private val directorAndroidOutput: DirectorAndroidOutput
+        get() = DirectorAndroidOutput.current(externalDisplayRequested, externalDisplayActive, externalDisplaySecure)
 
     internal fun canDirectBakedOutput(): Boolean {
         val baked = bakedCastSession ?: return false
@@ -11385,9 +11385,11 @@ class AppState(
     }
 
     private fun clearProgrammeOutputAllowed(allowDirectorOutput: Boolean): Boolean =
-        !castBusy && !castPlaybackHandedOff &&
-            if (castingActive) allowDirectorOutput && canDirectBakedOutput()
-            else !externalDisplayActive && !externalDisplayRequested || allowDirectorOutput && clearDirectorDisplay()
+        !castBusy && !castPlaybackHandedOff && when {
+            castingActive -> allowDirectorOutput && canDirectBakedOutput()
+            allowDirectorOutput -> directorAndroidOutput.supportsClearComposition
+            else -> !externalDisplayActive && !externalDisplayRequested
+        }
 
     private fun runningClearProgramme(contentId: Long, allowDirectorOutput: Boolean = false): FeedPlayer? {
         val host = protectedCompositionHost ?: return null
@@ -12782,8 +12784,11 @@ class AppState(
     private val standardDirectorPolicy = DirectorCutPolicy(dwellMs = 500L, minimumScoreGap = 0, pitOnboards = true)
 
     private fun directorIndependentEditBlocked(): Boolean =
-        archiveCompositionStarting || playbackWork.captureJob != null || cameraPublication != null ||
-            castBusy || castingActive || castPlaybackHandedOff || externalDisplayActive != externalDisplayRequested
+        archiveCompositionStarting || playbackWork.captureJob != null || cameraPublication != null
+
+    private fun directorIndependentOutputAllowed(programme: FeedPlayer): Boolean =
+        !castBusy && !castingActive && !castPlaybackHandedOff &&
+            directorAndroidOutput.supportsIndependentProgramme(programme.sourceStream.licenseUrl != null)
 
     private fun runningIndependentDirector(programme: Tile): Boolean =
         !isLive && !inPip && !replayClipRunning && !replayClipRequested && !isTclG09() &&
@@ -12791,8 +12796,7 @@ class AppState(
             protectedCompositionHost == null && !directorIndependentEditBlocked() && !speedHeld &&
             !VideoThermalBudget.mainVideoOnly(playbackThermalStatus) &&
             programme.audible && programme in tiles && tiles.all { it.contentId == programme.contentId } &&
-            (if (externalDisplayActive) externalDisplaySecure || programme.feed.sourceStream.licenseUrl == null
-             else programme.feed.sourceStream.licenseUrl != null) && programme.feed.hasRenderedFirstFrame &&
+            directorIndependentOutputAllowed(programme.feed) && programme.feed.hasRenderedFirstFrame &&
             programme.feed.activeVideoDecoderCount == 1 && programme.feed.playerOrNull?.isPlaying == true
 
     private fun directorOfferCompatible(offer: PlayInfo, programme: Tile, independentPlayers: Boolean): Boolean {
@@ -12943,8 +12947,8 @@ class AppState(
                     playOfferEpoch.owns(permission) && programme in tiles && programme.audible &&
                     programme.feed === programmeFeed && (independentPlayers || protectedCompositionHost?.feed === owner) &&
                     !inPip && externalDisplayGeneration == displayGeneration && bakedCastSession === bakedOwner &&
-                    (if (independentPlayers) !castBusy && !castingActive && !castPlaybackHandedOff &&
-                        externalDisplayActive == externalDisplayRequested else clearProgrammeOutputAllowed(true)) &&
+                    (if (independentPlayers) directorIndependentOutputAllowed(programmeFeed)
+                        else clearProgrammeOutputAllowed(true)) &&
                     !benchmarkSeekPending
             },
             wanted = {
@@ -13149,8 +13153,8 @@ class AppState(
                     playOfferEpoch.owns(permission) && programme in tiles && programme.audible &&
                     programme.feed === programmeFeed && (independentPlayers || protectedCompositionHost?.feed === owner) &&
                     !inPip && externalDisplayGeneration == displayGeneration && bakedCastSession === bakedOwner &&
-                    (if (independentPlayers) !castBusy && !castingActive && !castPlaybackHandedOff &&
-                        externalDisplayActive == externalDisplayRequested else clearProgrammeOutputAllowed(true)) &&
+                    (if (independentPlayers) directorIndependentOutputAllowed(programmeFeed)
+                        else clearProgrammeOutputAllowed(true)) &&
                     !benchmarkSeekPending
             },
             wanted = {
@@ -13185,7 +13189,7 @@ class AppState(
         castBusy -> "CAST_TRANSITION"
         bakedCastSession != null && !canDirectBakedOutput() -> "BAKED_PROGRAMME_NOT_READY"
         castPlaybackHandedOff || castingActive -> "RECEIVER_EDIT_UNAVAILABLE"
-        externalDisplayRequested && !externalDisplayActive -> "WIRELESS_DISPLAY_ATTACHING"
+        directorAndroidOutput == DirectorAndroidOutput.RETIRING_PRESENTATION -> "WIRELESS_DISPLAY_RETIRING"
         externalDisplayActive && programme?.feed?.sourceStream?.licenseUrl != null && !externalDisplaySecure ->
             "WIRELESS_SECURE_OUTPUT_REQUIRED"
         externalDisplayActive && (protectedCompositionHost != null || decoderMode != DecoderMode.MULTIPLE) ->

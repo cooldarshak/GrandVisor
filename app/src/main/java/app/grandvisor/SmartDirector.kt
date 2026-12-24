@@ -143,6 +143,25 @@ internal fun directorOvertakeMoments(batch: OvertakeFrameSampler.Batch): List<Di
     DirectorMoment(it.driver, it.utc, if (it.kind == OvertakeKind.CONFIRMED) DirectorReason.OVERTAKE else DirectorReason.BATTLE)
 }
 
+internal enum class DirectorAndroidOutput(val supportsClearComposition: Boolean) {
+    LOCAL(true), CLEAR_PRESENTATION(true), SECURE_PRESENTATION(false), RETIRING_PRESENTATION(false);
+
+    fun supportsIndependentProgramme(protectedProgramme: Boolean): Boolean = when (this) {
+        LOCAL -> protectedProgramme
+        CLEAR_PRESENTATION -> !protectedProgramme
+        SECURE_PRESENTATION -> true
+        RETIRING_PRESENTATION -> false
+    }
+
+    companion object {
+        fun current(presentationRequested: Boolean, presentationActive: Boolean, presentationSecure: Boolean) = when {
+            !presentationActive -> LOCAL
+            !presentationRequested -> RETIRING_PRESENTATION
+            presentationSecure -> SECURE_PRESENTATION
+            else -> CLEAR_PRESENTATION
+        }
+    }
+}
 
 /** An armed splice can already be in Media3's queue. A changing race event or
  * control overlay may stop a new edit, but cannot invalidate that queue.
