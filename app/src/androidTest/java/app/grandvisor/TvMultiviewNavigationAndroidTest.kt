@@ -32,7 +32,7 @@ import org.junit.runner.RunWith
 @OptIn(UnstableApi::class)
 @RunWith(AndroidJUnit4::class)
 class TvMultiviewNavigationAndroidTest {
-    @Test fun scrollsTheLayoutPanelWithoutStoppingClearMultiviewOrEitherHudPanel() {
+    @Test fun cancelsFeedEditsAndScrollsLayoutsWithClearMultiviewAndBothHudPanels() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val target = instrumentation.targetContext
         val automation = instrumentation.uiAutomation
@@ -76,13 +76,15 @@ class TvMultiviewNavigationAndroidTest {
                 app.closeHelp()
                 feed = app.installOfflinePlanJArchiveProof(archive, offlineHudTiming(sessionName = "Race"),
                     activity.root.width.toFloat(), activity.root.height.toFloat())
+                app.seedOfflinePlanJArchiveCatalogue()
+                app.auth = AuthState.SIGNED_IN
                 assertTrue("The ordinary TV fixture must use the player window for Layout", app.inlineTvLayout)
                 app.setOfflinePlanJArchiveScope(map = true, tower = true)
                 repeat(8) { app.saveNamedLayout("TV fixture layout ${it + 1}") }
                 app.showChrome()
                 view = ComposeView(activity).also { compose ->
                     activity.root.addView(compose, FrameLayout.LayoutParams(-1, -1))
-                    compose.setContent { AppTheme { ViewerScreen(app) } }
+                    compose.setContent { AppTheme { Root(app) } }
                 }
             }
             val app = checkNotNull(owner)
@@ -127,6 +129,38 @@ class TvMultiviewNavigationAndroidTest {
 
             key(KeyEvent.KEYCODE_DPAD_UP)
             await("Up from transport did not focus Feeds") { trace.lastFocusOwner == "Feeds" }
+            key(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("OK did not open Feeds and focus the first available camera") {
+                app.picker?.channels?.size == 2 && trace.lastFocusOwner == "Picker camera"
+            }
+            var pickerPosition = 0L
+            lateinit var installedTiles: List<Tile>
+            instrumentation.runOnMainSync {
+                pickerPosition = feed.player.currentPosition
+                installedTiles = app.tiles.toList()
+            }
+            key(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("OK did not stage the removal of the focused feed") {
+                app.picker?.removing?.singleOrNull() == installedTiles.first().channel
+            }
+            await("The staged edit disturbed active playback or the HUD panels") {
+                app.tiles.toList() == installedTiles && app.towerOpen && app.mapMode == MapMode.TRACK &&
+                    app.observedActiveVideoDecoders == 1 && feed.player.isPlaying &&
+                    feed.player.currentPosition >= pickerPosition + 250L
+            }
+            key(KeyEvent.KEYCODE_BACK)
+            await("Back did not cancel the feed edit and return focus to Feeds") {
+                app.picker == null && trace.lastFocusOwner == "Feeds" && app.tiles.toList() == installedTiles
+            }
+            key(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("Reopening Feeds preserved a cancelled edit or lost camera focus") {
+                app.picker?.let { it.channels?.size == 2 && it.removing.isEmpty() && it.selected.isEmpty() } == true &&
+                    trace.lastFocusOwner == "Picker camera"
+            }
+            key(KeyEvent.KEYCODE_BACK)
+            await("Back did not return from the reopened picker") {
+                app.picker == null && trace.lastFocusOwner == "Feeds"
+            }
             key(KeyEvent.KEYCODE_DPAD_RIGHT)
             await("Right from Feeds did not focus Layout") { trace.lastFocusOwner == "Layout" }
             key(KeyEvent.KEYCODE_DPAD_CENTER)

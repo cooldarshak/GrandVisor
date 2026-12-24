@@ -281,7 +281,10 @@ class MainActivity : FragmentActivity() {
                 }
                 onDispose { }
             }
-            AppTheme(appearance, app.settings.style) { Root(app) }
+            AppTheme(appearance, app.settings.style) {
+                PipSetup(app)
+                Root(app)
+            }
         }
     }
 
@@ -471,9 +474,8 @@ internal fun handlesRootBack(stackDepth: Int, hasTiles: Boolean, hasPicker: Bool
     stackDepth > 1 || hasTiles || hasPicker || hasTileMenu || mapSheetOpen
 
 @Composable
-private fun Root(app: AppState) {
+internal fun Root(app: AppState) {
     val reducedMotion = LocalReduceMotion.current
-    PipSetup(app)
     val watching = app.tiles.isNotEmpty() && !app.browsing
     val picker = if (app.inPip) null else app.picker
     val inlinePicker = picker != null && rememberInlinePicker(app, picker, watching)

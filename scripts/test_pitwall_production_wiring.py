@@ -864,7 +864,8 @@ class ProductionWiringTests(unittest.TestCase):
         receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
         design = contents("app/src/main/java/app/grandvisor/Design.kt")
         dependencies = contents("app/build.gradle.kts")
-        self.assertIn("AppTheme(appearance, app.settings.style) { Root(app) }", activity)
+        self.assertRegex(activity, r"AppTheme\(appearance, app\.settings\.style\)\s*\{\s*"
+                                   r"PipSetup\(app\)\s*Root\(app\)\s*\}")
         self.assertIn("setContent { AppTheme(captionSettings.appearance, captionSettings.style) { ReceiverScreen() } }", receiver)
         self.assertIn("MaterialExpressiveTheme(", design)
         self.assertIn("LocalReduceMotion provides reducedMotion", design)
