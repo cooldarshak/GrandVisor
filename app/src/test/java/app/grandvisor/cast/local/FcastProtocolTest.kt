@@ -20,6 +20,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FcastProtocolTest {
+    @Test fun retainedLoadErrorsRequireDistinctScopedPlaybackIds() {
+        val receipt = requireNotNull(FcastProtocol.retainedLoadError("incumbent", "candidate", "refused"))
+        assertEquals("incumbent", receipt.getString("retainedPlaybackId"))
+        assertEquals("candidate", receipt.getString("playbackId"))
+        assertNull(FcastProtocol.retainedLoadError("incumbent", "incumbent", "refused"))
+        assertNull(FcastProtocol.retainedLoadError("incumbent", null, "refused"))
+        assertNull(FcastProtocol.retainedLoadError("incumbent", " ", "refused"))
+        assertNull(FcastProtocol.retainedLoadError("incumbent", "x".repeat(81), "refused"))
+        assertNull(FcastProtocol.retainedLoadError("", "candidate", "refused"))
+    }
+
     @Test fun rejectedOrClosedPlaybackLoadCannotBeReportedAsAdmitted() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val link = FcastConnection(scope, Socket(), {}, {})

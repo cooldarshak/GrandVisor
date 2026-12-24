@@ -1055,7 +1055,7 @@ class AppState(
         val nextId: String,
         val requested: List<Triple<Int, String, Boolean>>,
         val incumbent: LocalCastMedia,
-        val replacement: LocalCastMedia.Relay,
+        val replacement: LocalCastMedia,
         val programmeClock: app.grandvisor.cast.local.RetainedCastProgrammeClock?,
     )
     private var retainedLocalLoad: RetainedLocalLoad? = null
@@ -1754,9 +1754,9 @@ class AppState(
     }
 
     private fun retainedLoad(connection: app.grandvisor.cast.local.FcastConnection, nextId: String,
-                             replacement: LocalCastMedia.Relay): RetainedLocalLoad? {
+                             replacement: LocalCastMedia): RetainedLocalLoad? {
         if (!castSceneConfirmed || !castPlaybackHandedOff || localLoadId.isEmpty()) return null
-        val incumbent = castResources.localMedia()?.takeIf { it != replacement } ?: return null
+        val incumbent = castResources.localMedia()?.takeIf { it != replacement || it is LocalCastMedia.Direct } ?: return null
         val previousId = localLoadId
         val epoch = castCoordinator.clockEpoch
         val programmeClock = if (incumbent is LocalCastMedia.Native) {
@@ -2790,14 +2790,14 @@ class AppState(
             .put("time", target / 1000.0).put("speed", playbackSpeed).put("volume", if (mutedAll) 0 else 1)
             .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV").put("custom", custom))
         if (!link.sendPlaybackLoad(body, playing)) { message = "TV rejected playback load."; return }
-        retainedLocalLoad = null
+        retainedLocalLoad = retainedLoad(link, nextLoadId, LocalCastMedia.Direct(state))
         castResources.retireBaked()
-        castResources.retireNative()
+        castResources.retireNative((retainedLocalLoad?.incumbent as? LocalCastMedia.Native)?.session)
         castResources.retireArchive()
         directCast = state; localLoadId = nextLoadId; castSceneConfirmed = false
         remoteCastClock.update(target, playing && reconnectingDirect == null, playbackSpeed, durationMs)
         castStatus = "The TV is opening its own authorized HD channel. Waiting for its first frame…"; message = castStatus
-        startDirectCastSceneUpdates(state)
+        startDirectCastSceneUpdates(requireNotNull(directCast))
     }
 
     private fun startDirectCastSceneUpdates(state: app.grandvisor.cast.DirectCastRoute) {

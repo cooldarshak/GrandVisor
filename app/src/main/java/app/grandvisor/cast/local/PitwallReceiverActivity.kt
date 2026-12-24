@@ -538,8 +538,9 @@ class PitwallReceiverActivity : ComponentActivity() {
                     if (blocked) sendReceiverInitial(owner)
                 }
                 FcastProtocol.PLAY -> {
-                    require(approved && versionReceived && pitwallPeer && body != null)
-                    play(body)
+                    require(approved && versionReceived && pitwallPeer)
+                    if (body != null) play(body)
+                    else if (!rejectUnvalidatedPlay(null)) fail("Playback request is missing", "")
                 }
                 else -> {
                     if (!approved) return
@@ -663,9 +664,10 @@ class PitwallReceiverActivity : ComponentActivity() {
     private fun number(body: JSONObject?, key: String, min: Double, max: Double): Double =
         requireNotNull(body).getDouble(key).also { require(it.isFinite() && it in min..max) { "Invalid $key" } }
 
-    private fun validatePlay(body: JSONObject) {
+    private fun validatePlay(body: JSONObject): ReceiverLicenseRequest? {
         val peer = requireNotNull(connection).socket.inetAddress
-        if (ReceiverLicenseRequest.direct(body, pitwallPeer) == null) {
+        val direct = ReceiverLicenseRequest.direct(body, pitwallPeer)
+        if (direct == null) {
             val origin = ReceiverMediaPolicy.validate(body.getString("url"), peer)
             require(origin.scheme == "https" && connection?.secureSession != null) { "GrandVisor media requires paired TLS" }
             ReceiverMediaPolicy.validateResource(body.getString("url"), peer, origin, pitwallPeer)
@@ -687,6 +689,34 @@ class PitwallReceiverActivity : ComponentActivity() {
         if (body.has("time")) number(body, "time", 0.0, 604800.0)
         if (body.has("speed")) number(body, "speed", 0.25, 4.0)
         if (body.has("volume")) number(body, "volume", 0.0, 1.0)
+        return direct ?: custom?.takeIf { it.has("pitwallLicense") }?.getJSONObject("pitwallLicense")
+            ?.let(ReceiverLicenseRequest::decode)
+    }
+
+    private data class PreparedPlay(
+        val metadata: JSONObject,
+        val authorization: ReceiverLicenseRequest?,
+        val preflightFactory: DataSource.Factory?,
+    )
+
+    private fun rejectUnvalidatedPlay(body: JSONObject?): Boolean {
+        val peer = connection ?: return false
+        if (!approved || peer.secureSession == null || receiverRetirementUnverified) return false
+        // A malformed request cannot claim an in-flight load or interrupt its setup.
+        if (pendingAuthorization != null || loadingRequested) return true
+        val current = player ?: return false
+        if (!active || !renderingReported || current.playerError != null ||
+            (current.playbackState != Player.STATE_READY && current.playbackState != Player.STATE_BUFFERING)) return false
+        val candidateId = body?.optJSONObject("metadata")?.optJSONObject("custom")?.opt("playbackId") as? String
+        val message = "Invalid replacement request; previous playback retained"
+        val receipt = FcastProtocol.retainedLoadError(playbackId(), candidateId, message)
+        if (receipt != null) {
+            status = message
+            peer.send(FcastProtocol.ERROR, receipt)
+        }
+        Log.w("PitwallReceiver", "REPLACEMENT_LOAD_VALIDATION_REJECTED retained=true matchedCandidate=${receipt != null}")
+        sendPlayback()
+        return true
     }
 
     private fun beginRequestedLoad(body: JSONObject, playing:Boolean=true,
@@ -701,22 +731,31 @@ class PitwallReceiverActivity : ComponentActivity() {
     }
 
     private fun play(body: JSONObject) {
-        validatePlay(body)
         check(!receiverRetirementUnverified) { "Previous video decoder release was not confirmed; restart the TV receiver." }
-        val custom=body.optJSONObject("metadata")?.optJSONObject("custom")
-        val license=custom?.optJSONObject("pitwallLicense")
         val retainPrevious=active&&player!=null&&renderingReported
-        val relayPreflight=retainPrevious&&pitwallPeer&&custom?.optBoolean("pitwallDirect")!=true&&
-            body.getString("container").lowercase() in setOf("application/x-mpegurl","application/vnd.apple.mpegurl","application/dash+xml")
-        if(license==null&&!relayPreflight){
+        val prepared = try {
+            val authorization = validatePlay(body)
+            val metadata = body.getJSONObject("metadata").getJSONObject("custom")
+            val id = metadata.get("playbackId") as? String
+            require(!id.isNullOrBlank() && id.length <= 80 && id != playbackId() && id != pendingAuthorization?.id) {
+                "Invalid or duplicated playback ID"
+            }
+            val relayPreflight = retainPrevious && pitwallPeer && !metadata.optBoolean("pitwallDirect") &&
+                body.getString("container").lowercase() in setOf("application/x-mpegurl", "application/vnd.apple.mpegurl", "application/dash+xml")
+            PreparedPlay(metadata, authorization, if (relayPreflight) relayDataFactory(body, preflight = true) else null)
+        } catch (error: Exception) {
+            if (!rejectUnvalidatedPlay(body)) throw error
+            return
+        }
+        val request = prepared.authorization
+        val preflightFactory = prepared.preflightFactory
+        if (request == null && preflightFactory == null) {
             stopPlayback()
             beginRequestedLoad(body)
             startPlayer(body)
             return
         }
         require(pitwallPeer) { "Protected playback needs GrandVisor negotiation" }
-        // Decode and validate the exact request before disturbing the old graph.
-        val request=license?.let(ReceiverLicenseRequest::decode)
         val priorPlayer=player
         val rollback=if(retainPrevious&&priorPlayer!=null)
             retainedLoadRollback?.takeIf{it.owner===priorPlayer}
@@ -724,17 +763,16 @@ class PitwallReceiverActivity : ComponentActivity() {
             else null
         val priorPlaying=rollback?.playing==true
         val priorConnection=connection
-        val preflightFactory=if(relayPreflight)relayDataFactory(body,preflight=true)else null
         if(retainPrevious){
             ++loadEpoch
             loadingJob?.cancel();loadingJob=null
             // A relay manifest check does not request an entitlement or
             // touch the incumbent decoder, even when either load is protected.
-            if (!relayPreflight) priorPlayer?.pause()
+            if (preflightFactory == null) priorPlayer?.pause()
         }else stopPlayback()
         val epoch=loadEpoch
         val nextBody=JSONObject(body.toString())
-        val candidateMetadata = requireNotNull(custom)
+        val candidateMetadata = prepared.metadata
         val candidate=PendingReceiverLoad(candidateMetadata.optString("playbackId"),
             (body.optDouble("time",0.0)*1000).toLong(),
             true,body.optDouble("speed",1.0).toFloat(),body.optDouble("volume",1.0).toFloat())
@@ -816,8 +854,9 @@ class PitwallReceiverActivity : ComponentActivity() {
                         pendingAuthorization=null;loadingRequested=false
                         retainedLoadRollback=null
                         status="Replacement relay not ready; previous playback retained"
-                        connection?.send(FcastProtocol.ERROR,JSONObject().put("message",status)
-                            .put("playbackId",candidate.id).put("retainedPlaybackId",playbackId()))
+                        FcastProtocol.retainedLoadError(playbackId(), candidate.id, status)?.let {
+                            priorConnection?.send(FcastProtocol.ERROR, it)
+                        }
                         val transport = candidate.retainedTransport(PendingReceiverLoad.Transport(
                             priorPlaying, priorPlayer.playbackParameters.speed, priorPlayer.volume,
                         ))

@@ -1726,7 +1726,12 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("ReceiverMediaPolicy.validateResource(spec.uri.toString(), peer, origin, scopedPitwallPeer)",receiver)
         self.assertIn("else relayDataFactory(body)",receiver)
         self.assertLess(play.index("loadingJob=null // Do not cancel"),play.index("beginRequestedLoad(nextBody"))
-        self.assertIn("if (!relayPreflight) priorPlayer?.pause()",play)
+        self.assertIn("if (preflightFactory == null) priorPlayer?.pause()",play)
+        self.assertLess(play.index("rejectUnvalidatedPlay(body)"),play.index("stopPlayback()"))
+        early_refusal=receiver.split("private fun rejectUnvalidatedPlay(",1)[1].split("private fun beginRequestedLoad(",1)[0]
+        self.assertIn("if (pendingAuthorization != null || loadingRequested) return true",early_refusal)
+        self.assertIn("FcastProtocol.retainedLoadError(playbackId(), candidateId, message)",early_refusal)
+        self.assertNotIn("stopPlayback()",early_refusal)
         authorization = play.split("if(request!=null){",1)[1]
         self.assertLess(authorization.index("priorPlayer?.pause()"),authorization.index("owned=ReceiverWidevine.authorize"))
         self.assertLess(play.index("verifyRelayManifest(nextBody,preflightFactory)"),play.index("if(request!=null){"))
@@ -2115,7 +2120,8 @@ class ProductionWiringTests(unittest.TestCase):
             part=state.split(begin,1)[1].split(end,1)[0]
             self.assertLess(part.index("link.sendPlaybackLoad(body,"),part.index("localLoadId = nextLoadId"))
         direct=state.split("private fun prepareDirectCast(",1)[1].split("private fun directCastScene(",1)[0]
-        self.assertLess(direct.index("link.sendPlaybackLoad(body,"),direct.index("castResources.retireNative()"))
+        self.assertLess(direct.index("link.sendPlaybackLoad(body,"),direct.index("castResources.retireNative("))
+        self.assertIn("retainedLoad(link, nextLoadId, LocalCastMedia.Direct(state))",direct)
         native=state.split("private fun loadNativeComposedCast(",1)[1].split("private fun sendLocalCastScene(",1)[0]
         self.assertIn("retainedLoad(link, nextLoadId, LocalCastMedia.Native(session))",native)
         self.assertIn("retainedLoad(link, nextLoadId, LocalCastMedia.Archive(relay))",state)
@@ -2129,6 +2135,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertLess(restore.index("localMedia() != rejected"),restore.index("direct = incumbent.route"))
         self.assertIn("retiredNative.singleOrNull() === incumbent.session && retiredArchive.isEmpty()",restore)
         self.assertIn("closeNativeSession(rejected.session)",restore)
+        self.assertIn("is LocalCastMedia.Direct -> direct = null",restore)
         connection=contents(prefix+"cast/local/FcastConnection.kt")
         self.assertIn("if (outgoing.trySend(Outbound(packets)).isSuccess) return true",connection)
         rolling=state.split("fun retainRollingFallback()",1)[1].split("var lastSnapshot:",1)[0]

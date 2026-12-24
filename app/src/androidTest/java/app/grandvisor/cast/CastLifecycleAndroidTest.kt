@@ -126,6 +126,19 @@ class CastLifecycleAndroidTest {
             val serviceGeneration = CastConnectionService.activeGenerationForProof()
             val retirementBaseline = CastConnectionService.retirementCountForProof()
             assertSuspended()
+            main { checkNotNull(app).retryFullSceneCast() }
+            val refusedId = playbackId(requireNotNull(awaitPacket(accepted.socket, FcastProtocol.PLAY).body))
+            assertNotEquals(oldId, refusedId)
+            send(accepted.socket, FcastProtocol.ERROR, requireNotNull(
+                FcastProtocol.retainedLoadError(oldId, refusedId, "Offline validation rejected the candidate")
+            ))
+            send(accepted.socket, FcastProtocol.PLAYBACK_UPDATE, JSONObject().put("playbackId", oldId)
+                .put("state", 2).put("time", 123.45).put("duration", 600).put("speed", 1).put("clockEpoch", 0))
+            until("A refused direct retry kept the confirmed TV load and receiver clock") {
+                main { app?.castPlaybackConfirmed == true && app?.castFramePositionMs == 123_450L }
+            }
+            assertEquals(serviceGeneration, CastConnectionService.activeGenerationForProof())
+            assertSuspended()
             main { checkNotNull(app).pauseForBackground() } // exact MainActivity screen-off/onStop handler
             assertSuspended()
             assertEquals(serviceGeneration, CastConnectionService.activeGenerationForProof())

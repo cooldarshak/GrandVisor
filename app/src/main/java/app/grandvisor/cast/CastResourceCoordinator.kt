@@ -9,9 +9,8 @@ import kotlinx.coroutines.Job
 internal data class DirectCastRoute(val tileId: Int, val contentId: Long, val channel: Int, val label: String)
 
 internal sealed interface LocalCastMedia {
-    sealed interface Relay : LocalCastMedia
-    data class Archive(val relay: SceneCastRelay) : Relay
-    data class Native(val session: NativeComposedCastSession) : Relay
+    data class Archive(val relay: SceneCastRelay) : LocalCastMedia
+    data class Native(val session: NativeComposedCastSession) : LocalCastMedia
     data class Direct(val route: DirectCastRoute) : LocalCastMedia
 }
 
@@ -93,7 +92,7 @@ internal class CastResourceCoordinator {
 
     /** The paired receiver still owns the previous media load. Its direct path has
      * no sender relay or producer to retain. The captured route restores its controls. */
-    fun restoreLocalMedia(incumbent: LocalCastMedia, rejected: LocalCastMedia.Relay): Boolean {
+    fun restoreLocalMedia(incumbent: LocalCastMedia, rejected: LocalCastMedia): Boolean {
         if (localMedia() != rejected || retiredBaked.isNotEmpty()) return false
         val ownsIncumbent = when (incumbent) {
             is LocalCastMedia.Archive -> retiredArchive.singleOrNull() === incumbent.relay && retiredNative.isEmpty()
@@ -114,6 +113,7 @@ internal class CastResourceCoordinator {
                 native = null
                 closeNativeSession(rejected.session)
             }
+            is LocalCastMedia.Direct -> direct = null
         }
         when (incumbent) {
             is LocalCastMedia.Archive -> archive = incumbent.relay
