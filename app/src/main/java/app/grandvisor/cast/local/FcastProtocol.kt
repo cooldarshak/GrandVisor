@@ -34,11 +34,18 @@ internal object FcastProtocol {
     data class Packet(val opcode: Int, val body: JSONObject? = null)
 
     fun retainedLoadError(previousId: String, candidateId: String?, message: String): JSONObject? {
-        if (previousId.isBlank() || previousId.length > 80 || candidateId.isNullOrBlank() ||
-            candidateId.length > 80 || previousId == candidateId) return null
+        if (candidateId == null || !validReplacementPair(previousId, candidateId)) return null
         return JSONObject().put("message", message).put("playbackId", candidateId)
             .put("retainedPlaybackId", previousId)
     }
+
+    fun matchesReplacementCancellation(body: JSONObject, previousId: String, candidateId: String): Boolean =
+        validReplacementPair(previousId, candidateId) && body.opt("action") == "cancelReplacement" &&
+            body.opt("retainedPlaybackId") == previousId && body.opt("playbackId") == candidateId
+
+    private fun validReplacementPair(previousId: String, candidateId: String): Boolean =
+        previousId.isNotBlank() && previousId.length <= 80 && candidateId.isNotBlank() &&
+            candidateId.length <= 80 && previousId != candidateId
 
     fun read(input: InputStream): Packet? {
         val first = input.read()

@@ -666,12 +666,20 @@ class PitwallReceiverActivity : ComponentActivity() {
                             "outputHandoffVolume" -> applyOutputHandoffVolume(body ?: return)
                             "cancelReplacement" -> {
                                 val request = body ?: return
-                                if (!pitwallPeer || request.optString("retainedPlaybackId") != playbackId()) return
-                                val candidate = pendingAuthorization ?: return
-                                if (request.optString("playbackId") != candidate.id) return
-                                val owner = connection ?: return
-                                retainReceiverProgramme(candidate, owner, "Replacement cancelled; previous playback retained",
-                                    cancelPendingJob = true)
+                                val owner = connection?.takeIf { pitwallPeer && it.secureSession != null } ?: return
+                                val candidate = pendingAuthorization
+                                if (candidate != null) {
+                                    if (FcastProtocol.matchesReplacementCancellation(request, playbackId(), candidate.id))
+                                        retainReceiverProgramme(candidate, owner, "Replacement cancelled; previous playback retained",
+                                            cancelPendingJob = true)
+                                } else {
+                                    // A Director event can expire while Media3 attaches its
+                                    // period, before the receiver confirms the first picture.
+                                    val changing = continuationRollback ?: return
+                                    if (changing.connection === owner && !renderingReported &&
+                                        FcastProtocol.matchesReplacementCancellation(request, changing.previousLoad, changing.rejectedLoad))
+                                        recoverReceiverContinuation("REPLACEMENT_CANCELLED")
+                                }
                             }
                             "captions" -> {
                                 if (!CaptionControlProtocol.matchesLoad(requireNotNull(body), playbackId(), captionOwnerControl)) return
@@ -1996,7 +2004,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             }
 
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
-                if (player !== next) return
+                if (player !== next || retiringFailedContinuation()) return
                 if(pendingAuthorization!=null){updateReceiverMemoryOwner();return}
                 if (next.currentMediaItem?.mediaId != playbackId()) return
                 if (direct) applyDirectQuality(next, tracks)
@@ -2044,7 +2052,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                 } else fail("TV playback failed: ${error.errorCodeName}")
             }
             override fun onVideoSizeChanged(size: VideoSize) {
-                if (player !== next || pendingAuthorization!=null || size.width <= 0 || size.height <= 0) return
+                if (player !== next || pendingAuthorization!=null || retiringFailedContinuation() ||
+                    size.width <= 0 || size.height <= 0) return
                 val model = scene ?: return
                 if (direct) {
                     scene = model.copy(atlasWidth = size.width, atlasHeight = size.height, atlasColumns = 1,
@@ -2053,7 +2062,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 } else if (size.width != model.atlasWidth || size.height != model.atlasHeight) fail("Video dimensions do not match the phone layout")
             }
             override fun onPlaybackStateChanged(state: Int) {
-                if (player !== next) return
+                if (player !== next || retiringFailedContinuation()) return
                 updateReceiverMemoryOwner()
                 Log.i("PitwallReceiver", "GC_RECEIVER_ALLOCATOR generation=$generation state=$state " +
                     "media3InUseBytes=${receiverAllocator.totalBytesAllocated} media3FreePoolBytes=${receiverAllocator.unusedBytesAllocated}")
@@ -2130,7 +2139,8 @@ class PitwallReceiverActivity : ComponentActivity() {
     }
 
     private fun reportRendering() {
-        if (!active || renderingReported || pendingAuthorization!=null || pendingReplayPositionMs != null) return
+        if (!active || renderingReported || pendingAuthorization!=null || pendingReplayPositionMs != null ||
+            retiringFailedContinuation()) return
         // Media3 can present its first picture while the replacement is still
         // buffering. Keep the sender programme until playback is ready as well.
         if (player?.playbackState != Player.STATE_READY) return

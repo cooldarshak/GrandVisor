@@ -31,6 +31,16 @@ class FcastProtocolTest {
         assertNull(FcastProtocol.retainedLoadError("", "candidate", "refused"))
     }
 
+    @Test fun replacementCancellationMatchesBothLoadIds() {
+        val request = JSONObject().put("action", "cancelReplacement")
+            .put("retainedPlaybackId", "incumbent").put("playbackId", "candidate")
+        assertTrue(FcastProtocol.matchesReplacementCancellation(request, "incumbent", "candidate"))
+        assertFalse(FcastProtocol.matchesReplacementCancellation(request, "older", "candidate"))
+        assertFalse(FcastProtocol.matchesReplacementCancellation(request, "incumbent", "newer"))
+        assertFalse(FcastProtocol.matchesReplacementCancellation(request, "candidate", "incumbent"))
+        assertFalse(FcastProtocol.matchesReplacementCancellation(request.put("playbackId", 42), "incumbent", "42"))
+    }
+
     @Test fun rejectedOrClosedPlaybackLoadCannotBeReportedAsAdmitted() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val link = FcastConnection(scope, Socket(), {}, {})
