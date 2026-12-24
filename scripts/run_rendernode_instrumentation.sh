@@ -426,7 +426,7 @@ run_candidate_cast_gates() {
 if [[ "$mode" == a4 ]]; then
   # Local synthetic data only. No account, protected streams or signing secrets.
   sha256sum "$apk" "$tests"
-  for spec in Media3TimelinePreflightAndroidTest:1 PlanA2NativeSessionShadowAndroidTest:7 \
+  for spec in Media3TimelinePreflightAndroidTest:2 PlanA2NativeSessionShadowAndroidTest:7 \
       PlanA2SelectionShadowObserverAndroidTest:4 OverlayRetainedRenderNodeAndroidTest:2 HudPanelParityAndroidTest:3; do
     name="${spec%:*}"
     count="${spec##*:}"

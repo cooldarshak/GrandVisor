@@ -1,14 +1,25 @@
 package app.grandvisor
 
+import android.net.Uri
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.dash.manifest.DashManifest
+import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import androidx.media3.exoplayer.source.SilenceMediaSource
 import androidx.media3.exoplayer.source.WrappingMediaSource
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import app.grandvisor.cast.local.ReceiverReplayWindow
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
@@ -62,5 +73,73 @@ class Media3TimelinePreflightAndroidTest {
             instrument.runOnMainSync { player.release() }
         }
         assertEquals(1,successor.released.get())
+    }
+
+    @Test fun actualRollingDashWindowReanchorsTheReceiverWithoutStartingADecoder() {
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val uri = Uri.parse("https://receiver-fixture.invalid/manifest.mpd")
+        val availability = Instant.now().minusSeconds(20)
+        fun manifest(firstVideoTick: Int, firstAudioTick: Int) = """
+            <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="$availability"
+                 minimumUpdatePeriod="PT20S" timeShiftBufferDepth="PT30S" minBufferTime="PT1S">
+              <Period start="PT0S">
+                <AdaptationSet contentType="video" mimeType="video/mp4" codecs="hvc1.1.6.L123.B0">
+                  <Representation id="atlas" width="1280" height="720" bandwidth="3000000">
+                    <SegmentList timescale="1000" presentationTimeOffset="10000">
+                      <Initialization sourceURL="init.mp4"/>
+                      <SegmentTimeline><S t="$firstVideoTick" d="3000" r="1"/></SegmentTimeline>
+                      <SegmentURL media="v1.m4s"/><SegmentURL media="v2.m4s"/>
+                    </SegmentList>
+                  </Representation>
+                </AdaptationSet>
+                <AdaptationSet contentType="audio" mimeType="audio/mp4" codecs="mp4a.40.2">
+                  <Representation id="pitwall-audio-0" bandwidth="128000" audioSamplingRate="48000">
+                    <SegmentList timescale="1000" presentationTimeOffset="30000">
+                      <Initialization sourceURL="audio-init.mp4"/>
+                      <SegmentTimeline><S t="$firstAudioTick" d="3000" r="1"/></SegmentTimeline>
+                      <SegmentURL media="a1.m4s"/><SegmentURL media="a2.m4s"/>
+                    </SegmentList>
+                  </Representation>
+                </AdaptationSet>
+              </Period>
+            </MPD>
+        """.trimIndent()
+        val preflight = DashManifestParser().parse(uri, manifest(14_000, 34_200).byteInputStream())
+        val bytes = manifest(16_000, 36_200).toByteArray()
+        val mpd = DashMediaSource.Factory { ByteArrayDataSource(bytes) }.createMediaSource(
+            MediaItem.Builder().setUri(uri).setMimeType(MimeTypes.APPLICATION_MPD).build())
+        val received = CompletableDeferred<Timeline.Window>()
+        val observed = object : WrappingMediaSource(mpd) {
+            override fun onChildSourceInfoRefreshed(newTimeline: Timeline) {
+                super.onChildSourceInfoRefreshed(newTimeline)
+                if (!newTimeline.isEmpty) {
+                    val window = newTimeline.getWindow(0, Timeline.Window())
+                    if (!window.isPlaceholder) received.complete(window)
+                }
+            }
+        }
+        lateinit var player: ExoPlayer
+        lateinit var lease: Media3TimelinePreflight
+        instrument.runOnMainSync {
+            val bandwidth = DefaultBandwidthMeter.getSingletonInstance(instrument.targetContext)
+            player = ExoPlayer.Builder(instrument.targetContext).setBandwidthMeter(bandwidth).build()
+            lease = Media3TimelinePreflight(observed, player.playbackLooper, bandwidth)
+        }
+        try {
+            assertTrue(runBlocking { withTimeout(5000L) { lease.begin().await() } })
+            val window = runBlocking { withTimeout(5000L) { received.await() } }
+            val loaded = window.manifest as DashManifest
+            assertEquals(6_200_000L, window.positionInFirstPeriodUs)
+            assertEquals(2_800L, ReceiverReplayWindow.startPositionMs(preflight, 10_000L, 17_000L))
+            assertEquals(800L, ReceiverReplayWindow.startPositionMs(loaded, 10_000L, 17_000L, window.positionInFirstPeriodUs))
+            assertNull(ReceiverReplayWindow.startPositionMs(loaded, 10_000L, 15_000L, window.positionInFirstPeriodUs))
+            assertFalse(lease.playerAttached.isCompleted)
+        } finally {
+            try {
+                runBlocking { withTimeout(5000L) { lease.retire().await() } }
+            } finally {
+                instrument.runOnMainSync { player.release() }
+            }
+        }
     }
 }

@@ -131,10 +131,11 @@ class PlanVPhoneApkTest(unittest.TestCase):
 
     def test_named_instrumentation_manifest_requires_each_exact_status_once(self):
         selected=instrumentation.cases()
-        self.assertEqual(37,len(selected))
+        self.assertEqual(38,len(selected))
         self.assertIn("app.grandvisor.PlanA2SelectionShadowObserverAndroidTest#originRecoveryConsumesRustAdmissionOnFirstBodyRead",selected)
         self.assertIn("app.grandvisor.CampaignButtonsAndroidTest#fiveStartsAndTwoResumesExplainRefusalsWithoutPlayback",selected)
         self.assertIn("app.grandvisor.Media3TimelinePreflightAndroidTest#realAndroidSamePlayerTimelineLeaseTransfersWithoutRepreparing",selected)
+        self.assertIn("app.grandvisor.Media3TimelinePreflightAndroidTest#actualRollingDashWindowReanchorsTheReceiverWithoutStartingADecoder",selected)
         self.assertIn("app.grandvisor.tiled.NativePlanVTimingAndroidTest#retainedLiveTimingUsesActualNativeRecordsAndSharesSealedHistory",selected)
         self.assertIn("app.grandvisor.tiled.NativePlanVTimingAndroidTest#retainedLiveCoordinateWindowsUseActualPackedBlocksAndFallbackExactly",selected)
         def report(rows,footer=None):
@@ -324,11 +325,11 @@ class PlanVPhoneApkTest(unittest.TestCase):
         self.assertLess(update.index("if (existing != null && !dismiss()) return"),
                         update.index("if (protectedVideo && !supportsProtectedDisplay(display.flags))"))
         self.assertLess(update.index("if (protectedVideo && !supportsProtectedDisplay(display.flags))"),
-                        update.index("val next = TvPresentation"))
+                        update.index("val next = ExternalPlaybackPresentation"))
         self.assertIn("ownedProtected == requestedProtected", source)
         self.assertIn("(!requestedProtected || supportsProtectedDisplay(flags))", source)
         self.assertIn("requiresProtectedExternalVideo(app) == protectedVideo", source)
-        self.assertIn("if (!retired && app.externalDisplayRequested && app.externalDisplayActive", source)
+        self.assertIn("if (!retired && app.externalDisplayRequested && app.ownsExternalDisplay(output)", source)
         self.assertIn("retired = true", source)
         self.assertIn("retirementUnverified = true", source)
         self.assertIn(("app.grandvisor.CastHandoffTest", "protectedExternalOutputRequiresBothSecureAndProtectedBufferFlags"),

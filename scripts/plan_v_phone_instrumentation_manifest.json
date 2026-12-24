@@ -36,6 +36,7 @@
     "app.grandvisor.PlanA2SelectionShadowObserverAndroidTest#nativeCandidateAppliesSelectionAndLatestSeekBeforeKotlinEffects",
     "app.grandvisor.PlanA2SelectionShadowObserverAndroidTest#originRecoveryConsumesRustAdmissionOnFirstBodyRead",
     "app.grandvisor.Media3TimelinePreflightAndroidTest#realAndroidSamePlayerTimelineLeaseTransfersWithoutRepreparing",
+    "app.grandvisor.Media3TimelinePreflightAndroidTest#actualRollingDashWindowReanchorsTheReceiverWithoutStartingADecoder",
     "app.grandvisor.CampaignButtonsAndroidTest#fiveStartsAndTwoResumesExplainRefusalsWithoutPlayback",
     "app.grandvisor.PlanA25RustStreamAndroidTest#rustRangeRecoveryFeedsIdenticalSeekableAndroidSamples"
   ]

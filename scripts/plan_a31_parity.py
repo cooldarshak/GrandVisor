@@ -118,6 +118,7 @@ A4_ACTIVE_FIXTURES = {
     "app.grandvisor.CampaignButtonsAndroidTest": {"fiveStartsAndTwoResumesExplainRefusalsWithoutPlayback"},
     "app.grandvisor.Media3TimelinePreflightAndroidTest": {
         "realAndroidSamePlayerTimelineLeaseTransfersWithoutRepreparing",
+        "actualRollingDashWindowReanchorsTheReceiverWithoutStartingADecoder",
     },
     "app.grandvisor.PlanA2NativeSessionShadowAndroidTest": {
         "metadataLookupCandidateUsesFreshExactMembershipAndRetiresOnMismatch",

@@ -3325,7 +3325,8 @@ class ProductionWiringTests(unittest.TestCase):
         # The exact phone candidate has its own named-case inventory.
         phone_manifest=contents("scripts/plan_v_phone_instrumentation_manifest.json")
         self.assertIn("app.grandvisor.Media3TimelinePreflightAndroidTest#realAndroidSamePlayerTimelineLeaseTransfersWithoutRepreparing",phone_manifest)
-        counts["Media3TimelinePreflightAndroidTest"]=("1","test")
+        self.assertIn("app.grandvisor.Media3TimelinePreflightAndroidTest#actualRollingDashWindowReanchorsTheReceiverWithoutStartingADecoder",phone_manifest)
+        counts["Media3TimelinePreflightAndroidTest"]=("2","tests")
         self.assertIn("app.grandvisor.PlanA25RustStreamAndroidTest#rustRangeRecoveryFeedsIdenticalSeekableAndroidSamples",phone_manifest)
         counts["PlanA25RustStreamAndroidTest"]=("1","test")
         self.assertIn("app.grandvisor.CampaignButtonsAndroidTest#fiveStartsAndTwoResumesExplainRefusalsWithoutPlayback",phone_manifest)
