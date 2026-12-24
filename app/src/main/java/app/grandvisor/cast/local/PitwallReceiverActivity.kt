@@ -515,6 +515,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             .put("appName", "GrandVisor TV").put("appVersion", BuildConfig.VERSION_NAME).put("pitwallScene", 1).put("pitwallOverlays", 1)
             .put("pitwallRetainedLayout", 1).put("pitwallRetainedLoadCancel", 1)
             .put("pitwallRetainedLayoutReceipt", 1)
+            .put("pitwallNativeLiveContinuation", 1)
             .put("pitwallOutputHandoffMute", 1)
             .put("pitwallOutputHandoffAlign", 1)
             .put("pitwallHandoffTiming", 1)
@@ -797,6 +798,17 @@ class PitwallReceiverActivity : ComponentActivity() {
             require(pitwallPeer && direct == null && custom.optBoolean("pitwallBaked") &&
                 custom.getString("pitwallBakedClockId").length in 1..80)
         }
+        if (custom?.has("pitwallLiveContinuation") == true) {
+            val previousLoad = custom.opt("pitwallLiveContinuation") as? String
+            val stream = custom.optJSONObject("pitwallStream")
+            require(pitwallPeer && direct == null && requestedScene != null && !custom.has("pitwallReplayContinuation") &&
+                body.getString("container").equals(MimeTypes.APPLICATION_MPD, ignoreCase = true) &&
+                previousLoad != null && previousLoad.length in 1..80 && stream != null && stream.optBoolean("live") &&
+                stream.optLong("wallClockBaseMs", -1L) in 946684800000L..4102444800000L &&
+                nativeComposedRepresentation(custom) != null && NativeAudioControl.initialIndex(custom) != null) {
+                "Live continuation requires the current paired load and a composed DASH programme clock"
+            }
+        }
         if (custom?.optBoolean("pitwallHandoffNative") == true) {
             require(pitwallPeer && direct == null && body.getString("container").equals("application/dash+xml", true) &&
                 custom.optJSONObject("pitwallStream") != null && requestedScene != null &&
@@ -910,7 +922,9 @@ class PitwallReceiverActivity : ComponentActivity() {
             var authorizationStarted=false
             try {
                 val preparationStartedMs = android.os.SystemClock.elapsedRealtime()
-                val continuationId = candidateMetadata.optString("pitwallReplayContinuation")
+                val liveContinuationId = candidateMetadata.optString("pitwallLiveContinuation")
+                val liveContinuation = liveContinuationId.isNotBlank()
+                val continuationId = liveContinuationId.ifEmpty { candidateMetadata.optString("pitwallReplayContinuation") }
                 val replayOrigin = if (continuationId.isNotEmpty()) {
                     val old = streamMetadata()
                     val replacement = requireNotNull(candidateMetadata.optJSONObject("pitwallStream"))
@@ -920,8 +934,12 @@ class PitwallReceiverActivity : ComponentActivity() {
                         playbackId() == continuationId &&
                         old != null && old.optLong("contentId", -1L) == contentId && contentId > 0 &&
                         (request == null || request.contentId == contentId) &&
-                        !old.optBoolean("live", true) && !replacement.optBoolean("live", true)) {
-                        "The previous replay no longer owns the TV clock"
+                        old.optBoolean("live", !liveContinuation) == liveContinuation &&
+                        replacement.optBoolean("live", !liveContinuation) == liveContinuation &&
+                        (!liveContinuation || old.optLong("wallClockBaseMs", -1L) > 0L &&
+                            old.optLong("wallClockBaseMs") == replacement.optLong("wallClockBaseMs", -1L) &&
+                            priorPlayer.isCurrentMediaItemLive && priorPlayer.isCurrentMediaItemSeekable)) {
+                        "The previous programme no longer owns the TV clock"
                     }
                     replacement.optLong("originMs", -1L)
                 } else null
@@ -953,6 +971,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                         verifyRelayManifest(nextBody,preflightFactory)
                     }
                 } else null
+                require(!liveContinuation || verifiedDash?.dynamic == true) { "The live replacement relay has no live DASH timeline" }
                 if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
                 val programme = NativeAudioControl.initialIndex(candidateMetadata)
                 if (preflightFactory != null && programme != null) {
@@ -962,12 +981,12 @@ class PitwallReceiverActivity : ComponentActivity() {
                 }
                 val nativeFormat = if (verifiedDash != null && candidateMetadata.has("pitwallStream"))
                     requireNativeRelayVideoFormat(verifiedDash, request != null) else null
-                if (nativeFormat != null) nativeReplayRepresentation(candidateMetadata)?.let { expected ->
+                if (nativeFormat != null) nativeComposedRepresentation(candidateMetadata)?.let { expected ->
                     require(expected == nativeFormat.id) { "The replacement relay video identity changed" }
                 }
                 val relayReadyMs = android.os.SystemClock.elapsedRealtime()
                 if (!ownsCandidate()) return@launch
-                if (replayOrigin != null && initialTimeline != null && priorPlayer != null) {
+                if (!liveContinuation && replayOrigin != null && initialTimeline != null && priorPlayer != null) {
                     val requestedMs = candidate.snapshot(displayedControllerPosition()).positionMs
                     if (initialTimeline.position(replayOrigin, requestedMs) != null &&
                         programme != null && preflightFactory != null && priorPlayer.playerError == null &&
@@ -1001,6 +1020,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                     startup = null
                     val latest = prepareRelayReplayTimeline(nextBody, requireNotNull(preflightFactory), requireNotNull(priorPlayer))
                     if (!ownsCandidate()) return
+                    require(!liveContinuation || latest.manifest.dynamic) { "The replacement lost its live timeline" }
                     if (nativeFormat != null) {
                         val latestFormat = nativeRelayVideoFormat(latest.manifest)
                         require(latestFormat.id == nativeFormat.id && latestFormat.sampleMimeType == nativeFormat.sampleMimeType &&
@@ -1135,9 +1155,8 @@ class PitwallReceiverActivity : ComponentActivity() {
         if (DiagnosticLogs.recording) Log.i("PitwallReceiver", "CAST_REPLAY_STARTUP_STAGED bytes=$bytes")
     }
 
-    private fun nativeReplayRepresentation(metadata: JSONObject?): String? {
+    private fun nativeComposedRepresentation(metadata: JSONObject?): String? {
         val stream = metadata?.optJSONObject("pitwallStream") ?: return null
-        if (stream.optBoolean("live", true)) return null
         return stream.optString("videoRepresentationId").takeIf { it.matches(NATIVE_REPLAY_REPRESENTATION) }
     }
 
@@ -1174,7 +1193,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         val sameSecureRoute = secureOutput && window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0 &&
             widevine?.sessions != null && authorization?.secureOutput == true &&
             authorization.sessions != null && currentFormat.drmInitData != null && format.drmInitData != null
-        val candidateId = nativeReplayRepresentation(metadata) ?: return null
+        val candidateId = nativeComposedRepresentation(metadata) ?: return null
         if ((!sameClearRoute && !sameSecureRoute) || !fence.canReinstallInput(currentAtlas) || currentAtlas.owner !== owner ||
             candidateId == currentAtlas.codecFormatId || candidateId != format.id || currentFormat.id != currentAtlas.codecFormatId ||
             currentFormat.sampleMimeType != format.sampleMimeType || currentFormat.codecs != format.codecs ||
@@ -1526,7 +1545,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                     app.grandvisor.Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)),
             receiverAllocator, PitwallPlayerMemoryPolicy.Role.RECEIVER)
         val nextScene = requestedScene?.let { model ->
-            val formatId = nativeReplayRepresentation(custom)
+            val formatId = nativeComposedRepresentation(custom)
             val supportsRetainedInput = if (secureOutput) widevine?.sessions != null else widevine == null
             if (formatId != null && supportsRetainedInput && !surfacePlayback(model, direct)) {
                 val atlas = replayDescriptor(next, model, formatId, metadata = custom)
@@ -1705,7 +1724,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                     val actual = manifest?.let { runCatching { nativeRelayVideoFormat(it) }.getOrNull() }
                     val authorized = if (secureOutput) widevine?.sessions != null && actual?.drmInitData != null
                         else manifest?.let(::isClearReplayManifest) == true
-                    if (!authorized || actual == null || actual.id != scene?.codecFormatId) {
+                    if (!authorized || actual == null || actual.id != scene?.codecFormatId ||
+                        streamMetadata()?.optBoolean("live") == true && (!window.isLive() || !window.isSeekable)) {
                         fail("The replacement replay changed its video identity or protection")
                         return
                     }
@@ -1878,7 +1898,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         retainedPlayerLoad?.let { load ->
             samePlayerReplayLoad = null
             val elapsed = android.os.SystemClock.elapsedRealtime() - samePlayerReplayStartedMs
-            Log.i("PitwallReceiver", "CAST_REPLAY_REUSED_PLAYER_READY load=$load elapsedMs=$elapsed " +
+            Log.i("PitwallReceiver", "CAST_REPLAY_REUSED_PLAYER_READY load=$load elapsedMs=$elapsed live=${streamMetadata()?.optBoolean("live") == true} " +
                 "retainedCodec=${samePlayerDecoderSerial == videoDecoderSerial} active=$decoderCount")
             samePlayerPreviousAuthorization?.let { previous ->
                 samePlayerPreviousAuthorization = null

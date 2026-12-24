@@ -1100,6 +1100,7 @@ class AppState(
     private var localRetainedLayoutSupported = false
     private var localRetainedLayoutReceiptSupported = false
     private var localRetainedLoadCancelSupported = false
+    private var localNativeLiveContinuationSupported = false
     private var localOutputHandoffMuteSupported = false
     private data class PendingRetainedLayout(
         val session: app.grandvisor.cast.NativeComposedCastSession,
@@ -2762,6 +2763,7 @@ class AppState(
         localRetainedLayoutReceiptSupported = localRetainedLayoutSupported &&
             body.optInt("pitwallRetainedLayoutReceipt") == 1
         localRetainedLoadCancelSupported = body.optInt("pitwallRetainedLoadCancel") == 1
+        localNativeLiveContinuationSupported = body.optInt("pitwallNativeLiveContinuation") == 1
         localOutputHandoffMuteSupported = body.optInt("pitwallOutputHandoffMute") == 1
         localOvertakesSupported = localTimingSupported && body.optInt("pitwallOvertakes") == 1
         localWidevineSupported = body.optInt("pitwallWidevine") == 1
@@ -4905,6 +4907,7 @@ class AppState(
         localRetainedLayoutSupported = false
         localRetainedLayoutReceiptSupported = false
         localRetainedLoadCancelSupported = false
+        localNativeLiveContinuationSupported = false
         localOutputHandoffMuteSupported = false
         localDirectSupported = false; localDirectQualitySupported = false
         localCaptionsSupported = false; localCaptionOwnerControl = false
@@ -5026,46 +5029,76 @@ class AppState(
             .zip(selectedQualities.map { it.targetHeight }).toMap()
         val mixedRequested = PerFeedQualityPolicy.commonDecoderQuality(selectedQualities) == null
         val commonQuality = PerFeedQualityPolicy.commonDecoderQuality(selectedQualities) ?: VideoQuality.AUTO
-        val socket = localConnection?.socket ?: return
+        val connection = localConnection?.takeIf { it.secureSession != null } ?: return
+        val socket = connection.socket
         val clock = leaderTile()?.feed ?: selected.first().feed
         val live = selected.any { it.contentId in knownLiveContentIds || it.feed.player.isCurrentMediaItemLive }
+        val account = api
+        val token = account.ascendon ?: return
+        val entitlement = account.entitlement ?: return
+        val contentId = selected.first().contentId
+        val sessionAuthorization = sessions[contentId]
+        val offerEpoch = playOfferEpoch.ticket()
+        val network = DefaultNetworkEpoch.snapshot()
+        val incumbent = nativeComposedCast?.takeIf { castPlaybackHandedOff && castSceneConfirmed }
+        val incumbentLoad = localLoadId
+        val incumbentClockEpoch = castTimingEpoch
+        val incumbentClock = incumbent?.takeIf { live && it.contentId == contentId }?.liveProgrammeClock()
+        if (incumbent != null && live && !liveEdge && incumbentClock == null) {
+            message = "The paired TV's live programme clock is unavailable. Playback stayed on the TV."
+            return
+        }
         val sourceTimeline=clock.player.currentTimeline
         val sourceIndex=clock.player.currentMediaItemIndex
         val windowOffset = if (sourceTimeline.isEmpty || sourceIndex !in 0 until sourceTimeline.windowCount) 0L
             else sourceTimeline.getWindow(sourceIndex, Timeline.Window()).takeUnless{it.isPlaceholder}?.positionInFirstPeriodMs?:0L
         val localWindowUtc = clock.windowStartMs()
-        val windowUtc = (if (castPlaybackHandedOff) remoteWallClockBaseMs ?: castSourceWallClockBaseMs else null) ?: localWindowUtc
-        val dashOffset = if (live && localWindowUtc != null && windowUtc != null) localWindowUtc - windowOffset - windowUtc else -windowOffset
-        val hlsOffset = windowUtc?.let { -it } ?: clock.wallClockMs()?.let { clock.player.currentPosition - it } ?: 0L
+        val windowUtc = incumbentClock?.utcBaseMs ?:
+            (if (castPlaybackHandedOff) remoteWallClockBaseMs ?: castSourceWallClockBaseMs else null) ?: localWindowUtc
+        val dashOffset = incumbentClock?.dashOffsetMs ?:
+            if (live && localWindowUtc != null && windowUtc != null) localWindowUtc - windowOffset - windowUtc else -windowOffset
+        val hlsOffset = incumbentClock?.hlsOffsetMs ?: windowUtc?.let { -it }
+            ?: clock.wallClockMs()?.let { clock.player.currentPosition - it } ?: 0L
         val audio = selected.firstOrNull { it.audible } ?: selected.first()
         val selection = selected.map { it.id to it.feed }
         val initialTarget=targetMs?:castFramePositionMs
         var admittedTarget=initialTarget
         fun requestedClock()=targetMs?:castFramePositionMs
+        fun incumbentClockReady(): Boolean {
+            if (incumbent == null) return true
+            if (castRemoteBuffering) return false
+            if (!live || liveEdge || targetMs != null) return true
+            val wallBase = pairedPlaybackClock(incumbentLoad)?.wallBaseMs ?: return false
+            return incumbentClock?.let { abs(wallBase - it.utcBaseMs) <= 1L } == true
+        }
         castBusy = true; castStatus = "Preparing complete HD feeds and protected audio for the TV…"; message = castStatus
         val generation = castCoordinator.beginPreparation()
         castRetryAfter = android.os.SystemClock.elapsedRealtime() + 5_000
         castPreparationJob = scope.launch {
             var owned: app.grandvisor.cast.NativeComposedCastSession? = null
             try {
-                val factory = PlanRMediaTransport.factory(userAgent,mapOf("ascendontoken" to api.ascendon.orEmpty(), "entitlementtoken" to api.entitlement.orEmpty()))
+                val factory = PlanRMediaTransport.factory(userAgent, mapOf("ascendontoken" to token, "entitlementtoken" to entitlement))
                 owned = app.grandvisor.cast.NativeComposedCastSession(
                     selected.map { F1DashFeedCapture.Feed(it.feed.sourceStream.profileLabel, it.feed.sourceStream.url,
                         requestedHeights.getValue(it.feed.sourceStream.profileLabel).takeIf { height -> height > 0 }) },
-                    selected.first().contentId,
-                    userAgent, api.ascendon.orEmpty(), api.entitlement.orEmpty(), factory,
+                    contentId,
+                    userAgent, token, entitlement, factory,
                     socket.localAddress.hostAddress!!, socket.inetAddress,
                     if (mixedRequested) selectedQualities.maxOf { it.targetHeight }.takeIf { it > 0 } ?: 1080
                         else commonQuality.targetHeight.takeIf { it > 0 } ?: 720, settings.commentary,
                     live, if (live) 0L else clock.player.duration.takeIf { it > 0 } ?: durationMs,
                     dashOffset, hlsOffset, audio.feed.sourceStream.profileLabel, liveEdge, windowUtc,
-                    tls = requireNotNull(localConnection?.secureSession),
+                    tls = requireNotNull(connection.secureSession),
                     nativeContext = context, initialNativeRequested = settings.nativeRustStitching,
-                    autoBandwidthBps = compositionBandwidthBudget(selectedQualities))
+                    autoBandwidthBps = compositionBandwidthBudget(selectedQualities), trackLiveHandoffCoverage = live)
                 val next = requireNotNull(owned)
                 preparingNativeCast = next
                 fun validateCastSelection() {
-                    if (localConnection?.socket !== socket || generation != castPreparationGeneration ||
+                    if (localConnection !== connection || generation != castPreparationGeneration ||
+                        auth != AuthState.SIGNED_IN || api !== account || account.ascendon != token || account.entitlement != entitlement ||
+                        sessions[contentId] !== sessionAuthorization || !playOfferEpoch.owns(offerEpoch) || DefaultNetworkEpoch.snapshot() != network ||
+                        incumbent != null && (nativeComposedCast !== incumbent || !castSceneConfirmed || localLoadId != incumbentLoad ||
+                            castTimingEpoch != incumbentClockEpoch) ||
                         selection != tiles.map { it.id to it.feed } ||
                         selected.associate { it.feed.sourceStream.profileLabel to qualityFor(it).targetHeight } != requestedHeights)
                         throw kotlinx.coroutines.CancellationException("Cast selection, connection or quality changed during preparation")
@@ -5079,7 +5112,11 @@ class AppState(
                     while (accepted == null) {
                         validateCastSelection()
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                        if (!next.ready || (!live && !next.coversReplayClock(requestedClock()))) {
+                        if (!incumbentClockReady()) {
+                            kotlinx.coroutines.delay(CAST_EXTERNAL_STATUS_POLL_MS)
+                            continue
+                        }
+                        if (!next.ready || !liveEdge && !next.coversHandoffClock(requestedClock())) {
                             admittedTarget = requestedClock()
                             try { next.update(admittedTarget, preparation = true) } finally {
                                 if (generation == castPreparationGeneration)
@@ -5090,8 +5127,8 @@ class AppState(
                         if (next.ready) {
                             val candidate = awaitCastLayout { nativeCastScene(next) }
                             validateCastSelection()
-                            admittedTarget = if (live) initialTarget else requestedClock()
-                            if (live || next.coversReplayClock(admittedTarget)) accepted = candidate
+                            admittedTarget = if (liveEdge) initialTarget else requestedClock()
+                            if (incumbentClockReady() && (liveEdge || next.coversHandoffClock(admittedTarget))) accepted = candidate
                         }
                         if (accepted == null) kotlinx.coroutines.delay(250L)
                     }
@@ -5103,12 +5140,12 @@ class AppState(
                 if (next.audioLabel != latestAudio.feed.sourceStream.profileLabel &&
                     next.selectAudio(latestAudio.feed.sourceStream.profileLabel) == null)
                     throw IOException("Selected TV commentary is not prepared; existing playback retained")
-                admittedTarget = if (live) initialTarget else requestedClock()
-                if (!live && !next.coversReplayClock(admittedTarget))
+                admittedTarget = if (liveEdge) initialTarget else requestedClock()
+                if (!incumbentClockReady() || !liveEdge && !next.coversHandoffClock(admittedTarget))
                     throw IOException("Prepared Cast media no longer covers the receiver clock; existing playback retained")
                 castResources.ensureReplacementCapacity()
                 loadNativeComposedCast(next, selected, admittedTarget, layout,
-                    continueReplay = targetMs == null && !liveEdge)
+                    continueProgramme = targetMs == null && !liveEdge)
                 castResources.retireBaked()
                 castResources.retireNative((retainedLocalLoad?.incumbent as? LocalCastMedia.Native)?.session)
                 castResources.retireArchive()
@@ -5232,16 +5269,18 @@ class AppState(
 
     private fun loadNativeComposedCast(
         session: app.grandvisor.cast.NativeComposedCastSession, selected: List<Tile>, targetMs: Long, layout: VideoScene,
-        continueReplay: Boolean,
+        continueProgramme: Boolean,
     ) {
         val link = localConnection ?: throw IOException("TV disconnected during preparation")
         val nextLoadId = java.util.UUID.randomUUID().toString()
         val holdAudio = !castPlaybackHandedOff
         val custom = nativeCastMediaDescriptor(session, selected, layout, nextLoadId)
         val previous = nativeComposedCast
-        if (continueReplay && !session.live && previous?.live == false && previous.contentId == session.contentId &&
-            castSceneConfirmed && castPlaybackHandedOff && localLoadId.isNotEmpty()) {
-            custom.put("pitwallReplayContinuation", localLoadId)
+        if (continueProgramme && previous != null && previous.contentId == session.contentId && previous.live == session.live &&
+            castSceneConfirmed && castPlaybackHandedOff && localLoadId.isNotBlank()) {
+            if (!session.live) custom.put("pitwallReplayContinuation", localLoadId)
+            else if (localNativeLiveContinuationSupported && previous.phoneWindowStartMs != null &&
+                previous.phoneWindowStartMs == session.phoneWindowStartMs) custom.put("pitwallLiveContinuation", localLoadId)
         }
         val body = JSONObject()
             .put("container", "application/dash+xml").put("url", session.mediaUrl).put("time", targetMs / 1000.0)

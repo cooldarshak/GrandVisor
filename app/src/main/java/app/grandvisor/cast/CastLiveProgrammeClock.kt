@@ -6,8 +6,8 @@ import app.grandvisor.tiled.CmafWindowTiming
 /** The fixed programme clock already used to publish a native live relay. */
 internal data class CastLiveProgrammeClock(
     val utcBaseMs: Long,
-    private val dashOffsetMs: Long,
-    private val hlsOffsetMs: Long,
+    val dashOffsetMs: Long,
+    val hlsOffsetMs: Long,
 ) {
     init { require(utcBaseMs > 0L) }
 
