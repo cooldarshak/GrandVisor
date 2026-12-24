@@ -11650,9 +11650,14 @@ class AppState(
 
     private fun canOverlapProtectedCapture(): Boolean = hasProtectedCaptureSlot() && protectedCaptureMemoryAvailable()
 
+    private fun liveProducerOutputCurrent(feed: FeedPlayer): Boolean = externalDisplayOutput?.let { output ->
+        if (output.secure) output.supportsProtectedEdits() else feed.usesSoftwareDrm
+    } ?: true
+
     /** A rolling live scene can continue while its exact installed cameras
      * stay selected and an authorized addition prepares in a separate group. */
-    private fun canRetainLiveHost(contentId:Long,labels:List<String>,retiring:Set<Tile> = emptySet()):Boolean {
+    private fun canRetainLiveHost(contentId: Long, labels: List<String>, retiring: Set<Tile> = emptySet(),
+                                  output: ProtectedPlaybackOutput? = null): Boolean {
         val host=protectedCompositionHost?:return false
         val audio=protectedCompositionAudioMaster?:return false
         val scene = protectedRollingScene ?: return false
@@ -11669,15 +11674,16 @@ class AppState(
             audio.feed.player.isCurrentMediaItemLive&&audio.feed.player.duration>0L&&
             (audio.feed.player.duration-audio.feed.player.currentPosition) in 0L..LIVE_EDGE_MS&&
             observedActiveVideoDecoders==1&&!archiveCompositionStarting&&compositionHandoffOwner==null&&
-            !castingActive&&!castBusy&&!castPlaybackHandedOff&&!externalDisplayActive&&!externalDisplayRequested&&
+            !castingActive&&!castBusy&&!castPlaybackHandedOff&&ownsProtectedPlaybackOutput(output)&&
             !replayClipRunning&&!replayClipRequested
     }
 
     private fun canRetainLiveAddition(contentId: Long, streams: List<PlayInfo>): Boolean {
-        if (!isTv || isTclG09() || !playbackWork.canRefreshInstalled()) return false
+        val output = protectedPlaybackOutput() ?: return false
+        if ((!isTv && output.presentation == null) || isTclG09() || !playbackWork.canRefreshInstalled()) return false
         val scene = protectedRollingScene ?: return false
         val labels = streams.map { it.profileLabel }
-        if (labels.size <= scene.sourceLabels.size || !canRetainLiveHost(contentId, labels) ||
+        if (labels.size <= scene.sourceLabels.size || !canRetainLiveHost(contentId, labels, output = output) ||
             !hasProtectedCaptureSlot()) return false
         return liveSelectionSharesOffer(contentId, streams)
     }
@@ -11693,9 +11699,10 @@ class AppState(
     }
 
     private fun startTvLiveCompositionIfEligible(contentId: Long): Boolean {
-        if (decoderMode == DecoderMode.MULTIPLE || !isTv || layoutMode == LayoutMode.TILE_TEST ||
+        val output = protectedPlaybackOutput() ?: return false
+        if (decoderMode == DecoderMode.MULTIPLE || (!isTv && output.presentation == null) || layoutMode == LayoutMode.TILE_TEST ||
             layoutMode == LayoutMode.SINGLE_DECODER_TEST || castingActive || castBusy || castPlaybackHandedOff ||
-            externalDisplayActive || externalDisplayRequested || replayClipRunning || replayClipRequested) return false
+            replayClipRunning || replayClipRequested) return false
         // Do not retire the existing decoder for a non-live or invalid request.
         val isKnownLive = contentId in knownLiveContentIds || liveNow.any { it.contentId == contentId }
         if (!isKnownLive) return false
@@ -11717,7 +11724,7 @@ class AppState(
         if (labels.distinct().size != labels.size ||
             sessionTiles.map { it.feed.sourceStream.profileLabel } != labels) return false
         logStitchingEngine(NativeStitchingSelection.Path.LIVE)
-        startRealF1DashCapture(contentId, labels)
+        startRealF1DashCapture(contentId, labels, retainedOutput = output)
         return true
     }
 
@@ -11743,7 +11750,10 @@ class AppState(
 
     private fun startRealF1DashCapture(contentId: Long, labels: List<String>,
                                        directorEdit: ProtectedDirectorEdit? = null,
-                                       retiring: Set<Tile> = emptySet()) {
+                                       retiring: Set<Tile> = emptySet(),
+                                       retainedOutput: ProtectedPlaybackOutput? = null) {
+        val editOutput = directorEdit?.output ?: retainedOutput
+        if (!ownsProtectedPlaybackOutput(editOutput)) return
         val oldTiles = tiles.filter { it.contentId == contentId }
         val liveDraft = directorEdit?.draft.orEmpty()
         val byLabel = (oldTiles.filterNot(retiring::contains) + liveDraft).associateBy {
@@ -11765,7 +11775,7 @@ class AppState(
             message="Selected programme identity changed; retry the live selection."
             return
         }
-        val retainLive=canRetainLiveHost(contentId,labels,retiring)
+        val retainLive = canRetainLiveHost(contentId, labels, retiring, output = editOutput)
         val previousScene=protectedRollingScene.takeIf{retainLive}
         val retainedHost=protectedCompositionHost.takeIf{retainLive}
         val retainedAudio=protectedCompositionAudioMaster.takeIf{retainLive}
@@ -11810,7 +11820,7 @@ class AppState(
             protectedCompositionHost===retainedHost&&protectedRollingScene===previousScene&&
             protectedCompositionAudioMaster===retainedAudio&&retainedHost?.feed===retainedFeed&&
             retainedAudio?.feed===retainedAudioFeed&&retainedAudio?.audible==true&&
-            !castingActive&&!castBusy&&!castPlaybackHandedOff&&!externalDisplayActive&&!externalDisplayRequested&&
+            !castingActive&&!castBusy&&!castPlaybackHandedOff&&retainedFeed?.let(::liveProducerOutputCurrent)==true&&
             !replayClipRunning&&!replayClipRequested
         val liveIdentity=selectedTiles.map{it.id to it.feed}
         val liveQualities=selectedTiles.map(::qualityFor)
@@ -11824,7 +11834,8 @@ class AppState(
             if ((!refreshing && playbackWork.capture !== capture) ||
                 !matches || api !== principal || principal.ascendon != token || principal.entitlement != entitlement ||
                 (!composedPlaybackStarted && selectedTiles.map(::qualityFor) != liveQualities) ||
-                castingActive || castBusy || castPlaybackHandedOff || externalDisplayActive || externalDisplayRequested)
+                castingActive || castBusy || castPlaybackHandedOff || !liveProducerOutputCurrent(host.feed) ||
+                (!composedPlaybackStarted && !ownsProtectedPlaybackOutput(editOutput)))
                 throw kotlinx.coroutines.CancellationException("Live composition superseded")
             if(retainLive&&!composedPlaybackStarted&&!ownsRetainedLive())
                 throw kotlinx.coroutines.CancellationException("Retained live programme superseded")
@@ -11958,7 +11969,8 @@ class AppState(
                                 val installed = requireNotNull(previousScene)
                                 require(host.feed.canKeepRollingVideoRole(installed.descriptor, false) &&
                                     audioTile?.feed?.playerOrNull?.isPlaying == true && directorLiveProgrammeHasReserve() &&
-                                    pressurePausedFeed == null && playbackSpeed == 1f && !speedHeld) {
+                                    pressurePausedFeed == null && playbackSpeed == 1f && !speedHeld &&
+                                    externalProgrammeFrameReady(requireNotNull(audioTile))) {
                                     "Live Director lost its programme or decoder reserve"
                                 }
                             }
@@ -13951,8 +13963,8 @@ class AppState(
 
     internal fun canEvaluateProtectedDirector(): Boolean =
         protectedRollingSceneActive && !castingActive && !castBusy && !castPlaybackHandedOff &&
-            (if (isLive) isTv && !externalDisplayRequested && !externalDisplayActive
-             else externalDisplayRequested == externalDisplayActive && (!externalDisplayActive || externalDisplaySecure))
+            externalDisplayRequested == externalDisplayActive && (!externalDisplayActive || externalDisplaySecure) &&
+            (!isLive || isTv || externalDisplayActive)
 
     private fun protectedDirectorPolicy(programme: Tile): DirectorCutPolicy? {
         val host = protectedCompositionHost ?: return null
@@ -13962,7 +13974,7 @@ class AppState(
             pressurePausedFeed != null || protectedCompositionAudioMaster !== programme || !programme.audible ||
             programme.feed.sourceStream.licenseUrl == null || host === programme ||
             programme.feed.playerOrNull?.isPlaying != true) return null
-        val output = ProtectedPlaybackOutput(externalDisplayGeneration, externalDisplayOutput)
+        val output = protectedPlaybackOutput() ?: return null
         val localKey = exactDirectorRoute(host.feed) ?: return null
         val key = if (output.presentation == null) localKey else localKey.copy(
             protectedPresentationProfile = output.presentation.protectedQualificationProfile ?: return null)
@@ -13973,7 +13985,7 @@ class AppState(
             val sources = tiles.map { tile -> tile.feed.sourceStream }
             val retain = if (isLive)
                 playbackSpeed == 1f && !speedHeld &&
-                    canRetainLiveHost(programme.contentId, sources.map { stream -> stream.profileLabel }) &&
+                    canRetainLiveHost(programme.contentId, sources.map { stream -> stream.profileLabel }, output = output) &&
                     liveSelectionSharesOffer(programme.contentId, sources) && directorLiveProgrammeHasReserve()
             else canRetainRollingHost(programme.contentId, sources, backendConfirmed = true, outputOwner = output)
             retain &&

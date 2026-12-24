@@ -37,8 +37,9 @@ internal fun directorRouteQualification(routes: JSONObject?, key: DirectorRouteK
             protectedReplayEdits = key.output == "COMPOSED_SURFACE_VIEW" &&
                 DIRECTOR_HASH.matches(match.optString(if (key.protectedPresentationProfile == null)
                     "protectedReplayEditEvidenceSha256" else "protectedPresentationEditEvidenceSha256")),
-            protectedLiveEdits = key.output == "COMPOSED_SURFACE_VIEW" && key.protectedPresentationProfile == null &&
-                DIRECTOR_HASH.matches(match.optString("protectedLiveEditEvidenceSha256"))) else null
+            protectedLiveEdits = key.output == "COMPOSED_SURFACE_VIEW" &&
+                DIRECTOR_HASH.matches(match.optString(if (key.protectedPresentationProfile == null)
+                    "protectedLiveEditEvidenceSha256" else "protectedPresentationLiveEditEvidenceSha256"))) else null
 }
 
 private val DIRECTOR_HASH = Regex("[0-9a-f]{64}")

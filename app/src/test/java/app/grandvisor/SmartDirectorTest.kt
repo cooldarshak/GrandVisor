@@ -126,6 +126,10 @@ class SmartDirectorTest {
         rule.put("protectedPresentationEditEvidenceSha256", "f".repeat(64))
         assertTrue(checkNotNull(directorRouteQualification(manifest(rule), wireless)).protectedReplayEdits)
         assertFalse(checkNotNull(directorRouteQualification(manifest(rule), wireless)).protectedLiveEdits)
+        rule.put("protectedPresentationLiveEditEvidenceSha256", "a".repeat(64))
+        assertTrue(checkNotNull(directorRouteQualification(manifest(rule), wireless)).protectedLiveEdits)
+        rule.remove("protectedPresentationEditEvidenceSha256")
+        assertFalse(checkNotNull(directorRouteQualification(manifest(rule), wireless)).protectedReplayEdits)
         assertNull(directorRouteQualification(manifest(rule), wireless.copy(protectedPresentationProfile = "other-display")))
         assertNull(directorRouteQualification(manifest(rule), protected))
     }

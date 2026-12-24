@@ -2264,9 +2264,10 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("installedAudio.playWhenReady = true", state[release:poll])
         self.assertIn("startupWake?.close()", state[poll:])
         live=state.split("private fun startTvLiveCompositionIfEligible(",1)[1].split("private suspend fun acquireLocalCompositionWindow(",1)[0]
+        start_live = "startRealF1DashCapture(contentId, labels, retainedOutput = output)"
         self.assertLess(live.index("sessionTiles.map { it.feed.sourceStream.profileLabel } != labels"),
-                        live.index("startRealF1DashCapture(contentId, labels)"))
-        self.assertLess(live.index("!protectedFeedsShareLicense("),live.index("startRealF1DashCapture(contentId, labels)"))
+                        live.index(start_live))
+        self.assertLess(live.index("!protectedFeedsShareLicense("),live.index(start_live))
         self.assertIn("return protectedLiveDashSource === source",contents(prefix+"FeedPlayer.kt"))
         cast=contents(prefix+"cast/NativeComposedCastSession.kt")
         self.assertLess(cast.index("videoPublication.shouldPublish(outputVersion)"),cast.index("capture.outputWindow(group"))
@@ -3463,6 +3464,8 @@ class ProductionWiringTests(unittest.TestCase):
             "private fun showProtectedCompositionPresentation(", 1)[0]
         self.assertIn("!liveSelectionSharesOffer(contentId, selectedTiles.map { it.feed.sourceStream })", live)
         self.assertIn("directorEdit.admission.requireCurrent(armed = liveInstallAttempted)", live)
+        self.assertIn("!composedPlaybackStarted && !ownsProtectedPlaybackOutput(editOutput)", live)
+        self.assertIn("externalProgrammeFrameReady(requireNotNull(audioTile))", live)
         self.assertLess(live.index("requireDirectorProgramme()", live.index("onInstallStarting = {")),
                         live.index("claimCameraHandoff(captureTicket)"))
         self.assertLess(live.index("host.feed.replaceRollingAtlas"), live.index("tiles.removeAll(retiring)"))
