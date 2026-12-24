@@ -73,6 +73,12 @@ internal class CastTimingReceiver(private val nowMs: () -> Long = SystemClock::e
         assembler = TimingMessageChunks.Assembler(nowMs)
     }
 
+    internal fun restorePlaybackEpoch(epoch: Long) {
+        require(epoch >= 0L)
+        clear()
+        clockEpoch = epoch
+    }
+
     data class Health(
         val framesAccepted: Long,
         val tablesAccepted: Long,

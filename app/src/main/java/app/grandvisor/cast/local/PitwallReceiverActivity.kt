@@ -71,6 +71,7 @@ import okhttp3.OkHttpClient
 import org.json.JSONObject
 
 private const val MAX_RELAY_MANIFEST_BYTES = 2 * 1024 * 1024
+private const val REPLACEMENT_PICTURE_DEADLINE_MS = 8_000L
 private val NATIVE_REPLAY_REPRESENTATION = Regex("cast-[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}-video")
 
 /** An opt-in foreground TV receiver. Exactly one ExoPlayer/video renderer, irrespective of windows. */
@@ -200,6 +201,18 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var pendingReplayPositionMs by mutableStateOf<Long?>(null)
     private var samePlayerReplayLoad: String? = null
     private var samePlayerPreviousAuthorization: ReceiverWidevine? = null
+    private class ReceiverContinuationRollback(
+        val rejectedLoad: String, val previousBody: JSONObject, val priorScene: VideoScene, val positionMs: Long,
+        val clockEpoch: Long, val previousFormat: Format, val programmeIndex: Int?,
+        val owner: ExoPlayer, val connection: FcastConnection, val grant: ReceiverWidevine?,
+        val network: DefaultNetworkEpochReducer.Snapshot,
+    ) {
+        val previousLoad: String get() = previousBody.getJSONObject("metadata").getJSONObject("custom").getString("playbackId")
+        var returning = false
+    }
+    private var continuationRollback: ReceiverContinuationRollback? = null
+    private var continuationRecoveryJob: Job? = null
+    private var continuationPictureWatch: Job? = null
     private var samePlayerDecoderSerial = 0L
     private var samePlayerReplayStartedMs = 0L
     private var videoDecoderSerial = 0L
@@ -1176,10 +1189,18 @@ class PitwallReceiverActivity : ComponentActivity() {
                         ownReplayStartup(requireNotNull(startup), bytesStaged)
                         startup = null
                     }
-                    if (retainedGrant == null) {
+                    if (authorizationStarted) {
                         samePlayerPreviousAuthorization = widevine
                         widevine = owned
                         owned = null
+                    } else if (priorConnection != null && playData != null && scene != null) {
+                        val network = DefaultNetworkEpoch.snapshot()
+                        val previousFormat = continuation.owner.videoFormat
+                        if (network.known && previousFormat != null) {
+                            continuationRollback = ReceiverContinuationRollback(candidate.id, JSONObject(requireNotNull(playData).toString()),
+                                requireNotNull(scene), displayedControllerPosition(), timingState.clockEpoch, previousFormat, confirmedNativeAudio,
+                                continuation.owner, priorConnection, widevine, network)
+                        }
                     }
                     transferredTimeline = reusableTimeline
                     installReplayContinuation(continuation, nextBody, requested, requireNotNull(preparedStartMs), reusableTimeline)
@@ -1300,7 +1321,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         }.createMediaSource(mediaItem)
         val source = requireNotNull(receiverSourceAllocations).source(
             candidate, Media3SourceAllocationLedger.Kind.RECEIVER_MIXED)
-        check(player === current && decoderCount == 1)
+        check(player === current && (decoderCount == 1 || continuationRollback?.returning == true && decoderCount == 0))
         beginRequestedLoad(body, requested.playing, requested.speed, requested.volume)
         samePlayerReplayLoad = id
         samePlayerDecoderSerial = videoDecoderSerial
@@ -1338,11 +1359,78 @@ class PitwallReceiverActivity : ComponentActivity() {
         applyReceiverVolume(current)
         loadingRequested = false
         current.prepare()
+        val rollback = continuationRollback
+        if (rollback != null) {
+            continuationPictureWatch?.cancel()
+            continuationPictureWatch = lifecycleScope.launch {
+                delay(REPLACEMENT_PICTURE_DEADLINE_MS)
+                if (samePlayerReplayLoad == id && playbackId() == id && !renderingReported && player === current) {
+                    if (!recoverReceiverContinuation("FIRST_PICTURE_TIMEOUT"))
+                        fail("The TV did not submit a replacement picture", rollback.rejectedLoad)
+                }
+            }
+        }
         status = "Preparing the replacement cameras…"
         connection?.send(FcastProtocol.PLAY_UPDATE, JSONObject().put("generationTime", System.currentTimeMillis()).put("playData", body))
         sendPlayback()
         Log.i("PitwallReceiver", "CAST_REPLAY_REUSED_PLAYER load=$id targetMs=${requested.positionMs}")
     }
+
+    /** The sender retains the old relay until rendering is acknowledged.
+     * Restore that exact load when a compatible candidate fails after install. */
+    private fun recoverReceiverContinuation(reason: String): Boolean {
+        val rollback = continuationRollback ?: return false
+        val epoch = loadEpoch
+        fun ownsRecovery() = continuationRollback === rollback && epoch == loadEpoch &&
+            player === rollback.owner && connection === rollback.connection && approved && !destroyed &&
+            widevine === rollback.grant
+        fun current() = ownsRecovery() && DefaultNetworkEpoch.snapshot() == rollback.network
+        if (rollback.returning || samePlayerReplayLoad != rollback.rejectedLoad || !current()) return false
+        rollback.returning = true
+        Log.w("PitwallReceiver", "CAST_REPLAY_OUTPUT_RECOVERY load=${rollback.rejectedLoad} reason=$reason")
+        continuationRecoveryJob = lifecycleScope.launch {
+            var prepared: PreparedReplayTimeline? = null
+            var transferred = false
+            try {
+                val body = rollback.previousBody
+                val metadata = body.getJSONObject("metadata").getJSONObject("custom")
+                rollback.programmeIndex?.let { metadata.put("pitwallAudio", it) }
+                val origin = metadata.getJSONObject("pitwallStream").getLong("originMs")
+                val formatId = requireNotNull(nativeComposedRepresentation(metadata))
+                val restored = prepareRelayReplayTimeline(body, relayDataFactory(body, preflight = true), rollback.owner, rollback.grant)
+                prepared = restored
+                if (!ownsRecovery() || playbackId() != rollback.rejectedLoad) return@launch
+                require(current()) { "The TV network changed during programme recovery" }
+                val format = nativeRelayVideoFormat(restored.manifest)
+                val previousFormat = rollback.previousFormat
+                require(format.id == formatId && format.id == previousFormat.id && format.sampleMimeType == previousFormat.sampleMimeType &&
+                    format.codecs == previousFormat.codecs && format.width == previousFormat.width && format.height == previousFormat.height &&
+                    format.drmInitData == previousFormat.drmInitData && (secureOutput || isClearReplayManifest(restored.manifest)))
+                rollback.programmeIndex?.let { require(NativeAudioControl.containsProgramme(restored.manifest, it)) }
+                val start = requireNotNull(restored.position(origin, rollback.positionMs))
+                val previous = rollback.priorScene
+                val atlas = replayDescriptor(rollback.owner, previous, formatId, previous.atlasGeneration, metadata)
+                val requested = PendingReceiverLoad.Snapshot(rollback.positionMs, desiredPlaying, desiredSpeed, desiredVolume)
+                body.put("time", requested.positionMs / 1_000.0).put("speed", requested.speed).put("volume", requested.volume)
+                transferred = true
+                installReplayContinuation(ReplayContinuation(rollback.owner, atlas,
+                    atlas.scene(previous.width, previous.height, previous.windows)), body, requested, start, restored)
+                timingState.restorePlaybackEpoch(rollback.clockEpoch)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (ownsRecovery()) fail("Could not restore the previous TV programme", rollback.rejectedLoad)
+            } finally {
+                prepared?.let { retireReceiverTimeline(it, attachedToPlayer = transferred) }
+                if (continuationRollback === rollback) continuationRecoveryJob = null
+            }
+        }
+        return true
+    }
+
+    private fun retiringFailedContinuation(): Boolean = continuationRollback?.let {
+        it.returning && samePlayerReplayLoad == it.rejectedLoad
+    } == true
 
     private fun retainReceiverProgramme(candidate: PendingReceiverLoad, owner: FcastConnection, message: String,
                                         cancelPendingJob: Boolean = false): Boolean {
@@ -1804,7 +1892,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             (body.optDouble("time", 0.0) * 1_000L).toLong() else null
         next.addListener(object : Player.Listener {
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-                if (player !== next || timeline.isEmpty) return
+                if (player !== next || timeline.isEmpty || retiringFailedContinuation()) return
                 val targetMs = pendingReplayPositionMs ?: return
                 val window = timeline.getWindow(0, Timeline.Window())
                 if (window.isPlaceholder || window.mediaItem.mediaId != playbackId()) return
@@ -1817,7 +1905,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                         else manifest?.let(::isClearReplayManifest) == true
                     if (!authorized || actual == null || actual.id != scene?.codecFormatId ||
                         streamMetadata()?.optBoolean("live") == true && (!window.isLive() || !window.isSeekable)) {
-                        fail("The replacement replay changed its video identity or protection")
+                        if (!recoverReceiverContinuation("VIDEO_IDENTITY")) fail("The replacement replay changed its video identity or protection")
                         return
                     }
                 }
@@ -1826,7 +1914,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                     ReceiverReplayWindow.startPositionMs(it, retainedOrigin, targetMs, window.positionInFirstPeriodUs)
                 }
                 if (startMs == null || window.durationMs != C.TIME_UNSET && startMs >= window.durationMs) {
-                    fail("The replacement relay no longer covers the requested TV replay position")
+                    if (!recoverReceiverContinuation("WINDOW_COVERAGE"))
+                        fail("The replacement relay no longer covers the requested TV replay position")
                     return
                 }
                 if (next.currentPosition != startMs) {
@@ -1875,7 +1964,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                if (player !== next) return
+                if (player !== next || retiringFailedContinuation()) return
                 // The retained picture is a previous load, not the incoming
                 // authorization owner. Never recover, fail or cancel the new
                 // request in response to an obsolete player's network error.
@@ -1884,6 +1973,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                     Log.w("PitwallReceiver","RETAINED_LOAD_ERROR code=${error.errorCodeName}")
                     return
                 }
+                if (recoverReceiverContinuation(error.errorCodeName)) return
                 if (liveWindowRecovery.tryRecover(error.errorCode, isBakedPlayback(), android.os.SystemClock.elapsedRealtime())) {
                     Log.w("PitwallReceiver", "BAKED_LIVE_WINDOW_RECOVERY generation=$generation")
                     next.seekToDefaultPosition()
@@ -1988,6 +2078,18 @@ class PitwallReceiverActivity : ComponentActivity() {
         val retainedPlayerLoad = samePlayerReplayLoad
         retainedPlayerLoad?.let { load ->
             samePlayerReplayLoad = null
+            continuationPictureWatch?.cancel(); continuationPictureWatch = null
+            val rollback = continuationRollback
+            continuationRollback = null
+            if (rollback?.returning == true && load == rollback.previousLoad) {
+                val restored = FcastProtocol.retainedLoadError(rollback.previousLoad, rollback.rejectedLoad,
+                    "Previous TV programme restored after a camera change failed")
+                if (restored == null || connection !== rollback.connection || !rollback.connection.send(FcastProtocol.ERROR, restored)) {
+                    fail("Could not confirm restoration of the TV programme", rollback.rejectedLoad)
+                    return
+                }
+                Log.i("PitwallReceiver", "CAST_REPLAY_OUTPUT_RECOVERED load=$load")
+            }
             val elapsed = android.os.SystemClock.elapsedRealtime() - samePlayerReplayStartedMs
             Log.i("PitwallReceiver", "CAST_REPLAY_REUSED_PLAYER_READY load=$load elapsedMs=$elapsed live=${streamMetadata()?.optBoolean("live") == true} " +
                 "retainedCodec=${samePlayerDecoderSerial == videoDecoderSerial} active=$decoderCount")
@@ -2276,6 +2378,9 @@ class PitwallReceiverActivity : ComponentActivity() {
         pendingAuthorization=null
         pendingReplayPositionMs = null
         samePlayerReplayLoad = null
+        continuationRollback = null
+        continuationRecoveryJob?.cancel(); continuationRecoveryJob = null
+        continuationPictureWatch?.cancel(); continuationPictureWatch = null
         receiverSourceAllocations = null
         unretiredTimelineOwner = null
         replayStartupExpiry?.cancel(); replayStartupExpiry = null

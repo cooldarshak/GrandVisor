@@ -105,6 +105,21 @@ class CastTimingSeekGenerationTest {
         assertEquals("44", receiver.frame!!.table.rows.single().first)
     }
 
+    @Test fun restoringAnIncumbentLoadKeepsItsClockEpochWithoutReusingItsOldTimingPackets() {
+        val receiver = CastTimingReceiver { 1000L }
+        receiver.accept(table(7, 5, "44"), playback)
+        receiver.accept(frame(12, 7, 5, 1200), playback)
+        receiver.restorePlaybackEpoch(5L)
+        assertEquals(5L, receiver.clockEpoch)
+        assertNull(receiver.currentTable)
+        assertNull(receiver.frame)
+        receiver.accept(table(8, 4, "44"), playback)
+        assertNull(receiver.currentTable)
+        receiver.accept(table(7, 5, "63"), playback)
+        receiver.accept(frame(1, 7, 5, 1200), playback)
+        assertEquals("63", receiver.frame!!.table.rows.single().first)
+    }
+
     @Test fun seekDiscardsChunkAlreadyParsingWithoutBlockingTheReceiverOwner() = runBlocking {
         val decoding = CompletableDeferred<Unit>()
         val allowDecode = CountDownLatch(1)
