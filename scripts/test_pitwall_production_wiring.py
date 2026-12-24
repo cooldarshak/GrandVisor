@@ -3217,6 +3217,17 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("if (budget.slots > 1 && tiles.size > 1) applyVideoBudget()", budget)
         self.assertIn("return reportedVideoDecoderBudget(null, isTv = true)", budget)
 
+    def test_cast_acknowledgement_waits_for_picture_and_ready_playback(self):
+        receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
+        ready = receiver.split("if (state == Player.STATE_READY) {", 1)[1].split("} else", 1)[0]
+        picture = receiver.split("private fun reportPicture()", 1)[1].split("private fun reportRendering()", 1)[0]
+        self.assertIn("reportRendering()", ready)
+        self.assertIn("reportRendering()", picture)
+        report = receiver.split("private fun reportRendering()", 1)[1].split("private fun showReceiverControls()", 1)[0]
+        for gate in ("if (player?.playbackState != Player.STATE_READY) return",
+                     "NativeAudioControl.canConfirmPicture(picturePresented"):
+            self.assertLess(report.index(gate), report.index("FcastProtocol.RENDERING"))
+
     def test_build896_tv_admission_transport_and_generation_fences(self):
         base = "app/src/main/java/app/grandvisor/"
         capture = contents(base + "tiled/F1HlsFeedCapture.kt")

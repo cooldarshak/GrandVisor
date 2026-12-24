@@ -1258,6 +1258,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 if (state == Player.STATE_READY) {
                     liveWindowRecovery.ready()
                     if (confirmedNativeAudio == null) selectNativeAudio(next, next.currentTracks)
+                    reportRendering()
                 } else liveWindowRecovery.notReady()
                 if (state == Player.STATE_ENDED) stopPlayback()
             }
@@ -1297,6 +1298,9 @@ class PitwallReceiverActivity : ComponentActivity() {
 
     private fun reportRendering() {
         if (!active || renderingReported || pendingAuthorization!=null || pendingReplayPositionMs != null) return
+        // Media3 can present its first picture while the replacement is still
+        // buffering. Keep the sender programme until playback is ready as well.
+        if (player?.playbackState != Player.STATE_READY) return
         if (!NativeAudioControl.canConfirmPicture(picturePresented, nativeProgrammeAudio,
                 confirmedNativeAudio, pendingNativeAudio)) return
         renderingReported = true
