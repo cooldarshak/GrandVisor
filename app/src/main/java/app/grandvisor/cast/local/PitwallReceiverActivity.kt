@@ -1106,7 +1106,10 @@ class PitwallReceiverActivity : ComponentActivity() {
         val old = scene ?: return null
         val next = metadata.optJSONObject("pitwallScene")?.let(CastSceneProtocol::decode) ?: return null
         if (surfacePlayback(old, false) || surfacePlayback(next, false) ||
-            !next.copy(atlasGeneration = old.atlasGeneration, codecFormatId = old.codecFormatId).sameEncodedAtlasAs(old)) return null
+            next.atlasWidth != old.atlasWidth || next.atlasHeight != old.atlasHeight) return null
+        // Crop positions and the number of visible cameras are compositor
+        // state. The frame fence supplies the new validated crop map only
+        // after Media3 outputs a frame from the new representation.
         val atlas = replayDescriptor(owner, next, candidateId, currentAtlas.generation, metadata)
         if (atlas.codedWidth != currentAtlas.codedWidth || atlas.codedHeight != currentAtlas.codedHeight) return null
         return ReplayContinuation(owner, atlas, atlas.scene(next.width, next.height, next.windows))

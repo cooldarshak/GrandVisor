@@ -122,11 +122,11 @@ class SceneAtlasFrameFenceTest {
     @Test fun receiverReplacementKeepsItsInputAndUsesTheNewCropForTheFirstMatchingFrame() {
         val fence = SceneAtlasFrameFence()
         val previous = descriptor("old")
-        val next = InstalledAtlasDescriptor(previous.owner, previous.sourceLabels, 1920, 1080, 1920, 1088,
-            2, 960, 1088, 960, 1080, emptyList(), 50.0, "new", previous.generation)
+        val next = InstalledAtlasDescriptor(previous.owner, listOf("main", "one", "two"), 1920, 1080, 1920, 1088,
+            3, 640, 1088, 640, 1080, emptyList(), 50.0, "new", previous.generation)
         val surface = Any()
         val oldScene = previous.scene(960f, 540f, listOf(VideoWindow(1, 0, 0f, 0f, 960f, 540f, 0f)))
-        val newScene = next.scene(960f, 540f, listOf(VideoWindow(2, 1, 0f, 0f, 960f, 540f, 0f)))
+        val newScene = next.scene(960f, 540f, listOf(VideoWindow(2, 2, 0f, 0f, 960f, 540f, 0f)))
 
         fence.install(previous, oldScene)
         assertTrue(fence.attach(surface, previous.generation))
@@ -135,6 +135,7 @@ class SceneAtlasFrameFenceTest {
         assertTrue(fence.allows(surface, previous.generation, 100_000L, 101_000L))
 
         fence.install(next, newScene)
+        assertFalse(oldScene.sameEncodedAtlasAs(newScene))
         assertTrue(fence.continuesInput(oldScene, newScene))
         assertFalse(fence.recordSubmission(surface, next.generation, 101_000L))
         fence.codecFrame("old", 1920, 1080, 20L, 200_000L, 199_000L)
