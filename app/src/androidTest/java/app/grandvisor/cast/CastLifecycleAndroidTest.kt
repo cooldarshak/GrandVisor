@@ -129,6 +129,7 @@ class CastLifecycleAndroidTest {
             main { checkNotNull(app).retryFullSceneCast() }
             val refusedId = playbackId(requireNotNull(awaitPacket(accepted.socket, FcastProtocol.PLAY).body))
             assertNotEquals(oldId, refusedId)
+            main { checkNotNull(app).retryFullSceneCast() }
             send(accepted.socket, FcastProtocol.ERROR, requireNotNull(
                 FcastProtocol.retainedLoadError(oldId, refusedId, "Offline validation rejected the candidate")
             ))

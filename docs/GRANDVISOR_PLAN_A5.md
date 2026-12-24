@@ -209,7 +209,7 @@ For protected Google Cast, first qualify a provider-authorized grant that the re
 
 An ordinary native GrandVisor Cast change within the same replay can carry the incumbent load ID. Before authorization, the TV checks that its current race position is in both the video and audio of the exact candidate DASH manifest. It converts the position to the new Media3 window coordinates and refuses an uncovered position while the incumbent is still available. Explicit seeks and live-edge requests use their own targets. This addresses a stale start position and still requires device evidence for picture and audio continuity through the protected handoff. [Media3 DASH window calculation](https://github.com/androidx/media/blob/1.11.1/libraries/exoplayer_dash/src/main/java/androidx/media3/exoplayer/dash/DashMediaSource.java#L1360)
 
-Validation failures before a replacement takes ownership can preserve the confirmed TV player and its clock. The refusal identifies the existing load and a distinct rejected load on the same paired connection. That receipt works for a single-channel retry as well as a relay replacement. A duplicate or unidentifiable request cannot cancel a valid load in progress or claim its receipt.
+Validation failures before a replacement takes ownership can preserve the confirmed TV player and its clock. The refusal identifies the existing load and a distinct rejected load on the same paired connection. That receipt works for a single-channel retry as well as a relay replacement. A duplicate or unidentifiable request cannot cancel a valid load in progress or claim its receipt. The sender also keeps one replacement in flight when the incumbent is a direct channel.
 
 ### TV Overtake Predictor placement
 

@@ -1059,6 +1059,7 @@ class AppState(
         val programmeClock: app.grandvisor.cast.local.RetainedCastProgrammeClock?,
     )
     private var retainedLocalLoad: RetainedLocalLoad? = null
+    private val castReplacementPending get() = retainedLocalLoad != null || castResources.hasRetiredMedia
     private var rejectedLocalSelection: List<Triple<Int, String, Boolean>>? = null
     private fun localCastSelection() = tiles.map { Triple(it.id, it.feed.sourceStream.profileLabel, it.audible) }
     private var localTimingSupported = false
@@ -2064,7 +2065,7 @@ class AppState(
     }
 
     private fun applyFullSceneCast(replace:Boolean, qualityReplacement:Boolean) {
-        if (castResources.hasRetiredMedia) {
+        if (castReplacementPending) {
             castStatus = "Wait for the current TV transition or stop and reconnect."
             message = castStatus
             return
@@ -2774,7 +2775,7 @@ class AppState(
         castStatus = "Casting stopped."
     }
     private fun prepareDirectCast(tile: Tile) {
-        if (castResources.hasRetiredMedia) { message = "Wait for the current TV transition or reconnect."; return }
+        if (castReplacementPending) { message = "Wait for the current TV transition or reconnect."; return }
         if (!localDirectSupported) { message = "Update GrandVisor TV on the receiver for single-channel handoff."; return }
         val channel = tile.channel.channelId ?: run { message = "Choose an explicit F1 channel before direct TV playback."; return }
         val state = app.grandvisor.cast.DirectCastRoute(tile.id, tile.contentId, channel, tile.feed.sourceStream.profileLabel)
@@ -2840,7 +2841,7 @@ class AppState(
             try{
                 fun valid()=localConnection===connection&&tiles.map{it.id to it.feed}==identity
                 val ready=kotlinx.coroutines.withTimeoutOrNull(60_000L){
-                    while(valid()&&(castBusy||castResources.hasRetiredMedia))kotlinx.coroutines.delay(40L)
+                    while(valid()&&(castBusy||castReplacementPending))kotlinx.coroutines.delay(40L)
                     valid()
                 }
                 if(ready==true&&valid()){
@@ -2858,11 +2859,11 @@ class AppState(
             message = "Wait for the selected feeds to finish preparing before casting."
             return
         }
-        if ((castBusy||castResources.hasRetiredMedia)&&(targetMs!=null||liveEdge)){
+        if ((castBusy||castReplacementPending)&&(targetMs!=null||liveEdge)){
             queueNativeCastControl(selected,targetMs,liveEdge);return
         }
         if (castBusy) return
-        if (castResources.hasRetiredMedia) {
+        if (castReplacementPending) {
             message = "Wait for the current TV transition or reconnect."
             return
         }
@@ -17292,7 +17293,7 @@ class AppState(
                         localConnection === connection else client != null && googleCastRemoteClient === client)
                 kotlinx.coroutines.delay(150L)
                 val ready = kotlinx.coroutines.withTimeoutOrNull(65_000L) {
-                    while (sameOwner() && (castBusy || castResources.hasRetiredMedia))
+                    while (sameOwner() && (castBusy || castReplacementPending))
                         kotlinx.coroutines.delay(100L)
                     sameOwner()
                 }

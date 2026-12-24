@@ -2120,6 +2120,8 @@ class ProductionWiringTests(unittest.TestCase):
             part=state.split(begin,1)[1].split(end,1)[0]
             self.assertLess(part.index("link.sendPlaybackLoad(body,"),part.index("localLoadId = nextLoadId"))
         direct=state.split("private fun prepareDirectCast(",1)[1].split("private fun directCastScene(",1)[0]
+        self.assertIn("castReplacementPending get() = retainedLocalLoad != null || castResources.hasRetiredMedia",state)
+        self.assertIn("if (castReplacementPending)",direct)
         self.assertLess(direct.index("link.sendPlaybackLoad(body,"),direct.index("castResources.retireNative("))
         self.assertIn("retainedLoad(link, nextLoadId, LocalCastMedia.Direct(state))",direct)
         native=state.split("private fun loadNativeComposedCast(",1)[1].split("private fun sendLocalCastScene(",1)[0]
