@@ -111,7 +111,7 @@ internal class BakedCastLiveSession(
         return hls.stageReceiver(address, peer, tls)
     }
 
-    fun stageRegisteredGoogleReceiver(address: String, peer: InetAddress): ComposedCmafRelay {
+    fun stageGoogleReceiver(address: String, peer: InetAddress): ComposedCmafRelay {
         check(acceptingCapture())
         return hls.stageReceiver(address, peer, tls = null, absoluteTimeline = true)
     }

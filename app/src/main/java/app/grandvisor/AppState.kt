@@ -1330,20 +1330,56 @@ class AppState(
         val session: com.google.android.gms.cast.framework.CastSession,
         private val loadId: String,
         private val producer: app.grandvisor.cast.BakedCastLiveSession,
+        private val registeredReceiver: Boolean,
     ) {
         private var request: Pair<String, Long>? = null
         private data class Sample(val positionMs: Long, val atMs: Long, val running: Boolean, val speed: Float)
         private var sample: Sample? = null
         private var lastRequestMs: Long? = null
+        private var previousStandardSample: Sample? = null
 
         fun send() {
+            if (request != null && lastRequestMs?.let {
+                    android.os.SystemClock.elapsedRealtime() - it <= CAST_EXTERNAL_HANDOFF_DRIFT_MS
+                } == true) return
             val ticket = java.util.UUID.randomUUID().toString()
             val now = android.os.SystemClock.elapsedRealtime()
             lastRequestMs = now
             request = ticket to now
-            session.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE, JSONObject()
+            if (!registeredReceiver) readStandardReceiver(ticket, now)
+            else session.sendMessage(app.grandvisor.cast.CastSceneProtocol.NAMESPACE, JSONObject()
                 .put("type", "bakedClockProbe").put("playbackId", loadId).put("clockId", producer.clockId)
                 .put("ticket", ticket).toString())
+        }
+
+        private fun readStandardReceiver(ticket: String, sentAt: Long) {
+            val client = session.remoteMediaClient ?: return
+            client.requestStatus().setResultCallback { result ->
+                if (request != (ticket to sentAt)) return@setResultCallback
+                request = null
+                val delay = android.os.SystemClock.elapsedRealtime() - sentAt
+                if (!result.status.isSuccess || delay !in 0L..CAST_EXTERNAL_HANDOFF_DRIFT_MS ||
+                    !session.isConnected || session.remoteMediaClient !== client || client.isBuffering) return@setResultCallback
+                val status = client.mediaStatus ?: return@setResultCallback
+                val info = status.mediaInfo ?: return@setResultCallback
+                val range = status.liveSeekableRange ?: return@setResultCallback
+                if (!app.grandvisor.cast.CastRecoveryPolicy.matchesGoogleLoad(producer.url, loadId,
+                        info.contentId, info.customData?.optString("playbackId")) || status.isPlayingAd ||
+                    !client.isPlaying && !client.isPaused) return@setResultCallback
+                val position = app.grandvisor.cast.bakedGoogleMediaPositionMs(producer.absoluteOriginMs,
+                    info.startAbsoluteTime, status.streamPosition, range.startTime, range.endTime) ?: return@setResultCallback
+                val rate = status.playbackRate
+                if (client.isPlaying && (!rate.isFinite() || rate !in 0.25..4.0)) return@setResultCallback
+                val observed = Sample(position, sentAt + delay / 2L, client.isPlaying, rate.toFloat())
+                val previous = previousStandardSample
+                if (previous?.running == true && observed.running && previous.positionMs == observed.positionMs) return@setResultCallback
+                previousStandardSample = observed
+                if (!observed.running) sample = observed
+                else if (previous?.running == true && previous.speed == observed.speed && observed.positionMs > previous.positionMs &&
+                    abs(observed.positionMs - previous.positionMs -
+                        ((observed.atMs - previous.atMs) * rate).toLong()) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS) sample = observed
+                else sample = null
+            }
         }
 
         fun requestFresh(intervalMs: Long) {
@@ -1352,6 +1388,7 @@ class AppState(
         }
 
         fun accept(event: JSONObject) {
+            if (!registeredReceiver) return
             val (ticket, sentAt) = request ?: return
             if (event.optString("playbackId") != loadId || event.optString("clockId") != producer.clockId ||
                 event.optString("ticket") != ticket) return
@@ -1368,7 +1405,7 @@ class AppState(
         fun position(advancing: Boolean, speed: Float): Long? {
             val clock = sample ?: return null
             val age = android.os.SystemClock.elapsedRealtime() - clock.atMs
-            if (age !in 0L..CAST_EXTERNAL_LIVE_CLOCK_AGE_MS || advancing != clock.running || speed != clock.speed) return null
+            if (age !in 0L..CAST_EXTERNAL_LIVE_CLOCK_AGE_MS || advancing != clock.running || advancing && speed != clock.speed) return null
             return clock.positionMs + if (advancing) (age * speed.toDouble()).toLong() else 0L
         }
     }
@@ -1718,7 +1755,7 @@ class AppState(
         val receiverEpoch = castTimingEpoch
         val probe = if (receiver is ExternalArchiveReceiver.Google) {
             val session = googleCastSession ?: return null
-            BakedGoogleClockProbe(session, id, relay)
+            BakedGoogleClockProbe(session, id, relay, usesLayoutCastReceiver)
         } else null
         val origin = ExternalArchiveOrigin.Baked(relay, graph, probe) {
             auth == AuthState.SIGNED_IN && api === account && account.ascendon == token && account.entitlement == entitlement &&
@@ -2240,7 +2277,7 @@ class AppState(
         val transfer = PairedDestinationTransfer(media, origin, incumbentLoad)
         if (media is PairedDestinationMedia.Baked && origin is ExternalArchiveReceiver.Google) {
             val session = googleCastSession?.takeIf { it.isConnected && it.remoteMediaClient === origin.client } ?: return false
-            transfer.bakedClockProbe = BakedGoogleClockProbe(session, incumbentLoad, media.session)
+            transfer.bakedClockProbe = BakedGoogleClockProbe(session, incumbentLoad, media.session, usesLayoutCastReceiver)
         }
         val loadId = java.util.UUID.randomUUID().toString()
         val candidate = app.grandvisor.cast.local.PairedArchiveHandoff(loadId, android.os.SystemClock::elapsedRealtime)
@@ -3384,7 +3421,7 @@ class AppState(
             reportGoogleCastFailure(unavailable ?: "Google Cast connected without a playable media session. Retry casting.")
             return
         }
-        if (usesLayoutCastReceiver && localChosen) {
+        if (localChosen) {
             val baked = pairedDestinationMedia() as? PairedDestinationMedia.Baked
             if (baked != null) {
                 if (!tryStageBakedGoogleReceiver(session, client, baked) && pairedDestinationTransfer == null)
@@ -3438,6 +3475,7 @@ class AppState(
         val advancing = playing
         val speed = playbackSpeed
         val producer = media.session
+        val registeredReceiver = usesLayoutCastReceiver
         val transfer = PairedDestinationTransfer(media, ExternalArchiveReceiver.Paired(connection), localLoadId)
         val loadId = java.util.UUID.randomUUID().toString()
         val destination = BakedGoogleTarget(session, transfer, loadId, producer.clockId)
@@ -3447,10 +3485,19 @@ class AppState(
             !externalDisplayRequested && auth == AuthState.SIGNED_IN && api === account && account.ascendon == token &&
             account.entitlement == entitlement && DefaultNetworkEpoch.snapshot() == network && playOfferEpoch.owns(permission)
         fun desiredPosition(): Long? {
-            val frame = destination.frame ?: return null
             val position = pairedBakedPosition(transfer.incumbentLoadId, advancing, speed) ?: return null
-            val offset = producer.absoluteOriginMs + position - frame.zeroUtcMs
-            return offset.takeIf { it in frame.startMs until frame.endMs }
+            if (registeredReceiver) {
+                val frame = destination.frame ?: return null
+                return (producer.absoluteOriginMs + position - frame.zeroUtcMs).takeIf { it in frame.startMs until frame.endMs }
+            }
+            val status = client.mediaStatus ?: return null
+            val range = status.liveSeekableRange ?: return null
+            val zeroUtcMs = status.mediaInfo?.startAbsoluteTime ?: return null
+            val offset = producer.absoluteOriginMs + position - zeroUtcMs
+            return offset.takeIf {
+                app.grandvisor.cast.bakedGoogleMediaPositionMs(producer.absoluteOriginMs, zeroUtcMs, it,
+                    range.startTime, range.endTime) == position
+            }
         }
         val work = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var relay: app.grandvisor.cast.ComposedCmafRelay? = null
@@ -3465,9 +3512,9 @@ class AppState(
                     abs(client.approximateStreamPosition - it) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS
             } == true
             try {
-                if (!registerGoogleReceiverMessages(session)) return@launch
+                if (registeredReceiver && !registerGoogleReceiverMessages(session)) return@launch
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    relay = producer.stageRegisteredGoogleReceiver(address, peer)
+                    relay = producer.stageGoogleReceiver(address, peer)
                 }
                 if (!current()) return@launch
                 val prepared = requireNotNull(relay)
@@ -3475,8 +3522,10 @@ class AppState(
                     .setContentType("application/x-mpegURL")
                     .setStreamType(com.google.android.gms.cast.MediaInfo.STREAM_TYPE_LIVE)
                     .setCustomData(JSONObject().put("playbackId", loadId).put("pitwallBaked", true)
-                        .put("pitwallScene", bakedCastScene(producer)).put("pitwallOutputHandoff", true)
-                        .put("pitwallBakedClockId", producer.clockId))
+                        .apply {
+                            if (registeredReceiver) put("pitwallScene", bakedCastScene(producer)).put("pitwallOutputHandoff", true)
+                                .put("pitwallBakedClockId", producer.clockId)
+                        })
                     .build()
                 val request = com.google.android.gms.cast.MediaLoadRequestData.Builder()
                     .setMediaInfo(info).setAutoplay(false).build()
@@ -3487,8 +3536,11 @@ class AppState(
                 }
                 if (kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) { loaded.await() } != true ||
                     !awaitAlignedGoogleArchive(client, advancing, speed, ::current, ::matches,
-                        framePosition = { destination.frame?.positionMs }, invalidateFrame = destination::clearFrame,
-                        desiredPosition = ::desiredPosition) || !current() || !matches() || !aligned()) return@launch
+                        framePosition = if (registeredReceiver) ({ destination.frame?.positionMs }) else null,
+                        invalidateFrame = if (registeredReceiver) destination::clearFrame else null,
+                        desiredPosition = ::desiredPosition,
+                        standardLiveReady = if (registeredReceiver) null else ({ desiredPosition() != null })) ||
+                    !current() || !matches() || !aligned()) return@launch
                 if (!mutePairedDestinationIncumbent(transfer) || !current() || !matches() || !aligned()) return@launch
                 val requestedMute = mutedAll
                 if (!setGoogleHandoffMute(client, requestedMute) || !current() || !matches() || !aligned() ||
@@ -3505,7 +3557,7 @@ class AppState(
                 googleCastLoadedUrl = prepared.url
                 googleLoadId = loadId
                 googleBakedClockLoadId = loadId
-                googleRenderingAckId = loadId
+                googleRenderingAckId = loadId.takeIf { registeredReceiver }
                 googleRenderingPositionMs = destination.frame?.positionMs
                 googlePendingControls.begin(loadId)
                 googleSettingsAppliedId = loadId
@@ -3532,7 +3584,7 @@ class AppState(
                 if (pairedDestinationTransfer === transfer) {
                     pairedDestinationTransfer = null
                     castBusy = false
-                    if (googleCastSession !== session) runCatching {
+                    if (registeredReceiver && googleCastSession !== session) runCatching {
                         session.removeMessageReceivedCallbacks(app.grandvisor.cast.CastSceneProtocol.NAMESPACE)
                     }
                     if (ownsPairedDestinationIncumbent(transfer)) {
@@ -4325,11 +4377,9 @@ class AppState(
                     ?: manager.getLinkProperties(network)?.linkAddresses?.map { it.address }
                         ?.firstOrNull { it is java.net.Inet4Address && !it.isLoopbackAddress }?.hostAddress
                     ?: throw IOException("The phone has no Wi-Fi IPv4 address for Cast.")
-                val absoluteTimeline = !originalLocal && usesLayoutCastReceiver
-                val peer = if (originalLocal) originalConnection?.socket?.inetAddress
-                    else if (absoluteTimeline) googleCastSession?.castDevice?.inetAddress
-                        ?: throw IOException("The registered Cast receiver address is unavailable.")
-                    else null
+                val absoluteTimeline = !originalLocal
+                val peer = if (originalLocal) originalConnection?.socket?.inetAddress else googleCastSession?.castDevice?.inetAddress
+                if (absoluteTimeline && usesLayoutCastReceiver && peer == null) throw IOException("The Cast receiver address is unavailable.")
                 val factory = PlanRMediaTransport.factory(userAgent,mapOf("ascendontoken" to api.ascendon.orEmpty(), "entitlementtoken" to api.entitlement.orEmpty()))
                 val next = app.grandvisor.cast.BakedCastLiveSession(address, peer,
                     app.grandvisor.tiled.CmafHttpReader(MediaOriginRecovery.Factory(factory)), audioUri, audible, castTiles.size, scope,
@@ -4439,7 +4489,7 @@ class AppState(
         }
         clearGoogleTimingLoad()
         googleLoadId = java.util.UUID.randomUUID().toString()
-        googleBakedClockLoadId = googleLoadId.takeIf { usesLayoutCastReceiver }
+        googleBakedClockLoadId = googleLoadId
         googleRenderingAckId = null; googleRenderingPositionMs = null; googleSettingsAppliedId = null
         googlePendingControls.begin(googleLoadId)
         val media = com.google.android.gms.cast.MediaInfo.Builder(session.url)
@@ -4447,7 +4497,7 @@ class AppState(
             .setStreamType(com.google.android.gms.cast.MediaInfo.STREAM_TYPE_LIVE)
             .setMetadata(metadata).setCustomData(JSONObject().put("pitwallBaked", true)
                 .put("pitwallScene", bakedCastScene(session)).put("playbackId", googleLoadId).apply {
-                    if (googleBakedClockLoadId == googleLoadId) put("pitwallBakedClockId", session.clockId)
+                    if (usesLayoutCastReceiver) put("pitwallBakedClockId", session.clockId)
                 }).build()
         googleCastLoadedUrl = session.url
         castSceneConfirmed = false
@@ -4565,10 +4615,11 @@ class AppState(
         invalidateFrame: (() -> Unit)? = null,
         timingReady: () -> Boolean = { true },
         desiredPosition: () -> Long? = { castFramePositionMs },
+        standardLiveReady: (() -> Boolean)? = null,
     ): Boolean = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
         val hasFrameProtocol = framePosition != null
         fun receiverReady() = matches() && !client.isBuffering &&
-            (hasFrameProtocol || client.streamDuration > 0)
+            (hasFrameProtocol || (standardLiveReady?.invoke() ?: (client.streamDuration > 0)))
         var statusProbeInFlight = false
         var nextStatusProbeAtMs = 0L
         fun requestFreshStandardStatus() {
@@ -4617,6 +4668,7 @@ class AppState(
             val remotePosition = client.approximateStreamPosition
             val desired = desiredPosition()
             if (desired == null) {
+                requestFreshStandardStatus()
                 kotlinx.coroutines.delay(40L)
                 continue
             }
