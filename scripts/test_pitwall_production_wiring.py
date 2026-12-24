@@ -1745,6 +1745,7 @@ class ProductionWiringTests(unittest.TestCase):
         authorize="owned=requireNotNull(account).authorize(request)"
         self.assertIn("val retainPrevious=active&&player!=null&&renderingReported",play)
         self.assertIn("pendingAuthorization!==candidate",play)
+        self.assertLess(play.index("requireNativeRelayVideoFormat(verifiedDash"), play.index(authorize))
         self.assertLess(play.index(authorize),play.index("loadingJob=null // Do not cancel"))
         self.assertLess(play.index("verifyRelayManifest(nextBody,preflightFactory)"),play.index("loadingJob=null // Do not cancel"))
         self.assertIn("connection!==priorConnection",play)

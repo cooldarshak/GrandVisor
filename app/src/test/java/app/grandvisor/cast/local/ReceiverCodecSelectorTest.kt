@@ -1,5 +1,8 @@
 package app.grandvisor.cast.local
 
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.DrmInitData
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import org.junit.Assert.*
@@ -25,5 +28,23 @@ class ReceiverCodecSelectorTest {
         assertEquals(listOf(aac), selector.getDecoderInfos("audio/mp4a-latm", false, false))
         assertEquals(listOf(hevc), selector.getDecoderInfos("video/hevc", true, true))
         assertEquals(Triple("video/hevc", true, true), calls.last())
+    }
+
+    @Test fun replacementVideoRequiresAuthorizedEncryptionAndAnAdvertisedHardwareDecoder() {
+        val software = MediaCodecInfo.newInstance("c2.android.hevc.decoder", "video/hevc", "video/hevc",
+            null, false, true, false, false, false)
+        val secureQueries = mutableListOf<Boolean>()
+        val selector = ReceiverCodecSelector(MediaCodecSelector { _, secure, _ ->
+            secureQueries += secure
+            listOf(software)
+        })
+        val protected = Format.Builder().setSampleMimeType("video/hevc")
+            .setDrmInitData(DrmInitData(DrmInitData.SchemeData(C.WIDEVINE_UUID, "video/mp4", byteArrayOf(1))))
+            .build()
+
+        assertFalse(selector.offersVideoFormat(protected, protectedOffer = false))
+        assertTrue(secureQueries.isEmpty())
+        assertFalse(selector.offersVideoFormat(protected, protectedOffer = true))
+        assertEquals(listOf(true, false), secureQueries)
     }
 }

@@ -854,6 +854,9 @@ class PitwallReceiverActivity : ComponentActivity() {
                         "The replacement relay does not contain the requested programme audio"
                     }
                 }
+                val nativeFormat = if (verifiedDash != null && candidateMetadata.has("pitwallStream"))
+                    requireNativeRelayVideoFormat(verifiedDash, request != null) else null
+                if(epoch!=loadEpoch||pendingAuthorization!==candidate||connection!==priorConnection||!approved||destroyed)return@launch
                 if (replayOrigin != null) {
                     val requestedMs = candidate.snapshot(displayedControllerPosition()).positionMs
                     require(timeline?.position(replayOrigin, requestedMs) != null) {
@@ -887,6 +890,15 @@ class PitwallReceiverActivity : ComponentActivity() {
                     val latest = prepareRelayReplayTimeline(nextBody, preflightFactory, priorPlayer)
                     if (epoch != loadEpoch || pendingAuthorization !== candidate || connection !== priorConnection ||
                         !approved || destroyed) return@launch
+                    if (nativeFormat != null) {
+                        val latestFormat = nativeRelayVideoFormat(latest.manifest)
+                        require(latestFormat.sampleMimeType == nativeFormat.sampleMimeType &&
+                            latestFormat.codecs == nativeFormat.codecs && latestFormat.width == nativeFormat.width &&
+                            latestFormat.height == nativeFormat.height && latestFormat.frameRate == nativeFormat.frameRate &&
+                            (latestFormat.drmInitData != null) == (nativeFormat.drmInitData != null)) {
+                            "The replacement relay changed its video format during preparation"
+                        }
+                    }
                     requested = requestedPosition()
                     NativeAudioControl.initialIndex(candidateMetadata)?.let { programme ->
                         require(NativeAudioControl.containsProgramme(latest.manifest, programme)) {
@@ -1079,6 +1091,21 @@ class PitwallReceiverActivity : ComponentActivity() {
             ReceiverReplayWindow.startPositionMs(manifest, originMs, requestedMs, startUs)?.takeIf {
                 durationMs == C.TIME_UNSET || it < durationMs
             }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun nativeRelayVideoFormat(manifest: DashManifest): Format {
+        require(manifest.periodCount == 1) { "Expected one native relay period" }
+        return requireNotNull(manifest.getPeriod(0).adaptationSets.singleOrNull { it.type == C.TRACK_TYPE_VIDEO }
+            ?.representations?.singleOrNull()?.format) { "Expected one native relay video rendition" }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private suspend fun requireNativeRelayVideoFormat(manifest: DashManifest, protectedOffer: Boolean): Format {
+        val format = nativeRelayVideoFormat(manifest)
+        val supported = withContext(Dispatchers.Default) { ReceiverCodecSelector().offersVideoFormat(format, protectedOffer) }
+        require(supported) { "The TV has no hardware decoder advertising the replacement video format" }
+        return format
     }
 
     /** Read the replacement's Media3 timeline on the incumbent playback
