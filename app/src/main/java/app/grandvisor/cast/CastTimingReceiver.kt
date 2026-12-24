@@ -42,6 +42,7 @@ internal class CastTimingReceiver(private val nowMs: () -> Long = SystemClock::e
     private var lastFrameReceivedMs = -1L
     var clockEpoch = 0L
         private set
+    private var restoredPlaybackEpoch = false
     private var pendingLegacySeek: Pair<Long, Long>? = null
     private var lastSequence = -1L
     internal val drawnFrameSequence: Long? get() = lastSequence.takeIf { frame != null && it > 0L }
@@ -69,6 +70,7 @@ internal class CastTimingReceiver(private val nowMs: () -> Long = SystemClock::e
         lastFrameReceivedMs = -1L
         lastSequence = -1
         clockEpoch = 0
+        restoredPlaybackEpoch = false
         pendingLegacySeek = null
         assembler = TimingMessageChunks.Assembler(nowMs)
     }
@@ -77,6 +79,7 @@ internal class CastTimingReceiver(private val nowMs: () -> Long = SystemClock::e
         require(epoch >= 0L)
         clear()
         clockEpoch = epoch
+        restoredPlaybackEpoch = true
     }
 
     data class Health(
@@ -125,7 +128,7 @@ internal class CastTimingReceiver(private val nowMs: () -> Long = SystemClock::e
 
     private fun acceptsEpoch(epoch: Long?): Boolean =
         epoch == null || epoch >= 0L && (epoch == clockEpoch ||
-            CastTimingEpochPolicy.adoptInitialEpoch(framePackets, lastSequence,
+            !restoredPlaybackEpoch && CastTimingEpochPolicy.adoptInitialEpoch(framePackets, lastSequence,
                 pendingLegacySeek != null, epoch))
 
     private fun acceptsTableEpoch(epoch: Long?): Boolean =
