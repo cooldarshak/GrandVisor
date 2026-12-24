@@ -8,6 +8,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PairedArchiveHandoffTest {
+    @Test fun `baked clock binds the actual playlist sequence to the current load`() {
+        val staged = PairedArchiveHandoff("candidate") { 1_000L }
+        val packet = status("candidate", epoch = 2)
+        val body = requireNotNull(packet.body)
+        val rolling = JSONObject().put("id", "baked-producer").put("mediaSequence", 37L)
+        body.put("bakedClock", rolling)
+        staged.accept(packet)
+        assertEquals(PairedArchiveHandoff.BakedClock("baked-producer", 37), staged.status?.bakedClock)
+        body.put("playbackId", "old")
+        rolling.put("mediaSequence", 38L)
+        staged.accept(packet)
+        assertEquals(37L, staged.status?.bakedClock?.mediaSequence)
+        body.put("playbackId", "candidate")
+        rolling.put("mediaSequence", -1L)
+        staged.accept(packet)
+        assertNull(staged.status?.bakedClock)
+    }
+
     @Test fun `requires current picture and fresh ready clock`() {
         var now = 200L
         val staged = PairedArchiveHandoff("candidate") { now }

@@ -189,12 +189,16 @@ internal class CastResourceCoordinator {
         closingNative.pendingOwners().forEach { add(it.compositionGroup) }
     }
 
-    fun releaseMedia() {
+    fun releaseMedia(keepBaked: BakedCastLiveSession? = null) {
         preparationJob?.cancel(); preparationJob = null
         sceneJob?.cancel(); sceneJob = null
         nativePump?.cancel(); nativePump = null
-        stopBakedProducer()
-        val oldBaked = baked; baked = null
+        val keepProducer = keepBaked != null && baked === keepBaked
+        val oldBaked = if (keepProducer) null else baked
+        if (!keepProducer) {
+            stopBakedProducer()
+            baked = null
+        }
         val oldNative = native; native = null
         val oldPreparing = preparingNative; preparingNative = null
         val oldArchive = archive; archive = null

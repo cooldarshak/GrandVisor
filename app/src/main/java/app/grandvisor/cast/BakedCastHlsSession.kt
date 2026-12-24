@@ -10,7 +10,7 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
     private val nativeContext: android.content.Context? = null,
     private val nowUs: () -> Long = { System.nanoTime() / 1000L },
     private val diskStore: BakedCastDiskStore = BakedCastDiskStore(nativeContext?.cacheDir)) : AutoCloseable {
-    private data class Segment(val sequence: Long, val durationUs: Long,
+    private data class Segment(val sequence: Long, val startUs: Long, val durationUs: Long,
         val heap: app.grandvisor.tiled.HeapFragmentLease?, val native: app.grandvisor.tiled.NativeFragmentLease?) : AutoCloseable {
         init { check((heap == null) != (native == null)) }
         override fun close() { if (native != null) native.close() else heap?.close() }
@@ -19,19 +19,28 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
         var longestPlaylistUs = 0L
     }
 
-    private val relay = ComposedCmafRelay(address, peer, liveHls = true, tls = tls, nowUs = nowUs)
+    @Volatile private var relay = ComposedCmafRelay(address, peer, liveHls = true, tls = tls, nowUs = nowUs)
+    @Volatile private var stagedRelay: ComposedCmafRelay? = null
+    @Volatile private var withdrawnRelay: ComposedCmafRelay? = null
+    private val serving = java.util.concurrent.atomic.AtomicBoolean(true)
+    private val routeLock = Any()
+    val clockId: String = java.util.UUID.randomUUID().toString()
     private val muxer = BakedCastTransportStream(nativeRequested)
     private val window = ArrayDeque<Segment>()
     private var nextSequence = 0L
+    private var nextStartUs = 0L
     private var ended = false
     private var publicationFailed = false
     private val targetDuration = BakedCastStartupPolicy.TARGET_DURATION_SECONDS
-    private data class Retired(val lease: BakedCastDiskStore.Lease, val lifetimeUs: Long, var removedAtUs: Long)
+    private data class Retired(val lease: BakedCastDiskStore.Lease, val sequence: Long, val startUs: Long,
+                               val lifetimeUs: Long, var removedAtUs: Long)
     private val retired = linkedMapOf<String, Retired>()
     @Volatile private var activeUs = 0L
+    @Volatile private var sequenceStartsMs: Map<Long, Long> = emptyMap()
     val advertisedDurationUs get() = activeUs
     val url get() = relay.url
     internal val diagnosticRelayId get() = relay.diagnosticRelayId
+    fun sequenceStartMs(sequence: Long): Long? = sequenceStartsMs[sequence]
 
     data class AppendTiming(val muxNs:Long,val publicationNs:Long,val diskWriteNs:Long)
     @Synchronized fun append(samples: List<BakedCastTransportStream.Sample>, durationUs: Long):AppendTiming {
@@ -50,13 +59,14 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
             native = muxer.nativeSegment(samples, nativeContext)
             packed = if (native == null) muxer.segment(samples) else null
         } finally { forecast.close() }
-        val segment = Segment(nextSequence, durationUs, packed?.let { app.grandvisor.tiled.HeapFragmentLease.take(it) }, native)
+        val segment = Segment(nextSequence, nextStartUs, durationUs, packed?.let { app.grandvisor.tiled.HeapFragmentLease.take(it) }, native)
         window.addLast(segment)
         val publicationStarted=System.nanoTime()
         val muxNs=(publicationStarted-muxStarted).coerceAtLeast(0L)
         try {
             val diskNs=publish()
             nextSequence++
+            nextStartUs += durationUs
             return AppendTiming(muxNs,(System.nanoTime()-publicationStarted).coerceAtLeast(0L),diskNs)
         }
         catch (failure: Throwable) {
@@ -88,8 +98,82 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
     @Synchronized fun expireRetired() {
         val now = nowUs()
         relay.expireDisk()
+        stagedRelay?.expireDisk()
         val expired = retired.filterValues { now - it.removedAtUs >= it.lifetimeUs }
         expired.keys.forEach { name -> retired.remove(name)?.let { runCatching { it.lease.close() } } }
+        if (expired.isNotEmpty()) sequenceStartsMs = sequenceStartsMs - expired.values.map { it.sequence }.toSet()
+    }
+
+    /** A second paired television receives the already encoded frames through its own TLS connection. */
+    @Synchronized fun stageReceiver(address: String, peer: InetAddress,
+                                    tls: app.grandvisor.cast.local.PitwallTls.Session): ComposedCmafRelay {
+        check(!ended && !publicationFailed && serving.get() && stagedRelay == null &&
+            withdrawnRelay?.retirementVerified() != false && window.isNotEmpty())
+        val candidate = ComposedCmafRelay(address, peer, liveHls = true, tls = tls, nowUs = nowUs)
+        try {
+            val active = window.toList()
+            publishTo(candidate, playlist(active), active, retired)
+            synchronized(routeLock) {
+                check(serving.get())
+                stagedRelay = candidate
+            }
+            return candidate
+        } catch (failure: Throwable) {
+            candidate.close()
+            throw failure
+        }
+    }
+
+    /** The publisher keeps the same mux clock and segment inventory during adoption. */
+    fun adoptReceiver(candidate: ComposedCmafRelay): ComposedCmafRelay? = synchronized(routeLock) {
+        if (!serving.get() || stagedRelay !== candidate) return@synchronized null
+        val previous = relay
+        relay = candidate
+        stagedRelay = null
+        withdrawnRelay = previous
+        previous
+    }
+
+    fun abandonReceiver(candidate: ComposedCmafRelay): Boolean = synchronized(routeLock) {
+        if (stagedRelay !== candidate) return@synchronized false
+        stagedRelay = null
+        withdrawnRelay = candidate
+        true
+    }
+
+    private fun playlist(active: List<Segment>): String = buildString {
+        append("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:$targetDuration\n")
+        append("#EXT-X-MEDIA-SEQUENCE:${active.first().sequence}\n#EXT-X-INDEPENDENT-SEGMENTS\n")
+        for (segment in active) {
+            val seconds = String.format(Locale.US, "%.6f", segment.durationUs / 1_000_000.0)
+            append("#EXTINF:$seconds,\n${segment.name}\n")
+        }
+        if (ended) append("#EXT-X-ENDLIST\n")
+    }
+
+    private fun publishTo(target: ComposedCmafRelay, playlist: String, active: List<Segment>,
+                          advertisedRetired: Map<String, Retired>) {
+        val manifest = playlist.toByteArray()
+        val native = linkedMapOf<String, app.grandvisor.tiled.NativeFragmentLease>()
+        val heap = linkedMapOf<String, app.grandvisor.tiled.HeapFragmentLease>()
+        val disk = linkedMapOf<String, BakedCastDiskStore.Lease>()
+        var committed = false
+        try {
+            advertisedRetired.forEach { (name, entry) -> disk[name] = entry.lease.retain() }
+            for (segment in active) {
+                segment.heap?.let { heap[segment.name] = it.retain() }
+                segment.native?.let { native[segment.name] = it.retain() }
+            }
+            target.publishResources(mapOf("live.m3u8" to manifest), native = native, sharedHeap = heap, disk = disk)
+            committed = true
+        } finally {
+            if (!committed) {
+                manifest.fill(0)
+                native.values.forEach { runCatching { it.close() } }
+                heap.values.forEach { runCatching { it.close() } }
+                disk.values.forEach { runCatching { it.close() } }
+            }
+        }
     }
 
     private fun publish():Long {
@@ -107,24 +191,12 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
         // pinned range readers still count against the real disk quota.
         expireRetired()
         val liveRetired = retired.toMap()
-        val playlist = buildString {
-            append("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:$targetDuration\n")
-            append("#EXT-X-MEDIA-SEQUENCE:${active.first().sequence}\n#EXT-X-INDEPENDENT-SEGMENTS\n")
-            for (segment in active) {
-                val seconds = String.format(Locale.US, "%.6f", segment.durationUs / 1_000_000.0)
-                append("#EXTINF:$seconds,\n${segment.name}\n")
-            }
-            if (ended) append("#EXT-X-ENDLIST\n")
-        }
+        val playlist = playlist(active)
         // Immutable transport segments can remain owned by the relay while
         // present in the rolling playlist. Avoid copying every retained
         // multi-megabyte segment on each refresh and let the relay zero only
         // retired resources after their final immutable socket read lease closes.
-        val native = linkedMapOf<String, app.grandvisor.tiled.NativeFragmentLease>()
-        val manifest = playlist.toByteArray()
-        val heap = linkedMapOf<String, app.grandvisor.tiled.HeapFragmentLease>()
         val newRetired = linkedMapOf<String, Retired>()
-        val disk = linkedMapOf<String, BakedCastDiskStore.Lease>()
         var published = false
         try {
             // Reserve the new disk extent before changing the served playlist.
@@ -135,14 +207,23 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
                 val diskStarted=System.nanoTime()
                 val lease=diskStore.put(segment.readLease)
                 diskWriteNs+=(System.nanoTime()-diskStarted).coerceAtLeast(0L)
-                newRetired[segment.name] = Retired(lease,segment.durationUs + segment.longestPlaylistUs, 0L)
+                newRetired[segment.name] = Retired(lease, segment.sequence, segment.startUs,
+                    segment.durationUs + segment.longestPlaylistUs, 0L)
             }
-            (liveRetired + newRetired).forEach { (name, entry) -> disk[name] = entry.lease.retain() }
-            for (segment in active) {
-                segment.heap?.let { heap[segment.name] = it.retain() }
-                segment.native?.let { native[segment.name] = it.retain() }
+            val advertised = liveRetired + newRetired
+            synchronized(routeLock) {
+                publishTo(relay, playlist, active, advertised)
+                stagedRelay?.let { candidate ->
+                    try { publishTo(candidate, playlist, active, advertised) }
+                    catch (failure: Exception) {
+                        stagedRelay = null
+                        withdrawnRelay = candidate
+                        candidate.revokeServing()
+                        candidate.close()
+                        android.util.Log.w("PitwallCast", "BAKED_CANDIDATE_RELAY_FAILED type=${failure.javaClass.simpleName}")
+                    }
+                }
             }
-            relay.publishResources(mapOf("live.m3u8" to manifest), native = native, sharedHeap = heap, disk = disk)
             published = true
             // Start the promise after successful publication, not before disk I/O.
             val committedAt = nowUs()
@@ -155,12 +236,12 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
             retired.putAll(newRetired)
             repeat(retiring.size) { val old = window.removeFirst(); runCatching { old.close() } }
             activeUs = duration
+            sequenceStartsMs = buildMap {
+                active.forEach { put(it.sequence, it.startUs / 1_000L) }
+                retired.values.forEach { put(it.sequence, it.startUs / 1_000L) }
+            }
         } finally {
             if (!published) {
-                manifest.fill(0)
-                native.values.forEach { runCatching { it.close() } }
-                heap.values.forEach { runCatching { it.close() } }
-                disk.values.forEach { runCatching { it.close() } }
                 newRetired.values.forEach { runCatching { it.lease.close() } }
             }
         }
@@ -169,7 +250,14 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
 
     // No HLS monitor: explicit stop must withdraw access even if a disk
     // publication currently owns the mux and playlist transaction.
-    internal fun revokeServing(){relay.revokeServing()}
+    internal fun revokeServing() {
+        serving.set(false)
+        synchronized(routeLock) {
+            relay.revokeServing()
+            stagedRelay?.revokeServing()
+            withdrawnRelay?.revokeServing()
+        }
+    }
     private var closeStarted = false
     @Volatile private var closeVerified = false
     internal fun retirementVerified(): Boolean = closeVerified && relay.retirementVerified()
@@ -181,14 +269,19 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
         val steps = app.grandvisor.scene.SceneReleaseSteps { step, error ->
             android.util.Log.w("PitwallCast", "BAKED_HLS_RELEASE_FAILED step=$step type=${error.javaClass.simpleName}")
         }
+        revokeServing()
         steps.run("relay") { relay.close() }
+        steps.run("staged-relay") { stagedRelay?.close() }
+        steps.run("withdrawn-relay") { withdrawnRelay?.close() }
         window.forEach { steps.run("active-segment") { it.close() } }
         window.clear()
         activeUs = 0L
+        sequenceStartsMs = emptyMap()
         retired.values.forEach { steps.run("retired-segment") { it.lease.close() } }
         retired.clear()
         steps.run("disk-store") { diskStore.close() }
-        closeVerified = steps.failedCount == 0
+        closeVerified = steps.failedCount == 0 &&
+            stagedRelay?.retirementVerified() != false && withdrawnRelay?.retirementVerified() != false
     }
 }
 

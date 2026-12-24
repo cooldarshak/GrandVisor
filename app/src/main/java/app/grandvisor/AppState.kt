@@ -1135,6 +1135,9 @@ class AppState(
     private var remoteWallClockBaseMs: Long? = null
     private data class DirectReceiverWallClock(val loadId: String, val epoch: Long, val windowUtcMs: Long, val receivedAtMs: Long)
     private var directReceiverWallClock: DirectReceiverWallClock? = null
+    private data class BakedReceiverPlayhead(val loadId: String, val epoch: Long, val positionMs: Long,
+                                             val receivedAtMs: Long, val running: Boolean, val speed: Float)
+    private var bakedReceiverPlayhead: BakedReceiverPlayhead? = null
     private var nativeComposedCast: app.grandvisor.cast.NativeComposedCastSession?
         get() = castResources.native
         set(value) { castResources.native = value }
@@ -1157,6 +1160,7 @@ class AppState(
         googleTimingClockProbe.invalidate()
         castCoordinator.beginLoad(id, holdAudio)
         directReceiverWallClock = null
+        bakedReceiverPlayhead = null
         pendingRetainedLayout = null
         retainedCastUndo = null
         nativeDirectorScene = null
@@ -1270,6 +1274,7 @@ class AppState(
         data class Clear(val relay: app.grandvisor.cast.SceneCastRelay) : PairedDestinationMedia
         data class Direct(val route: app.grandvisor.cast.DirectCastRoute, val live: Boolean) : PairedDestinationMedia
         data class Native(val session: app.grandvisor.cast.NativeComposedCastSession) : PairedDestinationMedia
+        data class Baked(val session: app.grandvisor.cast.BakedCastLiveSession) : PairedDestinationMedia
     }
     private class PairedDestinationTransfer(
         val media: PairedDestinationMedia,
@@ -1738,6 +1743,10 @@ class AppState(
     }
 
     private fun pairedDestinationMedia(): PairedDestinationMedia? {
+        if (localChosen) bakedCastSession?.takeIf {
+            it.receiverRendering && it.playable && it.acceptingCapture() && canDirectBakedOutput() &&
+                hasVerifiedClearCastScene(tiles)
+        }?.let { return PairedDestinationMedia.Baked(it) }
         castRelay?.takeIf { hasVerifiedClearCastScene(tiles) }?.let { return PairedDestinationMedia.Clear(it) }
         if (localChosen) nativeComposedCast?.takeIf { session ->
             (!session.live || session.phoneWindowStartMs != null) && session.ready && tiles.size == session.sourceLabels.size &&
@@ -1753,7 +1762,8 @@ class AppState(
     }
 
     private fun ownsPairedDestinationIncumbent(transfer: PairedDestinationTransfer): Boolean =
-        castPlaybackHandedOff && castSceneConfirmed && pairedDestinationMedia() == transfer.media && when (val origin = transfer.origin) {
+        (castPlaybackHandedOff || transfer.media is PairedDestinationMedia.Baked) &&
+            castSceneConfirmed && pairedDestinationMedia() == transfer.media && when (val origin = transfer.origin) {
             is ExternalArchiveReceiver.Paired -> localChosen && localConnection === origin.connection &&
                 castCoordinator.accepts(transfer.incumbentLoadId)
             is ExternalArchiveReceiver.Google -> !localChosen && googleLoadId == transfer.incumbentLoadId &&
@@ -1811,11 +1821,23 @@ class AppState(
         val liveDirect = (media as? PairedDestinationMedia.Direct)?.live == true
         val requestedMap = mapMode
         val requestedTower = towerOpen
-        val needsTiming = requestedMap != MapMode.OFF || requestedTower
+        val needsTiming = media !is PairedDestinationMedia.Baked && (requestedMap != MapMode.OFF || requestedTower)
         val protocol = app.grandvisor.cast.local.FcastProtocol
         fun incumbentPosition() = (origin as? ExternalArchiveReceiver.Google)?.client?.approximateStreamPosition ?: castFramePositionMs
         fun incumbentBuffering() = (origin as? ExternalArchiveReceiver.Google)?.client?.isBuffering ?: castRemoteBuffering
         fun targetInCandidate(): Long? {
+            if (media is PairedDestinationMedia.Baked) {
+                val incoming = candidate.status ?: return null
+                val window = incoming.bakedClock?.takeIf { it.id == media.session.clockId } ?: return null
+                val windowStart = media.session.sequenceStartMs(window.mediaSequence) ?: return null
+                val incumbent = bakedReceiverPlayhead ?: return null
+                val age = android.os.SystemClock.elapsedRealtime() - incumbent.receivedAtMs
+                if (incumbent.loadId != incumbentLoad || incumbent.epoch != castTimingEpoch ||
+                    age !in 0L..CAST_EXTERNAL_LIVE_CLOCK_AGE_MS || incumbent.running != advancing ||
+                    incumbent.speed != speed) return null
+                val position = incumbent.positionMs + if (advancing) (age * speed.toDouble()).toLong() else 0L
+                return (position - windowStart).takeIf { it in 0L until incoming.durationMs }
+            }
             if (media is PairedDestinationMedia.Native) {
                 val window = candidate.status?.nativeWindow ?: return null
                 return incumbentPosition().takeIf { it in window }
@@ -1840,6 +1862,7 @@ class AppState(
             var pendingRelay: app.grandvisor.cast.SceneCastRelay? = null
             var pendingNative: app.grandvisor.cast.NativeComposedCastSession? = null
             var pendingNativePump: Job? = null
+            var pendingBakedRelay: app.grandvisor.cast.ComposedCmafRelay? = null
             var stagedTiming: app.grandvisor.cast.CastTimingPublisher? = null
             var adoptedAttempt: Long? = null
             val startedAt = android.os.SystemClock.elapsedRealtime()
@@ -1952,12 +1975,23 @@ class AppState(
                         JSONObject().put("container", "application/dash+xml").put("url", relay.mediaUrl) to
                             nativeCastMediaDescriptor(relay, selectedTiles, layout, loadId).put("pitwallHandoffNative", true)
                     }
+                    is PairedDestinationMedia.Baked -> {
+                        if (capabilities.optInt("pitwallHandoffBaked") != 1) return@launch
+                        val address = (link.socket.localAddress as? java.net.Inet4Address)?.hostAddress ?: return@launch
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            pendingBakedRelay = media.session.stageReceiver(address, link.socket.inetAddress, secured.session)
+                        }
+                        JSONObject().put("container", "application/x-mpegURL").put("url", requireNotNull(pendingBakedRelay).url) to
+                            JSONObject().put("pitwallScene", bakedCastScene(media.session))
+                                .put("pitwallBaked", true).put("pitwallBakedClockId", media.session.clockId)
+                    }
                 }
                 if (!current() || incumbentBuffering() || pendingNative?.coversHandoffClock(incumbentPosition()) == false)
                     return@launch
                 if (needsTiming) custom.put("pitwallHandoffTiming", JSONObject()
                     .put("map", requestedMap != MapMode.OFF).put("tower", requestedTower))
-                load.put("time", incumbentPosition() / 1_000.0).put("speed", speed).put("volume", 0)
+                val startTime = if (media is PairedDestinationMedia.Baked) 0.0 else incumbentPosition() / 1_000.0
+                load.put("time", startTime).put("speed", speed).put("volume", 0)
                     .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV")
                         .put("custom", custom.put("playbackId", loadId)))
                 if (!link.sendPlaybackLoad(load, advancing)) return@launch
@@ -2050,9 +2084,13 @@ class AppState(
                 val status = candidate.status ?: return@launch
                 val position = candidatePosition() ?: return@launch
                 val wall = remoteWallClockBaseMs ?: castSourceWallClockBaseMs
+                val baked = (media as? PairedDestinationMedia.Baked)?.session
+                val retiredBakedRelay = if (baked != null)
+                    baked.adoptReceiver(requireNotNull(pendingBakedRelay)) ?: return@launch
+                    else null
                 pendingNativePump?.cancel()
                 pairedDestinationTransfer = null
-                stopCasting(resumeLocal = false, retainConnectionService = true)
+                stopCasting(resumeLocal = false, retainConnectionService = true, keepBaked = baked)
                 adoptedAttempt = localConnectionGeneration
                 localConnection = link
                 localChosen = true
@@ -2062,8 +2100,9 @@ class AppState(
                     is PairedDestinationMedia.Clear -> castRelay = requireNotNull(pendingRelay)
                     is PairedDestinationMedia.Direct -> directCast = media.route
                     is PairedDestinationMedia.Native -> nativeComposedCast = requireNotNull(pendingNative)
+                    is PairedDestinationMedia.Baked -> media.session.receiverRendering = true
                 }
-                castPlaybackHandedOff = true
+                castPlaybackHandedOff = baked == null
                 beginLocalCastLoad(loadId)
                 castCoordinator.acceptClock(loadId, status.epoch)
                 localLoadWatchdog?.cancel(); localLoadWatchdog = null
@@ -2087,6 +2126,10 @@ class AppState(
                         startNativeCastPump(relay, selectedTiles, position)
                         startNativeCastSceneUpdates(relay, stagedTiming)
                     }
+                    is PairedDestinationMedia.Baked -> retiredBakedRelay?.let { retired ->
+                        retired.revokeServing()
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) { retired.close() }
+                    }
                 }
                 castStatus = "Playing on $castDeviceName."
                 message = castStatus
@@ -2105,6 +2148,8 @@ class AppState(
                     pendingConnection?.close() ?: runCatching { provisional?.socket?.close() }
                     castResources.closeArchiveSession(pendingRelay)
                     castResources.closeNativeSession(pendingNative)
+                    if (media is PairedDestinationMedia.Baked)
+                        pendingBakedRelay?.let(media.session::abandonReceiver)
                     stagedTiming?.close()
                 }
                 if (pairedDestinationTransfer === transfer) {
@@ -2556,6 +2601,15 @@ class AppState(
                         directReceiverWallClock = remoteWallClockBaseMs?.takeIf {
                             wall in 946684800000L..4102444800000L && state in 1..2
                         }?.let { DirectReceiverWallClock(localLoadId, castTimingEpoch, it, android.os.SystemClock.elapsedRealtime()) }
+                    bakedCastSession?.takeIf { packetId == localLoadId }?.let { baked ->
+                        val clock = app.grandvisor.cast.local.PairedArchiveHandoff.BakedClock.decode(body)
+                        val windowStart = clock?.takeIf { it.id == baked.clockId }?.let { baked.sequenceStartMs(it.mediaSequence) }
+                        bakedReceiverPlayhead = if (state in 1..2 && !body.optBoolean("buffering", true) &&
+                            windowStart != null && time < duration)
+                            BakedReceiverPlayhead(localLoadId, castTimingEpoch, windowStart + (time * 1_000L).toLong(),
+                                android.os.SystemClock.elapsedRealtime(), state == 1, speed.toFloat())
+                        else null
+                    }
                     if (directCast != null && localDirectQualitySupported && packetId == localLoadId) {
                         val metadata = runCatching {
                             val offers = body.optJSONArray("directQualityOffers")?.let {
@@ -3650,7 +3704,7 @@ class AppState(
                     tls = if (localChosen) requireNotNull(originalConnection?.secureSession) else null,
                     nativeAudioRequested = settings.nativeRustStitching, nativeContext = context) { reason ->
                     scope.launch {
-                        if (bakedCastSession === session && generation == castPreparationGeneration) {
+                        if (bakedCastSession === session) {
                             castStatus = reason.take(220); message = castStatus
                             releaseCastRelay()
                         }
@@ -3729,7 +3783,8 @@ class AppState(
             .put("time", 0).put("speed", playbackSpeed).put("volume", if (mutedAll) 0 else 1)
             .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV baked live scene")
                 .put("custom", JSONObject().put("pitwallScene", bakedCastScene(session))
-                    .put("pitwallBaked", true).put("playbackId", nextLoadId)))
+                    .put("pitwallBaked", true).put("pitwallBakedClockId", session.clockId)
+                    .put("playbackId", nextLoadId)))
         if (!link.sendPlaybackLoad(body, playing = true)) throw IOException("TV rejected playback load")
         retainedLocalLoad = null
         beginLocalCastLoad(nextLoadId)
@@ -4070,7 +4125,8 @@ class AppState(
     }
     private fun releaseCastRelay(resumeLocal: Boolean = true, preserveQualityRestart: Boolean = false,
                                  preserveBakedRecovery: Boolean = false,retainConnectionService:Boolean=false,
-                                 preserveDirectHandoff: Boolean = false, preparedExternalFeed: FeedPlayer? = null) {
+                                 preserveDirectHandoff: Boolean = false, preparedExternalFeed: FeedPlayer? = null,
+                                 keepBaked: app.grandvisor.cast.BakedCastLiveSession? = null) {
         cancelExternalArchiveHandback()
         pairedToGoogleTransfer?.job?.cancel()
         pairedDestinationTransfer?.job?.cancel()
@@ -4091,6 +4147,7 @@ class AppState(
         pendingRetainedLayout = null
         retainedCastUndo = null
         directReceiverWallClock = null
+        bakedReceiverPlayhead = null
         nativeDirectorScene = null
         retainedLocalLoad = null
         rejectedLocalSelection = null
@@ -4101,10 +4158,10 @@ class AppState(
         googleLoadWatchdog?.cancel(); googleLoadWatchdog = null
         googleLoading = false; googleHasPlayed = false
         castBusy = false
-        bakedCastSession?.receiverRendering = false
+        if (keepBaked == null) bakedCastSession?.receiverRendering = false
         val pressureOwner = pressurePausedFeed
         if (!preserveBakedRecovery) pressurePausedFeed = null
-        castResources.releaseMedia()
+        castResources.releaseMedia(keepBaked)
         if (resumeLocal && playing && pressureOwner != null && singleDecoderScenePlayer === pressureOwner)
             pressureOwner.player.playWhenReady = true
         castRemoteBuffering = false
@@ -4188,7 +4245,8 @@ class AppState(
         stopCasting(true)
     }
     private fun stopCasting(resumeLocal: Boolean, preparedExternalFeed: FeedPlayer? = null,
-                            retainConnectionService: Boolean = false) {
+                            retainConnectionService: Boolean = false,
+                            keepBaked: app.grandvisor.cast.BakedCastLiveSession? = null) {
         castCoordinator.cancelGoogleSessionStart()
         cancelDeferredRouteRestore(onlyCast=true)
         playbackWork.cancelCastRestart()
@@ -4213,7 +4271,7 @@ class AppState(
         localChosen = false; googleCastSelected = false
         if (!retainConnectionService) app.grandvisor.cast.local.CastConnectionService.stop(context)
         releaseCastRelay(resumeLocal, retainConnectionService = retainConnectionService,
-            preparedExternalFeed = preparedExternalFeed); castBusy = false
+            preparedExternalFeed = preparedExternalFeed, keepBaked = keepBaked); castBusy = false
         castStatus = "Casting stopped."
     }
     private fun prepareDirectCast(tile: Tile) {

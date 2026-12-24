@@ -7,9 +7,21 @@ import java.util.UUID
 
 /** The staged receiver's clock and acknowledgements stay separate from the active controller. */
 internal class PairedArchiveHandoff(val loadId: String, private val nowMs: () -> Long) {
+    data class BakedClock(val id: String, val mediaSequence: Long) {
+        companion object {
+            fun decode(body: JSONObject): BakedClock? {
+                val clock = body.optJSONObject("bakedClock") ?: return null
+                val id = clock.optString("id")
+                val sequence = clock.optLong("mediaSequence", -1L)
+                if (id.isBlank() || id.length > 80 || sequence < 0L) return null
+                return BakedClock(id, sequence)
+            }
+        }
+    }
+
     data class Status(val epoch: Long, val playing: Boolean, val buffering: Boolean,
                       val positionMs: Long, val durationMs: Long, val speed: Float, val receivedAtMs: Long,
-                      val liveWindowUtcMs: Long?, val nativeWindow: LongRange?)
+                      val liveWindowUtcMs: Long?, val nativeWindow: LongRange?, val bakedClock: BakedClock?)
 
     val capabilities = CompletableDeferred<JSONObject>()
     var rendered = false
@@ -124,6 +136,6 @@ internal class PairedArchiveHandoff(val loadId: String, private val nowMs: () ->
         }?.minus(position)
         status = Status(epoch, state == 1, body.optBoolean("buffering", true), position,
             nativeWindow?.let { it.last + 1L } ?: (duration * 1_000L).toLong(), speed.toFloat(), nowMs(),
-            wallClock, nativeWindow)
+            wallClock, nativeWindow, BakedClock.decode(body))
     }
 }

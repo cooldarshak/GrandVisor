@@ -38,6 +38,9 @@ class BakedCastHlsSessionTest {
             assertTrue(playlist.contains("#EXT-X-MEDIA-SEQUENCE:12"))
             assertTrue(playlist.contains("view-31.ts"))
             assertFalse(playlist.contains("view-11.ts"))
+            assertEquals(0L, session.sequenceStartMs(0))
+            assertEquals(12_000L, session.sequenceStartMs(12))
+            assertEquals(31_000L, session.sequenceStartMs(31))
             assertEquals(20_000_000L, session.advertisedDurationUs)
             // Removed at t=20s, promised through t=41s. At t=31s a new GET must work.
             assertTrue(URL(URL(session.url), "view-0.ts").readBytes().isNotEmpty())
@@ -80,6 +83,7 @@ class BakedCastHlsSessionTest {
             val url = URL(session.url)
             assertEquals(21_000_000L, session.advertisedDurationUs)
             assertTrue(url.readText().contains("#EXT-X-MEDIA-SEQUENCE:9"))
+            assertEquals(27_000L, session.sequenceStartMs(9))
             assertTrue(URL(url, "view-6.ts").readBytes().isNotEmpty())
             assertTrue(URL(url, "view-5.ts").readBytes().isNotEmpty())
             session.end()

@@ -73,8 +73,22 @@ internal class BakedCastLiveSession(
     var height = 0
         private set
     val url get() = hls.url
+    val clockId get() = hls.clockId
     internal val diagnosticRelayId get() = hls.diagnosticRelayId
     val playable get() = firstSegment.isCompleted && !firstSegment.isCancelled
+    fun sequenceStartMs(sequence: Long): Long? = hls.sequenceStartMs(sequence)
+
+    fun stageReceiver(address: String, peer: InetAddress, tls: app.grandvisor.cast.local.PitwallTls.Session): ComposedCmafRelay {
+        check(acceptingCapture())
+        return hls.stageReceiver(address, peer, tls)
+    }
+
+    fun adoptReceiver(candidate: ComposedCmafRelay): ComposedCmafRelay? =
+        if (acceptingCapture()) hls.adoptReceiver(candidate) else null
+
+    fun abandonReceiver(candidate: ComposedCmafRelay) {
+        if (hls.abandonReceiver(candidate)) candidate.close()
+    }
 
     // Reclaim expired retired URIs independently of encoder progress.
     // Range readers retain their own leases until their socket closes.

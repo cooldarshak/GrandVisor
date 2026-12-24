@@ -519,6 +519,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             .put("pitwallOutputHandoffAlign", 1)
             .put("pitwallHandoffTiming", 1)
             .put("pitwallHandoffNative", 1)
+            .put("pitwallHandoffBaked", 1)
             .put("pitwallWidevine", 1).put("pitwallDirect", 1).put("pitwallCaptions", 1).put("pitwallCaptionOwnerControl", 1)
             .put("pitwallMapPredictionSteps", CastTimingProtocol.MAX_PREDICTION_STEPS).put("pitwallOvertakes",1)
             .put("pitwallCaptionTrackMetadata", 1).put("pitwallDirectQuality", 1).put("pitwallRememberedPeers", 1))
@@ -792,6 +793,10 @@ class PitwallReceiverActivity : ComponentActivity() {
             CastSceneProtocol.decode(it)
         }
         val custom = body.optJSONObject("metadata")?.optJSONObject("custom")
+        if (custom?.has("pitwallBakedClockId") == true) {
+            require(pitwallPeer && direct == null && custom.optBoolean("pitwallBaked") &&
+                custom.getString("pitwallBakedClockId").length in 1..80)
+        }
         if (custom?.optBoolean("pitwallHandoffNative") == true) {
             require(pitwallPeer && direct == null && body.getString("container").equals("application/dash+xml", true) &&
                 custom.optJSONObject("pitwallStream") != null && requestedScene != null &&
@@ -2123,6 +2128,20 @@ class PitwallReceiverActivity : ComponentActivity() {
                         put("wallClockMs", start + current.currentPosition)
                         if (current.isCurrentMediaItemLive && current.isCurrentMediaItemSeekable)
                             put("seekableLiveWindow", true)
+                    }
+                }
+                if (active && !preparing && isBakedPlayback() && current != null &&
+                    current.isCurrentMediaItemSeekable && current.duration > 0 && !current.currentTimeline.isEmpty &&
+                    current.currentMediaItemIndex in 0 until current.currentTimeline.windowCount) {
+                    val window = current.currentTimeline.getWindow(current.currentMediaItemIndex, Timeline.Window())
+                    val clockId = playData?.optJSONObject("metadata")?.optJSONObject("custom")
+                        ?.optString("pitwallBakedClockId").orEmpty()
+                    val playlist = (window.manifest as? androidx.media3.exoplayer.hls.HlsManifest)?.mediaPlaylist
+                    val head = playlist?.segments?.firstOrNull()
+                    if (!window.isPlaceholder && window.mediaItem.mediaId == id && clockId.isNotBlank() &&
+                        playlist != null && head != null && head.url == "view-${playlist.mediaSequence}.ts" &&
+                        head.relativeStartTimeUs == 0L) {
+                        put("bakedClock", JSONObject().put("id", clockId).put("mediaSequence", playlist.mediaSequence))
                     }
                 }
             })
