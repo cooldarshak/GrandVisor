@@ -17958,8 +17958,8 @@ class AppState(
         mutedAll = !mutedAll
         if (castingActive) {
             if (localChosen) sendLocalCastVolume()
-            else ownedGoogleRemoteClient()?.setStreamMute(mutedAll || externalArchiveHandoff?.muteRequested == true ||
-                googlePresentationTransfer != null)
+            else if (googlePresentationTransfer == null)
+                ownedGoogleRemoteClient()?.setStreamMute(mutedAll || externalArchiveHandoff?.muteRequested == true)
         }
         val playLocalAudio = localProgrammeAudible
         if (directAvcRoute()) avcProgramme().feed.player.volume = if (playLocalAudio) 1f else 0f
