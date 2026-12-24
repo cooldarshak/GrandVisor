@@ -2,6 +2,7 @@ package app.grandvisor
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -24,6 +25,19 @@ class DirectorCoverageTest {
                        states: Map<String, StateLog> = emptyMap(), clock: SessionClock = SessionClock.NONE) =
         SessionTiming(type, racers, tracks, states, outline, true, emptyList(), 1_000L, laps = laps,
             flags = flags, clock = clock, marshalSectors = listOf(Corner(1, 0f, 0f)))
+
+    @Test fun pitExitHoldStartsAtMatchingVideoAndCannotBeRenewedByRepeatedFrames() {
+        val presentation = PitExitPresentation()
+        assertFalse(presentation.keepAfterEvent(9_000))
+        presentation.installed(9_000)
+        assertTrue(presentation.keepAfterEvent(9_499))
+        assertFalse(presentation.keepAfterEvent(9_500))
+
+        presentation.submitted(9_200)
+        presentation.submitted(10_000)
+        assertTrue(presentation.keepAfterEvent(11_199))
+        assertFalse(presentation.keepAfterEvent(11_200))
+    }
 
     @Test fun battlePairWaitsForSustainedClosingAndDropsLappingOrSeparatedCars() {
         val source = timing(mapOf("4" to laps(1_000L to row(1)), "16" to laps(1_000L to row(2))))

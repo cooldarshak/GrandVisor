@@ -29,6 +29,35 @@ internal data class DirectorShot(val view: DirectorView, val drivers: List<Strin
     fun sameEvent(other: DirectorShot) = view == other.view && utc == other.utc && drivers == other.drivers
 }
 
+/**
+ * A pit-exit shot needs time to read as a matchup after its cameras appear.
+ * A seek, the master switch and the individual view switch still own retirement.
+ * Installed sources awaiting their first submission get only a short grace.
+ */
+internal class PitExitPresentation {
+    private var installedAtMs: Long? = null
+    private var submittedAtMs: Long? = null
+
+    fun installed(nowMs: Long) {
+        if (installedAtMs == null) installedAtMs = nowMs
+    }
+
+    fun submitted(nowMs: Long) {
+        installed(nowMs)
+        if (submittedAtMs == null) submittedAtMs = nowMs
+    }
+
+    fun keepAfterEvent(nowMs: Long): Boolean =
+        submittedAtMs?.let { nowMs - it in 0L until MIN_VIEW_MS }
+            ?: installedAtMs?.let { nowMs - it in 0L until FIRST_SUBMISSION_GRACE_MS }
+            ?: false
+
+    companion object {
+        private const val MIN_VIEW_MS = 2_000L
+        private const val FIRST_SUBMISSION_GRACE_MS = 500L
+    }
+}
+
 private val directorCarNumber = Regex("""\bCAR\s+(\d{1,3})\b""", RegexOption.IGNORE_CASE)
 private val directorIncidentWords = listOf("STOPPED", "INCIDENT", "COLLISION", "OFF TRACK")
 private val directorRestartWithdrawalWords = listOf("REMAIN", "WITHDRAWN", "ABORTED")

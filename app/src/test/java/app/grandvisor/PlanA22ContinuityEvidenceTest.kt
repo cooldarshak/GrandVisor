@@ -3,6 +3,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlanA22ContinuityEvidenceTest {
+    @Test fun sinkSeparatesAnExplicitClockResetFromARegressionWithinTheEpoch() {
+        val trace = ProgrammeSinkTrace()
+        val owner = trace.attach()
+        trace.position(owner, 300, 1000)
+        trace.flush(owner)
+        trace.position(owner, 100, 2000)
+        assertEquals(0L, trace.snapshot().getLong("regressions"))
+        trace.position(owner, 90, 3000)
+        assertEquals(1L, trace.snapshot().getLong("regressions"))
+        trace.discontinuity(owner)
+        trace.position(owner, 25, 4000)
+        assertEquals(1L, trace.snapshot().getLong("regressions"))
+        trace.flush(owner)
+        trace.position(owner, 20, 3999)
+        assertEquals(2L, trace.snapshot().getLong("regressions"))
+    }
+
     @Test fun qualityRestartsCannotBorrowThePreviousCallback() {
         val trace = ProgrammeSinkTrace()
         val owner = trace.attach()

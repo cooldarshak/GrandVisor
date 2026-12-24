@@ -99,7 +99,7 @@ class TowerAccessibilitySummaryTest {
         rule.setContent {
             TvTowerRow(null, "44", state, null, kmh = speed, gear = 5,
                 speedUnit = Settings.KMH, highlight = false, rowHeight = 34.dp,
-                widthCache = widths, onClick = { clicked++ })
+                widthCache = widths, television = false, bakedOwned = false, onClick = { clicked++ })
         }
         rule.onNodeWithContentDescription(description).assertExists().performClick()
         rule.runOnIdle { speed = 203 }
@@ -117,7 +117,7 @@ class TowerAccessibilitySummaryTest {
             val driver = if (captured < 2) "44" else "4"
             TvTowerRow(null, driver, state, null, kmh = 180 + captured, gear = 5,
                 speedUnit = Settings.KMH, highlight = false, rowHeight = 34.dp,
-                widthCache = widths, onClick = { callbacks.add("$driver/$captured") })
+                widthCache = widths, television = false, bakedOwned = false, onClick = { callbacks.add("$driver/$captured") })
         }
         val first = TowerAccessibilitySummary.prepare("44", state, null)
         val second = TowerAccessibilitySummary.prepare("4", state, null)

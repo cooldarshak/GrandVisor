@@ -249,13 +249,17 @@ internal class HevcArchiveVodSession(
             android.os.SystemClock.elapsedRealtime(), allocatorBytes, softBudgetBytes, qualifiedHighMs)
     }
 
+    internal fun playbackDemandEpoch(): Long = productionEpoch
+
     fun updateNativePlaybackDemand(positionMs: Long, bufferedMs: Long, speed: Float, advancing: Boolean,
-                                   allocatorBytes: Long = 0L, softBudgetBytes: Long = 0L, qualifiedHighMs: Long = 0L) {
-        observePlaybackClock(positionMs, bufferedMs, speed, advancing, allocatorBytes, softBudgetBytes, qualifiedHighMs)
-        if (advancing && positionMs >= 0) finiteReuse?.playbackPosition(ArchiveTimelineSearch.msToUs(positionMs))
-        synchronized(cacheLock) { preparedHandoff.expire() }
-        if (advancing && positionMs >= 0L) synchronized(cacheLock) {
-            if (!closed && owners.get() == 1 && !baseReleased.get()) {
+                                   allocatorBytes: Long = 0L, softBudgetBytes: Long = 0L, qualifiedHighMs: Long = 0L,
+                                   observedEpoch: Long = productionEpoch) {
+        synchronized(cacheLock) {
+            if (closed || observedEpoch != productionEpoch) return
+            observePlaybackClock(positionMs, bufferedMs, speed, advancing, allocatorBytes, softBudgetBytes, qualifiedHighMs)
+            if (advancing && positionMs >= 0L) finiteReuse?.playbackPosition(ArchiveTimelineSearch.msToUs(positionMs))
+            preparedHandoff.expire()
+            if (advancing && positionMs >= 0L && owners.get() == 1 && !baseReleased.get()) {
                 val before=segmentAt(ArchiveTimelineSearch.msToUs(
                     if (sourceInputs.size==1) (positionMs-10_000L).coerceAtLeast(0L) else positionMs))
                 if (sourceInputs.size==1) cache.reserveRewindPair(before)
@@ -3104,13 +3108,24 @@ internal class HevcArchiveVodSession(
             // remains independently owned by the playing graph. A miss cannot
             // open a network read until regular foreground demand takes over.
             var earlyFlight: FiniteArchiveMetadataReuse.FragmentUsage? = null
-            val joined = pickerDelivery?.bytes ?: if (key != null && hit == null && (candidate || reuseOnly))
-                transfers?.join(key, fragmentBudget)?.take(if (reuseOnly) 1_200L else 5_760L) { earlyFlight = it }
+            val group = groups[number]
+            val joinBudget = when {
+                key == null || hit != null || pickerDelivery != null -> 0L
+                reuseOnly -> 1_200L
+                candidate -> cameraDemand.get()?.let { (clock, observedNs) ->
+                    PickerFragmentTransfer.waitMs(clock, (System.nanoTime() - observedNs) / 1_000_000L,
+                        group.startUs, group.durationUs)
+                } ?: 0L
+                seek?.rewindFromUs != null -> ArchiveBufferPolicy.REWIND_JOIN_MS
+                else -> 0L
+            }
+            val joined = pickerDelivery?.bytes ?: if (key != null && joinBudget > 0L)
+                transfers?.join(key, fragmentBudget)?.take(joinBudget) { earlyFlight = it }
                 else null
             // The producer stores before withdrawing its flight. If it
             // finished between lookup and subscription, recover that exact
             // entry before starting a second transfer for the same segment.
-            if (candidate && key != null && hit == null && joined == null &&
+            if ((candidate || joinBudget > 0L) && key != null && hit == null && joined == null &&
                 finiteReuse?.hasFragments(listOf(key.media), fragmentBudget, key.network) == true) {
                 hit = finiteReuse.fragmentHit(key.media, fragmentBudget, key.network,
                     optional = seek == null && speculativeOpen(), rewindFromUs = seek?.rewindFromUs,
@@ -3122,7 +3137,7 @@ internal class HevcArchiveVodSession(
             }
             if (joined != null && app.grandvisor.DiagnosticLogs.recording)
                 android.util.Log.i("GrandVisorSingleDecoder", "CAMERA_JOINED_TRANSFER group=$number lane=$i bytes=${joined.size}")
-            if ((reuseOnly || pickerDelivery != null || (key != null && candidate)) &&
+            if ((reuseOnly || joined != null || (key != null && candidate)) &&
                 (closed || aborted.get() || Thread.currentThread().isInterrupted ||
                     network != fragmentNetworkScope() || transfers !== finiteReuse?.activeTransfers() ||
                     productionEpoch != fetchEpoch || (reuseOnly && committedSeek.get() != null))) {

@@ -75,10 +75,10 @@ internal fun TvTowerRow(
     speedUnit: String, highlight: Boolean, rowHeight: Dp,
     drawProbe: OverlayPerformanceProbe? = null, normalizedSectors: List<SectorCell?>? = null,
     renderContent: Boolean = true, rowOffscreen: Boolean = true, onVisualInteraction:(()->Unit)?=null, sampleMediaTimeMs:Long?=null, showPitInLast:Boolean=true, preparedText:TowerRowText?=null, drawClock:TowerRowDrawClock?=null, stripeSlot: Int? = null,
-    widthCache: TowerTextWidthCache, onClick: () -> Unit,
+    widthCache: TowerTextWidthCache, television: Boolean, bakedOwned: Boolean,
+    onClick: () -> Unit,
 ) {
     val visualInteraction=rememberUpdatedState(onVisualInteraction)
-    val television = rememberControlTv()
     val latestClick=rememberUpdatedState(onClick)
     val remote=remember{TowerRemoteSelection()}
     val remoteKeys = remember(television, number) {
@@ -115,17 +115,18 @@ internal fun TvTowerRow(
     // Gear/speed and short sector snapshots can change many times without altering
     // the action or spoken text. Don't invalidate TalkBack/content capture for each one.
     val accessibility = remember(summary) { Modifier.semantics { contentDescription = summary } }
-    val role = remember(number) { "tower-row:$number" }
-    val interaction=rememberBakedInteractionSource(role)
+    val role = if (bakedOwned) remember(number) { "tower-row:$number" } else null
+    val interaction = if (bakedOwned) rememberBakedInteractionSource(role) else null
     val click = remember(number, interaction) {
         if (interaction == null) Modifier.clickable { latestClick.value() }
         else Modifier.clickable(interactionSource = interaction, indication = null) { latestClick.value() }
     }
     // Keep the same semantic, focus and clickable node when the raw plane
     // gives way to Compose, including during the first DOWN event.
-    Box(Modifier.fillMaxWidth().height(rowHeight).then(watch).then(remoteKeys).tvFocusRing().then(click)
-        .bakedFeedback(remember(role) { "$role:feedback" },interaction)
-        .then(accessibility).clipToBounds()) {
+    val focusControls = Modifier.fillMaxWidth().height(rowHeight).then(watch).then(remoteKeys).tvFocusRing().then(click)
+    val feedback = if (role != null) focusControls.bakedFeedback(remember(role) { "$role:feedback" }, interaction)
+        else focusControls
+    Box(feedback.then(accessibility).clipToBounds()) {
         if(renderContent) {
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     val split = OverlayAtlasExperiment.splitTowerCommands

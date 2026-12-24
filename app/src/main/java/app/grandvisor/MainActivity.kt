@@ -120,9 +120,13 @@ class MainActivity : FragmentActivity() {
         CrashReports.install(applicationContext)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        // Initialize Coil's shared disk cache away from the first catalogue draw.
+        // Opening the cache object alone leaves Coil's journal lazy. Open a
+        // snapshot off Main so concurrent catalogue requests share the ready cache.
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            coil.Coil.imageLoader(applicationContext).diskCache
+            runCatching {
+                coil.Coil.imageLoader(applicationContext).diskCache
+                    ?.openSnapshot("grandvisor-catalogue-cache-initialization")?.close()
+            }
         }
         playbackOwner = PlaybackLifetime.attach(applicationContext, this, browserIdentity = {
             val userAgent = WebSettings.getDefaultUserAgent(this).replace("; wv", "")

@@ -284,6 +284,23 @@ class FiniteArchiveMetadataReuseTest{
         owner.clear()
     }
 
+    @Test fun aSmallerTierKeepsTheImminentProgrammeAheadOfAReservedCamera() {
+        val cache = FiniteArchiveMetadataReuse(replaySnapshots = true) { 1L }
+        val scope = cache.scope("ua", "auth", "ent")
+        val ticket = checkNotNull(scope.fragmentTicket())
+        val broadcast = FiniteArchiveMetadataReuse.FragmentKey("programme", 0, 2, "main", 7_000, 6_000, 0)
+        val onboard = FiniteArchiveMetadataReuse.FragmentKey("onboard", 0, 2, "driver", 2_000, 6_000, 0)
+        val payload = byteArrayOf(1, 2)
+        assertTrue(scope.rememberReplayFragment(broadcast, payload, 500, 4, ticket, "wifi", false, programme = true))
+        assertTrue(scope.rememberReplayFragment(onboard, payload, 500, 4, ticket, "wifi", false))
+        scope.playbackPosition(1_000)
+        assertEquals(setOf(0), scope.prioritizeCamera(listOf(onboard), 4, "wifi"))
+        assertNull(scope.fragment(onboard.copy(uri = "not-resident"), 2, "wifi"))
+        assertArrayEquals(payload, scope.fragment(broadcast, 2, "wifi"))
+        assertNull(scope.fragment(onboard, 4, "wifi"))
+        cache.clear()
+    }
+
     @Test fun onlyForegroundReadPromotesLookaheadAfterPlayheadPasses() {
         for (background in listOf(false,true)) {
             val owner = FiniteArchiveMetadataReuse(replaySnapshots=true) { 1L }

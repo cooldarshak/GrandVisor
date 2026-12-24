@@ -325,10 +325,12 @@ internal class BoundedArchiveFragmentCache(
     /** Current local playback clock proves an older fully delivered fragment is no longer needed for retry. */
     @Synchronized fun retirePlayed(before: Int, epoch: Long): Long {
         var freed = 0L
+        val anchor = protectedAnchor()
         val iterator = entries.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
-            if (entry.key >= before || entry.value.localDeliveryEpoch != epoch) continue
+            if (entry.key >= before || entry.value.localDeliveryEpoch != epoch ||
+                (anchor != null && entry.key - anchor in 0..1)) continue
             if (entry.value.readers != 0) {
                 entry.value.retireAfterLastReader = true
                 continue
@@ -646,6 +648,8 @@ internal object ArchiveBufferPolicy {
     // Bounded across feeds and composed atlas sizes, independent of fragment count.
     const val MAX_RETAINED_MEDIA_BYTES = 96L * 1024L * 1024L
     const val RETAINED_SEGMENTS = 3
+    // Keep a rewind's existing producer only for a small fraction of the seek budget.
+    const val REWIND_JOIN_MS = 100L
     const val STARTUP_LEAD_US = 3_000_000L
 
     /**

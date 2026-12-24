@@ -1,6 +1,15 @@
 # GrandVisor A4 — Instant MultiView on Media3
 
 
+### Build 98 physical trace and follow-up
+
+The two rotated phone segments cover one authorized clear HEVC Abu Dhabi replay. The app reported 32 of 33 automatic moving-layout selections. One pit stop installation was superseded before a second matching frame. Sixteen closes took 24.9–63.5 ms to moving EGL submission, while four single-camera additions exceeded 3.5 s. All 34 selections kept one active video decoder in the captured before/after receipts and recorded no increase in programme underruns or sink gaps. These app receipts do not close a physical display or audio gate.
+
+- **A4-01 and A4-03.** Limit a borrowed camera request to the measured runway for the current safe cut. A foreground candidate falls through to its existing authorized fetch when waiting for another source would consume that runway. A rewind can join an exact authorized in-flight fragment for up to 100 ms, then take the regular demand path. Keep the imminent programme and reserved rewind pair within the existing byte and reader limits. Run matched warm, cold and rapid-seek cases on the same replay to establish whether the 4.39 s tail and the four cold rewind reads improve.
+- **A4-02 and A4-05.** The capture has 416 nonblocking queue refusals, terminal slot diagnostics and no reported late callback on the released codec owners. Four sink position regressions appeared across the rapid-rewind window, with no further increments during camera edits. Reset the sink's media-position baseline only on an observed flush or discontinuity. Preserve wall-clock and same-epoch regression checks. Physical audio and output continuity, exact native slot ownership, and the remaining eligible Rust coverage require separate evidence.
+- **A4-06 and A4-07.** Move composed archive cache housekeeping off Main with a seek-epoch fence. Keep clock ownership in Media3. Retain the normal phone and TV tower controls while limiting Cast-only feedback registration to Cast. Initialize Coil's disk journal on its background dispatcher. Measure the effect with map and tower separated and with matched startup and thermal conditions.
+- **A4-04 and A4-08.** The existing AVC single-decoder hold applies. Build 98 did not exercise legacy AVC, protected playback, both Cast routes, hardware TV input, network replacement or long endurance. Use physical acceptance for those routes and retain separate signed-package and fixture checks.
+
 ### Output acceptance coverage
 
 A4 applies to local clear and authorized protected playback, GrandVisor Cast and Google Cast. Evaluate each route against its actual video owner and receiver capabilities. A pass on the local clear atlas cannot close a protected or receiver-owned path. Separate secure single-decoder composition from independently owned Media3 players, and distinguish Google’s standard receiver from the registered layout receiver. Use the existing protected and Cast authorization paths throughout.

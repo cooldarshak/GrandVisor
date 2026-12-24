@@ -1616,9 +1616,8 @@ internal class FiniteArchiveMetadataReuse(
                 // A smaller tier may fit four programme groups but not five.
                 // Drop the extra future parent before either rewind group,
                 // the playing group, the imminent parent or an undo reservation.
-                if (pass==1) {
-                    if (at==null || key.durationUs<=0 || key.startUs-at<key.durationUs) continue
-                } else if (pass<=2 && protectedProgramme(key,entry,at)) continue
+                if (pass <= 2 && protectedProgramme(key, entry, at)) continue
+                if (pass == 1 && (at == null || key.durationUs <= 0 || key.startUs - at < key.durationUs)) continue
                 if (pass<0) {
                     if (entry.warmReceipt!=null || at==null || key.durationUs<=0) continue
                     val delta=key.startUs-at

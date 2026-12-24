@@ -14,6 +14,7 @@ internal class ProgrammeSinkTrace {
     private var acceptedBytes = 0L
     private var positionUs = -1L
     private var sampledNs = -1L
+    private var hasPositionBaseline = false
     private var pauses = 0L
     private var flushes = 0L
     private var discontinuities = 0L
@@ -38,6 +39,7 @@ internal class ProgrammeSinkTrace {
         owner = serial.incrementAndGet()
         positionUs = -1
         sampledNs = -1
+        hasPositionBaseline = false
         lastWriteUs = -1
         pcmPts = -1L
         rate = 0
@@ -49,7 +51,8 @@ internal class ProgrammeSinkTrace {
     }
     @Synchronized fun position(id: Long, us: Long, now: Long) {
         if (id != owner || us < 0) return
-        if (us < positionUs || now <= sampledNs) regressions++
+        if ((hasPositionBaseline && us < positionUs) || now <= sampledNs) regressions++
+        hasPositionBaseline = true
         positionUs = us
         sampledNs = now
     }
@@ -79,8 +82,25 @@ internal class ProgrammeSinkTrace {
         pcmBytes = bytes.toLong()
     }
     @Synchronized fun pause(id: Long) { if (owner == id) pauses++ }
-    @Synchronized fun flush(id: Long) { if (owner == id) { flushes++; pcmPts = -1L } }
-    @Synchronized fun discontinuity(id: Long) { if (owner == id) { discontinuities++; pcmPts = -1L } }
+    @Synchronized fun flush(id: Long) {
+        if (owner != id) return
+        flushes++
+        resetMediaClock()
+    }
+
+    @Synchronized fun discontinuity(id: Long) {
+        if (owner != id) return
+        discontinuities++
+        resetMediaClock()
+    }
+
+    // A seek can legitimately rewind the media PTS. Keep the previous
+    // diagnostic sample and wall-clock ordering, but compare media positions
+    // only once the renderer samples the current sink epoch.
+    private fun resetMediaClock() {
+        hasPositionBaseline = false
+        pcmPts = -1L
+    }
     @Synchronized fun snapshot() = JSONObject().put("scope","MEDIA3_SINK_NOT_ACOUSTIC")
         .put("owner",owner).put("acceptedBytes",acceptedBytes).put("positionUs",positionUs)
         .put("pcmEdges",pcmEdges).put("pcmGapsOver20ms",gapsOver20ms).put("lastPcmGapUs",lastGapUs)

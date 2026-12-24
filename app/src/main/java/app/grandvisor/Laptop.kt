@@ -441,6 +441,7 @@ internal fun TimingTowerContents(
     onDriver: (String) -> Unit,
 ) {
     val television = rememberControlTv()
+    val currentOnDriver = rememberUpdatedState(onDriver)
     // Sort driver controls within their panel. Map updates and the video
     // chrome no longer share the same accessibility traversal group.
     BoxWithConstraints(Modifier.fillMaxSize().semantics { isTraversalGroup = true }) {
@@ -570,10 +571,12 @@ internal fun TimingTowerContents(
                         // branch built hundreds of nested Text/Row/Canvas layout nodes on each
                         // timing sample. The native row preserves the broadcast columns,
                         // clickable driver, tyre and sectors, and one TalkBack semantics node.
+                        val openOnboard = remember(number) { { currentOnDriver.value(number) } }
                         TvTowerRow(drivers[number], number, state, tyres[number], kmh, gear,
                             speedUnit, number == onTop, rowHeight, rowDrawProbe, normalizedSectors[number], renderContent = !alternate||((rawComplete||rawMarkers)&&!rawPresented), rowOffscreen = rowOffscreen, showPitInLast=isRace, preparedText=preparedText[number],
                             onVisualInteraction=if(rawComplete&&!bakedOwned&&planJ==null)({rawInteraction=true})else null,
-                            drawClock=rowDrawClock, stripeSlot=slot, widthCache=rowTextWidths) { onDriver(number) }
+                            drawClock=rowDrawClock, stripeSlot=slot, widthCache=rowTextWidths,
+                            television = television, bakedOwned = bakedOwned, onClick = openOnboard)
                     }
                 }
                 }
