@@ -1172,7 +1172,8 @@ class AppState(
     private fun sendLocalCastVolume() {
         localConnection?.send(app.grandvisor.cast.local.FcastProtocol.SET_VOLUME,
             JSONObject().put("volume", castCoordinator.localReceiverVolume(mutedAll ||
-                externalArchiveHandoff?.muteRequested == true || pairedToGoogleTransfer?.muteRequested == true)))
+                externalArchiveHandoff?.muteRequested == true || pairedToGoogleTransfer?.muteRequested == true ||
+                pairedDestinationTransfer?.muteRequested == true)))
     }
     private var localChosen = false
     var castDeviceName by mutableStateOf("TV")
@@ -1237,15 +1238,17 @@ class AppState(
         var job: Job? = null
     }
     private var pairedToGoogleTransfer: PairedToGoogleTransfer? = null
-    private class GoogleToPairedTransfer(
+    private class PairedDestinationTransfer(
         val incumbent: app.grandvisor.cast.SceneCastRelay,
-        val client: com.google.android.gms.cast.framework.media.RemoteMediaClient,
-        val googleLoadId: String,
+        val origin: ExternalArchiveReceiver,
+        val incumbentLoadId: String,
     ) {
+        val ticket = java.util.UUID.randomUUID().toString()
+        val muted = kotlinx.coroutines.CompletableDeferred<Boolean>()
         var job: Job? = null
         var muteRequested = false
     }
-    private var googleToPairedTransfer: GoogleToPairedTransfer? = null
+    private var pairedDestinationTransfer: PairedDestinationTransfer? = null
     private var googleRenderingPositionMs: Long? = null
     private var googleSettingsAppliedId: String? = null
     private var googleLoading = false
@@ -1687,10 +1690,10 @@ class AppState(
         }
     }
     internal fun connectLocalCast(device: app.grandvisor.cast.local.PitwallDevice, televisionCode: String? = null) {
-        if (!localChosen && castPlaybackHandedOff && castRelay != null && mapMode == MapMode.OFF && !towerOpen &&
+        if (castPlaybackHandedOff && castRelay != null && mapMode == MapMode.OFF && !towerOpen &&
             hasVerifiedClearCastScene(tiles)) {
-            if (!tryStageGoogleToPaired(device, televisionCode) && googleToPairedTransfer == null) {
-                castStatus = "GrandVisor TV could not prepare this replay. Playback stayed on Google Cast."
+            if (!tryStagePairedDestination(device, televisionCode) && pairedDestinationTransfer == null) {
+                castStatus = "The selected TV could not prepare this replay. Playback stayed on $castDeviceName."
                 message = castStatus
             }
             return
@@ -1701,22 +1704,55 @@ class AppState(
         connectLocalCastAttempt(device, null, true, televisionCode)
     }
 
-    private fun ownsGooglePairedIncumbent(transfer: GoogleToPairedTransfer): Boolean = !localChosen &&
-        castPlaybackHandedOff && castSceneConfirmed && castRelay === transfer.incumbent &&
-        googleLoadId == transfer.googleLoadId && ownedGoogleRemoteClient() === transfer.client
+    private fun ownsPairedDestinationIncumbent(transfer: PairedDestinationTransfer): Boolean =
+        castPlaybackHandedOff && castSceneConfirmed && castRelay === transfer.incumbent && when (val origin = transfer.origin) {
+            is ExternalArchiveReceiver.Paired -> localChosen && localConnection === origin.connection &&
+                castCoordinator.accepts(transfer.incumbentLoadId)
+            is ExternalArchiveReceiver.Google -> !localChosen && googleLoadId == transfer.incumbentLoadId &&
+                ownedGoogleRemoteClient() === origin.client
+        }
 
-    private fun tryStageGoogleToPaired(device: app.grandvisor.cast.local.PitwallDevice, televisionCode: String?): Boolean {
-        if (castBusy || castRemoteBuffering || castReplacementPending || !castSceneConfirmed || !googleHasPlayed ||
-            googleLoading || externalDisplayRequested) return false
+    private suspend fun mutePairedDestinationIncumbent(transfer: PairedDestinationTransfer): Boolean {
+        transfer.muteRequested = true
+        return when (val origin = transfer.origin) {
+            is ExternalArchiveReceiver.Google -> setGoogleHandoffMute(origin.client, true)
+            is ExternalArchiveReceiver.Paired -> origin.connection.send(app.grandvisor.cast.local.FcastProtocol.UI_CONTROL,
+                JSONObject().put("action", "outputHandoffMute").put("playbackId", transfer.incumbentLoadId)
+                    .put("ticket", transfer.ticket)) &&
+                kotlinx.coroutines.withTimeoutOrNull(CAST_RETAINED_LAYOUT_RECEIPT_MS) { transfer.muted.await() } == true
+        }
+    }
+
+    private fun restorePairedDestinationIncumbent(transfer: PairedDestinationTransfer) {
+        when (val origin = transfer.origin) {
+            is ExternalArchiveReceiver.Google -> runCatching { origin.client.setStreamMute(mutedAll) }
+            is ExternalArchiveReceiver.Paired -> origin.connection.send(app.grandvisor.cast.local.FcastProtocol.UI_CONTROL,
+                JSONObject().put("action", "outputHandoffRestore").put("playbackId", transfer.incumbentLoadId)
+                    .put("ticket", transfer.ticket).put("volume", if (mutedAll) 0 else 1))
+        }
+    }
+
+    private fun tryStagePairedDestination(device: app.grandvisor.cast.local.PitwallDevice, televisionCode: String?): Boolean {
+        if (castBusy || castRemoteBuffering || castReplacementPending || !castSceneConfirmed || externalDisplayRequested)
+            return false
         val incumbent = castRelay ?: return false
         if (incumbent.session.sourceLabels.size < 2) return false
-        val client = ownedGoogleRemoteClient() ?: return false
+        val (origin, incumbentLoad) = if (localChosen) {
+            val connection = localConnection?.takeIf { it.secureSession != null } ?: return false
+            if (!localReady || !localOutputHandoffMuteSupported ||
+                (connection.socket.inetAddress == device.address && connection.socket.port == device.port)) return false
+            ExternalArchiveReceiver.Paired(connection) to localLoadId
+        } else {
+            if (!googleHasPlayed || googleLoading) return false
+            val client = ownedGoogleRemoteClient() ?: return false
+            ExternalArchiveReceiver.Google(client) to googleLoadId
+        }
         val account = api
         val token = account.ascendon ?: return false
         val entitlement = account.entitlement ?: return false
         val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return false
         val permission = playOfferEpoch.ticket()
-        val transfer = GoogleToPairedTransfer(incumbent, client, googleLoadId)
+        val transfer = PairedDestinationTransfer(incumbent, origin, incumbentLoad)
         val loadId = java.util.UUID.randomUUID().toString()
         val candidate = app.grandvisor.cast.local.PairedArchiveHandoff(loadId, android.os.SystemClock::elapsedRealtime)
         val selection = localCastSelection()
@@ -1724,7 +1760,9 @@ class AppState(
         val advancing = playing
         val speed = playbackSpeed
         val protocol = app.grandvisor.cast.local.FcastProtocol
-        fun current() = googleToPairedTransfer === transfer && ownsGooglePairedIncumbent(transfer) &&
+        fun incumbentPosition() = (origin as? ExternalArchiveReceiver.Google)?.client?.approximateStreamPosition ?: castFramePositionMs
+        fun incumbentBuffering() = (origin as? ExternalArchiveReceiver.Google)?.client?.isBuffering ?: castRemoteBuffering
+        fun current() = pairedDestinationTransfer === transfer && ownsPairedDestinationIncumbent(transfer) &&
             localCastSelection() == selection && hudClockEpoch == epoch && playing == advancing && playbackSpeed == speed &&
             !externalDisplayRequested && mapMode == MapMode.OFF && !towerOpen && hasVerifiedClearCastScene(tiles) &&
             auth == AuthState.SIGNED_IN && api === account && account.ascendon == token && account.entitlement == entitlement &&
@@ -1789,16 +1827,16 @@ class AppState(
                 }
                 val relay = requireNotNull(pendingRelay)
                 val scene = awaitCastLayout { castVideoScene(relay.session) }
-                if (!current() || client.isBuffering) return@launch
+                if (!current() || incumbentBuffering()) return@launch
                 val load = JSONObject().put("container", "application/x-mpegURL").put("url", relay.googleCastMediaUrl)
-                    .put("time", client.approximateStreamPosition / 1_000.0).put("speed", speed).put("volume", 0)
+                    .put("time", incumbentPosition() / 1_000.0).put("speed", speed).put("volume", 0)
                     .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV")
                         .put("custom", JSONObject().put("playbackId", loadId)
                             .put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(scene))))
                 if (!link.sendPlaybackLoad(load, advancing)) return@launch
                 fun candidatePosition() = candidate.playingPosition(advancing, speed, CAST_EXTERNAL_LIVE_CLOCK_AGE_MS)
                 fun aligned() = candidatePosition()?.let {
-                    abs(it - client.approximateStreamPosition) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS && !client.isBuffering
+                    abs(it - incumbentPosition()) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS && !incumbentBuffering()
                 } == true
                 val ready = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
                     var correction = 0L
@@ -1807,20 +1845,19 @@ class AppState(
                         if (!current()) return@withTimeoutOrNull false
                         if (aligned()) return@withTimeoutOrNull true
                         if (attempt == 2) return@withTimeoutOrNull false
-                        val target = client.approximateStreamPosition + correction
+                        val target = incumbentPosition() + correction
                         val started = android.os.SystemClock.elapsedRealtime()
                         if (!candidate.requestAlignment(link, target)) return@withTimeoutOrNull false
                         while (current() && candidatePosition() == null) kotlinx.coroutines.delay(40L)
                         if (!current()) return@withTimeoutOrNull false
                         if (aligned()) return@withTimeoutOrNull true
-                        val lag = client.approximateStreamPosition - requireNotNull(candidatePosition())
+                        val lag = incumbentPosition() - requireNotNull(candidatePosition())
                         correction = if (advancing) lag.coerceIn(0L, android.os.SystemClock.elapsedRealtime() - started) else 0L
                     }
                     false
                 } == true
                 if (!ready || !current() || !aligned()) return@launch
-                transfer.muteRequested = true
-                if (!setGoogleHandoffMute(client, true) || !current() || !aligned()) return@launch
+                if (!mutePairedDestinationIncumbent(transfer) || !current() || !aligned()) return@launch
                 val requestedMute = mutedAll
                 if (!candidate.requestVolume(link, if (requestedMute) 0 else 1) ||
                     kotlinx.coroutines.withTimeoutOrNull(CAST_RETAINED_LAYOUT_RECEIPT_MS) { candidate.volumeApplied.await() } == null ||
@@ -1829,7 +1866,7 @@ class AppState(
                 val status = candidate.status ?: return@launch
                 val position = candidatePosition() ?: return@launch
                 val wall = remoteWallClockBaseMs ?: castSourceWallClockBaseMs
-                googleToPairedTransfer = null
+                pairedDestinationTransfer = null
                 stopCasting(resumeLocal = false, retainConnectionService = true)
                 adoptedAttempt = localConnectionGeneration
                 localConnection = link
@@ -1849,32 +1886,32 @@ class AppState(
                 startCastSceneUpdates(relay)
                 castStatus = "Playing on $castDeviceName."
                 message = castStatus
-                android.util.Log.i("PitwallCast", "GOOGLE_PAIRED_HANDOFF from=${transfer.googleLoadId} to=$loadId epoch=${status.epoch}")
+                android.util.Log.i("PitwallCast", "PAIRED_DESTINATION_HANDOFF from=$incumbentLoad to=$loadId epoch=${status.epoch}")
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (failure: Exception) {
-                android.util.Log.w("PitwallCast", "GOOGLE_PAIRED_HANDOFF_FAILED type=${failure.javaClass.simpleName}")
+                android.util.Log.w("PitwallCast", "PAIRED_DESTINATION_HANDOFF_FAILED type=${failure.javaClass.simpleName}")
             } finally {
                 if (adoptedAttempt == null) {
                     pendingConnection?.close() ?: runCatching { provisional?.socket?.close() }
                     castResources.closeArchiveSession(pendingRelay)
                 }
-                if (googleToPairedTransfer === transfer) {
-                    googleToPairedTransfer = null
+                if (pairedDestinationTransfer === transfer) {
+                    pairedDestinationTransfer = null
                     castBusy = false
                     castAwaitingTvApprovalCode = null
-                    if (ownsGooglePairedIncumbent(transfer)) {
-                        if (transfer.muteRequested) runCatching { client.setStreamMute(mutedAll) }
-                        castStatus = "GrandVisor TV could not take over. Playback stayed on Google Cast."
+                    if (ownsPairedDestinationIncumbent(transfer)) {
+                        if (transfer.muteRequested) restorePairedDestinationIncumbent(transfer)
+                        castStatus = "The selected TV could not take over. Playback stayed on $castDeviceName."
                         message = castStatus
                     }
                 }
             }
         }
         transfer.job = work
-        googleToPairedTransfer = transfer
+        pairedDestinationTransfer = transfer
         castPickerOpen = false
         castBusy = true
-        castStatus = "Preparing GrandVisor TV while Google Cast keeps playing…"
+        castStatus = "Preparing ${device.name} while $castDeviceName keeps playing…"
         message = castStatus
         work.start()
         return true
@@ -2096,6 +2133,11 @@ class AppState(
                         if (transfer != null && transfer.muteRequested && ownsPairedGoogleIncumbent(transfer) &&
                             transfer.pairedLoadId == body.optString("playbackId") && transfer.ticket == body.optString("ticket"))
                             transfer.muted.complete(true)
+                        val destination = pairedDestinationTransfer
+                        if (destination != null && destination.origin is ExternalArchiveReceiver.Paired &&
+                            destination.muteRequested && ownsPairedDestinationIncumbent(destination) &&
+                            destination.incumbentLoadId == body.optString("playbackId") && destination.ticket == body.optString("ticket"))
+                            destination.muted.complete(true)
                         return
                     }
                     if (action == "retainedLayoutSubmitted") {
@@ -3742,7 +3784,7 @@ class AppState(
                                  preserveDirectHandoff: Boolean = false, preparedExternalFeed: FeedPlayer? = null) {
         cancelExternalArchiveHandback()
         pairedToGoogleTransfer?.job?.cancel()
-        googleToPairedTransfer?.job?.cancel()
+        pairedDestinationTransfer?.job?.cancel()
         val transfer = googlePresentationTransfer
         googlePresentationTransfer = null
         transfer?.job?.cancel()
@@ -18179,7 +18221,7 @@ class AppState(
             if (localChosen) sendLocalCastVolume()
             else if (googlePresentationTransfer == null)
                 ownedGoogleRemoteClient()?.setStreamMute(mutedAll || externalArchiveHandoff?.muteRequested == true ||
-                    googleToPairedTransfer?.muteRequested == true)
+                    pairedDestinationTransfer?.muteRequested == true)
         }
         val playLocalAudio = localProgrammeAudible
         if (directAvcRoute()) avcProgramme().feed.player.volume = if (playLocalAudio) 1f else 0f
