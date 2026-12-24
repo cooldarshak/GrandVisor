@@ -4036,6 +4036,8 @@ class AppState(
         // wireless Presentation during the transition.
         val retainPresentation = externalDisplayActive && (localChosen || googlePresentationTransfer != null)
         val bakeClear = verifiedClear && !retainPresentation
+        val bakeForDirector = bakeClear && settings.directorMode == DirectorMode.AUTO &&
+            !castPlaybackHandedOff && !controllerSecurity.secure()
         val overlayRoute = app.grandvisor.cast.CastOverlayDeliveryPolicy.choose(
             bakeClear, localChosen, usesLayoutCastReceiver)
         val overlaysRequested = towerOpen || mapMode != MapMode.OFF
@@ -4058,7 +4060,7 @@ class AppState(
             message = castStatus
             return
         }
-        if (bakeClear && !googleTimingCandidate()) {
+        if (bakeClear && (bakeForDirector || !googleTimingCandidate())) {
             // The composed VIDEO track has passed the clear-CMAF gate. Source-player
             // DRM keys or a licence URL do not retroactively encrypt these samples.
             // PixelCopy separately refuses a FLAG_SECURE window.
@@ -14245,7 +14247,7 @@ class AppState(
                     if (!currentAddition() || !selectionTransitions.accept(transition)) return@task
                     val candidate = ProtectedDirectorEdit(directorPit.admission, transition, output, draft.toList(), added)
                     edit = candidate
-                    if (isLive) {
+                    if (isLive && composedLiveProgrammeClock == null) {
                         val labels = (tiles + draft).map { it.feed.sourceStream.profileLabel }
                         startRealF1DashCapture(contentId, labels, directorEdit = candidate)
                     } else {
@@ -15652,23 +15654,30 @@ class AppState(
             programme.feed.playerOrNull?.isPlaying != true) return null
         val output = protectedPlaybackOutput() ?: return null
         val localKey = exactDirectorRoute(host.feed) ?: return null
-        val key = if (output.presentation == null) localKey else localKey.copy(
-            protectedPresentationProfile = output.presentation.protectedQualificationProfile ?: return null)
-        val policy = qualifiedDirectorPolicy(key)?.takeIf {
-            if (isLive) it.protectedLiveEdits else it.protectedReplayEdits
-        } ?: return null
-        return policy.takeIf {
-            val sources = tiles.map { tile -> tile.feed.sourceStream }
-            val retain = if (isLive)
-                playbackSpeed == 1f && !speedHeld &&
-                    canRetainLiveHost(programme.contentId, sources.map { stream -> stream.profileLabel }, output = output) &&
-                    liveSelectionSharesOffer(programme.contentId, sources) && directorLiveProgrammeHasReserve()
-            else canRetainRollingHost(programme.contentId, sources, backendConfirmed = true, outputOwner = output)
-            retain &&
-                host.feed.canKeepRollingVideoRole(scene.descriptor, false) &&
-                externalProgrammeFrameReady(programme) &&
-                scene.submitted?.windows?.any { window -> window.id == programme.id } == true
+        val sources = tiles.map { tile -> tile.feed.sourceStream }
+        val positionedLive = composedLiveProgrammeClock != null
+        val retainedOwner = if (isLive && !positionedLive) {
+            canRetainLiveHost(programme.contentId, sources.map { it.profileLabel }, output = output)
+        } else canRetainRollingHost(programme.contentId, sources, backendConfirmed = true, outputOwner = output)
+        if (!retainedOwner || !host.feed.canKeepRollingVideoRole(scene.descriptor, false) ||
+            !externalProgrammeFrameReady(programme) || scene.submitted?.windows?.any { it.id == programme.id } != true ||
+            isLive && (playbackSpeed != 1f || speedHeld || !liveSelectionSharesOffer(programme.contentId, sources) ||
+                !directorLiveProgrammeHasReserve())) return null
+
+        val key = if (output.presentation == null) localKey else output.presentation.protectedQualificationProfile?.let {
+            localKey.copy(protectedPresentationProfile = it)
         }
+        key?.let(::qualifiedDirectorPolicy)?.let { policy ->
+            return policy.takeIf { if (isLive) it.protectedLiveEdits else it.protectedReplayEdits }
+        }
+        val player = host.feed.playerOrNull ?: return null
+        if (localKey.output != "COMPOSED_SURFACE_VIEW" ||
+            host.feed.usesSoftwareDrm || !host.feed.hasLoadedDrmKeys || host.feed.activeVideoDecoderHardware != "hardware YES" ||
+            player.playbackState != Player.STATE_READY || player.playerError != null || composedArchiveFillingBuffer ||
+            archiveWorkThermalStatus !in 0..2 || output.presentation?.let {
+                !it.supportsProtectedEdits() || !host.feed.hasCurrentComposedFrameOnDisplay(it.displayId)
+            } == true) return null
+        return standardDirectorPolicy.copy(protectedReplayEdits = !isLive, protectedLiveEdits = isLive)
     }
 
     private fun directorIndependentEditBlocked(): Boolean =
@@ -15719,7 +15728,8 @@ class AppState(
         val current = programme.feed.sourceStream
         if (Uri.parse(offer.url).scheme != "https" || offer.profileGroup != current.profileGroup) return false
         return when {
-            protectedComposed -> (protocol == ManifestProtocol.DASH || !isLive && protocol == ManifestProtocol.HLS) &&
+            protectedComposed -> (protocol == ManifestProtocol.DASH ||
+                (!isLive || composedLiveProgrammeClock != null) && protocol == ManifestProtocol.HLS) &&
                 offer.licenseUrl != null && offer.licenseUrl == current.licenseUrl &&
                 offer.requestedPlatform == current.requestedPlatform
             independentPlayers -> (protocol == ManifestProtocol.HLS || protocol == ManifestProtocol.DASH) &&
@@ -15794,7 +15804,7 @@ class AppState(
         if (!selectionTransitions.isPending(epoch) || !selectionTransitions.accept(epoch)) return
         directorProtectedRetireRetryAtMs = now + DIRECTOR_PROTECTED_RETIRE_RETRY_MS
         val edit = ProtectedDirectorEdit(admission, epoch, output, emptyList())
-        if (live) {
+        if (live && composedLiveProgrammeClock == null) {
             val labels = tiles.filterNot(expired::contains).map { it.feed.sourceStream.profileLabel }
             startRealF1DashCapture(programme.contentId, labels, directorEdit = edit, retiring = expired.toSet())
         } else {
@@ -15811,7 +15821,8 @@ class AppState(
             busy || arranging || layoutSheetOpen || tileMenu != null || PlanRBenchmarkRequest.running) return
         val programme = tiles.singleOrNull { it.audible } ?: return
         val protectedComposed = protectedDirectorPolicy(programme) != null
-        if (!protectedComposed && (settings.decoderMode != DecoderMode.MULTIPLE ||
+        val clearComposed = runningClearProgramme(programme.contentId, allowDirectorOutput = true) != null
+        if (!protectedComposed && !clearComposed && (settings.decoderMode != DecoderMode.MULTIPLE ||
                 decoderMode != DecoderMode.MULTIPLE || protectedCompositionHost != null ||
                 directorIndependentEditBlocked() || !directorIndependentOutputAllowed(programme.feed))) return
         val automatic = settings.directorMode == DirectorMode.AUTO
@@ -15826,12 +15837,19 @@ class AppState(
                     tile.feed === owned.feed && tile.channel == owned.channel) add(tile)
             }
         }.filter { it in tiles && it.contentId == programme.contentId && isTemporaryDirectorOnboard(it) }
+        if (expired.isEmpty()) return
+        cameraInput(programme.contentId, tiles.filterNot { it in expired }.map { it.channel }, "DIRECTOR_DISABLED_CLOSE")
         if (protectedComposed) {
             startProtectedDirectorRemoval(programme, expired)
             return
         }
-        if (expired.isEmpty()) return
-        cameraInput(programme.contentId, tiles.filterNot { it in expired }.map { it.channel }, "DIRECTOR_DISABLED_CLOSE")
+        if (clearComposed) {
+            if (removeDirectorOnboards(programme, expired)) expired.forEach { tile ->
+                directorPitFeeds.remove(tile)
+                directorCoverageFeeds.remove(tile)
+            }
+            return
+        }
         expired.forEach { tile ->
             removeCommitted(tile, null, cancelOffer = false)
             if (tile !in tiles) {
