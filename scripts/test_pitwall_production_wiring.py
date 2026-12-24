@@ -2774,13 +2774,17 @@ class ProductionWiringTests(unittest.TestCase):
     def test_paired_clear_archive_waits_for_wireless_video_and_receiver_mute_before_takeover(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
         handback = sender.split("private fun stageExternalArchiveHandback(", 1)[1].split(
-            "internal fun ownsExternalDisplay(", 1)[0]
-        request = handback.index('put("action", "outputHandoffMute")')
+            "private suspend fun muteExternalArchiveReceiver(", 1)[0]
+        request = handback.index("val muted = muteExternalArchiveReceiver(handoff)")
         self.assertLess(handback.index("feed.prepareMutedOutputAudio()"), handback.index("externalProgrammeFrameReady"))
         self.assertLess(handback.index("externalProgrammeFrameReady"), request)
-        self.assertLess(handback.index("handoff.muted.await()"), handback.index("preparedExternalFeed = feed"))
+        self.assertLess(request, handback.index("preparedExternalFeed = feed"))
         ack = sender.split('action == "outputHandoffMuted"', 1)[1].split('action == "retainedLayoutSubmitted"', 1)[0]
-        self.assertLess(ack.index("handoff.ticket == body.optString"), ack.index("handoff.muted.complete(Unit)"))
+        self.assertLess(ack.index("handoff.ticket == body.optString"), ack.index("handoff.muted.complete(true)"))
+        google = sender.split("private suspend fun muteExternalArchiveReceiver(", 1)[1].split(
+            "private fun cancelExternalArchiveHandback(", 1)[0]
+        self.assertLess(google.index("receiver.client.setStreamMute(true)"), google.index("handoff.muted.complete(result.status.isSuccess)"))
+        self.assertLess(google.index("ownsExternalArchiveReceiver(handoff)"), google.index("handoff.muted.complete(result.status.isSuccess)"))
         receiver = contents("app/src/main/java/app/grandvisor/cast/local/PitwallReceiverActivity.kt")
         mute = receiver.split('"outputHandoffMute" -> {', 1)[1].split('"cancelReplacement"', 1)[0]
         self.assertLess(mute.index("applyReceiverVolume(current)"), mute.index("current.createMessage"))

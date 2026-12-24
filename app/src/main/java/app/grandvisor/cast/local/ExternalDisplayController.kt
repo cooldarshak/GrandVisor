@@ -128,7 +128,7 @@ internal class ExternalDisplayController(private val activity: FragmentActivity,
             }
             if (!app.ownsExternalDisplay(output)) return
             app.reportExternalDisplayStatus(if (app.externalDisplayPreparing)
-                "Preparing ${display.name}. The paired TV keeps playing until the wireless picture is ready."
+                "Preparing ${display.name}. The current cast keeps playing until the wireless picture is ready."
             else "Video moved to ${display.name}. This phone controls playback. Miracast encoding quality is negotiated by the devices.")
         } catch (error: RuntimeException) {
             if (!dismiss()) return
