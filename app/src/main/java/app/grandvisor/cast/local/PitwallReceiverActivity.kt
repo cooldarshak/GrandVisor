@@ -1598,7 +1598,8 @@ class PitwallReceiverActivity : ComponentActivity() {
                                          bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
                 if (player !== next) return
                 val owner = playbackOf(eventTime)
-                if (owner != null && owner == playbackId() && pendingAuthorization != null) optionalReplayWarmup?.cancel()
+                if (owner != null && owner == playbackId() && pendingAuthorization != null)
+                    cancelOptionalReplayWarmup("AUDIO_UNDERRUN")
                 if (DiagnosticLogs.recording) Log.w("PitwallReceiver", "RECEIVER_REPLAY_AUDIO_UNDERRUN " +
                     "load=${owner.orEmpty()} activeLoad=${playbackId()} candidate=${pendingAuthorization?.id.orEmpty()} " +
                     "elapsedMs=${eventTime.realtimeMs} bufferMs=$bufferSizeMs lastFeedMs=$elapsedSinceLastFeedMs")
@@ -1929,6 +1930,12 @@ class PitwallReceiverActivity : ComponentActivity() {
         if (!approved) return
         receiverMemorySnapshot?.invoke()
         pendingAuthorization?.let{pendingLoad->
+            val incumbent = retainedLoadRollback?.owner?.takeIf { player === it }
+            if (incumbent?.playWhenReady == true && optionalReplayWarmup?.isActive == true) {
+                val bufferedMs = incumbent.totalBufferedDuration
+                if (incumbent.playbackState != Player.STATE_READY || bufferedMs < PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS)
+                    cancelOptionalReplayWarmup("PROGRAMME_RESERVE", bufferedMs)
+            }
             val requested=pendingLoad.snapshot()
             // No old-player duration, wall clock, captions, codec metadata,
             // or rendering acknowledgement may be reported for this load.
@@ -1995,6 +2002,14 @@ class PitwallReceiverActivity : ComponentActivity() {
                 }
             })
         connection?.send(FcastProtocol.VOLUME_UPDATE, JSONObject().put("generationTime", System.currentTimeMillis()).put("volume", current?.volume ?: 1f))
+    }
+
+    private fun cancelOptionalReplayWarmup(reason: String, bufferedMs: Long? = null) {
+        val work = optionalReplayWarmup?.takeIf { it.isActive } ?: return
+        optionalReplayWarmup = null
+        work.cancel()
+        if (DiagnosticLogs.recording) Log.i("PitwallReceiver", "CAST_REPLAY_STARTUP_YIELDED " +
+            "load=${playbackId()} candidate=${pendingAuthorization?.id.orEmpty()} reason=$reason bufferedMs=$bufferedMs")
     }
     private fun stopPlayback() {
         ++loadEpoch

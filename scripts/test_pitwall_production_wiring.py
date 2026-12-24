@@ -3418,7 +3418,9 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("window.mediaItem.mediaId != playbackId()", receiver)
         self.assertIn("retainedCodec=${samePlayerDecoderSerial == videoDecoderSerial}", receiver)
         self.assertIn("if (retainedPlayerLoad == null) showReceiverControls()", receiver)
-        self.assertIn("owner == playbackId() && pendingAuthorization != null) optionalReplayWarmup?.cancel()", receiver)
+        self.assertIn('if (owner != null && owner == playbackId() && pendingAuthorization != null)\n'
+                      '                    cancelOptionalReplayWarmup("AUDIO_UNDERRUN")', receiver)
+        self.assertIn('cancelOptionalReplayWarmup("PROGRAMME_RESERVE", bufferedMs)', receiver)
 
     def test_protected_director_keeps_draft_cameras_out_of_the_installed_selection(self):
         sender = contents("app/src/main/java/app/grandvisor/AppState.kt")
