@@ -1238,8 +1238,12 @@ class AppState(
         var job: Job? = null
     }
     private var pairedToGoogleTransfer: PairedToGoogleTransfer? = null
+    private sealed interface PairedDestinationMedia {
+        data class Clear(val relay: app.grandvisor.cast.SceneCastRelay) : PairedDestinationMedia
+        data class Direct(val route: app.grandvisor.cast.DirectCastRoute) : PairedDestinationMedia
+    }
     private class PairedDestinationTransfer(
-        val incumbent: app.grandvisor.cast.SceneCastRelay,
+        val media: PairedDestinationMedia,
         val origin: ExternalArchiveReceiver,
         val incumbentLoadId: String,
     ) {
@@ -1690,9 +1694,9 @@ class AppState(
         }
     }
     internal fun connectLocalCast(device: app.grandvisor.cast.local.PitwallDevice, televisionCode: String? = null) {
-        if (castPlaybackHandedOff && castRelay != null && mapMode == MapMode.OFF && !towerOpen &&
-            hasVerifiedClearCastScene(tiles)) {
-            if (!tryStagePairedDestination(device, televisionCode) && pairedDestinationTransfer == null) {
+        val media = pairedDestinationMedia()
+        if (castPlaybackHandedOff && media != null && mapMode == MapMode.OFF && !towerOpen) {
+            if (!tryStagePairedDestination(device, televisionCode, media) && pairedDestinationTransfer == null) {
                 castStatus = "The selected TV could not prepare this replay. Playback stayed on $castDeviceName."
                 message = castStatus
             }
@@ -1704,8 +1708,16 @@ class AppState(
         connectLocalCastAttempt(device, null, true, televisionCode)
     }
 
+    private fun pairedDestinationMedia(): PairedDestinationMedia? {
+        castRelay?.takeIf { hasVerifiedClearCastScene(tiles) }?.let { return PairedDestinationMedia.Clear(it) }
+        val route = directCast ?: return null
+        val tile = tiles.singleOrNull()?.takeIf { it.audible && it.id == route.tileId && it.contentId == route.contentId &&
+            it.channel.channelId == route.channel && it.feed.sourceStream.profileLabel == route.label && !isLiveCastSource(it) }
+        return if (localChosen && tile != null) PairedDestinationMedia.Direct(route) else null
+    }
+
     private fun ownsPairedDestinationIncumbent(transfer: PairedDestinationTransfer): Boolean =
-        castPlaybackHandedOff && castSceneConfirmed && castRelay === transfer.incumbent && when (val origin = transfer.origin) {
+        castPlaybackHandedOff && castSceneConfirmed && pairedDestinationMedia() == transfer.media && when (val origin = transfer.origin) {
             is ExternalArchiveReceiver.Paired -> localChosen && localConnection === origin.connection &&
                 castCoordinator.accepts(transfer.incumbentLoadId)
             is ExternalArchiveReceiver.Google -> !localChosen && googleLoadId == transfer.incumbentLoadId &&
@@ -1732,11 +1744,10 @@ class AppState(
         }
     }
 
-    private fun tryStagePairedDestination(device: app.grandvisor.cast.local.PitwallDevice, televisionCode: String?): Boolean {
+    private fun tryStagePairedDestination(device: app.grandvisor.cast.local.PitwallDevice, televisionCode: String?,
+                                          media: PairedDestinationMedia): Boolean {
         if (castBusy || castRemoteBuffering || castReplacementPending || !castSceneConfirmed || externalDisplayRequested)
             return false
-        val incumbent = castRelay ?: return false
-        if (incumbent.session.sourceLabels.size < 2) return false
         val (origin, incumbentLoad) = if (localChosen) {
             val connection = localConnection?.takeIf { it.secureSession != null } ?: return false
             if (!localReady || !localOutputHandoffMuteSupported ||
@@ -1752,10 +1763,11 @@ class AppState(
         val entitlement = account.entitlement ?: return false
         val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return false
         val permission = playOfferEpoch.ticket()
-        val transfer = PairedDestinationTransfer(incumbent, origin, incumbentLoad)
+        val transfer = PairedDestinationTransfer(media, origin, incumbentLoad)
         val loadId = java.util.UUID.randomUUID().toString()
         val candidate = app.grandvisor.cast.local.PairedArchiveHandoff(loadId, android.os.SystemClock::elapsedRealtime)
         val selection = localCastSelection()
+        val selectedFeeds = tiles.map { it.feed }
         val epoch = hudClockEpoch
         val advancing = playing
         val speed = playbackSpeed
@@ -1763,8 +1775,9 @@ class AppState(
         fun incumbentPosition() = (origin as? ExternalArchiveReceiver.Google)?.client?.approximateStreamPosition ?: castFramePositionMs
         fun incumbentBuffering() = (origin as? ExternalArchiveReceiver.Google)?.client?.isBuffering ?: castRemoteBuffering
         fun current() = pairedDestinationTransfer === transfer && ownsPairedDestinationIncumbent(transfer) &&
-            localCastSelection() == selection && hudClockEpoch == epoch && playing == advancing && playbackSpeed == speed &&
-            !externalDisplayRequested && mapMode == MapMode.OFF && !towerOpen && hasVerifiedClearCastScene(tiles) &&
+            localCastSelection() == selection && tiles.map { it.feed } == selectedFeeds &&
+            hudClockEpoch == epoch && playing == advancing && playbackSpeed == speed &&
+            !externalDisplayRequested && mapMode == MapMode.OFF && !towerOpen &&
             auth == AuthState.SIGNED_IN && api === account && account.ascendon == token && account.entitlement == entitlement &&
             DefaultNetworkEpoch.snapshot() == network && playOfferEpoch.owns(permission)
         val work = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
@@ -1813,26 +1826,45 @@ class AppState(
                 val capabilities = kotlinx.coroutines.withTimeoutOrNull(95_000L) { candidate.capabilities.await() } ?: return@launch
                 if (!current()) return@launch
                 castAwaitingTvApprovalCode = null
-                val address = (link.socket.localAddress as? java.net.Inet4Address)?.hostAddress ?: return@launch
-                val factory = PlanRMediaTransport.factory(userAgent, mapOf("ascendontoken" to token, "entitlementtoken" to entitlement))
-                kotlinx.coroutines.withTimeout(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        incumbent.session.awaitProgramme(incumbent.programmeLabel)
-                        val relay = app.grandvisor.cast.SceneCastRelay(incumbent.session,
-                            app.grandvisor.tiled.CmafHttpReader(MediaOriginRecovery.Factory(factory)), address,
-                            peer = link.socket.inetAddress, tls = secured.session, programmeLabel = incumbent.programmeLabel)
-                        pendingRelay = relay
-                        kotlinx.coroutines.runInterruptible { relay.validateAudio() }
+                val (load, custom) = when (media) {
+                    is PairedDestinationMedia.Clear -> {
+                        val incumbent = media.relay
+                        val address = (link.socket.localAddress as? java.net.Inet4Address)?.hostAddress ?: return@launch
+                        val factory = PlanRMediaTransport.factory(userAgent, mapOf("ascendontoken" to token, "entitlementtoken" to entitlement))
+                        kotlinx.coroutines.withTimeout(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                incumbent.session.awaitProgramme(incumbent.programmeLabel)
+                                val relay = app.grandvisor.cast.SceneCastRelay(incumbent.session,
+                                    app.grandvisor.tiled.CmafHttpReader(MediaOriginRecovery.Factory(factory)), address,
+                                    peer = link.socket.inetAddress, tls = secured.session, programmeLabel = incumbent.programmeLabel)
+                                pendingRelay = relay
+                                kotlinx.coroutines.runInterruptible { relay.validateAudio() }
+                            }
+                        }
+                        val relay = requireNotNull(pendingRelay)
+                        val scene = awaitCastLayout { castVideoScene(relay.session) }
+                        JSONObject().put("container", "application/x-mpegURL").put("url", relay.googleCastMediaUrl) to
+                            JSONObject().put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(scene))
+                    }
+                    is PairedDestinationMedia.Direct -> {
+                        if (capabilities.optInt("pitwallDirect") != 1 || capabilities.optInt("pitwallWidevine") != 1)
+                            return@launch
+                        val tile = tiles.singleOrNull() ?: return@launch
+                        val route = media.route
+                        val scene = awaitCastLayout { directCastScene(route) }
+                        val request = app.grandvisor.cast.local.ReceiverLicenseRequest(route.contentId, listOf(route.channel), route.channel)
+                        JSONObject().put("container", "application/dash+xml") to JSONObject()
+                            .put("pitwallDirect", true).put("pitwallLicense", request.encode())
+                            .put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(scene)).apply {
+                                if (capabilities.optInt("pitwallDirectQuality") == 1)
+                                    put("pitwallQualityHeight", qualityFor(tile).targetHeight)
+                            }
                     }
                 }
-                val relay = requireNotNull(pendingRelay)
-                val scene = awaitCastLayout { castVideoScene(relay.session) }
                 if (!current() || incumbentBuffering()) return@launch
-                val load = JSONObject().put("container", "application/x-mpegURL").put("url", relay.googleCastMediaUrl)
-                    .put("time", incumbentPosition() / 1_000.0).put("speed", speed).put("volume", 0)
+                load.put("time", incumbentPosition() / 1_000.0).put("speed", speed).put("volume", 0)
                     .put("metadata", JSONObject().put("type", 0).put("title", "GrandVisor TV")
-                        .put("custom", JSONObject().put("playbackId", loadId)
-                            .put("pitwallScene", app.grandvisor.cast.CastSceneProtocol.encode(scene))))
+                        .put("custom", custom.put("playbackId", loadId)))
                 if (!link.sendPlaybackLoad(load, advancing)) return@launch
                 fun candidatePosition() = candidate.playingPosition(advancing, speed, CAST_EXTERNAL_LIVE_CLOCK_AGE_MS)
                 fun aligned() = candidatePosition()?.let {
@@ -1873,7 +1905,10 @@ class AppState(
                 localChosen = true
                 localReady = true
                 applyPairedCapabilities(capabilities, link)
-                castRelay = relay
+                when (media) {
+                    is PairedDestinationMedia.Clear -> castRelay = requireNotNull(pendingRelay)
+                    is PairedDestinationMedia.Direct -> directCast = media.route
+                }
                 castPlaybackHandedOff = true
                 beginLocalCastLoad(loadId)
                 castCoordinator.acceptClock(loadId, status.epoch)
@@ -1883,7 +1918,10 @@ class AppState(
                 castSourceWallClockBaseMs = wall
                 castDeviceName = device.name
                 sendCaptionPreferenceToReceiver()
-                startCastSceneUpdates(relay)
+                when (media) {
+                    is PairedDestinationMedia.Clear -> startCastSceneUpdates(requireNotNull(pendingRelay))
+                    is PairedDestinationMedia.Direct -> startDirectCastSceneUpdates(media.route)
+                }
                 castStatus = "Playing on $castDeviceName."
                 message = castStatus
                 android.util.Log.i("PitwallCast", "PAIRED_DESTINATION_HANDOFF from=$incumbentLoad to=$loadId epoch=${status.epoch}")

@@ -2869,6 +2869,8 @@ class ProductionWiringTests(unittest.TestCase):
             "private suspend fun confirmPairedIdentity(", 1)[0]
         self.assertIn("confirmPairedIdentity(secured, null, televisionCode)", transfer)
         self.assertIn("tls = secured.session", transfer)
+        self.assertIn('put("pitwallDirect", true).put("pitwallLicense", request.encode())', transfer)
+        self.assertIn("listOf(route.channel), route.channel", transfer)
         self.assertIn('put("volume", 0)', transfer)
         self.assertLess(transfer.index("candidate.requestAlignment("), transfer.index("mutePairedDestinationIncumbent(transfer)"))
         self.assertLess(transfer.index("mutePairedDestinationIncumbent(transfer)"), transfer.index("candidate.volumeApplied.await()"))
@@ -2884,6 +2886,8 @@ class ProductionWiringTests(unittest.TestCase):
             "private fun applyOutputHandoffVolume(", 1)[0]
         self.assertIn("correlation.latestSubmittedFrame()", aligned)
         self.assertIn("it.generation > alignment.beforeSeekGeneration", aligned)
+        self.assertIn("it.surfaceGeneration == standardLifecycle.generation", aligned)
+        self.assertIn("it.clockEpoch == timingState.clockEpoch", aligned)
         volume = receiver.split("private fun applyOutputHandoffVolume(", 1)[1].split("private fun showReceiverControls", 1)[0]
         self.assertLess(volume.index("applyReceiverVolume(current)"), volume.index("current.createMessage"))
         self.assertIn("setLooper(current.playbackLooper)", volume)

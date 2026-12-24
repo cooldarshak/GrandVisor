@@ -210,8 +210,11 @@ class PitwallReceiverActivity : ComponentActivity() {
     private var optionalReplayWarmup: Job? = null
     private var outputHandoffMuteTicket: String? = null
     private var outputHandoffVolumeTicket: String? = null
-    private data class HandoffAlignment(val loadId: String, val ticket: String, val beforeSeekGeneration: Long)
+    private data class HandoffAlignment(val loadId: String, val ticket: String, val beforeSeekGeneration: Long,
+                                        val beforeClockEpoch: Long, val requestedAtMs: Long, val direct: Boolean)
     private var pendingHandoffAlignment: HandoffAlignment? = null
+    private data class DirectHandoffFrame(val revision: Long, val surfaceGeneration: Long, val renderedAtMs: Long, val clockEpoch: Long)
+    private var directHandoffFrame: DirectHandoffFrame? = null
     private data class RetainedLoadRollback(val owner:ExoPlayer,val playing:Boolean,
                                             var entitlementUntouched:Boolean=true,
                                             var checkingReplacement:Boolean=false)
@@ -1663,6 +1666,9 @@ class PitwallReceiverActivity : ComponentActivity() {
                 if (player === next && pendingAuthorization==null && view != null && standardOwner?.owns(view) == true &&
                     (scene == null || surfacePlayback(scene, direct)) &&
                     standardLifecycle.acknowledge(output, renderTimeMs)) {
+                    if (eventTime.mediaPeriodId != null && eventTime.mediaPeriodId == eventTime.currentMediaPeriodId)
+                        directHandoffFrame = DirectHandoffFrame((directHandoffFrame?.revision ?: 0L) + 1L,
+                            standardLifecycle.generation, renderTimeMs, timingState.clockEpoch)
                     reportPicture()
                 }
             }
@@ -1871,17 +1877,19 @@ class PitwallReceiverActivity : ComponentActivity() {
 
     private fun alignOutputHandoff(body: JSONObject) {
         val current = player ?: return
-        val correlation = sceneCodecCorrelation ?: return
         val load = body.optString("playbackId")
         val ticket = body.optString("ticket")
+        val direct = surfacePlayback(scene, isDirectPlayback())
         if (connection?.secureSession == null || !active || !renderingReported || pendingAuthorization != null ||
             load.isBlank() || load != playbackId() || ticket.isBlank() || ticket.length > 80 ||
-            current.currentMediaItem?.mediaId != load || (scene?.sources ?: 0) < 2 ||
+            current.currentMediaItem?.mediaId != load || scene == null ||
             current.duration <= 0 || !current.isCurrentMediaItemSeekable) return
         val target = (number(body, "time", 0.0, 604_800.0) * 1000L).toLong()
         if (target >= current.duration) return
-        val previousGeneration = correlation.presentationGeneration
-        pendingHandoffAlignment = HandoffAlignment(load, ticket, previousGeneration)
+        val previousGeneration = if (direct) directHandoffFrame?.revision ?: return
+            else sceneCodecCorrelation?.presentationGeneration ?: return
+        pendingHandoffAlignment = HandoffAlignment(load, ticket, previousGeneration, timingState.clockEpoch,
+            android.os.SystemClock.elapsedRealtime(), direct)
         current.seekTo(target)
     }
 
@@ -1889,15 +1897,23 @@ class PitwallReceiverActivity : ComponentActivity() {
         val alignment = pendingHandoffAlignment ?: return
         val owner = connection?.takeIf { it.secureSession != null } ?: return
         if (alignment.loadId != playbackId() || current.currentMediaItem?.mediaId != alignment.loadId ||
-            !active || pendingAuthorization != null || current.playbackState != Player.STATE_READY || decoderCount != 1) return
-        val correlation = sceneCodecCorrelation ?: return
-        val frame = correlation.latestSubmittedFrame()?.takeIf {
-            it.generation > alignment.beforeSeekGeneration && it.generation == correlation.presentationGeneration
-        } ?: return
+            !active || pendingAuthorization != null || current.playbackState != Player.STATE_READY || decoderCount != 1 ||
+            timingState.clockEpoch <= alignment.beforeClockEpoch) return
+        val frameGeneration = if (alignment.direct) directHandoffFrame?.takeIf {
+            it.revision > alignment.beforeSeekGeneration && it.surfaceGeneration == standardLifecycle.generation &&
+                standardLifecycle.surface != null && it.renderedAtMs >= alignment.requestedAtMs &&
+                it.clockEpoch == timingState.clockEpoch
+        }?.revision else {
+            val correlation = sceneCodecCorrelation ?: return
+            correlation.latestSubmittedFrame()?.takeIf {
+                it.generation > alignment.beforeSeekGeneration && it.generation == correlation.presentationGeneration
+            }?.generation
+        }
+        if (frameGeneration == null) return
         if (!owner.send(FcastProtocol.UI_CONTROL, JSONObject().put("action", "outputHandoffAligned")
                 .put("playbackId", alignment.loadId).put("ticket", alignment.ticket)
                 .put("clockEpoch", timingState.clockEpoch).put("positionMs", controllerPosition())
-                .put("frameGeneration", frame.generation))) return
+                .put("frameGeneration", frameGeneration))) return
         pendingHandoffAlignment = null
     }
 
@@ -2086,6 +2102,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         outputHandoffMuteTicket = null
         outputHandoffVolumeTicket = null
         pendingHandoffAlignment = null
+        directHandoffFrame = null
         retainedLoadRollback=null
         loadingJob?.cancel(); loadingJob = null
         controlsJob?.cancel(); controlsJob = null
