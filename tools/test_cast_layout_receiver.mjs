@@ -87,6 +87,14 @@ assert.equal(channel.rendered(4),false); // same URL, previous generation
 mediaInfo={contentId:'replacement',customData:{playbackId:'load2'}};
 assert.equal(channel.rendered(4),true);
 assert.equal(messages.at(-1).playbackId,'load2');
+const nativeLoad={senderId:'controller',media:{contentId:'protected',customData:{
+  playbackId:'protected-next',pitwallScene:scene,pitwallLicense:{contentId:1,channels:[1]}}}};
+assert.equal(load(nativeLoad),null);
+assert.match(errors.at(-1),/signed-in GrandVisor TV receiver/);
+assert.equal(messages.at(-1).playbackId,'protected-next');
+assert.equal(preservedPictures.at(-1),true);
+assert.equal(channel.rendered(4),true);
+assert.equal(messages.at(-1).playbackId,'load2');
 const baked={version:1,width:960,height:540,atlasWidth:960,atlasHeight:540,sources:1,
   atlasColumns:1,sourceCodedWidth:960,sourceCodedHeight:540,sourceDisplayWidth:960,sourceDisplayHeight:540,
   windows:[{id:0,source:0,x:0,y:0,width:960,height:540,z:0}]};

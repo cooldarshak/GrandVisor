@@ -65,6 +65,8 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
     const data=request.media?.customData;
     const requestedId=typeof data?.playbackId==='string'&&data.playbackId.length<=80?data.playbackId:'';
     try {
+      if(data?.pitwallLicense!=null||data?.pitwallDirect===true)
+        throw Error('This feed needs the signed-in GrandVisor TV receiver.');
       const isBaked=data?.pitwallBaked===true;
       const next=validate(data?.pitwallScene,isBaked);
       const id=data?.playbackId??'';
