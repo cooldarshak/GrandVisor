@@ -9,7 +9,8 @@ import androidx.media3.exoplayer.dash.manifest.DashManifest
 /** Starting coordinates for a frozen, explicit relay manifest with one period. */
 @OptIn(UnstableApi::class)
 internal object ReceiverReplayWindow {
-    fun startPositionMs(manifest: DashManifest, originMs: Long, targetMs: Long): Long? {
+    fun startPositionMs(manifest: DashManifest, originMs: Long, targetMs: Long,
+                        actualWindowStartUs: Long? = null): Long? {
         if (originMs < 0 || targetMs < originMs || targetMs > 604_800_000L || manifest.periodCount != 1) return null
         val period = manifest.getPeriod(0)
         if (period.startMs != 0L) return null
@@ -24,9 +25,13 @@ internal object ReceiverReplayWindow {
                 it.isExplicit && it.getSegmentCount(durationUs) > 0
             } ?: return null
         }
-        val windowStartUs = indexes.maxOf { it.getTimeUs(it.firstSegmentNum) }.coerceAtLeast(0L)
+        val firstCommonUs = indexes.maxOf { it.getTimeUs(it.firstSegmentNum) }.coerceAtLeast(0L)
+        // Preflight estimates the common start from the manifest. At prepare,
+        // Media3 supplies the actual offset, including any live-window trim.
+        val windowStartUs = actualWindowStartUs ?: firstCommonUs
+        if (windowStartUs < 0L) return null
         val targetUs = (targetMs - originMs) * 1_000L
-        if (targetUs < windowStartUs) return null
+        if (targetUs < maxOf(windowStartUs, firstCommonUs)) return null
         val startMs = (targetUs - windowStartUs + 999L) / 1_000L
         val actualUs = windowStartUs + startMs * 1_000L
         return startMs.takeIf { indexes.all { index -> index.covers(actualUs, durationUs) } }

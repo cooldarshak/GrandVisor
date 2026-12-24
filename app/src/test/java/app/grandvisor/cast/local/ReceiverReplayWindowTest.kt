@@ -39,6 +39,23 @@ class ReceiverReplayWindowTest {
         assertEquals(2_800L, ReceiverReplayWindow.startPositionMs(manifest, 10_000L, 17_000L))
     }
 
+    @Test fun recalculatesFromTheWindowMedia3ActuallyOpened() {
+        val preflight = manifest()
+        val loaded = manifest(videoSecond = 7_000)
+        assertEquals(800L, ReceiverReplayWindow.startPositionMs(preflight, 10_000L, 15_000L))
+        assertEquals(300L, ReceiverReplayWindow.startPositionMs(loaded, 10_000L, 15_000L, 4_700_000L))
+        assertNull(ReceiverReplayWindow.startPositionMs(loaded, 10_000L, 15_000L, 5_000_001L))
+        assertNull(ReceiverReplayWindow.startPositionMs(loaded, 10_000L, 16_500L, 4_700_000L))
+    }
+
+    @Test fun anExplicitSeekDuringReplacementUsesTheSameWindowCoverageCheck() {
+        val candidate = PendingReceiverLoad("replacement", 15_000L, true, 1f, 1f)
+        candidate.seek(16_500L)
+        val explicit = candidate.snapshot(15_000L).positionMs
+        assertEquals(2_300L, ReceiverReplayWindow.startPositionMs(manifest(), 10_000L, explicit))
+        assertNull(ReceiverReplayWindow.startPositionMs(manifest(videoSecond = 7_000), 10_000L, explicit))
+    }
+
     private fun manifest(videoSecond: Int = 6_000) = DashManifestParser().parse(
         Uri.parse("https://example.test/manifest.mpd"),
         """

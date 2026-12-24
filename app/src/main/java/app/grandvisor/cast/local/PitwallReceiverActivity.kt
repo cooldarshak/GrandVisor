@@ -184,6 +184,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     // metadata separate from the old player and never acknowledge old frames
     // under the incoming playback ID.
     private var pendingAuthorization: PendingReceiverLoad? = null
+    private var pendingReplayPositionMs by mutableStateOf<Long?>(null)
     private data class RetainedLoadRollback(val owner:ExoPlayer,val playing:Boolean,
                                             var entitlementUntouched:Boolean=true,
                                             var checkingRelay:Boolean=false)
@@ -546,21 +547,14 @@ class PitwallReceiverActivity : ComponentActivity() {
                 else -> {
                     if (!approved) return
                     when (packet.opcode) {
-                        FcastProtocol.PAUSE -> {
-                            desiredPlaying = false
-                            pendingAuthorization?.playing=false
-                            player?.pause()
-                        }
-                        FcastProtocol.RESUME -> {
-                            desiredPlaying = true
-                            val pendingLoad=pendingAuthorization
-                            if(pendingLoad!=null)pendingLoad.playing=true else player?.play()
-                        }
+                        FcastProtocol.PAUSE -> setReceiverPlaying(false)
+                        FcastProtocol.RESUME -> setReceiverPlaying(true)
                         FcastProtocol.STOP -> stopPlayback()
                         FcastProtocol.SEEK -> {
                             val target = (number(body, "time", 0.0, 604800.0) * 1000).toLong()
                             val pendingLoad=pendingAuthorization
                             if(pendingLoad!=null)pendingLoad.seek(target)
+                            else if (pendingReplayPositionMs != null) pendingReplayPositionMs = target
                             else player?.let { current ->
                                 val origin = streamMetadata()?.getLong("originMs")
                                 current.seekTo(ReceiverTimeline.windowSeek(target, origin, windowOffsetMs(current), current.duration))
@@ -610,7 +604,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                                 val current = player
                                 val transport = connection
                                 if (approved && active && transport != null && current != null &&
-                                    !loadingRequested && current.playbackState == Player.STATE_READY) {
+                                    !loadingRequested && pendingReplayPositionMs == null && current.playbackState == Player.STATE_READY) {
                                     receiverClockProbeGate.reply(transport, body, playbackId(), timingState.clockEpoch,
                                         controllerPosition(), current.isPlaying, current.playbackParameters.speed)?.let {
                                         transport.sendOptionalClock(it)
@@ -801,7 +795,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                     }
                 }
                 val continuationId = candidateMetadata.optString("pitwallReplayContinuation")
-                val continuationMs = if (continuationId.isNotEmpty() && !candidate.explicitlySought) {
+                val continuationMs = if (continuationId.isNotEmpty()) {
                     val old = streamMetadata()
                     val replacement = requireNotNull(candidateMetadata.optJSONObject("pitwallStream"))
                     val contentId = replacement.optLong("contentId", -1L)
@@ -815,9 +809,10 @@ class PitwallReceiverActivity : ComponentActivity() {
                     }
                     displayedControllerPosition()
                 } else null
-                val continuationStartMs = continuationMs?.let { time ->
+                val preparedStartMs = continuationMs?.let { time ->
                     val origin = requireNotNull(candidateMetadata.optJSONObject("pitwallStream")).optLong("originMs", -1L)
-                    requireNotNull(verifiedDash?.let { ReceiverReplayWindow.startPositionMs(it, origin, time) }) {
+                    val requestedMs = candidate.snapshot(time).positionMs
+                    requireNotNull(verifiedDash?.let { ReceiverReplayWindow.startPositionMs(it, origin, requestedMs) }) {
                         "The replacement relay does not cover the current TV position"
                     }
                 }
@@ -838,7 +833,6 @@ class PitwallReceiverActivity : ComponentActivity() {
                 // The authorization has not opened a playback decoder or
                 // license session. Retire the old graph before installation.
                 val requested=candidate.snapshot(continuationMs)
-                val preparedStartMs = continuationStartMs.takeUnless { candidate.explicitlySought }
                 nextBody.put("time",requested.positionMs/1000.0)
                     .put("speed",requested.speed).put("volume",requested.volume)
                 loadingJob=null // Do not cancel this coroutine inside stopPlayback.
@@ -848,7 +842,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                 widevine=owned;secureOutput=owned?.secureOutput==true;owned=null
                 if(secureOutput)window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 if (preparedStartMs != null)
-                    Log.i("PitwallReceiver", "CAST_REPLAY_CONTINUATION targetMs=${requested.positionMs} windowPositionMs=$preparedStartMs")
+                    Log.i("PitwallReceiver", "CAST_REPLAY_CONTINUATION_PREFLIGHT targetMs=${requested.positionMs} windowPositionMs=$preparedStartMs")
                 startPlayer(nextBody, preparedStartMs)
             }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
             catch(error:Exception){
@@ -1170,7 +1164,31 @@ class PitwallReceiverActivity : ComponentActivity() {
             }
         })
         val liveWindowRecovery = BakedLiveWindowRecoveryBudget()
+        val originMs = custom?.optJSONObject("pitwallStream")?.optLong("originMs") ?: 0L
+        pendingReplayPositionMs = preparedStartMs?.let { (body.optDouble("time", 0.0) * 1000).toLong() }
         next.addListener(object : Player.Listener {
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                if (player !== next || timeline.isEmpty) return
+                val targetMs = pendingReplayPositionMs ?: return
+                val window = timeline.getWindow(0, Timeline.Window())
+                if (window.isPlaceholder) return
+                // The relay may roll during decoder turnover or TV-owned authorization.
+                // Validate the same race position against the manifest Media3 actually loaded.
+                val manifest = window.manifest as? androidx.media3.exoplayer.dash.manifest.DashManifest
+                val startMs = manifest?.let {
+                    ReceiverReplayWindow.startPositionMs(it, originMs, targetMs, window.positionInFirstPeriodUs)
+                }
+                if (startMs == null || window.durationMs != C.TIME_UNSET && startMs >= window.durationMs) {
+                    fail("The replacement relay no longer covers the requested TV replay position")
+                    return
+                }
+                if (next.currentPosition != startMs) next.seekTo(startMs)
+                pendingReplayPositionMs = null
+                next.playWhenReady = desiredPlaying
+                Log.i("PitwallReceiver", "CAST_REPLAY_CONTINUATION targetMs=$targetMs windowPositionMs=$startMs")
+                sendPlayback()
+            }
+
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
                 if (player !== next) return
                 if(pendingAuthorization!=null){updateReceiverMemoryOwner();return}
@@ -1183,7 +1201,7 @@ class PitwallReceiverActivity : ComponentActivity() {
             }
 
             override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
-                if (player !== next || pendingAuthorization!=null ||
+                if (player !== next || pendingAuthorization!=null || pendingReplayPositionMs != null ||
                     reason != Player.DISCONTINUITY_REASON_SEEK && reason != Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) return
                 val target = controllerPosition()
                 timingState.onSeek(target + oldPosition.positionMs - newPosition.positionMs, target)
@@ -1249,7 +1267,6 @@ class PitwallReceiverActivity : ComponentActivity() {
             .setSelectUndeterminedTextLanguage(captionsOn)
             .apply { pendingNativeAudio?.let { setPreferredAudioLabels(NativeAudioControl.representationId(it)) } }
             .build()
-        val originMs = body.optJSONObject("metadata")?.optJSONObject("custom")?.optJSONObject("pitwallStream")?.optLong("originMs") ?: 0L
         val ownSource = if (direct) requireNotNull(widevine).source else null
         val mediaUri = ownSource?.url ?: body.getString("url")
         val mime = if (ownSource == null) body.getString("container") else if (ManifestProtocol.fromUrl(mediaUri) == ManifestProtocol.HLS || ownSource.streamType.contains("HLS", true)) "application/x-mpegURL" else "application/dash+xml"
@@ -1260,7 +1277,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         if (start == null) next.setMediaItem(item) else next.setMediaItem(item, start)
         next.setPlaybackSpeed(desiredSpeed)
         applyReceiverVolume(next)
-        next.playWhenReady = desiredPlaying
+        next.playWhenReady = pendingReplayPositionMs == null && desiredPlaying
         loadingRequested = false
         next.prepare()
         playData = body
@@ -1275,7 +1292,7 @@ class PitwallReceiverActivity : ComponentActivity() {
     }
 
     private fun reportRendering() {
-        if (!active || renderingReported || pendingAuthorization!=null) return
+        if (!active || renderingReported || pendingAuthorization!=null || pendingReplayPositionMs != null) return
         if (!NativeAudioControl.canConfirmPicture(picturePresented, nativeProgrammeAudio,
                 confirmedNativeAudio, pendingNativeAudio)) return
         renderingReported = true
@@ -1331,13 +1348,28 @@ class PitwallReceiverActivity : ComponentActivity() {
         return ReceiverTimeline.position(origin, windowOffsetMs(current), current.currentPosition)
     }
     private fun controllerPosition(): Long =
-        pendingAuthorization?.snapshot()?.positionMs ?: displayedControllerPosition()
+        pendingAuthorization?.snapshot()?.positionMs ?: pendingReplayPositionMs ?: displayedControllerPosition()
     private fun controllerSeek(targetMs: Long) {
         pendingAuthorization?.let{it.seek(targetMs);sendPlayback();return}
+        if (pendingReplayPositionMs != null) {
+            pendingReplayPositionMs = targetMs.coerceIn(0L, 604_800_000L)
+            sendPlayback()
+            return
+        }
         if (streamMetadata() != null) connection?.send(FcastProtocol.UI_CONTROL,
             JSONObject().put("action", "seek").put("time", targetMs / 1000.0).put("playbackId", playbackId()))
         else player?.let { it.seekTo(ReceiverTimeline.seek(targetMs, it.duration)) }
     }
+
+    private fun setReceiverPlaying(playing: Boolean) {
+        desiredPlaying = playing
+        val candidate = pendingAuthorization
+        candidate?.playing = playing
+        if (playing && (pendingReplayPositionMs != null ||
+                candidate != null && retainedLoadRollback?.checkingRelay != true)) return
+        player?.playWhenReady = playing
+    }
+
     private fun sendPlayback() {
         if (!approved) return
         receiverMemorySnapshot?.invoke()
@@ -1371,19 +1403,20 @@ class PitwallReceiverActivity : ComponentActivity() {
             return
         }
         val current = player
+        val preparing = loadingRequested || pendingReplayPositionMs != null
         connection?.send(FcastProtocol.PLAYBACK_UPDATE, JSONObject().put("generationTime", System.currentTimeMillis())
             .put("playbackId", playData?.optJSONObject("metadata")?.optJSONObject("custom")?.optString("playbackId").orEmpty())
             .put("clockEpoch", timingState.clockEpoch)
-            .put("state", if (loadingRequested) if (desiredPlaying) 1 else 2 else if (!active || current?.playbackState == Player.STATE_ENDED) 0 else if (current?.playWhenReady == true) 1 else 2)
+            .put("state", if (preparing) if (desiredPlaying) 1 else 2 else if (!active || current?.playbackState == Player.STATE_ENDED) 0 else if (current?.playWhenReady == true) 1 else 2)
             .put("time", if (loadingRequested) (playData?.optDouble("time", 0.0) ?: 0.0).coerceAtLeast(0.0)
                 else controllerPosition().coerceAtLeast(0L) / 1000.0)
             .put("duration", (streamMetadata()?.optLong("durationMs") ?: current?.duration ?: 0L).coerceAtLeast(0L) / 1000.0)
             .put("speed", current?.playbackParameters?.speed ?: 1f)
-            .put("buffering", loadingRequested || current?.playbackState == Player.STATE_BUFFERING)
+            .put("buffering", preparing || current?.playbackState == Player.STATE_BUFFERING)
             .put("finished", current?.playbackState == Player.STATE_ENDED)
             .put("captionTracks", CaptionTrackProtocol.encode(receiverCaptionTracks)).apply {
                 val id = playbackId()
-                if (active && !loadingRequested && id.isNotEmpty()) {
+                if (active && !preparing && id.isNotEmpty()) {
                     current?.videoDecoderCounters?.let { counters ->
                         counters.ensureUpdated()
                         put("decoderReceipt", ReceiverDecoderReceipt(id,timingState.clockEpoch,generation,
@@ -1412,6 +1445,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         ++loadEpoch
         loadingRequested = false
         pendingAuthorization=null
+        pendingReplayPositionMs = null
         retainedLoadRollback=null
         loadingJob?.cancel(); loadingJob = null
         controlsJob?.cancel(); controlsJob = null
@@ -1473,7 +1507,7 @@ class PitwallReceiverActivity : ComponentActivity() {
         val model = scene
         val current = player
         Box(Modifier.fillMaxSize().background(Ink.background), contentAlignment = Alignment.Center) {
-            if (active && current != null) {
+            if (active && current != null && pendingReplayPositionMs == null) {
                 val viewGeneration = generation
                 key(viewGeneration) {
                     if (model != null) {
@@ -1566,7 +1600,7 @@ class PitwallReceiverActivity : ComponentActivity() {
                         },
                         onRelease = { detachStandard(current, it) }, modifier = Modifier.fillMaxSize())
                 }
-            } else Column(
+            } else if (!active || current == null) Column(
                 Modifier.fillMaxWidth().widthIn(max = 680.dp)
                     .padding(horizontal = 24.dp)
                     .clip(RoundedCornerShape(32.dp))
@@ -1655,20 +1689,21 @@ class PitwallReceiverActivity : ComponentActivity() {
             when (keyCode) {
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                 if(event.repeatCount==0){
-                    val requested=pendingAuthorization
-                    if(requested!=null){requested.playing=!requested.playing;desiredPlaying=requested.playing;sendPlayback()}
-                    else if(current.playWhenReady)current.pause() else current.play()
+                    val requested = pendingAuthorization?.playing ?: if (pendingReplayPositionMs != null)
+                        desiredPlaying else current.playWhenReady
+                    setReceiverPlaying(!requested)
+                    sendPlayback()
                 }
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                val requested=pendingAuthorization
-                if(requested!=null){requested.playing=true;desiredPlaying=true;sendPlayback()}else current.play()
+                setReceiverPlaying(true)
+                sendPlayback()
                 return true
             }
             KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                val requested=pendingAuthorization
-                if(requested!=null){requested.playing=false;desiredPlaying=false;sendPlayback()}else current.pause()
+                setReceiverPlaying(false)
+                sendPlayback()
                 return true
             }
             KeyEvent.KEYCODE_CAPTIONS -> {
