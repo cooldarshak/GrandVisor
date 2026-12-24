@@ -19,12 +19,14 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
         var longestPlaylistUs = 0L
     }
 
-    @Volatile private var relay = ComposedCmafRelay(address, peer, liveHls = true, tls = tls, nowUs = nowUs)
-    @Volatile private var stagedRelay: ComposedCmafRelay? = null
+    private data class Output(val relay: ComposedCmafRelay, val absoluteTimeline: Boolean = false)
+    @Volatile private var output = Output(ComposedCmafRelay(address, peer, liveHls = true, tls = tls, nowUs = nowUs))
+    @Volatile private var stagedOutput: Output? = null
     @Volatile private var withdrawnRelay: ComposedCmafRelay? = null
     private val serving = java.util.concurrent.atomic.AtomicBoolean(true)
     private val routeLock = Any()
     val clockId: String = java.util.UUID.randomUUID().toString()
+    val absoluteOriginMs: Long = System.currentTimeMillis()
     private val muxer = BakedCastTransportStream(nativeRequested)
     private val window = ArrayDeque<Segment>()
     private var nextSequence = 0L
@@ -38,8 +40,8 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
     @Volatile private var activeUs = 0L
     @Volatile private var sequenceStartsMs: Map<Long, Long> = emptyMap()
     val advertisedDurationUs get() = activeUs
-    val url get() = relay.url
-    internal val diagnosticRelayId get() = relay.diagnosticRelayId
+    val url get() = output.relay.url
+    internal val diagnosticRelayId get() = output.relay.diagnosticRelayId
     fun sequenceStartMs(sequence: Long): Long? = sequenceStartsMs[sequence]
 
     data class AppendTiming(val muxNs:Long,val publicationNs:Long,val diskWriteNs:Long)
@@ -97,8 +99,8 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
 
     @Synchronized fun expireRetired() {
         val now = nowUs()
-        relay.expireDisk()
-        stagedRelay?.expireDisk()
+        output.relay.expireDisk()
+        stagedOutput?.relay?.expireDisk()
         val expired = retired.filterValues { now - it.removedAtUs >= it.lifetimeUs }
         expired.keys.forEach { name -> retired.remove(name)?.let { runCatching { it.lease.close() } } }
         if (expired.isNotEmpty()) sequenceStartsMs = sequenceStartsMs - expired.values.map { it.sequence }.toSet()
@@ -106,16 +108,18 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
 
     /** A second paired television receives the already encoded frames through its own TLS connection. */
     @Synchronized fun stageReceiver(address: String, peer: InetAddress,
-                                    tls: app.grandvisor.cast.local.PitwallTls.Session): ComposedCmafRelay {
-        check(!ended && !publicationFailed && serving.get() && stagedRelay == null &&
+                                    tls: app.grandvisor.cast.local.PitwallTls.Session?,
+                                    absoluteTimeline: Boolean = false): ComposedCmafRelay {
+        require(tls != null || absoluteTimeline)
+        check(!ended && !publicationFailed && serving.get() && stagedOutput == null &&
             withdrawnRelay?.retirementVerified() != false && window.isNotEmpty())
         val candidate = ComposedCmafRelay(address, peer, liveHls = true, tls = tls, nowUs = nowUs)
         try {
             val active = window.toList()
-            publishTo(candidate, playlist(active), active, retired)
+            publishTo(candidate, playlist(active, absoluteTimeline), active, retired)
             synchronized(routeLock) {
                 check(serving.get())
-                stagedRelay = candidate
+                stagedOutput = Output(candidate, absoluteTimeline)
             }
             return candidate
         } catch (failure: Throwable) {
@@ -126,24 +130,29 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
 
     /** The publisher keeps the same mux clock and segment inventory during adoption. */
     fun adoptReceiver(candidate: ComposedCmafRelay): ComposedCmafRelay? = synchronized(routeLock) {
-        if (!serving.get() || stagedRelay !== candidate) return@synchronized null
-        val previous = relay
-        relay = candidate
-        stagedRelay = null
+        val prepared = stagedOutput ?: return@synchronized null
+        if (!serving.get() || prepared.relay !== candidate) return@synchronized null
+        val previous = output.relay
+        output = prepared
+        stagedOutput = null
         withdrawnRelay = previous
         previous
     }
 
     fun abandonReceiver(candidate: ComposedCmafRelay): Boolean = synchronized(routeLock) {
-        if (stagedRelay !== candidate) return@synchronized false
-        stagedRelay = null
+        if (stagedOutput?.relay !== candidate) return@synchronized false
+        stagedOutput = null
         withdrawnRelay = candidate
         true
     }
 
-    private fun playlist(active: List<Segment>): String = buildString {
+    private fun playlist(active: List<Segment>, absoluteTimeline: Boolean): String = buildString {
         append("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:$targetDuration\n")
         append("#EXT-X-MEDIA-SEQUENCE:${active.first().sequence}\n#EXT-X-INDEPENDENT-SEGMENTS\n")
+        if (absoluteTimeline) {
+            val firstTime = java.time.Instant.ofEpochMilli(absoluteOriginMs).plusNanos(active.first().startUs * 1_000L)
+            append("#EXT-X-PROGRAM-DATE-TIME:$firstTime\n")
+        }
         for (segment in active) {
             val seconds = String.format(Locale.US, "%.6f", segment.durationUs / 1_000_000.0)
             append("#EXTINF:$seconds,\n${segment.name}\n")
@@ -176,23 +185,26 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
         }
     }
 
-    private fun publishDestinations(playlist: String, active: List<Segment>, advertised: Map<String, Retired>) {
-        val (incumbent, candidate) = synchronized(routeLock) { relay to stagedRelay }
+    private fun publishDestinations(active: List<Segment>, advertised: Map<String, Retired>) {
+        val (incumbent, candidate) = synchronized(routeLock) { output to stagedOutput }
+        val originalPlaylist = playlist(active, incumbent.absoluteTimeline)
         try {
-            publishTo(incumbent, playlist, active, advertised)
+            publishTo(incumbent.relay, originalPlaylist, active, advertised)
         } catch (failure: Exception) {
             // Adoption can revoke the old endpoint while its publisher is
             // running. The same batch still belongs to the adopted endpoint.
-            if (candidate == null || relay !== candidate) throw failure
+            if (candidate == null || output !== candidate) throw failure
         }
-        if (candidate == null || (stagedRelay !== candidate && relay !== candidate)) return
+        if (candidate == null || (stagedOutput !== candidate && output !== candidate)) return
         try {
-            publishTo(candidate, playlist, active, advertised)
+            val candidatePlaylist = if (candidate.absoluteTimeline == incumbent.absoluteTimeline) originalPlaylist
+                else playlist(active, candidate.absoluteTimeline)
+            publishTo(candidate.relay, candidatePlaylist, active, advertised)
         } catch (failure: Exception) {
-            if (abandonReceiver(candidate)) {
-                candidate.close()
+            if (abandonReceiver(candidate.relay)) {
+                candidate.relay.close()
                 android.util.Log.w("PitwallCast", "BAKED_CANDIDATE_RELAY_FAILED type=${failure.javaClass.simpleName}")
-            } else if (relay === candidate) throw failure
+            } else if (output === candidate) throw failure
         }
     }
 
@@ -211,7 +223,6 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
         // pinned range readers still count against the real disk quota.
         expireRetired()
         val liveRetired = retired.toMap()
-        val playlist = playlist(active)
         // Immutable transport segments can remain owned by the relay while
         // present in the rolling playlist. Avoid copying every retained
         // multi-megabyte segment on each refresh and let the relay zero only
@@ -230,7 +241,7 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
                 newRetired[segment.name] = Retired(lease, segment.sequence, segment.startUs,
                     segment.durationUs + segment.longestPlaylistUs, 0L)
             }
-            publishDestinations(playlist, active, liveRetired + newRetired)
+            publishDestinations(active, liveRetired + newRetired)
             published = true
             // Start the promise after successful publication, not before disk I/O.
             val committedAt = nowUs()
@@ -260,14 +271,15 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
     internal fun revokeServing() {
         serving.set(false)
         synchronized(routeLock) {
-            relay.revokeServing()
-            stagedRelay?.revokeServing()
+            output.relay.revokeServing()
+            stagedOutput?.relay?.revokeServing()
             withdrawnRelay?.revokeServing()
         }
     }
     private var closeStarted = false
     @Volatile private var closeVerified = false
-    internal fun retirementVerified(): Boolean = closeVerified && relay.retirementVerified()
+    internal fun retirementVerified(): Boolean = closeVerified && output.relay.retirementVerified() &&
+        stagedOutput?.relay?.retirementVerified() != false && withdrawnRelay?.retirementVerified() != false
 
     @Synchronized override fun close() {
         if (closeStarted) return
@@ -277,8 +289,8 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
             android.util.Log.w("PitwallCast", "BAKED_HLS_RELEASE_FAILED step=$step type=${error.javaClass.simpleName}")
         }
         revokeServing()
-        steps.run("relay") { relay.close() }
-        steps.run("staged-relay") { stagedRelay?.close() }
+        steps.run("relay") { output.relay.close() }
+        steps.run("staged-relay") { stagedOutput?.relay?.close() }
         steps.run("withdrawn-relay") { withdrawnRelay?.close() }
         window.forEach { steps.run("active-segment") { it.close() } }
         window.clear()
@@ -287,8 +299,7 @@ internal class BakedCastHlsSession(address: String, peer: InetAddress?,
         retired.values.forEach { steps.run("retired-segment") { it.lease.close() } }
         retired.clear()
         steps.run("disk-store") { diskStore.close() }
-        closeVerified = steps.failedCount == 0 &&
-            stagedRelay?.retirementVerified() != false && withdrawnRelay?.retirementVerified() != false
+        closeVerified = steps.failedCount == 0
     }
 }
 

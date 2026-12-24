@@ -30,7 +30,7 @@ export class ReceiverFrameScheduler {
 export function attachCastScene(context, framework, video, onScene, onError, onTiming=()=>{}) {
   const manager=context.getPlayerManager();
   let playbackId='', contentId='', baked=false, outputHandoff=false, statsSequence=0, lastStatsMs=-1, lastAdoptionProbeMs=-1;
-  let sceneSender, sourceByWindow=new Map();
+  let sceneSender, sourceByWindow=new Map(), bakedClockId='';
   const timing=new ReceiverTimingState(), capabilities=new Map();
   let timingAck='', lastResync=-1,lastGoodTiming=-1;
   let clockProbeEpoch=-1,clockProbeSequence=0;
@@ -70,13 +70,17 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       const id=data?.playbackId??'';
       if(typeof id!=='string'||id.length>80)throw Error('Invalid Cast playback identity.');
       const handoff=data?.pitwallOutputHandoff===true;
-      if(handoff&&(isBaked||!id||request.autoplay!==false))throw Error('Output transfer must load a paused archive.');
+      const clockId=typeof data?.pitwallBakedClockId==='string'?data.pitwallBakedClockId:'';
+      if(handoff&&(!id||request.autoplay!==false||isBaked&&(!clockId||clockId.length>80||
+        typeof manager.getAbsoluteTimeForMediaTime!=='function'||typeof manager.getLiveSeekableRange!=='function')))
+        throw Error('Output transfer must load a paused stream with a compatible clock.');
       const descriptor=data?.pitwallTiming;
       if(descriptor!==undefined){
         if(isBaked||!id||descriptor?.version!==1||descriptor.drawIdentity!==true||descriptor.clockProbe!==true||
           capabilities.get(request.senderId)!==descriptor.nonce)throw Error('Timing capability was not negotiated for this load.');
       }
       playbackId=id; contentId=request.media?.contentId??''; baked=isBaked; outputHandoff=handoff;
+      bakedClockId=isBaked&&handoff?clockId:'';
       sceneSender=typeof request.senderId==='string'&&request.senderId.length>0?request.senderId:null;
       sourceByWindow=new Map(next.windows.map(w=>[w.id,w.source]));
       timing.reset();timingAck='';lastResync=-1;lastGoodTiming=-1;
@@ -162,7 +166,23 @@ export function attachCastScene(context, framework, video, onScene, onError, onT
       const positionMs=Math.round(frameMediaTime*1000);
       if(outputHandoff&&(video.seeking||!Number.isFinite(frameMediaTime)||
         !Number.isSafeInteger(positionMs)||positionMs<0||positionMs>604800000))return false;
-      context.sendCustomMessage(NAMESPACE,undefined,{type:'rendering',sources,playbackId,...(outputHandoff?{positionMs}:{})});
+      let bakedClock;
+      if(bakedClockId){
+        let absolute,range;
+        try {
+          absolute=manager.getAbsoluteTimeForMediaTime(frameMediaTime);
+          range=manager.getLiveSeekableRange();
+        } catch { return false; }
+        if(!Number.isFinite(absolute)||absolute<946684800||absolute>4102444800||
+          !Number.isFinite(range?.start)||!Number.isFinite(range?.end)||range.start<0||
+          range.end<=range.start||range.end>604800)return false;
+        const startMs=Math.round(range.start*1000),endMs=Math.round(range.end*1000);
+        const zeroUtcMs=Math.round(absolute*1000)-positionMs;
+        if(positionMs<startMs||positionMs>=endMs||zeroUtcMs<946684800000||zeroUtcMs>4102444800000)return false;
+        bakedClock={id:bakedClockId,zeroUtcMs,startMs,endMs};
+      }
+      context.sendCustomMessage(NAMESPACE,bakedClock?sceneSender:undefined,{type:'rendering',sources,playbackId,
+        ...(outputHandoff?{positionMs}:{}),...(bakedClock?{bakedClock}:{})});
       return true;
     },
     // Observations only: do not infer physical display, decoder memory or

@@ -74,6 +74,7 @@ internal class BakedCastLiveSession(
         private set
     val url get() = hls.url
     val clockId get() = hls.clockId
+    val absoluteOriginMs get() = hls.absoluteOriginMs
     internal val diagnosticRelayId get() = hls.diagnosticRelayId
     val playable get() = firstSegment.isCompleted && !firstSegment.isCancelled
     fun sequenceStartMs(sequence: Long): Long? = hls.sequenceStartMs(sequence)
@@ -81,6 +82,11 @@ internal class BakedCastLiveSession(
     fun stageReceiver(address: String, peer: InetAddress, tls: app.grandvisor.cast.local.PitwallTls.Session): ComposedCmafRelay {
         check(acceptingCapture())
         return hls.stageReceiver(address, peer, tls)
+    }
+
+    fun stageRegisteredGoogleReceiver(address: String, peer: InetAddress): ComposedCmafRelay {
+        check(acceptingCapture())
+        return hls.stageReceiver(address, peer, tls = null, absoluteTimeline = true)
     }
 
     fun adoptReceiver(candidate: ComposedCmafRelay): ComposedCmafRelay? =

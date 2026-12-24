@@ -1287,6 +1287,37 @@ class AppState(
         var muteRequested = false
     }
     private var pairedDestinationTransfer: PairedDestinationTransfer? = null
+    private class BakedGoogleTarget(
+        val session: com.google.android.gms.cast.framework.CastSession,
+        val incumbent: PairedDestinationTransfer,
+        val playbackId: String,
+        val clockId: String,
+    ) {
+        data class Frame(val positionMs: Long, val zeroUtcMs: Long, val startMs: Long, val endMs: Long)
+        var frame: Frame? = null
+            private set
+
+        fun clearFrame() { frame = null }
+
+        fun accept(event: JSONObject) {
+            if (event.optString("playbackId") != playbackId) return
+            when (event.optString("type")) {
+                "error" -> incumbent.job?.cancel()
+                "rendering" -> {
+                    val clock = event.optJSONObject("bakedClock") ?: return
+                    if (clock.optString("id") != clockId) return
+                    val position = event.optLong("positionMs", -1L)
+                    val zero = clock.optLong("zeroUtcMs", -1L)
+                    val start = clock.optLong("startMs", -1L)
+                    val end = clock.optLong("endMs", -1L)
+                    if (zero in 946684800000L..4102444800000L && start in 0L until end &&
+                        end <= 604_800_000L && position in start until end)
+                        frame = Frame(position, zero, start, end)
+                }
+            }
+        }
+    }
+    private var bakedGoogleTarget: BakedGoogleTarget? = null
     private var googleRenderingPositionMs: Long? = null
     private var googleSettingsAppliedId: String? = null
     private var googleLoading = false
@@ -1790,6 +1821,15 @@ class AppState(
         }
     }
 
+    private fun pairedBakedPosition(loadId: String, advancing: Boolean, speed: Float): Long? {
+        val incumbent = bakedReceiverPlayhead ?: return null
+        val age = android.os.SystemClock.elapsedRealtime() - incumbent.receivedAtMs
+        if (incumbent.loadId != loadId || incumbent.epoch != castTimingEpoch ||
+            age !in 0L..CAST_EXTERNAL_LIVE_CLOCK_AGE_MS || incumbent.running != advancing ||
+            incumbent.speed != speed) return null
+        return incumbent.positionMs + if (advancing) (age * speed.toDouble()).toLong() else 0L
+    }
+
     private fun tryStagePairedDestination(device: app.grandvisor.cast.local.PitwallDevice, televisionCode: String?,
                                           media: PairedDestinationMedia): Boolean {
         if (castBusy || castRemoteBuffering || castReplacementPending || !castSceneConfirmed || externalDisplayRequested)
@@ -1830,12 +1870,7 @@ class AppState(
                 val incoming = candidate.status ?: return null
                 val window = incoming.bakedClock?.takeIf { it.id == media.session.clockId } ?: return null
                 val windowStart = media.session.sequenceStartMs(window.mediaSequence) ?: return null
-                val incumbent = bakedReceiverPlayhead ?: return null
-                val age = android.os.SystemClock.elapsedRealtime() - incumbent.receivedAtMs
-                if (incumbent.loadId != incumbentLoad || incumbent.epoch != castTimingEpoch ||
-                    age !in 0L..CAST_EXTERNAL_LIVE_CLOCK_AGE_MS || incumbent.running != advancing ||
-                    incumbent.speed != speed) return null
-                val position = incumbent.positionMs + if (advancing) (age * speed.toDouble()).toLong() else 0L
+                val position = pairedBakedPosition(incumbentLoad, advancing, speed) ?: return null
                 return (position - windowStart).takeIf { it in 0L until incoming.durationMs }
             }
             if (media is PairedDestinationMedia.Native) {
@@ -2914,6 +2949,14 @@ class AppState(
             reportGoogleCastFailure(unavailable ?: "Google Cast connected without a playable media session. Retry casting.")
             return
         }
+        if (usesLayoutCastReceiver && localChosen) {
+            val baked = pairedDestinationMedia() as? PairedDestinationMedia.Baked
+            if (baked != null) {
+                if (!tryStageBakedGoogleReceiver(session, client, baked) && pairedDestinationTransfer == null)
+                    reportGoogleCastFailure("Google Cast could not prepare this programme. Playback stayed on GrandVisor TV.")
+                return
+            }
+        }
         if (localChosen && castPlaybackHandedOff && castRelay != null &&
             (mapMode == MapMode.OFF && !towerOpen || usesLayoutCastReceiver) &&
             hasVerifiedClearCastScene(tiles)) {
@@ -2938,6 +2981,141 @@ class AppState(
         }
         castPickerOpen = false
         activateGoogleCastSession(session, client)
+    }
+
+    private fun tryStageBakedGoogleReceiver(
+        session: com.google.android.gms.cast.framework.CastSession,
+        client: com.google.android.gms.cast.framework.media.RemoteMediaClient,
+        media: PairedDestinationMedia.Baked,
+    ): Boolean {
+        if (castBusy || castRemoteBuffering || castReplacementPending || !localReady ||
+            !localOutputHandoffMuteSupported || !castSceneConfirmed) return false
+        val connection = localConnection?.takeIf { it.secureSession != null } ?: return false
+        val address = (connection.socket.localAddress as? java.net.Inet4Address)?.hostAddress ?: return false
+        val peer = session.castDevice?.inetAddress ?: return false
+        val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return false
+        val account = api
+        val token = account.ascendon ?: return false
+        val entitlement = account.entitlement ?: return false
+        val permission = playOfferEpoch.ticket()
+        val selection = localCastSelection()
+        val epoch = hudClockEpoch
+        val advancing = playing
+        val speed = playbackSpeed
+        val producer = media.session
+        val transfer = PairedDestinationTransfer(media, ExternalArchiveReceiver.Paired(connection), localLoadId)
+        val loadId = java.util.UUID.randomUUID().toString()
+        val destination = BakedGoogleTarget(session, transfer, loadId, producer.clockId)
+        fun current() = bakedGoogleTarget === destination && pairedDestinationTransfer === transfer &&
+            ownsPairedDestinationIncumbent(transfer) && session.isConnected && session.remoteMediaClient === client &&
+            localCastSelection() == selection && hudClockEpoch == epoch && playing == advancing && playbackSpeed == speed &&
+            !externalDisplayRequested && auth == AuthState.SIGNED_IN && api === account && account.ascendon == token &&
+            account.entitlement == entitlement && DefaultNetworkEpoch.snapshot() == network && playOfferEpoch.owns(permission)
+        fun desiredPosition(): Long? {
+            val frame = destination.frame ?: return null
+            val position = pairedBakedPosition(transfer.incumbentLoadId, advancing, speed) ?: return null
+            val offset = producer.absoluteOriginMs + position - frame.zeroUtcMs
+            return offset.takeIf { it in frame.startMs until frame.endMs }
+        }
+        val work = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            var relay: app.grandvisor.cast.ComposedCmafRelay? = null
+            var adopted = false
+            fun matches(): Boolean = relay?.let {
+                app.grandvisor.cast.CastRecoveryPolicy.matchesGoogleLoad(it.url, loadId,
+                    client.mediaInfo?.contentId, client.mediaInfo?.customData?.optString("playbackId"))
+            } == true
+            fun aligned(): Boolean = desiredPosition()?.let {
+                !castRemoteBuffering && !client.isBuffering &&
+                    (if (advancing) client.isPlaying else client.isPaused) &&
+                    abs(client.approximateStreamPosition - it) <= CAST_EXTERNAL_HANDOFF_DRIFT_MS
+            } == true
+            try {
+                if (!registerGoogleReceiverMessages(session)) return@launch
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    relay = producer.stageRegisteredGoogleReceiver(address, peer)
+                }
+                if (!current()) return@launch
+                val prepared = requireNotNull(relay)
+                val info = com.google.android.gms.cast.MediaInfo.Builder(prepared.url)
+                    .setContentType("application/x-mpegURL")
+                    .setStreamType(com.google.android.gms.cast.MediaInfo.STREAM_TYPE_LIVE)
+                    .setCustomData(JSONObject().put("playbackId", loadId).put("pitwallBaked", true)
+                        .put("pitwallScene", bakedCastScene(producer)).put("pitwallOutputHandoff", true)
+                        .put("pitwallBakedClockId", producer.clockId))
+                    .build()
+                val request = com.google.android.gms.cast.MediaLoadRequestData.Builder()
+                    .setMediaInfo(info).setAutoplay(false).build()
+                val loaded = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                client.load(request).setResultCallback {
+                    loaded.complete(it.status.isSuccess)
+                    if (!adopted && bakedGoogleTarget !== destination && matches()) runCatching { client.stop() }
+                }
+                if (kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) { loaded.await() } != true ||
+                    !awaitAlignedGoogleArchive(client, advancing, speed, ::current, ::matches,
+                        framePosition = { destination.frame?.positionMs }, invalidateFrame = destination::clearFrame,
+                        desiredPosition = ::desiredPosition) || !current() || !matches() || !aligned()) return@launch
+                if (!mutePairedDestinationIncumbent(transfer) || !current() || !matches() || !aligned()) return@launch
+                val requestedMute = mutedAll
+                if (!setGoogleHandoffMute(client, requestedMute) || !current() || !matches() || !aligned() ||
+                    mutedAll != requestedMute) return@launch
+                val retired = producer.adoptReceiver(prepared) ?: return@launch
+                bakedGoogleTarget = null
+                pairedDestinationTransfer = null
+                stopCasting(resumeLocal = false, retainConnectionService = true, keepBaked = producer)
+                adopted = true
+                googleCastSelected = true
+                googleCastSession = session
+                googleCastRemoteClient?.unregisterCallback(googleRemoteCallback)
+                googleCastRemoteClient = client
+                googleCastLoadedUrl = prepared.url
+                googleLoadId = loadId
+                googleRenderingAckId = loadId
+                googleRenderingPositionMs = destination.frame?.positionMs
+                googlePendingControls.begin(loadId)
+                googleSettingsAppliedId = loadId
+                producer.receiverRendering = true
+                googleHasPlayed = true
+                castSceneConfirmed = true
+                client.registerCallback(googleRemoteCallback)
+                client.setPlaybackRate(speed.toDouble())
+                castDeviceName = session.castDevice?.friendlyName ?: "Google Cast TV"
+                retired.revokeServing()
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) { retired.close() }
+                castStatus = "Playing on $castDeviceName."
+                message = castStatus
+                android.util.Log.i("PitwallCast", "BAKED_GOOGLE_HANDOFF from=${transfer.incumbentLoadId} to=$loadId")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (failure: Exception) {
+                android.util.Log.w("PitwallCast", "BAKED_GOOGLE_HANDOFF_FAILED type=${failure.javaClass.simpleName}")
+            } finally {
+                if (!adopted) {
+                    if (matches()) runCatching { client.stop() }
+                    relay?.let(producer::abandonReceiver)
+                }
+                if (bakedGoogleTarget === destination) bakedGoogleTarget = null
+                if (pairedDestinationTransfer === transfer) {
+                    pairedDestinationTransfer = null
+                    castBusy = false
+                    if (googleCastSession !== session) runCatching {
+                        session.removeMessageReceivedCallbacks(app.grandvisor.cast.CastSceneProtocol.NAMESPACE)
+                    }
+                    if (ownsPairedDestinationIncumbent(transfer)) {
+                        if (transfer.muteRequested) restorePairedDestinationIncumbent(transfer)
+                        castStatus = "Google Cast could not take over. Playback stayed on GrandVisor TV."
+                        message = castStatus
+                    }
+                }
+            }
+        }
+        transfer.job = work
+        bakedGoogleTarget = destination
+        pairedDestinationTransfer = transfer
+        castBusy = true
+        castPickerOpen = false
+        castStatus = "Preparing Google Cast while GrandVisor TV keeps playing…"
+        message = castStatus
+        work.start()
+        return true
     }
 
     private fun ownsPairedGoogleIncumbent(transfer: PairedToGoogleTransfer): Boolean =
@@ -3191,8 +3369,14 @@ class AppState(
         runCatching {
             session.setMessageReceivedCallbacks(app.grandvisor.cast.CastSceneProtocol.NAMESPACE) { _, _, text ->
                 val transfer = pairedToGoogleTransfer?.takeIf { it.session === session }
-                if (transfer == null && (googleCastSession !== session || localChosen)) return@setMessageReceivedCallbacks
+                val bakedTarget = bakedGoogleTarget?.takeIf { it.session === session }
+                if (transfer == null && bakedTarget == null && (googleCastSession !== session || localChosen))
+                    return@setMessageReceivedCallbacks
                 val event = runCatching { JSONObject(text) }.getOrNull() ?: return@setMessageReceivedCallbacks
+                if (bakedTarget != null) {
+                    bakedTarget.accept(event)
+                    return@setMessageReceivedCallbacks
+                }
                 if (transfer != null) {
                     if (event.optString("type") == "rendering" && event.optString("playbackId") == transfer.googleLoadId)
                         transfer.framePositionMs = event.optLong("positionMs", -1L).takeIf { it in 0L..604_800_000L }
@@ -3309,6 +3493,7 @@ class AppState(
     fun onGoogleCastSessionEnded(session: com.google.android.gms.cast.framework.CastSession) {
         castCoordinator.finishGoogleSessionStart(session)
         pairedToGoogleTransfer?.takeIf { it.session === session }?.job?.cancel()
+        bakedGoogleTarget?.takeIf { it.session === session }?.incumbent?.job?.cancel()
         if (googleCastSession !== session) return
         googleTimingNegotiationJob?.cancel(); googleTimingNegotiationJob = null
         googleTimingNegotiation.reset()
@@ -3928,6 +4113,7 @@ class AppState(
         framePosition: (() -> Long?)? = null,
         invalidateFrame: (() -> Unit)? = null,
         timingReady: () -> Boolean = { true },
+        desiredPosition: () -> Long? = { castFramePositionMs },
     ): Boolean = kotlinx.coroutines.withTimeoutOrNull(CAST_EXTERNAL_HANDOFF_TIMEOUT_MS) {
         val hasFrameProtocol = framePosition != null
         fun receiverReady() = matches() && !client.isBuffering &&
@@ -3949,7 +4135,7 @@ class AppState(
         }
         if (!current()) return@withTimeoutOrNull false
         if (!setGoogleHandoffMute(client, true) || !current() || !matches()) return@withTimeoutOrNull false
-        val target = castFramePositionMs
+        val target = desiredPosition() ?: return@withTimeoutOrNull false
         if (abs(client.approximateStreamPosition - target) > CAST_EXTERNAL_HANDOFF_DRIFT_MS) {
             invalidateFrame?.invoke()
             val seeked = kotlinx.coroutines.CompletableDeferred<Boolean>()
@@ -3962,7 +4148,12 @@ class AppState(
         if (advancing) client.play()
         while (current() && matches()) {
             val remotePosition = client.approximateStreamPosition
-            val drift = remotePosition - castFramePositionMs
+            val desired = desiredPosition()
+            if (desired == null) {
+                kotlinx.coroutines.delay(40L)
+                continue
+            }
+            val drift = remotePosition - desired
             val frame = framePosition?.invoke()
             val submitted = if (hasFrameProtocol) frame != null &&
                 frame >= target - CAST_EXTERNAL_HANDOFF_DRIFT_MS &&

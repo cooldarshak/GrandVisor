@@ -26,9 +26,12 @@ scheduler.request();const stale=scheduled.values().next().value;scheduler.cancel
 stale();assert.equal(rendered,2);assert.equal(scheduled.size,1);
 dispatch();assert.equal(rendered,3);assert.equal(scheduled.size,0);
 let load,custom,options,accepted,mediaInfo,loads=0,errors=[],preservedPictures=[],messages=[],mediaQueries=0;
+let bakedAbsoluteTime=null,bakedSeekableRange=null;
 const video={};
 const framework={messages:{MessageType:{LOAD:'LOAD'}},events:{EventType:{ERROR:'ERROR'}},system:{MessageType:{JSON:'JSON'}}};
-const context={getPlayerManager:()=>({setMessageInterceptor:(type,cb)=>{load=cb;},addEventListener:()=>{},getMediaInformation:()=>{mediaQueries++;return mediaInfo;}}),
+const context={getPlayerManager:()=>({setMessageInterceptor:(type,cb)=>{load=cb;},addEventListener:()=>{},
+    getMediaInformation:()=>{mediaQueries++;return mediaInfo;},
+    getAbsoluteTimeForMediaTime:()=>bakedAbsoluteTime,getLiveSeekableRange:()=>bakedSeekableRange}),
   addCustomMessageListener:(ns,cb)=>{assert.equal(ns,NAMESPACE);custom=cb;},
   sendCustomMessage:(ns,sender,message)=>messages.push(message),start:o=>{options=o;}};
 const channel=attachCastScene(context,framework,video,(s,newLoad)=>{accepted=s;if(newLoad)loads++;},(e,keepPicture)=>{
@@ -201,6 +204,18 @@ video.seeking=false;
 assert.equal(channel.rendered(4),false);
 assert.equal(channel.rendered(4,32.5),true);
 assert.deepEqual(messages.at(-1),{type:'rendering',sources:4,playbackId:'handoff1',positionMs:32500});
+const bakedHandoff={senderId:'controller',autoplay:false,media:{contentId:'baked-handoff',
+  customData:{pitwallBaked:true,pitwallScene:baked,playbackId:'baked5',pitwallOutputHandoff:true,pitwallBakedClockId:'producer'}}};
+assert.equal(load(bakedHandoff),bakedHandoff);
+mediaInfo={contentId:'baked-handoff',customData:{playbackId:'baked5'}};
+assert.equal(channel.rendered(1,10.5),false);
+bakedAbsoluteTime=1700000010.5;
+bakedSeekableRange={start:11,end:20};
+assert.equal(channel.rendered(1,10.5),false);
+bakedSeekableRange={start:8,end:20};
+assert.equal(channel.rendered(1,10.5),true);
+assert.deepEqual(messages.at(-1),{type:'rendering',sources:1,playbackId:'baked5',positionMs:10500,
+  bakedClock:{id:'producer',zeroUtcMs:1700000000000,startMs:8000,endMs:20000}});
 console.log('CAST_LAYOUT_RECEIVER_PASS: CAF load, main+three, source order, live geometry, quality floor, baked picture and load identity');
 
 // Classification packets may arrive in prior driver order. The validated
