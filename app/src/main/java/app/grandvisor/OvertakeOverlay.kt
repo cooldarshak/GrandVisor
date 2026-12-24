@@ -109,12 +109,13 @@ private data class OvertakeTick(val timing:SessionTiming?,val utc:Long,val epoch
 @Composable
 internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked: Boolean = false,
                              castController: Boolean = false) {
-    val observeOnly = castController && !app.canDirectBakedOutput() || app.protectedRollingSceneActive
+    val observeOnly = app.isLive || castController && !app.canDirectBakedOutput() || app.protectedRollingSceneActive
     val setting = app.settings.activeOvertakeOptions
     val o = if (castController) setting.copy(predictor = false, confirmed = false) else setting
-    val director = !baked && !app.isLive && app.settings.directorMode != DirectorMode.OFF
+    val director = !baked && app.settings.directorMode != DirectorMode.OFF
     val pitDirector = !observeOnly && (director || !baked && app.directorHasTemporaryOnboards)
     val views = app.settings.directorViews
+    val observePitStops = observeOnly && director && DirectorView.PIT_STOPS in views
     val currentViews by rememberUpdatedState(views)
     if((!o.enabled && !pitDirector && !director)||app.inPip||app.timing==null||!LocalView.current.isHardwareAccelerated)return
     BoxWithConstraints(modifier,contentAlignment=Alignment.TopCenter){
@@ -125,6 +126,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
         val owner=app.timing?.let{timingOverlayKey(app.timingOverlayOwner,it,it.radioBase,it.live,it.startUtcMs)}
         var visible by remember(owner,o.copy(durationMs=OvertakeDuration.DEFAULT),capacity){mutableStateOf(emptyList<OvertakeQueue.Visible>())}
         var observedShot by remember(owner, observeOnly) { mutableStateOf<DirectorShot?>(null) }
+        var observedYellow by remember(owner, observeOnly) { mutableStateOf(false) }
         val directorPredictor = director && (DirectorView.CLOSE_BATTLES in views || DirectorView.BATTLE_PAIR in views)
         val directorConfirmed = director && DirectorView.OVERTAKES in views
         val detectorOptions = o.copy(
@@ -151,6 +153,7 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         engine.reset();sampler.reset();queue.reset();visible=emptyList();last=emptyList();epoch=tick.epoch
                         coverage.reset()
                         observedShot = null
+                        observedYellow = false
                         lastProcessedUtc=Long.MIN_VALUE;lastTiming=null
                         directorUtc=null
                         if(director && !observeOnly)app.clearDirectorSuggestion()
@@ -182,18 +185,25 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                         }
                         val shots = if (director && views.isNotEmpty())
                             coverage.sample(t, tick.utc, result?.frame, events, views) else emptyList()
-                        Triple(result, events to shots, if (pitDirector) directorPitFrame(t.laps, tick.utc) else null)
+                        Triple(result, events to shots, if (pitDirector || observePitStops) directorPitFrame(t.laps, tick.utc) else null)
                     }
                     if(app.hudClockEpoch!=tick.epoch||!app.overtakePlaybackReady()||
                         currentOptions!=detectorOptions||currentViews!=views)return@collect
                     if (pitDirector) app.directorCoverageTick(tick.epoch, tick.utc, moments.second,
                         t.flags.at(tick.utc, native).yellow.isNotEmpty())
-                    if (observeOnly) {
-                        val shot = moments.second.firstOrNull()
+                    if (observeOnly && director) {
+                        val coverageShot = moments.second.firstOrNull()
+                        val pitShot = pits?.visits?.takeIf { it.isNotEmpty() }?.let { visits ->
+                            DirectorShot(DirectorView.PIT_STOPS, visits.map { it.driver }, visits.first().enteredUtc, "In the pits")
+                        }
+                        val shot = if (coverageShot == null || pitShot != null && pitShot.view.priority > coverageShot.view.priority)
+                            pitShot else coverageShot
                         observedShot = shot
-                        if (castController && shot != null) app.observeDirectorOnCast(shot)
+                        observedYellow = shot == null && DirectorView.INCIDENT in views &&
+                            t.flags.at(tick.utc, native).yellow.isNotEmpty()
+                        if (shot != null) app.observeDirectorOnOutput(shot)
                     }
-                    if (pits != null) app.directorPitTick(tick.epoch, pits)
+                    if (pitDirector && pits != null) app.directorPitTick(tick.epoch, pits)
                     if(director){
                         directorUtc = tick.utc
                         if (forDirector && !observeOnly && app.settings.directorMode != DirectorMode.AUTO)
@@ -257,9 +267,12 @@ internal fun OvertakeOverlay(app: AppState, modifier: Modifier = Modifier, baked
                 }
                 if (showDirector) {
                     val spacing = Modifier.padding(top = if (showOvertakes) 4.dp else 0.dp)
-                    if (observeOnly) observedShot?.let { shot ->
-                        val drivers = app.timing?.drivers.orEmpty()
-                        DirectorNotice(shot.detail + " · " + shot.drivers.joinToString(" / ") { drivers[it]?.tla ?: it }, spacing)
+                    if (observeOnly) {
+                        val shot = observedShot
+                        if (shot != null) {
+                            val drivers = app.timing?.drivers.orEmpty()
+                            DirectorNotice(shot.detail + " · " + shot.drivers.joinToString(" / ") { drivers[it]?.tla ?: it }, spacing)
+                        } else if (observedYellow) DirectorNotice("Sector yellow", spacing)
                     } else {
                         SmartDirectorCoverageStatus(app, spacing)
                         SmartDirectorPitStatus(app, Modifier.padding(top = 4.dp))

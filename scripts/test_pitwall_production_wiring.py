@@ -15,6 +15,14 @@ def contents(path):
 
 
 class ProductionWiringTests(unittest.TestCase):
+    def test_live_director_keeps_observation_separate_from_camera_ownership(self):
+        overlay = contents("app/src/main/java/app/grandvisor/OvertakeOverlay.kt")
+        self.assertIn("val observeOnly = app.isLive ||", overlay)
+        self.assertIn("val director = !baked && app.settings.directorMode != DirectorMode.OFF", overlay)
+        self.assertIn("if (pitDirector || observePitStops) directorPitFrame(t.laps, tick.utc)", overlay)
+        self.assertIn("if (pitDirector && pits != null) app.directorPitTick(tick.epoch, pits)", overlay)
+        self.assertIn("if (pitDirector) app.directorCoverageTick(tick.epoch, tick.utc", overlay)
+
     def test_director_automation_uses_an_owned_installed_exchange(self):
         app = contents("app/src/main/java/app/grandvisor/AppState.kt")
         arm = app.split("private fun applyInstalledDirectorCut(", 1)[1].split("internal fun clearDirectorSuggestion()", 1)[0]

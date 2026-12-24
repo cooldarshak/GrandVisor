@@ -22,9 +22,10 @@ class DirectorCoverageTest {
 
     private fun timing(laps: Map<String, DriverLaps>, flags: TrackFlags = TrackFlags.NONE,
                        tracks: Map<String, DriverTrack> = emptyMap(), type: String = "Race",
-                       states: Map<String, StateLog> = emptyMap(), clock: SessionClock = SessionClock.NONE) =
+                       states: Map<String, StateLog> = emptyMap(), clock: SessionClock = SessionClock.NONE,
+                       live: Boolean = false) =
         SessionTiming(type, racers, tracks, states, outline, true, emptyList(), 1_000L, laps = laps,
-            flags = flags, clock = clock, marshalSectors = listOf(Corner(1, 0f, 0f)))
+            flags = flags, clock = clock, live = live, marshalSectors = listOf(Corner(1, 0f, 0f)))
 
     @Test fun pitExitHoldStartsAtMatchingVideoAndCannotBeRenewedByRepeatedFrames() {
         val presentation = PitExitPresentation()
@@ -65,6 +66,17 @@ class DirectorCoverageTest {
         source.directorControl = listOf(DirectorControlEvent(2_400, null, "Safety car will remain out"))
         director.reset()
         assertTrue(director.sample(source, 2_400, null, emptyList(), enabled).isEmpty())
+    }
+
+    @Test fun liveIncidentWaitsForTheViewersClockAndHonoursTheViewSwitch() {
+        val source = timing(emptyMap(), live = true).apply {
+            directorControl = listOf(DirectorControlEvent(8_000, "16", "CAR 16 INCIDENT AT TURN 2"))
+        }
+        val director = DirectorCoverage()
+        val enabled = setOf(DirectorView.INCIDENT)
+        assertTrue(director.sample(source, 7_999, null, emptyList(), enabled).isEmpty())
+        assertEquals(listOf("16"), director.sample(source, 8_000, null, emptyList(), enabled).single().drivers)
+        assertTrue(director.sample(source, 8_010, null, emptyList(), emptySet()).isEmpty())
     }
 
     @Test fun pitExitPairsAnApproachingRivalAndVerifiesBothStopsBeforeCallingAnUndercut() {

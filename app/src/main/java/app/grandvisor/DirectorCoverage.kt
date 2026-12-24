@@ -73,7 +73,7 @@ internal fun directorControlEvent(message: org.json.JSONObject, utc: Long): Dire
     return DirectorControlEvent(utc, car.toString(), text.take(180))
 }
 
-/** Evaluate only source observations at or before the viewer's replay clock. */
+/** Evaluate only source observations at or before the viewer's playback clock. */
 internal class DirectorCoverage {
     private data class Battle(val drivers: List<String>, val first: Long, val gap: Int, val closed: Boolean)
     private data class Restart(val utc: Long, val drivers: List<String>, val green: Long? = null)

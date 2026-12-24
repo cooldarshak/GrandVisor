@@ -13220,8 +13220,14 @@ class AppState(
         val principal = api
         val token = principal.ascendon ?: return
         val entitlement = principal.entitlement ?: return
-        val session = sessions[programme.contentId] ?: return
-        val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return
+        val session = sessions[programme.contentId] ?: run {
+            logDirectorWait(decision, "NO_SHARED_AUTHORIZED_CAMERA_SESSION")
+            return
+        }
+        val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: run {
+            logDirectorWait(decision, "NETWORK_NOT_CONFIRMED")
+            return
+        }
         val permission = playOfferEpoch.ticket()
         val byDriver = channelsFor(programme).groupBy { it.racingNumber?.toString() }
         val eligible = directorCoverageShots.filterNot { shot ->
@@ -13308,19 +13314,21 @@ class AppState(
         castBusy -> "CAST_TRANSITION"
         bakedCastSession != null && !canDirectBakedOutput() -> "BAKED_PROGRAMME_NOT_READY"
         castPlaybackHandedOff || castingActive -> "RECEIVER_EDIT_UNAVAILABLE"
+        isLive -> "LIVE_CAMERA_TRANSITION_UNAVAILABLE"
         directorAndroidOutput == DirectorAndroidOutput.RETIRING_PRESENTATION -> "WIRELESS_DISPLAY_RETIRING"
         externalDisplayActive && programme?.feed?.sourceStream?.licenseUrl != null && !externalDisplaySecure ->
             "WIRELESS_SECURE_OUTPUT_REQUIRED"
         externalDisplayActive && protectedRollingSceneActive ->
             "WIRELESS_COMPOSITION_EDIT_UNAVAILABLE"
+        protectedRollingSceneActive -> "SECURE_COMPOSITION_EDIT_UNAVAILABLE"
         externalDisplayActive && programme != null && !externalProgrammeFrameReady(programme) ->
             "WIRELESS_AWAITING_PROGRAMME_FRAME"
         cameraPublication != null || directorPublicationSettling() -> "PREVIOUS_EDIT_SETTLING"
         else -> "PLAYBACK_NOT_READY"
     }
 
-    internal fun observeDirectorOnCast(shot: DirectorShot) {
-        if (!castControllerOnly || !DiagnosticLogs.recording) return
+    internal fun observeDirectorOnOutput(shot: DirectorShot) {
+        if (settings.directorMode == DirectorMode.OFF || !DiagnosticLogs.recording) return
         logDirectorWait(shot, directorPlaybackWait(tiles.singleOrNull { it.audible }))
     }
 
