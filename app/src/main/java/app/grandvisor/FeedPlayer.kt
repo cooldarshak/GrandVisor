@@ -3390,6 +3390,24 @@ class FeedPlayer(
         player.playWhenReady = playing
     }
 
+    internal fun composedArchivePlayheadMs(originMs: Long): Long? {
+        val source = protectedLiveDashSource ?: return null
+        val current = playerOrNull ?: return null
+        val timeline = current.currentTimeline
+        val index = current.currentMediaItemIndex
+        if (current.playbackState != Player.STATE_READY || index !in 0 until timeline.windowCount ||
+            current.currentMediaItem?.mediaId != source.codecFormatId) return null
+        val window = timeline.getWindow(index, Timeline.Window())
+        if (window.isPlaceholder || current.currentPosition < 0L) return null
+        return Math.addExact(originMs, Math.addExact(window.positionInFirstPeriodMs, current.currentPosition))
+    }
+
+    internal fun hasCurrentComposedFrameOnDisplay(displayId: Int): Boolean {
+        val representation = protectedLiveDashSource?.codecFormatId ?: return false
+        return planSOutputDisplayId() == displayId &&
+            sceneCodecCorrelation.latestSubmittedFrame()?.formatId == representation
+    }
+
     /** A changed native atlas cannot be published as an ordinary DASH refresh.
      * Prepare a new validated representation while the previous one is moving,
      * retain its DASH clock and install on the existing single video renderer.
