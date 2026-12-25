@@ -60,9 +60,26 @@ internal class ArchiveFragmentFlights {
             ready.countDown()
         }
 
-        fun take(timeoutMs: Long, onEarly: ((FiniteArchiveMetadataReuse.FragmentUsage) -> Unit)? = null): ByteArray? {
+        fun take(timeoutMs: Long, onEarly: ((FiniteArchiveMetadataReuse.FragmentUsage) -> Unit)? = null): ByteArray? =
+            takeUntil(timeoutMs, null, onEarly)
+
+        fun takeUntil(timeoutMs: Long, runwayMs: (() -> Long)?,
+                      onEarly: ((FiniteArchiveMetadataReuse.FragmentUsage) -> Unit)? = null): ByteArray? {
             try {
-                if (!ready.await(timeoutMs, TimeUnit.MILLISECONDS)) return null
+                if (runwayMs == null) {
+                    if (!ready.await(timeoutMs, TimeUnit.MILLISECONDS)) return null
+                } else {
+                    val startedNs = System.nanoTime()
+                    while (true) {
+                        val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+                        val budget = minOf(timeoutMs - elapsed, runwayMs())
+                        if (budget <= 0L) return null
+                        if (ready.await(minOf(budget, RECHECK_MS), TimeUnit.MILLISECONDS)) {
+                            if (runwayMs() <= 0L) return null
+                            break
+                        }
+                    }
+                }
                 synchronized(this@ArchiveFragmentFlights) {
                     earlyInput?.let {
                         onEarly?.invoke(FiniteArchiveMetadataReuse.FragmentUsage(it.ticket, it.size,
@@ -106,5 +123,6 @@ internal class ArchiveFragmentFlights {
 
     private companion object {
         const val MAX_FLIGHTS = 16
+        const val RECHECK_MS = 25L
     }
 }

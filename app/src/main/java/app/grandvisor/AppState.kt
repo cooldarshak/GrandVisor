@@ -9187,7 +9187,7 @@ class AppState(
         if (!DiagnosticLogs.recording || castingActive || castPlaybackHandedOff ||
             externalDisplayActive || inPip || channels.isEmpty()) return null
         val owner = benchmarkPlaybackOwner
-        if (!PlanRProductionBenchmark.running && !controlledPlaybackExperiment &&
+        if (!origin.startsWith("DIRECTOR_") && !PlanRProductionBenchmark.running && !controlledPlaybackExperiment &&
             !PlanJBenchmarkRequest.running && !isLive && playing && playbackSpeed == 1f) {
             val position = castFramePositionMs
             manualCameraOrder.record(contentId, channels, position)
@@ -9617,6 +9617,27 @@ class AppState(
         }
     }
 
+    private fun finiteProjectionBlock(freed: List<Tile>, incoming: Boolean, pendingOffer: Boolean,
+                                      adaptive: Boolean, reserved: Boolean): String? = when {
+        adaptive && (controlledPlaybackExperiment || cameraPublication != null ||
+            compositionReleaseGateOwner != null || playbackWork.retryPending) -> "PENDING_HANDOFF"
+        freed.isEmpty() && !incoming || freed.distinct().size != freed.size || freed.any { it !in tiles } -> "INVALID_TILES"
+        freed.any { it.audible && (!adaptive || incoming) } -> "PROGRAMME_SELECTED_FOR_REMOVAL"
+        auth != AuthState.SIGNED_IN -> "SIGNED_OUT"
+        protectedRollingSceneActive || isLive -> "NOT_FINITE_CLEAR_REPLAY"
+        isTclG09() && !reserved -> "DEVICE_REQUIRES_RESERVED_ATLAS"
+        browsing || inPip || laptopActive || radioOpen -> "PLAYER_MODE"
+        arranging || handPlaced || activeNamedLayoutId != null -> "MANUAL_LAYOUT"
+        focusTileId != null -> "TILE_FOCUSED"
+        singleDecoderFailure != null -> "PROGRAMME_HANDOFF_FAILED"
+        layoutMode != LayoutMode.GRID && layoutMode != LayoutMode.FEATURED &&
+            !((reserved || adaptive) && layoutMode == LayoutMode.TV) -> "UNSUPPORTED_LAYOUT"
+        !pendingOffer && (busy || selectionTransitions.pending != null) -> "SELECTION_BUSY"
+        planRPreparationActive || benchmarkSeekPending -> "PREPARATION_OR_SEEK"
+        settings.compactClearAtlasTrial -> "ATLAS_TRIAL"
+        else -> null
+    }
+
     private fun projectFiniteArchiveSelection(
         contentId: Long,
         freed: List<Tile>,
@@ -9633,19 +9654,11 @@ class AppState(
         }
         // Only an already buffered, locally owned adaptive replay may defer retirement.
         val adaptive = singleDecoderScenePlayer?.archiveVideoGraph?.adaptiveVideoEligible == true
-        if (adaptive && (controlledPlaybackExperiment || cameraPublication != null ||
-            compositionReleaseGateOwner != null || playbackWork.retryPending)) return decline("PENDING_HANDOFF")
         val reserved = singleDecoderScenePlayer?.archiveVideoGraph?.reservedAtlasSlots != null
         val exchange = freed.isNotEmpty() && additions.isNotEmpty()
         if (exchange && (!adaptive || !pendingOffer || freed.any { it.pinned || it.id == bigTileId } ||
             pendingNamedLayout != null)) return decline("EXCHANGE_GUARD")
-        if ((freed.isEmpty() && additions.isEmpty()) || freed.distinct().size != freed.size ||
-            freed.any { it !in tiles || it.audible && (!adaptive || exchange) } || auth != AuthState.SIGNED_IN ||
-            protectedRollingSceneActive || isTclG09() && !reserved || isLive || browsing || inPip || arranging ||
-            handPlaced || laptopActive || radioOpen || singleDecoderFailure != null || focusTileId != null || activeNamedLayoutId != null ||
-            layoutMode !in listOf(LayoutMode.GRID, LayoutMode.FEATURED) && !((reserved || adaptive) && layoutMode == LayoutMode.TV) ||
-            (!pendingOffer && (busy || selectionTransitions.pending != null)) ||
-            planRPreparationActive || benchmarkSeekPending || settings.compactClearAtlasTrial) return decline("LAYOUT_OR_ROUTE")
+        finiteProjectionBlock(freed, additions.isNotEmpty(), pendingOffer, adaptive, reserved)?.let { return decline(it) }
         val host = protectedCompositionHost ?: return decline("NO_HOST")
         val binding = clearSceneBinding ?: return decline("NO_BINDING")
         val archive = host.feed.archiveSceneSession ?: return decline("NO_ARCHIVE")
@@ -10521,8 +10534,8 @@ class AppState(
                     app.grandvisor.tiled.ArchiveCameraChange.hasFutureCut(target,now,speed,cuts,graph.rendererReadUs)
             },
             firstLocalCut = { minimum ->
-                graph.firstLocalCut(candidate,{ host.player.currentPosition },retained,speed,minimum,
-                    host.player.totalBufferedDuration)
+                graph.firstLocalCut(candidate, { host.player.currentPosition }, retained, speed, minimum,
+                    { host.player.totalBufferedDuration })
             },
             next = { minimumGroup ->
                 graph.nextSplice(candidate, host.player.currentPosition, retained, speed, minimumGroup)
@@ -11391,6 +11404,7 @@ class AppState(
                                         // frame, or until its original source is retired.
                                         transferred=true
                                         directorSpliceArmed = true
+                                        directorAdmission?.onArmChanged?.invoke(true)
                                         cameraBlock = CameraBlock.SUBMISSION
                                         val armed = ArmedPlayback(capture, host.feed)
                                         armedPlayback = armed
@@ -11462,6 +11476,7 @@ class AppState(
                                             if (!videoSpliceReady && host.feed.cancelArchiveVideoSplice(previousVideoGraph, session)) {
                                                 transferred = false
                                                 directorSpliceArmed = false
+                                                directorAdmission?.onArmChanged?.invoke(false)
                                             }
                                         }
                                     }
@@ -14383,6 +14398,7 @@ class AppState(
                 val restored = projectFiniteArchiveSelection(contentId, emptyList(), streams.toMap(), pendingOffer = true,
                     revealControls = directorPit == null, allowDirectorOutput = directorPit != null)
                 if (restored != null) {
+                    directorPit?.admission?.onArmChanged?.invoke(true)
                     selectionTransitions.accept(transition)
                     restored.forEach(added)
                     if (directorPit != null) noteDirectorCameraPublication()
@@ -15618,6 +15634,8 @@ class AppState(
     private var directorPendingSinceUtc = 0L
     private var directorLastCoverageUtc: Long? = null
     private val directorCoverageRequests = mutableMapOf<DirectorShot, Long>()
+    private var directorQueuedBatch: DirectorCoverageBatch? = null
+    private val directorReplannedShots = mutableSetOf<DirectorShot>()
     private val directorCoverageDriverUtc = mutableMapOf<String, Long>()
     private var directorCoverageUtc = 0L
     private data class DirectorCoverageWarm(val shot: DirectorShot, val sheet: FeedPicker, val isCurrent: () -> Boolean)
@@ -15701,7 +15719,9 @@ class AppState(
         directorCoverageShots = emptyList()
         directorCoverageNotice = null
         directorLoggedShot = null
-        directorWaitReceipt = null
+        directorWaitReceipts.clear()
+        directorQueuedBatch = null
+        directorReplannedShots.clear()
         cancelDirectorWarmRequest()
         cancelDirectorCoverageWarm()
         if (mode != DirectorMode.AUTO) nativeDirectorScene = null
@@ -15866,7 +15886,14 @@ class AppState(
             protectedComposed -> 8
             independentPlayers && isTv -> tiles.singleOrNull { it.audible }?.let(::directorIndependentTvSlots) ?: 1
             independentPlayers && externalDisplayActive -> videoDecoderBudget(clearAvc = false)
-            else -> reserved ?: feedSelectionLimit
+            independentPlayers -> feedSelectionLimit
+            else -> {
+                val player = singleDecoderScenePlayer?.playerOrNull
+                val wideReserve = player != null && player.isPlaying &&
+                    player.totalBufferedDuration >= 2L * PitwallPlayerMemoryPolicy.REBUFFER_FLOOR_MS *
+                    maxOf(1f, player.playbackParameters.speed) && MediaOriginRecovery.programmeReads.get() == 0
+                directorClearSceneCeiling(reserved, feedSelectionLimit, wideReserve)
+            }
         }
         return minOf(roomForFeeds, ceiling - tiles.size).coerceAtLeast(0)
     }
@@ -15887,39 +15914,59 @@ class AppState(
             startProtectedDirectorRemoval(programme, expired)
             return false
         }
-        return projectFiniteArchiveSelection(programme.contentId, expired, revealControls = false,
-            allowDirectorOutput = true) != null
+        val projection = projectFiniteArchiveSelection(programme.contentId, expired, revealControls = false,
+            allowDirectorOutput = true)
+        return projection != null && expired.none { it in tiles }
     }
 
     private fun tryAutomaticDirectorRemoval(programme: Tile, expired: List<Tile>, origin: String): Boolean {
-        if (selectionTransitions.pending != null || cameraPublication != null ||
-            !directorRetirementRetry.allow(hudClockEpoch, expired.mapTo(mutableSetOf()) { it.id },
-                android.os.SystemClock.elapsedRealtime())) return false
+        if (expired.isEmpty() || expired.any { it === programme || it !in tiles || !isTemporaryDirectorOnboard(it) })
+            return false
+        val ids = expired.mapTo(mutableSetOf()) { it.id }
+        val protectedComposed = protectedDirectorPolicy(programme) != null
+        val graph = singleDecoderScenePlayer?.archiveVideoGraph
+        val block = when {
+            selectionTransitions.pending != null || cameraPublication != null -> "SELECTION_BUSY"
+            protectedComposed && tiles.size - expired.size < 2 -> "PROTECTED_PROGRAMME_REQUIRED"
+            protectedComposed || runningIndependentDirector(programme) -> null
+            else -> finiteProjectionBlock(expired, false, false, graph?.adaptiveVideoEligible == true,
+                graph?.reservedAtlasSlots != null)
+        }
+        if (block != null) {
+            if (directorRetirementRetry.blocked(hudClockEpoch, ids, block) && DiagnosticLogs.recording)
+                android.util.Log.i("GrandVisorDirector", "DIRECTOR_CLOSE_BLOCKED origin=$origin reason=$block epoch=$hudClockEpoch tiles=${ids.size}")
+            return false
+        }
+        if (!directorRetirementRetry.allow(hudClockEpoch, ids, android.os.SystemClock.elapsedRealtime())) return false
         val trace = cameraInput(programme.contentId, tiles.filterNot(expired::contains).map { it.channel }, origin)
-        val asynchronous = protectedDirectorPolicy(programme) != null
+        if (protectedComposed) {
+            if (!startProtectedDirectorRemoval(programme, expired)) finishSelectionTrace("DIRECTOR_CLOSE_DEFERRED", trace)
+            return false
+        }
         val removed = removeDirectorOnboards(programme, expired)
-        if (!removed && !asynchronous) finishSelectionTrace("DIRECTOR_CLOSE_DEFERRED", trace)
+        if (removed) noteDirectorCameraPublication()
+        else finishSelectionTrace("DIRECTOR_CLOSE_DEFERRED", trace)
         return removed
     }
 
     private var directorProtectedRetireRetryAtMs = 0L
 
-    private fun startProtectedDirectorRemoval(programme: Tile, expired: List<Tile>) {
+    private fun startProtectedDirectorRemoval(programme: Tile, expired: List<Tile>): Boolean {
         val now = android.os.SystemClock.elapsedRealtime()
         if (now < directorProtectedRetireRetryAtMs || selectionTransitions.pending != null ||
-            expired.isEmpty() || tiles.size - expired.size < 2 || expired.any { !isTemporaryDirectorOnboard(it) }) return
-        val scene = protectedRollingScene ?: return
+            expired.isEmpty() || tiles.size - expired.size < 2 || expired.any { !isTemporaryDirectorOnboard(it) }) return false
+        val scene = protectedRollingScene ?: return false
         val retiring = expired.associateWith { it.feed }
-        val host = protectedCompositionHost ?: return
+        val host = protectedCompositionHost ?: return false
         val live = isLive
-        if (live && expired.any { it === host || it === programme }) return
-        val output = protectedPlaybackOutput() ?: return
+        if (live && expired.any { it === host || it === programme }) return false
+        val output = protectedPlaybackOutput() ?: return false
         val account = api
-        val token = account.ascendon ?: return
-        val entitlement = account.entitlement ?: return
+        val token = account.ascendon ?: return false
+        val entitlement = account.entitlement ?: return false
         val permission = playOfferEpoch.ticket()
         val clockEpoch = hudClockEpoch
-        val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return
+        val network = DefaultNetworkEpoch.snapshot().takeIf { it.known } ?: return false
         val admission = DirectorCameraAdmission(
             authorized = {
                 auth == AuthState.SIGNED_IN && api === account && account.ascendon == token &&
@@ -15933,9 +15980,9 @@ class AppState(
             },
             wanted = { playing && !browsing && !arranging && !benchmarkSeekPending },
         )
-        if (!admission.canStart()) return
+        if (!admission.canStart()) return false
         val epoch = beginCameraSelection(scene.binding, BatchSelectionIntent(expired.map { it.id }, emptyList()))
-        if (!selectionTransitions.isPending(epoch) || !selectionTransitions.accept(epoch)) return
+        if (!selectionTransitions.isPending(epoch) || !selectionTransitions.accept(epoch)) return false
         directorProtectedRetireRetryAtMs = now + DIRECTOR_PROTECTED_RETIRE_RETRY_MS
         val edit = ProtectedDirectorEdit(admission, epoch, output, emptyList())
         if (live && composedLiveProgrammeClock == null) {
@@ -15945,6 +15992,7 @@ class AppState(
             startRollingArchiveSingleDecoderComposition(programme.contentId, 0, selectionTrace?.id,
                 expired.map { it.id }.toSet(), epoch, directorEdit = edit)
         }
+        return true
     }
 
     /** Independent feeds can retire while paused. A protected composition waits
@@ -16511,6 +16559,22 @@ class AppState(
         directorDetectionEpoch = epoch
         directorCoverageShots = detected
         fun active(shot: DirectorShot) = directorCoverageShots.any { it.sameEvent(shot) }
+        directorReplannedShots.removeAll { !active(it) }
+        val queuedBatch = directorQueuedBatch
+        if (queuedBatch != null && queuedBatch.epoch == epoch) {
+            queuedBatch.replan(epoch, detected)?.let { replan ->
+                replan.survivors.forEach { surviving ->
+                    directorCoverageRequests.entries.removeAll { (shot, at) ->
+                        at == queuedBatch.requestedUtc && shot.sameEvent(surviving)
+                    }
+                }
+                directorReplannedShots.addAll(replan.survivors)
+                replan.expired.forEach { logDirectorWait(it, "EXPIRED_BEFORE_ARM") }
+            }
+        } else {
+            directorQueuedBatch = null
+            directorReplannedShots.clear()
+        }
         directorCoverageFeeds.entries.removeAll { (tile, owned) ->
             tile !in tiles || tile.feed !== owned.feed || tile.channel != owned.channel || !isTemporaryDirectorOnboard(tile)
         }
@@ -16564,7 +16628,8 @@ class AppState(
             else -> null
         }
         if (programme == null || owner == null || !directorPlaybackReady() || directorPublicationSettling()) {
-            if (decision != null) logDirectorWait(decision, directorPlaybackWait(programme))
+            val reason = directorPlaybackWait(programme)
+            detected.forEach { logDirectorWait(it, reason) }
             directorPendingShot = null
             cancelDirectorCoverageWarm()
             return
@@ -16592,7 +16657,8 @@ class AppState(
             return
         }
         if (!directorMayStartCamera()) {
-            logDirectorWait(decision, if (directorLiveProgrammeHasReserve()) "CONTROLS_ACTIVE" else "PROGRAMME_BUFFER_RESERVE")
+            val reason = if (directorLiveProgrammeHasReserve()) "CONTROLS_ACTIVE" else "PROGRAMME_BUFFER_RESERVE"
+            detected.forEach { logDirectorWait(it, reason) }
             directorPendingShot = null
             cancelDirectorCoverageWarm()
             return
@@ -16641,19 +16707,22 @@ class AppState(
             retained.any { it.channel == channel && it.offer == offer }
         }
         val candidate = batch.firstOrNull()
-        if (candidate == null) {
-            directorPendingShot = null
-            cancelDirectorCoverageWarm()
-            val missing = decision.drivers.count { it !in installed }
+        if (DiagnosticLogs.recording) detected.filter { shot -> batch.none { it.first.sameEvent(shot) } }.forEach { shot ->
+            val missing = shot.drivers.count { it !in installed }
             val reason = when {
                 missing == 0 -> "ALREADY_COVERED"
                 missing > freeSlots -> "NO_FREE_CAMERA_SLOT"
-                directorAttempts.any(decision::sameEvent) -> "ALREADY_ATTEMPTED"
-                directorCoverageRequests.keys.any(decision::sameEvent) -> "RETRY_INTERVAL"
-                eligible.none(decision::sameEvent) -> "COOLDOWN"
+                directorAttempts.any(shot::sameEvent) -> "ALREADY_ATTEMPTED"
+                directorCoverageRequests.keys.any(shot::sameEvent) -> "RETRY_INTERVAL"
+                eligible.none(shot::sameEvent) -> "COOLDOWN"
+                candidates.any { it.first.sameEvent(shot) } -> "DEFERRED_TO_OTHER_SHOTS"
                 else -> "AUTHORIZED_CAMERA_UNAVAILABLE"
             }
-            logDirectorWait(decision, reason)
+            logDirectorWait(shot, reason)
+        }
+        if (candidate == null) {
+            directorPendingShot = null
+            cancelDirectorCoverageWarm()
             return
         }
         val selected = candidate.first
@@ -16673,6 +16742,7 @@ class AppState(
         val displayGeneration = externalDisplayGeneration
         val bakedOwner = bakedCastSession
         val liveSelection = isLive
+        val scheduled = DirectorCoverageBatch(epoch, utc, batch.map { it.first })
         val admission = DirectorCameraAdmission(
             authorized = {
                 auth == AuthState.SIGNED_IN && hudClockEpoch == epoch &&
@@ -16694,6 +16764,7 @@ class AppState(
                     shot.view in settings.directorViews && active(shot)
                 } && directorMayStartCamera() && externalProgrammeFrameReady(programme)
             },
+            onArmChanged = { scheduled.armed = it },
         )
         val request = DirectorPitAddition(offers, isCurrent = {
             admission.canStart() && when {
@@ -16709,7 +16780,7 @@ class AppState(
             if (!warm.shot.sameEvent(selected) || warm.sheet.selected.toList() != channels || !warm.isCurrent())
                 cancelDirectorCoverageWarm()
         }
-        if (utc - directorPendingSinceUtc < policy.dwellMs) {
+        if (utc - directorPendingSinceUtc < policy.dwellMs && directorReplannedShots.none(selected::sameEvent)) {
             if (newPending && batch.size == 1 && !independentPlayers && !protectedComposed && !externalDisplayActive &&
                 !castingActive && graph?.pickerPreparationEligible == true && directorCoverageWarm == null &&
                 directorWarmIntent == null && promotedPickerWarm == null &&
@@ -16722,6 +16793,8 @@ class AppState(
             }
             return
         }
+        directorQueuedBatch = scheduled.takeIf { batch.size > 1 }
+        directorReplannedShots.removeAll { shot -> scheduled.shots.any(shot::sameEvent) }
         batch.forEach { (shot, _) -> directorCoverageRequests[shot] = utc }
         val trace = cameraInput(programme.contentId, tiles.map { it.channel } + channels, "DIRECTOR_VIEW_${selected.view.name}")
         val prepared = directorCoverageWarm?.let { warm ->
@@ -16754,7 +16827,7 @@ class AppState(
         }
     }
 
-    private var directorWaitReceipt: Pair<DirectorShot, String>? = null
+    private val directorWaitReceipts = linkedMapOf<DirectorShot, String>()
 
     private fun directorPlaybackWait(programme: Tile?): String = when {
         castBusy -> "CAST_TRANSITION"
@@ -16779,11 +16852,14 @@ class AppState(
     }
 
     private fun logDirectorWait(shot: DirectorShot, reason: String) {
-        if (!DiagnosticLogs.recording || directorWaitReceipt?.let {
-                it.first.sameEvent(shot) && it.second == reason
-            } == true) return
-        directorWaitReceipt = shot to reason
-        android.util.Log.i("GrandVisorDirector", "DIRECTOR_VIEW_WAIT view=${shot.view} reason=$reason")
+        if (!DiagnosticLogs.recording) return
+        val event = shot.copy(detail = "")
+        if (directorWaitReceipts[event] == reason) return
+        if (event !in directorWaitReceipts && directorWaitReceipts.size >= 64)
+            directorWaitReceipts.remove(directorWaitReceipts.keys.first())
+        directorWaitReceipts[event] = reason
+        android.util.Log.i("GrandVisorDirector", "DIRECTOR_VIEW_WAIT view=${shot.view} reason=$reason " +
+            "drivers=${shot.drivers.joinToString(",")} epoch=$hudClockEpoch eventUtc=${shot.utc}")
     }
 
     internal fun undoDirectorCoverage() {

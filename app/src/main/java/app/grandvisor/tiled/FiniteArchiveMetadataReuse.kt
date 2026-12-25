@@ -1002,6 +1002,9 @@ internal class FiniteArchiveMetadataReuse(
             owner.rememberInit(epoch,key,bytes,ttl,false,proof)
         fun hasFragments(keys:List<FragmentKey>,budget:Long,network:Any?):Boolean =
             owner.hasFragments(epoch,keys,budget,expectedReceipt,network)
+        fun hasCameraFragments(keys: List<FragmentKey>, budget: Long, network: Any?): Boolean =
+            keys.isNotEmpty() && owner.cameraLanes(epoch, keys, budget, expectedReceipt, network,
+                prioritize = false, exactNetwork = true).size == keys.size
         internal fun residentCameraInputs(keys: List<FragmentKey>, budget: Long, network: Any,
                                           beforeNs: Long): Map<FragmentKey, Int>? {
             val inputs = LinkedHashMap<FragmentKey, Int>(keys.size)
@@ -1013,7 +1016,8 @@ internal class FiniteArchiveMetadataReuse(
         // shrink the LRU. This changes eviction order only. No bytes,
         // expiry extension, counters or consumption receipts are produced.
         fun prioritizeCamera(keys:List<FragmentKey>,budget:Long,network:Any?):Set<Int> =
-            owner.cameraLanes(epoch,keys,budget,expectedReceipt,network,pickerArchiveAccess?.staging != true)
+            owner.cameraLanes(epoch,keys,budget,expectedReceipt,network,pickerArchiveAccess?.staging != true,
+                exactNetwork = true)
         fun activeTransfers(): ArchiveFragmentFlights? = synchronized(owner) {
             owner.flights.takeIf { epoch == owner.generation && owner.mediaAllowed && pickerArchiveAccess?.staging != true }
         }
@@ -1430,15 +1434,17 @@ internal class FiniteArchiveMetadataReuse(
 
     @Synchronized private fun cameraLanes(epoch:Long, keys:List<FragmentKey>, budget:Long,
             expected:WarmReceipt?, network:Any?, prioritize:Boolean, beforeNs:Long? = null,
-            scopedMeasurements: MutableMap<FragmentKey, Int>? = null):Set<Int> {
-        if (epoch!=generation || !mediaAllowed || keys.isEmpty() || budget<=0) return emptySet()
+            scopedMeasurements: MutableMap<FragmentKey, Int>? = null,
+            exactNetwork: Boolean = scopedMeasurements != null):Set<Int> {
+        if (epoch!=generation || !mediaAllowed || keys.isEmpty() || budget<=0 || exactNetwork && network == null)
+            return emptySet()
         val now=nowMs()
         val lanes=mutableSetOf<Int>()
         var room=budget.coerceAtMost(MAX_FRAGMENT_BYTES)
         for ((i,key) in keys.withIndex()) {
             val entry=fragments.entries.firstOrNull { it.key==key }?.value ?: continue
             if (entry.expires<=now || entry.bytes.size>room || beforeNs != null && entry.storedAtNs > beforeNs ||
-                scopedMeasurements != null && (network == null || entry.networkScope != network) ||
+                exactNetwork && entry.networkScope != network ||
                 entry.networkScope!=null && entry.networkScope!=network ||
                 entry.warmReceipt!=null && (entry.warmReceipt!==expected || entry.networkScope!=network)) continue
             room-=entry.bytes.size

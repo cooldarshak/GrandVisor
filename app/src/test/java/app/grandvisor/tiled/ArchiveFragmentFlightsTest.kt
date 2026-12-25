@@ -16,6 +16,16 @@ class ArchiveFragmentFlightsTest {
     private val bytes = byteArrayOf(1,2,3,4)
     private val missing = ArchiveResponseFreshness.Outcome.MISSING_LIFETIME
 
+    @Test fun aCutLosingRunwayDetachesOnlyItsSubscriber() {
+        val publisher = flights.publish(key())!!
+        val waiting = flights.join(key(), 4)!!
+        var checks = 0
+        assertNull(waiting.takeUntil(2_000, runwayMs = { if (checks++ == 0) 30 else 0 }))
+        val successor = flights.join(key(), 4)!!
+        publisher.finish(bytes, missing, "wifi")
+        assertArrayEquals(bytes, successor.take(0))
+    }
+
     @Test fun inspectedEarlyReadsAreCreditedOnceAcrossDeliveryPaths() {
         for (directFirst in listOf(true, false)) {
             val owner = FiniteArchiveMetadataReuse(replaySnapshots = true) { 1L }

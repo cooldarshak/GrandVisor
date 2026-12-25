@@ -3425,7 +3425,7 @@ internal object PlanRProductionBenchmark {
             val currentMs=app.benchmarkPlaybackOwner?.playerOrNull?.currentPosition
             if (currentMs != null && currentMs >= 10_000L && app.a401SingleReady())
                 seek(currentMs-10_000L,"A4_BACKWARD_SEEK")
-            if(capacity>=8)runInstalledProbe(channels.take(8))
+            if(capacity>=8)runInstalledProbe(channels.take(minOf(capacity, 10)))
             compareCameraPacing(channels.take(2),capturedStart ?: anchor)
             runPreparedPickerProbe(channels.take(3))
         }
@@ -3614,7 +3614,8 @@ internal object PlanRProductionBenchmark {
          * selectOutcome for the hide: it waits for preparation to stop and can
          * race the retirement it is meant to observe. Use the same picker API
          * as the ladder and require actual advancing motion on each side. */
-        private suspend fun runInstalledProbe(eight:List<Channel>) {
+        private suspend fun runInstalledProbe(available:List<Channel>) {
+            val eight = available.take(8)
             val reportRow=JSONObject().put("status","INCOMPLETE")
                 .put("statusScope","INSTALLED_EGL_MOTION_AND_LAYOUT_FEEDBACK_AUDITED_SEPARATELY")
             report.put("installedProbe",reportRow)
@@ -3700,7 +3701,42 @@ internal object PlanRProductionBenchmark {
                 })
             }
             observeRestoredPlayback("A4_RESTORED_EIGHT_HOLD")
+            runWideClearCapacityProbe(available)
             retireSingle(one,"A4_INSTALLED_RETURN")
+        }
+
+        /** Supplemental format and capacity check. The scripted picker does
+         * not qualify automatic event detection or physical presentation. */
+        private suspend fun runWideClearCapacityProbe(available: List<Channel>) {
+            val row = JSONObject().put("scope", "CLEAR_HEVC_PICKER_CAPACITY_ONLY")
+            report.put("wideClearCapacity", row)
+            val owner = app.benchmarkPlaybackOwner
+            val graph = owner?.archiveVideoGraph
+            val block = when {
+                available.size < 10 -> "INSUFFICIENT_ONBOARDS"
+                app.benchmarkVideoProtection != "CLEAR" || graph?.adaptiveVideoEligible != true -> "ROUTE_NOT_ELIGIBLE"
+                graph.reservedAtlasSlots?.let { it < available.size } == true -> "RESERVED_CAPACITY"
+                SystemClock.elapsedRealtime() - run >= 180_000L ||
+                    app.durationMs - app.castFramePositionMs < 45_000L -> "INSUFFICIENT_RUNWAY"
+                else -> null
+            }
+            if (block != null) { row.put("status", block); return }
+            val traceId = app.latestSelectionId
+            val programme = app.captionSourceFeed
+            val underruns = programme?.observedAudioUnderruns
+            val before = withContext(Dispatchers.IO) { android.os.Debug.getPss() }
+            pickerAction = PlanVPickerComparison.Input(0, false)
+            row.put("status", "STARTED").put("beforePssKiB", before)
+            val problem = try { selectOutcome(available, "A4_WIDE_CLEAR_CAPACITY") } finally { pickerAction = null }
+            if (problem == null) observeRestoredPlayback("A4_WIDE_CLEAR_HOLD")
+            val sameOwner = app.benchmarkPlaybackOwner === owner && app.captionSourceFeed === programme
+            val after = withContext(Dispatchers.IO) { android.os.Debug.getPss() }
+            row.put("status", problem ?: if (sameOwner) "MOTION_OBSERVED" else "OWNER_CHANGED")
+                .put("activeVideoDecoders", app.observedActiveVideoDecoders)
+                .put("sameOwner", sameOwner).put("afterPssKiB", after)
+                .put("audioUnderrunDelta", if (sameOwner && programme != null && underruns != null)
+                    programme.observedAudioUnderruns - underruns else JSONObject.NULL)
+                .put("motionTrace", app.planVLatestSelectionTrace()?.takeIf { it.optLong("id") > traceId } ?: JSONObject.NULL)
         }
 
         private suspend fun retireSingle(one:List<Channel>,name:String) {

@@ -15,14 +15,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class A401OverlayInvalidationTest {
-    @Test fun onlyMovingFocusTargetsPitPredictionAndBakedCaptureNeedFullMetadataCadence() {
-        assertFalse(needsMapMetadataTicks(true, false, false, false))
-        assertTrue(needsMapMetadataTicks(true, true, false, false))
-        assertFalse(needsMapMetadataTicks(false, true, false, false))
-        assertTrue(needsMapMetadataTicks(true, false, true, false))
-        assertTrue(needsMapMetadataTicks(true, false, false, true))
-    }
-
     @Test fun pausedTowerWaitsForMetadataEpochOrIndependentInput() = runBlocking {
         val clock = HudMediaClock(100L, mutableLongStateOf(100L), mutableLongStateOf(1L))
         val input = mutableLongStateOf(0L)

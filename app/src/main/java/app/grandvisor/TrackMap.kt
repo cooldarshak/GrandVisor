@@ -339,16 +339,10 @@ internal object MapEventPolicy : SnapshotMutationPolicy<MapEventSample> {
     }
 }
 
-internal fun needsMapMetadataTicks(tv: Boolean, driverSelection: Boolean, pitPrediction: Boolean,
-    baked: Boolean): Boolean = (tv && driverSelection) || pitPrediction || baked
-
 @Composable
 private fun rememberMapEventSample(app: AppState, timing: SessionTiming, metadata: State<Long>): MapEventSample {
-    // TV only builds moving focus targets with driver selection enabled. Without
-    // them the same event policy as touch mode leaves motion on the draw clock.
     val native = app.settings.nativeRustStitching
-    if (needsMapMetadataTicks(app.isTv, app.settings.mapDriverSelection, app.pitDriver != null,
-            LocalBakedViewerRevisions.current != null)) {
+    if (app.pitDriver != null || LocalBakedViewerRevisions.current != null) {
         val at = metadata.value
         return remember(timing, native, at) {
             MapEventSample(at, timing.flags.at(at, native), noPositionsLine(timing, at))
@@ -921,24 +915,30 @@ private class LineMarks(timing: SessionTiming) {
  * clock coalescing. Moving markers retain their own draw/GL clock. Never
  * move Compose measurement, View operations or a shared mutable cursor off main. */
 @Composable
-private fun rememberTvMapHitCars(app:AppState,timing:SessionTiming,now:Long,owner:String):List<Car>{
+private fun rememberTvMapHitCars(app:AppState,timing:SessionTiming,metadata:State<Long>,owner:String):State<List<Car>>{
     val session=timingOverlayKey(app.timingOverlayOwner,timing,timing.radioBase,timing.live,timing.startUtcMs)
     val epoch=app.hudClockEpoch
     val native=app.settings.nativeRustStitching
-    val latestNow=rememberUpdatedState(now)
-    var cars by remember(app,session,epoch,owner){mutableStateOf<List<Car>>(emptyList())}
-    LaunchedEffect(timing,session,epoch,native,owner){
+    val cars=remember(app,session,epoch,owner){mutableStateOf<List<Car>>(emptyList())}
+    LaunchedEffect(timing,session,epoch,native,owner,metadata){
         val sampler=withContext(Dispatchers.Default){
             OverlayPositionSampler(timing,OverlayPerformanceProbe(owner),native)
         }
         try {
-            snapshotFlow{latestNow.value}.conflate().collect{clock->
+            snapshotFlow{metadata.value}.conflate().collect{clock->
                 val next=withContext(Dispatchers.Default){sampler.sample(clock)}
-                if(app.hudClockEpoch==epoch)cars=next
+                if(app.hudClockEpoch==epoch)cars.value=next
             }
         } finally { sampler.close() }
     }
     return cars
+}
+
+/** TV car motion must not invalidate the circuit or the player controls. */
+@Composable
+private fun TvMapCarTargets(app: AppState, cars: State<List<Car>>,
+                            project: (List<Car>) -> List<Pair<String, Offset>>) {
+    CarTargets(app, project(cars.value))
 }
 
 /** Circuit outline, start and finish, turn numbers and the cars, fitted into a w x h box. */
@@ -960,9 +960,10 @@ private fun TrackDrawing(app: AppState, timing: SessionTiming, width: Float, hei
     }else null
     DisposableEffect(drawSampler) { onDispose { drawSampler.close() } }
     DisposableEffect(hitSampler) { onDispose { hitSampler?.close() } }
+    val tvHitCars = if (needsHits && app.isTv) rememberTvMapHitCars(app,timing,metadata,"tv-track-hit-position") else null
     val cars = if(needsHits){
-        if(app.isTv)rememberTvMapHitCars(app,timing,now,"tv-track-hit-position")
-        else if (app.pitDriver == null && !flags.track.safetyCar) emptyList()
+        if (app.pitDriver == null && !flags.track.safetyCar) emptyList()
+        else if (tvHitCars != null) tvHitCars.value
         else {
             val sampler=checkNotNull(hitSampler)
             remember(timing,now,sampler,drawSampler){
@@ -1012,12 +1013,11 @@ private fun TrackDrawing(app: AppState, timing: SessionTiming, width: Float, hei
             shouldShowMapControls(app.isTv||app.layoutMode==LayoutMode.TV,app.arranging,
                 app.combinedOverlaysFloating,app.combinedOverlaysDocked&&!app.trackLogoAnchored))
     TrackDrawingContent(timing, width, height, turn, app.mapOpacity, app.mapDotSizeDp, app.mapLabelSizeSp,
-        now, cars, stop, flags, positionNotice = sample.positionNotice, touchTargets = if (touchCars == null) null else { project ->
-            CarTargets(app, emptyList(), touchPositions = { project(touchCars()) })
-        },
-        targets = if (app.isTv && app.settings.mapDriverSelection) {
-            { targets -> CarTargets(app, targets) }
-        } else null, motion = motion, sharedClock = sharedMotionClock, nativeRequested = app.settings.nativeRustStitching,
+        now, cars, stop, flags, positionNotice = sample.positionNotice, touchTargets = when {
+            tvHitCars != null && app.settings.mapDriverSelection -> { project -> TvMapCarTargets(app, tvHitCars, project) }
+            touchCars != null -> { project -> CarTargets(app, emptyList(), touchPositions = { project(touchCars()) }) }
+            else -> null
+        }, motion = motion, sharedClock = sharedMotionClock, nativeRequested = app.settings.nativeRustStitching,
         nativePoseRequested = app.rustMapPoseEnabled || retainedReplayPose, rendererMode = rawMode,
         foregroundMode=if(vector?.map==PlanJProfileRegistry.MapBackend.RETAINED_COMPOSE ||
             (app.isTv && vector==null && rawMode==OverlayRendererMode.COMPOSE &&
@@ -1904,9 +1904,10 @@ private fun EdgeMapContents(app:AppState,timing:SessionTiming,width:Float,height
     }else null
     DisposableEffect(drawSampler) { onDispose { drawSampler.close() } }
     DisposableEffect(hitSampler) { onDispose { hitSampler?.close() } }
+    val tvHitCars = if (needsHits && app.isTv) rememberTvMapHitCars(app,timing,metadata,"tv-edge-hit-position") else null
     val cars = if(needsHits){
-        if(app.isTv)rememberTvMapHitCars(app,timing,now,"tv-edge-hit-position")
-        else if (app.pitDriver == null && !flags.track.safetyCar) emptyList()
+        if (app.pitDriver == null && !flags.track.safetyCar) emptyList()
+        else if (tvHitCars != null) tvHitCars.value
         else {
             val sampler=checkNotNull(hitSampler)
             remember(timing,now,sampler,drawSampler){
@@ -1950,12 +1951,11 @@ private fun EdgeMapContents(app:AppState,timing:SessionTiming,width:Float,height
         EdgeDrawingContent(timing, width, height, inset, screenCornerRadius, app.mapOpacity, now,
             cars, stop, flags, dotSizeDp = app.mapDotSizeDp, labelSizeSp = app.mapLabelSizeSp,
             positionNotice = sample.positionNotice,
-            touchTargets = if (touchCars == null) null else { project ->
-                CarTargets(app, emptyList(), touchPositions = { project(touchCars()) })
-            },
-            targets = if (app.isTv && app.settings.mapDriverSelection) {
-                { targets -> CarTargets(app, targets) }
-            } else null, motion = motion, sharedClock = sharedMotionClock, nativeRequested = app.settings.nativeRustStitching,
+            touchTargets = when {
+                tvHitCars != null && app.settings.mapDriverSelection -> { project -> TvMapCarTargets(app, tvHitCars, project) }
+                touchCars != null -> { project -> CarTargets(app, emptyList(), touchPositions = { project(touchCars()) }) }
+                else -> null
+            }, motion = motion, sharedClock = sharedMotionClock, nativeRequested = app.settings.nativeRustStitching,
             rendererMode = rawMode)
     }
     CompositionLocalProvider(LocalPlanJRawReason provides if(vector?.rawFor("map")==true)null else "RAW_NOT_REQUESTED"){

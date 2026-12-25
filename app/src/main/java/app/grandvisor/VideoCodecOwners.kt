@@ -34,8 +34,10 @@ internal class VideoCodecOwners {
     fun start(name: String, startedMs: Long) =
         Owner(++serial, name, startedMs).also { active.addLast(it) }
 
-    fun retire(name: String): Owner? {
-        val index = active.indexOfFirst { it.name == name }
+    fun retire(name: String, eventMs: Long = Long.MAX_VALUE): Owner? {
+        // A notification created before this decoder was initialized cannot
+        // retire it, even if Media3 reused the same decoder name.
+        val index = active.indexOfFirst { it.name == name && eventMs >= it.startedMs }
         return if (index < 0) null else active.removeAt(index)
     }
 }

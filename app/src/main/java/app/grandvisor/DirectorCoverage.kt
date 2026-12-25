@@ -75,14 +75,27 @@ internal class DirectorShotPresentation {
 internal class DirectorRetirementRetry {
     private var epoch = Long.MIN_VALUE
     private val attempts = mutableMapOf<Set<Int>, Long>()
+    private val blocked = mutableMapOf<Set<Int>, String>()
 
-    fun allow(clockEpoch: Long, tileIds: Set<Int>, nowMs: Long): Boolean {
+    private fun advance(clockEpoch: Long) {
         if (epoch != clockEpoch) {
             epoch = clockEpoch
             attempts.clear()
+            blocked.clear()
         }
+    }
+
+    fun blocked(clockEpoch: Long, tileIds: Set<Int>, reason: String): Boolean {
+        advance(clockEpoch)
+        if (tileIds !in blocked && blocked.size >= 24) blocked.remove(blocked.keys.first())
+        return blocked.put(tileIds, reason) != reason
+    }
+
+    fun allow(clockEpoch: Long, tileIds: Set<Int>, nowMs: Long): Boolean {
+        advance(clockEpoch)
         attempts.entries.removeAll { (_, prior) -> nowMs - prior !in 0L until RETRY_MS }
-        if (tileIds in attempts) return false
+        val resumed = blocked.remove(tileIds) != null
+        if (!resumed && tileIds in attempts) return false
         attempts[tileIds] = nowMs
         return true
     }
@@ -91,6 +104,26 @@ internal class DirectorRetirementRetry {
         private const val RETRY_MS = 750L
     }
 }
+
+/** Before arm, a stale member can invalidate preparation, but cannot impose
+ * its cooldown on the valid events that were paired with it. */
+internal class DirectorCoverageBatch(val epoch: Long, val requestedUtc: Long, val shots: List<DirectorShot>) {
+    var armed = false
+    private var replanned = false
+
+    data class Replan(val expired: List<DirectorShot>, val survivors: List<DirectorShot>)
+
+    fun replan(clockEpoch: Long, current: List<DirectorShot>): Replan? {
+        if (armed || replanned || clockEpoch != epoch || shots.size < 2) return null
+        val (survivors, expired) = shots.partition { shot -> current.any(shot::sameEvent) }
+        if (expired.isEmpty()) return null
+        replanned = true
+        return Replan(expired, survivors)
+    }
+}
+
+internal fun directorClearSceneCeiling(reserved: Int?, selectionLimit: Int, hasWideEditReserve: Boolean): Int =
+    minOf(reserved ?: selectionLimit, selectionLimit, if (hasWideEditReserve) 10 else 8)
 
 private val directorCarNumber = Regex("""\bCAR\s+(\d{1,3})\b""", RegexOption.IGNORE_CASE)
 private val directorIncidentWords = listOf("STOPPED", "INCIDENT", "COLLISION", "OFF TRACK")

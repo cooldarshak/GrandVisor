@@ -1023,7 +1023,7 @@ internal class HevcArchiveVodSession(
         val budget = reuseBudget()
         if (budget <= 0) return false
         val keys = cameraKeys(number) ?: return false
-        return reuse.hasFragments(keys, budget, fragmentNetworkScope())
+        return reuse.hasCameraFragments(keys, budget, fragmentNetworkScope())
     }
 
     internal fun incomingSupply(window: F1HlsFeedCapture.PickerMediaWindow,
@@ -1583,15 +1583,19 @@ internal class HevcArchiveVodSession(
      */
     internal fun earliestRetainedSplice(next: HevcArchiveVodSession, positionMs: Long, speed: Float,
                                         retainedSlots: Set<Int>): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
-        val prepared = next.preparedMovingCameraGroup ?: return null
         val read = rendererReadUs
         if (!adaptiveVideoEligible || read < 0 || positionMs < 0 ||
             !ArchiveCameraChange.indexedCutsAllowed(speed)) return null
         val positionUs = ArchiveTimelineSearch.msToUs(positionMs)
         val queue = currentQueue()
-        // Search the owned parent(s) directly. A plausible unowned candidate
-        // must not mask a later, already proved and retained boundary.
-        for (number in (prepared - 1).coerceAtLeast(0)..prepared) {
+        // Use the renderer's actual pending parents rather than treating the
+        // preparation probe's group as the set of eligible proof leases.
+        // Resolve only those queue timestamps to parent indices in the MPD.
+        val candidates = java.util.TreeSet<Int>()
+        val floorUs = maxOf(positionUs, read)
+        for (cutUs in queue.parents) if (cutUs > floorUs) candidates.add(segmentAt(cutUs))
+        for (cutUs in queue.cuts) if (cutUs > floorUs) candidates.add(segmentAt(cutUs))
+        for (number in candidates) {
             val group = groups.getOrNull(number) ?: continue
             val endUs = group.startUs + group.durationUs
             if (!next.holdsIndexedParent(number, group.startUs, endUs)) continue
@@ -1686,7 +1690,7 @@ internal class HevcArchiveVodSession(
      * before jumping another full parent. Never use this hint for arming. */
     internal suspend fun firstLocalCut(
         next: HevcArchiveVodSession, positionMs: () -> Long, retainedSlots: Set<Int>,
-        speed: Float, minimumGroup: Int, bufferedMs:Long,
+        speed: Float, minimumGroup: Int, bufferedMs: () -> Long,
     ): ArchiveVideoSplice.Spec<HevcArchiveVodSession>? {
         if (!adaptiveVideoEligible || !next.adaptiveVideoEligible ||
             !ArchiveCameraChange.indexedCutsAllowed(speed)) return null
@@ -1710,14 +1714,14 @@ internal class HevcArchiveVodSession(
                     committedSeek.get() == null && next.committedSeek.get() == null &&
                     next.preparedMovingCameraGroup == group + 1 && first.startUs in parents &&
                     ArchiveCameraChange.earlierLocalProofAllowed(first.startUs,at,rendererReadUs,speed,
-                        bufferedMs,next.sourceInputs.size)
+                        bufferedMs(),next.sourceInputs.size)
             if (!allowed(position,queue.parents) ||
                 !kotlinx.coroutines.withContext(Dispatchers.IO) { next.localCameraInputs(group) }) return null
             return first.takeIf { allowed(positionMs(),queuedParentsUs) }
         }
         val earlier = group < (next.preparedMovingCameraGroup ?: 0)
         fun safe(startUs:Long) = !earlier || (committedSeek.get()==null && next.committedSeek.get()==null &&
-            ArchiveCameraChange.earlierLocalProofAllowed(startUs,positionMs(),rendererReadUs,speed,bufferedMs,
+            ArchiveCameraChange.earlierLocalProofAllowed(startUs,positionMs(),rendererReadUs,speed,bufferedMs(),
                 next.sourceInputs.size))
         // A near IDR may lack proof time while another in this same parent
         // remains usable. Re-read the queue after the asynchronous local check.
@@ -3057,8 +3061,10 @@ internal class HevcArchiveVodSession(
             val readStarted = System.nanoTime()
             val network = if (reuseKey != null) fragmentNetworkScope() else null
             val candidate = cameraGroupBeingPrepared == number
+            val scopedRead = candidate || seek?.rewindFromUs != null
             var hit=reuseKey?.let { finiteReuse?.fragmentHit(it,fragmentBudget,network,
-                optional=seek==null && speculativeOpen(),rewindFromUs=seek?.rewindFromUs) }
+                optional=seek==null && speculativeOpen(),rewindFromUs=seek?.rewindFromUs,
+                requireNetworkScope = scopedRead) }
             // Only an exact foreground camera candidate can subscribe. A
             // rolling replay often targets an unread IDR inside this parent,
             // so derive the wait from the live cuts, not a fixed 160 ms.
@@ -3085,7 +3091,8 @@ internal class HevcArchiveVodSession(
                     }
                     // The picker may have finished between the initial cache
                     // miss and subscription. Recover its ordinary one-shot entry.
-                    if (pickerDelivery == null) hit = finiteReuse.fragmentHit(reuseKey,fragmentBudget,network)
+                    if (pickerDelivery == null) hit = finiteReuse.fragmentHit(reuseKey,fragmentBudget,network,
+                        requireNetworkScope = true)
                     if (app.grandvisor.DiagnosticLogs.recording)
                         android.util.Log.i("GrandVisorSingleDecoder","CAMERA_PICKER_TRANSFER group=$number lane=$i " +
                             "result=${when { pickerDelivery != null -> "JOINED"; hit != null -> "CACHE"; else -> "FALLBACK" }} " +
@@ -3109,24 +3116,30 @@ internal class HevcArchiveVodSession(
             // open a network read until regular foreground demand takes over.
             var earlyFlight: FiniteArchiveMetadataReuse.FragmentUsage? = null
             val group = groups[number]
+            val runway = if (!candidate || reuseOnly || cameraDemand.get()?.first?.programmeBufferMs == null) null else {
+                {
+                    val sample = cameraDemand.get()
+                    if (sample == null || closed || aborted.get() || productionEpoch != fetchEpoch ||
+                        cameraGroupBeingPrepared != number || network != fragmentNetworkScope()) 0L
+                    else PickerFragmentTransfer.waitMs(sample.first, (System.nanoTime() - sample.second) / 1_000_000L,
+                        group.startUs, group.durationUs)
+                }
+            }
             val joinBudget = when {
                 key == null || hit != null || pickerDelivery != null -> 0L
                 reuseOnly -> 1_200L
-                candidate -> cameraDemand.get()?.takeIf { it.first.programmeBufferMs != null }?.let { (clock, observedNs) ->
-                    PickerFragmentTransfer.waitMs(clock, (System.nanoTime() - observedNs) / 1_000_000L,
-                        group.startUs, group.durationUs)
-                } ?: ArchiveCameraChange.preparationMs(group.durationUs, 1f)
+                candidate -> runway?.invoke() ?: ArchiveCameraChange.preparationMs(group.durationUs, 1f)
                 seek?.rewindFromUs != null -> ArchiveBufferPolicy.REWIND_JOIN_MS
                 else -> 0L
             }
             val joined = pickerDelivery?.bytes ?: if (key != null && joinBudget > 0L)
-                transfers?.join(key, fragmentBudget)?.take(joinBudget) { earlyFlight = it }
+                transfers?.join(key, fragmentBudget)?.takeUntil(joinBudget, runway) { earlyFlight = it }
                 else null
             // The producer stores before withdrawing its flight. If it
             // finished between lookup and subscription, recover that exact
             // entry before starting a second transfer for the same segment.
             if ((candidate || joinBudget > 0L) && key != null && hit == null && joined == null &&
-                finiteReuse?.hasFragments(listOf(key.media), fragmentBudget, key.network) == true) {
+                finiteReuse?.hasCameraFragments(listOf(key.media), fragmentBudget, key.network) == true) {
                 hit = finiteReuse.fragmentHit(key.media, fragmentBudget, key.network,
                     optional = seek == null && speculativeOpen(), rewindFromUs = seek?.rewindFromUs,
                     requireNetworkScope = true)

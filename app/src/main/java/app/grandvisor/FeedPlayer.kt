@@ -1977,9 +1977,18 @@ class FeedPlayer(
                 eventTime: AnalyticsListener.EventTime, bufferSize: Int,
                 bufferSizeMs: Long, elapsedSinceLastFeedMs: Long
             ) {
+                if (memoryOwnerRetired) return
                 observedAudioUnderruns++
                 if (PlanRProductionBenchmark.runningPickerReplay)
                     a401AudioEvents.record(observedAudioUnderruns,System.nanoTime(),elapsedSinceLastFeedMs)
+                if (eventTime.mediaPeriodId != null && eventTime.currentMediaPeriodId != null &&
+                    eventTime.mediaPeriodId != eventTime.currentMediaPeriodId) {
+                    // Keep the diagnostic count, but a previous period's sink
+                    // callback cannot put the new programme into recovery.
+                    if (DiagnosticLogs.recording) Log.i("PitwallPlayback",
+                        "CAMERA_AUDIO_UNDERRUN_PREVIOUS_PERIOD owner=$diagnosticId eventMs=${eventTime.realtimeMs}")
+                    return
+                }
                 val graph = archiveVideoGraph ?: return
                 val now = android.os.SystemClock.elapsedRealtime()
                 programmeRecovery.underrun(now)
@@ -2035,18 +2044,19 @@ class FeedPlayer(
                 initializedTimestampMs: Long,
                 initializationDurationMs: Long,
             ) {
-                sceneCodecCorrelation.reset()
-                codecReleaseTiming.resetEpoch()
-                directLifecycle.recovery.resetProgress()
-                lastSampleRendered=-1;lastSampleDropped=-1
-                decoder = decoderName
-                // A rolling replacement can keep its Surface and programme.
-                // Its previous picture cannot confirm the newly created codec.
-                if (archiveVodSession != null || protectedLiveDashSource != null) {
-                    firstFrameRendered = false
-                    archiveVodSession?.startupStage("DECODER_INITIALIZED")
+                if (!memoryOwnerRetired) {
+                    sceneCodecCorrelation.reset()
+                    codecReleaseTiming.resetEpoch()
+                    directLifecycle.recovery.resetProgress()
+                    lastSampleRendered=-1;lastSampleDropped=-1
+                    decoder = decoderName
+                    // A replacement must submit a picture on its own codec.
+                    if (archiveVodSession != null || protectedLiveDashSource != null) {
+                        firstFrameRendered = false
+                        archiveVodSession?.startupStage("DECODER_INITIALIZED")
+                    }
+                    directSelectionReceipt = null
                 }
-                directSelectionReceipt = null
                 val owner = videoOwners.start(decoderName, initializedTimestampMs)
                 activeVideoDecoderCount = videoOwners.size
                 decoderReleaseRevision.value++
@@ -2065,9 +2075,10 @@ class FeedPlayer(
             override fun onVideoDecoderReleased(eventTime: AnalyticsListener.EventTime, decoderName: String) {
                 val latest = videoOwners.latest
                 val overlap = videoOwners.overlapping(decoderName)
-                val retired = videoOwners.retire(decoderName)
+                val retired = videoOwners.retire(decoderName, eventTime.realtimeMs)
                 if (retired == null) {
-                    playbackEvent("codec-owner-unmatched", "decoder=$decoderName count=$activeVideoDecoderCount terminal=$memoryOwnerRetired")
+                    playbackEvent("codec-owner-unmatched", "decoder=$decoderName count=$activeVideoDecoderCount " +
+                        "eventMs=${eventTime.realtimeMs} newestStartedMs=${latest?.startedMs} terminal=$memoryOwnerRetired")
                     return
                 }
                 // A delayed release of a previous decoder must not clear the
@@ -2085,7 +2096,7 @@ class FeedPlayer(
                 decoderReleaseRevision.value++
                 playbackEvent("codec-owner-release", "decoder=$decoderName count=$activeVideoDecoderCount actualCodecBytes=NOT_MEASURED " +
                     "codecGeneration=${retired.generation} surfaceId=${retired.surfaceId} outputRevision=${retired.outputRevision} " +
-                    "sameNameOverlap=$overlap terminal=$memoryOwnerRetired")
+                    "sameNameOverlap=$overlap eventMs=${eventTime.realtimeMs} terminal=$memoryOwnerRetired")
                 if (memoryOwnerRetired) return
                 if (activeVideoDecoderCount == 0) { decoder = ""; nativeSourceRendition = null }
                 trimInactivePool()

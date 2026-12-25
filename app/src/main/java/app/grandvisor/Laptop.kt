@@ -243,30 +243,31 @@ internal data class TowerSample(
  * Never feed these presentation snapshots back to the timing sampler or Cast producer. */
 internal fun TowerSample.withStableTowerRows(prior: TowerSample?): TowerSample {
     if (prior == null || prior.rows === rows || prior.rows.size != rows.size) return this
-    var stable: MutableList<Pair<String, CardState>>? = null
-    var allSame = true
-    for (slot in rows.indices) {
+    // Most ticks update onboard lap clocks only. Avoid allocating a whole
+    // replacement row list unless at least one tower row actually changed.
+    fun sameRow(slot: Int): Boolean {
         val old = prior.rows[slot]
         val next = rows[slot]
-        if (old === next) continue
+        if (old === next) return true
         val before = old.second
         val after = next.second
-        if (old.first != next.first || before.position != after.position ||
-            before.positionChange != after.positionChange || before.retired != after.retired ||
-            before.inPit != after.inPit || before.stopped != after.stopped ||
-            before.ahead != after.ahead || before.toLeader != after.toLeader ||
-            before.lastLap != after.lastLap || before.bestLap != after.bestLap ||
-            before.sectors != after.sectors || before.lapSectors != after.lapSectors) {
-            allSame = false
-            continue
-        }
-        if (stable == null) stable = rows.toMutableList()
-        stable[slot] = old
+        return old.first == next.first && before.position == after.position &&
+            before.positionChange == after.positionChange && before.retired == after.retired &&
+            before.inPit == after.inPit && before.stopped == after.stopped &&
+            before.ahead == after.ahead && before.toLeader == after.toLeader &&
+            before.lastLap == after.lastLap && before.bestLap == after.bestLap &&
+            before.sectors == after.sectors && before.lapSectors == after.lapSectors
     }
+    val firstChange = rows.indices.firstOrNull { !sameRow(it) }
+    val allSame = firstChange == null
     if (allSame && prior.header == header && prior.tyres === tyres &&
         prior.speeds === speeds && prior.normalizedSectors === normalizedSectors &&
         prior.preparedText == preparedText) return prior
-    return if (allSame) copy(rows = prior.rows) else if (stable != null) copy(rows = stable) else this
+    if (firstChange == null) return copy(rows = prior.rows)
+    if (firstChange == 0 && (1 until rows.size).none(::sameRow)) return this
+    return copy(rows = List(rows.size) { slot ->
+        if (slot != firstChange && (slot < firstChange || sameRow(slot))) prior.rows[slot] else rows[slot]
+    })
 }
 
 /** Live running order. The screen follows the same delayed picture clock as the map. */

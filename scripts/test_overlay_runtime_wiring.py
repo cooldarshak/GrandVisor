@@ -143,10 +143,12 @@ class LiveOverlayWiringTest(unittest.TestCase):
 
     def test_tv_hit_sampling_is_worker_owned_and_remote_keys_are_not_compose_state(self):
         track=source("TrackMap.kt")
-        self.assertIn("snapshotFlow{latestNow.value}.conflate().collect",track)
+        self.assertIn("snapshotFlow{metadata.value}.conflate().collect",track)
         self.assertIn("withContext(Dispatchers.Default){sampler.sample(clock)}",track)
-        self.assertIn('rememberTvMapHitCars(app,timing,now,"tv-track-hit-position")',track)
-        self.assertIn('rememberTvMapHitCars(app,timing,now,"tv-edge-hit-position")',track)
+        self.assertIn('rememberTvMapHitCars(app,timing,metadata,"tv-track-hit-position")',track)
+        self.assertIn('rememberTvMapHitCars(app,timing,metadata,"tv-edge-hit-position")',track)
+        self.assertIn("CarTargets(app, project(cars.value))",track)
+        self.assertEqual(track.count("TvMapCarTargets(app, tvHitCars, project)"),2)
         self.assertIn("positions.value.getOrNull(index)?.takeIf { it.first == number }?.second",track)
         self.assertIn("remote.down(event.nativeKeyEvent.isLongPress)",track)
         self.assertNotIn("var remotePressed by remember",track)

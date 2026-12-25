@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VideoCodecOwnersTest {
+    @Test fun oldReleaseEventCannotReturnTheNewSameNameCodec() {
+        val owners = VideoCodecOwners()
+        val first = owners.start("hevc", 10)
+        val second = owners.start("hevc", 30)
+        assertSame(first, owners.retire("hevc", 20))
+        assertNull(owners.retire("hevc", 29))
+        assertSame(second, owners.outputCandidate(35))
+        assertSame(second, owners.retire("hevc", 40))
+    }
+
     @Test fun lateFrameOrReleaseCannotResurrectAReplacedDecoder() {
         val owners = VideoCodecOwners()
         assertNull(owners.outputCandidate(10))

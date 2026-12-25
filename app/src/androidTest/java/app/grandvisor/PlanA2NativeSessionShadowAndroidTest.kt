@@ -101,6 +101,36 @@ class PlanA2NativeSessionShadowAndroidTest {
             assertTrue(lines.any{"op=${ArchiveLaneCandidate.CANCEL} " in it&&"verdict=APPLIED" in it})
             assertEquals(2,lines.count{"close=CONFIRMED" in it})
             assertFalse(lines.any{"FALLBACK" in it||"UNAVAILABLE" in it||"UNCONFIRMED" in it})
+
+            val capture = checkNotNull(PlanA31OwnerTrace.beginOperations())
+            val receipt = try {
+                for (prefetch in listOf(false, true)) {
+                    ArchiveWorkAdmission(1, ArchiveLaneCandidate(1, isEnabled = { true }),
+                        prefetch = prefetch, enabled = { true }).use { lane ->
+                        val entered = java.util.concurrent.CountDownLatch(1)
+                        val release = java.util.concurrent.CountDownLatch(1)
+                        try {
+                            val active = pool.submit<Int> { lane.run(budget, 1) {
+                                entered.countDown()
+                                assertTrue(release.await(10, seconds))
+                                7
+                            } }
+                            assertTrue(entered.await(10, seconds))
+                            val queued = pool.submit<Int> { lane.run(budget, 1) { 9 } }
+                            waitQueued(lane, 1)
+                            release.countDown()
+                            assertEquals(7, active.get(10, seconds).toInt())
+                            assertEquals(9, queued.get(10, seconds).toInt())
+                        } finally { release.countDown() }
+                    }
+                }
+                capture.finish()
+            } finally { capture.finish() }
+            assertEquals(0, receipt.getInt("findings"))
+            assertEquals(0, receipt.getInt("unmatchedArchiveClaims"))
+            val claims = receipt.getJSONObject("nativeArchiveGrantsByRoute")
+            assertEquals(1, claims.getInt("FOREGROUND_TRY_CLAIM"))
+            assertEquals(1, claims.getInt("PREFETCH_TRY_CLAIM"))
         } finally {
             pool.shutdownNow()
             assertTrue(pool.awaitTermination(10,seconds))

@@ -6,6 +6,12 @@ Two manual picker additions reached moving video in 2.77 and 2.99 seconds. Both 
 
 The finite HEVC handoff now compares the verified picker cut with the earliest retained unread cut using the same playback-clock sample. It keeps the earlier valid choice. Recheck the position in the selected parent, readiness on Apply, queue arm, first moving submission and main programme continuity with matched manual and automatic edits. TV, held AVC single-decoder, other supported outputs, and CPU and memory endurance retain their respective scope and verification status.
 
+The follow-up searches the actual unread renderer queue for a matching pinned parent. Camera and rewind cache reuse require the same network scope as the eventual read. A waiting camera detaches from an exact shared read as soon as its runway expires and leaves the running producer alone. Ordinary manual camera comparison history excludes automatic Director inputs. The outcome denominator, freshness checks, decoder and programme buffer safeguards remain the release gates.
+
+Automatic removal reports the actual route and layout blocker, waits for blocked state to change, and settles a rejected edit without replacing the programme. Codec releases created before a replacement's initialization cannot retire that replacement. An underrun from a replaced period remains visible in diagnostics without changing the new programme's recovery state. Verify platform callback ownership on real teardown, seek and surface recovery rather than attributing every late platform warning to the app.
+
+The optional eight-to-ten clear replay picker probe records motion, decoder count, programme identity, audio underrun delta and PSS separately from the normal A4 score. It requires an advancing eligible baseline, sufficient time, authorized driver onboards and a compatible reserved layout. It measures scripted capacity only. Ten automatic feeds and sustained resource qualification still require device evidence. TV moving map focus targets consume worker samples in their own subtree. The tower reuses unchanged rows without copying an entire row list during unchanged clocks. JNI lane fixtures now check actual foreground and prefetch atomic-claim receipts. These checks complement the existing ordinary cancellation, restore, commentary, quality and origin recovery fixtures. Resource limits and phone and TV parity remain separate device gates.
+
 
 ### Build 98 physical trace and follow-up
 

@@ -178,6 +178,7 @@ internal enum class DirectorAndroidOutput(val supportsClearComposition: Boolean)
 internal class DirectorCameraAdmission(
     private val authorized: () -> Boolean,
     private val wanted: () -> Boolean,
+    val onArmChanged: (Boolean) -> Unit = {},
 ) {
     fun canStart(): Boolean = authorized() && wanted()
 

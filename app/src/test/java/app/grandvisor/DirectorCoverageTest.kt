@@ -53,6 +53,35 @@ class DirectorCoverageTest {
         assertTrue(retry.allow(4, setOf(1, 2), 10_800))
     }
 
+    @Test fun routeBecomingEligibleWakesOnlyTheBlockedRetirement() {
+        val retry = DirectorRetirementRetry()
+        assertTrue(retry.allow(1, setOf(1), 1_000))
+        assertTrue(retry.allow(1, setOf(2), 1_000))
+        assertTrue(retry.blocked(1, setOf(1), "MANUAL_LAYOUT"))
+        assertFalse(retry.blocked(1, setOf(1), "MANUAL_LAYOUT"))
+        assertTrue(retry.allow(1, setOf(1), 1_100))
+        assertFalse(retry.allow(1, setOf(2), 1_100))
+    }
+
+    @Test fun expiredBatchMemberRequeuesSurvivorsBeforeArmOnly() {
+        val incident = DirectorShot(DirectorView.INCIDENT, listOf("4"), 2_000)
+        val battle = DirectorShot(DirectorView.BATTLE_PAIR, listOf("16", "7"), 2_000)
+        val request = DirectorCoverageBatch(1, 2_500, listOf(incident, battle))
+        assertNull(request.replan(2, listOf(incident)))
+        request.armed = true
+        assertNull(request.replan(1, listOf(incident)))
+        request.armed = false
+        assertEquals(DirectorCoverageBatch.Replan(listOf(battle), listOf(incident)), request.replan(1, listOf(incident)))
+        assertNull(request.replan(1, listOf(incident)))
+    }
+
+    @Test fun tenFeedDirectorCeilingRequiresCapacityAndIncumbentReserve() {
+        assertEquals(10, directorClearSceneCeiling(null, 24, true))
+        assertEquals(8, directorClearSceneCeiling(null, 24, false))
+        assertEquals(7, directorClearSceneCeiling(7, 24, true))
+        assertEquals(9, directorClearSceneCeiling(12, 9, true))
+    }
+
     @Test fun overlappingConfirmedPassesStayEligibleIndependently() {
         val source = timing(emptyMap())
         val director = DirectorCoverage()

@@ -745,6 +745,19 @@ class FiniteArchiveMetadataReuseTest{
         cache.clear()
     }
 
+    @Test fun cameraProofAndPinRequireTheSameNetworkScopeAsTheRead() {
+        val scope = FiniteArchiveMetadataReuse(replaySnapshots = true) { 1L }.scope("ua", "auth", "ent")
+        val key = FiniteArchiveMetadataReuse.FragmentKey("group", 0, 1, "i", 0, 1000, 0)
+        val ticket = checkNotNull(scope.fragmentTicket())
+        assertTrue(scope.rememberFragment(key, byteArrayOf(1), 500, 4, ticket))
+        assertFalse(scope.hasCameraFragments(listOf(key), 4, "wifi"))
+        assertTrue(scope.prioritizeCamera(listOf(key), 4, "wifi").isEmpty())
+        assertTrue(scope.rememberReplayFragment(key, byteArrayOf(2), 500, 4, ticket, "wifi", false))
+        assertTrue(scope.hasCameraFragments(listOf(key), 4, "wifi"))
+        assertFalse(scope.hasCameraFragments(listOf(key), 4, "mobile"))
+        assertArrayEquals(byteArrayOf(2), scope.fragmentHit(key, 4, "wifi", requireNetworkScope = true)?.bytes)
+    }
+
     @Test fun imminentCamerasShareSpaceAndDoNotDisplacePlaybackOrOneAnother() {
         val scope = FiniteArchiveMetadataReuse(replaySnapshots = true) { 100L }.scope("ua","auth","entitlement")
         val ticket = scope.fragmentTicket()!!
