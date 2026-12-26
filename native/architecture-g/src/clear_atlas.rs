@@ -29,6 +29,7 @@ pub(crate) enum DeliveryError {
     WindowDurationMismatch,
     SourceLayoutMismatch,
     SourceTimingMismatch,
+    SourceSuffixPending,
 }
 #[cfg(any(target_os="android",test))]
 impl From<Error> for DeliveryError {
@@ -52,6 +53,7 @@ impl DeliveryError {
             Self::WindowDurationMismatch=>12,
             Self::SourceLayoutMismatch=>13,
             Self::SourceTimingMismatch=>14,
+            Self::SourceSuffixPending=>15,
         }
     }
 }
@@ -566,7 +568,7 @@ impl<'a> ProgressiveAtlas<'a>{
         for &total in lengths{
             let mut bytes=Vec::new();
             bytes.try_reserve_exact(total).map_err(|_|Error::Limit)?;
-            feeds.push(ProgressiveFeed{bytes,total,layout:None});
+            feeds.push(ProgressiveFeed{bytes,total,layout:None,validated_suffix:false});
         }
         let can_gate_filter=atlas.own_seams;
         Ok(ProgressiveAtlas{atlas,feeds,sequence,trackers:[Tracker::default();MAX_FEEDS],
@@ -586,7 +588,7 @@ fn reserve_progressive_payload(payload: &mut Vec<u8>, required: usize, limit: us
 
 
 struct ProgressiveFeed{
-    bytes:Vec<u8>,total:usize,layout:Option<FragmentLayout>,
+    bytes:Vec<u8>,total:usize,layout:Option<FragmentLayout>,validated_suffix:bool,
 }
 impl ProgressiveFeed {
     fn append_with(&mut self,count:usize,fill:impl FnOnce(&mut [u8])->bool)->Result<(),Error>{
@@ -635,6 +637,14 @@ impl ProgressiveAtlas<'_>{
         input.append_with(count,fill)?;
         if input.layout.is_none(){
             input.layout=prefix_layout(&input.bytes,input.total,self.atlas.sources[feed].context)?;
+        }
+        if input.bytes.len()==input.total && input.layout.as_ref().is_some_and(|layout| !layout.terminal_mdat){
+            // Legal trailing clear boxes can arrive before another lane's media.
+            // The complete parser rejects additional fragments and protected or
+            // unknown boxes before this lane can qualify for early publication.
+            input.layout.as_ref().ok_or(Error::Metadata)?.validate_complete_suffix(
+                &input.bytes,self.atlas.sources[feed].context)?;
+            input.validated_suffix=true;
         }
         if self.feeds.iter().any(|f|f.layout.is_none()){return Ok(());}
         let reference=self.feeds[0].layout.as_ref().ok_or(Error::Metadata)?;
@@ -711,7 +721,7 @@ impl ProgressiveAtlas<'_>{
         }
         for (feed,source) in self.feeds.iter().zip(&self.atlas.sources){
             let layout=feed.layout.as_ref().ok_or(Error::Metadata)?;
-            if !layout.terminal_mdat{return Err(Error::Unsupported);}
+            if !layout.terminal_mdat && !feed.validated_suffix{return Err(Error::Unsupported);}
             let first=layout.samples.first().ok_or(Error::Metadata)?.borrow(&feed.bytes)?;
             if first.flags&0x1_0000!=0 || !independent_idr(first.bytes,source.nal_prefix)?{
                 return Err(Error::Unsupported);
@@ -761,7 +771,8 @@ impl ProgressiveAtlas<'_>{
         // Compare every declared timestamp/flag before early publication.
         for (feed,source) in self.feeds.iter().zip(&self.atlas.sources){
             let other=feed.layout.as_ref().ok_or(DeliveryError::SourceLayoutMismatch)?;
-            if !other.terminal_mdat || other.samples.len()!=reference.samples.len(){return Err(DeliveryError::SourceLayoutMismatch);}
+            if other.samples.len()!=reference.samples.len(){return Err(DeliveryError::SourceLayoutMismatch);}
+            if !other.terminal_mdat && !feed.validated_suffix{return Err(DeliveryError::SourceSuffixPending);}
             for (a,b) in reference.samples.iter().zip(&other.samples){
                 let metadata=|s:&crate::cmaf_input::SampleExtent| Sample {
                     bytes:&[],duration:s.duration,flags:s.flags,composition_offset:s.composition_offset,
@@ -1027,6 +1038,7 @@ mod progressive_payload_tests {
         assert_eq!(DeliveryError::WindowDurationMismatch.diagnostic_code(),12);
         assert_eq!(DeliveryError::SourceLayoutMismatch.diagnostic_code(),13);
         assert_eq!(DeliveryError::SourceTimingMismatch.diagnostic_code(),14);
+        assert_eq!(DeliveryError::SourceSuffixPending.diagnostic_code(),15);
     }
 
     #[test]
@@ -1073,7 +1085,7 @@ mod progressive_payload_tests {
 
     #[test]
     fn direct_fill_preserves_prefix_and_never_grows_reserved_owner() {
-        let mut feed=ProgressiveFeed{bytes:Vec::with_capacity(8),total:8,layout:None};
+        let mut feed=ProgressiveFeed{bytes:Vec::with_capacity(8),total:8,layout:None,validated_suffix:false};
         let address=feed.bytes.as_ptr();
         feed.append_with(3,|dst|{dst.copy_from_slice(b"abc");true}).unwrap();
         assert_eq!(feed.bytes,b"abc");

@@ -2053,7 +2053,7 @@ class ProductionWiringTests(unittest.TestCase):
         self.assertIn("AdaptiveCodecEnvelope.playbackRate(", renderer)
         self.assertIn("session?.frameRate", renderer)
         self.assertNotIn("REPLACE_FOR_CAPACITY", release)
-        self.assertLess(release.index("if (preserveProgramme || reservedReplacement)"),
+        self.assertLess(release.index("if ((preserveProgramme || reservedReplacement) && !reconfigureTcl)"),
                         release.index("clearHandoff.freezeClock()"))
         self.assertLess(release.index("session.tryRetainCachedHandoffAt(target)"),
                         release.index("clearHandoff.beginDecoderRelease()"))
@@ -2800,8 +2800,8 @@ class ProductionWiringTests(unittest.TestCase):
             "fun onGoogleCastStartFailed(", 1)[0]
         self.assertLess(disconnection.index("if (localChosen || !googleCastSelected) return"),
                         disconnection.index("releaseCastRelay()"))
-        wireless_picker = sender.split("fun openMiracast()", 1)[1].split("internal fun connectLocalCast(", 1)[0]
-        self.assertNotIn("stopFullSceneCast()", wireless_picker)
+        self.assertNotIn("fun openMiracast()", sender)
+        self.assertNotIn("ExternalDisplayController(this, app)", contents("app/src/main/java/app/grandvisor/MainActivity.kt"))
         activate_wireless = sender.split("internal fun activateExternalDisplay(", 1)[1].split(
             "internal fun ownsExternalDisplay(", 1)[0]
         self.assertLess(activate_wireless.index("if (!externalDisplayRequested || tiles.isEmpty()) return false"),

@@ -382,11 +382,10 @@ internal fun TvCastingMenu(app: AppState) {
             }
         }
         Column(Modifier.navigationBarsPadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            Group("TV casting", footer = "GrandVisor TV connects over your local network. Compatible replays use the phone layout and one TV video decoder. Your device handles screen mirroring.") {
+            Group("TV casting", footer = "GrandVisor TV connects over your local network. Compatible replays use the phone layout and one TV video decoder.") {
                 SettingRow("Receive from phone", onClick = { choose(app::openTvReceiver) },
                     modifier = Modifier.focusRequester(firstAction))
                 SettingRow("Find a TV", onClick = { choose(app::openCastPicker) })
-                SettingRow("Screen mirroring / Smart View", onClick = { choose(app::openMiracast) })
             }
         }
     }

@@ -77,7 +77,8 @@ class LiveOverlayWiringTest(unittest.TestCase):
             "internal fun TimingTowerContents(", 1)[0]
         self.assertIn("timingOverlayKey(app.timingOverlayOwner, timing", tower)
         self.assertIn("remember(app, sessionOwner)", tower)
-        self.assertIn("LaunchedEffect(app, sessionOwner, nativeRequested,nativeTowerOrderCandidate,sharedHudClock,app.settings.speedUnit,timing.isRace)", tower)
+        self.assertIn("LaunchedEffect(app, sessionOwner, nativeRequested,nativeTowerOrderCandidate,sharedHudClock,app.settings.speedUnit,timing.isRace,sampleInterval)", tower)
+        self.assertIn("delay(sampleInterval)", tower)
         self.assertIn("currentTiming === source", tower)
         self.assertNotIn("if (timing.live || timing.radioBase.isEmpty()) timing", tower)
         self.assertNotIn("LaunchedEffect(app, sessionOwner, timing.laps", tower)

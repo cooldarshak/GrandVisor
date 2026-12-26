@@ -65,9 +65,6 @@ internal fun PitwallCastSheet(app: AppState) {
             if (app.castingActive || app.castBusy) SecondaryButton("Stop casting") { app.stopFullSceneCast() }
             if (!app.castBusy && app.tiles.isNotEmpty()) SecondaryButton("Retry casting") { app.retryFullSceneCast() }
             app.castStatus?.let { Text(it, style = Type.footnote) }
-            Text("Screen mirroring", style = Type.headline)
-            Text("On Samsung, connect through Quick Settings → Smart View. When Android exposes a separate TV display, GrandVisor moves video there and leaves this phone as the controller. Otherwise the system mirrors the phone screen.", style = Type.footnote)
-            SecondaryButton("Open wireless display controls") { app.openMiracast() }
             if (app.googleCastAvailable) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Column(Modifier.weight(1f)) {
                     Text("Google Cast", style = Type.headline)

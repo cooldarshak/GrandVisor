@@ -49,6 +49,8 @@ internal class ProgressiveNetworkCapture(
     private var deliveryRejected = false
     private var attemptedOrdinal=-1
     private var attemptedPictures=-1
+    private var attemptedCompletedSources=-1
+    private var completedSources=0
     private var deliveryStart=0L
     private var deliveryDuration=0L
     private var deliveryStep=0L
@@ -129,8 +131,10 @@ internal class ProgressiveNetworkCapture(
                 recordDeliveryDecline("LOCAL_UNIT_READER_NOT_ACCEPTING")
                 return
             }
-            if(attemptedOrdinal==deliveryOrdinal && attemptedPictures==latestPictures)return
+            if(attemptedOrdinal==deliveryOrdinal && attemptedPictures==latestPictures &&
+                attemptedCompletedSources==completedSources)return
             attemptedOrdinal=deliveryOrdinal;attemptedPictures=latestPictures
+            attemptedCompletedSources=completedSources
             // Bounded per-unit admission and existing native fragment arena;
             // a full local queue declines without blocking an HTTP reader.
             val descriptor=NativeStitchingDeviceBudget.admit {
@@ -161,6 +165,7 @@ internal class ProgressiveNetworkCapture(
                     12 -> "LOCAL_UNIT_WINDOW_DURATION_MISMATCH"
                     13 -> "LOCAL_UNIT_SOURCE_LAYOUT_MISMATCH"
                     14 -> "LOCAL_UNIT_SOURCE_TIMING_MISMATCH"
+                    15 -> "LOCAL_UNIT_WAITING_FOR_SOURCE_SUFFIX"
                     else -> "LOCAL_UNIT_NATIVE_UNKNOWN_DECLINE"
                 }
                 // Timing, protection and NAL type come from the fully parsed
@@ -324,13 +329,17 @@ internal class ProgressiveNetworkCapture(
             if(total>inputLimit||initBytes>NativeClearArchiveJob.MAX_PACKET){reject("INPUT_EXTENT_LIMIT");return}
             val h=NativeStitchingDeviceBudget.sample(context)
             if(h==null||h.lowRam||h.lowMemory||NativeStitchingDeviceBudget.observePressure(h)){reject("DEVICE_PRESSURE");return}
-            // Separate admission for the extra network-progressive input,
-            // parsed descriptors, staged output and JNI output transfer.
+            // Reserve against the full output ceiling. A VBR parent can
+            // still grow after its first units have reached the decoder.
             val charge=4L*total+3L*outputLimit+3L*initBytes+8L*1024*1024
             reservationRequestedBytes=charge
             reservationLimitBytes=SpeculativeMemoryAdmission.limit(h)
             reservation=SpeculativeMemoryAdmission.process.tryReserve(charge,reservationLimitBytes)
-            if(reservation==null){reject("MEMORY_ADMISSION");return}
+            if(reservation==null){
+                if (app.grandvisor.DiagnosticLogs.recording) Log.i("PitwallPlanS",
+                    "S37_PREFIX_BUDGET sequence=$sequence requestedBytes=$charge availableBudgetBytes=$reservationLimitBytes outputCapBytes=$outputLimit")
+                reject("MEMORY_ADMISSION");return
+            }
             reservationAdmittedBytes=charge
             val packet=encode(sizes)
             try{handle=NativeProgressiveDownload.open(packet,inputLimit,outputLimit)}
@@ -368,6 +377,7 @@ internal class ProgressiveNetworkCapture(
             if(pictures<0){reject("NATIVE_PUSH_REJECTED");return}
             submitted[i]+=count
             submittedBytes+=count
+            if (submitted[i] == bytes.size) completedSources++
             if(pictures>latestPictures){
                 latestPictures=pictures
                 if(buffers.indices.any{arrived.get(it)<checkNotNull(buffers[it]).size}){
@@ -395,6 +405,12 @@ internal class ProgressiveNetworkCapture(
     @Synchronized fun finish():Result?{
         if(retired||handle<=0L||!isCurrent()||buffers.indices.any{committed[it]!=buffers[it]?.size||submitted[it]!=committed[it]}){
             reject("INCOMPLETE_PREFIX");return null
+        }
+        if (trial == null && deliveryOrdinal == 0) {
+            // No bytes escaped into Media3. Retire the optional arena before
+            // whole-parent composition instead of building a duplicate output.
+            reject("NO_LOCAL_UNIT_RELEASE_BEFORE_PARENT")
+            return null
         }
         val owned=handle
         try{

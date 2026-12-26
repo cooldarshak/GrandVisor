@@ -319,7 +319,12 @@ private fun TimingTowerMounted(app:AppState,timing:SessionTiming,admissionReason
     }
     val currentTiming by rememberUpdatedState(timing)
     val sharedHudClock=LocalHudMediaClock.current
-    LaunchedEffect(app, sessionOwner, nativeRequested,nativeTowerOrderCandidate,sharedHudClock,app.settings.speedUnit,timing.isRace) {
+    val sampleInterval = when {
+        app.isTv && isTclG09() && bakedTree == null -> 500L
+        app.isTv -> 250L
+        else -> 500L
+    }
+    LaunchedEffect(app, sessionOwner, nativeRequested,nativeTowerOrderCandidate,sharedHudClock,app.settings.speedUnit,timing.isRace,sampleInterval) {
         val probe = OverlayPerformanceProbe("phone-tv-tower-sample")
         var sampler = OverlayTowerSampler(currentTiming, probe, nativeRequested, nativeTowerOrderCandidate)
         val tvText=TowerVisibleTextCache(showPitInLast=currentTiming.isRace)
@@ -389,7 +394,7 @@ private fun TimingTowerMounted(app:AppState,timing:SessionTiming,admissionReason
                 }
             }
             // Keep the existing rate cap, including during rapid paused seeks.
-            delay(if (app.isTv) 250L else 500L)
+            delay(sampleInterval)
             if (sharedHudClock != null && !app.playing) {
                 sharedHudClock.awaitTowerChange(sampleEpoch, now) {
                     app.playing || app.hudClockEpoch != sampleEpoch ||

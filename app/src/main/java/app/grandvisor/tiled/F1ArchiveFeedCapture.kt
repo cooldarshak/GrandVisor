@@ -19,6 +19,7 @@ internal class F1ArchiveFeedCapture(
     private val actionTrace: app.grandvisor.SelectionPresentationTrace? = null,
     recoveryPriority: app.grandvisor.OriginRecoveryPriority = app.grandvisor.OriginRecoveryPriority.PROGRAMME,
     prepareProtectedPrefixes: () -> Boolean = { recoveryPriority == app.grandvisor.OriginRecoveryPriority.PREPARATION },
+    finiteOnly: Boolean = false,
 ) : CmafCaptureLifecycle {
     // Establish the generation when capture is created, not after a delayed
     // coroutine starts. A stop/sign-out invalidates all late publications.
@@ -30,17 +31,22 @@ internal class F1ArchiveFeedCapture(
         recoveryPriority)
     @Volatile private var programmePriority = false
     private val preparePrefixes = { !programmePriority && prepareProtectedPrefixes() }
-    private val dash = F1DashFeedCapture(userAgent, ascendon, entitlement, dataSourceFactory = factory,
-        maximumVideoHeight = maximumHeight, minimumVideoHeight = minimumHeight, autoPreferredHeight = autoPreferredHeight,
-        autoBandwidthBps = autoBandwidthBps, prepareProtectedPrefixes = preparePrefixes)
-    private val hls = F1HlsFeedCapture(factory, maximumHeight, minimumCaptureHeight = minimumHeight,
-        fullPictures = fullPictures, nativeContext = nativeContext, nativeRequested = nativeRequested,
-        autoPreferredHeight = autoPreferredHeight, autoBandwidthBps = autoBandwidthBps,
-        prepareProtectedPrefixes = preparePrefixes)
+    private val dashCapture = if (finiteOnly) null else
+        F1DashFeedCapture(userAgent, ascendon, entitlement, dataSourceFactory = factory,
+            maximumVideoHeight = maximumHeight, minimumVideoHeight = minimumHeight, autoPreferredHeight = autoPreferredHeight,
+            autoBandwidthBps = autoBandwidthBps, prepareProtectedPrefixes = preparePrefixes)
+    private val hlsCapture = if (finiteOnly) null else
+        F1HlsFeedCapture(factory, maximumHeight, minimumCaptureHeight = minimumHeight,
+            fullPictures = fullPictures, nativeContext = nativeContext, nativeRequested = nativeRequested,
+            autoPreferredHeight = autoPreferredHeight, autoBandwidthBps = autoBandwidthBps,
+            prepareProtectedPrefixes = preparePrefixes)
+    private val dash get() = checkNotNull(dashCapture)
+    private val hls get() = checkNotNull(hlsCapture)
     private var usingHls = false
     private var finiteOffers: Map<String, List<Pair<Int, Int>>> = emptyMap()
     val offeredSourceDimensions: Map<String, List<Pair<Int, Int>>>
-        get() = if (usingHls) hls.offeredSourceDimensions else dash.offeredSourceDimensions.ifEmpty { finiteOffers }
+        get() = if (usingHls) hls.offeredSourceDimensions
+            else dashCapture?.offeredSourceDimensions.orEmpty().ifEmpty { finiteOffers }
     val clearOutput get() = usingHls && hls.clearOutput == true
     val protection get() = if (usingHls) when (hls.clearOutput) { true -> "CLEAR"; false -> "CBCS"; null -> "UNVERIFIED" } else "CBCS"
 
@@ -172,8 +178,8 @@ internal class F1ArchiveFeedCapture(
         usingHls = false
         finiteOffers = emptyMap()
         val retirement=ArchiveRetirementSteps()
-        retirement.run { dash.reset() }
-        retirement.run { hls.reset() }
+        retirement.run { dashCapture?.reset() }
+        retirement.run { hlsCapture?.reset() }
         retirement.finish()
     }
 }

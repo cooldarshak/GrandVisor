@@ -1923,13 +1923,14 @@ internal fun PlaybackVideoCanvas(
         return
     }
     val secureRolling = app.protectedRollingSceneActive && host != null && !host.usesSoftwareDrm
-    // Window PixelCopy is used for baked Cast and replay. Independently
-    // composited clear SurfaceView is A/B-only and must not silently break
-    // that existing capture path or the selected SINGLE decoder preference.
+    // Keep the local TCL's video on a separate layer from the HUD. Window
+    // capture still needs the capture-compatible output during Cast or clips.
     val windowCaptureRequired = app.bakedCastSession != null || app.bakedQualityTransitionActive || app.castingActive ||
         app.replayClipRequested || app.replayClipRunning || app.externalDisplayActive
+    val preferTvSurface = app.isTv && isTclG09() && LocalPlanJScene.current?.vector == null
+    var tvSurfaceFailed by remember { mutableStateOf(false) }
     val clearOutputMode = selectClearSceneOutput(
-        app.settings.clearSceneSurfaceExperiment,
+        app.settings.clearSceneSurfaceExperiment || preferTvSurface && !tvSurfaceFailed,
         protectedRollingScene = app.protectedRollingSceneActive,
         windowCaptureRequired = windowCaptureRequired,
     )
@@ -2118,7 +2119,7 @@ internal fun PlaybackVideoCanvas(
             androidx.compose.runtime.key(app.protectedRollingSceneActive, secureRolling, independentClearSurface) {
                 AndroidView(factory = { context ->
                     ProtectedDecoderSceneView(context, protectedOutput = secureRolling,
-                        independentLatchEnabled = app.settings.independentTextureLatch).apply {
+                        independentLatchEnabled = app.settings.independentTextureLatch && !(preferTvSurface && independentClearSurface)).apply {
                         onDisplaySelected = { displayId -> host.setComposedOutputDisplay(this, displayId) }
                         onFailure = { error ->
                             if (independentClearSurface && !app.protectedRollingSceneActive) {
@@ -2126,6 +2127,7 @@ internal fun PlaybackVideoCanvas(
                                 // original path. Never fallback to MULTIPLE/less secure DRM.
                                 android.util.Log.e("GrandVisorSingleDecoder",
                                     "CLEAR_SURFACE_AB_REVERT reason=$error")
+                                tvSurfaceFailed = true
                                 app.settings.updateClearSceneSurfaceExperiment(false)
                             } else app.failSingleDecoderScene(error)
                         }
@@ -2141,7 +2143,7 @@ internal fun PlaybackVideoCanvas(
         } else {
             // Capture-compatible TextureView, also the controlled A/B baseline.
             AndroidView(factory = { context -> SingleDecoderSceneView(context,
-                independentLatchEnabled = app.settings.independentTextureLatch,
+                independentLatchEnabled = app.settings.independentTextureLatch && !(preferTvSurface && !windowCaptureRequired),
                 castGroup = if (captureOverlay != null) bakedSession?.graphicsGroup else null,
                 allowClearAtlasOwnerReuse=retainClearOwner).apply {
                 view = this

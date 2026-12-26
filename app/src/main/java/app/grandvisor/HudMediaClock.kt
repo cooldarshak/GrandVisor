@@ -103,8 +103,9 @@ internal fun HudDrawSubscription(clock: HudMediaClock?, enabled: Boolean) {
     }
 }
 
-internal fun hudMediaSampleDue(frameNs:Long,priorNs:Long,motionRequired:Boolean,epochChanged:Boolean):Boolean =
-    epochChanged || if(motionRequired) isOverlayDrawFrameDue(frameNs,priorNs)
+internal fun hudMediaSampleDue(frameNs:Long,priorNs:Long,motionRequired:Boolean,epochChanged:Boolean,
+                               motionIntervalNs: Long = OVERLAY_DRAW_INTERVAL_NS):Boolean =
+    epochChanged || if(motionRequired) isOverlayDrawFrameDue(frameNs,priorNs,motionIntervalNs)
     else isOverlayDrawFrameDue(frameNs,priorNs,MAP_RENDER_INTERVAL_MS*1_000_000L)
 
 // A stationary position cannot generate motion. Continue checking epochs
@@ -143,8 +144,9 @@ internal fun rememberHudMediaClock(app:AppState, coordinated:Boolean=OverlayAtla
     // paused local player with exact event callbacks can become event-driven.
     val localPaused=!app.playing&&player!=null&&runCatching{!player.playWhenReady}.getOrDefault(false)&&
         !app.castingActive&&!app.castPlaybackHandedOff
+    val motionInterval = localMapMotionIntervalNs(app)
     LaunchedEffect(owner,app.playing,app.playbackSpeed,app.mapOffsetMs,motionRequired,app.hudClockEpoch,
-        player,localPaused,timing.takeIf{localPaused}) {
+        motionInterval,player,localPaused,timing.takeIf{localPaused}) {
         clock.setPlaybackPaused(!app.playing)
         clock.signalDemand()
         var previous=Long.MIN_VALUE
@@ -174,7 +176,7 @@ internal fun rememberHudMediaClock(app:AppState, coordinated:Boolean=OverlayAtla
             // and immediately re-arm at motion cadence when a map mounts.
             if (!eventDriven && motionRequired && !stationaryHudDue(frame,previous,stationary,changedEpoch))
                 return@sample 16L
-            if(eventDriven||hudMediaSampleDue(frame,previous,motionRequired,changedEpoch)){
+            if(eventDriven||hudMediaSampleDue(frame,previous,motionRequired,changedEpoch,motionInterval)){
                 val sampled=probe.wantsSample()
                 val started=if(sampled)System.nanoTime()else 0L
                 val now=app.mapTimeMs()?:0L

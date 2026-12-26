@@ -5,7 +5,6 @@ import app.grandvisor.tiled.ArchiveRetirementSteps
 import app.grandvisor.cast.PitwallCastSheet
 import app.grandvisor.cast.PitwallPairingDialog
 import app.grandvisor.cast.PitwallAwaitingTvApprovalDialog
-import app.grandvisor.cast.local.ExternalDisplayController
 import app.grandvisor.cast.local.CastConnectionService
 import android.app.Activity
 import android.app.PendingIntent
@@ -85,7 +84,6 @@ import kotlinx.coroutines.launch
 class MainActivity : FragmentActivity() {
     private lateinit var app: AppState
     private lateinit var playbackOwner: PlaybackLifetime.Owner
-    private var externalDisplay: ExternalDisplayController? = null
     private var frameDiagnostics: WindowFrameDiagnostics? = null
     private var controllerStarted = false
     private var controllerCompositionRetired = true
@@ -148,7 +146,6 @@ class MainActivity : FragmentActivity() {
                     app.externalDisplayActive || app.externalDisplayRequested)
             }.collect { mediaControls?.refresh() }
         }
-        externalDisplay = ExternalDisplayController(this, app)
         mountController()
         // The process owner, not the hidden Activity window, owns active Cast.
         // Also observe a Cast route which finishes preparing after onStop.
@@ -359,26 +356,20 @@ class MainActivity : FragmentActivity() {
         if (!ownsController()) return
         if (!displayInteractive()) app.pauseForBackground()
         mediaControls?.refresh()
-        externalDisplay?.update()
         if (ownsController()) playbackOwner.refreshCastSession()
     }
 
-    /** Close each Activity-local resource exactly once. A replacement calls
-     * this before creating a new ExternalDisplayController, whose close()
-     * clears the AppState presentation callback. Stale onDestroy therefore
-     * cannot clear the successor's route or media session. */
+    /** Close each Activity-local resource exactly once. */
     private fun retireLocalController(removeComposition: Boolean) {
         controllerStarted = false
         optionalTrimGeneration++
         val jobs = controllerJobs.toList(); controllerJobs.clear()
         val diagnostics = frameDiagnostics; frameDiagnostics = null
-        val display = externalDisplay; externalDisplay = null
         val controls = mediaControls; mediaControls = null
         val receiverRegistered = pipReceiverRegistered; pipReceiverRegistered = false
         val cleanup = ArchiveRetirementSteps()
         cleanup.run { jobs.forEach { it.cancel() } }
         cleanup.run { diagnostics?.close() }
-        cleanup.run { display?.close() }
         cleanup.run { if (receiverRegistered) unregisterReceiver(pipControls) }
         cleanup.run { controls?.close() }
         cleanup.run { if (removeComposition) retireControllerComposition(force = true) }

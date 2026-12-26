@@ -354,6 +354,16 @@ pub(crate) struct FragmentLayout {
     pub terminal_mdat:bool,
 }
 
+impl FragmentLayout {
+    pub(crate) fn validate_complete_suffix(&self, bytes: &[u8], track: TrackContext) -> Result<(), Error> {
+        let complete = Fragment::parse_with_context(bytes, track)?;
+        if complete.decode_time != self.decode_time || complete.samples.len() != self.samples.len() {
+            return Err(Error::Metadata);
+        }
+        Ok(())
+    }
+}
+
 fn parse_trun<'a>(
     view: BoxView<'_>,
     moof_offset: usize,
@@ -781,10 +791,10 @@ mod tests {
         for (extent,sample) in layout.samples.iter().zip(&full.samples){
             assert_eq!(extent.borrow(&data).unwrap(),*sample);
         }
-        assert!(Fragment::parse_with_context(&trailing,init.fragment_context()).is_ok());
+        assert!(layout.validate_complete_suffix(&trailing,init.fragment_context()).is_ok());
         let len=trailing.len();
         trailing[len-4..].copy_from_slice(b"senc");
-        assert!(Fragment::parse_with_context(&trailing,init.fragment_context()).is_err());
+        assert!(layout.validate_complete_suffix(&trailing,init.fragment_context()).is_err());
     }
 
     #[test]

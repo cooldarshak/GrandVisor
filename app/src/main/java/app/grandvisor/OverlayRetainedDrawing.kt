@@ -103,7 +103,7 @@ internal fun isOverlayDrawFrameDue(frameNanos: Long, previousNanos: Long,
     previousNanos == Long.MIN_VALUE || frameNanos < previousNanos ||
         frameNanos - previousNanos >= intervalNs
 
-private const val OVERLAY_DRAW_INTERVAL_NS = 15_000_000L // 60 Hz cap on 120 Hz panels
+internal const val OVERLAY_DRAW_INTERVAL_NS = 15_000_000L // 60 Hz cap on 120 Hz panels
 
 /** Skip an immediately discarded 120Hz callback, subtracting time already
  * spent in the current frame. Keep the 15ms gate and the video clock intact. */

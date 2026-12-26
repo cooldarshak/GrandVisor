@@ -2192,18 +2192,6 @@ class AppState(
             if (externalDisplayRequested && !externalDisplayActive && android.os.SystemClock.elapsedRealtime() >= externalRequestDeadline) clearExternalDisplayRequest()
         }
     }
-    fun openMiracast() {
-        castPickerOpen = false
-        castCoordinator.cancelGoogleSessionStart()
-        if (externalDisplayActive && localChosen && !castPlaybackHandedOff && bakedCastSession?.receiverRendering != true)
-            stopCasting(resumeLocal = true)
-        requestExternalDisplayPlayback()
-        message = if (app.grandvisor.cast.local.Miracast.open(context)) {
-            "Choose your TV in wireless display controls. GrandVisor moves the picture once the separate TV display opens."
-        } else {
-            "Open Quick Settings → Smart View and choose the TV. GrandVisor uses a separate display when Samsung exposes one. For ordinary mirroring, show the race on the phone."
-        }
-    }
     internal fun connectLocalCast(device: app.grandvisor.cast.local.PitwallDevice, televisionCode: String? = null) {
         val media = pairedDestinationMedia()
         if (castPlaybackHandedOff || bakedCastSession?.receiverRendering == true) {
@@ -10831,7 +10819,7 @@ class AppState(
         } else null
         val previousLayout = layoutMode
         val capture = F1ArchiveFeedCapture(userAgent, api.ascendon.orEmpty(), api.entitlement.orEmpty(),
-            finiteMetadataReuse = finiteArchiveMetadataReuse, actionTrace = actionTrace,
+            finiteMetadataReuse = finiteArchiveMetadataReuse, actionTrace = actionTrace, finiteOnly = true,
             recoveryPriority = if (preserveProgramme || retainingPreviousScene ||
                 programmeClockFeed.playerOrNull?.isPlaying == true) OriginRecoveryPriority.PREPARATION
                 else OriginRecoveryPriority.PROGRAMME)
@@ -10946,8 +10934,23 @@ class AppState(
             previousBinding?.tiles?.matches(sourceIdentity.map { (id, feed) -> id to feed.sourceStream.profileLabel }) != true
         val reservedSlots = previousVideoGraph?.reservedAtlasSlots.takeIf { reservedReplacement }
         val reservedHeight = previousVideoGraph?.selectedHeight.takeIf { reservedReplacement }
+        val fixedTclDecoder = replacingActiveScene && isTclG09() &&
+            host.feed.activeVideoDecoderName?.startsWith("OMX.amlogic.hevc.", ignoreCase = true) == true
+        // Amlogic's cropped HEVC decoder cannot accept adaptive size changes.
+        // A user-selected local resize can use the existing validated, serial
+        // handoff. The old programme plays until the exact replacement is ready.
+        fun mayReconfigureTclDecoder(session: HevcArchiveVodSession): Boolean =
+            preserveProgramme && fixedTclDecoder && directorAdmission == null &&
+                !reservedReplacement && diagnosticAnchorMs == null && !controlledPlaybackExperiment &&
+                !bakedQualityReplacement && clearProgrammeOutputAllowed(false) && !browsing && !inPip &&
+                previousScene != null && host.feed.archiveSceneSession === previousScene &&
+                host.feed.activeVideoDecoderName?.startsWith("OMX.amlogic.hevc.", ignoreCase = true) == true &&
+                observedActiveVideoDecoders == 1 && host.feed.activeVideoDecoderCount == 1 &&
+                host.feed.player.isPlaying && host.feed.installedArchiveProgrammeLabel == preparedProgramme &&
+                !host.feed.adaptiveDecoderFits(session)
         var videoSplice:app.grandvisor.tiled.ArchiveVideoSplice.Spec<app.grandvisor.tiled.HevcArchiveVodSession>?=null
         var videoSpliceReady=false
+        var selectionLayoutPending = onSelectionInstalled != null
         var publication: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         fun finishCameraPublication() {
             val fence = publication ?: return
@@ -11276,7 +11279,7 @@ class AppState(
                                 initialThermalStatus = archiveWorkThermalStatus,
                                 programmeReserveMs = programmeReserveMs,
                                 tvReplaySpeed = tvReplaySpeed,
-                                earlyWindow = if (!preserveProgramme || previousVideoGraph?.adaptiveVideoEligible != true ||
+                                earlyWindow = if (!preserveProgramme || fixedTclDecoder || previousVideoGraph?.adaptiveVideoEligible != true ||
                                     reserveAtStartup || castingActive && !retainedClearSplice || castPlaybackHandedOff ||
                                     diagnosticAnchorMs != null) null
                                 else ({
@@ -11316,7 +11319,7 @@ class AppState(
                                             playbackSpeed, diagnosticAnchorMs == null && (host.feed.hasRenderedFirstFrame ||
                                                 renderedPreview?.feed?.player?.isPlaying == true) &&
                                                 programmeClockFeed.player.isPlaying && playing,
-                                            upcomingCameraChange = preserveProgramme &&
+                                            upcomingCameraChange = preserveProgramme && !fixedTclDecoder &&
                                                 previousVideoGraph?.adaptiveVideoEligible == true,
                                             queuedCutsUs = queue?.cuts.orEmpty(),
                                             queuedParentsUs = queue?.parents.orEmpty(),
@@ -11612,7 +11615,8 @@ class AppState(
                                 if(videoSplicePreview===preview)videoSplicePreview=null
                             }
                         }
-                        if (preserveProgramme || reservedReplacement) {
+                        val reconfigureTcl = mayReconfigureTclDecoder(session)
+                        if ((preserveProgramme || reservedReplacement) && !reconfigureTcl) {
                             android.util.Log.w("GrandVisorSingleDecoder",
                                 "CAMERA_HANDOFF refused=$cameraBlock playing=$playing requested=${host.feed.player.playWhenReady} " +
                                     "advancing=${host.feed.player.isPlaying} state=${host.feed.player.playbackState} " +
@@ -11624,6 +11628,7 @@ class AppState(
                                     "display=${session.width}x${session.height} sources=${session.actualSourceDimensions.values}")
                             throw IOException(cameraBlock.detail)
                         }
+                        if (reconfigureTcl) session.startupStage("TCL_VALIDATED_SERIAL_ATLAS_HANDOFF")
                         if (!castingActive && !castPlaybackHandedOff && !bakedQualityReplacement) {
                             val fixedStart = reservedStartupPositionMs ?: diagnosticAnchorMs
                             if(fixedStart!=null){
@@ -11646,9 +11651,12 @@ class AppState(
                             // remains visible during all offer/proof work.
                             // Freeze only at the actual ownership transition, so the
                             // prepared fragment and the first decoder request agree.
-                            val boundaryWait=traceActionStage(PlanAActionTrace.Stage.CLOCK) { session.readyHandoffBoundaryWaitMs(
-                                app.grandvisor.tiled.ArchiveStartupClock(programmeClockFeed.player.currentPosition.coerceAtLeast(0L),
-                                    playbackSpeed,playing&&programmeClockFeed.player.isPlaying)) }
+                            val boundaryWait=traceActionStage(PlanAActionTrace.Stage.CLOCK) {
+                                val at = programmeClockFeed.player.currentPosition.coerceAtLeast(0L)
+                                if (reconfigureTcl && session.tryRetainCachedHandoffAt(at)) 0L
+                                else session.readyHandoffBoundaryWaitMs(app.grandvisor.tiled.ArchiveStartupClock(
+                                    at, playbackSpeed, playing && programmeClockFeed.player.isPlaying))
+                            }
                             if(boundaryWait>0){
                                 kotlinx.coroutines.delay(boundaryWait)
                                 validateSelection()
@@ -11816,6 +11824,7 @@ class AppState(
                             phase="ACTIVE"
                             if (directorAdmission != null) noteDirectorCameraPublication()
                             onSelectionInstalled?.invoke()
+                            selectionLayoutPending = false
                             return@traceActionStage
                         }
                         if (retainCompatibleHostDecoder) {
@@ -12015,6 +12024,15 @@ class AppState(
                     if (host.feed.hasRenderedFirstFrame && prepared?.compactTrialActive == true &&
                         prepared?.compactTrialCodecConfigured(host.feed.activeVideoDecoderName) != true)
                         throw IOException("Compact atlas codec identity was not independently confirmed")
+                    if (selectionLayoutPending && host.feed.archiveSceneSession === prepared &&
+                        host.feed.hasRenderedFirstFrame && observedActiveVideoDecoders == 1) {
+                        val atlas = host.feed.installedArchiveAtlas
+                        val scene = submittedClearScene
+                        if (atlas != null && scene?.atlasGeneration == atlas.generation && scene.sourceRevision == atlas.sourceRevision) {
+                            selectionLayoutPending = false
+                            onSelectionInstalled?.invoke()
+                        }
+                    }
                     phase = when {
                         host.feed.player.playbackState == Player.STATE_ENDED -> "ENDED"
                         browsing -> "VIDEO SUSPENDED WHILE BROWSING"
@@ -14548,14 +14566,14 @@ class AppState(
                 requestedMode == DecoderMode.SINGLE && settings.nativeRustStitching &&
                 !settings.compactClearAtlasTrial && contentId in knownArchiveContentIds &&
                 contentId !in knownLiveContentIds && !controlledPlaybackExperiment && !PlanRBenchmarkRequest.running &&
-                clearProgrammeStartupOutputAllowed() && !inPip && !isTclG09()
+                clearProgrammeStartupOutputAllowed() && !inPip
             val programmeChannel = if (canStartProgrammeFirst)
                 app.grandvisor.tiled.archiveStartupProgramme(picks,
                     picks.firstOrNull { it.key() == saved?.audioChannel }, Channel::isDefault)
             else null
             val programmeOffer = programmeChannel?.let { resolve(it) }
             val firstProgramme = programmeOffer?.takeIf { (_, offer) ->
-                offer.licenseUrl == null &&
+                offer.licenseUrl == null && (!isTclG09() || offer.playerType != "player_bm") &&
                     ArchiveCompositionSourcePolicy.select(listOf(offer)).mayContainClearArchive
             }
             val deferredCameras = if (firstProgramme == null) emptyList() else picks.filterNot { it == firstProgramme.first }
@@ -14937,18 +14955,20 @@ class AppState(
             if (decoderMode == DecoderMode.SINGLE && (tiles.size >= 2 || reserveInitialAtlas)) {
                 captureOwnsPicker = true
                 val originalLayoutMode = layoutMode
+                val rollbackClearAddition = keepFiniteHost && !protectedRollingSceneActive && stagedSurvivors.isEmpty()
                 startArchiveSingleDecoderComposition(contentId, actionTrace = actionTrace,
                     reservedStartupPositionMs = if (reserveInitialAtlas) startAt ?: 0L else null,
                     preserveProgrammeOnSelection = !fromStart, pickerArchive = pickerArchive,
                     directorAdmission = directorPit?.admission,
-                    discardUnpublishedSelection = if (directorPit == null && startupProgramme == null) null else {
+                    discardUnpublishedSelection = if (directorPit == null && startupProgramme == null && !rollbackClearAddition) null else {
                         val previousBinding = currentInstalledSceneBinding()
                         val previousOwner = singleDecoderScenePlayer
                         val rollback: () -> Boolean = {
                             rollbackDirectorPitDraft(previousBinding, previousOwner, staged,
-                                restoringStartup = startupProgramme != null).also { retired ->
-                                if (retired && startupProgramme != null)
-                                    message = "The programme is playing. The saved cameras could not be restored at a safe cut."
+                                manualDraft = directorPit == null).also { retired ->
+                                if (retired && directorPit == null) message = if (startupProgramme != null)
+                                    "The programme is playing. The saved cameras could not be restored at a safe cut."
+                                else "The programme is playing. The requested cameras could not be added."
                             }
                         }
                         rollback
@@ -17294,11 +17314,11 @@ class AppState(
     }
 
     private fun rollbackDirectorPitDraft(binding: InstalledSceneBinding?, owner: FeedPlayer?,
-                                         staged: Map<Channel, FeedPlayer>, restoringStartup: Boolean = false): Boolean {
+                                         staged: Map<Channel, FeedPlayer>, manualDraft: Boolean = false): Boolean {
         if (binding == null || owner == null || singleDecoderScenePlayer !== owner ||
             currentInstalledSceneBinding() !== binding || owner.installedArchiveAtlas !== binding.atlas) return false
         val unpublished = tiles.filter { tile ->
-            (if (restoringStartup) !tile.audible && !tile.pinned && bigTileId != tile.id
+            (if (manualDraft) !tile.audible && !tile.pinned && bigTileId != tile.id
             else (tile in directorPitFeeds || tile in directorCoverageFeeds) && isTemporaryDirectorOnboard(tile)) &&
                 staged[tile.channel] === tile.feed &&
                 binding.tiles.source(tile.id, tile.feed.sourceStream.profileLabel) == null
